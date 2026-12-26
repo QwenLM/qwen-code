@@ -1,0 +1,384 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Daemon-first Swarm HTTP + SSE routes, all strictly live-session-owner scoped
+ * via `requireSessionRuntime` + `requireTrustedWorkspaceRuntime` (never falling
+ * back to the primary workspace):
+ *
+ *   GET  /session/:id/swarm           -> SwarmSnapshotResponse
+ *   POST /session/:id/swarm/activate  -> SwarmSnapshotResponse (attaches first-party 'swarm' MCP)
+ *   POST /session/:id/swarm/stop      -> { stopped: boolean }
+ *   POST /session/:id/swarm/post      -> { seq, head, mentions, all, deduplicated, warnings? }
+ *   POST /session/:id/swarm/direct    -> { memberName, workerSessionId }
+ *   GET  /session/:id/swarm/events    -> SSE stream of swarm_updated events
+ */
+
+import type { Application, Request, RequestHandler, Response } from 'express';
+import type { DaemonLogger } from '../daemon-logger.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
+import { requireSessionRuntime } from './session-runtime.js';
+import {
+  getSwarmOrchestrator,
+  isValidSwarmId,
+  isValidSwarmSessionId,
+  type SwarmSnapshotResponse,
+} from '../swarm/index.js';
+
+export interface RegisterSessionSwarmRoutesDeps {
+  workspaceRegistry: WorkspaceRegistry;
+  mutate: (opts?: { strict?: boolean }) => RequestHandler;
+  daemonLog?: DaemonLogger;
+}
+
+function parseSnapshotQuery(req: Request):
+  | {
+      ok: true;
+      swarmId?: string;
+      sinceSeq?: number;
+      etag?: string;
+      rosterKey?: string;
+      limit?: number;
+      includePlan?: boolean;
+    }
+  | { ok: false; error: string } {
+  const rawSwarmId = req.query['swarmId'];
+  const rawSinceSeq = req.query['sinceSeq'];
+  const rawEtag = req.query['etag'];
+  const rawRosterKey = req.query['rosterKey'];
+  const rawLimit = req.query['limit'];
+  const rawIncludePlan = req.query['includePlan'];
+
+  let swarmId: string | undefined;
+  if (rawSwarmId !== undefined) {
+    if (typeof rawSwarmId !== 'string' || !isValidSwarmId(rawSwarmId)) {
+      return { ok: false, error: 'Invalid swarmId query parameter.' };
+    }
+    swarmId = rawSwarmId;
+  }
+
+  let sinceSeq: number | undefined;
+  if (rawSinceSeq !== undefined) {
+    if (typeof rawSinceSeq !== 'string' || !/^\d+$/.test(rawSinceSeq)) {
+      return { ok: false, error: 'Invalid sinceSeq query parameter.' };
+    }
+    const parsed = Number(rawSinceSeq);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      return { ok: false, error: 'Invalid sinceSeq query parameter.' };
+    }
+    sinceSeq = parsed;
+  }
+
+  let limit: number | undefined;
+  if (rawLimit !== undefined) {
+    if (typeof rawLimit !== 'string' || !/^[1-9]\d*$/.test(rawLimit)) {
+      return { ok: false, error: 'Invalid limit query parameter.' };
+    }
+    const parsed = Number(rawLimit);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 500) {
+      return { ok: false, error: 'limit must be between 1 and 500.' };
+    }
+    limit = parsed;
+  }
+
+  let includePlan: boolean | undefined;
+  if (rawIncludePlan !== undefined) {
+    if (rawIncludePlan === '0' || rawIncludePlan === 'false') {
+      includePlan = false;
+    } else if (rawIncludePlan === '1' || rawIncludePlan === 'true') {
+      includePlan = true;
+    } else {
+      return { ok: false, error: 'Invalid includePlan query parameter.' };
+    }
+  }
+
+  return {
+    ok: true,
+    ...(swarmId !== undefined ? { swarmId } : {}),
+    ...(sinceSeq !== undefined ? { sinceSeq } : {}),
+    ...(typeof rawEtag === 'string' && rawEtag.trim()
+      ? { etag: rawEtag.trim() }
+      : {}),
+    ...(typeof rawRosterKey === 'string' && rawRosterKey.trim()
+      ? { rosterKey: rawRosterKey.trim() }
+      : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(includePlan !== undefined ? { includePlan } : {}),
+  };
+}
+
+function readJsonBody(req: Request): Record<string, unknown> {
+  return typeof req.body === 'object' &&
+    req.body !== null &&
+    !Array.isArray(req.body)
+    ? (req.body as Record<string, unknown>)
+    : {};
+}
+
+export function registerSessionSwarmRoutes(
+  app: Application,
+  deps: RegisterSessionSwarmRoutesDeps,
+): void {
+  const resolveSession = (
+    req: Request,
+    res: Response,
+    route: string,
+  ): { sessionId: string; runtime: WorkspaceRuntime } | undefined => {
+    const rawId = req.params['id'];
+    const sessionId = typeof rawId === 'string' ? rawId : '';
+    if (!isValidSwarmSessionId(sessionId)) {
+      res.status(400).json({
+        error: 'Invalid session id',
+        code: 'invalid_session_id',
+      });
+      return undefined;
+    }
+    const runtime = requireSessionRuntime({
+      sessionId,
+      route,
+      res,
+      workspaceRegistry: deps.workspaceRegistry,
+      ...(deps.daemonLog ? { daemonLog: deps.daemonLog } : {}),
+    });
+    if (!runtime) return undefined;
+    if (!requireTrustedWorkspaceRuntime(runtime, res)) return undefined;
+    if (runtime.generationGuard?.closed) {
+      res.status(503).json({
+        error: 'Workspace runtime generation is closed.',
+        code: 'workspace_runtime_closed',
+      });
+      return undefined;
+    }
+    return { sessionId, runtime };
+  };
+
+  app.get('/session/:id/swarm', async (req: Request, res: Response) => {
+    const resolved = resolveSession(req, res, 'GET /session/:id/swarm');
+    if (!resolved) return;
+
+    const query = parseSnapshotQuery(req);
+    if (!query.ok) {
+      res.status(400).json({
+        error: query.error,
+        code: 'invalid_swarm_query',
+      });
+      return;
+    }
+
+    try {
+      const orchestrator = getSwarmOrchestrator(resolved.runtime);
+      const snapshot: SwarmSnapshotResponse = await orchestrator.getSnapshot(
+        resolved.sessionId,
+        {
+          ...(query.swarmId !== undefined ? { swarmId: query.swarmId } : {}),
+          ...(query.sinceSeq !== undefined ? { sinceSeq: query.sinceSeq } : {}),
+          ...(query.etag !== undefined ? { etag: query.etag } : {}),
+          ...(query.rosterKey !== undefined
+            ? { rosterKey: query.rosterKey }
+            : {}),
+          ...(query.limit !== undefined ? { limit: query.limit } : {}),
+          ...(query.includePlan !== undefined
+            ? { includePlan: query.includePlan }
+            : {}),
+        },
+      );
+      res.status(200).json(snapshot);
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : String(error),
+        code: 'swarm_snapshot_failed',
+      });
+    }
+  });
+
+  app.post(
+    '/session/:id/swarm/activate',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const resolved = resolveSession(
+        req,
+        res,
+        'POST /session/:id/swarm/activate',
+      );
+      if (!resolved) return;
+
+      const body = readJsonBody(req);
+      const title =
+        typeof body['title'] === 'string' ? body['title'].trim() : undefined;
+      const goal =
+        typeof body['goal'] === 'string' ? body['goal'].trim() : undefined;
+      const swarmId =
+        typeof body['swarmId'] === 'string'
+          ? body['swarmId'].trim()
+          : undefined;
+      if (swarmId !== undefined && !isValidSwarmId(swarmId)) {
+        res.status(400).json({
+          error: 'Invalid swarmId.',
+          code: 'invalid_swarm_id',
+        });
+        return;
+      }
+
+      try {
+        const orchestrator = getSwarmOrchestrator(resolved.runtime);
+        const snapshot = await orchestrator.activateSwarm(resolved.sessionId, {
+          ...(title ? { title } : {}),
+          ...(goal ? { goal } : {}),
+          ...(swarmId ? { swarmId } : {}),
+        });
+        res.status(200).json(snapshot);
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : String(error),
+          code: 'swarm_activate_failed',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/session/:id/swarm/stop',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const resolved = resolveSession(req, res, 'POST /session/:id/swarm/stop');
+      if (!resolved) return;
+
+      try {
+        const orchestrator = getSwarmOrchestrator(resolved.runtime);
+        const result = await orchestrator.stopSwarm(resolved.sessionId);
+        res.status(200).json(result);
+      } catch (error) {
+        res.status(500).json({
+          error: error instanceof Error ? error.message : String(error),
+          code: 'swarm_stop_failed',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/session/:id/swarm/post',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const resolved = resolveSession(req, res, 'POST /session/:id/swarm/post');
+      if (!resolved) return;
+
+      const body = readJsonBody(req);
+      const text = typeof body['text'] === 'string' ? body['text'] : '';
+      if (!text.trim()) {
+        res.status(400).json({
+          error: '`text` must be a non-empty string.',
+          code: 'missing_required_field',
+        });
+        return;
+      }
+      const requestId =
+        typeof body['requestId'] === 'string' && body['requestId'].trim()
+          ? body['requestId'].trim()
+          : undefined;
+
+      try {
+        const orchestrator = getSwarmOrchestrator(resolved.runtime);
+        const result = await orchestrator.postMessageForSession(
+          resolved.sessionId,
+          {
+            text,
+            ...(requestId ? { requestId } : {}),
+          },
+        );
+        res.status(200).json(result);
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : String(error),
+          code: 'swarm_post_failed',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/session/:id/swarm/direct',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const resolved = resolveSession(
+        req,
+        res,
+        'POST /session/:id/swarm/direct',
+      );
+      if (!resolved) return;
+
+      const body = readJsonBody(req);
+      const memberName =
+        typeof body['memberName'] === 'string' ? body['memberName'].trim() : '';
+      const text = typeof body['text'] === 'string' ? body['text'] : '';
+      if (!memberName || !text.trim()) {
+        res.status(400).json({
+          error: '`memberName` and non-empty `text` are required.',
+          code: 'missing_required_field',
+        });
+        return;
+      }
+
+      try {
+        const orchestrator = getSwarmOrchestrator(resolved.runtime);
+        const result = await orchestrator.sendDirectMessageForSession(
+          resolved.sessionId,
+          { memberName, text },
+        );
+        res.status(200).json(result);
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : String(error),
+          code: 'swarm_direct_failed',
+        });
+      }
+    },
+  );
+
+  app.get('/session/:id/swarm/events', (req: Request, res: Response) => {
+    const resolved = resolveSession(req, res, 'GET /session/:id/swarm/events');
+    if (!resolved) return;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    const orchestrator = getSwarmOrchestrator(resolved.runtime);
+    const unsubscribe = orchestrator.subscribe((event) => {
+      if (event.sessionId !== resolved.sessionId) return;
+      try {
+        res.write(
+          `event: swarm_updated\ndata: ${JSON.stringify({ v: 1, ...event })}\n\n`,
+        );
+      } catch {
+        unsubscribe();
+      }
+    });
+
+    const keepalive = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepalive);
+        unsubscribe();
+      }
+    }, 25_000);
+    keepalive.unref?.();
+
+    const cleanup = () => {
+      clearInterval(keepalive);
+      unsubscribe();
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
+}

@@ -1,0 +1,1413 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import {
+  CLIENT_MCP_OVER_WS_CONFIG_FLAG,
+  type BridgePromptRequest,
+  type ClientMcpOverWsRuntimeConfig,
+} from '@qwen-code/acp-bridge/bridgeTypes';
+import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import {
+  SWARM_COORDINATOR_NAME,
+  SWARM_MAX_LIVE_WORKERS,
+  SWARM_MCP_SERVER_NAME,
+  type SwarmActivateParams,
+  type SwarmAddParams,
+  type SwarmBoardMessage,
+  type SwarmDirectMessageParams,
+  type SwarmMemberRecord,
+  type SwarmMemberRole,
+  type SwarmMemberStatusEntry,
+  type SwarmPlanPatch,
+  type SwarmPostMessageParams,
+  type SwarmReadBoardParams,
+  type SwarmSnapshotResponse,
+  type SwarmUpdateEvent,
+  type SwarmWaitParams,
+  type SwarmWorkspaceMode,
+} from './types.js';
+import {
+  SwarmStore,
+  validateSwarmMemberName,
+  type SwarmReadSnapshotOptions,
+} from './swarm-store.js';
+import {
+  SwarmMcpServer,
+  formatBoardMessages,
+  type SwarmMcpToolBackend,
+} from './swarm-mcp-server.js';
+
+const execFileAsync = promisify(execFile);
+
+const DEFAULT_STALL_WATCHDOG_MS = 15_000;
+
+export interface SwarmWorktreeOperations {
+  createWorktree(options: {
+    workspaceCwd: string;
+    worktreePath: string;
+    branchName: string;
+  }): Promise<void>;
+  removeWorktree(options: {
+    workspaceCwd: string;
+    worktreePath: string;
+    branchName?: string;
+  }): Promise<void>;
+}
+
+const defaultWorktreeOps: SwarmWorktreeOperations = {
+  async createWorktree({ workspaceCwd, worktreePath, branchName }) {
+    // Verify Git repo before creating isolated worktree
+    try {
+      await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
+        cwd: workspaceCwd,
+      });
+    } catch {
+      throw new Error(
+        `Isolated workspace mode requires a Git repository at "${workspaceCwd}". Use workspace: "inherit" for non-Git workspaces.`,
+      );
+    }
+    await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+    await execFileAsync(
+      'git',
+      ['worktree', 'add', '-b', branchName, worktreePath, 'HEAD'],
+      { cwd: workspaceCwd },
+    );
+  },
+  async removeWorktree({ workspaceCwd, worktreePath, branchName }) {
+    await execFileAsync(
+      'git',
+      ['worktree', 'remove', '--force', worktreePath],
+      {
+        cwd: workspaceCwd,
+      },
+    );
+    if (branchName) {
+      await execFileAsync('git', ['branch', '-D', branchName], {
+        cwd: workspaceCwd,
+      }).catch(() => {});
+    }
+  },
+};
+
+interface ActiveSwarmSession {
+  readonly swarmId: string;
+  readonly coordinatorSessionId: string;
+  readonly store: SwarmStore;
+  readonly mcpOwners: Map<string, string>; // sessionId -> ownerId
+  readonly eventStops: Map<string, AbortController>; // sessionId -> stop controller
+  readonly pendingWakeMembers: Set<string>;
+  stallTimer: ReturnType<typeof setTimeout> | null;
+  lastStallWakeHead: number;
+  disposed: boolean;
+}
+
+export interface SwarmOrchestratorOptions {
+  readonly stallWatchdogMs?: number;
+  readonly worktreeOps?: SwarmWorktreeOperations;
+}
+
+function buildCoordinatorActivationPrompt(goal?: string): string {
+  const base = [
+    '# Swarm Coordinator Activated',
+    'You are the Coordinator of a daemon-managed Swarm sharing an ordered public message board (#1..#head) through the `swarm` MCP server.',
+    '- Use `swarm(action: "add", ...)` to spawn persistent peer workers (use `workspace: "share"` or `"branch"` for concurrent writers; `"inherit"` for read-only investigators/verifiers).',
+    '- Use `swarm_plan` at clear milestones; keep `submissionState` and `verificationState` separate.',
+    '- Use `post_message` with `@member` to coordinate peers and `swarm_wait` (strictly non-blocking) to park cleanly at zero idle token cost.',
+    '- Land isolated worktree edits before calling `swarm(action: "kill", ...)`.',
+  ].join('\n');
+  return goal?.trim() ? `${base}\n\nSwarm Goal:\n${goal.trim()}` : base;
+}
+
+function buildWorkerBriefPrompt(
+  workerName: string,
+  briefPost: SwarmBoardMessage,
+  worktreePath?: string,
+): string {
+  const wsNote = worktreePath
+    ? `\nIsolated worktree directory: ${worktreePath}`
+    : '';
+  return [
+    `You are Swarm member @${workerName}. Your identity is bound by the daemon on the \`swarm\` MCP server.`,
+    wsNote,
+    `Assignment brief (#${briefPost.seq} from @${briefPost.agent}):`,
+    briefPost.text,
+    '',
+    'Post progress and results with `post_message` (mention `@coordinator` or the relevant peer when handing off) and call `swarm_wait` (non-blocking) when waiting on others.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function buildWakePrompt(
+  memberName: string,
+  messages: readonly SwarmBoardMessage[],
+  isStall = false,
+): string {
+  if (isStall) {
+    return [
+      `[Swarm Stall Watchdog for @${memberName}]`,
+      'All Swarm workers are idle/stopped and unfinished plan work items remain.',
+      'Check `swarm(action: "status")` and `read_board`, then either nudge a peer, update `swarm_plan`, or wrap up.',
+    ].join('\n');
+  }
+  return [
+    `[Swarm Board Wake for @${memberName}]`,
+    'New qualifying message(s) arrived on the Swarm board:',
+    '',
+    formatBoardMessages(messages),
+    '',
+    'Respond on the board via `post_message` if action is needed, or call `swarm_wait` to park cleanly.',
+  ].join('\n');
+}
+
+function qualifiesForMember(
+  post: SwarmBoardMessage,
+  member: SwarmMemberRecord,
+): boolean {
+  if (post.agent === member.name) return false;
+  if (post.all) return true;
+  if (post.mentions.includes(member.name)) return true;
+  return member.mentionsOnly === false;
+}
+
+/**
+ * Daemon-native multi-session Swarm orchestrator scoped to one WorkspaceRuntime.
+ *
+ * Manages active Swarms in `packages/serve`, spawns worker ACP sessions via
+ * `runtime.bridge`, binds first-party session-scoped `'swarm'` MCP servers via
+ * `runtime.clientMcpSenderRegistry`, and handles bidirectional zero-token
+ * wake-up without touching `packages/core`, `packages/cli`, or `packages/harness`.
+ */
+export class SwarmOrchestrator implements SwarmMcpToolBackend {
+  private readonly swarmsById = new Map<string, ActiveSwarmSession>();
+  private readonly swarmIdByCoordinatorSession = new Map<string, string>();
+  private readonly listeners = new Set<(event: SwarmUpdateEvent) => void>();
+  private readonly mcpServer: SwarmMcpServer;
+  private readonly stallWatchdogMs: number;
+  private readonly worktreeOps: SwarmWorktreeOperations;
+
+  constructor(
+    private readonly runtime: WorkspaceRuntime,
+    options: SwarmOrchestratorOptions = {},
+  ) {
+    this.stallWatchdogMs = options.stallWatchdogMs ?? DEFAULT_STALL_WATCHDOG_MS;
+    this.worktreeOps = options.worktreeOps ?? defaultWorktreeOps;
+    this.mcpServer = new SwarmMcpServer(this);
+  }
+
+  subscribe(listener: (event: SwarmUpdateEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitUpdated(
+    active: ActiveSwarmSession,
+    head: number,
+    reason: string,
+  ): void {
+    const event: SwarmUpdateEvent = {
+      type: 'swarm_updated',
+      sessionId: active.coordinatorSessionId,
+      swarmId: active.swarmId,
+      head,
+      reason,
+    };
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  private getActiveOrThrow(swarmId: string): ActiveSwarmSession {
+    const active = this.swarmsById.get(swarmId);
+    if (!active || active.disposed) {
+      throw new Error(`Swarm "${swarmId}" is not active.`);
+    }
+    return active;
+  }
+
+  getActiveSwarmForSession(sessionId: string): ActiveSwarmSession | undefined {
+    const swarmId = this.swarmIdByCoordinatorSession.get(sessionId);
+    return swarmId ? this.swarmsById.get(swarmId) : undefined;
+  }
+
+  private async attachSwarmMcp(
+    active: ActiveSwarmSession,
+    sessionId: string,
+    memberName: string,
+    role: SwarmMemberRole,
+  ): Promise<void> {
+    const ownerId = `swarm:${active.swarmId}:${memberName}:${randomUUID().slice(0, 8)}`;
+    const prevOwner = active.mcpOwners.get(sessionId);
+    if (prevOwner) {
+      this.runtime.clientMcpSenderRegistry.deleteSession(
+        SWARM_MCP_SERVER_NAME,
+        sessionId,
+        prevOwner,
+      );
+    }
+
+    this.runtime.clientMcpSenderRegistry.setSession(
+      SWARM_MCP_SERVER_NAME,
+      sessionId,
+      (payload) =>
+        this.mcpServer.handleMessage(payload, {
+          swarmId: active.swarmId,
+          sessionId,
+          memberName,
+          role,
+        }),
+      ownerId,
+      undefined,
+      undefined,
+      { firstParty: true },
+    );
+
+    const config: ClientMcpOverWsRuntimeConfig = {
+      type: 'sdk',
+      [CLIENT_MCP_OVER_WS_CONFIG_FLAG]: true,
+    };
+
+    try {
+      const result = await this.runtime.bridge.addSessionRuntimeMcpServer(
+        sessionId,
+        SWARM_MCP_SERVER_NAME,
+        config,
+        ownerId,
+        { firstParty: true },
+      );
+      if ('skipped' in result && result.skipped) {
+        throw new Error(
+          `Failed to attach Swarm MCP server to session "${sessionId}": ${result.reason}`,
+        );
+      }
+      active.mcpOwners.set(sessionId, ownerId);
+    } catch (error) {
+      this.runtime.clientMcpSenderRegistry.deleteSession(
+        SWARM_MCP_SERVER_NAME,
+        sessionId,
+        ownerId,
+      );
+      throw error;
+    }
+  }
+
+  private async detachSwarmMcp(
+    active: ActiveSwarmSession,
+    sessionId: string,
+  ): Promise<void> {
+    const ownerId = active.mcpOwners.get(sessionId);
+    if (!ownerId) return;
+    active.mcpOwners.delete(sessionId);
+    const removed = this.runtime.clientMcpSenderRegistry.deleteSession(
+      SWARM_MCP_SERVER_NAME,
+      sessionId,
+      ownerId,
+    );
+    if (!removed) return;
+    try {
+      await this.runtime.bridge.removeSessionRuntimeMcpServer(
+        sessionId,
+        SWARM_MCP_SERVER_NAME,
+        ownerId,
+        { firstParty: true },
+      );
+    } catch (error) {
+      if (!(error instanceof SessionNotFoundError)) {
+        // Best-effort detach on teardown
+      }
+    }
+  }
+
+  private watchMemberSession(
+    active: ActiveSwarmSession,
+    sessionId: string,
+    memberName: string,
+  ): void {
+    active.eventStops.get(sessionId)?.abort();
+    const stopController = new AbortController();
+    active.eventStops.set(sessionId, stopController);
+
+    let stream: AsyncIterable<BridgeEvent>;
+    try {
+      stream = this.runtime.bridge.subscribeEvents(sessionId, {
+        signal: stopController.signal,
+      });
+    } catch {
+      return;
+    }
+
+    void (async () => {
+      try {
+        for await (const event of stream) {
+          if (stopController.signal.aborted || active.disposed) break;
+          await this.handleBridgeEvent(active, memberName, event);
+        }
+      } catch {
+        // Stream closed on session shutdown or abort
+      }
+    })();
+  }
+
+  private async handleBridgeEvent(
+    active: ActiveSwarmSession,
+    memberName: string,
+    event: BridgeEvent,
+  ): Promise<void> {
+    const kind = (event as { type?: string }).type;
+    if (!kind) return;
+
+    if (kind === 'permission_request') {
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === memberName);
+        if (m && m.state !== 'killed') {
+          m.awaitingApproval = true;
+          m.updatedAt = Date.now();
+        }
+      });
+      const posts = await active.store.readBoard();
+      this.emitUpdated(
+        active,
+        posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+        'approval_requested',
+      );
+      return;
+    }
+
+    if (kind === 'permission_response') {
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === memberName);
+        if (m && m.state !== 'killed') {
+          m.awaitingApproval = false;
+          m.updatedAt = Date.now();
+        }
+      });
+      const posts = await active.store.readBoard();
+      this.emitUpdated(
+        active,
+        posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+        'approval_resolved',
+      );
+      return;
+    }
+
+    if (kind === 'turn_complete' || kind === 'turn_error') {
+      const nextState = kind === 'turn_error' ? 'stopped' : 'waiting';
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === memberName);
+        if (m && m.state !== 'killed') {
+          m.state = nextState;
+          m.awaitingApproval = false;
+          m.updatedAt = Date.now();
+        }
+      });
+      const posts = await active.store.readBoard();
+      const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+      this.emitUpdated(active, head, `member_${nextState}`);
+
+      if (active.pendingWakeMembers.has(memberName)) {
+        active.pendingWakeMembers.delete(memberName);
+        await this.deliverPendingWakeForMember(active, memberName);
+      }
+      this.scheduleStallWatchdog(active);
+    }
+  }
+
+  private async sendSessionPrompt(
+    sessionId: string,
+    text: string,
+  ): Promise<void> {
+    const req: BridgePromptRequest = {
+      sessionId,
+      prompt: [{ type: 'text', text }],
+    };
+    // Fire prompt asynchronously; completion is observed via subscribeEvents
+    void this.runtime.bridge.sendPrompt(sessionId, req).catch(() => {});
+  }
+
+  private async deliverPendingWakeForMember(
+    active: ActiveSwarmSession,
+    memberName: string,
+  ): Promise<boolean> {
+    if (active.disposed) return false;
+    const [roster, posts] = await Promise.all([
+      active.store.readRoster(),
+      active.store.readBoard(),
+    ]);
+    const member = roster.find((m) => m.name === memberName);
+    if (!member || member.state === 'killed' || !member.sessionId) {
+      return false;
+    }
+    if (member.state === 'working') {
+      active.pendingWakeMembers.add(memberName);
+      return false;
+    }
+
+    const cursor = Math.max(
+      member.lastDeliveredSeq ?? 0,
+      member.waitSince ?? 0,
+    );
+    const unseen = posts.filter((p) => p.seq > cursor);
+    const qualifying = unseen.filter((p) => qualifiesForMember(p, member));
+    if (qualifying.length === 0) return false;
+
+    const latestSeq = unseen[unseen.length - 1]!.seq;
+    await active.store.updateRoster((members) => {
+      const m = members.find((x) => x.name === memberName);
+      if (m && m.state !== 'killed') {
+        m.state = 'working';
+        m.lastDeliveredSeq = latestSeq;
+        m.updatedAt = Date.now();
+      }
+    });
+    const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+    this.emitUpdated(active, head, `wake_${memberName}`);
+    await this.sendSessionPrompt(
+      member.sessionId,
+      buildWakePrompt(memberName, unseen),
+    );
+    return true;
+  }
+
+  private scheduleStallWatchdog(active: ActiveSwarmSession): void {
+    if (active.stallTimer) {
+      clearTimeout(active.stallTimer);
+      active.stallTimer = null;
+    }
+    if (active.disposed || this.stallWatchdogMs <= 0) return;
+
+    active.stallTimer = setTimeout(() => {
+      active.stallTimer = null;
+      void this.checkStallAndWakeCoordinator(active);
+    }, this.stallWatchdogMs);
+    active.stallTimer.unref?.();
+  }
+
+  private async checkStallAndWakeCoordinator(
+    active: ActiveSwarmSession,
+  ): Promise<void> {
+    if (active.disposed) return;
+    const [roster, plan, posts] = await Promise.all([
+      active.store.readRoster(),
+      active.store.readPlan(),
+      active.store.readBoard(),
+    ]);
+    const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+    if (head <= active.lastStallWakeHead) return;
+
+    const nonKilled = roster.filter((m) => m.state !== 'killed');
+    const anyWorking = nonKilled.some((m) => m.state === 'working');
+    const anyApproval = nonKilled.some((m) => m.awaitingApproval === true);
+    if (anyWorking || anyApproval) return;
+
+    const hasUnfinished = Object.values(plan?.workItems ?? {}).some(
+      (item) => item.status !== 'done' && item.status !== 'stopped',
+    );
+    if (!hasUnfinished) return;
+
+    const coordinator = roster.find((m) => m.name === SWARM_COORDINATOR_NAME);
+    if (!coordinator?.sessionId) return;
+
+    active.lastStallWakeHead = head;
+    await active.store.updateRoster((members) => {
+      const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
+      if (c) {
+        c.state = 'working';
+        c.updatedAt = Date.now();
+      }
+    });
+    this.emitUpdated(active, head, 'stall_wake_coordinator');
+    await this.sendSessionPrompt(
+      coordinator.sessionId,
+      buildWakePrompt(SWARM_COORDINATOR_NAME, [], true),
+    );
+  }
+
+  async activateSwarm(
+    coordinatorSessionId: string,
+    params: SwarmActivateParams = {},
+  ): Promise<SwarmSnapshotResponse> {
+    const existing = this.getActiveSwarmForSession(coordinatorSessionId);
+    if (existing && !existing.disposed) {
+      if (params.goal?.trim()) {
+        await this.sendSessionPrompt(
+          coordinatorSessionId,
+          buildCoordinatorActivationPrompt(params.goal),
+        );
+      }
+      return existing.store.buildSnapshot({ state: 'live' });
+    }
+
+    let store = await SwarmStore.openLatest(
+      this.runtime.sessionRuntimeBaseDir,
+      coordinatorSessionId,
+      params.swarmId,
+    );
+    if (!store) {
+      const created = await SwarmStore.create({
+        sessionRuntimeBaseDir: this.runtime.sessionRuntimeBaseDir,
+        sessionId: coordinatorSessionId,
+        workspaceCwd: this.runtime.workspaceCwd,
+        title:
+          params.title?.trim() ||
+          params.goal?.replace(/\s+/g, ' ').trim().slice(0, 60),
+        swarmId: params.swarmId,
+      });
+      store = created.store;
+    } else {
+      // Mark previously non-killed workers as stopped on resume until woken
+      await store.updateRoster((members) => {
+        for (const m of members) {
+          if (m.name !== SWARM_COORDINATOR_NAME && m.state !== 'killed') {
+            m.state = 'stopped';
+            m.awaitingApproval = false;
+          }
+          if (m.name === SWARM_COORDINATOR_NAME) {
+            m.sessionId = coordinatorSessionId;
+            m.state = 'waiting';
+          }
+        }
+      });
+    }
+
+    const active: ActiveSwarmSession = {
+      swarmId: store.swarmId,
+      coordinatorSessionId,
+      store,
+      mcpOwners: new Map(),
+      eventStops: new Map(),
+      pendingWakeMembers: new Set(),
+      stallTimer: null,
+      lastStallWakeHead: -1,
+      disposed: false,
+    };
+
+    await this.attachSwarmMcp(
+      active,
+      coordinatorSessionId,
+      SWARM_COORDINATOR_NAME,
+      'coordinator',
+    );
+    this.swarmsById.set(active.swarmId, active);
+    this.swarmIdByCoordinatorSession.set(coordinatorSessionId, active.swarmId);
+    this.watchMemberSession(
+      active,
+      coordinatorSessionId,
+      SWARM_COORDINATOR_NAME,
+    );
+
+    if (params.goal?.trim()) {
+      await store.updateRoster((members) => {
+        const c = members.find((x) => x.name === SWARM_COORDINATOR_NAME);
+        if (c) {
+          c.state = 'working';
+          c.updatedAt = Date.now();
+        }
+      });
+      await this.sendSessionPrompt(
+        coordinatorSessionId,
+        buildCoordinatorActivationPrompt(params.goal),
+      );
+    }
+
+    const snapshot = await store.buildSnapshot({ state: 'live' });
+    this.emitUpdated(active, snapshot.head, 'activated');
+    return snapshot;
+  }
+
+  async stopSwarm(coordinatorSessionId: string): Promise<{ stopped: boolean }> {
+    const active = this.getActiveSwarmForSession(coordinatorSessionId);
+    if (!active) return { stopped: false };
+
+    active.disposed = true;
+    if (active.stallTimer) {
+      clearTimeout(active.stallTimer);
+      active.stallTimer = null;
+    }
+    for (const stop of active.eventStops.values()) {
+      stop.abort();
+    }
+    active.eventStops.clear();
+
+    const roster = await active.store.readRoster();
+    for (const member of roster) {
+      if (member.sessionId) {
+        await this.detachSwarmMcp(active, member.sessionId);
+        if (
+          member.name !== SWARM_COORDINATOR_NAME &&
+          member.state !== 'killed'
+        ) {
+          await this.runtime.bridge
+            .cancelSession(member.sessionId)
+            .catch(() => {});
+          await this.runtime.bridge
+            .closeSession(member.sessionId)
+            .catch(() => {});
+        }
+      }
+    }
+
+    await active.store.updateRoster((members) => {
+      for (const m of members) {
+        if (m.state !== 'killed') {
+          m.state = 'stopped';
+          m.awaitingApproval = false;
+          m.updatedAt = Date.now();
+        }
+      }
+    });
+
+    this.swarmsById.delete(active.swarmId);
+    this.swarmIdByCoordinatorSession.delete(coordinatorSessionId);
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'stopped',
+    );
+    return { stopped: true };
+  }
+
+  async getSnapshot(
+    sessionId: string,
+    options: SwarmReadSnapshotOptions = {},
+  ): Promise<SwarmSnapshotResponse> {
+    const active = this.getActiveSwarmForSession(sessionId);
+    if (active && !active.disposed) {
+      return active.store.buildSnapshot({ ...options, state: 'live' });
+    }
+    return SwarmStore.readPersistedSnapshot(
+      this.runtime.sessionRuntimeBaseDir,
+      sessionId,
+      { ...options, state: 'persisted' },
+    );
+  }
+
+  async addWorkers(
+    swarmId: string,
+    callerName: string,
+    params: SwarmAddParams,
+  ): Promise<{
+    swarmId: string;
+    title: string;
+    head: number;
+    added: Array<{ name: string; sessionId?: string; worktreeBranch?: string }>;
+    briefPosts: SwarmBoardMessage[];
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const meta = await active.store.readMeta();
+    if (!meta) throw new Error(`Swarm "${swarmId}" metadata is missing.`);
+
+    const targets: Array<{ name: string; brief: string }> = [];
+    if (params.tasks && params.tasks.length > 0) {
+      params.tasks.forEach((slice, idx) => {
+        const memberName = `${params.name}-${idx + 1}`;
+        validateSwarmMemberName(memberName);
+        targets.push({
+          name: memberName,
+          brief: `${params.brief}\n\nAssigned slice:\n${slice}`,
+        });
+      });
+    } else if (params.n && params.n > 1) {
+      for (let i = 1; i <= params.n; i++) {
+        const memberName = `${params.name}-${i}`;
+        validateSwarmMemberName(memberName);
+        targets.push({ name: memberName, brief: params.brief });
+      }
+    } else {
+      validateSwarmMemberName(params.name);
+      targets.push({ name: params.name, brief: params.brief });
+    }
+
+    const roster = await active.store.readRoster();
+    const existingNames = new Set(roster.map((m) => m.name));
+    for (const t of targets) {
+      if (existingNames.has(t.name)) {
+        throw new Error(`Swarm member "${t.name}" already exists.`);
+      }
+    }
+    const liveWorkerCount = roster.filter(
+      (m) => m.name !== SWARM_COORDINATOR_NAME && m.state !== 'killed',
+    ).length;
+    if (liveWorkerCount + targets.length > SWARM_MAX_LIVE_WORKERS) {
+      throw new Error(
+        `Adding ${targets.length} worker(s) would exceed the active worker limit (${SWARM_MAX_LIVE_WORKERS}; currently ${liveWorkerCount} active).`,
+      );
+    }
+
+    const workspaceMode: SwarmWorkspaceMode = params.workspace ?? 'inherit';
+    const role: Exclude<SwarmMemberRole, 'coordinator'> =
+      params.role ?? 'worker';
+
+    const added: Array<{
+      name: string;
+      sessionId?: string;
+      worktreeBranch?: string;
+    }> = [];
+    const briefPosts: SwarmBoardMessage[] = [];
+    let head = 0;
+
+    for (const target of targets) {
+      let workerCwd = this.runtime.workspaceCwd;
+      let worktreePath: string | undefined;
+      let worktreeBranch: string | undefined;
+
+      if (workspaceMode === 'share' || workspaceMode === 'branch') {
+        worktreePath = path.join(
+          this.runtime.sessionRuntimeBaseDir,
+          'swarm-worktrees',
+          active.swarmId,
+          target.name,
+        );
+        worktreeBranch = `swarm/${active.swarmId}/${target.name}`;
+        await this.worktreeOps.createWorktree({
+          workspaceCwd: this.runtime.workspaceCwd,
+          worktreePath,
+          branchName: worktreeBranch,
+        });
+        workerCwd = worktreePath;
+      }
+
+      const spawned = await this.runtime.bridge.spawnOrAttach({
+        workspaceCwd: workerCwd,
+        sessionScope: 'thread',
+        ...(params.model ? { modelServiceId: params.model } : {}),
+      });
+
+      const workerSessionId = spawned.sessionId;
+      await this.attachSwarmMcp(active, workerSessionId, target.name, role);
+
+      const now = Date.now();
+      const record: SwarmMemberRecord = {
+        name: target.name,
+        role,
+        addedBy: callerName,
+        agentId: workerSessionId,
+        conversationId: workerSessionId,
+        state: 'working',
+        ...(params.model ? { model: params.model } : {}),
+        workspaceMode,
+        workspacePath: workerCwd,
+        ...(worktreePath ? { worktreePath } : {}),
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+        sessionId: workerSessionId,
+        createdAt: now,
+        updatedAt: now,
+        waitMentionsOnly: true,
+        mentionsOnly: true,
+        postsCount: 0,
+        lastPostSeq: 0,
+        lastReadSeq: 0,
+        lastNudgedSeq: 0,
+        lastDeliveredSeq: 0,
+      };
+      await active.store.updateRoster((members) => {
+        members.push(record);
+      });
+
+      const postResult = await active.store.appendPost({
+        agent: callerName,
+        text: `@${target.name}\n${target.brief}`,
+        kind: 'brief',
+      });
+      head = postResult.head;
+      briefPosts.push(postResult.post);
+
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === target.name);
+        if (m) m.lastDeliveredSeq = postResult.post.seq;
+      });
+
+      this.watchMemberSession(active, workerSessionId, target.name);
+      await this.sendSessionPrompt(
+        workerSessionId,
+        buildWorkerBriefPrompt(target.name, postResult.post, worktreePath),
+      );
+
+      added.push({
+        name: target.name,
+        sessionId: workerSessionId,
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+      });
+    }
+
+    this.emitUpdated(active, head, 'workers_added');
+    return {
+      swarmId: active.swarmId,
+      title: meta.title,
+      head,
+      added,
+      briefPosts,
+    };
+  }
+
+  async getStatus(
+    swarmId: string,
+    _callerName: string,
+  ): Promise<{
+    swarmId: string;
+    title: string;
+    head: number;
+    members: SwarmMemberStatusEntry[];
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const [meta, roster, posts] = await Promise.all([
+      active.store.readMeta(),
+      active.store.readRoster(),
+      active.store.readBoard(),
+    ]);
+    if (!meta) throw new Error(`Swarm "${swarmId}" metadata is missing.`);
+    const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+
+    const members: SwarmMemberStatusEntry[] = roster.map((m) => {
+      const seen = Math.max(m.lastDeliveredSeq ?? 0, m.waitSince ?? 0);
+      const unread = posts.filter(
+        (p) => p.seq > seen && qualifiesForMember(p, m),
+      ).length;
+      return {
+        name: m.name,
+        role: m.role,
+        state: m.state,
+        ...(m.addedBy ? { addedBy: m.addedBy } : {}),
+        ...(m.model ? { model: m.model } : {}),
+        workspaceMode: m.workspaceMode,
+        ...(m.worktreePath ? { worktreePath: m.worktreePath } : {}),
+        ...(m.worktreeBranch ? { worktreeBranch: m.worktreeBranch } : {}),
+        ...(m.sessionId ? { sessionId: m.sessionId } : {}),
+        ...(m.awaitingApproval !== undefined
+          ? { awaitingApproval: m.awaitingApproval }
+          : {}),
+        ...(m.activity ? { activity: m.activity } : {}),
+        postsCount: m.postsCount,
+        unread,
+        ...(m.waitSince !== undefined ? { waitSince: m.waitSince } : {}),
+        ...(m.mentionsOnly !== undefined
+          ? { mentionsOnly: m.mentionsOnly }
+          : {}),
+        ...(m.waitingOn ? { waitingOn: m.waitingOn } : {}),
+      };
+    });
+
+    return { swarmId: meta.swarmId, title: meta.title, head, members };
+  }
+
+  async listModels(
+    swarmId: string,
+    _all?: boolean,
+  ): Promise<{
+    currentModel: string;
+    models: Array<{
+      id: string;
+      label?: string;
+      provider?: string;
+      isCurrent?: boolean;
+    }>;
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const summary = this.runtime.bridge.getSessionSummary(
+      active.coordinatorSessionId,
+    );
+    const currentModel = (summary as { modelId?: string }).modelId ?? 'default';
+    return {
+      currentModel,
+      models: [{ id: currentModel, isCurrent: true }],
+    };
+  }
+
+  async switchModel(
+    swarmId: string,
+    callerName: string,
+    params: { name: string; model: string; reason?: string },
+  ): Promise<{
+    switched: Array<{
+      name: string;
+      previousModel?: string;
+      newModel: string;
+      state: string;
+    }>;
+    skipped: Array<{ name: string; reason: string }>;
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const roster = await active.store.readRoster();
+
+    const matched = roster.filter((m) => {
+      if (m.name === SWARM_COORDINATOR_NAME || m.state === 'killed') {
+        return false;
+      }
+      if (params.name === 'all') return true;
+      if (params.name.endsWith('-*')) {
+        return m.name.startsWith(params.name.slice(0, -1));
+      }
+      return m.name === params.name || m.name.startsWith(`${params.name}-`);
+    });
+
+    if (matched.length === 0) {
+      throw new Error(`No active worker matched "${params.name}".`);
+    }
+
+    const switched: Array<{
+      name: string;
+      previousModel?: string;
+      newModel: string;
+      state: string;
+    }> = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+
+    for (const member of matched) {
+      if (
+        callerName !== SWARM_COORDINATOR_NAME &&
+        member.name !== callerName &&
+        member.addedBy !== callerName
+      ) {
+        skipped.push({
+          name: member.name,
+          reason:
+            'Workers may only switch their own model or helpers they added.',
+        });
+        continue;
+      }
+      if (member.state === 'working') {
+        skipped.push({
+          name: member.name,
+          reason:
+            'Currently working; switch models only while waiting or stopped.',
+        });
+        continue;
+      }
+
+      if (member.sessionId) {
+        await this.runtime.bridge.setSessionModel(member.sessionId, {
+          sessionId: member.sessionId,
+          modelId: params.model,
+        });
+      }
+
+      const previousModel = member.model;
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === member.name);
+        if (m) {
+          m.model = params.model;
+          m.updatedAt = Date.now();
+        }
+      });
+
+      switched.push({
+        name: member.name,
+        ...(previousModel ? { previousModel } : {}),
+        newModel: params.model,
+        state: member.state,
+      });
+    }
+
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'model_switched',
+    );
+    return { switched, skipped };
+  }
+
+  async killWorker(
+    swarmId: string,
+    callerName: string,
+    name: string,
+  ): Promise<{
+    name: string;
+    worktreeRemoved?: boolean;
+    worktreeError?: string;
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    if (name === SWARM_COORDINATOR_NAME) {
+      throw new Error('Cannot kill the coordinator.');
+    }
+    const roster = await active.store.readRoster();
+    const member = roster.find((m) => m.name === name);
+    if (!member) {
+      throw new Error(`Unknown swarm member "${name}".`);
+    }
+    if (
+      callerName !== SWARM_COORDINATOR_NAME &&
+      member.addedBy !== callerName
+    ) {
+      throw new Error(`Worker "${callerName}" may only kill helpers it added.`);
+    }
+
+    if (member.sessionId) {
+      active.eventStops.get(member.sessionId)?.abort();
+      active.eventStops.delete(member.sessionId);
+      await this.detachSwarmMcp(active, member.sessionId);
+      await this.runtime.bridge.cancelSession(member.sessionId).catch(() => {});
+      await this.runtime.bridge.closeSession(member.sessionId).catch(() => {});
+    }
+
+    let worktreeRemoved: boolean | undefined;
+    let worktreeError: string | undefined;
+    if (member.worktreePath) {
+      try {
+        await this.worktreeOps.removeWorktree({
+          workspaceCwd: this.runtime.workspaceCwd,
+          worktreePath: member.worktreePath,
+          branchName: member.worktreeBranch,
+        });
+        worktreeRemoved = true;
+      } catch (err) {
+        worktreeRemoved = false;
+        worktreeError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    await active.store.updateRoster((members) => {
+      const m = members.find((x) => x.name === name);
+      if (m) {
+        m.state = 'killed';
+        m.awaitingApproval = false;
+        m.killedAt = Date.now();
+        m.updatedAt = Date.now();
+      }
+    });
+
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'worker_killed',
+    );
+    return {
+      name,
+      ...(worktreeRemoved !== undefined ? { worktreeRemoved } : {}),
+      ...(worktreeError ? { worktreeError } : {}),
+    };
+  }
+
+  async setTitle(
+    swarmId: string,
+    callerName: string,
+    title: string,
+  ): Promise<{ swarmId: string; title: string }> {
+    const active = this.getActiveOrThrow(swarmId);
+    if (callerName !== SWARM_COORDINATOR_NAME) {
+      throw new Error('Only the coordinator can set the swarm title.');
+    }
+    const meta = await active.store.readMeta();
+    if (!meta) throw new Error(`Swarm "${swarmId}" metadata is missing.`);
+    const cleaned = title.replace(/\s+/g, ' ').trim().slice(0, 80);
+    await active.store.writeMeta({ ...meta, title: cleaned });
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'title_updated',
+    );
+    return { swarmId, title: cleaned };
+  }
+
+  async postMessage(
+    swarmId: string,
+    callerName: string,
+    params: SwarmPostMessageParams,
+  ): Promise<{
+    seq: number;
+    head: number;
+    mentions: string[];
+    all: boolean;
+    deduplicated: boolean;
+    warnings?: string[];
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const { post, head, deduplicated } = await active.store.appendPost({
+      agent: callerName,
+      text: params.text,
+      requestId: params.requestId,
+      waitingOn: params.waitingOn,
+    });
+
+    const roster = await active.store.readRoster();
+    const knownNames = new Set(roster.map((m) => m.name));
+    const warnings: string[] = [];
+    for (const mentioned of post.mentions) {
+      if (!knownNames.has(mentioned)) {
+        warnings.push(`Unknown member @${mentioned}`);
+      } else {
+        const target = roster.find((m) => m.name === mentioned);
+        if (target?.state === 'killed') {
+          warnings.push(`Member @${mentioned} is permanently killed`);
+        }
+      }
+    }
+
+    if (!deduplicated) {
+      this.emitUpdated(active, head, 'post_added');
+      // Wake every qualifying peer
+      for (const member of roster) {
+        if (member.name === callerName || member.state === 'killed') continue;
+        if (!qualifiesForMember(post, member)) continue;
+        await this.deliverPendingWakeForMember(active, member.name);
+      }
+      this.scheduleStallWatchdog(active);
+    }
+
+    return {
+      seq: post.seq,
+      head,
+      mentions: post.mentions,
+      all: post.all,
+      deduplicated,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  }
+
+  async postMessageForSession(
+    sessionId: string,
+    params: SwarmPostMessageParams,
+  ): Promise<{
+    seq: number;
+    head: number;
+    mentions: string[];
+    all: boolean;
+    deduplicated: boolean;
+    warnings?: string[];
+  }> {
+    const active = this.getActiveSwarmForSession(sessionId);
+    if (!active || active.disposed) {
+      throw new Error('No active Swarm for this session.');
+    }
+    return this.postMessage(active.swarmId, SWARM_COORDINATOR_NAME, params);
+  }
+
+  async sendDirectMessageForSession(
+    sessionId: string,
+    params: SwarmDirectMessageParams,
+  ): Promise<{ memberName: string; workerSessionId: string }> {
+    const active = this.getActiveSwarmForSession(sessionId);
+    if (!active || active.disposed) {
+      throw new Error('No active Swarm for this session.');
+    }
+    const targetName = params.memberName.trim();
+    if (!targetName || targetName === SWARM_COORDINATOR_NAME) {
+      throw new Error(
+        'Direct messages must target a non-coordinator Swarm worker.',
+      );
+    }
+    const text = params.text.trim();
+    if (!text) {
+      throw new Error('Direct message text must be non-empty.');
+    }
+    const roster = await active.store.readRoster();
+    const member = roster.find((m) => m.name === targetName);
+    if (!member) {
+      throw new Error(`Unknown swarm member "${targetName}".`);
+    }
+    if (member.state === 'killed') {
+      throw new Error(
+        `Cannot send direct message to killed worker "${targetName}".`,
+      );
+    }
+    if (!member.sessionId) {
+      throw new Error(`Worker "${targetName}" has no active daemon session.`);
+    }
+
+    await active.store.updateRoster((members) => {
+      const m = members.find((x) => x.name === targetName);
+      if (m && m.state !== 'killed') {
+        m.state = 'working';
+        m.updatedAt = Date.now();
+      }
+    });
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'direct_message_sent',
+    );
+    await this.sendSessionPrompt(member.sessionId, text);
+    return { memberName: targetName, workerSessionId: member.sessionId };
+  }
+
+  async readBoard(
+    swarmId: string,
+    callerName: string,
+    params: SwarmReadBoardParams,
+  ): Promise<{ head: number; messages: SwarmBoardMessage[] }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const allPosts = await active.store.readBoard();
+    const head = allPosts.length > 0 ? allPosts[allPosts.length - 1]!.seq : 0;
+
+    let messages: SwarmBoardMessage[];
+    if (params.seqs && params.seqs.length > 0) {
+      const wanted = new Set(params.seqs);
+      messages = allPosts.filter((p) => wanted.has(p.seq));
+    } else {
+      const limit = Math.min(100, Math.max(1, params.limit ?? 20));
+      if (params.since !== undefined) {
+        messages = allPosts
+          .filter((p) => p.seq > params.since!)
+          .slice(0, limit);
+      } else {
+        messages = allPosts.slice(-limit);
+      }
+    }
+
+    if (messages.length > 0) {
+      const maxRead = messages[messages.length - 1]!.seq;
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === callerName);
+        if (m) {
+          m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, maxRead);
+          m.lastReadSeq = Math.max(m.lastReadSeq ?? 0, maxRead);
+        }
+      });
+    }
+
+    return { head, messages };
+  }
+
+  async wait(
+    swarmId: string,
+    callerName: string,
+    params: SwarmWaitParams,
+  ): Promise<{
+    parked: boolean;
+    head: number;
+    waitSince: number;
+    mentionsOnly: boolean;
+    messages: SwarmBoardMessage[];
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    const [roster, posts] = await Promise.all([
+      active.store.readRoster(),
+      active.store.readBoard(),
+    ]);
+    const head = posts.length > 0 ? posts[posts.length - 1]!.seq : 0;
+    const member = roster.find((m) => m.name === callerName);
+    if (!member) {
+      throw new Error(`Unknown swarm member "${callerName}".`);
+    }
+
+    const waitSince = params.since ?? member.lastDeliveredSeq ?? head;
+    const mentionsOnly = params.mentionsOnly ?? true;
+    const probeMember: SwarmMemberRecord = {
+      ...member,
+      waitSince,
+      mentionsOnly,
+    };
+
+    const unseen = posts.filter((p) => p.seq > waitSince);
+    const qualifying = unseen.filter((p) => qualifiesForMember(p, probeMember));
+
+    if (qualifying.length > 0) {
+      const latestSeq = unseen[unseen.length - 1]!.seq;
+      await active.store.updateRoster((members) => {
+        const m = members.find((x) => x.name === callerName);
+        if (m) {
+          m.lastDeliveredSeq = Math.max(m.lastDeliveredSeq ?? 0, latestSeq);
+          m.lastReadSeq = Math.max(m.lastReadSeq ?? 0, latestSeq);
+          m.waitSince = latestSeq;
+          m.waitMentionsOnly = mentionsOnly;
+          m.mentionsOnly = mentionsOnly;
+          if (params.waitingOn) m.waitingOn = [...params.waitingOn];
+        }
+      });
+      return {
+        parked: false,
+        head,
+        waitSince,
+        mentionsOnly,
+        messages: unseen,
+      };
+    }
+
+    await active.store.updateRoster((members) => {
+      const m = members.find((x) => x.name === callerName);
+      if (m && m.state !== 'killed') {
+        m.waitSince = waitSince;
+        m.waitMentionsOnly = mentionsOnly;
+        m.mentionsOnly = mentionsOnly;
+        m.waitingOn = params.waitingOn ? [...params.waitingOn] : undefined;
+        m.updatedAt = Date.now();
+      }
+    });
+    this.emitUpdated(active, head, `park_${callerName}`);
+    this.scheduleStallWatchdog(active);
+
+    return {
+      parked: true,
+      head,
+      waitSince,
+      mentionsOnly,
+      messages: [],
+    };
+  }
+
+  async updatePlan(
+    swarmId: string,
+    callerName: string,
+    patch: SwarmPlanPatch,
+  ): Promise<{
+    revision: number;
+    doneWorkItems: number;
+    totalWorkItems: number;
+    threadsCount: number;
+  }> {
+    const active = this.getActiveOrThrow(swarmId);
+    if (callerName !== SWARM_COORDINATOR_NAME) {
+      throw new Error('Only the coordinator can update the swarm plan.');
+    }
+    const plan = await active.store.updatePlan(patch);
+    const posts = await active.store.readBoard();
+    this.emitUpdated(
+      active,
+      posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
+      'plan_updated',
+    );
+    const allItems = Object.values(plan.workItems);
+    return {
+      revision: plan.revision,
+      doneWorkItems: allItems.filter((w) => w.status === 'done').length,
+      totalWorkItems: allItems.length,
+      threadsCount: plan.threads.length,
+    };
+  }
+
+  async dispose(): Promise<void> {
+    const coordinatorIds = [...this.swarmIdByCoordinatorSession.keys()];
+    for (const id of coordinatorIds) {
+      await this.stopSwarm(id).catch(() => {});
+    }
+    this.listeners.clear();
+  }
+}
+
+const orchestratorsByRuntime = new WeakMap<
+  WorkspaceRuntime,
+  SwarmOrchestrator
+>();
+
+export function getSwarmOrchestrator(
+  runtime: WorkspaceRuntime,
+): SwarmOrchestrator {
+  let orchestrator = orchestratorsByRuntime.get(runtime);
+  if (!orchestrator) {
+    orchestrator = new SwarmOrchestrator(runtime);
+    orchestratorsByRuntime.set(runtime, orchestrator);
+    runtime.generationGuard?.onClose?.(() => {
+      void orchestrator!.dispose();
+    });
+  }
+  return orchestrator;
+}

@@ -1,0 +1,106 @@
+# Daemon-First Swarm 编排设计（`packages/serve` + 会话级第一方 MCP）
+
+> English version: [2026-12-26-daemon-swarm-orchestration.md](./2026-12-26-daemon-swarm-orchestration.md)
+
+## 1. 背景与架构约束
+
+Swarm 编排围绕有序公共消息板（`#1..#head`）、结构化工作计划（`plan.json`）与隔离 Git worktree，协同一个 **Coordinator** 会话与多个持久化 **Worker** 会话完成并行任务。
+
+结合 Qwen Code 向新 `packages/harness`（`qodercli`）内核与 `packages/qwen` 产品壳迁移的节奏，新版 Swarm 必须满足三条硬约束：
+
+1. **零改动 `packages/harness`（`qodercli`）**——不修改 harness 内核、默认工具注册表或 CLI 评测基线。
+2. **不新增 `core` 内置工具**——不在 `packages/core` 中新增静态内置工具（不触碰 `ToolNames`、权限别名表、Java managed-agent 镜像、工具预算测试以及 CLI 弹窗/快捷键穷举表）。
+3. **Daemon 优先、按会话显式激活**——Swarm 作为 `qwen serve`（`packages/serve`）的一等多会话编排能力实现；未激活 Swarm 的普通会话零工具注入、零额外 token、零后台定时器开销。
+
+## 2. 核心架构
+
+不再在 `packages/core` 里手写一套微型 daemon，而是把 Swarm 控制面直接放进 `packages/serve`，复用 daemon 现有的多会话、worktree、权限审批与会话级第一方 MCP 基础设施：
+
+```text
+Web Shell / SDK 客户端
+  │  GET  /session/:id/swarm
+  │  POST /session/:id/swarm/{activate,stop,post,direct}
+  │  GET  /session/:id/swarm/events (SSE)
+  ▼
+packages/serve/src/swarm/
+  ├── SwarmStore          （board.jsonl、plan.json、roster.json、@mention 解析）
+  ├── SwarmOrchestrator   （Worker ACP 会话、worktree、双向唤醒、停滞看门狗）
+  └── SwarmMcpServer      （进程内 JSON-RPC 2.0 MCP 处理器，强绑定角色与成员身份）
+        │
+        │  runtime.clientMcpSenderRegistry.setSession('swarm', sessionId, ..., { firstParty: true })
+        │  runtime.bridge.addSessionRuntimeMcpServer(sessionId, 'swarm', { type: 'sdk', __clientMcpOverWs: true }, ..., { firstParty: true })
+        ▼
+ACP 子进程（0.x CLI 或 packages/qwen + packages/harness —— 协议完全一致）
+  ├── Coordinator 会话（5 个 MCP 工具：swarm, swarm_plan, post_message, read_board, swarm_wait）
+  └── Worker 会话     （4 个 MCP 工具：swarm, post_message, read_board, swarm_wait）
+```
+
+### 为什么选择进程内会话级第一方 MCP？
+
+`packages/serve` 与 `packages/acp-bridge` 已经内置了 `ClientMcpSenderRegistry.setSession(..., { firstParty: true })` 与 `bridge.addSessionRuntimeMcpServer(..., { firstParty: true })`（现有 `channel_loop` 即基于该通道）。直接复用这条通道可以同时获得：
+
+- **零额外子进程、零额外 HTTP 端口**——MCP JSON-RPC 帧直接复用现有 ACP 控制通道（`qwen/control/client_mcp/message`）。
+- **Daemon 侧强绑定身份与角色隔离**——每个会话的 MCP 绑定在 daemon 内存中锁定 `{ swarmId, memberName, role, sessionId }`。Worker 仅能看到 4 个工具（看不到 `swarm_plan`），无法在 `post_message` 中伪造其他成员身份，且 `firstParty: true` 防止外部连接覆盖或劫持。
+- **跨两代 CLI 无缝兼容**——同一套 `packages/serve` 实现同时兼容 0.x ACP 子进程与后续 `packages/qwen`（`packages/harness`）ACP 子进程；未来如需无前缀原生工具名，可在 `packages/qwen` 叠加极薄的 `AppPlugin` 经 `extMethod` 转发，无需改动 daemon 核心或 Web Shell。
+
+## 3. 数据模型与持久化
+
+Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir` 内：
+
+```text
+<sessionRuntimeBaseDir>/swarms/<coordinatorSessionId>/
+  ├── active.json            # 指向当前活跃 swarmId，用于冷读与恢复
+  └── <swarmId>/
+      ├── meta.json          # swarmId、sessionId、title、createdAt、updatedAt、workspaceCwd
+      ├── roster.json        # 成员记录（name、role、state、sessionId、model、worktree*、游标）
+      ├── board.jsonl        # 追加式有序公告板（#1..#head），支持 requestId 幂等去重
+      └── plan.json          # 带版本号的目标、工作流分组与任务项（区分提交态与验证态）
+```
+
+### 关键不变量
+
+- **规范成员名**：匹配 `/^[a-z0-9][a-z0-9-_]{0,23}$/`；禁止 `'all'`、`'coordinator'`、`'coordinator-*'` 及 `Object.prototype` 保留键（如 `toString`、`constructor`、`__proto__`）。
+- **活跃 Worker 上限**：每个 Swarm 默认最多 `8` 个非 `killed` Worker（不含 `coordinator`）。
+- **工作区隔离模式**：
+  - `inherit`（默认）：共享工作区根目录（`runtime.workspaceCwd`），适合只读调研与验证角色。
+  - `share` / `branch`：在 `<sessionRuntimeBaseDir>/swarm-worktrees/<swarmId>/<memberName>` 下创建独立 Git worktree 与分支 `swarm/<swarmId>/<memberName>`；非 Git 仓库直接返回明确错误。
+- **提交态与验证态分离**：`plan.json` 的工作项分别记录 `submissionState`（`not_submitted | submitted | rejected`）与 `verificationState`（`unverified | pending | in_progress | passed | failed`）。
+
+## 4. 零 Token 休眠与双向唤醒
+
+- `swarm_wait(since?, mentions_only?, waiting_on?)` **严格非阻塞**：
+  - 若已有未读的命中消息（`seq > waitSince`），立即返回这些消息。
+  - 否则记录延迟休眠意图并立即返回，让本轮 turn 正常结束，闲置期间零 token 消耗。
+- 当 `post_message` 向 `board.jsonl` 追加 `#seq` 时：
+  - `SwarmOrchestrator` 评估除发帖者外的所有未终止成员。
+  - 满足 `post.all === true`、`post.mentions` 包含该成员名，或该成员设置了 `mentionsOnly === false` 即命中唤醒。
+  - 目标处于 `waiting` 或 `stopped` 时，`SwarmOrchestrator` 通过 `runtime.bridge.sendPrompt(member.sessionId, ...)` 投递精简唤醒提示。
+  - 目标处于 `working` 时，延迟至其当前 turn 结束（监听 `subscribeEvents` 的 `turn_complete`）后再补发未读消息，避免并发双唤醒。
+- **停滞看门狗**：当无 Worker 处于 `working`、无成员处于 `awaitingApproval` 且 `plan.json` 仍有未完成项时，对同一 board head 至多唤醒一次 `coordinator`。
+
+## 5. Daemon 路由归属与失败语义
+
+所有 HTTP/SSE 路由位于 `packages/serve/src/routes/session-swarm.ts`（在 `server.ts` 挂载，不增加 `routes/session.ts` 行数），归属均为 **live-session-owner / persisted-workspace 作用域**：
+
+| 方法与路径                         | 作用域                      | 鉴权与变更门控                                               | 行为与失败语义                                                                                                                                                                                 |
+| ---------------------------------- | --------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /session/:id/swarm`           | 活跃会话归属 / 持久化工作区 | 全局 Bearer 鉴权 + 受信任工作区                              | 返回实时或持久化 `SwarmSnapshotResponse`（支持 `?sinceSeq`、`?limit`、`?includePlan`）；无 Swarm 时返回 `{ state: 'not_found' }`；未知/未信任/已移除工作区严格 fail-closed，绝不回退主工作区。 |
+| `POST /session/:id/swarm/activate` | 活跃会话归属                | 全局 Bearer 鉴权 + `mutate({ strict: true })` + 受信任工作区 | 为 `:id` 创建或恢复 Swarm，挂载第一方 `'swarm'` 运行时 MCP，并可选派发初始目标 prompt。                                                                                                        |
+| `POST /session/:id/swarm/stop`     | 活跃会话归属                | 全局 Bearer 鉴权 + `mutate({ strict: true })` + 受信任工作区 | 停止所有活跃 Worker，卸载 `'swarm'` MCP 绑定并清理定时器与订阅。                                                                                                                               |
+| `POST /session/:id/swarm/post`     | 活跃会话归属                | 全局 Bearer 鉴权 + `mutate({ strict: true })` + 受信任工作区 | 以 `coordinator` 身份向公共板面发帖并触发命中唤醒。                                                                                                                                            |
+| `POST /session/:id/swarm/direct`   | 活跃会话归属                | 全局 Bearer 鉴权 + `mutate({ strict: true })` + 受信任工作区 | 向未终止的指定 Worker 会话发送私信（不写入 `board.jsonl`）。                                                                                                                                   |
+| `GET /session/:id/swarm/events`    | 活跃会话归属                | 全局 Bearer 鉴权 + 受信任工作区 + SSE 配额控制               | 通过 SSE 实时推送 `swarm_updated` 事件。                                                                                                                                                       |
+
+## 6. SDK 与 Web Shell 集成
+
+- **`packages/sdk-typescript`**：导出强类型 Swarm 快照/操作类型，并在 `DaemonClient` 提供 `getSessionSwarm`、`activateSessionSwarm`、`stopSessionSwarm`、`postSessionSwarmMessage`、`sendSessionSwarmDirectMessage`。
+- **`packages/web-shell`**：复用已重构并通过 Playwright 视觉/可访问性验收的 Swarm 面板（`Overview`、`Board`、`Members`、`Graph`、`Replay` 标签页，含 WCAG AA 对比度与 `24×24px` 独立控件热区），直接对接新 daemon 路由并支持启动/停止/公共发帖/私信交互。
+
+## 7. 约束与后续演进
+
+- **本次不纳入范围**：
+  - 单机非 daemon CLI TUI（`SwarmBoardView` / `SwarmStatusLine` / 内置 `/swarm` CLI 命令）——有意排除以保证 `packages/core`、`packages/cli` 与 `packages/harness` 零侵入。
+  - `packages/qwen` 薄 `AppPlugin` 代理——待新 CLI 全面替代 0.x 且需要无前缀工具名或原生命令时再按需叠加。
+- **验收标准**：
+  1. `git diff origin/main` 对 `packages/harness/`、`packages/core/`、`packages/cli/`、`packages/managed-agent-server/`、`packages/settings/` 与 `packages/vscode-ide-companion/` 的改动均为 0 文件。
+  2. 单元测试覆盖 `SwarmStore`、`SwarmMcpServer`（角色隔离、防身份伪造、非阻塞等待、原型键与 coordinator 切模型护栏）、`SwarmOrchestrator`（激活、Worker 创建/worktree/终止、双向唤醒、私信、停止清理）、HTTP 路由（工作区/会话隔离 fail-closed）以及 Web Shell `SwarmPanel`。

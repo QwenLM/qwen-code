@@ -49,6 +49,7 @@ export type DaemonUiEventType =
   | 'session.metadata.changed'
   | 'session.artifact.changed'
   | 'session.source.changed'
+  | 'session.swarm.updated'
   | 'session.sub_session_task.changed'
   | 'session.approval_mode.changed'
   | 'session.available_commands'
@@ -553,6 +554,14 @@ export interface DaemonUiSessionSourceChangedEvent extends DaemonUiEventBase {
   revision: number;
 }
 
+export interface DaemonUiSessionSwarmUpdatedEvent extends DaemonUiEventBase {
+  type: 'session.swarm.updated';
+  sessionId: string;
+  swarmId: string;
+  head: number;
+  revision: number;
+}
+
 export interface DaemonUiSessionArtifactChangedEvent extends DaemonUiEventBase {
   type: 'session.artifact.changed';
   sessionId: string;
@@ -878,6 +887,7 @@ export type DaemonUiEvent =
   | DaemonUiSessionArtifactChangedEvent
   | DaemonUiSessionSubSessionTaskChangedEvent
   | DaemonUiSessionSourceChangedEvent
+  | DaemonUiSessionSwarmUpdatedEvent
   | DaemonUiSessionApprovalModeChangedEvent
   | DaemonUiSessionAvailableCommandsEvent
   | DaemonUiStateResyncRequiredEvent

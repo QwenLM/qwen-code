@@ -1,0 +1,195 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type DaemonSessionSwarmLifecycleState =
+  | 'live'
+  | 'persisted'
+  | 'not_found';
+
+export type DaemonSessionSwarmMemberRole =
+  | 'coordinator'
+  | 'worker'
+  | 'verifier'
+  | 'monitor';
+
+export type DaemonSessionSwarmMemberState =
+  | 'working'
+  | 'waiting'
+  | 'stopped'
+  | 'killed';
+
+export type DaemonSessionSwarmWorkspaceMode = 'inherit' | 'share' | 'branch';
+
+export type DaemonSessionSwarmSubmissionState =
+  | 'not_submitted'
+  | 'submitted'
+  | 'rejected';
+
+export type DaemonSessionSwarmVerificationState =
+  | 'unverified'
+  | 'pending'
+  | 'in_progress'
+  | 'passed'
+  | 'failed';
+
+export type DaemonSessionSwarmWorkItemStatus =
+  | 'queued'
+  | 'running'
+  | 'blocked'
+  | 'done'
+  | 'stopped';
+
+export interface DaemonSessionSwarmBoardMessage {
+  seq: number;
+  agent: string;
+  text: string;
+  mentions: string[];
+  all: boolean;
+  refs: number[];
+  kind?: 'brief' | 'post' | 'system';
+  requestId?: string;
+  ts: number;
+}
+
+export interface DaemonSessionSwarmMember {
+  name: string;
+  role: DaemonSessionSwarmMemberRole;
+  addedBy: string;
+  agentId: string;
+  conversationId?: string;
+  transcriptPath?: string;
+  color?: string;
+  model?: string;
+  workspaceMode: DaemonSessionSwarmWorkspaceMode;
+  workspacePath: string;
+  worktreeBranch?: string;
+  state: DaemonSessionSwarmMemberState;
+  activity?: string;
+  awaitingApproval?: boolean;
+  waitingOn?: string[];
+  postsCount: number;
+  lastPostSeq: number;
+  lastReadSeq: number;
+  lastNudgedSeq: number;
+  waitSince?: number;
+  waitMentionsOnly?: boolean;
+  createdAt: number;
+  killedAt?: number;
+}
+
+export interface DaemonSessionSwarmWorkItem {
+  id: string;
+  title: string;
+  description?: string;
+  owners: string[];
+  status: DaemonSessionSwarmWorkItemStatus;
+  submissionState?: DaemonSessionSwarmSubmissionState;
+  verificationState?: DaemonSessionSwarmVerificationState;
+  blockedReason?: string;
+  updatedAt: number;
+}
+
+export interface DaemonSessionSwarmThreadGroup {
+  id: string;
+  title: string;
+  description?: string;
+  workItemIds: string[];
+}
+
+export interface DaemonSessionSwarmPlan {
+  schemaVersion: 1;
+  goal: string;
+  goalSummary?: string;
+  threads: DaemonSessionSwarmThreadGroup[];
+  workItems: Record<string, DaemonSessionSwarmWorkItem>;
+  updatedAt: number;
+}
+
+export interface DaemonSessionSwarmSummary {
+  swarmId: string;
+  sessionId: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  head: number;
+  revision: number;
+  rosterKey: string;
+}
+
+export interface DaemonSessionSwarmQuery {
+  swarmId?: string;
+  sinceSeq?: number;
+  etag?: string;
+  rosterKey?: string;
+}
+
+export interface DaemonSessionSwarmNotFoundResponse {
+  state: 'not_found';
+  unchanged: false;
+  swarm: null;
+}
+
+export interface DaemonSessionSwarmUnchangedResponse {
+  state: 'live' | 'persisted';
+  unchanged: true;
+  etag: string;
+  head: number;
+  revision: number;
+  swarmId: string;
+}
+
+export interface DaemonSessionSwarmSnapshotResponse {
+  state: 'live' | 'persisted';
+  unchanged: false;
+  etag: string;
+  revision: number;
+  rosterKey: string;
+  swarm: DaemonSessionSwarmSummary;
+  members: DaemonSessionSwarmMember[];
+  plan: DaemonSessionSwarmPlan | null;
+  head: number;
+  posts: DaemonSessionSwarmBoardMessage[];
+  incremental: boolean;
+}
+
+export type DaemonSessionSwarmResponse =
+  | DaemonSessionSwarmNotFoundResponse
+  | DaemonSessionSwarmUnchangedResponse
+  | DaemonSessionSwarmSnapshotResponse;
+
+export interface DaemonSessionSwarmActivateRequest {
+  title?: string;
+  goal?: string;
+  swarmId?: string;
+}
+
+export interface DaemonSessionSwarmStopResponse {
+  stopped: boolean;
+}
+
+export interface DaemonSessionSwarmPostRequest {
+  text: string;
+  requestId?: string;
+}
+
+export interface DaemonSessionSwarmPostResponse {
+  seq: number;
+  head: number;
+  mentions: string[];
+  all: boolean;
+  deduplicated: boolean;
+  warnings?: string[];
+}
+
+export interface DaemonSessionSwarmDirectRequest {
+  memberName: string;
+  text: string;
+}
+
+export interface DaemonSessionSwarmDirectResponse {
+  memberName: string;
+  workerSessionId: string;
+}
