@@ -3997,8 +3997,10 @@ class ManagedSessionStoreHttpClient {
       request.placementEpoch < 1
     )
       throw corrupt('ownership release does not match the writer.');
+    // Propagate a failed re-acquire instead of freezing the release body
+    // against the restored expired grant, which the Store no longer leases.
     if (!this.ownershipRelease) {
-      await this.acquirePromise?.catch(() => undefined);
+      await this.acquirePromise;
     }
     if (!this.ownershipRelease) {
       const grant = this.grant;

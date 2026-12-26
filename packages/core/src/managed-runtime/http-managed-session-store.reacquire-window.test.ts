@@ -717,4 +717,67 @@ describe('HTTP Managed Session store reacquireWriter grant-less window (#14674 R
       vi.useRealTimers();
     }
   });
+
+  it('surfaces store 503 from releaseOwnership() without freezing ownershipRelease when parked reacquireWriter() fails', async () => {
+    vi.useFakeTimers({ now: 1_790_000_000_000 });
+    const commitDigest = 'a'.repeat(64);
+    const harness = createParkedAcquireHarness({
+      failReacquire: true,
+      committedSequence: 1,
+      lastCommitDigest: commitDigest,
+    });
+    let resuming: Promise<boolean> | undefined;
+    let releasing: Promise<unknown> | undefined;
+    try {
+      await harness.stores.journalStore.open({ sessionKey: SESSION_KEY });
+
+      vi.setSystemTime(Date.now() + 120_000);
+      resuming = harness.stores.resumeWriterRenewal();
+      await harness.acquireParked;
+
+      let releaseError: unknown;
+      releasing = harness.stores.releaseOwnership({
+        operationId: 'op-r1-3-release-outage',
+        instanceId: 'inst-r1-3',
+        bootId: 'harness-r1-3',
+        placementEpoch: 1,
+        commitProof: {
+          lastCommitSequence: 1,
+          committedPrefixHash: commitDigest,
+        },
+      });
+      void releasing.catch((error: unknown) => {
+        releaseError = error;
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(releaseError).toBeUndefined();
+      expect(harness.counts().releaseGenerations).toEqual([]);
+
+      harness.releaseAcquire();
+      await expect(resuming).resolves.toBe(true);
+      await expect(releasing).rejects.toBeInstanceOf(
+        ManagedSessionStoreHttpError,
+      );
+      expect((releaseError as ManagedSessionStoreHttpError).status).toBe(503);
+      // The release body stayed unfrozen, so no later caller is fenced off
+      // the Store and the ownership path still runs on the installed grant.
+      expect(harness.counts().releaseGenerations).toEqual([]);
+      await expect(
+        harness.stores.quiesceOwnership({
+          placementEpoch: 1,
+          instanceId: 'inst-r1-3',
+          bootId: 'harness-r1-3',
+        }),
+      ).resolves.toBeUndefined();
+      expect(harness.counts().quiesceGenerations).toEqual([1]);
+    } finally {
+      harness.releaseAcquire();
+      await resuming?.catch(() => undefined);
+      await releasing?.catch(() => undefined);
+      await harness.stores.stopLocal();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
 });

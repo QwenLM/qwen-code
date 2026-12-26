@@ -2581,9 +2581,9 @@ describe('HTTP Managed Session store', () => {
       // reacquireWriter resumes. After a wall-clock step back the lapsed
       // lease looks live, so that retry is armed, 500 ms out (1000 ms left
       // on the lease, less 500). The refusal did not move the lease, so the
-      // grant is still dropped for an acquire. The fake Store's 300 s leases
-      // put the clock far past the request's own 30 s retry budget, so the
-      // request gives up on the 503 at once instead of retrying it.
+      // expired grant stays installed for an acquire. The fake Store's 300 s
+      // leases put the clock far past the request's own 30 s retry budget, so
+      // the request gives up on the 503 at once instead of retrying it.
       vi.setSystemTime(rig.observed.bootLeaseUntil - 1000);
       rig.release();
       await vi.advanceTimersByTimeAsync(0);
@@ -2622,7 +2622,7 @@ describe('HTTP Managed Session store', () => {
       // After another step back the renewed lease looks live when its
       // answer arrives, so the renewal arms the next one, 500 ms out (1000
       // ms left on the lease, less 500). That lease did not move past the
-      // lapsed one, so the grant is still dropped for an acquire.
+      // lapsed one, so the expired grant stays installed for an acquire.
       vi.setSystemTime(rig.observed.renewedLeaseUntil - 1000);
       const armedBefore = rig.armed.timers;
       rig.release();
