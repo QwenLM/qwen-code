@@ -1349,7 +1349,7 @@ describe('sub-session launcher', () => {
         status: 'completed',
         kind: 'agent',
         label: 'ws · research <it>',
-        displayText: `Session [research \\<it\\> (${launched.sessionId.slice(0, 8)})](qwen-session://${launched.sessionId}?workspace=%2Ftmp%2Fws) replied (completed).`,
+        displayText: `Session [sub-1](qwen-session://${launched.sessionId}?workspace=%2Ftmp%2Fws) replied (completed).`,
         fromSession: { sessionId: launched.sessionId, workspaceCwd: WS },
         sentMessageContext: expect.stringContaining(
           'research &lt;it&gt;</sent-message>',

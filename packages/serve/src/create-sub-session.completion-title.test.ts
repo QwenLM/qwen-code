@@ -4,9 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import { createFileSubSessionTaskRegistry } from './sub-session-task-registry.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import {
   chunk,
@@ -25,6 +29,7 @@ describe('sub-session completion notification titles', () => {
   const WS = '/tmp/ws';
   const WS_B = '/tmp/ws-b';
   const servers: http.Server[] = [];
+  const tempDirs: string[] = [];
 
   afterEach(async () => {
     await Promise.all(
@@ -35,6 +40,9 @@ describe('sub-session completion notification titles', () => {
           }),
       ),
     );
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   async function listen(handler: http.RequestListener): Promise<string> {
@@ -356,7 +364,7 @@ describe('sub-session completion notification titles', () => {
     releaseTurn();
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     expect(fake.notifications[0]!.notification).toMatchObject({
-      label: 'ws · Renamed worker',
+      label: 'ws · Original title',
       displayText:
         'Session [Renamed worker (kid)](qwen-session://kid?workspace=%2Ftmp%2Fws) replied (completed).',
     });
@@ -435,5 +443,193 @@ describe('sub-session completion notification titles', () => {
     expect(await runLinkedCase('   ')).toBe(
       'Sub-session [12345678](qwen-remote-session://devbox/12345678-aaaa-bbbb-cccc-1234567890ab?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.',
     );
+  });
+
+  it('prefers the linked daemon remote notification label over the follow-up prompt on linked follow-ups', async () => {
+    const childId = '12345678-aaaa-bbbb-cccc-1234567890ab';
+    const binding = {
+      workspaceId: 'ws-b',
+      workspaceCwd: WS_B,
+      workspaceGeneration: 'gen-1',
+    };
+    const url = await listen((req, res) => {
+      if (req.url?.endsWith('/resolve')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            protocolVersion: 1,
+            supportsSessionFollowUp: true,
+            ...binding,
+          }),
+        );
+        return;
+      }
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.end(
+        `event: accepted\ndata: ${JSON.stringify({
+          sessionId: childId,
+          ...binding,
+          taskId: `${childId}:67190e06-3013-4684-9879-c206491656bd`,
+        })}\n\n` +
+          `event: completion\ndata: ${JSON.stringify({
+            notification: {
+              label: 'PR 4 · 远端子会话标题',
+              modelText:
+                '<task-notification><task-id>x</task-id><status>completed</status><summary>s</summary><result>ok</result></task-notification>',
+              status: 'completed',
+            },
+          })}\n\n` +
+          `event: settled\ndata: ${JSON.stringify({ status: 'completed' })}\n\n`,
+      );
+    });
+
+    const a = makeFakeBridge({ defaultMode: 'yolo' });
+    const launcherA = createSubSessionLauncher({
+      getBridge: () => a.bridge,
+      boundWorkspace: WS,
+      isTrusted: () => true,
+      readDaemonLinks: () => [
+        {
+          name: 'devbox',
+          url,
+          secret: 'good-secret',
+          createdAt: '',
+        },
+      ],
+    });
+    await launcherA.launch({
+      sessionId: childId,
+      prompt: '请直接推送分支并汇报结果，不要把这段跟进提示当作标题',
+      completion: 'sent',
+      daemon: 'devbox',
+      workspace: WS_B,
+      workspaceGeneration: binding.workspaceGeneration,
+      callerSessionId: 'caller',
+    });
+    await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
+    expect(a.notifications[0]!.notification).toMatchObject({
+      displayText: `Sub-session [PR 4 · 远端子会话标题 (12345678)](qwen-remote-session://devbox/${childId}?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.`,
+      label: 'PR 4 · 远端子会话标题',
+    });
+    launcherA.stop();
+  });
+
+  it('keeps prompt-derived child titles out of persisted task registry files on follow-ups', async () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'ss-title-privacy-'));
+    tempDirs.push(root);
+    const childId = '03a290c7-95ac-47de-a19d-c3b6d89cb2d9';
+    const promptDerivedTitle =
+      'SECRET_TOKEN_ABC123_confidential_prefix_for_prompt_derivation_tail_more';
+    const expectedTitle = `${promptDerivedTitle.slice(0, 59)}…`;
+    const fake = makeFakeBridge({
+      defaultMode: 'yolo',
+      resumable: [childId],
+      restoredCallerParents: { [childId]: 'parent-1' },
+      titles: { [childId]: promptDerivedTitle },
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const workspaceId = createFileSubSessionTaskRegistry({
+      runtimeBaseDir: root,
+      workspaceCwd: WS,
+    }).workspaceId;
+    const registryDirPath = path.join(
+      root,
+      'serve',
+      'sub-session-tasks',
+      workspaceId,
+    );
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+    });
+    try {
+      await launcher.launch({
+        callerSessionId: 'parent-1',
+        sessionId: childId,
+        prompt: '用户授权跟进，子会话当前标题来源于初始 prompt',
+        completion: 'sent',
+      });
+      expect(launcher.listOutgoing('parent-1')[0]?.label).toBe(expectedTitle);
+      await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+      expect(fake.notifications[0]!.notification.displayText).toContain(
+        expectedTitle.replace(/_/g, '\\_'),
+      );
+
+      await launcher.launch({
+        callerSessionId: 'parent-1',
+        sessionId: childId,
+        prompt: 'first-turn follow-up',
+        completion: 'first-turn',
+      });
+
+      const files = fs.readdirSync(registryDirPath);
+      expect(files.length).toBeGreaterThan(0);
+      const diskText = files
+        .map((file) =>
+          fs.readFileSync(path.join(registryDirPath, file), 'utf8'),
+        )
+        .join('\n');
+      expect(diskText).not.toContain('SECRET_TOKEN_ABC123');
+      const parsed = JSON.parse(
+        fs.readFileSync(path.join(registryDirPath, files[0]!), 'utf8'),
+      ) as { tasks?: Array<{ label: string }> };
+      expect(parsed.tasks).toHaveLength(2);
+      for (const task of parsed.tasks!) {
+        expect(task.label).toBe('03a290c7');
+      }
+    } finally {
+      launcher.stop();
+    }
+  });
+
+  it('falls back to the short id for person /send replies to an untitled target', async () => {
+    const fake = makeFakeBridge({
+      resumable: ['kid'],
+      restoredCallerParents: { kid: 'parent-1' },
+      titles: {},
+      events: (pid) => [chunk('reply'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+    });
+    await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      sessionId: 'kid',
+      prompt: 'please check the CI status',
+    });
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    expect(fake.notifications[0]!.notification.displayText).toBe(
+      'Session [kid](qwen-session://kid?workspace=%2Ftmp%2Fws) replied (completed).',
+    );
+    expect(fake.notifications[0]!.notification.displayText).not.toContain(
+      'please check',
+    );
+    launcher.stop();
+  });
+
+  it('escapes underscores and ampersands so Web Shell renders literal titles', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('done'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      notifySentCompletion: true,
+    });
+    const launched = await launcher.launch({
+      callerSessionId: 'parent-1',
+      prompt: 'audit',
+      name: 'PR _urgent_ &amp; <fix>',
+      completion: 'sent',
+    });
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    expect(fake.notifications[0]!.notification.displayText).toBe(
+      `Sub-session [PR \\_urgent\\_ \\&amp; \\<fix\\> (${launched.sessionId.slice(0, 8)})](qwen-session://${launched.sessionId}) completed.`,
+    );
+    launcher.stop();
   });
 });
