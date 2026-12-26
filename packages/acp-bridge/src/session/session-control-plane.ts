@@ -15984,7 +15984,6 @@ export function createSessionControlPlane(
         data,
       });
     },
-
     async setSessionModel(sessionId, req, context) {
       const entry = byId.get(sessionId);
       if (!entry) {
@@ -16163,7 +16162,6 @@ export function createSessionControlPlane(
       entry.modelBoundary.settleSwitch(entry, held, false, true);
       return response;
     },
-
     async setSessionConfigOption(sessionId, req, context, assertCanCommit) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
