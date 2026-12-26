@@ -1673,7 +1673,11 @@ export const modelCommand: SlashCommand = {
         context.executionPolicy?.persistModelSelection !== false,
       );
       if (context.executionMode === 'acp') {
-        await recordDaemonSessionModelFromConfig(config);
+        if (context.session.recordModelChange) {
+          await context.session.recordModelChange();
+        } else {
+          await recordDaemonSessionModelFromConfig(config);
+        }
       }
       return {
         type: 'message',

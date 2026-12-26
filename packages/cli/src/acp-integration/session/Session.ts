@@ -557,7 +557,10 @@ import {
   deleteNestedPropertySafe,
   settingExistsInScope,
 } from '../../config/settingsUtils.js';
-import { recordDaemonSessionModel } from '../session-model-persistence.js';
+import {
+  recordDaemonSessionModel,
+  recordDaemonSessionModelFromConfig,
+} from '../session-model-persistence.js';
 import { disposeSessionRecap } from '../session-recap-ext.js';
 import {
   recordDaemonSessionApprovalMode,
@@ -7031,7 +7034,22 @@ export class Session implements SessionContext {
                   startNewSession: () => {
                     this.mods?.invalidateTools();
                     this.rebindGoalRuntimeForNewSession();
+                    this.clearSessionEffort();
                   },
+                  ...(this.recordedEffort
+                    ? {
+                        recordModelChange: async () => {
+                          this.reconcileReasoningSelection(
+                            this.config.getModel(),
+                            { persist: false },
+                          );
+                          await recordDaemonSessionModelFromConfig(
+                            this.config,
+                            this.recordedEffort,
+                          );
+                        },
+                      }
+                    : {}),
                   ...(!channelTurn && this.setCommandReasoningEffort
                     ? { setReasoningEffort: this.setCommandReasoningEffort }
                     : {}),
@@ -12756,7 +12774,9 @@ export class Session implements SessionContext {
         previousAuthType !== effectiveAuthType ||
         previousBaseUrl !== this.config.getCurrentModelRegistryBaseUrl?.(),
     );
+    const reasoningEffort = this.recordedEffort;
     void recordDaemonSessionModel(this.config, {
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       modelId: isRuntime
         ? (resolvedRoute?.modelId ?? parsed.modelId)
         : effectiveModelId,
@@ -12919,10 +12939,70 @@ export class Session implements SessionContext {
       });
   }
 
-  setSessionReasoningSelection(
-    selection: ReasoningSelection | undefined,
-  ): void {
+  private get recordsSessionEffort(): boolean {
+    return (
+      process.env[QWEN_CODE_SERVE_ENV] === '1' &&
+      !this.requiresManagedConversationBinding &&
+      this.config.getSessionSourceType?.() !== AGENT_HOST_SESSION_SOURCE_TYPE &&
+      !this.config.getExecutionEnvironment?.()
+    );
+  }
+
+  private get recordedEffort() {
+    return this.recordsSessionEffort &&
+      this.sessionReasoningSelection !== REASONING_EFFORT_DEFAULT
+      ? this.sessionReasoningSelection
+      : undefined;
+  }
+
+  private clearSessionEffort(): void {
+    if (
+      !this.recordsSessionEffort ||
+      this.sessionReasoningSelection === undefined
+    )
+      return;
+    this.sessionReasoningSelection = undefined;
+    applyReasoningSelection(
+      this.config,
+      REASONING_EFFORT_DEFAULT,
+      this.getDefaultReasoningConfig(),
+    );
+    if (this.config.hasWorkspaceModelReasoningPreference?.()) {
+      this.config.setModelPreferences(
+        copyModelPreferences(this.settings.merged.model?.preferences),
+        'reasoning',
+      );
+    } else {
+      this.reconcileReasoningSelection(this.config.getModel(), {
+        persist: false,
+      });
+    }
+  }
+
+  restoreSessionReasoningSelection(value: unknown): void {
+    const selection = parseReasoningSelection(value);
+    if (
+      !selection ||
+      selection === REASONING_EFFORT_DEFAULT ||
+      !this.recordsSessionEffort
+    )
+      return;
     this.sessionReasoningSelection = selection;
+    this.reconcileReasoningSelection(this.config.getModel(), {
+      persist: false,
+    });
+  }
+
+  async setSessionReasoningSelection(
+    selection: ReasoningSelection | undefined,
+  ): Promise<void> {
+    this.sessionReasoningSelection = selection;
+    if (this.recordsSessionEffort) {
+      await recordDaemonSessionModelFromConfig(
+        this.config,
+        this.recordedEffort,
+      );
+    }
   }
 
   getSessionReasoningSelection(): ReasoningSelection | undefined {

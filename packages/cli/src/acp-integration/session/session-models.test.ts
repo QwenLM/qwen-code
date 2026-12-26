@@ -1134,7 +1134,7 @@ describe('Session', () => {
       'keeps a session tier out of a fixed route %j and restores it on return',
       async (reasoning) => {
         const state = installReasoningPreference('low');
-        session.setSessionReasoningSelection('high');
+        await session.setSessionReasoningSelection('high');
         Object.assign(state.live, {
           authType: AuthType.USE_OPENAI,
           baseUrl: 'https://gateway.example/v1',
@@ -1153,9 +1153,37 @@ describe('Session', () => {
       },
     );
 
+    it('records and restores a daemon effort without replacing the shared default', async () => {
+      vi.stubEnv('QWEN_CODE_SERVE', '1');
+      try {
+        const state = installReasoningPreference('low');
+        setTestModel('deepseek-v4-pro');
+        state.live.model = currentModel;
+        state.live.authType = AuthType.USE_OPENAI;
+        const record = mockChatRecordingService.recordSessionModel;
+        await session.setSessionReasoningSelection('max');
+        expect(record.mock.calls[0]?.[0]).toMatchObject({
+          modelId: currentModel,
+          reasoningEffort: 'max',
+        });
+        await session.setSessionReasoningSelection('default');
+        expect(record.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+          'reasoningEffort',
+        );
+        session.restoreSessionReasoningSelection('max');
+        expect(session.getSessionReasoningSelection()).toBe('max');
+        expect(state.live.reasoning).toEqual({ effort: 'max' });
+        expect(state.rebuildable.reasoning).toEqual(state.live.reasoning);
+        expect(state.user.settings.model.reasoningEffort).toBe('low');
+        expect(record).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('falls back to a compatible persisted tier after dropping a session-only tier', async () => {
       const state = installReasoningPreference('low');
-      session.setSessionReasoningSelection('max');
+      await session.setSessionReasoningSelection('max');
 
       await session.setModel({
         sessionId: 'test-session-id',
@@ -1196,7 +1224,7 @@ describe('Session', () => {
             getGenerationConfig: () => rebuildable,
           })),
         });
-        session.setSessionReasoningSelection(selection);
+        await session.setSessionReasoningSelection(selection);
         switchModelSpy.mockImplementation(async (authType, nextModelId) => {
           setTestAuthType(authType);
           setTestModel(nextModelId);
