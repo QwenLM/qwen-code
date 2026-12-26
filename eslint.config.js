@@ -293,6 +293,11 @@ export default tseslint.config(
             'yargs/**',
             'msw/node',
             '**/generated/**',
+            // The single-file executable of packages/qwen needs two kernel
+            // modules that no entry point exports. An inline exemption would
+            // be reported as unused where harness is not built, as in CI.
+            '@qwen-code/core/dist/src/bootstrap/bunNativesBootstrap.js',
+            '@qwen-code/core/dist/src/services/terminal/terminalPtyProcess.js',
             './styles/tailwind.css',
             './styles/App.css',
             './styles/style.css'
@@ -632,6 +637,8 @@ export default tseslint.config(
       'packages/*/scripts/**/*.mjs',
       'packages/*/build.mjs',
       'packages/managed-agent-server/verification/src/test/resources/**/*.mjs',
+      // The example E2E suite's harness scripts also run directly with `node`.
+      'packages/managed-agent-server/verification/example-e2e/**/*.mjs',
       // The same CSI fixtures cold-archived under sdk-java keep the node globals.
       'packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs',
       // Cold-archived Kubernetes deployment scripts and their tests (#17427).

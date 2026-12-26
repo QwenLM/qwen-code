@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_JA } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_JA } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_JA } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_JA } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_JA } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_JA } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_JA } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_JA } from './components/artifacts/token-usage-messages.js';
@@ -36,6 +37,7 @@ import { SESSION_STACK_MESSAGES_JA } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_JA } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_JA } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_JA } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
@@ -882,6 +884,10 @@ ${v.url}`
   'sessionsOverview.bindPrListFailed':
     'PR 一覧を読み込めませんでした。代わりに PR の完全な URL を貼り付けてください。',
   'sessionsOverview.bindPrFailed': 'PR のバインドに失敗しました',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    v?.count === 1
+      ? '選択した 1 件のセッションを別のワークスペースへ移動'
+      : `選択した ${v?.count ?? 0} 件のセッションを別のワークスペースへ移動`,
   'sessionsOverview.bindPrUnavailable':
     'このワークスペースは git リポジトリではないため、PR 番号を検索できません。代わりに完全な PR URL を貼り付けてください。',
   ...(import.meta.env.MODE === 'transcript'
@@ -2122,7 +2128,7 @@ ${v.url}`
   'daemon.usage.loading': '使用状況を読み込み中…',
   'daemon.usage.failed': '使用量の読み込みに失敗しました',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 日',
   'daemon.usage.rangeWordMonth': '30 日',
@@ -3379,6 +3385,11 @@ ${v.url}`
       : `${v?.count ?? 0} 件の選択したセッションとその会話履歴が完全に削除されます。この操作は元に戻せません。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '現在の会話も含まれており、削除後に閉じられます。',
+  'sidebar.deleteUnavailable': '削除不可',
+  'sidebar.deleteSkipped': 'スキップ予定',
+  'sidebar.deleteNotDirect': '直接削除の対象外',
+  'sidebar.deleteCascadeNote':
+    'このグループの子セッションは、確認時にアイドル状態であれば親と一緒に削除される場合があります。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '選択したセッションのうち 1 件は実行中または削除できないため、スキップされます。'
@@ -3389,6 +3400,25 @@ ${v.url}`
   'sidebar.moveToWorkspaceHint':
     '会話は選択したワークスペースで続き、ツールもそこで実行されます。このワークスペースのグループからは外れます。',
   'sidebar.moveToWorkspaceFailed': 'セッションを移動できませんでした',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'ワークツリーセッションは、両方のワークスペースが同じ Git リポジトリを共有している場合、ブランチとローカルの変更を移動します。異なるリポジトリ間では会話のみが移動し、変更のあるソースワークツリーはそのまま保持されます。',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'ワークスペースを絞り込む…',
+  'sidebar.moveToWorkspaceNoMatches': '一致するワークスペースはありません',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    v?.count === 1
+      ? '1 件のセッションをワークスペースへ移動…'
+      : `${v?.count ?? 0} 件のセッションをワークスペースへ移動…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    v?.count === 1
+      ? '選択したセッションのうち 1 件は実行中または移動できないため、スキップされます。'
+      : `${v?.count ?? 0} 件の選択したセッションは実行中または移動できないため、スキップされます。`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `${v?.moved ?? 0} 件のセッションを移動しました。${v?.failed ?? 0} 件は移動できませんでした。`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `ブランチとローカルの変更を新しいワークツリーへ移動しました。ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.bulkMove': '移動',
   'sidebar.moveRunningDisabled': 'セッションを移動する前に完了を待ってください',
   'sidebar.groupFilter': 'セッショングループ',
   'sidebar.groupAll': 'すべて',
@@ -5105,6 +5135,9 @@ ${v.url}`
   'sources.attachmentsLoadFailed': (v) =>
     `アップロードされたファイルの読み込みに失敗しました: ${v?.error ?? '不明なエラー'}`,
   'sources.openOriginal': 'オリジナルを開く',
+  'sources.openSession': 'セッションを開く',
+  'sources.displayOnly': '表示のみ',
+  'sources.details': 'ソースの詳細',
   'sources.unavailable':
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',
@@ -5185,6 +5218,7 @@ ${v.url}`
   'tasks.failed': '失敗',
   'tasks.cancelled': '停止済み',
   'tasks.paused': '一時停止中',
+  'tasks.starting': '起動中',
   'tasks.kind.shell': 'シェル',
   'tasks.kind.monitor': 'モニター',
   'tasks.kind.mcpEvents': 'MCP イベント',
@@ -5483,6 +5517,13 @@ ${v?.facts ?? ''}`,
     'メッセージを送信してセッションを開始し、ここでステータスを追跡します。',
   'changeOverview.emptyUncommitted':
     'ワークスペースのファイルを編集した後は、更新して未コミットの変更を確認してください。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'ターン',
+        'changes.unifiedDescription':
+          'ターンの差分、未コミットの変更、PR を表示します。',
+      }),
   'sessionsOverview.loadFailed': 'セッションの読み込みに失敗しました',
   'sessionsOverview.loading': 'セッションを読み込み中…',
   'sessionsOverview.noData': '一致するセッションがありません',
@@ -6286,6 +6327,7 @@ ${v?.facts ?? ''}`,
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_JA),
   ...WORKSPACE_PAGINATION_MESSAGES_JA,
+  ...WORKING_FOLD_MESSAGES_JA,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_JA,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
@@ -6318,4 +6360,5 @@ ${v?.facts ?? ''}`,
   ...CHANNELS_HUB_MESSAGES_JA,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
   ...CHAT_NOISE_MODE_MESSAGES_JA,
+  ...REPLY_QUOTE_MESSAGES_JA,
 };

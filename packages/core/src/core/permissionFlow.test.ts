@@ -328,7 +328,7 @@ describe('evaluatePermissionFlow', () => {
   // decides and `pm.evaluate` structurally cannot observe it. Reverting
   // `splitCommandForRules` to `splitCompoundCommand` restores `deny` and reds
   // this test.
-  it('collapses a wrapper-shaped commented command to the L3 read-only allow under a deny rule', async () => {
+  it('asks for a wrapper with a trailing comment that a deny rule names', async () => {
     const command = 'bash -c "ls" # ; rm -rf /tmp/x';
     const pm = new PermissionManager({
       getPermissionsAllow: () => undefined,
@@ -352,8 +352,8 @@ describe('evaluatePermissionFlow', () => {
       { command },
     );
 
-    expect(result.defaultPermission).toBe('allow');
-    expect(result.finalPermission).toBe('allow');
+    expect(result.defaultPermission).toBe('ask');
+    expect(result.finalPermission).toBe('ask');
   });
 });
 
@@ -557,6 +557,20 @@ describe('isAutoEditApproved', () => {
 
   it('should auto-approve info-type tools in AUTO_EDIT mode', () => {
     expect(approved(ApprovalMode.AUTO_EDIT, 'info')).toBe(true);
+  });
+
+  it('should auto-approve only edits when asked to', () => {
+    const editsOnly = (type: string) =>
+      isAutoEditApproved(
+        ApprovalMode.AUTO_EDIT,
+        mockConfirmationDetails(type),
+        true,
+      );
+    expect(['edit', 'info', 'exec'].map(editsOnly)).toEqual([
+      true,
+      false,
+      false,
+    ]);
   });
 
   it('should not auto-approve exec-type tools in AUTO_EDIT mode', () => {

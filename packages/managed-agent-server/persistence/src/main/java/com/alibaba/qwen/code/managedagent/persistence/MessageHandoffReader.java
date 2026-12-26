@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MessageHandoffPage;
@@ -12,7 +13,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -28,43 +31,25 @@ final class MessageHandoffReader {
     static final int HANDOFF_CURSOR_VERSION = 2;
     static final int MAX_HANDOFF_TAIL_EVENTS = 256;
 
-    // H2 snapshots each table at first access in REPEATABLE_READ; opening
-    // ma_turn, ma_public_event, ma_message, and ma_resource inside this first
-    // statement aligns H2's view with MySQL InnoDB's transaction-wide snapshot.
-    // The session-turn index has no status column, so the active Turn is searched
-    // among the newest 20 only, as the ACP adapter's own lookup does; otherwise an
-    // idle Session would scan its whole Turn history on every load.
+    // H2 snapshots each table at first access in REPEATABLE_READ; the session
+    // lookup opens ma_turn, ma_public_event, ma_message, and ma_resource before
+    // this statement, aligning H2's view with MySQL InnoDB's transaction-wide
+    // snapshot. The session-turn index has no status column, so the active Turn
+    // is searched among the newest 20 only, as the ACP adapter's own lookup does;
+    // otherwise an idle Session would scan its whole Turn history on every load.
     static final String FIRST_PAGE_PROGRESS_SQL =
             "SELECT s.covered_sequence, s.projection_version, s.last_sequence, s.replay_floor_sequence,"
                     + " (SELECT recent.turn_id FROM (SELECT t.turn_id, t.status, t.gmt_create FROM ma_turn t"
                     + " WHERE t.tenant_id = ? AND t.session_id = ?"
                     + " ORDER BY t.gmt_create DESC, t.turn_id DESC LIMIT 20) recent"
                     + " WHERE recent.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"
-                    + " ORDER BY recent.gmt_create DESC, recent.turn_id DESC LIMIT 1) AS active_turn_id,"
-                    + " (SELECT COUNT(*) FROM ma_public_event e"
-                    + " WHERE e.tenant_id = s.tenant_id AND e.session_id = s.session_id AND 1 = 0)"
-                    + " AS event_snapshot,"
-                    + " (SELECT COUNT(*) FROM ma_message m"
-                    + " WHERE m.tenant_id = s.tenant_id AND m.session_id = s.session_id AND 1 = 0)"
-                    + " AS message_snapshot,"
-                    + " (SELECT COUNT(*) FROM ma_resource r"
-                    + " WHERE r.tenant_id = s.tenant_id AND r.session_id = s.session_id AND 1 = 0)"
-                    + " AS resource_snapshot"
+                    + " ORDER BY recent.gmt_create DESC, recent.turn_id DESC LIMIT 1) AS active_turn_id"
                     + " FROM ma_event_stream s"
                     + " WHERE s.tenant_id = ? AND s.session_id = ?"
                     + " AND s.stream_kind = 'SESSION' AND s.stream_id = ''";
 
     private static final String NEXT_PAGE_PROGRESS_SQL =
-            "SELECT s.covered_sequence, s.projection_version, s.last_sequence, s.replay_floor_sequence,"
-                    + " (SELECT COUNT(*) FROM ma_public_event e"
-                    + " WHERE e.tenant_id = s.tenant_id AND e.session_id = s.session_id AND 1 = 0)"
-                    + " AS event_snapshot,"
-                    + " (SELECT COUNT(*) FROM ma_message m"
-                    + " WHERE m.tenant_id = s.tenant_id AND m.session_id = s.session_id AND 1 = 0)"
-                    + " AS message_snapshot,"
-                    + " (SELECT COUNT(*) FROM ma_resource r"
-                    + " WHERE r.tenant_id = s.tenant_id AND r.session_id = s.session_id AND 1 = 0)"
-                    + " AS resource_snapshot"
+            "SELECT s.covered_sequence, s.projection_version, s.last_sequence, s.replay_floor_sequence"
                     + " FROM ma_event_stream s"
                     + " WHERE s.tenant_id = ? AND s.session_id = ?"
                     + " AND s.stream_kind = 'SESSION' AND s.stream_id = ''";
@@ -87,7 +72,7 @@ final class MessageHandoffReader {
 
     MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId,
             String cursor, int limit) {
-        storeRows.requireSession(tenantId, sessionId);
+        storeRows.requireSession(tenantId, sessionId, true);
         if (limit < 1 || limit > 100) {
             throw new ManagedAgentException(400, "invalid_limit",
                     "Limit must be between 1 and 100.");
@@ -117,7 +102,7 @@ final class MessageHandoffReader {
                 position, false, 0L, limit);
         List<MessageSize> selected = MessagePageCandidates.select(candidates, limit);
         if (selected.isEmpty()) {
-            return new MessageHandoffPage(List.of(), false, null, covered, position.through(),
+            return new MessageHandoffPage(List.of(), Map.of(), false, null, covered, position.through(),
                     lastSequence, activeTurnId, tail);
         }
         List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, storeRows, messageProjection,
@@ -129,8 +114,33 @@ final class MessageHandoffReader {
         MessageSize last = selected.getLast();
         String next = more ? messageProjection.messageCursor(new MessagePosition(HANDOFF_CURSOR_VERSION,
                 scope, false, projection, position.through(), last.sequence(), last.id())) : null;
-        return new MessageHandoffPage(rows, more, next, covered, position.through(),
-                lastSequence, activeTurnId, tail);
+        return new MessageHandoffPage(rows, turnUsage(tenantId, sessionId, rows, position.through()),
+                more, next, covered, position.through(), lastSequence, activeTurnId, tail);
+    }
+
+    private Map<String, Map<String, Object>> turnUsage(String tenantId, String sessionId,
+            List<ItemRecord> items, long through) {
+        List<String> turns = items.stream()
+                .filter(item -> item.itemId().equals(EventIdentity.assistantItemId(item.turnId())))
+                .map(ItemRecord::turnId).toList();
+        if (turns.isEmpty()) {
+            return Map.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId, through));
+        arguments.addAll(turns);
+        Map<String, Map<String, Object>> usage = new HashMap<>();
+        jdbc.query("SELECT turn_id, data_json FROM ma_public_event"
+                        + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''"
+                        + " AND event_type IN ('turn.completed', 'turn.failed', 'turn.cancelled')"
+                        + " AND sequence_id <= ? AND turn_id IN (" + AgentStoreRows.placeholders(turns.size()) + ")",
+                row -> {
+                    if (storeRows.readMap(row.getString("data_json")).get("usage") instanceof Map<?, ?> reported) {
+                        Map<String, Object> tokens = new HashMap<>();
+                        reported.forEach((field, value) -> tokens.put(String.valueOf(field), value));
+                        usage.put(EventIdentity.assistantItemId(row.getString("turn_id")), tokens);
+                    }
+                }, arguments.toArray());
+        return usage;
     }
 
     private MessagePosition decodeHandoffPosition(String cursor, String scope,
