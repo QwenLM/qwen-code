@@ -28981,7 +28981,13 @@ export function App({
             lockedWorkspaceCwd={lockedWorkspaceCwd}
             activeSessionId={connection.sessionId}
             activeSession={currentSessionSummary}
-            canPrefillActiveSession={Boolean(mainView === 'chat' && !isDisabled && activeWorkspaceTrusted)}
+            canPrefillActiveSession={Boolean(
+              mainView === 'chat' &&
+                !isDisabled &&
+                activeWorkspaceTrusted &&
+                activePanel === null &&
+                !artifactPanelFullscreen,
+            )}
             onPrefillPrompt={handleReturnToEditor}
           >
           <UsageNavigation.Provider value={resolveUsageNavigation}>
