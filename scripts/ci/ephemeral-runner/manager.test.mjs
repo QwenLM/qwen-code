@@ -19,6 +19,7 @@ import {
   command as runCommand,
   createManager,
 } from './manager.mjs';
+import { registerRegistrationRetryTests } from './manager.registration-retry-cases.mjs';
 
 async function fixture(t) {
   const dir = await mkdtemp(join(tmpdir(), 'runner-manager-'));
@@ -1180,6 +1181,25 @@ test('does not expose malformed GitHub responses in errors', async (t) => {
   );
 });
 
+test('JIT registration still consumes the body when response headers are included', async (t) => {
+  const f = await fixture(t);
+  const manager = createManager(f.config, {
+    command: async (program, args, options) => {
+      const output = await f.command(program, args, options);
+      if (!args.includes('--include')) return output;
+      const response = `HTTP/2.0 201 Created\nContent-Type: application/json\r\n\r\n${output}`;
+      return runCommand(
+        process.execPath,
+        ['-e', 'process.stdout.write(process.argv[1]);', '--', response],
+        { includeResponseHeaders: options.includeResponseHeaders },
+      );
+    },
+    sleep: f.sleep,
+  });
+  await manager.cycle(1);
+  assert.ok(f.calls.some(({ args }) => args[0] === 'start'));
+});
+
 test('HTTP 429 rejection does not leave uncertain state and the next cycle can retry', async (t) => {
   const f = await fixture(t);
   const fakeGh = join(f.config.stateDir, 'gh');
@@ -2325,6 +2345,8 @@ async function stallHarness(t, { random = 0 } = {}) {
   };
 }
 
+registerRegistrationRetryTests(stallHarness);
+
 async function stallThresholdRun(t, { rateLimited, config }) {
   const { f, alerts, clock, messages } = await stallHarness(t);
   let failures = 0;
@@ -2368,6 +2390,7 @@ test('the stall alert defaults to a thirty-minute wall-clock threshold', async (
     `the default is a 1800 s wall clock, but the alert reported ${result.durationSeconds}s`,
   );
   assert.match(result.alerts[0], /docker unavailable/);
+  assert.match(result.alerts[0], /this slot is backing off before retrying/);
 });
 
 test('the stall threshold tracks wall clock, not the retry count', async (t) => {
