@@ -27,6 +27,7 @@ export function snapshotBulkDelete(
 
 export function BulkDeleteReview({
   candidate: { sessions, skipped },
+  catalog,
   includeChildren,
   identity,
   label,
@@ -34,6 +35,7 @@ export function BulkDeleteReview({
   workspace,
 }: {
   candidate: BulkDeleteCandidate;
+  catalog: ReadonlyMap<string, Session>;
   includeChildren: boolean;
   identity: (session: Session) => string;
   label: (session: Session) => string;
@@ -98,7 +100,13 @@ export function BulkDeleteReview({
         tabIndex={0}
       >
         {group(sessions, false)}
-        {skipped.length > 0 && group(skipped, true)}
+        {skipped.length > 0 &&
+          group(
+            includeChildren
+              ? skipped.map((item) => catalog.get(identity(item)) ?? item)
+              : skipped,
+            true,
+          )}
       </div>
     </>
   );

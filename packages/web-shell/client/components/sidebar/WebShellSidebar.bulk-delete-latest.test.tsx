@@ -150,9 +150,11 @@ it('does not promise to skip a selected child when cascade is enabled', async ()
     expect
       .soft(dialog.querySelector('ul[aria-label="Delete"]')?.textContent)
       .toContain('Worktree');
-    expect(dialog.querySelector('ul:last-of-type')?.textContent).not.toContain(
-      'Worktree',
+    const indirect = dialog.querySelector(
+      'ul[aria-label="Not selected for direct deletion"]',
     );
+    expect(indirect?.textContent).toContain('Session child');
+    expect(indirect?.textContent).not.toMatch(/Worktree|Running/);
   } finally {
     act(() => root.unmount());
     container.remove();
