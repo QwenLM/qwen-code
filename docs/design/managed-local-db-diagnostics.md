@@ -16,7 +16,7 @@ Start Managed Local with `QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED=tr
 - `managed.local.db.commit`: explicit JDBC commits, not rollbacks or implicit commits. Read the approximate process-local sliding P95, not a fleet percentile.
 - `managed.local.db.acquire`: pool checkout including wait, validation and connection creation, not just queue time.
 
-`managed.local.db.file.bytes` reads the main MVStore file size only on gauge observation, without following a final symlink. Unavailable means NaN, not zero. No SQL parsing, extra queries, new threads or diagnostic labels; no SQL text, parameters, paths or secrets in meters. Only commit needs a percentile histogram. Disabled adds no filter or file probes.
+`managed.local.db.file.bytes` reads the main MVStore file size only on gauge observation, without following a final symlink. Unavailable means NaN, not zero. The diagnostics parses no SQL, runs no extra queries, starts no threads and adds no diagnostic labels; meters carry no SQL text, parameters, paths or secrets. Only commit configures client-side percentiles. Disabled adds no filter or file probes.
 
 ## Acceptance
 

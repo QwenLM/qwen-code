@@ -4,6 +4,7 @@ import com.alibaba.druid.pool.DruidDataSource;
 import com.alibaba.druid.pool.DruidPooledConnection;
 import io.micrometer.core.instrument.Clock;
 import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.registry.otlp.OtlpConfig;
 import io.micrometer.registry.otlp.OtlpMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,9 @@ import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.ref.Reference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -36,13 +40,42 @@ class ManagedLocalDbDiagnosticsTest {
                 .withUserConfiguration(ManagedLocalConfigurationTest.ProfileConfiguration.class,
                         ManagedTelemetryConfiguration.DruidMetrics.class)
                 .withPropertyValues("spring.profiles.active=managed-local",
-                        "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=" + directory,
+                        "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=" + canonicalDirectory(),
                         "QWEN_MANAGED_AGENT_WORKSPACE_ID=test-db");
+    }
+
+    private Path canonicalDirectory() {
+        try {
+            return directory.toRealPath();
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
     }
 
     @Test
     void defaultPoolHasNoFilters() {
         local().run(context -> assertThat(context.getBean(DruidDataSource.class).getProxyFilters()).isEmpty());
+    }
+
+    @Test
+    void fileBytesGaugeReportsNaNWhenMissingOrSymlinked() throws IOException {
+        Path missing = directory.resolve("missing.mv.db");
+        Path link = directory.resolve("managed.mv.db");
+        Files.createSymbolicLink(link, missing);
+        assertThat(fileBytes(missing)).isNaN();
+        assertThat(fileBytes(link)).isNaN();
+    }
+
+    private static double fileBytes(Path path) {
+        var diagnostics = new ManagedLocalDbDiagnostics(path);
+        var registry = new SimpleMeterRegistry();
+        try {
+            diagnostics.bindTo(registry);
+            return registry.get("managed.local.db.file.bytes").gauge().value();
+        } finally {
+            Reference.reachabilityFence(diagnostics);
+            registry.close();
+        }
     }
 
     @Test
@@ -101,7 +134,8 @@ class ManagedLocalDbDiagnosticsTest {
                         assertThat(value.percentile()).isEqualTo(0.95);
                         assertThat(value.value()).isPositive();
                     });
-                    assertThat(file.value()).isPositive().isEqualTo((double) Files.size(directory.resolve("database/managed.mv.db")));
+                    assertThat(file.value()).isPositive()
+                            .isEqualTo((double) Files.size(canonicalDirectory().resolve("database/managed.mv.db")));
                     assertThat(registry.getMeters().stream().map(meter -> meter.getId())
                             .filter(id -> id.getName().startsWith("managed.local.db.")))
                             .hasSize(4).allSatisfy(id -> assertThat(id.getTags()).isEmpty());
