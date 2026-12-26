@@ -936,12 +936,24 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,181,182 injected JS bytes on Node 26.12.1 (component CSS
 // 2,021,944), +688 over the 2,180,494 row above. Re-track with the same
 // 713 / 1,713 margins.
+// Merging main 4f488c31661c (26 commits) on top of the Web Shell model-scope
+// slice (four model.* keys in the transcript-inlined EN and ZH-CN catalogs,
+// with the slice's component modules staying out of the document entry)
+// measures 2,181,898 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 2,022,719), +716 over the 2,181,182 row above. Third-party inputs are
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 // Merging main b54f1def0d9b (including #21734 desktop turn headers and #21239
 // live shell group hints; main alone measures 2,181,167 injected JS bytes,
 // component CSS 2,024,776) with PR #21756's virtual-scroll transition and
 // offscreen row/table measurement hooks measures 2,183,547 injected JS bytes
 // on Node 22.23.4 (+2,380 over main; third-party inputs unchanged). Re-track
 // with the same 713 / 1,713 margins.
+// Merging main 92f9e07519e1 on top of the Web Shell model-scope slice
+// measures 2,184,623 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 2,025,137), +1,076 over the 2,183,547 row above. Third-party inputs are
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 // Compact MCP summaries and EN/ZH-CN copy (#21771) merged with 3e38189d6985
 // measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
 // CSS bytes). Keep the existing 713 / 1,713 margins.
@@ -959,6 +971,19 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // fence scanner is guarded out of the transcript entry: the exported document
 // renders with renderMode="document", where charts are disabled and neither
 // collapse nor chat-noise filtering runs, so the scanner could never fire.
+// Re-track with the same 713 / 1,713 margins.
+// Web Shell session-scoped model switch (turn-boundary picker hint, pending
+// row, scope-aware model trigger) merged with main 2c1ab2241204 measures
+// 2,185,395 injected JS bytes on Node 26.12.1 (component CSS 2,056,392),
+// +1,210 over the 2,184,185 row above. Re-track with the same 713 / 1,713
+// margins.
+// Extracting the composer model controls and merging main b6e473a6 measure
+// 2,185,660 injected JS bytes on Node 26.12.1 (component CSS 2,056,392),
+// +265 over the 2,185,395 row above. Re-track with the same 713 / 1,713
+// margins.
+// Merging main b0e5d9ce and the round-3 turn-boundary fixes measures 2,148,825
+// injected JS bytes on Node 26.12.1 (component CSS 2,056,653), -36,835 vs the
+// 2,185,660 row above. Re-track with the same 713 / 1,713 margins.
 // Reply selection quote chips decode leading quote blocks in the read-only
 // transcript and render compact static chips; interactive composer copy stays
 // transcript-stubbed (empty locale stub) and third-party input bytes are
@@ -968,7 +993,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // revisions, command/history/persistence guards), the merged tree measures
 // 2,194,551 injected JS bytes (component CSS 2,057,311), about +12 KB over the
 // 2,182,267 shared-tree baseline. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_551;
+// Merging main 51fe6203 with the model-scope slice measures 2,159,326 injected
+// JS bytes on Node 26.12.1 (component CSS 2,058,368), -35,225 vs the 2,194,551
+// row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_326;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

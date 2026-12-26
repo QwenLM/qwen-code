@@ -138,6 +138,38 @@ export function normalizeDaemonEvent(
             'Model switch failed (no details available)',
         },
       ];
+    case 'model_pending_changed': {
+      const data = isRecord(event.data) ? event.data : {};
+      const revision = getFiniteNumber(data, 'revision');
+      if (
+        revision === undefined ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0
+      )
+        return [];
+      const epoch = getString(data, 'epoch');
+      const id = getString(data, 'id');
+      const modelId = getString(data, 'modelId');
+      const sessionId = getString(data, 'sessionId');
+      if (
+        (data['sessionId'] !== undefined && !sessionId) ||
+        (data['epoch'] !== undefined && !epoch) ||
+        (data['id'] !== undefined && !id) ||
+        (data['modelId'] !== undefined && !modelId)
+      )
+        return [];
+      return [
+        {
+          ...base,
+          type: 'model.pending',
+          revision,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(epoch !== undefined ? { epoch } : {}),
+          ...(id !== undefined ? { id } : {}),
+          ...(modelId !== undefined ? { modelId } : {}),
+        },
+      ];
+    }
     case 'session_died': {
       // Hoist `asDaemonErrorKind` to a const — original
       // double-eval walked the record + Set twice per event.

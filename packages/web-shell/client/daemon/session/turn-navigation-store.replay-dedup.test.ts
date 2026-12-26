@@ -422,6 +422,7 @@ describe('createDaemonTurnNavigationStore replay_complete deduplication', () => 
     store.handleSessionEvent('source_changed', owner);
     store.handleSessionEvent('sub_session_task_changed', owner);
     store.handleSessionEvent('model_switched', owner);
+    store.handleSessionEvent('model_pending_changed', owner);
     store.handleSessionEvent('replay_complete', owner);
     await Promise.resolve();
     expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
@@ -439,6 +440,9 @@ describe('createDaemonTurnNavigationStore replay_complete deduplication', () => 
     store.handleSessionEvent('artifact_changed', owner, { replaying: true });
     store.handleSessionEvent('source_changed', owner, { replaying: true });
     store.handleSessionEvent('sub_session_task_changed', owner, {
+      replaying: true,
+    });
+    store.handleSessionEvent('model_pending_changed', owner, {
       replaying: true,
     });
     store.handleSessionEvent('replay_complete', owner, { replaying: false });

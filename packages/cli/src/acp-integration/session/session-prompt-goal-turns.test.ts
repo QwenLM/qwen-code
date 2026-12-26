@@ -1228,7 +1228,7 @@ describe('Session', () => {
             },
           );
         });
-        expect(mockClient.extNotification).toHaveBeenCalledWith(
+        expect(mockClient.extMethod).toHaveBeenCalledWith(
           '_qwencode/start_turn',
           {
             sessionId: 'test-session-id',

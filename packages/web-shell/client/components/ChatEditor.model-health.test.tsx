@@ -148,6 +148,9 @@ describe('ChatEditor model route health UI', () => {
     modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
     modelPolicyHint?: string;
     onRefreshModelHealth?: () => void;
+    modelRefresh?: Parameters<typeof ChatEditor>[0]['modelRefresh'];
+    modelScope?: Parameters<typeof ChatEditor>[0]['modelScope'];
+    onSelectModel?: Parameters<typeof ChatEditor>[0]['onSelectModel'];
   }) {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -167,10 +170,12 @@ describe('ChatEditor model route health UI', () => {
               onSubmit={vi.fn()}
               currentModel={options.currentModel}
               availableModels={availableModels}
-              onSelectModel={vi.fn()}
+              onSelectModel={options.onSelectModel ?? vi.fn()}
               modelHealthById={options.modelHealthById}
               modelPolicyHint={options.modelPolicyHint}
               onRefreshModelHealth={options.onRefreshModelHealth}
+              modelRefresh={options.modelRefresh}
+              modelScope={options.modelScope}
             />
           </WebShellPortalRootContext.Provider>
         </I18nProvider>,
@@ -454,6 +459,200 @@ describe('ChatEditor model route health UI', () => {
     expect(
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
+  });
+
+  it('suppresses model refresh and its error while busy', () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const host = renderEditor({
+      currentModel: 'ds-slow-403',
+      modelRefresh: {
+        refresh,
+        refreshing: false,
+        error: 'boom',
+      } as unknown as Parameters<typeof ChatEditor>[0]['modelRefresh'],
+      modelScope: { busy: true },
+    });
+    const modelBtn = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-model-button]',
+    )!;
+    act(() => {
+      modelBtn.click();
+    });
+    expect(
+      host.querySelector('[data-web-shell-toolbar-popover]'),
+    ).not.toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('skips the hover-preview pin refresh while busy and refreshes when idle', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(hover: hover) and (pointer: fine)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      const refresh = vi.fn().mockResolvedValue(undefined);
+      const modelRefresh = {
+        refresh,
+        refreshing: false,
+      } as unknown as Parameters<typeof ChatEditor>[0]['modelRefresh'];
+      const openPreviewAndPin = async (busy: boolean) => {
+        const host = renderEditor({
+          language: 'en',
+          currentModel: 'ds-provider-fast',
+          modelRefresh,
+          modelScope: { busy },
+        });
+        const modelBtn = host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-model-button]',
+        )!;
+        vi.spyOn(modelBtn, 'getClientRects').mockReturnValue([
+          new DOMRect(),
+        ] as unknown as DOMRectList);
+        act(() => {
+          const over = new MouseEvent('pointerover', { bubbles: true });
+          Object.defineProperty(over, 'pointerType', { value: 'mouse' });
+          Object.defineProperty(over, 'buttons', { value: 0 });
+          modelBtn.dispatchEvent(over);
+        });
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 220));
+        });
+        expect(
+          host.querySelector('[data-web-shell-toolbar-popover]'),
+        ).not.toBeNull();
+        act(() => {
+          modelBtn.click();
+        });
+        return host;
+      };
+
+      const busyHost = await openPreviewAndPin(true);
+      expect(refresh).not.toHaveBeenCalled();
+      act(() => {
+        root?.unmount();
+        root = null;
+      });
+      busyHost.remove();
+
+      const idleHost = await openPreviewAndPin(false);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      idleHost.remove();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps non-active model rows selectable while busy with a pending intent', () => {
+    const onSelectModel = vi.fn();
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-slow-403',
+      modelScope: {
+        busy: true,
+        pending: {
+          sessionId: 's1',
+          revision: 2,
+          id: 'pending-1',
+          modelId: 'ds-degraded',
+        },
+      },
+      onSelectModel,
+    });
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    // Clicking the already-active row closes the picker without queuing a
+    // self-switch that would replace the pending target.
+    const activeRow = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="ds-slow-403"]',
+    )!;
+    act(() => activeRow.click());
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-model-id="ds-degraded"]')).toBeNull();
+
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const row = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="ds-degraded"]',
+    )!;
+    expect(row.getAttribute('aria-disabled')).toBeNull();
+    act(() => row.click());
+    expect(onSelectModel).toHaveBeenCalledWith('ds-degraded');
+  });
+
+  it('dismisses the picker when the active row is clicked while rows are blocked', () => {
+    const onSelectModel = vi.fn();
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-slow-403',
+      modelScope: { busy: true },
+      onSelectModel,
+    });
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const activeRow = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="ds-slow-403"]',
+    )!;
+    expect(activeRow.getAttribute('aria-disabled')).toBeNull();
+    act(() => activeRow.click());
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-model-id="ds-slow-403"]')).toBeNull();
+  });
+
+  it('renders the pending switch row inside the picker and cancels via the session callback', async () => {
+    const onSelectModel = vi.fn();
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-slow-403',
+      modelScope: {
+        busy: true,
+        pending: {
+          sessionId: 's1',
+          revision: 3,
+          id: 'pending-1',
+          modelId: 'ds-degraded',
+        },
+      },
+      onSelectModel,
+    });
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    expect(
+      host.querySelector('[data-web-shell-model-pending]')?.textContent,
+    ).toContain('Next turn:');
+    expect(
+      host.querySelector('[data-web-shell-model-pending-trigger]'),
+    ).not.toBeNull();
+    expect(
+      Array.from(host.querySelectorAll('[role="status"]')).some((status) =>
+        status.textContent?.includes('Model switch queued for the next turn:'),
+      ),
+    ).toBe(true);
+    await act(async () => {
+      host
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-model-pending] button',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(onSelectModel).toHaveBeenCalledWith('ds-degraded', {
+      cancelPending: 'pending-1',
+    });
   });
 
   it('appends modelPolicyHint to the model trigger tooltip without changing aria-label', () => {

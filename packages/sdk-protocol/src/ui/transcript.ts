@@ -587,6 +587,8 @@ function applyDaemonTranscriptEvent(
         event,
       );
       break;
+    case 'model.pending':
+      break;
     case 'status':
     case 'debug':
       if (isUnrecognizedDiagnostic(event)) {

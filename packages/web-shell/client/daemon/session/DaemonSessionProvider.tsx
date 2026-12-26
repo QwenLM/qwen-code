@@ -189,6 +189,7 @@ import {
   mergeModelMetadata,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
+import { readModelBoundary } from './model-selection.js';
 import {
   selectDaemonActiveTodoList,
   selectDaemonPendingPermissions,
@@ -1566,6 +1567,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const refreshModelsRef = useRef<
     DaemonSessionActions['refreshModels'] | undefined
   >(undefined);
+  const refreshSessionConfigRef = useRef<(() => void) | undefined>(undefined);
   const tryLiveJournalRepairRef = useRef<(() => void) | undefined>(undefined);
   const passiveAssistantDoneTimerRef = useRef<
     ReturnType<typeof setTimeout> | undefined
@@ -3422,6 +3424,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 firstPersistedRecordId !== undefined);
           const replayInjected =
             shouldInjectReplaySnapshot && replayEvents.length > 0;
+          let refreshConfigAfterReplay = false;
           // After the snapshot is consumed the replay-derived inputs above
           // (firstPersistedRecordId, replayHistoryWasTruncated) recompute
           // empty on delta-resume reconnects; keep the history state that
@@ -3513,6 +3516,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       repairingEpisode !== undefined && !isNewRepairEvent,
                   },
                 );
+                if (
+                  repairingEpisode !== undefined &&
+                  isNewRepairEvent &&
+                  replayEvent.type === 'model_switched'
+                )
+                  refreshConfigAfterReplay = true;
                 const transcriptEvents = filterDaemonUiEventsForTranscript(
                   replayEvent,
                   replayUiEvents,
@@ -3978,7 +3987,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const atLoad = connectionRef.current;
           const goalStateAtLoadStart = atLoad.goalState;
           const readRecovery =
-            !canReuseSessionMetadata || !!atLoad.context?.recovery;
+            !canReuseSessionMetadata ||
+            !!atLoad.modelBoundary ||
+            !!atLoad.context?.recovery;
           const recoveryGeneration = readRecovery
             ? advanceSessionRecoveryGeneration(
                 sessionRecoveryGenerationRef.current,
@@ -4182,6 +4193,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   current.supportedCommands === atLoad.supportedCommands
                     ? (supportedCommands ?? current.supportedCommands)
                     : current.supportedCommands,
+                modelBoundary:
+                  context?.state !== undefined
+                    ? readModelBoundary(
+                        activeSession.sessionId,
+                        context.state['modelBoundary'],
+                        current.modelBoundary,
+                      )
+                    : current.modelBoundary?.sessionId ===
+                        activeSession.sessionId
+                      ? current.modelBoundary
+                      : undefined,
                 context: nextContext
                   ? {
                       ...nextContext,
@@ -4354,6 +4376,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               },
             );
           };
+          refreshSessionConfigRef.current = refreshConfig;
+          if (refreshConfigAfterReplay) refreshConfig();
           const requestInitialConfigRead = () => {
             if (
               initialConfigReadRequested ||
@@ -4628,6 +4652,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   sessionId: activeSession.sessionId,
                   kind: 'prompt',
                 });
+              }
+              if (event.type === 'model_switched' && !replayingEvents) {
+                // A queued switch applies server-side between HTTP calls;
+                // re-read the context so reasoning controls and the context
+                // window follow the newly active model.
+                refreshConfig();
               }
               if (
                 event.type === 'model_switched' &&

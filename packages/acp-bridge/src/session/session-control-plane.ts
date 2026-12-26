@@ -62,6 +62,7 @@ import {
   type SessionTitleSuggestionDeps,
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
+import * as boundary from './model-turn-boundary.js';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
 import { requestChild } from '../channel/request-child.js';
@@ -265,9 +266,12 @@ import {
   isReservedStandaloneSessionSourceType,
   isScheduledTaskRunSource,
   parseSessionSource,
-  SESSION_SOURCE_META_KEY,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
+import {
+  sameConversationDirectoryExpectation,
+  sessionSourceRequestMeta,
+} from './session-request-helpers.js';
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -501,40 +505,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function sessionSourceRequestMeta(
-  sourceType: string | undefined,
-  sourceId: string | undefined,
-  daemonOwnedStandaloneCreation = false,
-): Record<string, unknown> {
-  return sourceType
-    ? {
-        [SESSION_SOURCE_META_KEY]: {
-          sourceType,
-          ...(sourceId !== undefined ? { sourceId } : {}),
-          ...(daemonOwnedStandaloneCreation
-            ? { [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true }
-            : {}),
-        },
-      }
-    : {};
-}
-
-function sameConversationDirectoryExpectation(
-  left: BridgeConversationDirectoryExpectation,
-  right: BridgeConversationDirectoryExpectation,
-): boolean {
-  return (
-    left.canonicalSessionId === right.canonicalSessionId &&
-    left.root.canonicalPath === right.root.canonicalPath &&
-    left.root.device === right.root.device &&
-    left.root.inode === right.root.inode &&
-    left.child.name === right.child.name &&
-    left.child.canonicalPath === right.child.canonicalPath &&
-    left.child.device === right.child.device &&
-    left.child.inode === right.child.inode
-  );
-}
-
 function standaloneWorkingDirectoryMissingError(): RequestError {
   return new RequestError(
     -32004,
@@ -566,14 +536,6 @@ function isDefinitiveAcpRequestError(error: unknown): boolean {
     Number.isInteger(error['code']) &&
     typeof error['message'] === 'string'
   );
-}
-
-function getCanonicalModelId(response: unknown, fallback: string): string {
-  if (!isRecord(response) || !isRecord(response['_meta'])) return fallback;
-  const modelSwitch = response['_meta'][META_KEYS.modelSwitch];
-  if (!isRecord(modelSwitch)) return fallback;
-  const modelId = modelSwitch['modelId'];
-  return typeof modelId === 'string' ? modelId : fallback;
 }
 
 function isBulkReplayUpdate(value: unknown): value is SessionUpdate {
@@ -1015,6 +977,7 @@ interface SessionEntry {
    * swallowed at the tail like `promptQueue`.
    */
   modelChangeQueue: Promise<void>;
+  modelBoundary: boundary.ModelTurnBoundary;
   /**
    * True while the bridge is driving a model roundtrip
    * (`setSessionModel` / `applyModelServiceId`) for this session. The
@@ -1799,6 +1762,7 @@ const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
   'prompt_cancelled',
   'model_switched',
   'model_switch_failed',
+  'model_pending_changed',
   'approval_mode_changed',
   'language_changed',
   'session_metadata_updated',
@@ -3758,6 +3722,7 @@ export function createSessionControlPlane(
     delete entry.activeDesktopProjectPrompt;
     if (entry.promptActive) {
       entry.promptActive = false;
+      entry.modelBoundary.drain(entry);
       activePromptCounter--;
       entry.sessionLastSeenAt = Date.now();
       touchActivity(entry);
@@ -5082,13 +5047,16 @@ export function createSessionControlPlane(
       opts.fileSystem,
       // §2.3: centralised model_switched publish — keeps cache + generation
       // update atomic. BridgeClient calls this instead of inlining publish.
-      (entry, modelId, originator, subscriptionSignedOut) =>
+      (entry, modelId, originator, subscriptionSignedOut) => {
+        const sessionEntry = entry as SessionEntry;
         publishModelSwitched(
-          entry as SessionEntry,
+          sessionEntry,
           modelId,
           originator,
           subscriptionSignedOut,
-        ),
+        );
+        sessionEntry.modelBoundary.clearPending(sessionEntry);
+      },
       // A2: centralised approval_mode_changed publish on in-session mode
       // promotion. `previous` is read from the bridge state cache.
       (entry, modeId, originator, planExecutionMode) => {
@@ -5181,11 +5149,12 @@ export function createSessionControlPlane(
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
         statusCache.invalidateContextAndStats(entry.events);
+        entry.modelBoundary.drain(entry);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
       opts.onCreateCurrentSessionScheduledTask,
-      async (sessionId, turn, afterPromptId) => {
+      async (sessionId, turn, afterPromptId, admissionSignal) => {
         const entry = byId.get(sessionId);
         if (
           !entry ||
@@ -5202,8 +5171,13 @@ export function createSessionControlPlane(
         const preceding = entry.activePromptTerminal;
         if (entry.promptActive && preceding?.promptId !== afterPromptId)
           return false;
-        if (preceding && preceding.promptId === afterPromptId)
-          await preceding.promise;
+        const admitted = await boundary.waitForBackgroundModelBoundary(
+          entry.modelBoundary,
+          preceding,
+          afterPromptId,
+          admissionSignal,
+        );
+        if (!admitted) return false;
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
@@ -6438,6 +6412,7 @@ export function createSessionControlPlane(
     // already do — without this, a callback-attach with a broken model
     // wedges the HTTP handler for 10s.
     const transportClosed = getTransportClosedReject(entry);
+    const held = entry.modelBoundary.prepareSwitch(entry, true);
     const work = entry.modelChangeQueue.then(async () => {
       // A1: mark a bridge-driven model roundtrip so the agent's
       // `current_model_update` extNotification (this path also drives
@@ -6478,13 +6453,20 @@ export function createSessionControlPlane(
             type: 'settings_changed',
             data: {
               key: 'model.name',
-              value: getCanonicalModelId(result, modelId),
+              value: boundary.getCanonicalModelId(result, modelId),
             },
             ...(originatorClientId ? { originatorClientId } : {}),
           });
         }
+        entry.modelBoundary.settleSwitch(entry, held, false, true);
         succeeded = true;
       } catch (err) {
+        if (err instanceof BridgeTimeoutError) {
+          entry.modelBoundary.settleSwitch(entry, held, false);
+        } else {
+          entry.modelBoundary.settleSwitch(entry, held, true);
+          entry.modelBoundary.drain(entry);
+        }
         // Surface the failure to ALL attached clients, not just the
         // caller — a shared session swallowing a denied model change
         // silently would surprise the others. `publish()` never throws
@@ -7676,6 +7658,7 @@ export function createSessionControlPlane(
       settledMidTurnMessageIds: [],
       promotedMidTurnMessageIds: [],
       modelChangeQueue: Promise.resolve(),
+      modelBoundary: new boundary.ModelTurnBoundary(),
       approvalModeQueue: Promise.resolve(),
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
@@ -12427,6 +12410,13 @@ export function createSessionControlPlane(
                   }
                   return copy;
                 })();
+                await entry.modelBoundary.waitForApplyingAndRecheck(
+                  sessionId,
+                  () => isClosingOrAuthorizingClose(entry),
+                  assertLivePromptEntry,
+                  entry,
+                  pendingAbort.signal,
+                );
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -15236,7 +15226,7 @@ export function createSessionControlPlane(
     async getSessionContextStatus(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      return statusCache.read(sessionId, 'context', async () =>
+      const status = await statusCache.read(sessionId, 'context', async () =>
         modelSwitch.guardedContext(
           entry,
           await requestSessionStatus<ServeSessionContextStatus>(
@@ -15245,6 +15235,10 @@ export function createSessionControlPlane(
           ),
         ),
       );
+      if (byId.get(sessionId) !== entry) {
+        throw new SessionNotFoundError(sessionId);
+      }
+      return entry.modelBoundary.withSnapshot(status);
     },
 
     async getConfirmedSessionContextStatus(sessionId) {
@@ -15915,6 +15909,19 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
+      const { boundaryRequested, guardedSwitch } =
+        boundary.classifyModelSwitchRequest(req);
+      if (boundaryRequested) {
+        return boundary.runModelSwitchBoundary(
+          entry,
+          req,
+          originatorClientId,
+          context,
+          assertLivePromptEntry,
+          assertChannelAdmitsPrompts,
+          bridgeApi.setSessionModel,
+        );
+      }
       const persistDefault =
         req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
       const normalized: SetSessionModelRequest = {
@@ -15999,7 +16006,7 @@ export function createSessionControlPlane(
               type: 'settings_changed',
               data: {
                 key: 'model.name',
-                value: getCanonicalModelId(result, req.modelId),
+                value: boundary.getCanonicalModelId(result, req.modelId),
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });
@@ -16018,6 +16025,7 @@ export function createSessionControlPlane(
           }
         }
       };
+      const held = entry.modelBoundary.prepareSwitch(entry, guardedSwitch);
       const work = modelSwitch.queueModelChange(entry, normalized, apply, {
         beginSideRequest,
         transportClosed,
@@ -16047,7 +16055,11 @@ export function createSessionControlPlane(
         // their UI / retry. Without this the only signal is the HTTP
         // 5xx, which doesn't reach passive viewers. `publish()` never
         // throws (see `publishModelSwitched`), so no wrapper.
-        if (!modelSwitch.isModelSwitchGuardRefusal(err)) {
+        if (modelSwitch.isModelSwitchGuardRefusal(err)) {
+          entry.modelBoundary.settleSwitch(entry, held, true);
+          entry.modelBoundary.drain(entry);
+        } else {
+          entry.modelBoundary.settleSwitch(entry, held, false);
           entry.events.publish({
             type: 'model_switch_failed',
             data: {
@@ -16060,6 +16072,7 @@ export function createSessionControlPlane(
         }
         throw err;
       }
+      entry.modelBoundary.settleSwitch(entry, held, false, true);
       return response;
     },
 
@@ -16075,36 +16088,52 @@ export function createSessionControlPlane(
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
       const isModelChange = normalized.configId === 'model';
+      const held = isModelChange
+        ? entry.modelBoundary.prepareSwitch(entry, true)
+        : undefined;
       const work = entry.modelChangeQueue.then(async () => {
-        assertCurrentOwner();
-        if (isModelChange) entry.modelRoundtripInFlight = true;
         try {
-          const response = await statusCache.withInvalidation(
-            entry.events,
-            'context',
-            () =>
-              raceLongLived(
-                withTimeout(
-                  entry.connection.setSessionConfigOption(normalized),
-                  initTimeoutMs,
-                  'setSessionConfigOption',
-                ),
-                transportClosed,
-              ),
-          );
           assertCurrentOwner();
-          if (entry.restoreState) {
-            entry.restoreState.configOptions = response.configOptions;
+          if (isModelChange) entry.modelRoundtripInFlight = true;
+          try {
+            const response = await statusCache.withInvalidation(
+              entry.events,
+              'context',
+              () =>
+                raceLongLived(
+                  withTimeout(
+                    entry.connection.setSessionConfigOption(normalized),
+                    initTimeoutMs,
+                    'setSessionConfigOption',
+                  ),
+                  transportClosed,
+                ),
+            );
+            assertCurrentOwner();
+            if (entry.restoreState) {
+              entry.restoreState.configOptions = response.configOptions;
+            }
+            if (isModelChange) {
+              const currentModel = modelIdFromConfigOptionResponse(response);
+              if (currentModel) {
+                publishModelSwitched(entry, currentModel, undefined);
+              }
+              entry.modelBoundary.settleSwitch(entry, held, false, true);
+            }
+            return response;
+          } finally {
+            if (isModelChange) entry.modelRoundtripInFlight = false;
           }
+        } catch (err) {
           if (isModelChange) {
-            const currentModel = modelIdFromConfigOptionResponse(response);
-            if (currentModel) {
-              publishModelSwitched(entry, currentModel, undefined);
+            if (err instanceof BridgeTimeoutError) {
+              entry.modelBoundary.settleSwitch(entry, held, false);
+            } else {
+              entry.modelBoundary.settleSwitch(entry, held, true);
+              entry.modelBoundary.drain(entry);
             }
           }
-          return response;
-        } finally {
-          if (isModelChange) entry.modelRoundtripInFlight = false;
+          throw err;
         }
       });
       entry.modelChangeQueue = work.then(

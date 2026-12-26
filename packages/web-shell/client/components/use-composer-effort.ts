@@ -4,15 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
 import type { DaemonReasoningControls } from '@qwen-code/web-shell/daemon-react-sdk';
 
-export type SelectionResult = void | boolean | Promise<void | boolean>;
+export type SelectionResult =
+  | void
+  | boolean
+  | 'queued'
+  | Promise<void | boolean | 'queued'>;
 export type EffortSelectOptions =
   | 'toggle'
   | { dismiss?: boolean; source?: 'toggle' };
 type Choice = { id: string; effort: ReasoningSelection };
+const PENDING_CONFIRM_TIMEOUT_MS = 1000;
 
 export function reasoningPreviewSupports(
   reasoning: DaemonReasoningControls,
@@ -125,11 +136,15 @@ export function useComposerEffort({
     scope.workspaceCwd || scope.workspaceId
       ? `qwen:composer-effort:${JSON.stringify([scope.daemonBaseUrl, scope.workspaceId, scope.workspaceCwd])}`
       : '';
+  const sessionId = scope.sessionId;
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<{
     id: string;
+    sourceModel: string;
     effort?: ReasoningSelection;
     token: symbol;
+    key: string;
+    sessionId?: string | null;
   }>();
   const request = useRef<symbol | null>(null);
   useLayoutEffect(() => {
@@ -138,7 +153,7 @@ export function useComposerEffort({
     return () => {
       request.current = null;
     };
-  }, [key, scope.sessionId]);
+  }, [key, sessionId]);
 
   const selectEffort = useCallback(
     async (
@@ -153,6 +168,7 @@ export function useComposerEffort({
         !reasoningPreviewSupports(reasoning, value)
       )
         return;
+      setPending(undefined);
       const source =
         typeof sourceOrOptions === 'string'
           ? sourceOrOptions
@@ -186,6 +202,7 @@ export function useComposerEffort({
   async function selectModel(id: string, effort?: ReasoningSelection) {
     if (id === currentModel && effort) return selectEffort(effort);
     if (request.current || disabled || !onModel) return;
+    setPending(undefined);
     const token = Symbol();
     request.current = token;
     setBusy(true);
@@ -193,8 +210,21 @@ export function useComposerEffort({
       const result = onModel(id);
       const success = result instanceof Promise ? await result : result;
       if (request.current !== token) return;
+      if (success === 'queued') {
+        request.current = null;
+        setBusy(false);
+        close();
+        return;
+      }
       if (success !== false) {
-        setPending({ id, effort, token });
+        setPending({
+          id,
+          sourceModel: currentModel,
+          effort,
+          token,
+          key,
+          sessionId,
+        });
         return;
       }
     } catch {
@@ -206,11 +236,37 @@ export function useComposerEffort({
 
   // Read the committed target's controls and callback, never the previous render's.
   useLayoutEffect(() => {
-    if (!pending || pending.token !== request.current) return;
-    request.current = null;
+    if (!pending) return;
+    if (pending.key !== key || pending.sessionId !== sessionId) {
+      request.current = null;
+      setBusy(false);
+      setPending(undefined);
+      return;
+    }
+    if (request.current !== null && pending.token !== request.current) return;
+    if (currentModel !== pending.id) {
+      if (request.current === null) {
+        // Confirmation timed out; keep the held effort until the target
+        // arrives, then apply it instead of silently dropping the pick.
+        if (!disabled && currentModel === pending.sourceModel) return;
+        setPending(undefined);
+        return;
+      }
+      // The displayed model can trail the confirmed connection state by one
+      // layout pass. Hold the pending effort until the prop catches up, but
+      // release it once the target moves elsewhere or the control is disabled.
+      if (!disabled && currentModel === pending.sourceModel) return;
+      request.current = null;
+      setPending(undefined);
+      setBusy(false);
+      return;
+    }
+    if (request.current === pending.token) {
+      request.current = null;
+      setBusy(false);
+    }
     setPending(undefined);
-    setBusy(false);
-    if (currentModel !== pending.id || disabled) return;
+    if (disabled) return;
     if (!pending.effort) {
       if (reasoning) {
         remember(key, {
@@ -226,7 +282,27 @@ export function useComposerEffort({
       return;
     }
     void selectEffort(pending.effort);
-  }, [pending, currentModel, reasoning, disabled, selectEffort, key, close]);
+  }, [
+    pending,
+    currentModel,
+    reasoning,
+    disabled,
+    selectEffort,
+    key,
+    sessionId,
+    close,
+  ]);
+
+  useEffect(() => {
+    if (!pending || pending.token !== request.current) return;
+    if (currentModel === pending.id) return;
+    const timer = setTimeout(() => {
+      if (request.current !== pending.token) return;
+      request.current = null;
+      setBusy(false);
+    }, PENDING_CONFIRM_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [pending, currentModel]);
   const active = reasoning?.enabled ? reasoning.effort : 'none';
   return {
     busy,

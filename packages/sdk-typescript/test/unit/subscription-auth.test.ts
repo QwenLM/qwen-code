@@ -126,6 +126,45 @@ describe('Subscription transport', () => {
     ).toEqual([{}, { settingsScope: 'provider' }]);
   });
 
+  it('sends turn-boundary metadata and fails closed on legacy cancellation', async () => {
+    const { client, fetch } = clientWith(200, {});
+    await client.setSessionModel('s', 'a', 'c', {
+      persistDefault: false,
+      atTurnBoundary: true,
+    });
+    await client.setSessionModel('s', '', 'c', {
+      persistDefault: false,
+      atTurnBoundary: true,
+      cancelPending: 'intent',
+    });
+    await expect(
+      client.setSessionModel('s', 'a', 'c', {
+        persistDefault: false,
+        atTurnBoundary: true,
+        cancelPending: 'intent',
+      }),
+    ).rejects.toThrow('`cancelPending` cannot be combined');
+    expect(
+      fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      {
+        modelId: 'a',
+        _meta: {
+          'qwen.session.modelPersistDefault': false,
+          modelAtTurnBoundary: true,
+        },
+      },
+      {
+        modelId: '',
+        _meta: {
+          'qwen.session.modelPersistDefault': false,
+          modelAtTurnBoundary: true,
+          cancelPendingModel: 'intent',
+        },
+      },
+    ]);
+  });
+
   it('sends an overview guard together with the session-only scope', async () => {
     const { client, fetch } = clientWith(200, {});
     await client.setSessionModel('session', 'route', undefined, {

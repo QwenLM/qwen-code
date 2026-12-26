@@ -51,7 +51,7 @@ import {
 import { useModelHoverCard } from './ModelHoverCard';
 import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
 import { useMobileEditingFocus } from './use-mobile-editing-focus';
-import { useComposerEffort, type SelectionResult } from './use-composer-effort';
+import type { SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
   DaemonWorkflowMode,
@@ -163,7 +163,6 @@ import {
 } from './model-picker-alias';
 import { channelKeyIf } from '../utils/model-channel';
 import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
-import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
@@ -231,6 +230,11 @@ import {
 } from './ui/popover';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Button } from './ui/button';
+import {
+  runModelPick,
+  useChatEditorModelControls,
+} from './chat-editor-model-controls';
+import type { ModelSelection, ModelScopeState } from './ModelScope';
 import { Switch } from './ui/switch';
 import {
   Dialog,
@@ -459,7 +463,11 @@ interface ChatEditorProps {
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   onSelectMode?: (mode: string) => void;
-  onSelectModel?: (model: string) => SelectionResult;
+  modelScope?: ModelScopeState;
+  onSelectModel?: (
+    model: string,
+    selection?: ModelSelection,
+  ) => SelectionResult;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;
   workflowModePending?: boolean;
@@ -882,6 +890,7 @@ function ToolbarPopover({
   reasoningControls,
   currentReasoning,
   effortBusy = false,
+  modelSwitchBusy = false,
   onSelectEffort,
   compact = false,
   modePopover = false,
@@ -890,8 +899,10 @@ function ToolbarPopover({
   modelPicker,
   pickerContext,
   hover,
+  scopeControl,
 }: {
   hover?: ReturnType<typeof useComposerHover>['hover']['model'];
+  scopeControl?: ReactNode;
   open: boolean;
   items: DropdownItem[];
   activeId: string;
@@ -906,6 +917,7 @@ function ToolbarPopover({
   reasoningControls?: ReactNode;
   currentReasoning?: DaemonReasoningControls;
   effortBusy?: boolean;
+  modelSwitchBusy?: boolean;
   onSelectEffort?: (
     modelId: string,
     value: ReasoningSelection,
@@ -981,6 +993,7 @@ function ToolbarPopover({
     activeId,
     currentReasoning,
     effortBusy,
+    modelSwitchBusy,
     modelPicker,
     pickerContext,
     overlayRoot,
@@ -1106,6 +1119,7 @@ function ToolbarPopover({
         </div>
       )}
       {mobileSheet && pickerHeader}
+      {scopeControl}
       <ModelShortcutRows
         items={visibleItems}
         recentChoices={
@@ -2029,6 +2043,7 @@ export const ChatEditor = memo(
       modelPolicyHint,
       onRefreshModelHealth,
       modelPickerScope,
+      modelScope,
       modelShortcutsKey,
       modelRoutes,
       availableModels = [],
@@ -2857,24 +2872,24 @@ export const ChatEditor = memo(
     useEffect(() => {
       if (modelDropdownOpen) void onRefreshModelHealthRef.current?.();
     }, [modelDropdownOpen]);
-    const choices = useComposerEffort({
-      scope: pickerContext,
-      currentModel,
-      reasoning,
-      disabled: modelControlsDisabled,
-      onModel: onSelectModel,
-      onEffort: onSelectReasoningEffort,
-      open: modelDropdownOpen,
-      close: () => {
-        closePickers();
-        if (!mobileModelSheet) core.focus();
-      },
-    });
-    useEffect(() => {
-      if (modelControlsDisabled && !choices.busy && !mobileModelSheet) {
-        closePickers();
-      }
-    }, [modelControlsDisabled, choices.busy, mobileModelSheet, closePickers]);
+    const { rowBlocked, modelItems, scope, choices, modelBusy } =
+      useChatEditorModelControls({
+        modelScope,
+        onSelectModel,
+        modelShortcutsKey,
+        availableModels,
+        unavailableModels,
+        modelRoutes,
+        currentModel,
+        modelControlsDisabled,
+        reasoning,
+        pickerContext,
+        onSelectReasoningEffort,
+        modelDropdownOpen,
+        mobileModelSheet,
+        closePickers,
+        focus: core.focus,
+      });
     const [internalActiveContextMenu, setInternalActiveContextMenu] = useState<
       'workspace' | 'git' | 'branch' | null
     >(null);
@@ -3119,11 +3134,11 @@ export const ChatEditor = memo(
         focusComposer();
         return;
       }
-      // The permission control is disabled for as long as a mode change is in
-      // flight, which can outlast the chip; the model control never is.
+      // Both toolbar controls can be disabled while a mode change or model
+      // action is in flight; focus only a control that can accept it.
       toolbar
         ?.querySelector<HTMLElement>(
-          '[data-web-shell-mode-button]:not(:disabled), [data-web-shell-model-button]',
+          '[data-web-shell-mode-button]:not(:disabled), [data-web-shell-model-button]:not(:disabled)',
         )
         ?.focus();
     }, [disabled, focusComposer]);
@@ -3177,12 +3192,6 @@ export const ChatEditor = memo(
     }, [showWorkflowChip, handOffChipFocus]);
     const showModelAction = showToolbarAction('model');
     const showCommandAction = showToolbarAction('commands');
-    const modelItems = useModelShortcuts(
-      onSelectModel ? modelShortcutsKey : undefined,
-      availableModels,
-      unavailableModels,
-      modelRoutes,
-    );
 
     const handleModeSelect = useCallback(
       (modeId: string) => {
@@ -3204,20 +3213,26 @@ export const ChatEditor = memo(
     }, [onTogglePlan, core, planControlsDisabled]);
 
     const handleModelSelect = (modelId: string, source?: 'sheet') => {
-      if (
-        modelControlsDisabled ||
-        choices.busy ||
-        modelItems.some((item) => item.id === modelId && item.disabled)
-      )
-        return;
-      if (source === 'sheet' && modelId === currentModel) return;
-      void choices.selectModel(modelId);
-      if (source !== 'sheet') {
+      const dismiss = () => {
         setModelDropdownOpen(false);
         core.closeSlashMenu();
         core.closeAtMenu();
         core.focus();
-      }
+      };
+      runModelPick({
+        modelId,
+        source,
+        currentModel,
+        modelControlsDisabled,
+        rowBlocked,
+        busy: choices.busy,
+        hasDisabledItem: modelItems.some(
+          (item) => item.id === modelId && item.disabled,
+        ),
+        pending: Boolean(modelScope?.pending),
+        dismiss,
+        select: () => void choices.selectModel(modelId),
+      });
     };
     const recent = choices.recent
       .flatMap(({ id, effort }) => {
@@ -3244,7 +3259,11 @@ export const ChatEditor = memo(
                 ? `${label} · ${t('reasoning.thinkingOff')}`
                 : undefined
             }
-            disabled={choices.busy || modelControlsDisabled}
+            disabled={
+              choices.busy ||
+              modelControlsDisabled ||
+              (Boolean(modelScope?.busy) && id !== currentModel)
+            }
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
@@ -4453,7 +4472,7 @@ export const ChatEditor = memo(
               hover={hover.model}
               open={modelDropdownOpen}
               items={modelItems}
-              modelRefresh={modelRefresh}
+              modelRefresh={modelScope?.busy ? undefined : modelRefresh}
               modelHealthById={modelHealthById}
               onConnectModel={onConnectModel}
               activeId={currentModel}
@@ -4461,9 +4480,10 @@ export const ChatEditor = memo(
                 setModelDropdownOpen(open);
                 if (open) {
                   setModeDropdownOpen(false);
-                  void modelRefresh?.refresh?.();
+                  if (!modelScope?.busy) void modelRefresh?.refresh?.();
                 }
               }}
+              scopeControl={scope.scopeControl}
               onSelect={handleModelSelect}
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
@@ -4473,6 +4493,7 @@ export const ChatEditor = memo(
                   modelLabel,
                   modelHealthById?.get(currentModel),
                   language,
+                  scope.pendingNotice,
                 );
                 return modelPolicyHint
                   ? `${baseTooltip}\n${modelPolicyHint}`
@@ -4481,7 +4502,8 @@ export const ChatEditor = memo(
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
-              effortBusy={choices.busy || modelControlsDisabled}
+              effortBusy={modelBusy || modelControlsDisabled}
+              modelSwitchBusy={Boolean(modelScope?.busy)}
               onSelectEffort={
                 onSelectReasoningEffort
                   ? (modelId, value) => choices.selectModel(modelId, value)
@@ -4497,7 +4519,7 @@ export const ChatEditor = memo(
                   disabled={modelControlsDisabled}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (hover.model.pinOnClick(e)) {
+                    if (hover.model.pinOnClick(e) && !modelScope?.busy) {
                       void modelRefresh?.refresh?.();
                     }
                     core.closeSlashMenu();
@@ -4506,6 +4528,8 @@ export const ChatEditor = memo(
                   ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
                   chipLabel={normalizedModelChipLabel}
                   displayText={normalizedModelChipLabel}
+                  pendingLabel={scope.pendingLabel}
+                  pendingNotice={scope.pendingNotice}
                   showModelLabel={mobileControls.showModelLabel}
                   icon={<ModelIcon />}
                   health={modelHealthById?.get(currentModel)}
@@ -4514,6 +4538,11 @@ export const ChatEditor = memo(
                 />
               }
             />
+            <span className="sr-only" role="status" aria-live="polite">
+              {scope.pendingLabel
+                ? t('model.pendingAnnounce', { model: scope.pendingLabel })
+                : undefined}
+            </span>
           </div>
         )}
       </>

@@ -3605,6 +3605,17 @@ describe('ChatPane', () => {
       pending.resolve();
       expect(await receipt).toBe(false);
     });
+    setModel.mockResolvedValueOnce({
+      _meta: {
+        modelBoundary: { revision: 1, id: 'intent-1', modelId: 'model-d' },
+      },
+    });
+    await act(async () => {
+      expect(await latestChatEditorProps.onSelectModel('model-d')).toBe(
+        'queued',
+      );
+    });
+    expect(setModel).toHaveBeenLastCalledWith('model-d', {});
   });
 
   it('renders no maximize toggle without onToggleMaximize', () => {
@@ -4542,7 +4553,7 @@ describe('ChatPane', () => {
         new MouseEvent('click', { bubbles: true }),
       ),
     );
-    expect(setModel).toHaveBeenCalledWith('gpt-x');
+    expect(setModel).toHaveBeenCalledWith('gpt-x', {});
   });
 
   it("records only this pane's acknowledged model choices", async () => {
@@ -4571,6 +4582,15 @@ describe('ChatPane', () => {
       ownerVersion += 1;
       pending.resolve();
       expect(await receipt).toBe(false);
+    });
+    expect(localStorage.getItem(key)).toBeNull();
+    setModel.mockResolvedValueOnce({} as never);
+    await act(async () => {
+      expect(
+        await latestChatEditorProps.onSelectModel('model-b', {
+          cancelPending: 'intent-1',
+        }),
+      ).toBe(true);
     });
     expect(localStorage.getItem(key)).toBeNull();
   });

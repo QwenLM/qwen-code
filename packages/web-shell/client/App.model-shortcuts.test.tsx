@@ -42,7 +42,7 @@ describe('App model shortcut recording', () => {
       await testState.latestChatEditorProps?.onSelectModel?.('failed');
     });
     await flush();
-    expect(mockSessionActions.setModel).toHaveBeenCalledWith('failed');
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('failed', {});
     expect(localStorage.getItem(key)).toBeNull();
     await act(async () => {
       await testState.latestChatEditorProps?.onSelectModel?.('accepted');
@@ -66,7 +66,7 @@ describe('App model shortcut recording', () => {
     testState.prompt = '/model accepted';
     await clickSubmit(container);
     await flush();
-    expect(mockSessionActions.setModel).toHaveBeenCalledWith('accepted');
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('accepted', {});
     expect(JSON.parse(localStorage.getItem(key)!).recent).toHaveLength(1);
 
     const pending = deferred<void>();
@@ -206,6 +206,30 @@ describe('App model shortcut recording', () => {
       testState.ownerVersion += 1;
       pending.resolve();
       expect(await receipt).toBe(false);
+    });
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it('does not record a cancelled next-turn model switch', async () => {
+    mockWorkspace.baseUrl = 'https://cancel.example';
+    mockConnection.sessionId = 'session-cancel';
+    mockConnection.workspaceCwd = '/tmp/cancel';
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/cancel' };
+    const key = modelShortcutKey({
+      daemonBaseUrl: mockWorkspace.baseUrl,
+      workspaceCwd: '/tmp/cancel',
+    })!;
+    localStorage.removeItem(key);
+    mockSessionActions.setModel.mockResolvedValueOnce({});
+    renderApp();
+    await flush();
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('model-b', {
+        cancelPending: 'pending-1',
+      });
+    });
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('model-b', {
+      cancelPending: 'pending-1',
     });
     expect(localStorage.getItem(key)).toBeNull();
   });

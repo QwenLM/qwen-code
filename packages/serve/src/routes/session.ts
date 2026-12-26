@@ -105,6 +105,7 @@ import { registerSessionExternalRecordsRoute } from './session-external-records.
 import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
+  MODEL_SWITCH_GUARD_META_KEY,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
@@ -10046,9 +10047,38 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const body = safeBody(req);
         const modelId = body['modelId'];
-        if (typeof modelId !== 'string' || !modelId) {
+        const meta = body['_meta'];
+        const metaRecord =
+          meta && typeof meta === 'object' && !Array.isArray(meta)
+            ? (meta as Record<string, unknown>)
+            : undefined;
+        const hasCancelPendingModel =
+          metaRecord !== undefined && 'cancelPendingModel' in metaRecord;
+        const cancelPendingModel = metaRecord?.['cancelPendingModel'];
+        const cancelValid =
+          typeof cancelPendingModel === 'string' &&
+          cancelPendingModel.length > 0;
+        if (
+          metaRecord !== undefined &&
+          MODEL_SWITCH_GUARD_META_KEY in metaRecord &&
+          (metaRecord['modelAtTurnBoundary'] === true || hasCancelPendingModel)
+        ) {
           res.status(400).json({
-            error: '`modelId` is required and must be a non-empty string',
+            error:
+              '`qwenModelSwitchGuard` cannot be combined with a turn-boundary switch or pending cancellation',
+          });
+          return;
+        }
+        const valid =
+          typeof modelId === 'string' &&
+          (hasCancelPendingModel
+            ? cancelValid && modelId.length === 0
+            : modelId.length > 0);
+        if (!valid) {
+          res.status(400).json({
+            error: hasCancelPendingModel
+              ? '`_meta.cancelPendingModel` must be a non-empty string and requires an empty `modelId`'
+              : '`modelId` is required and must be a non-empty string',
           });
           return;
         }

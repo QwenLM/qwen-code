@@ -74,6 +74,8 @@ import {
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
 import { getWorkflowModeMessages } from './workflow-mode-messages';
+import { useModelScopeProps } from './ModelScope';
+import { useQueuedModelConfirmation } from './use-queued-model-confirmation';
 import {
   McpAppReadOnlyContext,
   McpAppVisibilityContext,
@@ -2415,21 +2417,35 @@ export function ChatPane({
     () => modelShortcutKey(modelPickerScope),
     [modelPickerScope],
   );
+  const { resolve: resolveModelPick } = useQueuedModelConfirmation(
+    connection,
+    (modelId) => {
+      recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+    },
+  );
   const handleSelectModel = useCallback(
-    async (modelId: string) => {
+    async (
+      modelId: string,
+      selection?: Parameters<DaemonSessionActions['setModel']>[1],
+    ) => {
       if (!connectionRef.current.sessionId) return false;
       const owner = sessionOwnerGuard.capture();
       try {
-        await actions.setModel(modelId);
+        const result = await actions.setModel(modelId, selection ?? {});
         if (!owner.isCurrent()) return false;
-        recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-        return true;
+        const queued = resolveModelPick(
+          connectionRef.current.sessionId,
+          selection,
+          result,
+          modelId,
+        );
+        return queued ? 'queued' : true;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, 'Failed to switch model');
         return false;
       }
     },
-    [actions, reportError, modelShortcutsKey, modelRoutes, sessionOwnerGuard],
+    [actions, reportError, resolveModelPick, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {
@@ -2722,6 +2738,13 @@ export function ChatPane({
     workspace.client,
     workspace.workspaceCwd,
   ]);
+
+  const modelControlsDisabled = readOnly || Boolean(connection.runtimeStopped);
+  const modelScopeControlProps = useModelScopeProps(
+    connection,
+    streamingState !== 'idle' || sessionHasActivePrompt,
+    modelControlsDisabled,
+  );
 
   return (
     <section
@@ -3264,6 +3287,7 @@ export function ChatPane({
                         onRefreshModelHealth: refreshModelHealth,
                         availableModels,
                         modelPickerScope,
+                        ...modelScopeControlProps,
                         modelShortcutsKey,
                         modelRoutes,
                         unavailableModels,

@@ -123,6 +123,7 @@ export type {
   DaemonUiEventBase,
   DaemonUiEventType,
   DaemonUiModelChangedEvent,
+  DaemonUiModelPendingEvent,
   DaemonUiPermissionOption,
   DaemonUiPermissionRequestEvent,
   DaemonUiPermissionResolvedEvent,

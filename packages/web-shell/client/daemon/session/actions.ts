@@ -72,6 +72,7 @@ import {
 import { buildWorktreeGitLockedNoticeOverride } from './worktree-lock-error.js';
 import { buildWorktreeRestoreIntegrityNoticeOverride } from './worktree-restore-error.js';
 import { noteLocalOnlyRefusal } from './local-only-approvals.js';
+import { readModelBoundary, selectSessionModel } from './model-selection.js';
 import { retainTranscriptTooLarge } from './transcript-too-large.js';
 import {
   cancelActiveShellCommand,
@@ -488,6 +489,7 @@ export function getConnectionAfterSessionClear(
     // check refetch fresh data for the next session.
     delete next.supportedCommands;
     delete next.context;
+    delete next.modelBoundary;
     delete next.reasoning;
     delete next.workflowMode;
     delete next.workflowModePending;
@@ -2706,6 +2708,11 @@ export function createDaemonSessionActions({
                 ...current,
                 providers,
                 models: models.models,
+                modelBoundary: readModelBoundary(
+                  status.sessionId,
+                  status.state['modelBoundary'],
+                  current.modelBoundary,
+                ),
                 ...(readOnly && current.context
                   ? {
                       context: {
@@ -2814,7 +2821,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async setModel(modelId) {
+    async setModel(modelId, selection) {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -2825,25 +2832,37 @@ export function createDaemonSessionActions({
       try {
         const result = await trackSessionConfigMutation(
           session,
-          session.setModel(modelId),
+          selection
+            ? selectSessionModel(session, modelId, selection)
+            : session.setModel(modelId),
           'Set model timed out',
           undefined,
           false,
         );
         if (!isOwner()) return result;
-        const modelGeneration = isOwner()
-          ? ++modelMutationGeneration
-          : undefined;
-        if (modelGeneration !== undefined) {
+        const meta = result?.['_meta'] as Record<string, unknown> | undefined;
+        const boundary = selection && meta?.['modelBoundary'];
+        if (boundary) {
           setConnection((current) => {
-            if (
-              !isOwner(current) ||
-              modelGeneration !== modelMutationGeneration
-            ) {
-              return current;
-            }
-            return { ...current, currentModel: modelId, reasoning: undefined };
+            if (!isOwner(current)) return current;
+            const next = readModelBoundary(
+              session.sessionId,
+              boundary,
+              current.modelBoundary,
+            );
+            return next === undefined
+              ? current
+              : { ...current, modelBoundary: next };
           });
+          return result;
+        }
+        const modelGeneration = ++modelMutationGeneration;
+        if (!selection) {
+          setConnection((current) =>
+            isOwner(current) && modelGeneration === modelMutationGeneration
+              ? { ...current, currentModel: modelId, reasoning: undefined }
+              : current,
+          );
         }
         const configCurrent = beginSessionConfigRead(
           sessionConfigGeneration,
@@ -2858,15 +2877,17 @@ export function createDaemonSessionActions({
           )
           .catch(() => undefined);
         if (
-          modelGeneration !== undefined &&
           sessionRef.current === session &&
           modelGeneration === modelMutationGeneration
         ) {
+          const confirmed = context && getModelFromSessionContext(context);
           setConnection((current) => {
             if (
               sessionRef.current !== session ||
               modelGeneration !== modelMutationGeneration ||
-              current.currentModel !== modelId ||
+              (selection
+                ? confirmed !== modelId || selection.cancelPending !== undefined
+                : current.currentModel !== modelId) ||
               !isOwner(current) ||
               !configCurrent()
             ) {
@@ -2877,6 +2898,7 @@ export function createDaemonSessionActions({
               ...(context
                 ? applyConfigOptions(current, context.state.configOptions ?? [])
                 : { workflowModeStatus: 'unknown' as const }),
+              currentModel: modelId,
               context: context
                 ? {
                     ...context,

@@ -39559,7 +39559,7 @@ describe('background notification admission', () => {
     }
   });
 
-  it('resolves the terminal record installed after the terminal was published', async () => {
+  it('does not forward a prompt whose deadline expires during attachment resolution', async () => {
     const prompt = deferred<PromptResponse>();
     const handle = makeChannel({ promptImpl: () => prompt.promise });
     const bridge = makeBridge({ channelFactory: async () => handle.channel });
@@ -39581,9 +39581,6 @@ describe('background notification admission', () => {
         undefined,
         { promptId: 'user-1', deadlineMs: 50 },
       );
-      // The deadline fires while the dispatch is parked in attachment
-      // resolution, so the terminal is published before the
-      // activePromptTerminal record exists.
       await vi.waitFor(() =>
         expect(bridge.getSessionSummary(session.sessionId).hasTurnError).toBe(
           true,
@@ -39591,9 +39588,8 @@ describe('background notification admission', () => {
       );
       gate.resolve([{ type: 'text', text: 'work' }]);
       await expect(running).rejects.toBeInstanceOf(PromptDeadlineExceededError);
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      // A background admission ordering itself after that prompt must not
-      // hang on the record's never-resolved promise.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(handle.agent.promptCalls).toHaveLength(0);
       const start = await Promise.race([
         handle.agentConnection.extMethod('_qwencode/start_turn', {
           sessionId: session.sessionId,

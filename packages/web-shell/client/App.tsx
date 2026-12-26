@@ -347,6 +347,8 @@ import {
 } from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
+import { useModelScopeProps } from './components/ModelScope';
+import { useQueuedModelConfirmation } from './components/use-queued-model-confirmation';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   resolveComposerSubmission,
@@ -13493,6 +13495,17 @@ export function App({
   );
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
+  const { resolve: resolveModelPick } = useQueuedModelConfirmation(
+    connection,
+    (modelId) => {
+      recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+      welcomePolicyRef.current?.recordConfirmedModel(
+        connectionRef.current.sessionContext?.kind,
+        modelId,
+        modelRoutes,
+      );
+    },
+  );
   const selectWelcomeModel = useCallback(
     (modelId: string) => {
       const models = connectionRef.current.models;
@@ -23881,16 +23894,15 @@ export function App({
               }
               const owner = sessionOwnerGuard.capture();
               sessionActions
-                .setModel(modelArg)
-                .then(() => {
+                .setModel(modelArg, {})
+                .then((result) => {
                   if (!owner.isCurrent()) return;
-                  recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
-                  welcomePolicyRef.current?.recordConfirmedModel(
-                    connectionRef.current.sessionContext?.kind,
+                  resolveModelPick(
+                    connectionRef.current.sessionId,
+                    undefined,
+                    result,
                     modelArg,
-                    modelRoutes,
                   );
-                  setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
                   if (!owner.isCurrent()) return;
@@ -24775,6 +24787,7 @@ export function App({
       loadSidebarSession,
       pushToast,
       reportError,
+      resolveModelPick,
       runVisibleRecap,
       runVisibleBtw,
       runSendCommand,
@@ -24782,9 +24795,6 @@ export function App({
       renameCurrentSession,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
-      modelShortcutsKey,
-      modelRoutes,
-      setPendingModel,
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
@@ -25824,7 +25834,10 @@ export function App({
     composerPlaceholders?.[composerPlaceholderState];
 
   const handleModelSelect = useCallback(
-    (modelId: string) => {
+    (
+      modelId: string,
+      selection?: Parameters<DaemonSessionActions['setModel']>[1],
+    ) => {
       if (sessionWriteBlockedRef.current) return false;
       if (!connectionRef.current.sessionId) {
         selectWelcomeModel(modelId);
@@ -25838,22 +25851,21 @@ export function App({
       const modelActionToken = ++modelActionTokenRef.current;
       setModelActionBusy(true);
       return sessionActions
-        .setModel(modelId)
-        .then(() => {
+        .setModel(modelId, selection ?? {})
+        .then((result) => {
           if (
             !owner.isCurrent() ||
             modelActionTokenRef.current !== modelActionToken
           ) {
             return false;
           }
-          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-          welcomePolicyRef.current?.recordConfirmedModel(
-            connectionRef.current.sessionContext?.kind,
+          const queued = resolveModelPick(
+            connectionRef.current.sessionId,
+            selection,
+            result,
             modelId,
-            modelRoutes,
           );
-          setPendingModel(modelId);
-          return true;
+          return queued ? 'queued' : true;
         })
         .catch((error: unknown) => {
           if (owner.isCurrent()) reportError(error, t('model.switch'));
@@ -25867,12 +25879,10 @@ export function App({
     },
     [
       reportError,
+      resolveModelPick,
       sessionActions,
       sessionOwnerGuard,
-      setPendingModel,
       selectWelcomeModel,
-      modelShortcutsKey,
-      modelRoutes,
       t,
     ],
   );
@@ -25950,13 +25960,18 @@ export function App({
           sessionId,
           modelId,
           connectionRef.current.clientId,
-          { persistDefault: false },
+          { persistDefault: false, atTurnBoundary: true },
         );
       } else if (connectionRef.current.status === 'connected') {
-        await sessionActions.setModel(modelId);
+        await sessionActions.setModel(modelId, {});
       } else {
         // The daemon can switch a live session while its event stream reconnects.
-        await workspace.client.setSessionModel(sessionId, modelId);
+        await workspace.client.setSessionModel(
+          sessionId,
+          modelId,
+          connectionRef.current.clientId,
+          { persistDefault: false, atTurnBoundary: true },
+        );
       }
       if (!isTarget()) return;
       subscriptionModelRefreshes.current.set(key, modelId);
@@ -28245,6 +28260,12 @@ export function App({
     messageListRef,
     artifactPanelFullscreen || useFloatingArtifactPanel,
     closeArtifactPanel,
+  );
+
+  const modelScopeProps = useModelScopeProps(
+    connection,
+    streamingState !== 'idle' || sessionHasActivePrompt,
+    modelActionBusy || sessionWriteBlocked,
   );
 
   const embeddedChatPaneProps = {
@@ -31986,7 +32007,9 @@ export function App({
                               ? () => setShowAuthDialog(true)
                               : undefined,
                           modelPickerScope,
-                          modelShortcutsKey, modelRoutes,
+                          ...(!managedMode ? modelScopeProps : {}),
+                          modelShortcutsKey,
+                          modelRoutes,
                           unavailableModels,
                           mountUnavailableModelTooltip,
                           onSelectMode: handleSetMode,

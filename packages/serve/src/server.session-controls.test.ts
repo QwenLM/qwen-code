@@ -49,6 +49,69 @@ describe('createServeApp', () => {
       expect(bridge.setModelCalls[0]?.req.modelId).toBe('qwen3-coder');
     });
 
+    it('only accepts an empty selector for intent cancellation', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      for (const id of [null, '', 'intent']) {
+        const res = await request(app)
+          .post('/session/session-A/model')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send({ modelId: '', _meta: { cancelPendingModel: id } });
+        expect(res.status).toBe(id ? 200 : 400);
+      }
+      expect(bridge.setModelCalls).toHaveLength(1);
+      expect(bridge.setModelCalls[0]?.req._meta).toMatchObject({
+        cancelPendingModel: 'intent',
+      });
+    });
+
+    it('rejects malformed cancelPendingModel values and mixed selector/cancel requests', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(baseOpts, undefined, { bridge });
+      for (const body of [
+        { modelId: 'qwen3-coder', _meta: { cancelPendingModel: null } },
+        { modelId: 'qwen3-coder', _meta: { cancelPendingModel: '' } },
+        { modelId: 'qwen3-coder', _meta: { cancelPendingModel: false } },
+        { modelId: 'qwen3-coder', _meta: { cancelPendingModel: 0 } },
+        { modelId: 'qwen3-coder', _meta: { cancelPendingModel: 'intent' } },
+        { modelId: '', _meta: { cancelPendingModel: false } },
+        {
+          modelId: 'qwen3-coder',
+          _meta: { qwenModelSwitchGuard: 'token', modelAtTurnBoundary: true },
+        },
+        {
+          modelId: '',
+          _meta: {
+            qwenModelSwitchGuard: 'token',
+            cancelPendingModel: 'intent',
+          },
+        },
+      ]) {
+        const res = await request(app)
+          .post('/session/session-A/model')
+          .set('Host', `127.0.0.1:${baseOpts.port}`)
+          .send(body);
+        expect(res.status).toBe(400);
+      }
+      expect(bridge.setModelCalls).toHaveLength(0);
+
+      const res = await request(app)
+        .post('/session/session-A/model')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({
+          modelId: 'qwen3-coder',
+          _meta: {
+            modelAtTurnBoundary: true,
+            'qwen.session.modelPersistDefault': false,
+          },
+        });
+      expect(res.status).toBe(200);
+      expect(bridge.setModelCalls[0]?.req._meta).toMatchObject({
+        modelAtTurnBoundary: true,
+        'qwen.session.modelPersistDefault': false,
+      });
+    });
+
     it('passes client identity context into bridge.setSessionModel', async () => {
       const bridge = fakeBridge();
       const app = createServeApp(baseOpts, undefined, { bridge });

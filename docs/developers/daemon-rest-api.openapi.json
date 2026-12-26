@@ -928,7 +928,7 @@
         "operationId": "setSessionModel",
         "tags": ["Sessions"],
         "summary": "Switch the session model",
-        "description": "Selects a model within the session current model service and emits model_switched or model_switch_failed.",
+        "description": "Selects a model within the session current model service. Emits model_switched when a switch applies and model_switch_failed when it fails; queued turn-boundary and cancellation requests return the live snapshot in `_meta.modelBoundary`.",
         "externalDocs": {
           "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidmodel"
         },
@@ -975,7 +975,7 @@
         },
         "responses": {
           "200": {
-            "description": "Model switched.",
+            "description": "Model switch applied immediately, queued for the next turn boundary, or matching pending intent cancelled. Queued and cancelled responses carry `_meta.modelBoundary`; an applied switch emits `model_switched` and returns the ACP result.",
             "content": {
               "application/json": {
                 "schema": {
@@ -985,7 +985,7 @@
             }
           },
           "400": {
-            "description": "The model id or client id is invalid.",
+            "description": "The model id, client id, or request metadata is invalid (including malformed `cancelPendingModel` or conflicting fields).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4133,7 +4133,8 @@
           "configOptions": {
             "type": ["array", "null"],
             "items": {}
-          }
+          },
+          "modelBoundary": { "$ref": "#/components/schemas/ModelBoundary" }
         },
         "additionalProperties": true
       },
@@ -4609,15 +4610,66 @@
         },
         "additionalProperties": false
       },
+      "ModelBoundary": {
+        "type": "object",
+        "required": ["epoch", "revision"],
+        "properties": {
+          "epoch": { "type": "string" },
+          "revision": { "type": "number" },
+          "id": { "type": "string" },
+          "modelId": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
       "SessionModelRequest": {
         "type": "object",
         "required": ["modelId"],
         "properties": {
           "modelId": {
             "type": "string",
-            "minLength": 1
+            "description": "Model id to switch to. Must be empty only when `_meta.cancelPendingModel` cancels a pending turn-boundary switch."
+          },
+          "_meta": {
+            "type": ["object", "null"],
+            "additionalProperties": true,
+            "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard."
           }
         },
+        "allOf": [
+          {
+            "if": {
+              "required": ["modelId"],
+              "properties": { "modelId": { "const": "" } }
+            },
+            "then": {
+              "required": ["_meta"],
+              "properties": {
+                "_meta": {
+                  "type": "object",
+                  "required": ["cancelPendingModel"],
+                  "properties": {
+                    "cancelPendingModel": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": ["_meta"],
+              "properties": {
+                "_meta": {
+                  "type": "object",
+                  "required": ["cancelPendingModel"]
+                }
+              }
+            },
+            "then": {
+              "required": ["modelId"],
+              "properties": { "modelId": { "maxLength": 0 } }
+            }
+          }
+        ],
         "additionalProperties": false
       },
       "SessionModelResult": {
@@ -4625,7 +4677,10 @@
         "properties": {
           "_meta": {
             "type": ["object", "null"],
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": {
+              "modelBoundary": { "$ref": "#/components/schemas/ModelBoundary" }
+            }
           }
         },
         "additionalProperties": true

@@ -46,6 +46,8 @@ export function daemonUiEventToTerminalText(event: DaemonUiEvent): string {
       return terminalLine('permission', event.outcome, '33');
     case 'model.changed':
       return terminalLine('model', event.modelId, '36');
+    case 'model.pending':
+      return '';
     case 'status':
     case 'debug':
       return terminalLine(event.type, event.text, '2');

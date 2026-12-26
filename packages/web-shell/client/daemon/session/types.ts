@@ -162,6 +162,13 @@ export interface DaemonConnectionState {
   commands?: DaemonCommandInfo[];
   skills?: string[];
   models?: DaemonModelInfo[];
+  modelBoundary?: {
+    sessionId: string;
+    epoch?: string;
+    revision: number;
+    id?: string;
+    modelId?: string;
+  };
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
   workflowMode?: DaemonWorkflowMode;
@@ -708,7 +715,10 @@ export interface DaemonSessionActions {
   ): Promise<SubmitPromptResult>;
   cancel(): Promise<void>;
   retryNow(): Promise<{ skipped: boolean }>;
-  setModel(modelId: string): Promise<SetModelResult>;
+  setModel(
+    modelId: string,
+    selection?: { cancelPending?: string },
+  ): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {
       workspaceCwd: string;

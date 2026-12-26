@@ -2185,3 +2185,146 @@ it('preserves provider route metadata when session context replaces model detail
     endpointHost: 'api.example.test',
   });
 });
+
+describe('model turn boundary mapping', () => {
+  it('maps model_pending_changed only onto the matching session', () => {
+    const base: DaemonConnectionState = {
+      status: 'connected',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+    };
+    const other = applyEvent(base, {
+      v: 1,
+      type: 'model_pending_changed',
+      data: {
+        sessionId: 'session-2',
+        revision: 4,
+        epoch: 'e1',
+        id: 'pending-x',
+        modelId: 'beta',
+      },
+    } as DaemonEvent);
+    expect(other).toBe(base);
+
+    const pending = applyEvent(base, {
+      v: 1,
+      type: 'model_pending_changed',
+      data: {
+        sessionId: 'session-1',
+        revision: 4,
+        epoch: 'e1',
+        id: 'pending-1',
+        modelId: 'beta',
+      },
+    } as DaemonEvent);
+    expect(pending.modelBoundary).toEqual({
+      sessionId: 'session-1',
+      revision: 4,
+      epoch: 'e1',
+      id: 'pending-1',
+      modelId: 'beta',
+    });
+
+    const cleared = applyEvent(pending, {
+      v: 1,
+      type: 'model_pending_changed',
+      data: { sessionId: 'session-1', revision: 5, epoch: 'e1' },
+    } as DaemonEvent);
+    expect(cleared.modelBoundary).toEqual({
+      sessionId: 'session-1',
+      revision: 5,
+      epoch: 'e1',
+      id: undefined,
+      modelId: undefined,
+    });
+
+    const stale = applyEvent(cleared, {
+      v: 1,
+      type: 'model_pending_changed',
+      data: {
+        sessionId: 'session-1',
+        revision: 3,
+        epoch: 'e1',
+        id: 'pending-old',
+        modelId: 'alpha',
+      },
+    } as DaemonEvent);
+    expect(stale.modelBoundary).toBe(cleared.modelBoundary);
+  });
+
+  it('ignores malformed model_pending_changed snapshots', () => {
+    const base: DaemonConnectionState = {
+      status: 'connected',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      modelBoundary: {
+        sessionId: 'session-1',
+        revision: 3,
+        epoch: 'e1',
+        id: 'pending-1',
+        modelId: 'beta',
+      },
+    };
+    const baseData = { sessionId: 'session-1', epoch: 'e1' };
+    for (const data of [
+      { ...baseData, revision: -1 },
+      { ...baseData, revision: 4, epoch: 123 },
+      { ...baseData, revision: 4, id: '' },
+      { ...baseData, revision: 4, id: 'intent' },
+      { ...baseData, revision: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      const next = applyEvent(base, {
+        v: 1,
+        type: 'model_pending_changed',
+        data,
+      } as unknown as DaemonEvent);
+      expect(next).toBe(base);
+    }
+  });
+
+  it('keeps the newer boundary when session context carries a stale revision', () => {
+    const current: DaemonConnectionState = {
+      status: 'connected',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      modelBoundary: {
+        sessionId: 'session-1',
+        revision: 5,
+        epoch: 'e1',
+        id: 'pending-1',
+        modelId: 'beta',
+      },
+    };
+    const context = (revision: number, id?: string, modelId?: string) => ({
+      v: 1 as const,
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      state: {
+        modelBoundary: {
+          revision,
+          epoch: 'e1',
+          ...(id ? { id } : {}),
+          ...(modelId ? { modelId } : {}),
+        },
+      },
+    });
+    const stale = applySessionConfigContext(
+      current,
+      context(4, 'pending-old', 'alpha'),
+      current.models,
+    );
+    expect(stale.modelBoundary).toBe(current.modelBoundary);
+
+    const fresh = applySessionConfigContext(
+      current,
+      context(6),
+      current.models,
+    );
+    expect(fresh.modelBoundary).toMatchObject({
+      sessionId: 'session-1',
+      revision: 6,
+      epoch: 'e1',
+    });
+    expect(fresh.modelBoundary?.id).toBeUndefined();
+  });
+});

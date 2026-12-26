@@ -7833,23 +7833,31 @@ export class DaemonClient {
     sessionId: string,
     modelId: string,
     clientId?: string,
-    options?: { persistDefault: false; modelSwitchGuard?: string },
+    options?: {
+      persistDefault: false;
+      atTurnBoundary?: boolean;
+      cancelPending?: string;
+      modelSwitchGuard?: string;
+    },
   ): Promise<SetModelResult> {
+    if (options?.cancelPending !== undefined && modelId !== '') {
+      throw new Error(
+        '`cancelPending` cannot be combined with a non-empty modelId; send one or the other',
+      );
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/model`,
       {
         method: 'POST',
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
         body: JSON.stringify({
-          modelId,
-          ...(options?.persistDefault === false
-            ? {
-                _meta: {
-                  [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
-                  [MODEL_SWITCH_GUARD_META_KEY]: options.modelSwitchGuard,
-                },
-              }
-            : {}),
+          modelId: options?.cancelPending !== undefined ? '' : modelId,
+          _meta: options && {
+            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: options.persistDefault,
+            modelAtTurnBoundary: options.atTurnBoundary,
+            cancelPendingModel: options.cancelPending,
+            [MODEL_SWITCH_GUARD_META_KEY]: options.modelSwitchGuard,
+          },
         }),
       },
       async (res) => {

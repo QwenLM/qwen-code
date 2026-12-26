@@ -27,7 +27,6 @@ import type {
   DaemonMidTurnMessageInjectedEvent,
 } from '../../src/daemon/events.js';
 import type { DaemonEvent } from '../../src/daemon/types.js';
-
 it('accepts an explicitly cleared model after subscription logout', () => {
   const event: DaemonEvent = {
     v: 1,

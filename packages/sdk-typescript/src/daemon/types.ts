@@ -1798,11 +1798,21 @@ export interface DaemonSession {
  * internal protocol types, which the SDK doesn't re-export. Callers
  * that need richer typing should narrow to the ACP shapes themselves.
  */
+/** Turn-boundary pending intent snapshot exposed on session state and model responses. */
+export interface DaemonModelBoundarySnapshot {
+  epoch?: string;
+  revision: number;
+  id?: string;
+  modelId?: string;
+  [key: string]: unknown;
+}
+
 export interface DaemonSessionState {
   _meta?: Record<string, unknown> | null;
   models?: unknown;
   modes?: unknown;
   configOptions?: unknown[] | null;
+  modelBoundary?: DaemonModelBoundarySnapshot | null;
   [key: string]: unknown;
 }
 
@@ -4535,6 +4545,10 @@ export interface DaemonUsageDashboardProgressResponse {
 
 /** Returned from `POST /session/:id/model`. ACP currently allows an opaque body. */
 export interface SetModelResult {
+  _meta?: {
+    modelBoundary?: DaemonModelBoundarySnapshot;
+    [key: string]: unknown;
+  } | null;
   [key: string]: unknown;
 }
 

@@ -8,7 +8,10 @@ import type {
   ContextUsageControls,
   RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
-import type { DaemonProductSessionContext } from '../daemon/session/types';
+import type {
+  DaemonConnectionState,
+  DaemonProductSessionContext,
+} from '../daemon/session/types';
 import { TurnNotificationNavigationContext } from '../daemon/session/turn-notification-context';
 
 import {
@@ -286,6 +289,7 @@ type MockConnection = {
   sessionId: string | undefined;
   runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
+  modelBoundary?: DaemonConnectionState['modelBoundary'];
   clientId: string;
   displayName: string | undefined;
   titleSource?: 'manual' | 'auto';
@@ -1148,6 +1152,13 @@ const {
       queuedPromptSessionHasActivePrompt: false,
       chatEditorRenderCount: 0,
       latestChatEditorProps: null as ChatEditorTestProps | null,
+      latestAuthMessageProps: null as {
+        activateSessionSubscriptionModel?: (
+          workspaceCwd: string | undefined,
+          sessionId: string,
+          modelId: string,
+        ) => Promise<void>;
+      } | null,
       latestCommandPalette: null as
         | import('../components/sidebar/command-palette-items').CommandPaletteContextProps
         | null,
@@ -4105,7 +4116,16 @@ vi.doMock('../components/messages/AuthMessage', async () => {
   const { DialogShell } = await import('../components/dialogs/DialogShell');
   const { useI18n } = await import('../i18n');
   return {
-    AuthMessage: (props: { dialog?: boolean; onClose?: () => void }) => {
+    AuthMessage: (props: {
+      dialog?: boolean;
+      onClose?: () => void;
+      activateSessionSubscriptionModel?: (
+        workspaceCwd: string | undefined,
+        sessionId: string,
+        modelId: string,
+      ) => Promise<void>;
+    }) => {
+      testState.latestAuthMessageProps = props;
       const { t } = useI18n();
       return props.dialog
         ? React.createElement(
@@ -4691,6 +4711,7 @@ beforeEach(() => {
   mockConnection.clientId = 'client-1';
   mockConnection.sessionContext = undefined;
   mockConnection.context = undefined;
+  mockConnection.modelBoundary = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
   mockConnection.runtimeStopped = false;
@@ -4973,6 +4994,7 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestAuthMessageProps = null;
   testState.latestCommandPalette = null;
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
   testState.latestSidebarOnSelectWorkspace = undefined;

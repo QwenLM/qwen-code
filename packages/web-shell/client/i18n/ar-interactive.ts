@@ -3919,6 +3919,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.disabled': 'معطّل',
   'model.setVision': 'تعيين نموذج الرؤية',
   'model.switch': 'تبديل النموذج',
+  'model.afterTurn': 'التبديل بعد هذه الجولة',
+  'model.pending': (v) => `الجولة التالية: ${v?.model}`,
+  'model.pendingAnnounce': (v) =>
+    `تمت جدولة تبديل النموذج للجولة التالية: ${v?.model}`,
+  'model.cancelPending': 'إلغاء التبديل',
   'model.unknown': 'غير معروف',
   'resume.current': 'الحالي',
   'resume.activePrompt': 'موجه نشط',
