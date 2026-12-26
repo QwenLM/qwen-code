@@ -68,6 +68,7 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsLeaveGuard } from './hooks/use-settings-leave-guard';
 import { useAppCommandPalette } from './components/sidebar/command-palette-app-wiring';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
@@ -11932,6 +11933,8 @@ export function App({
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
 
   const activePanelRef = useRef(activePanel);
+  const { registerCloseGuard, guardLeave, runPanelChange } =
+    useSettingsLeaveGuard(activePanel);
   const [agentsNav, setAgentsNav] = useState<{
     view: 'agents' | 'squads' | 'runtime' | 'new-agent';
     request: number;
@@ -11954,11 +11957,15 @@ export function App({
       setChannelsNavigationRequest(undefined);
     }
   }, [activePanel]);
-  const closePanel = useCallback(() => {
+  const closePanelNow = useCallback(() => {
     pendingCustomPanelRef.current = null;
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
   }, []);
+  const closePanel = useCallback(
+    () => guardLeave(closePanelNow),
+    [closePanelNow, guardLeave],
+  );
   useEffect(() => {
     setModelDialogMode((mode) => (mode === 'main' ? mode : null));
     setShowFallbacksDialog(false);
@@ -12051,25 +12058,29 @@ export function App({
       panel: BuiltinActivePanel,
       settingsOptions?: WebShellSettingsRouteOptions,
     ) => {
-      pendingCustomPanelRef.current = null;
-      splitClassificationGenerationRef.current += 1;
-      const currentNavigation = navigationRef.current;
-      const page = getInlinePagePanel(panel)?.urlPage;
-      if (currentNavigation && page) setMainView('chat');
-      else showChat();
-      setActivePanel(panel);
-      if (page) {
-        currentNavigation?.openPage(page, settingsOptions);
-      } else if (currentNavigation) {
-        reconcileNonUrlPanelNavigation(
-          panel,
-          currentNavigation,
-          navigationAppliedRef.current,
-          pendingCustomPanelRef,
-        );
-      }
+      const open = () => {
+        pendingCustomPanelRef.current = null;
+        splitClassificationGenerationRef.current += 1;
+        const currentNavigation = navigationRef.current;
+        const page = getInlinePagePanel(panel)?.urlPage;
+        if (currentNavigation && page) setMainView('chat');
+        else showChat();
+        setActivePanel(panel);
+        if (page) {
+          currentNavigation?.openPage(page, settingsOptions);
+        } else if (currentNavigation) {
+          reconcileNonUrlPanelNavigation(
+            panel,
+            currentNavigation,
+            navigationAppliedRef.current,
+            pendingCustomPanelRef,
+          );
+        }
+      };
+      if (panel === 'settings') open();
+      else guardLeave(open);
     },
-    [showChat],
+    [guardLeave, showChat],
   );
   const {
     settingsInitialCategory,
@@ -12116,17 +12127,19 @@ export function App({
   );
   const openFullPage = useCallback(
     (view: MainView, page: WebShellPage) => {
-      splitClassificationGenerationRef.current += 1;
-      setActivePanel(null);
-      // Route through showChat so leaving the cockpit strips its ?view=cockpit
-      // deep link — the URL-sync removal branch only fires when the feature is
-      // disabled, and a stale deep link would reopen the cockpit on reload or
-      // Forward navigation instead of the view actually on screen.
-      if (!navigationRef.current) showChat();
-      setMainView(view);
-      navigationRef.current?.openPage(page);
+      guardLeave(() => {
+        splitClassificationGenerationRef.current += 1;
+        setActivePanel(null);
+        // Route through showChat so leaving the cockpit strips its ?view=cockpit
+        // deep link — the URL-sync removal branch only fires when the feature is
+        // disabled, and a stale deep link would reopen the cockpit on reload or
+        // Forward navigation instead of the view actually on screen.
+        if (!navigationRef.current) showChat();
+        setMainView(view);
+        navigationRef.current?.openPage(page);
+      });
     },
-    [showChat],
+    [guardLeave, showChat],
   );
   const openScheduledTasks = useCallback(
     () => openFullPage('scheduledTasks', 'scheduled-tasks'),
@@ -12134,11 +12147,13 @@ export function App({
   );
   const openWorkflows = useCallback(() => {
     if (!projectFeaturesAvailable || !workflowsEnabled) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setMainView('workflows');
-  }, [projectFeaturesAvailable, showChat, workflowsEnabled]);
+    guardLeave(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      showChat();
+      setMainView('workflows');
+    });
+  }, [guardLeave, projectFeaturesAvailable, showChat, workflowsEnabled]);
   useEffect(() => {
     if (
       mainView === 'workflows' &&
@@ -12168,12 +12183,19 @@ export function App({
   }, [mainView, prWatchesAvailable, projectFeaturesAvailable, showChat]);
   const openArtifacts = useCallback(() => {
     if (!projectFeaturesAvailable || !workspaceArtifactLibraryAvailable) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    if (!navigationRef.current) showChat();
-    setMainView('artifacts');
-    navigationRef.current?.openPage('artifacts');
-  }, [projectFeaturesAvailable, showChat, workspaceArtifactLibraryAvailable]);
+    guardLeave(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      if (!navigationRef.current) showChat();
+      setMainView('artifacts');
+      navigationRef.current?.openPage('artifacts');
+    });
+  }, [
+    guardLeave,
+    projectFeaturesAvailable,
+    showChat,
+    workspaceArtifactLibraryAvailable,
+  ]);
   useEffect(() => {
     if (
       mainView === 'artifacts' &&
@@ -12188,14 +12210,19 @@ export function App({
     workspaceArtifactLibraryAvailable,
   ]);
   const returnToChat = useCallback(() => {
-    if (navigationRef.current && navigationRef.current.route.page !== 'chat') {
-      if (pendingCustomPanelRef.current) closePanel();
-      navigationRef.current.returnToChat();
-    } else {
-      closePanel();
-      showChat();
-    }
-  }, [closePanel, showChat]);
+    guardLeave(() => {
+      if (
+        navigationRef.current &&
+        navigationRef.current.route.page !== 'chat'
+      ) {
+        if (pendingCustomPanelRef.current) closePanelNow();
+        navigationRef.current.returnToChat();
+      } else {
+        closePanelNow();
+        showChat();
+      }
+    });
+  }, [closePanelNow, guardLeave, showChat]);
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
@@ -12431,26 +12458,33 @@ export function App({
     navigationSettledRef.current = false;
     const nextPage = allowed && page !== 'chat' ? page : undefined;
     const targetPanel = nextPage ? getPagePanelByUrlPage(nextPage) : undefined;
+    const nextPanel = targetPanel?.mount === 'inline' ? targetPanel.id : null;
     navigationExpectedPageRef.current = nextPage;
-    splitClassificationGenerationRef.current += 1;
-    const pendingCustomPanel = pendingCustomPanelRef.current;
-    pendingCustomPanelRef.current = null;
-    setActivePanel((panel) => {
-      if (
-        page === 'chat' &&
-        pendingCustomPanel?.revision === navigation.revision &&
-        pendingCustomPanel.panel === panel
-      ) {
-        return panel;
+    const apply = () => {
+      splitClassificationGenerationRef.current += 1;
+      const pendingCustomPanel = pendingCustomPanelRef.current;
+      pendingCustomPanelRef.current = null;
+      setActivePanel((panel) => {
+        if (
+          page === 'chat' &&
+          pendingCustomPanel?.revision === navigation.revision &&
+          pendingCustomPanel.panel === panel
+        ) {
+          return panel;
+        }
+        return nextPanel;
+      });
+      setMainView(targetPanel?.mount === 'main-view' ? targetPanel.id : 'chat');
+      if (nextPage === 'settings') {
+        syncFromSettingsRoute(navigation.route, navigation.revision);
       }
-      return targetPanel?.mount === 'inline' ? targetPanel.id : null;
+      if (!allowed) navigation.reconcilePage(undefined);
+    };
+    runPanelChange(nextPanel, apply, () => {
+      navigationRef.current?.openPage('settings');
     });
-    setMainView(targetPanel?.mount === 'main-view' ? targetPanel.id : 'chat');
-    if (nextPage === 'settings') {
-      syncFromSettingsRoute(navigation.route, navigation.revision);
-    }
-    if (!allowed) navigation.reconcilePage(undefined);
   }, [
+    runPanelChange,
     navigation,
     syncFromSettingsRoute,
     projectFeaturesAvailable,
@@ -12480,12 +12514,14 @@ export function App({
   }, [navigation, visibleNavigationPage, workspaceCapabilitiesReady]);
   const openSessionDrawer = useCallback(() => {
     if (!sidebarOptions.enabled) return;
-    splitClassificationGenerationRef.current += 1;
-    setActivePanel(null);
-    showChat();
-    setForceMobileDrawer(true);
-    setMobileDrawerOpen(true);
-  }, [showChat, sidebarOptions.enabled]);
+    guardLeave(() => {
+      splitClassificationGenerationRef.current += 1;
+      setActivePanel(null);
+      showChat();
+      setForceMobileDrawer(true);
+      setMobileDrawerOpen(true);
+    });
+  }, [guardLeave, showChat, sidebarOptions.enabled]);
   // Memoized per-id split classification. A merged re-open during a pending
   // window must not re-fetch ids already classified (in flight or settled);
   // transient failures are dropped so a retry re-classifies them. The memo is
@@ -25408,27 +25444,29 @@ export function App({
   // hotkeys below run these same callbacks.
   const openCustomSidebarPanel = useCallback(
     (id: string) => {
-      const key = toCustomSidebarPageKey(id);
-      const currentNavigation = navigationRef.current;
-      splitClassificationGenerationRef.current += 1;
-      showChat();
-      setActivePanel(key);
-      if (currentNavigation) {
-        const leavesPage = currentNavigation.route.page !== 'chat';
-        if (
-          leavesPage ||
-          navigationAppliedRef.current !== currentNavigation.revision
-        ) {
-          // Preserve only this selection while App catches up to the chat URL.
-          pendingCustomPanelRef.current = {
-            panel: key,
-            revision: currentNavigation.revision + (leavesPage ? 1 : 0),
-          };
+      guardLeave(() => {
+        const key = toCustomSidebarPageKey(id);
+        const currentNavigation = navigationRef.current;
+        splitClassificationGenerationRef.current += 1;
+        showChat();
+        setActivePanel(key);
+        if (currentNavigation) {
+          const leavesPage = currentNavigation.route.page !== 'chat';
+          if (
+            leavesPage ||
+            navigationAppliedRef.current !== currentNavigation.revision
+          ) {
+            // Preserve only this selection while App catches up to the chat URL.
+            pendingCustomPanelRef.current = {
+              panel: key,
+              revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+            };
+          }
+          if (leavesPage) currentNavigation.reconcilePage(undefined);
         }
-        if (leavesPage) currentNavigation.reconcilePage(undefined);
-      }
+      });
     },
-    [showChat],
+    [guardLeave, showChat],
   );
   const handleSelectCustomSidebarItem = useCallback(
     (item: WebShellSidebarCustomItem) => {
@@ -25485,8 +25523,8 @@ export function App({
   }, [closeMobileDrawer, openPanel]);
   const openSplitViewFromSidebar = useCallback(() => {
     closeMobileDrawer();
-    openSplitView();
-  }, [closeMobileDrawer, openSplitView]);
+    guardLeave(() => openSplitView());
+  }, [closeMobileDrawer, guardLeave, openSplitView]);
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
   // predicate, so button and chord cannot drift apart.
@@ -28355,6 +28393,7 @@ export function App({
             initialScope={settingsInitialScope}
             focusRequest={settingsFocusRequest}
             onNavigationChange={handleSettingsNavigationChange}
+            registerCloseGuard={registerCloseGuard}
             onOpenDaemonStatus={
               canOpenDaemonStatus ? handleOpenDaemonStatus : undefined
             }

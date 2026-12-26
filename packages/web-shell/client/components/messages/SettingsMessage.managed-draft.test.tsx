@@ -58,6 +58,9 @@ type RenderOptions = {
   initialCategory?: string;
   focusRequest?: { targetId: string; nonce: number };
   workspaceControl?: ReactNode;
+  registerCloseGuard?: (
+    guard: ((action: () => void, onCancel?: () => void) => void) | null,
+  ) => void;
 };
 
 async function renderManagedSettings(options: RenderOptions = {}) {
@@ -119,6 +122,7 @@ async function renderManagedSettings(options: RenderOptions = {}) {
           initialCategory={merged.initialCategory ?? 'Model'}
           focusRequest={merged.focusRequest}
           workspaceControl={merged.workspaceControl}
+          registerCloseGuard={merged.registerCloseGuard}
           onLanguageChange={noop}
           onOutputLanguageChange={noop}
           onThemeChange={noop}
@@ -404,5 +408,32 @@ describe('SettingsMessage managed model default draft guard', () => {
     });
     await flush();
     expect(activeCategory()).toContain('General');
+  });
+
+  it('registers a close guard that confirms or cancels before leaving', async () => {
+    const registerCloseGuard =
+      vi.fn<
+        (
+          guard: ((action: () => void, onCancel?: () => void) => void) | null,
+        ) => void
+      >();
+    const { container } = await renderManagedSettings({ registerCloseGuard });
+    expect(registerCloseGuard).toHaveBeenCalledTimes(1);
+    const guard = registerCloseGuard.mock.calls[0][0]!;
+    await choose(container, 1, 'Beta');
+    const action = vi.fn();
+    const cancel = vi.fn();
+    act(() => guard(action, cancel));
+    expect(action).not.toHaveBeenCalled();
+    expect(alertDialog()).not.toBeNull();
+    act(() => buttonIn(alertDialog()!, 'Continue editing').click());
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+    act(() => guard(action, cancel));
+    expect(alertDialog()).not.toBeNull();
+    act(() => buttonIn(alertDialog()!, 'Discard changes').click());
+    await flush();
+    expect(action).toHaveBeenCalledOnce();
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });

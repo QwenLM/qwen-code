@@ -182,8 +182,12 @@ export function useManagedCreationModel(
               .get(selection.modelId)
               ?.reasoningEfforts?.includes(selection.reasoningEffort))),
     );
+  const handoffPreset = handoffAgent
+    ? presets.find((item) => item.agentId === handoffAgent)
+    : undefined;
   const handoff =
-    models.find((item) => item.agentId === handoffAgent) ??
+    (handoffPreset &&
+      models.find((item) => item.key === managedModelKey(handoffPreset))) ??
     (handoffAgent === fallback.agentId ? fallbackOption : undefined);
   const manual = models.find((item) => item.key === explicit);
   const manualUnresolved = Boolean(explicit) && !manual;
@@ -210,7 +214,7 @@ export function useManagedCreationModel(
     reasoningEffort: inherited?.reasoningEffort,
     loading,
     failed,
-    retryRequired: failed && (manualUnresolved || (!manual && !workspaceKnown)),
+    retryRequired: manualUnresolved || (failed && !manual && !workspaceKnown),
     retry: () => setRetryCount((count) => count + 1),
   };
 }

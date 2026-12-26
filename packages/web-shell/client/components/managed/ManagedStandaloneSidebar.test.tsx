@@ -398,6 +398,14 @@ async function closeDialogAndDiscard(dialog: HTMLElement) {
   );
 }
 
+it('prevents unload while a managed default draft is dirty', async () => {
+  const dialog = await openModelSettings();
+  await selectModelSetting(dialog, 'Other Model');
+  const dirty = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(dirty);
+  expect(dirty.defaultPrevented).toBe(true);
+});
+
 it('closes the discard prompt and applies the queued action when an in-flight save clears the draft', async () => {
   const originalFetch = globalThis.fetch;
   const update = Promise.withResolvers<Response>();

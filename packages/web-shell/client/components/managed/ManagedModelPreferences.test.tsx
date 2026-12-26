@@ -145,6 +145,41 @@ it('guards the Retry reload while a managed default draft is unsaved', async () 
   expect(queries).toBe(2);
 });
 
+it('clears the draft when the selection returns to the effective value', async () => {
+  await mount(async (url) => {
+    if (String(url).endsWith('/workspaces/query'))
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [
+          { workspaceId: 'w', displayName: 'Project', canCreateSession: true },
+        ],
+      });
+    return Response.json({ models, user });
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await choose(0, 'Workspace · Project');
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  const save = () =>
+    Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Save',
+    )!;
+  expect(save().disabled).toBe(true);
+  await choose(1, 'Beta');
+  expect(save().disabled).toBe(false);
+  await choose(1, 'Alpha');
+  expect(save().disabled).toBe(true);
+  await choose(2, 'Low');
+  expect(save().disabled).toBe(false);
+  await choose(2, 'Model default');
+  expect(save().disabled).toBe(false);
+  await choose(2, 'High');
+  expect(save().disabled).toBe(true);
+});
+
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();
   await mount(async (url, init) => {

@@ -725,13 +725,12 @@ export function WorkspaceBindingCreator({
         });
         if (abort.signal.aborted) return;
         if (
-          supportsApprovalModeSelection &&
-          (!isManagedInitialApprovalMode(options.approvalMode) ||
-            !Array.isArray(options.availableApprovalModes) ||
-            !options.availableApprovalModes.every(
-              isManagedInitialApprovalMode,
-            ) ||
-            !options.availableApprovalModes.includes(options.approvalMode))
+          !isManagedInitialApprovalMode(options.approvalMode) ||
+          !Array.isArray(options.availableApprovalModes) ||
+          !options.availableApprovalModes.every(isManagedInitialApprovalMode) ||
+          (supportsApprovalModeSelection &&
+            (options.availableApprovalModes.length === 0 ||
+              !options.availableApprovalModes.includes(options.approvalMode)))
         ) {
           throw new Error(t('managed.approvalOptionsInvalid'));
         }
@@ -803,6 +802,13 @@ export function WorkspaceBindingCreator({
     (modelId === undefined ||
       currentOptions?.modelSelectionSupported === true ||
       optionsUnsupported);
+  const pendingModelOptionsPending = Boolean(
+    pending &&
+      !pending.sessionId &&
+      pending.modelId !== undefined &&
+      !optionsUnsupported &&
+      currentOptions?.modelSelectionSupported !== true,
+  );
   const displayedApprovalMode = pending
     ? pending.approvalMode
     : supportsApprovalModeSelection
@@ -828,22 +834,23 @@ export function WorkspaceBindingCreator({
         }),
       ])
     : undefined;
-  const modelPreferencesNotice = modelPreferencesFailed ? (
-    <div
-      role="alert"
-      className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
-    >
-      <span>{t('managed.model.optionsError')}</span>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={retryModelPreferences}
+  const modelPreferencesNotice =
+    modelPreferencesFailed || modelPreferencesRetryRequired ? (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
       >
-        {t('managed.model.reload')}
-      </Button>
-    </div>
-  ) : null;
+        <span>{t('managed.model.optionsError')}</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={retryModelPreferences}
+        >
+          {t('managed.model.reload')}
+        </Button>
+      </div>
+    ) : null;
   // Background list/options/@-file fetches stay soft: hard-disabling the
   // editor during them would drop keystrokes (createOrRead does not gate on
   // these flags). Only the creation request itself is "processing" work for
@@ -1563,7 +1570,7 @@ export function WorkspaceBindingCreator({
         </p>
       )}
       {loading && <p role="status">{t('managed.loading')}</p>}
-      {loadSessionOptions && optionsLoading && !pending && (
+      {loadSessionOptions && optionsLoading && (
         <p role="status">
           {t(
             supportsApprovalModeSelection
@@ -1572,7 +1579,7 @@ export function WorkspaceBindingCreator({
           )}
         </p>
       )}
-      {loadSessionOptions && optionsError && !pending && (
+      {loadSessionOptions && optionsError && (
         <div className="flex items-center gap-2 text-sm">
           <p role="alert" className="text-destructive">
             {optionsError}
@@ -1706,6 +1713,7 @@ export function WorkspaceBindingCreator({
             <Button
               disabled={
                 busy ||
+                pendingModelOptionsPending ||
                 (!pending.sessionId &&
                   (loading ||
                     !supported ||
@@ -2009,7 +2017,7 @@ export function WorkspaceBindingCreator({
               gitContextControl={worktreeControl}
               currentModel={editorCurrentModel}
               modelControlsDisabled={
-                busy || workspaceCreating || Boolean(pending)
+                busy || workspaceCreating || Boolean(pending) || modelLoading
               }
               currentMode={displayedApprovalMode ?? ''}
               planMode={

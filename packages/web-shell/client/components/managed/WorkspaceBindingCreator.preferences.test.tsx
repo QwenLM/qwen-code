@@ -677,6 +677,43 @@ describe('Managed creation defaults', () => {
     });
   });
 
+  it('disables model selection while preferences are loading', async () => {
+    const pending = Promise.withResolvers<ManagedModelPreferencesSnapshot>();
+    query.mockReturnValueOnce(pending.promise);
+    await render('one', true);
+    await flush();
+    expect(editor.modelControlsDisabled).toBe(true);
+    await act(async () => {
+      pending.resolve({ models, user, workspace });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(editor.modelControlsDisabled).toBe(false);
+  });
+
+  it('blocks submission when a successful refresh drops the manual selection', async () => {
+    const { host, refresh } = subscribableHost();
+    query.mockResolvedValueOnce({ models, user });
+    await render('one', true, host);
+    await flush();
+    await act(async () => editor.onSelectModel!(keyB));
+    query.mockResolvedValueOnce({
+      models: [{ modelId: 'a', label: 'A', reasoningEfforts: ['low'] }],
+      user,
+    });
+    await act(async () => refresh());
+    await flush();
+    expect(alertText()).toContain('Could not load available models.');
+    await send();
+    expect(create).not.toHaveBeenCalled();
+    await act(async () => editor.onSelectModel!(keyA));
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      modelId: 'a',
+      workspaceId: 'one',
+    });
+  });
+
   it('blocks submission when a manual selection disappears from the last confirmed catalog until it is reselected', async () => {
     query.mockResolvedValueOnce({ models, user });
     await render('one');
@@ -906,6 +943,116 @@ describe('Managed creation defaults', () => {
       modelId: 'pinned',
     });
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+  });
+
+  it('keeps the agent default when a handoff agent has no matching preset', async () => {
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        modelPresets: [
+          { agentId: 'other-agent', modelId: 'foreign', label: 'Foreign' },
+        ],
+      },
+    };
+    await render('one', true, host, {
+      handoff: {
+        sourceSessionId: 'source',
+        agentId: 'qwen-code',
+        text: 'resume',
+        truncated: false,
+      },
+    });
+    await flush();
+    expect(editor.currentModel).toBe(fallbackKey);
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      workspaceId: 'one',
+      agentId: 'qwen-code',
+    });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
+  });
+
+  it('reports malformed session options instead of crashing when approval selection is unavailable', async () => {
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions: vi.fn().mockResolvedValue({
+          modelSelectionSupported: true,
+          reasoningEffortSupported: true,
+        }),
+      },
+    };
+    query.mockResolvedValue({ models, user, workspace });
+    await render('one', true, host);
+    await flush();
+    expect(alertText()).toContain(
+      'The service returned unsupported approval modes.',
+    );
+    await send();
+    expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
+  });
+
+  it('recovers a pending model selection after a session-options reload', async () => {
+    const validOptions = {
+      approvalMode: 'default',
+      availableApprovalModes: ['default'],
+      modelSelectionSupported: true,
+      reasoningEffortSupported: true,
+    };
+    const getSessionOptions = vi
+      .fn()
+      .mockResolvedValueOnce(validOptions)
+      .mockRejectedValueOnce(
+        Object.assign(new Error('unavailable'), { status: 503 }),
+      )
+      .mockResolvedValueOnce(validOptions);
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions,
+      },
+    };
+    create.mockRejectedValueOnce(new Error('network'));
+    await render('one', true, host);
+    await flush();
+    await send();
+    expect(create).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render('one', true, host);
+    await flush();
+    await flush();
+    expect(alertText()).toContain('unavailable');
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Retry the same request',
+    ) as HTMLButtonElement;
+    expect(retry).toBeDefined();
+    expect(retry.disabled).toBe(true);
+    const reload = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Reload models',
+    );
+    expect(reload).toBeDefined();
+    await act(async () => reload!.click());
+    await flush();
+    expect(alertText()).toBe('');
+    expect(retry.disabled).toBe(false);
+    await act(async () => retry.click());
+    await flush();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(onCreated).toHaveBeenCalledWith('session', 'one');
   });
 
   it('retries a pending host-pinned preset on a legacy server', async () => {

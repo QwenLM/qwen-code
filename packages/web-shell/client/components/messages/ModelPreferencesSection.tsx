@@ -549,13 +549,14 @@ export function useModelDraftLeaveGuard(
   saving = false,
 ): {
   dialogOpen: boolean;
-  guardNavigation: (action: () => void) => void;
+  guardNavigation: (action: () => void, onCancel?: () => void) => void;
   cancelDiscard: () => void;
   confirmDiscard: () => void;
 } {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [discardDeferred, setDiscardDeferred] = useState(false);
   const pendingActionRef = useRef<(() => void) | null>(null);
+  const pendingCancelRef = useRef<(() => void) | null>(null);
   const hasDirtyRef = useRef(hasDirty);
   hasDirtyRef.current = hasDirty;
   const savingRef = useRef(saving);
@@ -567,6 +568,7 @@ export function useModelDraftLeaveGuard(
       // there is nothing left to discard, so honor the queued navigation.
       const action = pendingActionRef.current;
       pendingActionRef.current = null;
+      pendingCancelRef.current = null;
       setDialogOpen(false);
       action?.();
       return;
@@ -586,19 +588,26 @@ export function useModelDraftLeaveGuard(
     discardAll();
   }, [discardDeferred, discardAll, saving]);
 
-  const guardNavigation = useCallback((action: () => void) => {
-    if (!hasDirtyRef.current) {
-      action();
-      return;
-    }
-    pendingActionRef.current = action;
-    setDialogOpen(true);
-  }, []);
+  const guardNavigation = useCallback(
+    (action: () => void, onCancel?: () => void) => {
+      if (!hasDirtyRef.current) {
+        action();
+        return;
+      }
+      pendingActionRef.current = action;
+      pendingCancelRef.current = onCancel ?? null;
+      setDialogOpen(true);
+    },
+    [],
+  );
 
   const cancelDiscard = useCallback(() => {
+    const cancel = pendingCancelRef.current;
+    pendingCancelRef.current = null;
     pendingActionRef.current = null;
     setDialogOpen(false);
     setDiscardDeferred(false);
+    cancel?.();
   }, []);
 
   const confirmDiscard = useCallback(() => {
@@ -610,6 +619,7 @@ export function useModelDraftLeaveGuard(
       return;
     }
     pendingActionRef.current = null;
+    pendingCancelRef.current = null;
     discardAll();
     action();
   }, [discardAll]);

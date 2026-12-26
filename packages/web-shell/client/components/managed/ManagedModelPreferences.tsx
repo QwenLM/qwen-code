@@ -48,6 +48,16 @@ export function ManagedModelPreferences({
   );
 }
 
+function sameSelection(
+  a: ManagedModelDefault | undefined,
+  b: ManagedModelDefault | undefined,
+): boolean {
+  return (
+    a?.modelId === b?.modelId &&
+    (a?.reasoningEffort ?? undefined) === (b?.reasoningEffort ?? undefined)
+  );
+}
+
 function Preferences({
   provider,
   api,
@@ -275,7 +285,14 @@ function Preferences({
                       label,
                     }))}
                     onChange={(modelId) => {
-                      setDraft({ modelId });
+                      if (modelId === selected?.modelId) return;
+                      const next =
+                        effective?.modelId === modelId
+                          ? { ...effective }
+                          : { modelId };
+                      setDraft(
+                        sameSelection(next, effective) ? undefined : next,
+                      );
                       setStatus('ready');
                     }}
                   />
@@ -305,10 +322,13 @@ function Preferences({
                         const reasoningEffort = model.reasoningEfforts?.find(
                           (item) => item === value,
                         );
-                        setDraft({
+                        const next = {
                           modelId: model.modelId,
                           ...(reasoningEffort ? { reasoningEffort } : {}),
-                        });
+                        };
+                        setDraft(
+                          sameSelection(next, effective) ? undefined : next,
+                        );
                         setStatus('ready');
                       }}
                     />

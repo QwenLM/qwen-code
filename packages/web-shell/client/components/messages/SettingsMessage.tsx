@@ -167,6 +167,10 @@ interface SettingsMessageProps {
   focusRequest?: { targetId: string; nonce: number };
   /** Invoked when the user switches category or scope so URL state can sync. */
   onNavigationChange?: (next: { category?: string; scope?: Scope }) => void;
+  /** Registers the panel-close guard so App navigation can honor unsaved drafts. */
+  registerCloseGuard?: (
+    guard: ((action: () => void, onCancel?: () => void) => void) | null,
+  ) => void;
   /** Opens the Daemon Status panel from the Settings -> Daemon view. */
   onOpenDaemonStatus?: () => void;
   /**
@@ -223,6 +227,7 @@ export function SettingsMessage({
   initialScope,
   focusRequest,
   onNavigationChange,
+  registerCloseGuard,
   onOpenDaemonStatus,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
@@ -422,6 +427,16 @@ export function SettingsMessage({
   );
 
   const { guardNavigation } = modelDefaults.leaveGuard;
+  const closeGuard = useCallback(
+    (action: () => void, onCancel?: () => void) =>
+      guardNavigation(action, onCancel),
+    [guardNavigation],
+  );
+  useEffect(() => {
+    if (!registerCloseGuard) return;
+    registerCloseGuard(closeGuard);
+    return () => registerCloseGuard(null);
+  }, [closeGuard, registerCloseGuard]);
   const modelDirtyRef = useRef(false);
   modelDirtyRef.current =
     modelDefaults.controller.totalDirty > 0 || managedDraftDirty;

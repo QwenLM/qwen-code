@@ -214,6 +214,15 @@ export function ManagedStandaloneSidebar({
     settingsDirtyRef.current = false;
     setSettingsDirty(false);
   }, [settingsSaving, settingsDiscardDeferred]);
+  useEffect(() => {
+    if (!settingsDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [settingsDirty]);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;
