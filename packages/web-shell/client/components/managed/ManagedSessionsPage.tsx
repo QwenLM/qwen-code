@@ -1256,16 +1256,20 @@ function ManagedSessionsContent({
   const listBusy = useRef(false);
   const selection = useRef(sessionId);
   selection.current = sessionId;
-  const navigationSummaries = useMemo(
-    () => [
-      ...new Map(
-        [...sessions, ...(detail.summary ? [detail.summary] : [])].map(
-          (session) => [session.sessionId, session],
-        ),
-      ).values(),
-    ],
-    [sessions, detail.summary],
-  );
+  const navigationSummaries = useMemo(() => {
+    const byId = new Map<string, ManagedAgentSessionSummary>();
+    for (const session of sessions) byId.set(session.sessionId, session);
+    if (detail.summary) {
+      const previous = byId.get(detail.summary.sessionId);
+      byId.set(
+        detail.summary.sessionId,
+        previous
+          ? withManagedListAttention(detail.summary, previous)
+          : detail.summary,
+      );
+    }
+    return [...byId.values()];
+  }, [sessions, detail.summary]);
   const lifecycleSummaries = useMemo(
     () => [
       ...new Map(
@@ -3223,7 +3227,9 @@ function ManagedSessionsContent({
           )
           .map((session) => {
             const current =
-              summary?.sessionId === session.sessionId ? summary : session;
+              summary?.sessionId === session.sessionId
+                ? withManagedListAttention(summary, session)
+                : session;
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow

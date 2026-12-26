@@ -12,8 +12,8 @@ Carry independent optional booleans `pendingApproval` and `pendingQuestion` thro
 
 `ManagedSessionsPage.tsx` and `managed-sidebar-bridge.ts` use the incoming list flags even if `updatedAt` has not advanced. Selected and background detail refreshes lack that projection; retain it only for the same session and workspace. Reapplying identical detail must leave the list reference stable to avoid a render loop.
 
-`ManagedSessionNavigationRow` derives localized text from the current unselected row, not a session ID cache. Keep the host's identity-specific `productScope` remount and workspace list boundaries. Preserve the running indicator, title, phase and actions. Include both reasons in the button's natural accessible name without requiring hover. The selected session keeps its live controls.
+`ManagedSessionNavigationRow` derives localized text from the current unselected row, not a session ID cache. Keep the host's identity-specific `productScope` remount and workspace list boundaries. Preserve the running indicator, title, phase and actions. Include both reasons in the button's natural accessible name without requiring hover. The selected session keeps its live controls. When host navigation is inactive, every row shows its list attention, including the previously selected session; reactivating hides it only on the selected row.
 
 ## Acceptance
 
-Test both reasons together and separately, clearing and missing fields, selection and reuse across scopes. Compare isolated desktop and narrow browser captures in light and dark, check accessible names and no extra per-session reads. Run build, typecheck and the daemon-free managed-host gate. No open questions.
+Test both reasons together and separately, clearing and missing fields, selection and reuse across scopes, and toggling navigation active/inactive while the selected ID is unchanged. Compare isolated desktop and narrow browser captures in light and dark, check accessible names and no extra per-session reads. Run build, typecheck and the daemon-free managed-host gate. No open questions.
