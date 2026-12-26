@@ -1534,7 +1534,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
             turnId: 't1',
             type: 'accepted',
             at: 1000,
-            data: { prompt: [{ type: 'text', text: 'Turn one prompt' }] },
+            data: { prompt: [{ type: 'text', text: '/btw Turn one prompt' }] },
           },
           {
             id: 2,
@@ -1572,7 +1572,7 @@ describe('Managed V5/V6 P0 parity regressions', () => {
       expect(submitPrompt).toHaveBeenCalledTimes(attempt);
       expect(submitPrompt).toHaveBeenLastCalledWith(
         's1',
-        { text: 'Turn one prompt' },
+        { text: '/btw Turn one prompt' },
         expect.any(Object),
       );
     }

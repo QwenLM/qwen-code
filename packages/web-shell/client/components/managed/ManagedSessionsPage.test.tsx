@@ -7127,6 +7127,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
     expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(original);
     expect(messageErrorTexts()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
   });
 
   function seedPending(record: {

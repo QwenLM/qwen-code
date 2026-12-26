@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expandPromptWithReplyQuotes } from '../../utils/reply-quote';
@@ -17,11 +16,8 @@ import {
   unmountComposerMount,
 } from '../../test/composerHarness';
 import { replyQuote } from '../../test/replyQuoteHelper';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 type QuoteHarness = Awaited<ReturnType<typeof mountReplyQuoteHarness>>;
-
 const storedQuotes = (key: string) =>
   JSON.parse(localStorage.getItem(`${key}:reply-quotes`) ?? 'null');
 const clearStorage = (...keys: string[]) =>
@@ -33,7 +29,6 @@ const tagOf = (name: string): WebShellComposerTag => ({
   value: name,
   serialized: `@${name}`,
 });
-
 function pressHistory(
   h: QuoteHarness,
   touch: boolean,
@@ -265,6 +260,7 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     });
     try {
       act(() => h.getLatest().handle.addReplyQuote?.(quote));
+      act(() => h.getLatest().setShellMode(true));
       act(() => h.getLatest().handle.editShellCommand('echo hi'));
       const entries = JSON.parse(
         localStorage.getItem(promptKey) ?? '[]',

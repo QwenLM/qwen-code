@@ -17,6 +17,7 @@ export interface ComposerTextReplacementOptions {
   readonly fillToken?: string;
   readonly prepend?: boolean;
   readonly exitShellMode?: boolean;
+  readonly allowQuotes?: boolean;
 }
 
 export const promptLinkFillEffect = StateEffect.define<PromptLinkFillMarker>();

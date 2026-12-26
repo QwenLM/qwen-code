@@ -2352,6 +2352,7 @@ function ManagedSessionsContent({
     composerStatus.clear();
     if (
       !pendingRef.current &&
+      !retryTurn &&
       startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
     ) {
@@ -2368,9 +2369,10 @@ function ManagedSessionsContent({
       );
       return;
     }
-    const sideCommand = pendingRef.current
-      ? undefined
-      : managedSideQueryCommand(submittedText);
+    const sideCommand =
+      pendingRef.current || retryTurn
+        ? undefined
+        : managedSideQueryCommand(submittedText);
     if (sideCommand) {
       if (
         !interactive ||
@@ -3361,7 +3363,11 @@ function ManagedSessionsContent({
   );
   const restorePendingDraft = useRestorePendingDraft(
     pendingHere,
-    !restoreBusy && !busy && !pendingRestoreFailed && composerVisible,
+    !pendingElsewhereIntent.current &&
+      !restoreBusy &&
+      !busy &&
+      !pendingRestoreFailed &&
+      composerVisible,
     composerRef,
     setText,
   );

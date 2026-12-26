@@ -365,9 +365,8 @@ export function useComposerReplyQuotes({
   );
 
   const encodeHistory = useCallback(
-    (text: string): string => {
-      if (shellModeRef.current) return text;
-      const quotes = replyQuotesRef.current;
+    (text: string, includeQuotes = !shellModeRef.current): string => {
+      const quotes = includeQuotes ? replyQuotesRef.current : [];
       return quotes.length > 0
         ? expandPromptWithReplyQuotes(quotes, text)
         : text;

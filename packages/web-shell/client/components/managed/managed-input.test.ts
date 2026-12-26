@@ -116,7 +116,9 @@ describe('Managed composer input snapshots', () => {
     expect(intact.setText).not.toHaveBeenCalled();
     const missing = createEditor({ getText: vi.fn(() => '') });
     restoreManagedDraftText(missing, 'expanded quote prompt', '@report.bin');
-    expect(missing.setText).toHaveBeenCalledWith('@report.bin');
+    expect(missing.setText).toHaveBeenCalledWith('@report.bin', {
+      allowQuotes: false,
+    });
   });
   it('restores the draft body without tag prefixes when quote decoding is supported', () => {
     const quote = replyQuote('assistant-touch-pending', 'Quoted excerpt');
@@ -127,7 +129,9 @@ describe('Managed composer input snapshots', () => {
       replaceReplyQuotes: vi.fn(),
     });
     expect(restoreManagedDraftText(editor, expanded, 'Explain')).toBe(true);
-    expect(editor.setText).toHaveBeenCalledWith('Explain');
+    expect(editor.setText).toHaveBeenCalledWith('Explain', {
+      allowQuotes: false,
+    });
   });
   it('replaces pending request quotes exactly, including an empty list', () => {
     const editor = createEditor({ replaceReplyQuotes: vi.fn() });
@@ -418,7 +422,7 @@ describe('Managed composer input snapshots', () => {
     expect(draft).toBe(body);
     expect(editor.clearAttachments).toHaveBeenCalled();
     expect(editor.removeTag).toHaveBeenCalledWith('file:@stale.txt');
-    expect(editor.setText).toHaveBeenCalledWith(body);
+    expect(editor.setText).toHaveBeenCalledWith(body, { allowQuotes: false });
     expect(editor.replaceReplyQuotes).toHaveBeenCalledWith([quote]);
     expect(editor.addTags).toHaveBeenCalledWith([tag]);
     expect(editor.restoreInlineTagPlacements).toHaveBeenCalledWith([placement]);

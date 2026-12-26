@@ -242,7 +242,8 @@ export function restoreManagedDraftText(
     }
     return false;
   }
-  editor.setText(needsLegacyQuoteText ? rawText : draftText);
+  if (needsLegacyQuoteText) editor.setText(rawText);
+  else editor.setText(draftText, { allowQuotes: false });
   return true;
 }
 

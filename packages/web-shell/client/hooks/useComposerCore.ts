@@ -6439,12 +6439,11 @@ export function useComposerCore(
     if (!view) return '';
     return view.state.doc.sliceString(0, view.state.selection.main.from);
   }, [isTouchComposer]);
-
   const saveDraftToHistory = useCallback(
-    (kind: 'prompt' | 'shell') => {
+    (kind: 'prompt' | 'shell', includeQuotes = kind === 'prompt') => {
       if (!composerMountedRef.current) return;
       const text = getText().trim();
-      const entry = qRef.current.encodeHistory(text);
+      const entry = qRef.current.encodeHistory(text, includeQuotes);
       if (!entry.trim()) return;
       const history =
         kind === 'shell'
@@ -6454,7 +6453,6 @@ export function useComposerCore(
         keepLocalOnRemoteMiss: true,
         recordUsage: false,
       });
-
       const remoteEnabled =
         kind === 'shell'
           ? shellRemoteHistoryEnabledRef.current
@@ -6486,7 +6484,10 @@ export function useComposerCore(
         setShellMode(false);
       }
       historyBrowseActiveRef.current = false;
-      const text = qRef.current.prepareRestore(rawText, !shellModeRef.current);
+      const text = qRef.current.prepareRestore(
+        rawText,
+        (options?.allowQuotes ?? true) && !shellModeRef.current,
+      );
       if (isTouchComposer) {
         // Unlike the CodeMirror path, no focus: on touch devices a
         // programmatic focus would pop the virtual keyboard unexpectedly.
@@ -6883,7 +6884,6 @@ export function useComposerCore(
   );
 
   // ---- composerInput sync ----
-
   useEffect(() => {
     const input = composerInputRef.current;
     if (!input) return;
@@ -6898,6 +6898,7 @@ export function useComposerCore(
     ) {
       return;
     }
+    historyBrowseActiveRef.current = false;
     const draft = draftIdentityRef.current;
     let cancelled = false;
     const submitWhenReady = async (
@@ -6953,7 +6954,6 @@ export function useComposerCore(
         setComposerTags([...input.tags]);
       }
       if (decodedText !== undefined) {
-        historyBrowseActiveRef.current = false;
         setMobileText(decodedText);
         mobileSelectionRef.current = [decodedText.length, decodedText.length];
         pendingMobileCaretRef.current = null;
@@ -7346,7 +7346,6 @@ export function useComposerCore(
     !followupState?.isVisible &&
     !disabled &&
     !dialogOpen;
-
   // ---- Imperative handle ----
 
   const restoreImages = useCallback(
@@ -7455,18 +7454,20 @@ export function useComposerCore(
     },
     [draftAttachmentStore],
   );
+  const quoteStateRef = quoteState.replyQuotesRef;
   const editShellCommand = useCallback(
     (command: string) => {
       onDraftReplacedRef.current?.();
-      saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
+      const savePromptHistory =
+        !shellModeRef.current || quoteStateRef.current.length > 0;
+      saveDraftToHistory(savePromptHistory ? 'prompt' : 'shell');
       clear();
       const shellMode = shellModeEnabledRef.current;
       if (shellMode) setShellMode(true);
       setText(shellMode ? command : `!${command}`);
     },
-    [clear, saveDraftToHistory, setShellMode, setText],
+    [clear, quoteStateRef, saveDraftToHistory, setShellMode, setText],
   );
-
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
