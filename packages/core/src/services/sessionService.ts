@@ -1716,7 +1716,20 @@ export class SessionService {
 
   async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const filePath = this.getSessionFilePath(sessionId, 'active');
+    const { filePath, isHarnessLocation } = this.resolveReadSessionFilePath(
+      sessionId,
+      'active',
+    );
+    if (isHarnessLocation) {
+      return (await harnessWrite.checkHarnessSessionExists(
+        this.harnessHost(),
+        filePath,
+        sessionId,
+        signal,
+      ))
+        ? {}
+        : undefined;
+    }
     const head = await readSessionReferenceHead(
       filePath,
       MAX_PROMPT_SCAN_LINES,
@@ -4664,6 +4677,15 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
     }
+    const harnessRes = await harnessSvc.loadSession(
+      this.harnessHost(),
+      sessionId,
+      options.maxBytes,
+      'archived',
+    );
+    if (harnessRes.handled) {
+      return harnessRes.data;
+    }
     const filePath = this.getSessionFilePath(sessionId, 'archived');
     let stats: fs.Stats;
     try {
@@ -5304,6 +5326,7 @@ export class SessionService {
       this.getSessionFilePath(sessionId, 'active'),
       this.getHarnessSessionFilePath(sessionId, 'active'),
       (activePath) => this.acquireArchiveWriteLock(activePath),
+      (activePath) => advanceSessionArchiveGeneration(activePath),
     );
   }
 
@@ -5361,9 +5384,7 @@ export class SessionService {
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
-          if (lock.hasLegacyLock) {
-            advanceSessionArchiveGeneration(lock.legacyActivePath);
-          }
+          lock.advanceGeneration(activeIdentities);
           for (const active of activeIdentities) {
             this.removeFileIfExists(active.filePath);
           }
@@ -5429,14 +5450,15 @@ export class SessionService {
           continue;
         }
 
-        const moves = snapshot.identities
-          .filter((identity) => identity.state === 'active')
-          .map((identity) => ({
-            sourcePath: identity.filePath,
-            targetPath: identity.isHarness
-              ? this.getHarnessSessionFilePath(sessionId, 'archived')
-              : this.getSessionFilePath(sessionId, 'archived'),
-          }));
+        const activeIdentities = snapshot.identities.filter(
+          (identity) => identity.state === 'active',
+        );
+        const moves = activeIdentities.map((identity) => ({
+          sourcePath: identity.filePath,
+          targetPath: identity.isHarness
+            ? this.getHarnessSessionFilePath(sessionId, 'archived')
+            : this.getSessionFilePath(sessionId, 'archived'),
+        }));
         for (const { targetPath } of moves) {
           fs.mkdirSync(path.dirname(targetPath), { recursive: true });
         }
@@ -5444,9 +5466,7 @@ export class SessionService {
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
         lock.assertHeld();
-        if (lock.hasLegacyLock) {
-          advanceSessionArchiveGeneration(lock.legacyActivePath);
-        }
+        lock.advanceGeneration(activeIdentities);
         try {
           harnessWrite.renameFilesWithRollback(moves);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
@@ -5909,9 +5929,7 @@ export class SessionService {
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
-          if (lock.hasLegacyLock) {
-            advanceSessionArchiveGeneration(lock.legacyActivePath);
-          }
+          lock.advanceGeneration(archivedIdentities);
           for (const archived of archivedIdentities) {
             this.removeFileIfExists(archived.filePath);
           }
@@ -6013,9 +6031,7 @@ export class SessionService {
           options.assertCanMutate?.();
           lock.assertHeld();
         }
-        if (lock.hasLegacyLock) {
-          advanceSessionArchiveGeneration(lock.legacyActivePath);
-        }
+        lock.advanceGeneration(archivedIdentities);
         try {
           harnessWrite.renameFilesWithRollback(moves);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);

@@ -982,8 +982,9 @@ export async function loadSession(
   >,
   sessionId: string,
   maxBytes?: number,
+  state: SessionArchiveState = 'active',
 ): Promise<{ handled: boolean; data: ResumedSessionData | undefined }> {
-  const harnessPath = harnessSessionPath(host, sessionId);
+  const harnessPath = harnessSessionPath(host, sessionId, state);
   if (!isRegularTranscriptFileSync(harnessPath)) {
     return { handled: false, data: undefined };
   }

@@ -820,5 +820,134 @@ describe('SessionService Harness write operations and full-text search', () => {
         }),
       ).resolves.toBeUndefined();
     });
+
+    it('loads archived Harness sessions via loadArchivedSession and enforces maxBytes', async () => {
+      const id = 'aaaa9999-9999-4999-8999-999999999999';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(harnessDir, `${id}.jsonl`),
+        makeHarnessLines(id, workspaceCwd, { prompt: 'Archived payload' }),
+      );
+
+      expect((await service.archiveSessions([id])).archived).toEqual([id]);
+
+      const loaded = await service.loadArchivedSession(id, {
+        maxBytes: 1024 * 1024,
+      });
+      expect(loaded?.conversation.sessionId).toBe(id);
+      expect(loaded?.conversation.messages.length).toBeGreaterThan(0);
+
+      await expect(
+        service.loadArchivedSession(id, { maxBytes: 10 }),
+      ).rejects.toThrow();
+    });
+
+    it('rejects non-empty Harness files missing cwd as unknown_project on write ops', async () => {
+      const id = 'aaaa1010-1010-4010-8010-101010101010';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(harnessDir, `${id}.jsonl`),
+        JSON.stringify({
+          type: 'workspace-directories',
+          directories: [workspaceCwd],
+        }) + '\n',
+      );
+
+      const archiveRes = await service.archiveSessions([id]);
+      expect(archiveRes.archived).toEqual([]);
+      expect(archiveRes.errors).toHaveLength(1);
+      expect(archiveRes.errors[0]?.error).toMatchObject({
+        reason: 'unknown_project',
+      });
+
+      await expect(service.removeSession(id)).rejects.toMatchObject({
+        reason: 'unknown_project',
+      });
+    });
+
+    it('advances archive-generation on Harness active path without polluting chats/ for Harness-only sessions', async () => {
+      const id = 'aaaa1212-1212-4212-8212-121212121212';
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.mkdirSync(chatsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(harnessDir, `${id}.jsonl`),
+        makeHarnessLines(id, workspaceCwd, { prompt: 'Generation fence test' }),
+      );
+
+      const harnessGenPath = path.join(
+        harnessDir,
+        `${id}.jsonl.archive-generation`,
+      );
+      const legacyGenPath = path.join(
+        chatsDir,
+        `${id}.jsonl.archive-generation`,
+      );
+
+      expect((await service.archiveSessions([id])).archived).toEqual([id]);
+      expect(fs.existsSync(harnessGenPath)).toBe(true);
+      expect(fs.existsSync(legacyGenPath)).toBe(false);
+      const genAfterArchive = fs.readFileSync(harnessGenPath, 'utf8');
+
+      expect((await service.unarchiveSessions([id])).unarchived).toEqual([id]);
+      expect(fs.readFileSync(harnessGenPath, 'utf8')).not.toBe(genAfterArchive);
+      expect(fs.existsSync(legacyGenPath)).toBe(false);
+    });
+
+    it('resolves readSessionReferenceSource for same-project Harness sessions and rejects foreign ones', async () => {
+      const ownId = 'aaaa1313-1313-4313-8313-131313131313';
+      const foreignId = 'aaaa1414-1414-4414-8414-141414141414';
+      const foreignCwd = path.join(tmpRoot, 'OtherWorkspace');
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(harnessDir, `${ownId}.jsonl`),
+        makeHarnessLines(ownId, workspaceCwd, { prompt: 'Own reference' }),
+      );
+      fs.writeFileSync(
+        path.join(harnessDir, `${foreignId}.jsonl`),
+        makeHarnessLines(foreignId, foreignCwd, {
+          prompt: 'Foreign reference',
+        }),
+      );
+
+      const controller = new AbortController();
+      expect(
+        await service.readSessionReferenceSource(ownId, controller.signal),
+      ).toEqual({});
+      expect(
+        await service.readSessionReferenceSource(foreignId, controller.signal),
+      ).toBeUndefined();
+    });
+
+    it('rejects foreign-project Harness files from head metadata before full search read', async () => {
+      process.env['QWEN_DISABLE_RUST_SESSION_SEARCH'] = '1';
+      const foreignId = 'aaaa1515-1515-4515-8515-151515151515';
+      const foreignCwd = path.join(tmpRoot, 'OtherWorkspace');
+      const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+      const harnessDir = service.getHarnessProjectDir();
+      fs.mkdirSync(harnessDir, { recursive: true });
+      // Write a foreign file exceeding the 128 KiB head/tail meta threshold
+      // with a small head record (so headMeta parses cwd) and large body.
+      const foreignPath = path.join(harnessDir, `${foreignId}.jsonl`);
+      const bigBody = 'x'.repeat(200 * 1024);
+      fs.writeFileSync(
+        foreignPath,
+        makeHarnessLines(foreignId, foreignCwd, {
+          prompt: 'Foreign head prompt',
+          reply: `foreign-secret-needle ${bigBody}`,
+        }),
+      );
+
+      const res = await service.searchSessionContent('foreign-secret-needle');
+      expect(res.hits).toEqual([]);
+    });
   });
 });

@@ -38,6 +38,7 @@ import {
   SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
 import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
+import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
 import {
   readHarnessTranscriptFullAsync,
   readHarnessTranscriptMetaAsync,
@@ -444,6 +445,31 @@ export async function searchHarnessSessionFileForQuery(
 ): Promise<SessionContentSearchHit | undefined> {
   try {
     signal?.throwIfAborted();
+    // Verify project membership from head/tail metadata before reading the full
+    // transcript so foreign-project files in a shared bucket are skipped early.
+    const headMeta = await readHarnessTranscriptMetaAsync(filePath, { signal });
+    signal?.throwIfAborted();
+    if (headMeta) {
+      if (
+        typeof headMeta.sessionId === 'string' &&
+        headMeta.sessionId.toLowerCase() !== expectedSessionId.toLowerCase()
+      ) {
+        return undefined;
+      }
+      if (typeof headMeta.cwd === 'string') {
+        if (
+          !(await belongsToProject(
+            headMeta.sessionId ?? expectedSessionId,
+            headMeta.cwd,
+            signal,
+          ))
+        ) {
+          return undefined;
+        }
+      } else if (headMeta.size <= LITE_READ_BUF_SIZE * 2) {
+        return undefined;
+      }
+    }
     const harness = await readHarnessTranscriptFullAsync(filePath, {
       fallbackSessionId: expectedSessionId,
       maxBytes: MAX_HARNESS_SEARCH_BYTES,
@@ -1717,6 +1743,17 @@ export async function searchSessionContentInDir(options: {
         ...(totalCandidateCount > effectiveMaxFiles ? { truncated: true } : {}),
       };
     };
+    const rustRawMaxFiles = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      effectiveMaxFiles + shadowedLegacyLowerNames.size,
+    );
+    const rustCachedMaxFiles =
+      searchOptions.maxFiles === undefined
+        ? cachedMaxFiles
+        : Math.min(
+            Number.MAX_SAFE_INTEGER,
+            cachedMaxFiles + shadowedLegacyLowerNames.size,
+          );
     const textCacheDir =
       runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled()
         ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
@@ -1727,10 +1764,10 @@ export async function searchSessionContentInDir(options: {
     if (textCacheDir !== undefined) {
       const cachedHits = await searchSessionsWithRust({
         ...nativeOptions,
-        maxFiles: cachedMaxFiles,
+        maxFiles: rustCachedMaxFiles,
         textCache: {
           dir: textCacheDir,
-          maxRawFiles: effectiveMaxFiles,
+          maxRawFiles: rustRawMaxFiles,
         },
       });
       if (cachedHits !== undefined) {
@@ -1738,7 +1775,7 @@ export async function searchSessionContentInDir(options: {
           maybeBuildSessionSearchTextCache(
             chatsDir,
             textCacheDir,
-            cachedMaxFiles,
+            rustCachedMaxFiles,
             binaryPath,
           );
           void pruneSessionSearchTextCache(chatsDir, textCacheDir).catch(
@@ -1757,7 +1794,7 @@ export async function searchSessionContentInDir(options: {
       if (resolvedBinary && failedSearchTextBinaryPaths.has(resolvedBinary)) {
         const rustHits = await searchSessionsWithRust({
           ...nativeOptions,
-          maxFiles: effectiveMaxFiles,
+          maxFiles: rustRawMaxFiles,
         });
         if (rustHits !== undefined) {
           return await withMergedHarnessAndTruncation(rustHits);
@@ -1767,7 +1804,7 @@ export async function searchSessionContentInDir(options: {
     } else {
       const rustHits = await searchSessionsWithRust({
         ...nativeOptions,
-        maxFiles: effectiveMaxFiles,
+        maxFiles: rustRawMaxFiles,
       });
       if (rustHits !== undefined) {
         return await withMergedHarnessAndTruncation(rustHits);

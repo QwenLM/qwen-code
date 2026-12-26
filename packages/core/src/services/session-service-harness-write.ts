@@ -46,9 +46,10 @@ export interface ArchiveWriteLockHandle {
 }
 
 export interface SessionArchiveLockGroup {
-  readonly legacyActivePath: string;
-  readonly hasLegacyLock: boolean;
   assertHeld: () => void;
+  advanceGeneration: (
+    identities: ReadonlyArray<{ isHarness?: boolean }>,
+  ) => void;
   release: () => Promise<void>;
 }
 
@@ -58,6 +59,7 @@ export async function acquireSessionArchiveWriteLocks(
   acquireLock: (
     activePath: string,
   ) => Promise<ArchiveWriteLockHandle | undefined>,
+  advanceGenerationForPath: (activePath: string) => void,
 ): Promise<SessionArchiveLockGroup | undefined> {
   const lockTargets = [legacyActivePath, harnessActivePath].sort();
   const acquired: Array<{ path: string; lock: ArchiveWriteLockHandle }> = [];
@@ -73,14 +75,22 @@ export async function acquireSessionArchiveWriteLocks(
     throw error;
   }
   if (acquired.length === 0) return undefined;
-  const hasLegacyLock = acquired.some(
-    (entry) => entry.path === legacyActivePath,
-  );
+  const lockedPaths = new Set(acquired.map((entry) => entry.path));
   return {
-    legacyActivePath,
-    hasLegacyLock,
     assertHeld() {
       for (const { lock } of acquired) lock.assertHeld();
+    },
+    advanceGeneration(identities) {
+      const hasLegacy = identities.some((identity) => !identity.isHarness);
+      const hasHarness = identities.some((identity) =>
+        Boolean(identity.isHarness),
+      );
+      if (hasLegacy && lockedPaths.has(legacyActivePath)) {
+        advanceGenerationForPath(legacyActivePath);
+      }
+      if (hasHarness && lockedPaths.has(harnessActivePath)) {
+        advanceGenerationForPath(harnessActivePath);
+      }
     },
     async release() {
       let firstError: unknown;
@@ -229,18 +239,14 @@ export async function verifyMaintainableOwnership(params: {
       throwOnReadError: true,
     });
     if (meta) {
-      if (
-        typeof meta.sessionId === 'string' &&
-        meta.sessionId.toLowerCase() !== sessionId.toLowerCase()
-      ) {
+      if (typeof meta.sessionId !== 'string' || typeof meta.cwd !== 'string') {
+        throw new SessionStorageEntryError(sessionId, 'unknown_project');
+      }
+      if (meta.sessionId.toLowerCase() !== sessionId.toLowerCase()) {
         throw new SessionStorageEntryError(sessionId, 'foreign_project');
       }
-      if (typeof meta.cwd === 'string') {
-        if (!(await belongsToProject(meta.sessionId ?? sessionId, meta.cwd))) {
-          throw new SessionStorageEntryError(sessionId, 'foreign_project');
-        }
-      } else if (requireVerifiedProjectOwnership) {
-        throw new SessionStorageEntryError(sessionId, 'unknown_project');
+      if (!(await belongsToProject(meta.sessionId, meta.cwd))) {
+        throw new SessionStorageEntryError(sessionId, 'foreign_project');
       }
       return;
     }
