@@ -273,6 +273,13 @@ export class ManagedContextMount {
     if (!isHostAbsolute(this.#mountRoot)) {
       return undefined;
     }
+    if (cwdRelative !== '') {
+      try {
+        normalizeWorkspaceRelativePath(cwdRelative);
+      } catch {
+        return undefined;
+      }
+    }
     let rootStats: BigIntStats;
     let directory: string;
     try {

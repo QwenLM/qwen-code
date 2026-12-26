@@ -521,10 +521,11 @@ export function setupManagedExtensionContext(
     )
       throw new Error('Extension tool Session binding conflicts.');
     const runtime = extensionRuntime!;
+    const pin = parseManagedExtensionPin(context['pin']);
     const selected = await runtime.getToolContext(
       logicalId,
       Number(context['configRevision']),
-      parseManagedExtensionPin(context['pin']),
+      pin,
     );
     const active = () => baseActive() && !runtime.isChanging(logicalId);
     const refused = (): ManagedToolSet => ({
@@ -539,7 +540,7 @@ export function setupManagedExtensionContext(
     if (invocation.toolName === 'read_file' || invocation.toolName === 'glob') {
       const assetKey = runtimeSessionKey(
         boot.runtimeInstanceId,
-        logicalId + '/' + parseManagedExtensionPin(context['pin']).extensionId,
+        logicalId + '/' + pin.extensionId,
       );
       const cache = await acquireToolSetCache();
       if (!cache || !active()) {
@@ -559,6 +560,18 @@ export function setupManagedExtensionContext(
         ...pickManagedToolSet(assetTools, invocation.toolName),
         extensionAssets: true,
         isActive: active,
+        revalidate: async () => {
+          if (!active()) return false;
+          try {
+            await runtime.cache.verifyMaterialized(
+              pin.packageDigest,
+              selected.assetRoot,
+            );
+            return active();
+          } catch {
+            return false;
+          }
+        },
       };
     }
     if (invocation.toolName !== 'run_shell_command')

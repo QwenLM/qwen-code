@@ -189,15 +189,22 @@ describe('ManagedContextMount revalidateDirectory', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-mount-revalidate-')),
     );
     const replacedRoot = `${root}-replaced`;
+    const escapeDir = path.join(
+      path.dirname(root),
+      `${path.basename(root)}-escape`,
+    );
     try {
       fs.mkdirSync(path.join(root, 'child'));
+      fs.mkdirSync(escapeDir);
       fs.writeFileSync(path.join(root, 'file'), 'x');
       const mount = new ManagedContextMount(root);
       expect(await mount.revalidateDirectory('.')).toBe(true);
       expect(await mount.revalidateDirectory('child')).toBe(true);
       expect(await mount.revalidateDirectory('file')).toBe(false);
       expect(await mount.revalidateDirectory('missing')).toBe(false);
-      expect(await mount.revalidateDirectory('../escape')).toBe(false);
+      expect(
+        await mount.revalidateDirectory(`../${path.basename(escapeDir)}`),
+      ).toBe(false);
 
       fs.renameSync(root, replacedRoot);
       fs.mkdirSync(path.join(root, 'child'), { recursive: true });
@@ -205,6 +212,7 @@ describe('ManagedContextMount revalidateDirectory', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
       fs.rmSync(replacedRoot, { recursive: true, force: true });
+      fs.rmSync(escapeDir, { recursive: true, force: true });
     }
   });
 });

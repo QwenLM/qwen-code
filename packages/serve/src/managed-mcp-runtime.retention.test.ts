@@ -462,48 +462,55 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
       targetOperationId: release.operationId,
     };
 
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    expect((await instance.control(runtimeSessionId, release)).state).toBe(
-      'running',
-    );
-    await vi.advanceTimersByTimeAsync(5_001);
-    expect(
-      await instance.control(runtimeSessionId, releaseStatus),
-    ).toMatchObject({
-      state: 'outcome_unknown',
-      error: { code: 'managed_mcp_drain_unknown' },
-    });
-    vi.useRealTimers();
-
-    // Cross MAX_OPERATIONS on the second connection while server-1 is still closing.
-    for (let i = 1; i <= 1024; i += 1) {
-      const view = await instance.invokeTool(
-        runtimeSessionId,
-        invoke(second, `s2-call-${i}`, `s2-${i}`, 'cfg-2'),
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      expect((await instance.control(runtimeSessionId, release)).state).toBe(
+        'running',
       );
-      expect(view.state).toBe('settled');
-    }
-
-    // Slow-release receipt must not have been pruned while physical close is pending.
-    expect(instance.hasPendingWork(runtimeSessionId)).toBe(true);
-    expect(instance.hasUnsettledExtensionOperations()).toBe(true);
-    expect(
-      await instance.control(runtimeSessionId, releaseStatus),
-    ).toMatchObject({
-      operationId: release.operationId,
-      state: 'outcome_unknown',
-    });
-
-    // Complete physical close and confirm original release settles cleanly.
-    finishClose();
-    await vi.waitFor(async () => {
-      expect(await instance.control(runtimeSessionId, releaseStatus)).toEqual({
-        operationId: release.operationId,
-        state: 'settled',
-        response: { released: true },
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(
+        await instance.control(runtimeSessionId, releaseStatus),
+      ).toMatchObject({
+        state: 'outcome_unknown',
+        error: { code: 'managed_mcp_drain_unknown' },
       });
-    });
-    expect(instance.hasUnsettledExtensionOperations()).toBe(false);
+      vi.useRealTimers();
+
+      // Cross MAX_OPERATIONS on the second connection while server-1 is still closing.
+      for (let i = 1; i <= 1024; i += 1) {
+        const view = await instance.invokeTool(
+          runtimeSessionId,
+          invoke(second, `s2-call-${i}`, `s2-${i}`, 'cfg-2'),
+        );
+        expect(view.state).toBe('settled');
+      }
+
+      // Slow-release receipt must not have been pruned while physical close is pending.
+      expect(instance.hasPendingWork(runtimeSessionId)).toBe(true);
+      expect(instance.hasUnsettledExtensionOperations()).toBe(true);
+      expect(
+        await instance.control(runtimeSessionId, releaseStatus),
+      ).toMatchObject({
+        operationId: release.operationId,
+        state: 'outcome_unknown',
+      });
+
+      // Complete physical close and confirm original release settles cleanly.
+      finishClose();
+      await vi.waitFor(async () => {
+        expect(await instance.control(runtimeSessionId, releaseStatus)).toEqual(
+          {
+            operationId: release.operationId,
+            state: 'settled',
+            response: { released: true },
+          },
+        );
+      });
+      expect(instance.hasUnsettledExtensionOperations()).toBe(false);
+    } finally {
+      finishClose();
+      vi.useRealTimers();
+    }
   }, 30_000);
 
   it('keeps a live configuration receipt and catalog recoverable across 1,024 newer operations', async () => {

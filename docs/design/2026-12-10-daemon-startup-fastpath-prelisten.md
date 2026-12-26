@@ -140,8 +140,9 @@ serve` launches that matched the fast path never enabled Node's compile
   before `import('./llm.js')`. `version`, `help`, `mcp`, `memory`,
   `managed-runtime-worker`, and `session-send-mcp` remain untouched by this
   change (the later Managed Runtime worker slimming enables the cache for
-  `managed-runtime-worker` without publishing it to workspace shells); Node's
-  native `NODE_DISABLE_COMPILE_CACHE` and `NODE_COMPILE_CACHE` semantics are
+  `managed-runtime-worker` and `managed-runtime-bootstrap-worker` without
+  publishing it to workspace shells); Node's native
+  `NODE_DISABLE_COMPILE_CACHE` and `NODE_COMPILE_CACHE` semantics are
   preserved.
 - **Non-blocking `git` availability (`packages/cli/src/serve/git-availability.ts`):**
   Add `primeGitAvailability()` and `getGitAvailability()` backed by a single-flight

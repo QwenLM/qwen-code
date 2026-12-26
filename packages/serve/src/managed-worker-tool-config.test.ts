@@ -5,7 +5,13 @@
  */
 
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -28,6 +34,7 @@ import {
   pickManagedToolSet,
   restrictManagedToolSetToResident,
 } from './managed-tool-set-cache.js';
+import { createManagedToolSet } from './managed-runtime-toolset.js';
 import {
   ALL_MANAGED_TOOL_NAMES,
   createLazyManagedToolSet,
@@ -85,6 +92,30 @@ describe('managed-worker-tool-config', () => {
     expect(toolSet.tools.get(ToolNames.READ_FILE)).toBe(readTool);
     expect(toolSet.tools.get(ToolNames.SHELL)).toBeUndefined();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves directory admission live after a subdirectory becomes an out-of-workspace symlink',
+    () => {
+      const ws = createWorkspace();
+      const outside = createWorkspace();
+      const sub = path.join(ws, 'sub');
+      mkdirSync(sub);
+      for (const [sid, make] of [
+        ['admits-eager', createManagedToolSet],
+        ['admits-lazy', createLazyManagedToolSet],
+      ] as const) {
+        sessionIds.push(sid);
+        const toolSet = make(ws, sid);
+        expect(toolSet.admitsDirectory(sub)).toBe(true);
+        expect(toolSet.admitsDirectory(outside)).toBe(false);
+        rmSync(sub, { recursive: true, force: true });
+        symlinkSync(outside, sub);
+        expect(toolSet.admitsDirectory(sub)).toBe(false);
+        rmSync(sub, { force: true });
+        mkdirSync(sub);
+      }
+    },
+  );
 
   it('re-checks session closure after async resolveTool and rejects deeply nested inputs deterministically', async () => {
     const ws = createWorkspace();
@@ -433,6 +464,111 @@ describe('managed-worker-tool-config', () => {
     expect(second.result).toEqual(first.result);
     expect(runs).toBe(1);
     expect(finalize).toHaveBeenCalledTimes(1);
+    expect(discardWorkerRun).not.toHaveBeenCalled();
+  });
+
+  it('does not discard a concurrent identical V3 call’s shared capture when one fails revalidation', async () => {
+    const ws = createWorkspace();
+    const sid = 'v3-shared-failure';
+    sessionIds.push(sid);
+    const identity = {
+      tenantId: 'tenant',
+      sessionId: sid,
+      turnId: 'turn-shared-failure',
+      executionCallId: 'exec-shared-failure',
+      callId: 'call-shared-failure',
+      invocationDigest: '2'.repeat(64),
+      bindingGeneration: '1',
+      captureId: 'capture-shared-failure',
+      revision: 1,
+    };
+    const sink = {
+      identity,
+      write: async () => {},
+      finish: async () => {},
+      setStarted: () => {},
+      setProcessResult: () => {},
+      setStopRequested: () => {},
+      failCapture: () => {},
+      finalize: async (
+        executionStatus: 'success',
+        responseParts: readonly unknown[],
+      ) => ({ executionStatus, responseParts, capture: null }),
+    };
+    let preparedCount = 0;
+    let releasePrepared!: () => void;
+    const bothPrepared = new Promise<void>((resolve) => {
+      releasePrepared = resolve;
+    });
+    let markSecondRevalidate!: () => void;
+    let releaseRevalidate!: () => void;
+    const secondRevalidate = new Promise<void>((resolve) => {
+      markSecondRevalidate = resolve;
+    });
+    const revalidateGate = new Promise<void>((resolve) => {
+      releaseRevalidate = resolve;
+    });
+    let revalidations = 0;
+    const revalidate = vi.fn(async () => {
+      revalidations += 1;
+      if (revalidations === 1) return false;
+      markSecondRevalidate();
+      await revalidateGate;
+      return true;
+    });
+    const prepare = vi.fn(async () => {
+      preparedCount += 1;
+      if (preparedCount === 2) releasePrepared();
+      await bothPrepared;
+      return { identity, sink: sink as never };
+    });
+    const discardWorkerRun = vi.fn();
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const shellTool = (await baseSet.resolveTool!(ToolNames.SHELL))!;
+    let runs = 0;
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        ...baseSet,
+        resolveTool: undefined,
+        tools: new Map([[ToolNames.SHELL, shellTool]]),
+        revalidate,
+        runShell: async () => {
+          runs += 1;
+          return { llmContent: 'ok', returnDisplay: 'ok' } as never;
+        },
+      }),
+      { prepare, discardWorkerRun } as never,
+    );
+    const input = { command: 'printf hello' };
+    const reference = {
+      sessionId: sid,
+      promptId: 'turn-shared-failure',
+      callId: 'call-shared-failure',
+      argsDigest: managedToolDigest(input),
+    };
+    const request = {
+      reference,
+      capture: {
+        tenantId: 'tenant',
+        sessionId: sid,
+        turnId: 'turn-shared-failure',
+        executionCallId: 'exec-shared-failure',
+        bindingGeneration: '1',
+        capturePolicy: 'complete_required' as const,
+      },
+      toolName: ToolNames.SHELL,
+      input,
+    };
+    const first = executor.executeV3(request);
+    const second = executor.executeV3(request);
+    await expect(first).rejects.toBeInstanceOf(ManagedToolUnavailableError);
+    await secondRevalidate;
+    releaseRevalidate();
+    await expect(second).resolves.toMatchObject({
+      state: 'settled',
+      result: { executionStatus: 'success' },
+    });
+    expect(runs).toBe(1);
     expect(discardWorkerRun).not.toHaveBeenCalled();
   });
 

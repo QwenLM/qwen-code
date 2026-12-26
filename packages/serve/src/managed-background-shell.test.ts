@@ -1105,7 +1105,49 @@ describe('managed v3 pre-launch cancellation', () => {
       );
       expect(ctx.sink.started).toBe(false);
       expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledTimes(1);
+      expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledWith(
+        CAPTURE.executionCallId,
+      );
       if (terminate) expect(terminate).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['monitor', MONITOR_INPUT],
+    ['background', INPUT],
+  ] as const)(
+    'keeps an unproven %s stop accounted after post-start cancellation',
+    async (_kind, input) => {
+      const ctx = rig();
+      const callId = 'call-unproven';
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(ctx.supervisor.start).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      release(fakeProcess('qwen-bg-unproven', { proveTerminate: false }));
+      await expect(pending).resolves.toMatchObject(notStarted);
+      const internal = ctx.executor as unknown as {
+        backgroundRegistry: { size: number; hasHolds(id: string): boolean };
+        monitorRegistry: { size: number; hasHolds(id: string): boolean };
+      };
+      expect(
+        internal.backgroundRegistry.size + internal.monitorRegistry.size,
+      ).toBe(1);
+      expect(
+        internal.backgroundRegistry.hasHolds('rs-1') ||
+          internal.monitorRegistry.hasHolds('rs-1'),
+      ).toBe(true);
     },
   );
 });

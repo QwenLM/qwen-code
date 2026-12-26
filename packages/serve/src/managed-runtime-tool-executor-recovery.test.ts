@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ManagedMcpRuntime } from './managed-mcp-runtime.js';
 import {
   ManagedMcpToolUnknownError,
+  ManagedToolConflictError,
   ManagedToolExecutor,
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
@@ -128,6 +129,23 @@ const prepareMustNotRun = () =>
   vi.fn(async () => {
     throw new Error('capture preparation must not start after cancellation');
   });
+
+function settledMcp() {
+  return {
+    invokeTool: vi.fn(async () => ({
+      operationId: 'settled',
+      state: 'settled',
+      response: { isError: false, content: [] },
+    })),
+    toolStatus: vi.fn(() => ({
+      operationId: 'settled',
+      state: 'settled',
+      response: { isError: false, content: [] },
+    })),
+    cancelTool: vi.fn(),
+    close: vi.fn(async () => {}),
+  };
+}
 
 function gatedDiscard() {
   const started = deferred();
@@ -341,6 +359,152 @@ describe('managed runtime tool executor recovery', () => {
       await executor.close();
     },
   );
+
+  it('rejects a V2 tool call that races an MCP call for the same callId during revalidate', async () => {
+    const ws = createWorkspace();
+    const sid = 'cross-v2-revalidate';
+    sessionIds.push(sid);
+    const probe = path.join(ws, 'probe.txt');
+    writeFileSync(probe, 'probe\n');
+    const started = deferred();
+    const gate = deferred();
+    const base = createLazyManagedToolSet(ws, sid);
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        ...base,
+        revalidate: async () => {
+          started.resolve();
+          await gate.promise;
+          return true;
+        },
+      }),
+      undefined,
+      settledMcp() as never,
+    );
+    const target = reference(sid, 'call-cross-v2');
+    const first = executor.execute(target, ToolNames.READ_FILE, {
+      file_path: probe,
+    });
+    await started.promise;
+    await expect(
+      executor.execute(target, 'managed_mcp_call', mcpInvokeInput(target)),
+    ).resolves.toMatchObject({ executionStatus: 'success' });
+    gate.resolve();
+    await expect(first).rejects.toBeInstanceOf(ManagedToolConflictError);
+    expect(executor.status(target)).toMatchObject({ state: 'settled' });
+    await executor.close();
+  });
+
+  it('rejects an eager V2 tool call when an MCP call claims the callId during resolveTools', async () => {
+    const ws = createWorkspace();
+    const sid = 'cross-v2-eager';
+    sessionIds.push(sid);
+    const probe = path.join(ws, 'probe.txt');
+    writeFileSync(probe, 'probe\n');
+    const toolSet = await modeToolSet('eager', ws, sid, ToolNames.READ_FILE);
+    const started = deferred();
+    const gate = deferred();
+    let calls = 0;
+    const executor = new ManagedToolExecutor(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          started.resolve();
+          await gate.promise;
+        }
+        return toolSet;
+      },
+      undefined,
+      settledMcp() as never,
+    );
+    const target = reference(sid, 'call-cross-v2-eager');
+    const first = executor.execute(target, ToolNames.READ_FILE, {
+      file_path: probe,
+    });
+    await started.promise;
+    await expect(
+      executor.execute(target, 'managed_mcp_call', mcpInvokeInput(target)),
+    ).resolves.toMatchObject({ executionStatus: 'success' });
+    gate.resolve();
+    await expect(first).rejects.toBeInstanceOf(ManagedToolConflictError);
+    await executor.close();
+  });
+
+  it('rejects V3 background, monitor and eager foreground calls when an MCP record owns the callId', async () => {
+    const ws = createWorkspace();
+    const sid = 'cross-v3-occupied';
+    sessionIds.push(sid);
+    const toolSet = await modeToolSet('eager', ws, sid, ToolNames.SHELL);
+    const prepare = vi.fn(async () => ({
+      identity: {} as never,
+      sink: { identity: {} } as never,
+    }));
+    const executor = new ManagedToolExecutor(
+      async () => toolSet,
+      { prepare, discardWorkerRun: vi.fn() } as never,
+      settledMcp() as never,
+    );
+    const target = reference(sid, 'call-cross-v3');
+    await expect(
+      executor.execute(target, 'managed_mcp_call', mcpInvokeInput(target)),
+    ).resolves.toMatchObject({ executionStatus: 'success' });
+    for (const [index, input] of (
+      [
+        { command: 'true', is_background: true },
+        { command: 'tail -f x', is_monitor: true },
+        { command: 'echo hi' },
+      ] as const
+    ).entries()) {
+      const ref = {
+        ...target,
+        argsDigest: managedToolDigest(input),
+      };
+      await expect(
+        executor.executeV3(v3Request(ref, input, `exec-cross-v3-${index}`)),
+      ).rejects.toBeInstanceOf(ManagedToolConflictError);
+      expect(executor.statusV3(ref)).toEqual({ state: 'unknown' });
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    await executor.close();
+  });
+
+  it('rejects a V3 foreground call that races an MCP call for the same callId during capture preparation', async () => {
+    const ws = createWorkspace();
+    const sid = 'cross-v3-race';
+    sessionIds.push(sid);
+    const toolSet = await modeToolSet('eager', ws, sid, ToolNames.SHELL);
+    const started = deferred();
+    const gate = deferred();
+    const prepare = vi.fn(async () => {
+      started.resolve();
+      await gate.promise;
+      return { identity: {} as never, sink: { identity: {} } as never };
+    });
+    const discardWorkerRun = vi.fn();
+    const executor = new ManagedToolExecutor(
+      async () => toolSet,
+      { prepare, discardWorkerRun } as never,
+      settledMcp() as never,
+    );
+    const input = { command: 'echo race' };
+    const target = reference(
+      sid,
+      'call-cross-v3-race',
+      managedToolDigest(input),
+    );
+    const first = executor.executeV3(
+      v3Request(target, input, 'exec-cross-v3-race'),
+    );
+    await started.promise;
+    await expect(
+      executor.execute(target, 'managed_mcp_call', mcpInvokeInput(target)),
+    ).resolves.toMatchObject({ executionStatus: 'success' });
+    gate.resolve();
+    await expect(first).rejects.toBeInstanceOf(ManagedToolConflictError);
+    expect(executor.statusV3(target)).toEqual({ state: 'unknown' });
+    expect(discardWorkerRun).toHaveBeenCalledWith('exec-cross-v3-race');
+    await executor.close();
+  });
 
   it('settles an MCP call as cancelled when cancel arrives while resolveTools is pending', async () => {
     const ws = createWorkspace();

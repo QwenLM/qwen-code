@@ -441,6 +441,16 @@ export interface ManagedShellCapturePublisher {
  * process is the Runtime generation, so a restart is a new generation, never
  * a continuation of this state.
  */
+type PreparedCaptureOwners = {
+  owners: number;
+  committed: boolean;
+  releaseExecutionOnDiscard: boolean;
+  prepared?: {
+    publisher?: ManagedShellCapturePublisher;
+    sink: ManagedShellCaptureSink;
+  };
+};
+
 export class ManagedToolExecutor {
   private readonly entries = new Map<string, JournalEntry>();
   private readonly fencedCalls = new Set<string>();
@@ -450,6 +460,7 @@ export class ManagedToolExecutor {
   private readonly backgroundRegistry: ManagedBackgroundShellRegistry;
   private readonly monitorRegistry: ManagedMonitorRegistry;
   private monitorWatcher: ManagedMonitorWatcher | undefined;
+  private readonly preparedCaptures = new Map<string, PreparedCaptureOwners>();
   private readonly mcpCalls = new Map<
     string,
     {
@@ -1237,8 +1248,88 @@ export class ManagedToolExecutor {
 
   private registerEntry(callId: string, entry: JournalEntry): void {
     this.assertNotFenced(callId);
+    if (this.mcpCalls.has(callId)) {
+      throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
+    }
     this.entries.set(callId, entry);
     this.entryIndex.register(entry);
+  }
+
+  private retainPreparedCapture(
+    executionCallId: string,
+  ): PreparedCaptureOwners {
+    let owner = this.preparedCaptures.get(executionCallId);
+    if (!owner) {
+      owner = {
+        owners: 0,
+        committed: false,
+        releaseExecutionOnDiscard: false,
+      };
+      this.preparedCaptures.set(executionCallId, owner);
+    }
+    owner.owners += 1;
+    return owner;
+  }
+
+  private recordPreparedCapture(
+    owner: PreparedCaptureOwners,
+    prepared: {
+      publisher?: ManagedShellCapturePublisher;
+      sink: ManagedShellCaptureSink;
+    },
+  ): void {
+    owner.prepared ??= {
+      publisher: prepared.publisher ?? this.capturePublisher,
+      sink: prepared.sink,
+    };
+  }
+
+  private commitPreparedCapture(
+    executionCallId: string,
+    owner: PreparedCaptureOwners,
+  ): void {
+    owner.committed = true;
+    owner.owners -= 1;
+    if (
+      owner.owners <= 0 &&
+      this.preparedCaptures.get(executionCallId) === owner
+    ) {
+      this.preparedCaptures.delete(executionCallId);
+    }
+  }
+
+  private async releasePreparedCapture(
+    executionCallId: string,
+    owner: PreparedCaptureOwners,
+    options: { discard?: boolean; releaseExecution?: boolean } = {},
+  ): Promise<void> {
+    if (options.releaseExecution) owner.releaseExecutionOnDiscard = true;
+    owner.owners -= 1;
+    if (owner.owners > 0) return;
+    if (this.preparedCaptures.get(executionCallId) === owner) {
+      this.preparedCaptures.delete(executionCallId);
+    }
+    if (owner.committed || !options.discard) return;
+    const prepared = owner.prepared;
+    if (!prepared) return;
+    for (const existing of this.entries.values()) {
+      if (
+        existing.version === 3 &&
+        (existing.captureSink === prepared.sink ||
+          (existing.capturePublisher === prepared.publisher &&
+            existing.captureIdentity !== undefined &&
+            isDeepStrictEqual(
+              existing.captureIdentity,
+              prepared.sink.identity,
+            )))
+      )
+        return;
+    }
+    const publisher = prepared?.publisher ?? this.capturePublisher;
+    await publisher?.discardWorkerRun?.(executionCallId);
+    if (owner.releaseExecutionOnDiscard) {
+      publisher?.releaseExecution?.(executionCallId);
+    }
   }
 
   private transitionEntryState(
@@ -1490,6 +1581,10 @@ export class ManagedToolExecutor {
         );
       if (this.mcpCalls.has(reference.callId))
         return this.execute(reference, toolName, input, measure);
+      if (this.entries.has(reference.callId))
+        throw new ManagedToolConflictError(
+          'Managed Runtime protocol conflicts.',
+        );
       const control = parseManagedMcpControl(input);
       if (
         control.kind !== 'mcp-invoke' ||
@@ -1822,6 +1917,10 @@ export class ManagedToolExecutor {
           true,
         );
       }
+      if (this.mcpCalls.has(reference.callId))
+        throw new ManagedToolConflictError(
+          'Managed Runtime protocol conflicts.',
+        );
       // The native Monitor wire shape names its own tool: it needs no Shell
       // tool instance — the monitor admission owns its validation.
       if (toolName === 'monitor') {
@@ -1916,35 +2015,32 @@ export class ManagedToolExecutor {
         throw new ManagedToolUnavailableError(
           'Foreground Shell is unavailable.',
         );
+      this.capturePreparationStarted = true;
+      const preparedOwner = this.retainPreparedCapture(capture.executionCallId);
       try {
-        this.capturePreparationStarted = true;
         prepared = await this.capturePublisher.prepare({ reference, capture });
       } catch (cause) {
+        await this.releasePreparedCapture(
+          capture.executionCallId,
+          preparedOwner,
+          { discard: true },
+        ).catch(() => undefined);
         throw new ManagedToolUnavailableError(
           cause instanceof Error ? cause.message : String(cause),
         );
       }
+      this.recordPreparedCapture(preparedOwner, prepared);
+      let committed = false;
+      let released = false;
       const discardPrepared = () => {
-        if (!prepared) return;
-        for (const existing of this.entries.values()) {
-          if (
-            existing.version === 3 &&
-            (existing.captureSink === prepared.sink ||
-              (existing.capturePublisher ===
-                (prepared.publisher ?? this.capturePublisher) &&
-                existing.captureIdentity !== undefined &&
-                isDeepStrictEqual(
-                  existing.captureIdentity,
-                  prepared.sink.identity,
-                )))
-          )
-            return;
-        }
-        (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+        if (released) return Promise.resolve();
+        released = true;
+        return this.releasePreparedCapture(
           capture.executionCallId,
+          preparedOwner,
+          { discard: true },
         );
       };
-      let committed = false;
       try {
         if (this.entries.has(reference.callId)) {
           return this.executeV3(request);
@@ -1968,7 +2064,7 @@ export class ManagedToolExecutor {
         if (pendingLoad.cancelled) {
           if (this.entries.has(reference.callId))
             return this.executeV3(request);
-          return this.settleCancelledV3(
+          const view = await this.settleCancelledV3(
             reference,
             toolName,
             input,
@@ -1976,9 +2072,14 @@ export class ManagedToolExecutor {
             capture,
             request.measure,
             prepared.publisher ?? this.capturePublisher,
-            true,
-            prepared.sink.identity,
           );
+          released = true;
+          await this.releasePreparedCapture(
+            capture.executionCallId,
+            preparedOwner,
+            { discard: true, releaseExecution: true },
+          );
+          return view;
         }
         const entry: JournalEntry = {
           version: 3,
@@ -1997,11 +2098,14 @@ export class ManagedToolExecutor {
         };
         this.registerEntry(reference.callId, entry);
         committed = true;
+        this.commitPreparedCapture(capture.executionCallId, preparedOwner);
         entry.promise = this.run(entry, tool, tools);
         if (!entry.capturePublisher?.finish) await entry.promise;
         return v3View(entry);
       } finally {
-        if (!committed) discardPrepared();
+        if (!committed && !released) {
+          void discardPrepared().catch(() => undefined);
+        }
       }
     } finally {
       this.endPendingLoad(reference.callId, pendingLoad);
@@ -2275,17 +2379,19 @@ export class ManagedToolExecutor {
       this.closing ||
       tools.isActive?.() === false
     ) {
-      await process.terminate(0).catch(() => undefined);
-      publisher.discardWorkerRun?.(capture.executionCallId);
-      if (entry.state !== 'prepared') return v3View(entry);
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: 'Managed Runtime worker is no longer active.',
-        },
-      });
+      const stopped = (await process.terminate(0).catch(() => null)) !== null;
+      if (stopped) {
+        publisher.discardWorkerRun?.(capture.executionCallId);
+        if (entry.state !== 'prepared') return v3View(entry);
+        return settle({
+          executionStatus: 'not_started',
+          responseParts: [],
+          capture: null,
+          error: {
+            message: 'Managed Runtime worker is no longer active.',
+          },
+        });
+      }
     }
     sink.setStarted(process.child.pid ?? 0);
     if (paused) applyPause(true);
@@ -2608,17 +2714,19 @@ export class ManagedToolExecutor {
       this.closing ||
       tools.isActive?.() === false
     ) {
-      await watchHandle.terminate().catch(() => undefined);
-      publisher?.discardWorkerRun?.(capture.executionCallId);
-      if (entry.state !== 'prepared') return v3View(entry);
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: 'Managed Runtime worker is no longer active.',
-        },
-      });
+      const stopped = await watchHandle.terminate().catch(() => false);
+      if (stopped) {
+        publisher?.discardWorkerRun?.(capture.executionCallId);
+        if (entry.state !== 'prepared') return v3View(entry);
+        return settle({
+          executionStatus: 'not_started',
+          responseParts: [],
+          capture: null,
+          error: {
+            message: 'Managed Runtime worker is no longer active.',
+          },
+        });
+      }
     }
     const watchProcess = watchHandle.process;
     if (watchProcess === undefined) {
@@ -3005,6 +3113,8 @@ export class ManagedToolExecutor {
       ...this.pendingStarts.keys(),
       ...inFlightPromises,
       this.provider?.close(),
+    ]);
+    await Promise.allSettled([
       this.backgroundRegistry.stopAll(5_000),
       this.monitorRegistry.stopAll(5_000),
     ]);
@@ -3217,7 +3327,6 @@ export class ManagedToolExecutor {
     measure?: true,
     capturePublisher?: ManagedShellCapturePublisher,
     releaseCapture = false,
-    captureIdentity?: ManagedShellCaptureSink['identity'],
   ): Promise<ManagedToolV3View> {
     const existing = this.entries.get(reference.callId);
     if (existing) {
@@ -3244,7 +3353,6 @@ export class ManagedToolExecutor {
       inputJson,
       v3Capture: capture,
       capturePublisher,
-      ...(captureIdentity !== undefined ? { captureIdentity } : {}),
       state: 'prepared',
       lastSequence: 0,
       controller: new AbortController(),

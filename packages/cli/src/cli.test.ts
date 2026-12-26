@@ -1364,6 +1364,7 @@ describe('runCliEntry', () => {
 
         const checkWorkerCached = async (args: string[]) => {
           enableSpy.mockClear();
+          process.env['NODE_COMPILE_CACHE'] = '/tmp/inherited-cache';
           delete process.env['QWEN_CODE_PENDING_COMPILE_CACHE'];
           const worker =
             args[0] === 'managed-runtime-worker'
@@ -1374,6 +1375,7 @@ describe('runCliEntry', () => {
           });
           await runCliEntry(args);
           expect(enableSpy).toHaveBeenCalledTimes(1);
+          expect(process.env['NODE_COMPILE_CACHE']).toBeUndefined();
           expect(
             process.env['QWEN_CODE_PENDING_COMPILE_CACHE'],
           ).toBeUndefined();

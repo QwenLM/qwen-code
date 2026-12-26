@@ -21,6 +21,7 @@ import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
 import {
   MANAGED_WORKER_MODEL,
   ManagedWorkerToolConfig,
+  createManagedAdmitsDirectory,
 } from './managed-worker-tool-config.js';
 
 export { ManagedWorkerToolConfig } from './managed-worker-tool-config.js';
@@ -54,8 +55,7 @@ export function createManagedToolSet(
       model: MANAGED_WORKER_MODEL,
       identity: MANAGED_WORKER_MODEL,
     },
-    admitsDirectory: (candidate) =>
-      config.getWorkspaceContext().isPathWithinWorkspace(candidate),
+    admitsDirectory: createManagedAdmitsDirectory(config),
     tools: new Map(
       [
         new ReadFileTool(config),

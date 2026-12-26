@@ -31,7 +31,11 @@ import {
   sessionIdContext,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { shouldDefaultToNodePty } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
-import { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
+import {
+  WorkspaceContext,
+  isPathWithinRoot,
+  resolveWorkspacePath,
+} from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
 
 const MANAGED_AUTOMATION_GATE_TOOL_NAME = 'managed_automation_gate';
@@ -664,6 +668,25 @@ export class LazyManagedToolMap
 }
 
 /**
+ * Resolves directory admission live on every call. WorkspaceContext's
+ * `isPathWithinWorkspace` memoizes resolved paths, so it would keep admitting
+ * a subdirectory after it is replaced by an out-of-workspace symlink.
+ */
+export function createManagedAdmitsDirectory(
+  config: Config,
+): (candidate: string) => boolean {
+  const admittedRoots = config.getWorkspaceContext().getDirectories();
+  return (candidate) => {
+    try {
+      const resolved = resolveWorkspacePath(candidate);
+      return admittedRoots.some((root) => isPathWithinRoot(resolved, root));
+    } catch {
+      return false;
+    }
+  };
+}
+
+/**
  * Builds a boot-v1 ManagedToolSet that dynamically imports each tool only when
  * first invoked, avoiding eager parsing of all nine tool modules on first call.
  */
@@ -699,8 +722,7 @@ export function createLazyManagedToolSet(
       model: MANAGED_WORKER_MODEL,
       identity: MANAGED_WORKER_MODEL,
     },
-    admitsDirectory: (candidate) =>
-      config.getWorkspaceContext().isPathWithinWorkspace(candidate),
+    admitsDirectory: createManagedAdmitsDirectory(config),
     tools,
     resolveTool: async (toolName) => {
       if (!allowedSet.has(toolName)) return undefined;

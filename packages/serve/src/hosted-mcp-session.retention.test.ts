@@ -331,6 +331,20 @@ describe('HostedMcpSession MCP operation retention', () => {
     await runtime.drainSession(mcp.broker.runtimeSessionId);
     expect(runtime.hasHolds(mcp.broker.runtimeSessionId)).toBe(false);
     await fillReceiptWindow();
+    const row = parseMcpConfiguration(
+      session.authority.extensionRecordsInDomain('mcp_configuration')[0]!
+        .record,
+    );
+    expect(
+      (
+        await runtime.control(mcp.broker.runtimeSessionId, {
+          kind: 'mcp-status',
+          sessionKey: session.authority.sessionHeader.sessionKey,
+          operationId: 'reclaimed-config-status',
+          targetOperationId: row.configurationId,
+        })
+      ).state,
+    ).toBe('outcome_unknown');
 
     requests = [];
     const reopened = new HostedMcpSession(options, session, [pin]);
