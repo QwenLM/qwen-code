@@ -930,7 +930,7 @@ describe('OpenTuiTranscriptView', () => {
     }
   });
 
-  it('strips bidi overrides from arena file lists and group labels (R1-26)', () => {
+  it('escapes arena filenames and strips bidi overrides from group labels (R1-26)', () => {
     const { container } = render(
       <OpenTuiTranscriptView
         items={[
@@ -952,7 +952,7 @@ describe('OpenTuiTranscriptView', () => {
                 successfulToolCalls: 2,
                 failedToolCalls: 0,
                 rounds: 1,
-                modifiedFiles: ['a\u202eb.ts'],
+                modifiedFiles: ['a\u202eb.ts', 'new\nline.ts', 'tab\there.ts'],
               },
             ],
           },
@@ -961,7 +961,7 @@ describe('OpenTuiTranscriptView', () => {
     );
     const text = container.textContent ?? '';
     expect(text).not.toContain('\u202e');
-    expect(text).toContain('b.ts');
+    expect(text).toContain('a\\u202eb.ts, new\\nline.ts, tab\\there.ts');
   });
 
   it('names a committed thought’s duration and opens it on the global toggle', () => {

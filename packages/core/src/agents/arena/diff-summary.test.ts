@@ -66,6 +66,103 @@ index 333..444 100644
     });
   });
 
+  it('keeps files with quoted non-ASCII paths separate', () => {
+    const summary =
+      summarizeUnifiedDiff(String.raw`diff --git "a/\344\270\200.txt" "b/\344\270\200.txt"
+index 111..222 100644
+--- "a/\344\270\200.txt"
++++ "b/\344\270\200.txt"
+@@ -1 +1 @@
+-old
++new
+diff --git a/plain.txt "b/\344\272\214.txt"
+similarity index 100%
+rename from plain.txt
+rename to "\344\272\214.txt"`);
+
+    expect(summary).toEqual({
+      files: [
+        { path: '一.txt', additions: 1, deletions: 1 },
+        { path: '二.txt', additions: 0, deletions: 0 },
+      ],
+      additions: 1,
+      deletions: 1,
+    });
+  });
+
+  it('uses the new path when Git quotes only the old path', () => {
+    const summary =
+      summarizeUnifiedDiff(String.raw`diff --git "a/\344\270\200.txt" b/plain.txt
+similarity index 100%
+rename from "\344\270\200.txt"
+rename to plain.txt`);
+
+    expect(summary.files).toEqual([
+      { path: 'plain.txt', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('uses the rename target when the new path contains " b/"', () => {
+    const summary = summarizeUnifiedDiff(`diff --git a/foo.txt b/a b/c.txt
+similarity index 100%
+rename from foo.txt
+rename to a b/c.txt`);
+
+    expect(summary.files).toEqual([
+      { path: 'a b/c.txt', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('keeps a trailing space in a renamed path', () => {
+    const summary = summarizeUnifiedDiff(
+      [
+        'diff --git a/old.txt b/new ',
+        'old mode 100644',
+        'new mode 100755',
+      ].join('\n'),
+    );
+
+    expect(summary.files).toEqual([
+      { path: 'new ', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('reads paths from the file headers when the diff has no prefixes', () => {
+    const summary = summarizeUnifiedDiff(`diff --git gone.txt gone.txt
+deleted file mode 100644
+index 111..000
+--- gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-old
+diff --git old.txt new.txt
+similarity index 100%
+rename from old.txt
+rename to new.txt`);
+
+    expect(summary.files).toEqual([
+      { path: 'gone.txt', additions: 0, deletions: 1 },
+      { path: 'new.txt', additions: 0, deletions: 0 },
+    ]);
+  });
+
+  it('counts changed lines that look like file headers', () => {
+    const summary = summarizeUnifiedDiff(`diff --git a/query.sql b/query.sql
+index 111..222 100644
+--- a/query.sql
++++ b/query.sql
+@@ -1,2 +1,2 @@
+--- removed comment
++++ added
+ select 1;`);
+
+    expect(summary).toEqual({
+      files: [{ path: 'query.sql', additions: 1, deletions: 1 }],
+      additions: 1,
+      deletions: 1,
+    });
+  });
+
   it('includes binary diffs without textual line changes', () => {
     const summary =
       summarizeUnifiedDiff(`diff --git a/assets/logo.png b/assets/logo.png
