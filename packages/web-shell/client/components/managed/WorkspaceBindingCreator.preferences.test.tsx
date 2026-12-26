@@ -876,6 +876,38 @@ describe('Managed creation defaults', () => {
     },
   );
 
+  it('keeps a host-pinned preset submittable on a legacy server', async () => {
+    const host = {
+      ...provider,
+      workspaceBinding: {
+        ...provider.workspaceBinding!,
+        modelPresets: [
+          { agentId: 'qwen-code', modelId: 'pinned', label: 'Pinned' },
+        ],
+        list: vi.fn().mockResolvedValue({
+          supported: true,
+          data: workspaces,
+          supportsApprovalModeSelection: false,
+        }),
+        getSessionOptions: vi.fn().mockRejectedValue(
+          Object.assign(new Error('missing'), {
+            status: 404,
+            code: 'not_found',
+          }),
+        ),
+      },
+    };
+    await render('one', true, host);
+    await flush();
+    expect(alertText()).toBe('');
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      workspaceId: 'one',
+      modelId: 'pinned',
+    });
+    expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+  });
+
   it('applies workspace defaults when approval options lack supported modes', async () => {
     const getSessionOptions = vi.fn().mockResolvedValue({
       approvalMode: 'default',

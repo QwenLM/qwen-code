@@ -356,6 +356,7 @@ export function WorkspaceBindingCreator({
   >();
   const [optionsLoading, setOptionsLoading] = useState(false);
   const [optionsError, setOptionsError] = useState<string>();
+  const [optionsUnsupported, setOptionsUnsupported] = useState(false);
   const [optionsRevision, setOptionsRevision] = useState(0);
   const loadSessionOptions =
     supportsApprovalModeSelection || Boolean(provider.modelPreferences);
@@ -707,11 +708,13 @@ export function WorkspaceBindingCreator({
     if (!loadSessionOptions) {
       setSessionOptions(undefined);
       setOptionsError(undefined);
+      setOptionsUnsupported(false);
       setOptionsLoading(false);
       return () => abort.abort();
     }
     setOptionsLoading(true);
     setOptionsError(undefined);
+    setOptionsUnsupported(false);
     void (async () => {
       try {
         if (!binding.getSessionOptions)
@@ -749,6 +752,7 @@ export function WorkspaceBindingCreator({
           !supportsApprovalModeSelection &&
           isUnsupportedModelPreferencesError(failure);
         setSessionOptions(undefined);
+        setOptionsUnsupported(unsupported);
         setOptionsError(
           unsupported
             ? undefined
@@ -796,7 +800,9 @@ export function WorkspaceBindingCreator({
     !modelPreferencesRetryRequired &&
     !optionsLoading &&
     (!supportsApprovalModeSelection || Boolean(currentOptions)) &&
-    (modelId === undefined || currentOptions?.modelSelectionSupported === true);
+    (modelId === undefined ||
+      currentOptions?.modelSelectionSupported === true ||
+      optionsUnsupported);
   const displayedApprovalMode = pending
     ? pending.approvalMode
     : supportsApprovalModeSelection

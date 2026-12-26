@@ -373,4 +373,36 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(indicator(container)).toBeNull();
     expect(activeCategory()).toContain('General');
   });
+
+  it('does not replay a cancelled focusRequest after the draft is saved', async () => {
+    const { container, rerender } = await renderManagedSettings();
+    await choose(container, 1, 'Beta');
+    await rerender({
+      initialCategory: 'General',
+      focusRequest: { targetId: 'setting:some', nonce: 1 },
+    });
+    expect(alertDialog()).not.toBeNull();
+    act(() => buttonIn(alertDialog()!, 'Continue editing').click());
+    expect(alertDialog()).toBeNull();
+    act(() => buttonIn(container, 'Save').click());
+    await flush();
+    expect(indicator(container)).toBeNull();
+    const activeCategory = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('nav button'))
+        .find((button) => button.getAttribute('aria-current') === 'page')
+        ?.textContent?.trim();
+    await rerender({
+      initialCategory: 'General',
+      focusRequest: { targetId: 'setting:some', nonce: 1 },
+    });
+    await flush();
+    expect(alertDialog()).toBeNull();
+    expect(activeCategory()).toContain('Model');
+    await rerender({
+      initialCategory: 'General',
+      focusRequest: { targetId: 'setting:some', nonce: 2 },
+    });
+    await flush();
+    expect(activeCategory()).toContain('General');
+  });
 });

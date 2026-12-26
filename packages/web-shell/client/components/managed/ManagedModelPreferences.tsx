@@ -240,7 +240,14 @@ function Preferences({
             type="button"
             disabled={saving}
             variant="outline"
-            onClick={() => setRetry(retry + 1)}
+            onClick={() => {
+              const reload = () => setRetry(retry + 1);
+              if (draft && draftController) {
+                draftController.guardNavigation(reload);
+              } else {
+                reload();
+              }
+            }}
           >
             {t('settings.modelPreferences.retry')}
           </Button>

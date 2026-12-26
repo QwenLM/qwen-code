@@ -109,6 +109,42 @@ it('guards switching scope while a managed default draft is unsaved', async () =
   expect(bodies).toEqual([{}, { workspaceId: 'w' }]);
 });
 
+it('guards the Retry reload while a managed default draft is unsaved', async () => {
+  const guardNavigation = vi.fn<(action: () => void) => void>();
+  let queries = 0;
+  await mount(
+    async (url) => {
+      if (String(url).endsWith('/workspaces/query'))
+        return Response.json(
+          { error: { code: 'unavailable' } },
+          { status: 503 },
+        );
+      queries += 1;
+      return Response.json({ models, user });
+    },
+    '',
+    guardNavigation,
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(container.textContent).toContain('Alpha');
+  expect(queries).toBe(1);
+  await choose(0, 'Beta');
+  const retry = Array.from(container.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Retry',
+  );
+  expect(retry).toBeDefined();
+  await act(async () => retry!.click());
+  expect(guardNavigation).toHaveBeenCalledTimes(1);
+  expect(queries).toBe(1);
+  await act(async () => guardNavigation.mock.calls[0][0]());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(queries).toBe(2);
+});
+
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();
   await mount(async (url, init) => {

@@ -904,7 +904,11 @@ export function SettingsMessage({
     [],
   );
   useEffect(() => {
-    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+    if (
+      !focusRequest ||
+      focusRequest.nonce === handledFocusNonceRef.current ||
+      focusRequest.nonce === promptedFocusNonceRef.current
+    ) {
       return;
     }
     const apply = () => {
@@ -925,7 +929,6 @@ export function SettingsMessage({
       }
     };
     if (modelDirtyRef.current) {
-      if (promptedFocusNonceRef.current === focusRequest.nonce) return;
       promptedFocusNonceRef.current = focusRequest.nonce;
       guardNavigation(apply);
       return;
