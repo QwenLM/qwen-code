@@ -503,6 +503,8 @@ describe('web-shell i18n catalog', () => {
         'sessionsOverview.empty',
         'sessionsOverview.noData',
         'changeOverview.emptyUncommitted',
+        'changes.scopeTurn',
+        'changes.unifiedDescription',
       ]) {
         const text = getTranslator(language)(key);
         expect(text).not.toBe(key);
@@ -1908,8 +1910,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 38 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(38);
+    // Non-vacuity floor: all 39 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(39);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );
@@ -1967,6 +1969,34 @@ describe('PR attention catalog parity', () => {
       expect(sidebarLabel).toBe(dialogLabel);
     }
   });
+});
+
+describe('PR failing-checks label parity', () => {
+  // The generic parity block above only requires a translation to differ from
+  // the key and from English, so any single catalog could drift back to its own
+  // wording while the suite stays green. Pin the exact values and the agreement
+  // with the dialog/autofix surfaces that render the same failing state.
+  it.each(WEB_SHELL_LANGUAGES)(
+    'pins the sidebar failing label to the dialog wording in %s',
+    (language) => {
+      const expected = {
+        en: ['Checks failing', 'Checks failing (2)'],
+        'zh-CN': ['检查失败', '检查失败（2）'],
+        'zh-TW': ['檢查失敗', '檢查失敗（2）'],
+        ru: ['Проверки не проходят', 'Проверки не проходят (2)'],
+        ar: ['الفحوصات فاشلة', 'الفحوصات فاشلة (2)'],
+        ja: ['チェック失敗', 'チェック失敗 (2)'],
+      } as const;
+      const [label, countLabel] = expected[language];
+      expect(getTranslator(language)('sidebar.sessionPrCiFailed')).toBe(label);
+      expect(getTranslator(language)('githubPrs.checksFailing')).toBe(label);
+      expect(
+        getTranslator(language)('sidebar.sessionPrCiFailedCount', {
+          count: 2,
+        }),
+      ).toBe(countLabel);
+    },
+  );
 });
 
 const AUTOFIX_PR_ENTRY_KEYS = [
@@ -2738,6 +2768,18 @@ describe('environment sub-session catalog parity', () => {
         expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
       }
     }
+  });
+});
+
+describe('background task workflow starting label', () => {
+  it('is translated in every shipped catalog', () => {
+    const en = getTranslator('en')('tasks.starting');
+    for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
+      const translated = getTranslator(language)('tasks.starting');
+      expect(translated).not.toBe(en);
+      expect(translated).not.toBe('');
+    }
+    expect(getTranslator('ar')('tasks.starting')).toBe('جارٍ البدء');
   });
 });
 

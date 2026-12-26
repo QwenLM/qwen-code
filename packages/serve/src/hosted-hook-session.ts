@@ -62,9 +62,12 @@ import type {
   ManagedHookResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
+  isBrokerContention,
+  isBrokerOutage,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -254,6 +257,11 @@ function hookExecutionResult(
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
+/**
+ * How long a Turn repeats a refused Hook control. It also waits this long,
+ * counted from the last answer, for a Hook that nobody answers for.
+ */
+const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -491,6 +499,15 @@ function cancelledResult(): ManagedHookResult {
   };
 }
 
+/**
+ * Marks an unknown outcome that the Worker did not report. A `refused` control
+ * never reached it, and one that went `unanswered` may have.
+ */
+type HookLookup = ManagedHookOperationView & {
+  readonly refused?: boolean;
+  readonly unanswered?: boolean;
+};
+
 function executionUnavailable(response: ManagedHookOperationView): boolean {
   return (
     response.state === 'settled' &&
@@ -573,6 +590,7 @@ export function parseHostedHookPin(value: unknown): ManagedHookCatalogPin {
 export class HostedHookSession {
   readonly broker: HostedWorkspaceBroker;
   private ownsBroker: boolean;
+  private detachDrainOwed = false;
   private acquired = false;
   private acquiring?: Promise<void>;
   private readonly aggregator = new HookAggregator();
@@ -702,6 +720,11 @@ export class HostedHookSession {
       catalogRevision: registration.catalogRevision,
       definitionDigest: registration.run.definition!.definitionDigest,
     };
+  }
+
+  /** A restarted worker lost this owner's context: the next Hook acquires it again. */
+  workerRestarted(): void {
+    this.acquired = false;
   }
 
   async acquire(): Promise<void> {
@@ -898,6 +921,24 @@ export class HostedHookSession {
     return isHostedConfigScopedOwner(this.broker.runtimeSessionId);
   }
 
+  recordBackgroundShell(runtimeSessionId: string): void {
+    if (
+      this.ownsBroker &&
+      this.deterministicOwner &&
+      this.broker.runtimeSessionId === runtimeSessionId
+    )
+      this.detachDrainOwed = true;
+  }
+
+  get claimedDetachOwner(): string | undefined {
+    return this.ownsBroker &&
+      this.deterministicOwner &&
+      this.mountHeld &&
+      this.broker.mountClaim() !== undefined
+      ? this.broker.runtimeSessionId
+      : undefined;
+  }
+
   delegateBrokerToMcp(): void {
     if (this.mountWorkUnproven()) throw new HostedHookRecoveryRequiredError();
     this.ownsBroker = false;
@@ -1022,9 +1063,13 @@ export class HostedHookSession {
    * not be tombstoned by an unrelated fence's reconciliation. A child whose
    * own occurrence marker is pending is reached through the marker's fan-out
    * rather than polled again here. Poll only: a fenced occurrence is never
-   * re-dispatched.
+   * re-dispatched. With `cancelDeadline` the same records are cancelled, and
+   * observed until then.
    */
-  async reconcileUnsettled(signal?: AbortSignal): Promise<void> {
+  async reconcileUnsettled(
+    signal?: AbortSignal,
+    cancelDeadline?: number,
+  ): Promise<void> {
     const pending = this.pendingRecords();
     const markers = new Set(
       pending
@@ -1034,7 +1079,14 @@ export class HostedHookSession {
     for (const record of pending) {
       if (record.hookId !== '__plan__' && markers.has(record.occurrenceId))
         continue;
-      await waitForTurn(this.status(record.hookExecutionId), signal);
+      await waitForTurn(
+        this.status(
+          record.hookExecutionId,
+          cancelDeadline !== undefined,
+          cancelDeadline,
+        ),
+        signal,
+      );
     }
   }
 
@@ -1820,7 +1872,16 @@ export class HostedHookSession {
       return cancelledResult();
     };
     const perform = async (): Promise<ManagedHookResult> => {
-      let response: ManagedHookOperationView;
+      let response: HookLookup;
+      let cancelled = false;
+      // A due cancel cuts the repeats of a refused status read short.
+      const observe = () =>
+        this.lookup(
+          record,
+          false,
+          HOOK_CLAIM_WAIT_MS,
+          cancelled ? undefined : executionSignal,
+        );
       if (record.run.execution === 'intent') {
         if (
           executionSignal.aborted ||
@@ -1961,22 +2022,46 @@ export class HostedHookSession {
             };
           }
           try {
-            response = await broker!.hookControl(operation);
-          } catch {
-            response = await this.lookup(record);
+            response = await broker!.hookControl(
+              operation,
+              HOOK_CLAIM_WAIT_MS,
+              executionSignal,
+            );
+          } catch (cause) {
+            const refused = isBrokerContention(cause);
+            if (refused && executionSignal.aborted)
+              return cancelBeforeDispatch();
+            // The Worker cannot know a Hook that was refused to the last.
+            response = refused
+              ? { operationId: id, state: 'outcome_unknown' }
+              : await observe();
           }
         }
-      } else response = await this.lookup(record);
-      if (response.state === 'running') admit!();
+      } else response = await observe();
       const deadline = Date.now() + 660_000;
-      let cancelled = false;
-      while (response.state === 'running' && Date.now() < deadline) {
+      let answeredAt = Date.now();
+      while (
+        (response.state === 'running' ||
+          (response.unanswered &&
+            Date.now() - answeredAt < HOOK_CLAIM_WAIT_MS) ||
+          (response.refused && executionSignal.aborted && !cancelled)) &&
+        Date.now() < deadline
+      ) {
+        if (response.state === 'running') {
+          admit!();
+          answeredAt = Date.now();
+        }
         if (executionSignal.aborted && !cancelled) {
-          cancelled = true;
-          response = await this.lookup(record, true);
+          response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
+          if (response.state === 'running') {
+            cancelled = true;
+            continue;
+          }
+          if (!response.unanswered) break;
+          // An unanswered cancel may never have arrived, so it is due again.
         }
         await delay(100);
-        response = await this.lookup(record);
+        response = await observe();
       }
       if (executionUnavailable(response)) {
         await this.commit('hook_execution', id, {
@@ -2135,9 +2220,20 @@ export class HostedHookSession {
   private async lookup(
     record: HookExecution,
     cancel = false,
-  ): Promise<ManagedHookOperationView> {
+    budgetMs?: number,
+    retrySignal?: AbortSignal,
+  ): Promise<HookLookup> {
+    // Only a Prompt Hook has no Runtime. It ran inside the Harness that wrote
+    // this record; once another one owns the Session, its result can never be
+    // saved, so a cancellation may settle it.
     if (record.run.runtime === null)
-      return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
+      return cancel
+        ? {
+            operationId: record.hookExecutionId,
+            state: 'settled',
+            result: cancelledResult(),
+          }
+        : { operationId: record.hookExecutionId, state: 'outcome_unknown' };
     let broker =
       record.runtimeSessionId === this.broker.runtimeSessionId
         ? this.broker
@@ -2158,7 +2254,7 @@ export class HostedHookSession {
     };
     try {
       try {
-        return await broker.hookControl(operation);
+        return await broker.hookControl(operation, budgetMs, retrySignal);
       } catch (cause) {
         if (
           !(cause instanceof HostedWorkspaceBrokerRejection) ||
@@ -2166,10 +2262,15 @@ export class HostedHookSession {
         )
           throw cause;
         broker = await this.executionBroker(record, true);
-        return await broker.hookControl(operation);
+        return await broker.hookControl(operation, budgetMs, retrySignal);
       }
-    } catch {
-      return { operationId: record.hookExecutionId, state: 'outcome_unknown' };
+    } catch (cause) {
+      return {
+        operationId: record.hookExecutionId,
+        state: 'outcome_unknown',
+        refused: isBrokerContention(cause),
+        unanswered: isBrokerOutage(cause),
+      };
     }
   }
 
@@ -2337,8 +2438,9 @@ export class HostedHookSession {
       await this.settleExecution(record, response.result);
     else if (!this.pending.has(id) && response.state !== 'running') {
       const unavailable = executionUnavailable(response);
+      // The cancelled dispatch can settle as never started during the lookup.
       await this.commit('hook_execution', id, (latest) =>
-        latest.resultRef
+        latest.resultRef || latest.run.execution === 'not_started_proven'
           ? latest
           : {
               ...latest,
@@ -2567,7 +2669,9 @@ export class HostedHookSession {
     }
   }
 
-  async close(opts: { terminal?: boolean } = {}): Promise<void> {
+  async close(
+    opts: { terminal?: boolean; detach?: boolean } = {},
+  ): Promise<void> {
     // A detach keeps the deterministic owner re-acquirable (R13-1).
     // Public close/delete opt into terminal release after lifecycle effects;
     // applying it to a detach would fence every later same-revision load.
@@ -2606,9 +2710,12 @@ export class HostedHookSession {
     // arm off the transient mount hold alone would orphan the owner on every
     // load -> detach -> reload -> delete cycle. broker.release() resolves stored
     // rows and needs no prior acquisition.
+    const drainForDetach = opts.detach === true && this.detachDrainOwed;
     if (
       this.ownsBroker &&
-      (this.mountHeld || (terminal && this.deterministicOwner))
+      (this.mountHeld ||
+        drainForDetach ||
+        (terminal && this.deterministicOwner))
     ) {
       if (!terminal && this.deterministicOwner) {
         // R13-1: a detach hands the mount back but keeps the deterministic
@@ -2619,17 +2726,22 @@ export class HostedHookSession {
         // mount is the scarce shared resource; releasing it lets other
         // Sessions acquire while this owner's row stays re-acquirable.
         const claim = this.broker.mountClaim();
+        if (drainForDetach && claim === undefined)
+          throw new HostedHookRecoveryRequiredError();
         if (claim !== undefined) {
+          let operation = drainForDetach
+            ? 'background drain'
+            : 'mount handback';
           try {
+            if (drainForDetach) await this.broker.drain(claim);
+            operation = 'mount handback';
             await this.broker.releaseMount(claim);
           } catch (cause) {
-            // The handback sweeps nothing, so live or unproven work refuses
-            // it (R14-2). Name that condition the way the terminal arm names
-            // its hold fence: the Session stays attached and retryable rather
-            // than letting a bare Broker rejection escape as a close failure.
-            if (!fencedMountHandback(cause)) throw cause;
+            // Keep the Session attached and retryable until the Broker confirms
+            // the drain and handback, including when a response is lost.
+            if (!drainForDetach && !fencedMountHandback(cause)) throw cause;
             writeStderrLineSafe(
-              `qwen serve: Hook owner mount handback held by unfinished work: ${
+              `qwen serve: Hook owner ${operation} could not be confirmed: ${
                 this.broker.runtimeSessionId
               } ${
                 cause instanceof HostedWorkspaceBrokerRejection
@@ -2640,6 +2752,7 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           }
         }
+        if (drainForDetach) this.detachDrainOwed = false;
         this.acquired = false;
         return;
       }

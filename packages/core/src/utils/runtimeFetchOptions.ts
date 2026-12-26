@@ -7,6 +7,10 @@
 import type { Dispatcher } from 'undici';
 
 import { createDebugLogger } from './debugLogger.js';
+import {
+  getCertificateAuthorities,
+  withBunCertificateAuthorities,
+} from './certificate-store.js';
 
 const debugLogger = createDebugLogger('RUNTIME_FETCH');
 
@@ -106,6 +110,9 @@ export type OpenAIRuntimeFetchOptions =
       fetchOptions?: {
         dispatcher?: Dispatcher;
         timeout?: false;
+        tls?: {
+          ca?: readonly string[];
+        };
       };
       // Optional fetch override. When a custom dispatcher is being passed,
       // we pin this to the bundled undici's fetch so the dispatcher and
@@ -190,37 +197,40 @@ export function buildRuntimeFetchOptions(
 
   switch (runtime) {
     case 'bun': {
+      // Bun: Disable built-in 300s timeout so SDK/stream timeouts govern the
+      // request lifecycle, and forward merged OS/extra CA authorities via
+      // `init.tls.ca` when they extend Bun's default store (required on Bun
+      // 1.4.4 where native fetch ignores `tls.setDefaultCACertificates()`,
+      // and a no-op when Bun 1.5.0's default store already covers all OS
+      // roots or when `SSL_CERT_FILE`/`SSL_CERT_DIR` is set).
+      // Bun's native fetch honors HTTP_PROXY, HTTPS_PROXY, and NO_PROXY from
+      // the environment automatically.
+      const bunFetch: typeof fetch = async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        const tlsInit = withBunCertificateAuthorities(init);
+        const bunFetchOptions: RequestInit = {
+          ...tlsInit,
+          // @ts-expect-error - Bun-specific timeout option
+          timeout: false,
+        };
+        return fetch(input, bunFetchOptions);
+      };
+
       if (sdkType === 'openai') {
-        // Bun: Disable built-in 300s timeout to let OpenAI SDK timeout control
-        // This ensures user-configured timeout works as expected without interference
+        const authorities = getCertificateAuthorities();
         return {
           fetchOptions: {
             timeout: false,
+            ...(authorities ? { tls: { ca: [...authorities] } } : {}),
           },
-        };
-      } else {
-        // Bun: Use custom fetch to disable built-in 300s timeout so the
-        // Anthropic SDK timeout and Gemini (Google GenAI) connect and
-        // stream-guard timeouts control request lifecycle instead of Bun's
-        // default timeout.
-        // Note: Bun's fetch automatically uses proxy settings from environment
-        // variables (HTTP_PROXY, HTTPS_PROXY, NO_PROXY), so proxy behavior is
-        // preserved.
-        const bunFetch: typeof fetch = async (
-          input: RequestInfo | URL,
-          init?: RequestInit,
-        ) => {
-          const bunFetchOptions: RequestInit = {
-            ...init,
-            // @ts-expect-error - Bun-specific timeout option
-            timeout: false,
-          };
-          return fetch(input, bunFetchOptions);
-        };
-        return {
           fetch: bunFetch,
         };
       }
+      return {
+        fetch: bunFetch,
+      };
     }
 
     case 'node': {

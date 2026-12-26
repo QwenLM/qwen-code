@@ -18,6 +18,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  hostileLaneEnvPatch,
+  withLaneEnvPollution,
+} from './lane-env-test-helper.mjs';
 import { isolatedWorkspace } from '../../.github/scripts/ci/isolated-workspace.mjs';
 
 const repoRoot = join(import.meta.dirname, '..', '..');
@@ -80,9 +84,17 @@ describe('standalone workspace CI', () => {
     const app = changed(webShell + '/client/App.tsx');
     const designDoc = changed('docs/design/2026-12-14-web-shell-ux.md');
     const designDocZh = changed('docs/design/2026-12-14-web-shell-ux.zh-CN.md');
+    const readme = changed(webShell + '/README.md');
+    const e2eSpec = changed(webShell + '/client/e2e/composer.spec.ts');
 
     expect(select([app])).toBe(webShell);
     expect(select([app, designDoc, designDocZh])).toBe(webShell);
+    // #22377: test-free Markdown outside docs/ is inert alongside workspace code.
+    expect(select([app, readme])).toBe(webShell);
+    // Mixing client code + E2E spec keeps web-shell isolation; pure E2E skips
+    // isolatedWorkspace so pr-test-scope.mjs can skip unit tests + no-AK.
+    expect(select([app, e2eSpec])).toBe(webShell);
+    expect(select([e2eSpec])).toBe('');
     expect(select([file, designDoc])).toBe(aone);
     expect(select([designDoc])).toBe('');
 
@@ -297,6 +309,8 @@ describe('standalone workspace CI', () => {
               TMPDIR: dir,
               NODE_OPTIONS: '',
               QWEN_CI_WORKSPACE: aone,
+              QWEN_CI_TEST_CACHE_FILE: '',
+              QWEN_CI_AFFECTED_TESTS_FILE: '',
               QWEN_CI_RPC_RETRY: '',
               SIDE_LANE_LOG: join(dir, 'missing-dir', 'side.log'),
               GITHUB_STEP_SUMMARY: '',
@@ -323,6 +337,11 @@ describe('standalone workspace CI', () => {
         const pass = run('pass');
         expect(pass.status, pass.stderr).toBe(0);
         expect(pass.calls).toEqual([expected]);
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('ambient-hostile'),
+        );
+        expect(hostile.status, hostile.stderr).toBe(0);
+        expect(hostile.calls).toEqual(pass.calls);
 
         const inherited = run('inherited', {
           NODE_OPTIONS: `--trace-deprecation ${ehpaDisable}`,
@@ -377,8 +396,8 @@ describe('standalone workspace CI', () => {
         expect(webShell.status, webShell.stderr).toBe(0);
         expect(webShell.calls).toEqual([
           `npm run test:ci --workspace=packages/web-shell --workspace=packages/vscode-ide-companion -- --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
-          `npm run test:ci --workspace=packages/cli -- src/commands/review/lib/manifest-repository-context.committed.test.ts src/commands/channel/session-scope-parity.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
-          `npm run test:ci --workspace=packages/serve -- src/support/ui/utils/export/formatters/html.test.ts src/routes/autofix-pr-watches.test.ts src/routes/weixin-auth.test.ts src/routes/workspace-settings-i18n.test.ts src/routes/workspace-settings.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
+          `npm run test:ci --workspace=packages/cli -- src/commands/review/lib/manifest-repository-context.committed.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
+          `npm run test:ci --workspace=packages/serve -- src/support/commands/channel/session-scope-parity.test.ts src/support/ui/utils/export/formatters/html.test.ts src/routes/autofix-pr-watches.test.ts src/routes/weixin-auth.test.ts src/routes/workspace-settings-i18n.test.ts src/routes/workspace-settings.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
           `npm run test:ci --workspace=packages/core -- src/managed-runtime/managed-event-envelope.test.ts --shard=1/2 --passWithNoTests --retry=2 heap=--max-old-space-size=3072 ${ehpaDisable}`,
           `npm run test:scripts:unit -- scripts/tests/export-transcript-document-template.test.js scripts/tests/transcript-css-entry-filter.test.js scripts/tests/export-html-import-meta-guard.test.js scripts/tests/usage-trend-retention-parity.test.ts scripts/tests/web-terminal-build.test.ts scripts/tests/web-shell-publish-artifacts.test.js --shard=1/2 --passWithNoTests --retry=2 heap=${ehpaDisable}`,
         ]);
@@ -389,6 +408,205 @@ describe('standalone workspace CI', () => {
         });
         expect(webShellFail.status).toBe(23);
         expect(webShellFail.calls).toHaveLength(5);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'linux')(
+    'routes QWEN_CI_AFFECTED_WORKSPACES across main and side lanes with filtering and failure propagation',
+    () => {
+      const lanes = join(
+        repoRoot,
+        '.github',
+        'scripts',
+        'ci',
+        'run-unit-test-lanes.sh',
+      );
+      const dir = mkdtempSync(join(tmpdir(), 'ci-affected-lanes-'));
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, 'npm'),
+        [
+          '#!/bin/sh',
+          'if [ "$1 $2" = "pkg get" ]; then echo "unexpected full-discovery call" >&2; exit 99; fi',
+          'printf "npm %s workers=%s/%s\\n" "$*" "$VITEST_MAX_FORKS" "$VITEST_MAX_THREADS" >> "$STUB_CALLS"',
+          'if [ -n "$STUB_FAIL_MATCH" ] && printf "%s" "$*" | grep -qF -- "$STUB_FAIL_MATCH"; then exit "${STUB_FAIL_CODE:-9}"; fi',
+        ].join('\n'),
+      );
+      chmodSync(join(bin, 'npm'), 0o755);
+
+      const run = (name, extraEnv = {}) => {
+        const calls = join(dir, `${name}.calls`);
+        const res = spawnSync(
+          'bash',
+          [lanes, '--shard=1/2', '--passWithNoTests'],
+          {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH}`,
+              TMPDIR: dir,
+              NODE_OPTIONS: '',
+              VITEST_MAX_FORKS: '4',
+              VITEST_MAX_THREADS: '6',
+              QWEN_CI_WORKSPACE: '',
+              QWEN_CI_AFFECTED_WORKSPACES: '',
+              QWEN_CI_SKIP_UNIT_TESTS: '',
+              QWEN_CI_UNIT_TEST_ONLY: '',
+              QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+              QWEN_CI_TEST_CACHE_FILE: '',
+              QWEN_CI_EXTRA_TESTS: '',
+              QWEN_CI_AFFECTED_TESTS_FILE: '',
+              QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+              QWEN_CI_RPC_RETRY: '0',
+              SIDE_LANE_LOG: '',
+              GITHUB_STEP_SUMMARY: '',
+              STUB_CALLS: calls,
+              STUB_FAIL_MATCH: '',
+              STUB_FAIL_CODE: '',
+              ...extraEnv,
+            },
+          },
+        );
+        return {
+          status: res.status,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          calls: existsSync(calls)
+            ? readFileSync(calls, 'utf8').trim().split('\n')
+            : [],
+        };
+      };
+
+      try {
+        // Multi-workspace closure splits serve (main) vs cli+companion (side),
+        // runs standalone runtimes, and filters scripts/tests when requested.
+        const split = run('split', {
+          QWEN_CI_AFFECTED_WORKSPACES:
+            'packages/serve,packages/cli,packages/vscode-ide-companion',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+        });
+        expect(split.status, split.stdout + split.stderr).toBe(0);
+        expect(split.calls).toContain(
+          'npm run test:ci --workspace=packages/serve -- --shard=1/2 --passWithNoTests workers=4/6',
+        );
+        expect(split.calls).toContain(
+          'npm run test:ci --workspace=packages/cli --workspace=packages/vscode-ide-companion -- --shard=1/2 --passWithNoTests workers=2/3',
+        );
+        expect(
+          split.calls.some((line) =>
+            line.startsWith('npm run test:standalone:runtimes:ci '),
+          ),
+        ).toBe(true);
+        const scriptsCall = split.calls.find((line) =>
+          line.startsWith('npm run test:scripts:unit -- '),
+        );
+        expect(scriptsCall).toBeDefined();
+        expect(scriptsCall).toContain(
+          'scripts/tests/acp-serve-boundary-guard.test.js',
+        );
+        expect(scriptsCall).not.toContain('qwen-triage-workflow.test.js');
+
+        const affectedOpts = {
+          QWEN_CI_AFFECTED_WORKSPACES:
+            'packages/serve,packages/cli,packages/vscode-ide-companion',
+        };
+        const baseAffected = run('base-affected', affectedOpts);
+        const hostileAffected = withLaneEnvPollution(
+          hostileLaneEnvPatch(),
+          () => run('hostile-affected', affectedOpts),
+        );
+        expect(baseAffected.status, baseAffected.stderr).toBe(0);
+        expect(hostileAffected.status, hostileAffected.stderr).toBe(0);
+        expect([...hostileAffected.calls].sort()).toEqual(
+          [...baseAffected.calls].sort(),
+        );
+
+        // Leaf-only closure promotes the first workspace to main and skips standalone.
+        const leaf = run('leaf', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/channels/gitlab',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+        });
+        expect(leaf.status, leaf.stdout + leaf.stderr).toBe(0);
+        expect(leaf.calls).toContain(
+          'npm run test:ci --workspace=packages/channels/gitlab -- --shard=1/2 --passWithNoTests workers=4/6',
+        );
+        expect(
+          leaf.calls.some((line) =>
+            line.includes('test:standalone:runtimes:ci'),
+          ),
+        ).toBe(false);
+
+        // Pure unit-test-only closure skips standalone runtimes and scripts/tests.
+        const unitOnly = run('unit-only', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/cli',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+        });
+        expect(unitOnly.status, unitOnly.stdout + unitOnly.stderr).toBe(0);
+        expect(unitOnly.calls).toEqual([
+          'npm run test:ci --workspace=packages/cli -- --shard=1/2 --passWithNoTests workers=4/6',
+        ]);
+
+        // Targeted cross-package extra tests run in the side lane beside affected workspaces.
+        const withExtra = run('with-extra', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/acp-bridge,packages/web-shell',
+          QWEN_CI_EXTRA_TESTS:
+            'packages/core:src/managed-runtime/managed-event-envelope.test.ts',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+        });
+        expect(withExtra.status, withExtra.stdout + withExtra.stderr).toBe(0);
+        expect(withExtra.calls).toContain(
+          'npm run test:ci --workspace=packages/core -- src/managed-runtime/managed-event-envelope.test.ts --shard=1/2 --passWithNoTests workers=2/3',
+        );
+
+        // Malformed QWEN_CI_EXTRA_TESTS fails closed instead of silently skipping.
+        const badExtra = run('bad-extra', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/acp-bridge',
+          QWEN_CI_EXTRA_TESTS: 'packages/core-missing-colon',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+        });
+        expect(badExtra.status).toBe(1);
+
+        // QWEN_CI_SKIP_UNIT_TESTS skips all workspace unit suites while honoring extra_tests.
+        const skipUnit = run('skip-unit', {
+          QWEN_CI_SKIP_UNIT_TESTS: '1',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+          QWEN_CI_EXTRA_TESTS:
+            'packages/web-shell:client/mockDaemon-fixture.test.ts',
+        });
+        expect(skipUnit.status, skipUnit.stdout + skipUnit.stderr).toBe(0);
+        expect(skipUnit.calls).toEqual([
+          'npm run test:ci --workspace=packages/web-shell -- client/mockDaemon-fixture.test.ts --shard=1/2 --passWithNoTests workers=2/3',
+        ]);
+
+        // QWEN_CI_SKIP_UNIT_TESTS with no extra tests and skipped workflow tests runs zero suites.
+        const skipAll = run('skip-all', {
+          QWEN_CI_SKIP_UNIT_TESTS: '1',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '1',
+        });
+        expect(skipAll.status, skipAll.stdout + skipAll.stderr).toBe(0);
+        expect(skipAll.calls).toEqual([]);
+
+        // Side-lane failure propagates even when the main lane passes.
+        const sideFail = run('side-fail', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/serve,packages/cli',
+          QWEN_CI_UNIT_TEST_ONLY: '1',
+          STUB_FAIL_MATCH: '--workspace=packages/cli',
+          STUB_FAIL_CODE: '13',
+        });
+        expect(sideFail.status).toBe(13);
+
+        // Unwritable SIDE_LANE_LOG fails closed before running any suite.
+        const badLog = run('bad-log', {
+          QWEN_CI_AFFECTED_WORKSPACES: 'packages/cli',
+          SIDE_LANE_LOG: join(dir, 'no-such-dir', 'side.log'),
+        });
+        expect(badLog.status).toBe(1);
+        expect(badLog.calls).toEqual([]);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

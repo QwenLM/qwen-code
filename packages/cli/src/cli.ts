@@ -92,6 +92,7 @@ export const TOP_LEVEL_COMMANDS = [
   ['daemon <command>', 'Inspect and control local qwen serve daemons'],
   ['sessions <command>', 'Manage Qwen Code sessions'],
   ['update', 'Check for Qwen Code updates and install if available'],
+  ['worker <command>', 'Connect this machine as a Personal NAT Worker'],
 ] as const;
 
 export const MCP_COMMANDS = [
@@ -605,8 +606,35 @@ export async function runCliEntry(
     }
     return;
   }
-  const workerRole = resolveWorkerRole(rawArgv);
+  if (rawArgv.length === 1 && rawArgv[0] === '--inbox-restricted-worker') {
+    if (!process.connected) throw new Error('Private IPC required');
+    const { runRestrictedWorker } = await import(
+      './acp-integration/restricted-worker.js'
+    );
+    return runRestrictedWorker();
+  }
+
+  async function enableEntryCompileCache(publishToEnv: boolean): Promise<void> {
+    const { default: nodeModule } = await import('node:module');
+    const result = nodeModule.enableCompileCache?.();
+    if (!publishToEnv) return;
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
+    );
+    publishEntryCompileCache(
+      result,
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+  const workerRole = resolveWorkerRole(normalizeServeFastPathArgv(rawArgv));
   if (workerRole?.skipsStartup) {
+    if (
+      normalizeServeFastPathArgv(rawArgv)[0] ===
+      'managed-runtime-bootstrap-worker'
+    ) {
+      await enableEntryCompileCache(false);
+      delete process.env['NODE_COMPILE_CACHE'];
+    }
     await workerRole.run();
     return;
   }
@@ -627,6 +655,7 @@ export async function runCliEntry(
   if (managedUpdateVersion) {
     delete process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'];
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
     const { installManagedNpmUpdate } = await import(
       './utils/managed-npm-update.js'
     );
@@ -642,6 +671,7 @@ export async function runCliEntry(
     // serve route keeps it until either the fast path or full serve handler
     // has captured it into daemon-local options.
     delete process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'];
+    delete process.env['QWEN_SERVE_PROCESS_STARTED_AT'];
   }
 
   if (route === 'version') {
@@ -669,19 +699,18 @@ export async function runCliEntry(
     }
   }
 
-  if (route === 'serve' || route === 'default') {
+  const isRuntimeWorker =
+    route === 'worker' &&
+    normalizeServeFastPathArgv(argv)[0] === 'managed-runtime-worker';
+  if (route === 'serve' || route === 'default' || isRuntimeWorker) {
     // The bin launcher only enables the cache for its in-process fast paths;
-    // direct `node dist/cli.js serve` and default CLI launches pay for
-    // compiling every loaded chunk on each start without it. Publishing the
-    // directory also lets the ACP/tool children they spawn reuse the cache.
-    const { default: nodeModule } = await import('node:module');
-    const { publishEntryCompileCache } = await import(
-      './config/compile-cache.js'
-    );
-    publishEntryCompileCache(
-      nodeModule.enableCompileCache?.(),
-      nodeModule.constants?.compileCacheStatus?.ENABLED,
-    );
+    // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
+    // launches pay for compiling every loaded chunk on each start without it.
+    // Only `serve`/`default` publish the directory to env for ACP/tool
+    // children; worker launches keep `process.env` clean for workspace shells,
+    // including an inherited NODE_COMPILE_CACHE from the launching host.
+    await enableEntryCompileCache(!isRuntimeWorker);
+    if (isRuntimeWorker) delete process.env['NODE_COMPILE_CACHE'];
   }
 
   if (route === 'serve') {

@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_JA } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_JA } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_JA } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_JA } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_JA } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_JA } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_JA } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_JA } from './components/artifacts/token-usage-messages.js';
@@ -36,6 +37,7 @@ import { SESSION_STACK_MESSAGES_JA } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_JA } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_JA } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_JA } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
@@ -59,7 +61,11 @@ import { MANAGED_LOCAL_OPS_MESSAGES_JA } from './components/managed/managed-loca
 import { MONITOR_MESSAGES_JA } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_JA } from './components/dialogs/worktree-lock-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_JA } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_JA } from './components/tasks/task-observability-messages.js';
+import { GOAL_STAGES_MESSAGES_JA } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_JA } from './components/team/team-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_JA } from './components/new-session-policy-messages.js';
 import { EVENT_INBOX_MESSAGES_JA } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_JA } from './components/channels/channels-hub-messages.js';
 import { WORKSPACE_REMOVAL_MESSAGES_JA } from './components/workspaces/workspace-removal-messages.js';
@@ -878,6 +884,10 @@ ${v.url}`
   'sessionsOverview.bindPrListFailed':
     'PR 一覧を読み込めませんでした。代わりに PR の完全な URL を貼り付けてください。',
   'sessionsOverview.bindPrFailed': 'PR のバインドに失敗しました',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    v?.count === 1
+      ? '選択した 1 件のセッションを別のワークスペースへ移動'
+      : `選択した ${v?.count ?? 0} 件のセッションを別のワークスペースへ移動`,
   'sessionsOverview.bindPrUnavailable':
     'このワークスペースは git リポジトリではないため、PR 番号を検索できません。代わりに完全な PR URL を貼り付けてください。',
   ...(import.meta.env.MODE === 'transcript'
@@ -1358,6 +1368,35 @@ ${v.url}`
   'assistant.copyPlainText': 'プレーンテキストをコピー',
   'assistant.copyMarkdown': 'Markdown をコピー',
   'assistant.copyMarkdownSource': 'Markdown ソースをコピー',
+  'artifact.selectionPromptPlaceholder': '選択範囲について Qwen に質問…',
+  'artifact.selectionPromptLabel': '選択テキストへの指示',
+  'artifact.selectionMenuLabel': '選択範囲の操作',
+  'artifact.selectionAddToChat': 'チャットに追加',
+  'artifact.selectionAddNote': 'メモを保存',
+  'artifact.selectionAddNoteHint':
+    'まとめて送信するには、まずメモを入力してください',
+  'artifact.selectionNotesCountOne': 'メモ 1 件',
+  'artifact.selectionNotesCount': (v) => `メモ ${v?.count ?? 0} 件`,
+  'artifact.selectionNotesShow': 'メモを表示',
+  'artifact.selectionNotesHide': 'メモを隠す',
+  'artifact.selectionNotesInsertAll': 'すべてチャットに挿入',
+  'artifact.selectionNotesClearAll': 'すべてクリア',
+  'artifact.selectionNoteOutdated': '変更済み',
+  'artifact.selectionNoteOutdatedTitle':
+    'この箇所はドキュメント内で変更されました',
+  'artifact.selectionNoteLocate': '該当箇所へ移動',
+  'artifact.selectionNoteInsert': 'チャットに挿入',
+  'artifact.selectionNoteEdit': 'メモを編集',
+  'artifact.selectionNoteSave': '保存',
+  'artifact.selectionNoteCancel': 'キャンセル',
+  'artifact.selectionNoteDelete': 'メモを削除',
+  'artifact.selectionActionRemove': 'これを削除',
+  'artifact.selectionActionRemovePrefix': 'この部分を削除してください: ',
+  'artifact.selectionActionGoDeeper': 'さらに詳しく',
+  'artifact.selectionActionGoDeeperPrefix':
+    'この部分についてさらに詳しく説明してください: ',
+  'artifact.selectionActionRephrase': '言い換え',
+  'artifact.selectionActionRephrasePrefix': 'この部分を言い換えてください: ',
   'assistant.dissatisfied': '未達成',
   'assistant.satisfied': '充足',
   'agentMessage.status.failed': '失敗',
@@ -1539,6 +1578,9 @@ ${v.url}`
   'restartRecovery.inFlight': 'プロセスが中断されました',
   'restartRecovery.daemonShutdown': 'デーモンを再起動しました',
   'restartRecovery.interrupted': '中断',
+  'restartRecovery.workspaceRemoved': 'ワークスペースが削除されました',
+  'restartRecovery.trustReconfigured':
+    'ワークスペースの信頼設定が変更されました',
   'restartRecovery.cancellationNeedsConversation':
     'このキャンセルを確認するには、会話を開いてください。',
   'restartRecovery.notContinuable': 'このタスクは復旧待ちではなくなりました。',
@@ -2086,7 +2128,7 @@ ${v.url}`
   'daemon.usage.loading': '使用状況を読み込み中…',
   'daemon.usage.failed': '使用量の読み込みに失敗しました',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · トークン: ${v?.tokens ?? '0'} · キャッシュ: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 日',
   'daemon.usage.rangeWordMonth': '30 日',
@@ -3280,6 +3322,20 @@ ${v.url}`
     : {
         'sidebar.deleteConfirmWorktreeHint':
           'マネージド worktree はクリーンな場合に自動的に削除されます。未コミットの変更がある worktree はディスク上に残ります。',
+        'sidebar.deleteConfirmIncludeChildren': (v) =>
+          `子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件も削除`,
+        'sidebar.bulkDeleteConfirmIncludeChildren': (v) =>
+          `未選択の子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件も削除`,
+        'sidebar.deleteConfirmIncludeChildrenUnknown':
+          '子セッションも削除（検出未完了）',
+        'sidebar.deleteConfirmActiveChildrenWarning': (v) =>
+          `子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件がまだアクティブです。このセッションを削除すると子セッションは実行を続けますが、結果は返せなくなります。`,
+        'sidebar.deleteConfirmProtectedChildrenSkipped': (v) =>
+          `アクティブまたは保護された子セッション ${v?.count ?? 0}${v?.atLeast ? '+' : ''} 件はスキップされます。`,
+        'sidebar.deleteConfirmIncludesCurrentChildHint':
+          '現在このタブで開いているセッションが含まれており、削除すると閉じられます。',
+        'sidebar.deleteChildrenSkippedNotice': (v) =>
+          `親セッションを削除しました。アクティブまたは保護された子セッション ${v?.count ?? 0} 件をスキップしました。`,
       }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 件のクライアント`,
   'sidebar.running': '実行中',
@@ -3329,6 +3385,11 @@ ${v.url}`
       : `${v?.count ?? 0} 件の選択したセッションとその会話履歴が完全に削除されます。この操作は元に戻せません。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '現在の会話も含まれており、削除後に閉じられます。',
+  'sidebar.deleteUnavailable': '削除不可',
+  'sidebar.deleteSkipped': 'スキップ予定',
+  'sidebar.deleteNotDirect': '直接削除の対象外',
+  'sidebar.deleteCascadeNote':
+    'このグループの子セッションは、確認時にアイドル状態であれば親と一緒に削除される場合があります。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '選択したセッションのうち 1 件は実行中または削除できないため、スキップされます。'
@@ -3339,6 +3400,25 @@ ${v.url}`
   'sidebar.moveToWorkspaceHint':
     '会話は選択したワークスペースで続き、ツールもそこで実行されます。このワークスペースのグループからは外れます。',
   'sidebar.moveToWorkspaceFailed': 'セッションを移動できませんでした',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'ワークツリーセッションは、両方のワークスペースが同じ Git リポジトリを共有している場合、ブランチとローカルの変更を移動します。異なるリポジトリ間では会話のみが移動し、変更のあるソースワークツリーはそのまま保持されます。',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'ワークスペースを絞り込む…',
+  'sidebar.moveToWorkspaceNoMatches': '一致するワークスペースはありません',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    v?.count === 1
+      ? '1 件のセッションをワークスペースへ移動…'
+      : `${v?.count ?? 0} 件のセッションをワークスペースへ移動…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    v?.count === 1
+      ? '選択したセッションのうち 1 件は実行中または移動できないため、スキップされます。'
+      : `${v?.count ?? 0} 件の選択したセッションは実行中または移動できないため、スキップされます。`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `${v?.moved ?? 0} 件のセッションを移動しました。${v?.failed ?? 0} 件は移動できませんでした。`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `ブランチとローカルの変更を新しいワークツリーへ移動しました。ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.bulkMove': '移動',
   'sidebar.moveRunningDisabled': 'セッションを移動する前に完了を待ってください',
   'sidebar.groupFilter': 'セッショングループ',
   'sidebar.groupAll': 'すべて',
@@ -5055,6 +5135,9 @@ ${v.url}`
   'sources.attachmentsLoadFailed': (v) =>
     `アップロードされたファイルの読み込みに失敗しました: ${v?.error ?? '不明なエラー'}`,
   'sources.openOriginal': 'オリジナルを開く',
+  'sources.openSession': 'セッションを開く',
+  'sources.displayOnly': '表示のみ',
+  'sources.details': 'ソースの詳細',
   'sources.unavailable':
     'この参照はこのワークスペースでは利用できなくなりました。',
   'environment.attachments': '添付ファイル',
@@ -5135,6 +5218,7 @@ ${v.url}`
   'tasks.failed': '失敗',
   'tasks.cancelled': '停止済み',
   'tasks.paused': '一時停止中',
+  'tasks.starting': '起動中',
   'tasks.kind.shell': 'シェル',
   'tasks.kind.monitor': 'モニター',
   'tasks.kind.mcpEvents': 'MCP イベント',
@@ -5433,6 +5517,13 @@ ${v?.facts ?? ''}`,
     'メッセージを送信してセッションを開始し、ここでステータスを追跡します。',
   'changeOverview.emptyUncommitted':
     'ワークスペースのファイルを編集した後は、更新して未コミットの変更を確認してください。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'ターン',
+        'changes.unifiedDescription':
+          'ターンの差分、未コミットの変更、PR を表示します。',
+      }),
   'sessionsOverview.loadFailed': 'セッションの読み込みに失敗しました',
   'sessionsOverview.loading': 'セッションを読み込み中…',
   'sessionsOverview.noData': '一致するセッションがありません',
@@ -6236,6 +6327,7 @@ ${v?.facts ?? ''}`,
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_JA),
   ...WORKSPACE_PAGINATION_MESSAGES_JA,
+  ...WORKING_FOLD_MESSAGES_JA,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_JA,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
@@ -6261,7 +6353,12 @@ ${v?.facts ?? ''}`,
   ...WORKTREE_LOCK_MESSAGES_JA,
   ...LIVE_COMMAND_MESSAGES.ja,
   ...TASK_OBSERVABILITY_MESSAGES_JA,
+  ...GOAL_STAGES_MESSAGES_JA,
+  ...TEAM_PANEL_MESSAGES_JA,
+  ...NEW_SESSION_POLICY_MESSAGES_JA,
   ...EVENT_INBOX_MESSAGES_JA,
   ...CHANNELS_HUB_MESSAGES_JA,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
+  ...CHAT_NOISE_MODE_MESSAGES_JA,
+  ...REPLY_QUOTE_MESSAGES_JA,
 };

@@ -998,6 +998,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'docx.invalid': 'تعذرت معاينة مستند DOCX هذا. يمكنك تنزيل الملف الأصلي.',
   'docx.timeout':
     'استغرقت معاينة هذا المستند وقتًا طويلًا جدًا. نزّل الملف الأصلي أو حاول مرة أخرى.',
+  'artifact.openWith': 'فتح باستخدام',
+  'artifact.openFolder': 'فتح المجلد المحتوي',
+  'artifact.saveAs': 'حفظ باسم…',
+  'artifact.videoDecodeFailed': 'تعذّر تشغيل الفيديو في المتصفح.',
   'artifact.openLink': 'فتح الرابط',
   'artifact.longDocument': 'الملف كبير. يُعرض المصدر افتراضيًا.',
   'artifact.renderFullPreview': 'عرض المعاينة الكاملة',
@@ -1052,6 +1056,32 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'assistant.selectionCopy': 'نسخ التحديد',
   'assistant.copyPlainText': 'نسخ كنص عادي',
   'assistant.copyMarkdown': 'نسخ بصيغة Markdown',
+  'artifact.selectionPromptPlaceholder': 'اسأل Qwen عن هذا التحديد…',
+  'artifact.selectionPromptLabel': 'تعليمات للنص المحدد',
+  'artifact.selectionMenuLabel': 'إجراءات التحديد',
+  'artifact.selectionAddToChat': 'إضافة إلى المحادثة',
+  'artifact.selectionAddNote': 'حفظ ملاحظة',
+  'artifact.selectionAddNoteHint': 'اكتب ملاحظة أولًا لحفظها للمراجعة المجمّعة',
+  'artifact.selectionNotesCountOne': 'ملاحظة واحدة',
+  'artifact.selectionNotesCount': (v) => `${v?.count ?? 0} ملاحظات`,
+  'artifact.selectionNotesShow': 'إظهار الملاحظات',
+  'artifact.selectionNotesHide': 'إخفاء الملاحظات',
+  'artifact.selectionNotesInsertAll': 'إدراج الكل في المحادثة',
+  'artifact.selectionNotesClearAll': 'مسح الكل',
+  'artifact.selectionNoteOutdated': 'تغيّر النص',
+  'artifact.selectionNoteOutdatedTitle': 'تغيّر هذا المقطع في المستند',
+  'artifact.selectionNoteLocate': 'الانتقال إلى المقطع',
+  'artifact.selectionNoteInsert': 'إدراج في المحادثة',
+  'artifact.selectionNoteEdit': 'تعديل الملاحظة',
+  'artifact.selectionNoteSave': 'حفظ',
+  'artifact.selectionNoteCancel': 'إلغاء',
+  'artifact.selectionNoteDelete': 'حذف الملاحظة',
+  'artifact.selectionActionRemove': 'إزالة هذا',
+  'artifact.selectionActionRemovePrefix': 'أزل هذا: ',
+  'artifact.selectionActionGoDeeper': 'تعمّق أكثر',
+  'artifact.selectionActionGoDeeperPrefix': 'تعمّق أكثر في هذا: ',
+  'artifact.selectionActionRephrase': 'إعادة صياغة',
+  'artifact.selectionActionRephrasePrefix': 'أعد صياغة هذا: ',
   'at.category.extensions': 'الامتدادات',
   'at.category.extensions.description': 'الإشارة إلى الامتدادات النشطة',
   'at.category.files': 'الملفات',
@@ -1547,7 +1577,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.usage.loading': 'جارٍ تحميل الاستخدام…',
   'daemon.usage.failed': 'فشل تحميل الاستخدام',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.['date'] ?? ''} · الرموز: ${v?.['tokens'] ?? '0'} · الذاكرة المؤقتة: ${v?.['cache'] ?? 0}%`,
+    `${v?.['date'] ?? ''} · الرموز: ${v?.['tokens'] ?? '0'} · الذاكرة المؤقتة: ${v?.['cache'] == null ? '—' : `${v['cache']}%`}`,
   'daemon.usage.rangeWordToday': 'اليوم',
   'daemon.usage.rangeWordWeek': '7 أيام',
   'daemon.usage.rangeWordMonth': '30 يومًا',
@@ -2641,6 +2671,36 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.deleteConfirmWorktreeHint':
     'تُحذف مساحات العمل المُدارة النظيفة تلقائيًا، بينما تبقى مساحات العمل التي بها تغييرات غير مُثبتة على القرص.',
+  'sidebar.deleteConfirmIncludeChildren': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `حذف ${arPlural(pluralCount, '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستين فرعيتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`)} أيضًا`;
+  },
+  'sidebar.bulkDeleteConfirmIncludeChildren': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `حذف ${arPlural(pluralCount, '0 جلسات فرعية غير محددة', 'جلسة فرعية واحدة غير محددة', 'جلستين فرعيتين غير محددتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية غير محددة`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية غير محددة`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية غير محددة`)} أيضًا`;
+  },
+  'sidebar.deleteConfirmIncludeChildrenUnknown':
+    'حذف الجلسات الفرعية أيضًا (اكتشاف غير مكتمل)',
+  'sidebar.deleteConfirmActiveChildrenWarning': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `لا تزال ${arPlural(pluralCount, '0 جلسات فرعية', 'جلسة فرعية واحدة', 'جلستان فرعيتان', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية`)} نشطة. حذف هذه الجلسة يتركها مستمرة، لكن لن يمكن إعادة نتائجها.`;
+  },
+  'sidebar.deleteConfirmProtectedChildrenSkipped': (v) => {
+    const count = v?.['count'];
+    const pluralCount =
+      v?.atLeast && count !== undefined && Number(count) <= 2 ? 3 : count;
+    return `سيتم تخطي ${arPlural(pluralCount, '0 جلسات فرعية نشطة أو محمية', 'جلسة فرعية واحدة نشطة أو محمية', 'جلستين فرعيتين نشطتين أو محميتين', `${v?.['count']}${v?.atLeast ? '+' : ''} جلسات فرعية نشطة أو محمية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية نشطة أو محمية`, `${v?.['count']}${v?.atLeast ? '+' : ''} جلسة فرعية نشطة أو محمية`)}.`;
+  },
+  'sidebar.deleteConfirmIncludesCurrentChildHint':
+    'يشمل الجلسة الفرعية المفتوحة حاليًا، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteChildrenSkippedNotice': (v) =>
+    `تم حذف الجلسة الأصلية وتخطي ${arPlural(v?.['count'], '0 جلسات فرعية نشطة أو محمية', 'جلسة فرعية واحدة نشطة أو محمية', 'جلستين فرعيتين نشطتين أو محميتين', `${v?.['count']} جلسات فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`, `${v?.['count']} جلسة فرعية نشطة أو محمية`)}.`,
   'sidebar.clients': (v) =>
     arPlural(
       v?.['count'],
@@ -2688,8 +2748,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
-  'sidebar.sessionPrCiFailed': 'فشل CI',
-  'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailed': 'الفحوصات فاشلة',
+  'sidebar.sessionPrCiFailedCount': (v) =>
+    `الفحوصات فاشلة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
   'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
   'sidebar.sessionPrRefresh': 'تحديث',
@@ -2808,8 +2869,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
   'sidebar.sessionPrApprovedCount': (v) => `موافق عليه (${v?.['count'] ?? 0})`,
-  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} آخرين`,
+  'sidebar.sessionPrMore': (v) => `+${v?.['count'] ?? 0} آخرين`,
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
+  'sidebar.sessionPrChangesRequestedCount': (v) =>
+    `مطلوب تعديلات (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
   'sidebar.sessionPrNewComment': 'تعليق جديد',
   'sidebar.sessionPrNewCommentAt': (v) => `تعليق جديد · ${v?.['time'] ?? ''}`,
@@ -2881,10 +2944,37 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteUnavailable': 'لا يمكن الحذف',
+  'sidebar.deleteSkipped': 'سيتم التخطي',
+  'sidebar.deleteNotDirect': 'غير محددة للحذف المباشر',
+  'sidebar.deleteCascadeNote':
+    'قد تُحذف الجلسات الفرعية في هذه المجموعة مع الجلسة الأصلية إذا كانت خاملة عند التأكيد.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',
   'sidebar.sessionGroup': 'المجموعة',
+  'sidebar.moveToWorkspace': 'نقل إلى مساحة عمل…',
+  'sidebar.moveToWorkspaceHint':
+    'تستمر المحادثة في مساحة العمل المختارة وتعمل أدواتها هناك، وتغادر مجموعات مساحة العمل الحالية.',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'تنقل جلسات worktree الفرع والتغييرات المحلية عند مشاركة نفس مستودع Git؛ وبين المستودعات المختلفة تنتقل المحادثة فقط ويُحتفظ بـ worktree المصدر إذا احتوى على تغييرات.',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'تصفية مساحات العمل…',
+  'sidebar.moveToWorkspaceNoMatches': 'لا توجد مساحات عمل مطابقة',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    `نقل ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)} إلى مساحة عمل…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} لأنها قيد التشغيل أو لا يمكن نقلها.`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `تم نقل ${v?.['moved'] ?? 0}؛ تعذّر نقل ${v?.['failed'] ?? 0}.`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `تم نقل الفرع والتغييرات المحلية إلى worktree الجديد؛ تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
+  'sidebar.bulkMove': 'نقل',
+  'sidebar.moveToWorkspaceFailed': 'تعذّر نقل الجلسة',
+  'sidebar.moveRunningDisabled': 'انتظر حتى تنتهي الجلسة قبل نقلها',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    `نقل ${arPlural(v?.['count'], '0 جلسات محددة', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} إلى مساحة عمل أخرى`,
   'sidebar.groupFilter': 'مجموعة الجلسات',
   'sidebar.groupAll': 'الكل',
   'sidebar.groupPinned': 'المثبتة',
@@ -4265,6 +4355,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sources.attachmentsLoadFailed': (v) =>
     `فشل تحميل الملفات المرفوعة: ${v?.['error'] ?? 'خطأ غير معروف'}`,
   'sources.openOriginal': 'فتح الأصل',
+  'sources.openSession': 'فتح الجلسة',
+  'sources.displayOnly': 'للعرض فقط',
+  'sources.details': 'تفاصيل المصدر',
   'sources.unavailable': 'لم يعد هذا المرجع متاحًا في مساحة العمل هذه.',
   'environment.attachments': 'المرفقات',
   'environment.artifacts': 'المخرجات',
@@ -4292,6 +4385,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} خطوة`,
       `${v?.['count']} خطوة`,
     ),
+  'tasks.waitingForInput': 'بانتظار إجابتك',
   'tasks.pill.agent': (v) => `${v?.['count'] ?? 0} وكيل محلي`,
   'tasks.pill.agents': (v) => `${v?.['count'] ?? 0} وكلاء محليين`,
   'tasks.pill.monitor': (v) => `${v?.['count'] ?? 0} مراقب`,
@@ -4351,6 +4445,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sessionsOverview.empty': 'أرسل رسالة لبدء جلسة وتابع حالتها هنا.',
   'changeOverview.emptyUncommitted':
     'بعد تعديل ملف في مساحة العمل، حدّث القائمة لرؤية التغييرات غير الملتزم بها.',
+  'changes.scopeTurn': 'الدور',
+  'changes.unifiedDescription':
+    'عرض فروق الدور والتغييرات غير المثبّتة وطلبات السحب.',
   'sessionsOverview.loadFailed': 'فشل تحميل الجلسات',
   'sessionsOverview.loading': 'جارٍ تحميل الجلسات…',
   'sessionsOverview.noData': 'لا توجد جلسات مطابقة',
@@ -5229,6 +5326,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `المتبقي من الميزانية ${v?.['remaining'] ?? 0}، الاحتياطي ${v?.['reserve'] ?? 0}`,
   'channelEvents.openTarget': (v) => `فتح ${v?.['target'] ?? ''} على GitHub`,
   'channelEvents.openSession': 'فتح الجلسة',
+  'channelEvents.copySenderId': 'نسخ معرّف المرسل',
+  'channelEvents.senderIdCopied': 'تم نسخ معرّف المرسل',
 
   // Managed extensions messages (from components/managed/managed-extension-messages.ts)
   'managed.install.skillsTitle': 'المهارات المُدارة',
@@ -5318,6 +5417,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.install.editMcp': 'تعديل تكوين الاتصال',
   'managed.install.files': 'ملفات الحزمة',
   'managed.install.truncated': 'قائمة الملفات مقتطعة.',
+  'managed.install.workflowsNotRun':
+    'تحتوي هذه الحزمة على سير عمل لا يشغّله Managed Agent. لا تتأثر المكوّنات الأخرى.',
   'managed.install.review': 'مراجعة الحزمة',
   'managed.install.reviewed':
     'تم تحميل التحديد الحالي. أكّد التثبيت الأصلي مرة أخرى لتطبيق حزمته المحفوظة.',
@@ -5346,6 +5447,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.install.discarded':
     'تم تجاهل المسودة. تبقى أي مراجعات محفوظة للحزم أو الإعدادات متاحة في مساحة العمل هذه.',
   'restartRecovery.dismiss': 'تجاهل',
+  'restartRecovery.circuitBroken':
+    'توقف الاستئناف التلقائي بعد تكرار الأعطال. راجع المهمة قبل المتابعة أو التجاهل.',
   'restartRecovery.dismissAll': 'تجاهل الكل',
   'restartRecovery.dismissFailed': 'تعذر التجاهل',
   'restartRecovery.dismissBatchStopped':

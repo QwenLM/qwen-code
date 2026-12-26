@@ -6,12 +6,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
@@ -25,11 +28,20 @@ const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
 
+// Bun 1.5.0 only supports `--aot-record-order` / `BUN_AOT_ORDER_OUT` on Linux.
+const AOT_PGO_TARGETS = new Set(['linux-x64', 'linux-arm64']);
+const AOT_ORDER_HEADER_PREFIX = 'aot-order ';
+const AOT_PGO_TIMEOUT_MS = 60_000;
+
 // Only execute the pinned @oven compiler tarballs on their native host.
 const AOT_INTEGRITY = new Map([
   [
     'linux-x64',
     'D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==',
+  ],
+  [
+    'linux-arm64',
+    '2wuCl4uzDRyEcce91YcO/znzgCJPHNQ4tWp8tA24hreFW0jVlOwochNZ4ikPQ7rLFuh13ZpnWj766m3JcrVYhQ==',
   ],
   [
     'darwin-arm64',
@@ -89,6 +101,7 @@ const TARGET_OPENTUI_PACKAGES = new Map([
 const DIST_REQUIRED_PATHS = [
   'mem0/main.js',
   'mem0/write-confirmation.js',
+  'worker-gateway/cli.js',
   'generated-ui/main.js',
   'generated-ui/app.html',
   'generated-ui/skills/generated-ui/SKILL.md',
@@ -107,6 +120,7 @@ const DIST_REQUIRED_PATHS = [
 ];
 const DIST_ALLOWED_ENTRIES = new Set([
   'mem0',
+  'worker-gateway',
   'generated-ui',
   'cli.js',
   'execution-worker.js',
@@ -241,6 +255,21 @@ async function main() {
     fail('--node-archive is required');
   }
 
+  if ((args.aotPgo || args.aotOrderFiles.length > 0) && !args.bunAot) {
+    fail('--aot-pgo and --aot-order require --bun-aot');
+  }
+  if (args.aotPgo && args.aotOrderFiles.length > 0) {
+    fail('--aot-pgo and --aot-order cannot be combined');
+  }
+  if (args.aotPgo && !AOT_PGO_TARGETS.has(target)) {
+    fail(
+      `--aot-pgo is only supported on Linux AOT targets (${Array.from(AOT_PGO_TARGETS).join(', ')})`,
+    );
+  }
+  const explicitAotOrderFiles = args.aotOrderFiles.map((filePath) =>
+    validateAotOrderFile(path.resolve(filePath)),
+  );
+
   const nodeArchive = path.resolve(args.nodeArchive);
   if (!fs.existsSync(nodeArchive)) {
     fail(`Node.js archive not found: ${nodeArchive}`);
@@ -254,7 +283,7 @@ async function main() {
       target !== process.platform + '-' + process.arch
     ) {
       fail(
-        '--bun-aot requires --runtime bun on native linux-x64 or darwin-arm64 without a managed server',
+        '--bun-aot requires --runtime bun on native linux-x64, linux-arm64, or darwin-arm64 without a managed server',
       );
     }
     if (
@@ -336,28 +365,6 @@ async function main() {
       copyExtractedNode(runtimeExtractDir, nodeDir);
     }
     validateNodeRuntime(target, nodeDir);
-    if (args.bunAot) {
-      const lib = path.join(packageRoot, 'lib');
-      const executable = path.join(lib, 'qwen-aot');
-      const bun = path.join(packageRoot, 'bun', 'bin', 'bun');
-      run(
-        bun,
-        [
-          'compile',
-          '--no-script',
-          path.join(lib, 'cli.js'),
-          '--outfile',
-          executable,
-        ],
-        { cwd: tempRoot },
-      );
-      const actual = execFileSync(executable, ['--version'], {
-        cwd: tempRoot,
-        encoding: 'utf8',
-      }).trim();
-      if (actual !== version) fail('Compiled CLI version mismatch: ' + actual);
-      pruneAotCliOnlyChunks(lib);
-    }
     writeShims(packageRoot, args.runtime, args.bunAot);
     if (args.managedServerJar) {
       copyManagedLocalRuntime({
@@ -377,6 +384,43 @@ async function main() {
       ...(args.bunAot ? { flavor: 'bun-aot-preview' } : {}),
       ...(args.managedServerJar ? { managedLocal: true } : {}),
     });
+    if (args.bunAot) {
+      const lib = path.join(packageRoot, 'lib');
+      const cliEntry = path.join(lib, 'cli.js');
+      const executable = path.join(lib, 'qwen-aot');
+      const bun = path.join(packageRoot, 'bun', 'bin', 'bun');
+      let orderFiles = explicitAotOrderFiles;
+      if (args.aotPgo) {
+        run(
+          bun,
+          buildBunCompileArgs({
+            cliEntry,
+            executable,
+            recordOrder: true,
+          }),
+          { cwd: tempRoot },
+        );
+        orderFiles = await recordAotOrderFiles({
+          cliBin: path.join(packageRoot, 'bin', 'qwen'),
+          tempRoot,
+        });
+      }
+      run(
+        bun,
+        buildBunCompileArgs({
+          cliEntry,
+          executable,
+          orderFiles,
+        }),
+        { cwd: tempRoot },
+      );
+      const actual = execFileSync(executable, ['--version'], {
+        cwd: tempRoot,
+        encoding: 'utf8',
+      }).trim();
+      if (actual !== version) fail('Compiled CLI version mismatch: ' + actual);
+      pruneAotCliOnlyChunks(lib);
+    }
 
     if (fs.existsSync(outputPath)) {
       fs.rmSync(outputPath, { force: true });
@@ -422,6 +466,9 @@ function standaloneArchiveName(target, runtime = 'node', bunAot = false) {
 
 function parseArgs(argv) {
   const args = {
+    aotOrderFiles: [],
+    aotPgo: false,
+    bunAot: false,
     help: false,
     nativeModulesDir: undefined,
     opentuiModulesDir: undefined,
@@ -448,6 +495,13 @@ function parseArgs(argv) {
         break;
       case '--bun-aot':
         args.bunAot = true;
+        break;
+      case '--aot-pgo':
+        args.aotPgo = true;
+        break;
+      case '--aot-order':
+        args.aotOrderFiles.push(readOptionValue(argv, index, arg));
+        index += 1;
         break;
       case '--runtime':
         args.runtime = readOptionValue(argv, index, arg);
@@ -512,9 +566,16 @@ Options:
                           Temporary OpenTUI preview: "bun" installs the Bun
                           binary at the bundled runtime path so the OpenTUI
                           renderer (needs bun:ffi) works standalone.
-  --bun-aot               Compile on native Linux x64 or macOS arm64 with
-                          --runtime bun and the matching npm pack tarball
-                          for @oven/bun-{linux-x64,darwin-aarch64}@1.5.0.
+  --bun-aot               Compile on native Linux x64, Linux arm64, or macOS
+                          arm64 with --runtime bun and the matching npm pack
+                          tarball for @oven/bun-{linux-x64,linux-aarch64,darwin-aarch64}@1.5.0.
+  --aot-pgo               With --bun-aot on Linux (linux-x64, linux-arm64): run
+                          a two-pass --aot-record-order -> --aot-order build
+                          recording offline ACP and headless startup traces to
+                          reduce startup RSS. Cannot be combined with --aot-order.
+  --aot-order PATH        With --bun-aot: pass a recorded AOT order file to
+                          bun compile --aot-order (repeatable, highest priority
+                          first). Cannot be combined with --aot-pgo.
   --node-archive PATH     Downloaded runtime archive.
   --managed-server-jar PATH
                           Include the matching Managed server Spring Boot JAR.
@@ -1035,7 +1096,7 @@ function pruneAotCliOnlyChunks(libDir) {
       workerRoots.push(entry.name);
     }
   }
-  for (const subdir of ['mem0', 'generated-ui']) {
+  for (const subdir of ['mem0', 'generated-ui', 'worker-gateway']) {
     const dirPath = path.join(libDir, subdir);
     if (!fs.existsSync(dirPath)) {
       continue;
@@ -1583,6 +1644,305 @@ async function sha256File(filePath) {
   return hash.digest('hex');
 }
 
+function buildBunCompileArgs({
+  cliEntry,
+  executable,
+  recordOrder = false,
+  orderFiles = [],
+}) {
+  const compileArgs = [
+    'compile',
+    '--no-script',
+    '--no-compile-autoload-dotenv',
+    '--no-compile-autoload-bunfig',
+  ];
+  if (recordOrder) {
+    compileArgs.push('--aot-record-order');
+  }
+  for (const orderFile of orderFiles) {
+    compileArgs.push('--aot-order', orderFile);
+  }
+  compileArgs.push(cliEntry, '--outfile', executable);
+  return compileArgs;
+}
+
+function validateAotOrderFile(orderPath) {
+  let stat;
+  try {
+    stat = fs.statSync(orderPath);
+  } catch {
+    fail(`AOT order file not found: ${orderPath}`);
+  }
+  if (!stat.isFile() || stat.size === 0) {
+    fail(`AOT order file must be a non-empty regular file: ${orderPath}`);
+  }
+  const fd = fs.openSync(orderPath, 'r');
+  try {
+    const headerBuf = Buffer.alloc(64);
+    const bytesRead = fs.readSync(fd, headerBuf, 0, headerBuf.length, 0);
+    const firstLine = headerBuf
+      .subarray(0, bytesRead)
+      .toString('utf8')
+      .split(/\r?\n/, 1)[0];
+    if (!firstLine.startsWith(AOT_ORDER_HEADER_PREFIX)) {
+      fail(
+        `AOT order file has unexpected header (expected "${AOT_ORDER_HEADER_PREFIX}..."): ${orderPath}`,
+      );
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return orderPath;
+}
+
+// Records deterministic offline AOT layout profiles against an in-process
+// loopback OpenAI stub so `--aot-order` can optimize startup page locality
+// without network access or checked-in chunk hashes.
+async function recordAotOrderFiles({ cliBin, tempRoot }) {
+  const pgoRoot = path.join(tempRoot, 'pgo-record');
+  const home = path.join(pgoRoot, 'home');
+  const qwenHome = path.join(home, '.qwen');
+  const cwd = path.join(pgoRoot, 'workspace');
+  fs.mkdirSync(qwenHome, { recursive: true });
+  fs.mkdirSync(cwd, { recursive: true });
+
+  const server = http.createServer(async (req, res) => {
+    if (
+      req.method === 'GET' &&
+      (req.url === '/v1/models' || req.url === '/props')
+    ) {
+      res.writeHead(404).end();
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    let stream = false;
+    try {
+      stream = JSON.parse(Buffer.concat(chunks).toString()).stream === true;
+    } catch {
+      // Fall back to plain JSON completion.
+    }
+    const meta = { id: 'pgo-1', created: 1700000000, model: 'pgo-model' };
+    if (stream) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      for (const finish of [false, true]) {
+        res.write(
+          `data: ${JSON.stringify({
+            ...meta,
+            object: 'chat.completion.chunk',
+            choices: [
+              {
+                index: 0,
+                delta: finish ? {} : { role: 'assistant', content: 'OK' },
+                finish_reason: finish ? 'stop' : null,
+              },
+            ],
+          })}\n\n`,
+        );
+      }
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ...meta,
+        object: 'chat.completion',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'OK' },
+            finish_reason: 'stop',
+          },
+        ],
+      }),
+    );
+  });
+
+  try {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = server.address().port;
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'pgo-model' },
+        ui: { enableFollowupSuggestions: false },
+        telemetry: { enabled: false },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(qwenHome, 'trustedFolders.json'),
+      JSON.stringify({ [cwd]: 'TRUST_FOLDER' }),
+    );
+    const baseEnv = {
+      PATH: '/usr/bin:/bin',
+      LANG: 'C.UTF-8',
+      HOME: home,
+      QWEN_HOME: qwenHome,
+      OPENAI_API_KEY: 'pgo-key',
+      OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1`,
+      NO_PROXY: '127.0.0.1,localhost',
+      CI: '1',
+      QWEN_CODE_DISABLE_TELEMETRY: '1',
+    };
+
+    const acpOrder = path.join(pgoRoot, 'order-acp.txt');
+    await recordAotAcpTrace({ cliBin, cwd, env: baseEnv, orderPath: acpOrder });
+    validateAotOrderFile(acpOrder);
+
+    const headlessOrder = path.join(pgoRoot, 'order-headless.txt');
+    await recordAotHeadlessTrace({
+      cliBin,
+      cwd,
+      env: baseEnv,
+      orderPath: headlessOrder,
+    });
+    validateAotOrderFile(headlessOrder);
+
+    return [acpOrder, headlessOrder];
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+async function recordAotHeadlessTrace({ cliBin, cwd, env, orderPath }) {
+  const child = spawn(cliBin, ['-p', 'ping'], {
+    cwd,
+    env: {
+      ...env,
+      BUN_AOT_ORDER_OUT: orderPath,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  // Drain stdout so the child never blocks on a full pipe buffer.
+  child.stdout.resume();
+  let exited = false;
+  const closed = once(child, 'close').then((result) => {
+    exited = true;
+    return result;
+  });
+  const stopGroup = () => {
+    if (exited || !child.pid) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if (error && error.code !== 'ESRCH') throw error;
+    }
+  };
+  const timer = setTimeout(stopGroup, AOT_PGO_TIMEOUT_MS);
+  try {
+    const [code, signal] = await closed;
+    if (signal || code !== 0) {
+      fail(
+        `AOT PGO headless recorder exited unexpectedly (code=${code}, signal=${signal})${stderr ? `: ${stderr.trim()}` : ''}`,
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    stopGroup();
+    await closed;
+  }
+}
+
+async function recordAotAcpTrace({ cliBin, cwd, env, orderPath }) {
+  const child = spawn(cliBin, ['--acp'], {
+    cwd,
+    env: {
+      ...env,
+      QWEN_CODE_NO_RELAUNCH: 'true',
+      BUN_AOT_ORDER_OUT: orderPath,
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    detached: true,
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  child.stdin.on('error', () => {});
+  let exited = false;
+  const closed = once(child, 'close').then((result) => {
+    exited = true;
+    return result;
+  });
+  const stopGroup = () => {
+    if (exited || !child.pid) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch (error) {
+      if (error && error.code !== 'ESRCH') throw error;
+    }
+  };
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  let requestId = 0;
+  const ask = async (method, params) => {
+    const id = ++requestId;
+    child.stdin.write(
+      JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n',
+    );
+    const timer = setTimeout(stopGroup, AOT_PGO_TIMEOUT_MS);
+    try {
+      while (true) {
+        const next = await lines.next();
+        if (next.done) {
+          fail(
+            `AOT PGO ACP recorder ended during ${method}${stderr ? `: ${stderr.trim()}` : ''}`,
+          );
+        }
+        const reply = JSON.parse(next.value);
+        if (reply.id === undefined) continue;
+        if (reply.id !== id || reply.error) {
+          fail(
+            `AOT PGO ACP recorder failed on ${method}: ${reply.error?.message || next.value}`,
+          );
+        }
+        return reply.result;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  try {
+    await ask('initialize', { protocolVersion: 1, clientCapabilities: {} });
+    const session = await ask('session/new', { cwd, mcpServers: [] });
+    if (!session?.sessionId) {
+      fail('AOT PGO ACP recorder did not receive a sessionId');
+    }
+    const turn = await ask('session/prompt', {
+      sessionId: session.sessionId,
+      prompt: [{ type: 'text', text: 'ping' }],
+    });
+    if (turn?.stopReason !== 'end_turn') {
+      fail(
+        `AOT PGO ACP recorder prompt did not end_turn (got ${turn?.stopReason})`,
+      );
+    }
+    child.stdin.end();
+    const timer = setTimeout(stopGroup, 10_000);
+    const [code, signal] = await closed;
+    clearTimeout(timer);
+    if (signal || code !== 0) {
+      fail(
+        `AOT PGO ACP recorder exited unexpectedly (code=${code}, signal=${signal})${stderr ? `: ${stderr.trim()}` : ''}`,
+      );
+    }
+  } finally {
+    stopGroup();
+    await closed;
+  }
+}
+
 function run(command, args, options = {}) {
   try {
     execFileSync(command, args, {
@@ -1603,6 +1963,8 @@ function fail(message) {
 }
 
 export {
+  AOT_INTEGRITY,
+  AOT_PGO_TARGETS,
   OPENTUI_COMMON_ASSETS,
   TARGET_CLIPBOARD_PACKAGE,
   // Exported so a test can hold the target map and the manifest's pins
@@ -1611,10 +1973,13 @@ export {
   // instead of degrading one archive.
   TARGET_PREBUILD_DIR,
   TARGETS,
+  buildBunCompileArgs,
   copyOpenTuiAddon,
   pruneAotCliOnlyChunks,
+  recordAotOrderFiles,
   shouldCopyDistEntryForTarget,
   standaloneArchiveName,
+  validateAotOrderFile,
   writeManifest,
   writeSha256Sums,
   // Exported so a test can hold the allowlist and the build's stamp together:

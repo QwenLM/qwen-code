@@ -11,6 +11,7 @@ import { MANAGED_TASK_MESSAGES_AR } from './components/managed/managed-task-mess
 import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_AR } from './utils/reply-quote-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_AR } from './components/composer/composer-compression-strip-messages.js';
@@ -25,6 +26,7 @@ import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_AR } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
+import { CHAT_NOISE_MODE_MESSAGES_AR } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { CARE_MODE_MESSAGES_AR } from './care-mode/care-mode-messages.js';
 import { SPREADSHEET_MESSAGES_AR } from './components/artifacts/spreadsheet-messages.js';
 import { MARKDOWN_TABLE_CONTROLS_MESSAGES_AR } from './components/messages/markdown-table-controls-messages.js';
@@ -37,6 +39,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_AR } from './components/context-compres
 import { BACKGROUND_STATUS_MESSAGES_AR } from './components/background-status-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_AR } from './components/sidebar/archived-sessions-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_AR } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_AR } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_OPS_MESSAGES_AR } from './components/dialogs/daemon-ops-messages.js';
 import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR } from './components/managed/local-workspace-managed-import-messages.js';
 import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs-s1-messages.js';
@@ -49,8 +52,12 @@ import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_AR } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
+import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
+import { TEAM_PANEL_MESSAGES_AR } from './components/team/team-messages.js';
+import { NEW_SESSION_POLICY_MESSAGES_AR } from './components/new-session-policy-messages.js';
 
 export const AR: Messages = {
   ...AR_TRANSCRIPT_MESSAGES,
@@ -67,6 +74,7 @@ export const AR: Messages = {
   ...MCP_APP_MESSAGES_AR,
   ...MESSAGE_DELETION_MESSAGES_AR,
   ...TURN_BOOKMARKS_MESSAGES_AR,
+  ...REPLY_QUOTE_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
@@ -90,7 +98,9 @@ export const AR: Messages = {
     : BACKGROUND_STATUS_MESSAGES_AR),
   ...ARCHIVED_SESSIONS_MESSAGES_AR,
   ...FONT_SCALE_MESSAGES_AR,
+  ...CHAT_NOISE_MODE_MESSAGES_AR,
   ...WORKSPACE_PAGINATION_MESSAGES_AR,
+  ...WORKING_FOLD_MESSAGES_AR,
   ...TRANSCRIPT_TOO_LARGE_MESSAGES_AR,
   ...CARE_MODE_MESSAGES_AR,
   ...DAEMON_OPS_MESSAGES_AR,
@@ -105,8 +115,12 @@ export const AR: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
+  ...GOAL_STAGES_MESSAGES_AR,
+  ...TEAM_PANEL_MESSAGES_AR,
+  ...NEW_SESSION_POLICY_MESSAGES_AR,
   'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentFromParent': (v) => `الجلسة الأصل · ${v?.session ?? ''}`,

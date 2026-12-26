@@ -46,16 +46,20 @@ import {
   childScopedItemId,
   childScopedSegmentId,
   collectManagedToolInventory,
+  createManagedToolTimingFrame,
   managedToolOccurrenceKeyOfEvent,
   projectManagedSubagents,
+  splicePlannedInsertions,
   type ChildEventProjectionContext,
   type ManagedSubagentLink,
   type ManagedSubagentToolTimingsResult,
   type ManagedToolInventory,
   type ManagedToolOccurrence,
+  type PlannedTrajectoryInsertion,
 } from './managed-trajectory-subagents';
 import {
   planManagedRequestTimingInsertions,
+  readManagedTrajectoryModelTelemetry,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
 import {
@@ -916,6 +920,36 @@ interface ProjectedSubagentScope {
   readonly childSessionIds: ReadonlySet<string>;
 }
 
+interface ProjectedSubagentDelta {
+  readonly parentKeys: readonly string[];
+  readonly childSessionIds: readonly string[];
+}
+
+interface ProjectedSubagentPageNode {
+  readonly prev?: ProjectedSubagentPageNode;
+  readonly parentKeys: readonly string[];
+  readonly childSessionIds: readonly string[];
+}
+
+function collectProjectedSubagentScope(
+  head: ProjectedSubagentPageNode | undefined,
+): ProjectedSubagentScope | undefined {
+  if (!head) return undefined;
+  const parentKeys = new Set<string>();
+  const childSessionIds = new Set<string>();
+  for (
+    let node: ProjectedSubagentPageNode | undefined = head;
+    node !== undefined;
+    node = node.prev
+  ) {
+    for (const key of node.parentKeys) parentKeys.add(key);
+    for (const id of node.childSessionIds) childSessionIds.add(id);
+  }
+  return parentKeys.size > 0 || childSessionIds.size > 0
+    ? { parentKeys, childSessionIds }
+    : undefined;
+}
+
 async function readManagedTrajectoryPage(
   provider: ManagedAgentProvider,
   sessionId: string,
@@ -925,10 +959,16 @@ async function readManagedTrajectoryPage(
   pageBounds?: {
     newerPageMinAt?: number;
     onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
+    cachedModelTelemetry?: import('./managed-agent-provider').ManagedSessionModelTelemetry;
+    onModelTelemetryRead?: (
+      telemetry:
+        | import('./managed-agent-provider').ManagedSessionModelTelemetry
+        | undefined,
+    ) => void;
     projectedSubagents?: ProjectedSubagentScope;
     onOlderPageSubagents?: (
       cursor: string,
-      projected: ProjectedSubagentScope,
+      added: ProjectedSubagentDelta,
     ) => void;
     activityBindings?: ManagedActivityBindings;
   },
@@ -970,29 +1010,40 @@ async function readManagedTrajectoryPage(
     transcript.events,
     MAX_MANAGED_TURN_TIMING_IDS,
   );
-  const [toolResult, stats, serverTurnTimings] = await Promise.all([
-    toolTiming && toolInventory.occurrences.length > 0
-      ? readToolTimings(
-          provider,
-          sessionId,
-          request,
-          toolInventory,
-          DEFAULT_ACTIVITY_PAGE_BUDGET,
-          pageBounds?.activityBindings,
-        )
-      : Promise.resolve<ReadToolTimingsResult>({
-          timings: new Map(),
-          extras: new Map(),
-          taskLinks: [],
-          toolNames: new Map(),
-        }),
-    modelStats
-      ? readManagedTrajectoryStats(provider, sessionId, request)
-      : Promise.resolve(undefined),
-    turnTimingsEnabled && turnIds.length > 0
-      ? readTurnTimings(provider, sessionId, request, turnIds)
-      : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
-  ]);
+  const reuseCachedTelemetry =
+    opts.cursor !== undefined && pageBounds?.cachedModelTelemetry !== undefined;
+  const [toolResult, stats, serverTurnTimings, modelTelemetry] =
+    await Promise.all([
+      toolTiming && toolInventory.occurrences.length > 0
+        ? readToolTimings(
+            provider,
+            sessionId,
+            request,
+            toolInventory,
+            DEFAULT_ACTIVITY_PAGE_BUDGET,
+            pageBounds?.activityBindings,
+          )
+        : Promise.resolve<ReadToolTimingsResult>({
+            timings: new Map(),
+            extras: new Map(),
+            taskLinks: [],
+            toolNames: new Map(),
+          }),
+      modelStats
+        ? readManagedTrajectoryStats(provider, sessionId, request)
+        : Promise.resolve(undefined),
+      turnTimingsEnabled && turnIds.length > 0
+        ? readTurnTimings(provider, sessionId, request, turnIds)
+        : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
+      !modelStats
+        ? Promise.resolve(undefined)
+        : reuseCachedTelemetry
+          ? Promise.resolve(pageBounds?.cachedModelTelemetry)
+          : readManagedTrajectoryModelTelemetry(provider, sessionId, request),
+    ]);
+  if (modelStats && !reuseCachedTelemetry) {
+    pageBounds?.onModelTelemetryRead?.(modelTelemetry);
+  }
   const { timings, extras: toolPhaseExtras, taskLinks, toolNames } = toolResult;
   if (modelStats) options.onStatsRead?.(stats);
 
@@ -1020,7 +1071,7 @@ async function readManagedTrajectoryPage(
               budget,
             ),
           projectChildEvent: projectChildManagedEvent,
-        })
+        }).catch(() => undefined)
       : undefined;
 
   const resolvedToolNames = new Map<string, string>();
@@ -1077,35 +1128,21 @@ async function readManagedTrajectoryPage(
       pageBounds?.onOlderPageCursor?.(transcript.olderCursor, minFrameEventAt);
     }
     if (pageBounds?.onOlderPageSubagents) {
-      const nextParentKeys = new Set(pageBounds.projectedSubagents?.parentKeys);
-      const nextChildSessionIds = new Set(
-        pageBounds.projectedSubagents?.childSessionIds,
-      );
-      if (subagentProjection) {
-        for (const parentKey of subagentProjection.labelByParentKey.keys()) {
-          nextParentKeys.add(parentKey);
-        }
-        for (const childId of subagentProjection.projectedChildSessionIds) {
-          nextChildSessionIds.add(childId);
-        }
-      }
-      if (nextParentKeys.size > 0 || nextChildSessionIds.size > 0) {
-        pageBounds.onOlderPageSubagents(transcript.olderCursor, {
-          parentKeys: nextParentKeys,
-          childSessionIds: nextChildSessionIds,
-        });
-      }
+      pageBounds.onOlderPageSubagents(transcript.olderCursor, {
+        parentKeys: subagentProjection
+          ? [...subagentProjection.labelByParentKey.keys()]
+          : [],
+        childSessionIds: subagentProjection
+          ? [...subagentProjection.projectedChildSessionIds]
+          : [],
+      });
     }
   }
 
   // Plan tool timing (0), child subagent frames (1), model requests (2), and
   // turn phase timings (-1) against original event indices, then splice from
   // highest index down so indices never drift.
-  const plannedInsertions: Array<{
-    afterIndex: number;
-    order: number;
-    frames: readonly DaemonEvent[];
-  }> = [];
+  const plannedInsertions: PlannedTrajectoryInsertion[] = [];
 
   for (const [occurrenceKey, index] of lastFrameByOccurrenceKey.entries()) {
     const occurrence = toolInventory.byKey.get(occurrenceKey);
@@ -1117,37 +1154,7 @@ async function readManagedTrajectoryPage(
         afterIndex: index,
         order: 0,
         frames: [
-          {
-            v: 1,
-            type: 'session_update',
-            data: {
-              sessionId,
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: '' },
-                _meta: {
-                  timing: {
-                    kind: 'tool',
-                    callId,
-                    durationMs: timing.durationMs,
-                    ...(timing.startedAt !== undefined
-                      ? { startedAt: timing.startedAt }
-                      : {}),
-                    toolName: timing.toolName,
-                    ...(timing.toolStatus !== undefined
-                      ? { toolStatus: timing.toolStatus }
-                      : {}),
-                    ...(timing.phaseBreakdown !== undefined
-                      ? { phaseBreakdown: timing.phaseBreakdown }
-                      : {}),
-                    ...(timing.traceId !== undefined
-                      ? { traceId: timing.traceId }
-                      : {}),
-                  },
-                },
-              },
-            },
-          },
+          createManagedToolTimingFrame(sessionId, { ...timing, callId }),
         ],
       });
     } else {
@@ -1206,6 +1213,7 @@ async function readManagedTrajectoryPage(
       ...(pageBounds?.newerPageMinAt !== undefined
         ? { newerPageMinAt: pageBounds.newerPageMinAt }
         : {}),
+      ...(modelTelemetry !== undefined ? { modelTelemetry } : {}),
     },
   );
   for (const insertion of requestInsertions) {
@@ -1219,18 +1227,7 @@ async function readManagedTrajectoryPage(
   // Group by afterIndex descending; within the same afterIndex preserve
   // turn-phase (-1), tool-timing (0), subagent-children (1), then subsequent
   // model requests (2) in chronological order.
-  const byIndex = new Map<number, DaemonEvent[]>();
-  plannedInsertions.sort(
-    (a, b) => a.afterIndex - b.afterIndex || a.order - b.order,
-  );
-  for (const entry of plannedInsertions) {
-    const bucket = byIndex.get(entry.afterIndex);
-    if (bucket) bucket.push(...entry.frames);
-    else byIndex.set(entry.afterIndex, [...entry.frames]);
-  }
-  for (const index of [...byIndex.keys()].sort((a, b) => b - a)) {
-    events.splice(index + 1, 0, ...byIndex.get(index)!);
-  }
+  splicePlannedInsertions(events, plannedInsertions);
 
   return {
     page: {
@@ -1280,9 +1277,13 @@ export function createManagedTrajectoryTranscriptClient(
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
   const newerMinBySession = new Map<string, Map<string, number>>();
+  const cachedTelemetryBySession = new Map<
+    string,
+    import('./managed-agent-provider').ManagedSessionModelTelemetry
+  >();
   const projectedSubagentsBySession = new Map<
     string,
-    Map<string, ProjectedSubagentScope>
+    Map<string, ProjectedSubagentPageNode>
   >();
   const activityBindingsBySession = new Map<string, ManagedActivityBindings>();
   return {
@@ -1307,10 +1308,16 @@ export function createManagedTrajectoryTranscriptClient(
         opts.cursor !== undefined
           ? newerMinBySession.get(sessionId)?.get(opts.cursor)
           : undefined;
-      const projectedSubagents =
+      const cachedModelTelemetry =
+        opts.cursor !== undefined
+          ? cachedTelemetryBySession.get(sessionId)
+          : undefined;
+      const prevSubagentNode =
         opts.cursor !== undefined
           ? projectedSubagentsBySession.get(sessionId)?.get(opts.cursor)
           : undefined;
+      const projectedSubagents =
+        collectProjectedSubagentScope(prevSubagentNode);
       const { page } = await readManagedTrajectoryPage(
         provider,
         sessionId,
@@ -1320,6 +1327,16 @@ export function createManagedTrajectoryTranscriptClient(
         {
           activityBindings,
           ...(newerPageMinAt !== undefined ? { newerPageMinAt } : {}),
+          ...(cachedModelTelemetry !== undefined
+            ? { cachedModelTelemetry }
+            : {}),
+          onModelTelemetryRead: (telemetry) => {
+            if (telemetry) {
+              cachedTelemetryBySession.set(sessionId, telemetry);
+            } else {
+              cachedTelemetryBySession.delete(sessionId);
+            }
+          },
           onOlderPageCursor: (cursor, pageMinAt) => {
             let bounds = newerMinBySession.get(sessionId);
             if (!bounds) {
@@ -1329,13 +1346,25 @@ export function createManagedTrajectoryTranscriptClient(
             bounds.set(cursor, pageMinAt);
           },
           ...(projectedSubagents !== undefined ? { projectedSubagents } : {}),
-          onOlderPageSubagents: (cursor, projected) => {
-            let scopes = projectedSubagentsBySession.get(sessionId);
-            if (!scopes) {
-              scopes = new Map();
-              projectedSubagentsBySession.set(sessionId, scopes);
+          onOlderPageSubagents: (cursor, added) => {
+            if (cursor === opts.cursor) return;
+            const hasAdded =
+              added.parentKeys.length > 0 || added.childSessionIds.length > 0;
+            if (!prevSubagentNode && !hasAdded) return;
+            let nodes = projectedSubagentsBySession.get(sessionId);
+            if (!nodes) {
+              nodes = new Map();
+              projectedSubagentsBySession.set(sessionId, nodes);
             }
-            scopes.set(cursor, projected);
+            if (!hasAdded) {
+              nodes.set(cursor, prevSubagentNode!);
+              return;
+            }
+            nodes.set(cursor, {
+              ...(prevSubagentNode ? { prev: prevSubagentNode } : {}),
+              parentKeys: added.parentKeys,
+              childSessionIds: added.childSessionIds,
+            });
           },
         },
       );

@@ -21,7 +21,7 @@
  *    gate ({@link normalizeQuitSubmission}).
  */
 
-import { hasSlashCommandPathSeparator } from '../utils/commandUtils.js';
+import { isSlashLedPlainText } from '../utils/commandUtils.js';
 import type {
   OpenTuiDispatchOutcome,
   OpenTuiSlashDispatcher,
@@ -115,7 +115,7 @@ export class OpenTuiSlashGateway {
       const trimmed = text.trim();
       return (
         trimmed.startsWith('?') ||
-        (trimmed.startsWith('/') && !hasSlashCommandPathSeparator(trimmed))
+        (trimmed.startsWith('/') && !isSlashLedPlainText(trimmed))
       );
     }
     return this.dispatcher.takesAsSlashCommand(text.trim());

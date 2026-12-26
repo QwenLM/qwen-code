@@ -777,6 +777,9 @@ describe('createServeApp', () => {
         expect(
           response.body.features.includes('workspace_generation_options'),
         ).toBe(trusted);
+        expect(
+          response.body.features.includes('workspace_github_pr_review_guide'),
+        ).toBe(trusted);
       },
     );
 
@@ -816,6 +819,7 @@ describe('createServeApp', () => {
             // GUI and headless hosts.
             nativeDirectoryPickerAvailable: isNativeDirectoryPickerAvailable(),
             localPathOpenAvailable: isLocalPathOpenAvailable(),
+            localFileOpenAvailable: isLocalPathOpenAvailable(),
             localTerminalOpenAvailable: isLocalTerminalAvailable(),
           }),
         );
@@ -863,6 +867,7 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(enabled.body.features).toContain('workspace_local_open');
+      expect(enabled.body.features).toContain('workspace_local_file_open');
 
       const disabled = await request(
         createServeApp(baseOpts, undefined, {
@@ -872,6 +877,7 @@ describe('createServeApp', () => {
         .get('/capabilities')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
       expect(disabled.body.features).not.toContain('workspace_local_open');
+      expect(disabled.body.features).not.toContain('workspace_local_file_open');
     });
 
     it('forwards the local terminal open probe result to capabilities', async () => {
@@ -945,6 +951,8 @@ describe('createServeApp', () => {
           cwd: WS_BOUND,
           primary: true,
           trusted: true,
+          codexDiagnostics: true,
+          generatedUiAvailable: false,
           workflowsEnabled: false,
         },
       ]);
@@ -963,6 +971,76 @@ describe('createServeApp', () => {
       expect(after.status).toBe(200);
       expect(after.body.features).toContain('multi_workspace_sessions');
       expect(after.body.workspaces).toHaveLength(2);
+    });
+
+    it('does not reuse cached capabilities across codex diagnostics eligibility', async () => {
+      const bridge = fakeBridge();
+      const generationGuard = createWorkspaceGenerationGuard();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+          generationGuard,
+        }),
+      ]);
+      const app = createServeApp(baseOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+
+      const eligible = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(eligible.status).toBe(200);
+      expect(eligible.body.workspaces[0].codexDiagnostics).toBe(true);
+
+      generationGuard.close();
+      const ineligible = await request(app)
+        .get('/capabilities')
+        .set('Host', `127.0.0.1:${baseOpts.port}`);
+      expect(ineligible.status).toBe(200);
+      expect(ineligible.body.workspaces[0]).toMatchObject({
+        id: 'primary-id',
+        trusted: true,
+      });
+      expect(ineligible.body.workspaces[0]).not.toHaveProperty(
+        'codexDiagnostics',
+      );
+      expect(ineligible.headers.etag).not.toBe(eligible.headers.etag);
+    });
+
+    it('does not expose Codex diagnostics on a non-loopback daemon', async () => {
+      const bridge = fakeBridge();
+      const registry = createWorkspaceRegistry([
+        makeWorkspaceRuntimeForTest({
+          workspaceId: 'primary-id',
+          workspaceCwd: WS_BOUND,
+          primary: true,
+          bridge,
+        }),
+      ]);
+      const app = createServeApp(nonTrustedEmbedOpts, undefined, {
+        bridge,
+        workspaceRegistry: registry,
+        createWorkspaceRuntime: vi.fn(),
+        workspaceRegistrationStore: {} as unknown as WorkspaceRegistrationStore,
+        daemonEnv: {},
+      });
+
+      const capabilities = await request(app).get('/capabilities');
+      expect(capabilities.status).toBe(200);
+      expect(capabilities.body.workspaces[0]).not.toHaveProperty(
+        'codexDiagnostics',
+      );
+
+      await request(app)
+        .post('/workspaces/primary-id/codex/diagnostics')
+        .expect(404);
     });
 
     it('confirms full Generated UI coverage from the bound settings route in a single workspace', async () => {
@@ -1146,6 +1224,7 @@ describe('createServeApp', () => {
         displayName: 'Conversations',
         primary: false,
         trusted: true,
+        generatedUiAvailable: false,
         workflowsEnabled: false,
         kind: 'live',
       });

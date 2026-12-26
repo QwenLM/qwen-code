@@ -176,6 +176,11 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     this.openAdmissionIfReady();
   }
 
+  async whenAdmitted(): Promise<void> {
+    await this.admission.promise;
+    if (this.sealed) throw conversationRuntimeUnavailableError();
+  }
+
   async awaitBootAdmission(): Promise<void> {
     if (!this.bound || this.sealed) {
       throw conversationRuntimeUnavailableError();

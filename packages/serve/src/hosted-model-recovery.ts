@@ -5,8 +5,10 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import type { Content, Part } from '@google/genai';
 import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { hasImagePayloadReferences } from '@qwen-code/qwen-code-core/services/image-payload-references.js';
+import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   HOSTED_MODEL_REQUEST_BYTES,
@@ -18,6 +20,11 @@ import {
   assertManagedSessionStableId,
   type ManagedSessionDurableRef,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { parseHostedInput, readHostedInputBlocks } from './hosted-input.js';
+import { parseHostedWorkflowLaunchBlock } from './hosted-workflow-turn.js';
+
+/** Replacement hosts that may start one Turn before it is refused. */
+const MAX_FIRST_START_HOSTS = 3;
 
 export interface HostedModelRequest {
   v: 1;
@@ -34,7 +41,95 @@ export interface HostedModelRequest {
   pendingToolResults: boolean;
   workspaceContext: string | null;
   prepared: LlmPreparedRequest;
-  requestDigest: string;
+}
+
+/** Finds the committed messages that an entry of the chat history repeats. */
+export class HostedMessageIndex {
+  private readonly byKey = new Map<
+    string,
+    Pick<ChatRecord, 'uuid' | 'message'>
+  >();
+
+  constructor(records: readonly ChatRecord[] = []) {
+    for (const { uuid, message } of records) this.set(uuid, message);
+  }
+
+  /** Keeps the message as written: the live history may edit shared parts. */
+  add({ uuid, message }: ChatRecord): void {
+    this.set(uuid, message && JSON.parse(JSON.stringify(message)));
+  }
+
+  private set(uuid: string, message: Content | undefined): void {
+    const key = messageKey(message?.parts ?? []);
+    if (key !== undefined) this.byKey.set(key, { uuid, message });
+  }
+
+  /** The messages whose parts, joined in order, are exactly this entry. */
+  messageIds(content: Content): string[] | undefined {
+    const parts = content.parts ?? [];
+    const ids: string[] = [];
+    for (let next = 0; next < parts.length; ) {
+      const record = this.byKey.get(messageKey(parts.slice(next)) ?? '');
+      const own = record?.message?.parts;
+      if (
+        !own?.length ||
+        record!.message!.role !== content.role ||
+        !own.every((part, i) => savesTheSame(part, parts[next + i]))
+      )
+        return undefined;
+      ids.push(record!.uuid);
+      next += own.length;
+    }
+    return ids.length ? ids : undefined;
+  }
+}
+
+/** Thoughts repeat, or are empty, so they do not identify a message. */
+function messageKey(parts: Part[]): string | undefined {
+  const tool = parts.find((part) => part.functionResponse ?? part.functionCall);
+  return tool?.functionResponse
+    ? `result ${tool.functionResponse.id}`
+    : (tool?.functionCall?.id ??
+        parts.find((part) => part.text && !part.thought)?.text);
+}
+
+/** Parts of the running Turn carry marks that are never saved. */
+function savesTheSame(part: Part, other: Part | undefined): boolean {
+  return (
+    isDeepStrictEqual(part, other) ||
+    JSON.stringify(part) === JSON.stringify(other)
+  );
+}
+
+/** How far past the last shared entry the next one is looked for. */
+const SHARED_ENTRY_WINDOW = 8;
+
+/**
+ * The form a prepared request is saved in. Its history repeats the committed
+ * messages, so an entry made of them is saved as their IDs. Its contents repeat
+ * nearly all of its history, so an entry equal to one of the history is saved
+ * as the index of that entry.
+ */
+function savedPreparedRequest(
+  prepared: LlmPreparedRequest,
+  messages: HostedMessageIndex,
+) {
+  const { history, request } = prepared;
+  let next = 0;
+  const contents = request.contents.map((content): Content | number => {
+    const end = Math.min(next + SHARED_ENTRY_WINDOW, history.length);
+    for (let index = next; index < end; index++)
+      if (isDeepStrictEqual(history[index], content)) {
+        next = index + 1;
+        return index;
+      }
+    return content;
+  });
+  return {
+    ...prepared,
+    request: { ...request, contents },
+    history: history.map((entry) => messages.messageIds(entry) ?? entry),
+  };
 }
 
 export function createHostedModelRequest(
@@ -62,17 +157,21 @@ export function createHostedModelRequest(
     pendingToolResults,
     workspaceContext: workspaceContext ?? null,
     prepared,
-    requestDigest: createHash('sha256')
-      .update(JSON.stringify(prepared))
-      .digest('hex'),
   };
 }
 
 export async function publishHostedModelRequest(
   session: ManagedSession,
   request: HostedModelRequest,
+  messages = new HostedMessageIndex(),
 ): Promise<ManagedSessionDurableRef | undefined> {
-  const bytes = Buffer.from(JSON.stringify(request));
+  const prepared = savedPreparedRequest(request.prepared, messages);
+  const requestDigest = createHash('sha256')
+    .update(JSON.stringify(prepared))
+    .digest('hex');
+  const bytes = Buffer.from(
+    JSON.stringify({ ...request, prepared, requestDigest }),
+  );
   if (bytes.length > HOSTED_MODEL_REQUEST_BYTES) return undefined;
   return session.resources.publish(
     'hosted-model-request',
@@ -112,7 +211,9 @@ async function readHostedModelRequest(
     ref.kind,
   );
   if (raw['promptId'] !== promptId) return undefined;
-  const saved = raw as unknown as HostedModelRequest;
+  const { requestDigest, ...saved } = raw as unknown as HostedModelRequest & {
+    requestDigest: string;
+  };
   if (
     Object.keys(raw).length !== 15 ||
     !isDeepStrictEqual(
@@ -164,10 +265,34 @@ async function readHostedModelRequest(
     !/^[a-f0-9]{64}$/u.test(saved.prepared.providerPin) ||
     !Number.isSafeInteger(saved.prepared.promptTokensForClamp) ||
     saved.prepared.promptTokensForClamp < 0 ||
-    saved.requestDigest !==
+    requestDigest !==
       createHash('sha256').update(JSON.stringify(saved.prepared)).digest('hex')
   )
     throw new Error('Invalid saved model request.');
+  const savedHistory: Array<Content | string[]> = saved.prepared.history;
+  if (savedHistory.some(Array.isArray)) {
+    const messages = new Map(
+      (await session.sink.project()).map(({ uuid, message }) => [
+        uuid,
+        message,
+      ]),
+    );
+    saved.prepared.history = savedHistory.map((entry) => {
+      if (!Array.isArray(entry)) return entry;
+      const named = entry.map((id) => messages.get(id));
+      if (!named.length || named.some((message) => !message?.parts))
+        throw new Error('Saved model request names a missing message.');
+      return {
+        role: named[0]!.role,
+        parts: named.flatMap((message) => message!.parts!),
+      };
+    });
+  }
+  const savedContents: Array<Content | number> =
+    saved.prepared.request.contents;
+  saved.prepared.request.contents = savedContents.map((content) =>
+    typeof content === 'number' ? saved.prepared.history[content]! : content,
+  );
   for (const id of [
     saved.messageId,
     saved.sourceBootId,
@@ -249,6 +374,58 @@ export async function findHostedModelRequest(
   promptId: string,
 ): Promise<HostedModelRequest | undefined> {
   return readHostedModelRequest(session, promptId, false);
+}
+
+/**
+ * The prompt text of a Turn that the journal proves got no further than its
+ * own input record, so that a replacement host can start it again. This holds
+ * only while every step before the first model attempt commits an event before
+ * it takes effect or can be repeated: keep the step table in
+ * docs/design/2026-12-22-hosted-first-model-start-recovery.md true.
+ */
+export async function findHostedUnstartedPrompt(
+  session: ManagedSession,
+  promptId: string,
+): Promise<string | undefined> {
+  const events = session.authority.eventsInSequenceRange(
+    1,
+    session.authority.committedSequence,
+  );
+  const accepted = events.findLastIndex(
+    (event) =>
+      event.kind === 'input.accepted' &&
+      event.payload['inputId'] === promptId &&
+      event.payload['source'] === 'hosted-harness',
+  );
+  if (accepted < 0) return;
+  const hosts = new Set<unknown>();
+  let inputRecords = 0;
+  for (const { kind, payload } of events.slice(accepted + 1)) {
+    if (kind === 'activation.changed') {
+      // One host may activate twice: a claim's passive load, then the drive.
+      hosts.add(payload['workerId']);
+    } else if (kind === 'message.committed' && payload['role'] === 'user') {
+      inputRecords += 1;
+    } else if (kind !== 'wake.requested' && kind !== 'checkpoint.committed') {
+      return;
+    }
+  }
+  // A second user record is a queued message the lost host already took in.
+  if (inputRecords > 1 || hosts.size > MAX_FIRST_START_HOSTS) return;
+  const authorization = await session.authority.harnessRunAuthorization();
+  if (
+    authorization.status !== 'initial' &&
+    (authorization.status !== 'runnable' ||
+      authorization.checkpoint.identity.turnId === promptId)
+  )
+    return;
+  const blocks = await readHostedInputBlocks(
+    session,
+    events[accepted].payload['contentRef'],
+  );
+  if (Array.isArray(blocks) && parseHostedWorkflowLaunchBlock(blocks[0]))
+    return;
+  return parseHostedInput(blocks).text;
 }
 
 export async function findHostedCommittedModelOutput(

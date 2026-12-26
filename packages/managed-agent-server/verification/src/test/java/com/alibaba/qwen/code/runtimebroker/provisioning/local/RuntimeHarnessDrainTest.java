@@ -996,6 +996,63 @@ public class RuntimeHarnessDrainTest {
         }
     }
 
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void brokerCloseWithQueuedLocalStartupClearsThePlaceholderForRetry(@TempDir Path directory) throws Exception {
+        var marker = directory.resolve("worker-spawned");
+        var command = List.of("/bin/sh", "-c",
+                "printf '%s\\n' \"$$\" >> \"$1\"; shift; exec node \"$@\"",
+                "fixture", marker.toString(),
+                Path.of("src/test/resources/fake-attestation-worker.mjs").toAbsolutePath().toString());
+        var http = new HttpRuntimeTransport();
+        var initial = bindings.findOrCreate(request);
+        var seed = initial.getProvisionSeed();
+        try (var local = new LocalProcessRuntimeProvisioner(command, directory, http, ignored -> "storage")) {
+            var first = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                    local, http, bindings, sessions, executions, "close-queued",
+                    Duration.ofSeconds(10), Duration.ofSeconds(10));
+            try {
+                var executor = LocalProcessExecutorTest.pool(local, "executor");
+                try (var held = new LocalProcessExecutorTest.Saturation(executor, 16, false)) {
+                    var warm = first.warm("harness").toCompletableFuture();
+                    await().atMost(Duration.ofSeconds(5)).until(() -> executor.getQueue().size() == 1);
+                    var claimed = bindings.findById(initial.getBindingId());
+                    assertEquals(RuntimeBindingRecord.State.PROVISIONING, claimed.getState());
+                    assertNotNull(claimed.getResourceHandle());
+                    assertEquals("local-process", claimed.getResourceHandle().getKind());
+                    assertEquals(1, claimed.getResourceHandle().getVersion());
+                    assertEquals(seed, claimed.getProvisionSeed());
+                    assertFalse(warm.isDone());
+                    assertTrue(Files.notExists(marker));
+                    first.close();
+                }
+                await().atMost(Duration.ofSeconds(5)).until(
+                        () -> bindings.findById(initial.getBindingId()).getOperationOwner() == null);
+                var retained = bindings.findById(initial.getBindingId());
+                assertEquals(RuntimeBindingRecord.State.PROVISIONING, retained.getState());
+                assertNull(retained.getResourceHandle());
+                assertEquals(seed, retained.getProvisionSeed());
+                assertTrue(Files.notExists(marker));
+            } finally {
+                first.close();
+            }
+        }
+        var retryHttp = new HttpRuntimeTransport();
+        try (var retryLocal = new LocalProcessRuntimeProvisioner(command, directory, retryHttp, ignored -> "storage");
+                var second = new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(scope),
+                        retryLocal, retryHttp, bindings, sessions, executions, "retry-queued",
+                        Duration.ofSeconds(10), Duration.ofSeconds(10))) {
+            var ready = second.warm("harness").toCompletableFuture().get(15, TimeUnit.SECONDS);
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            assertEquals(initial.getBindingId(), ready.getBindingId());
+            assertEquals(seed, ready.getProvisionSeed());
+            assertTrue(Files.exists(marker));
+            assertEquals(1, Files.readAllLines(marker).size());
+        } finally {
+            retryHttp.close();
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void capacityCodeOrRejectionCauseAloneCannotBypassRecoveryBlocking(boolean matchingCode) throws Exception {

@@ -220,6 +220,7 @@ interface DaemonSessionClientStaticLike {
 
 interface DaemonSdkLike {
   DaemonClient: new (opts: {
+    clientType: 'unknown';
     baseUrl: string;
     token?: string;
   }) => DaemonClientLike;
@@ -966,6 +967,7 @@ export async function runChannelDaemonWorker(
     startupSignal,
   );
   const client = new sdk.DaemonClient({
+    clientType: 'unknown',
     baseUrl: opts.daemonUrl,
     ...(opts.daemonToken ? { token: opts.daemonToken } : {}),
   });
@@ -1437,10 +1439,31 @@ export async function runChannelDaemonWorker(
             `Channel "${request.channelName}" is not running.`,
           );
         }
-        await channel.deliverProactive(
-          { channelName: request.channelName, ...request.target },
-          request.text,
-        );
+        const target = { channelName: request.channelName, ...request.target };
+        const replyStarts = request.replyStarts ?? [];
+        let start = 0;
+        let next = 0;
+        for (;;) {
+          try {
+            await channel.deliverProactive(target, request.text.slice(start));
+            return;
+          } catch (error) {
+            if (
+              next >= replyStarts.length ||
+              !isChannelProactiveDeliveryError(error) ||
+              !('sizeLimitExceeded' in error) ||
+              error.sizeLimitExceeded !== true
+            ) {
+              throw error;
+            }
+            // A remote 413 has no known budget. Use the last reply for a single
+            // fallback POST. Local size checks can try each suffix before sending.
+            if ('remoteRejection' in error && error.remoteRejection === true) {
+              next = replyStarts.length - 1;
+            }
+            start = replyStarts[next++]!;
+          }
+        }
       },
       validateWebhookTask(task: ChannelWebhookTask): void {
         const channel = channels.get(task.channelName);

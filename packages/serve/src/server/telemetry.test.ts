@@ -901,6 +901,53 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     },
   );
 
+  it.each([
+    ['GET', 'runtime'],
+    ['GET', 'RUNTIME'],
+    ['HEAD', 'runtime'],
+    ['GET', 'events'],
+    ['GET', 'EVENTS/'],
+    ['POST', 'usage'],
+    ['POST', 'USAGE'],
+  ])(
+    'attributes %s of the local view to the selected workspace',
+    (method, operation) => {
+      const res = mockRes(200);
+      daemonTelemetryMiddleware(() => '/workspace/secondary')(
+        mockReq(method, `/workspaces/ws-secondary/generated-ui/${operation}`),
+        res,
+        vi.fn() as unknown as NextFunction,
+      );
+      res.emit('finish');
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method,
+          route: `${method} /workspaces/:workspace/generated-ui/${operation.toLowerCase().replace(/\/$/, '')}`,
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    },
+  );
+
+  it('attributes mixed-case workspace prefixes to the selected workspace', () => {
+    const res = mockRes(200);
+    daemonTelemetryMiddleware(() => '/workspace/secondary')(
+      mockReq('GET', '/WORKSPACES/ws-secondary/generated-ui/RUNTIME'),
+      res,
+      vi.fn() as unknown as NextFunction,
+    );
+    res.emit('finish');
+    expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: 'GET',
+        route: 'GET /workspaces/:workspace/generated-ui/runtime',
+        workspaceHash: 'hash:/workspace/secondary',
+      }),
+      expect.any(Function),
+    );
+  });
+
   it('attributes plural workspace voice requests to the selected workspace', () => {
     const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
     for (const [method, path, route] of [
@@ -1401,17 +1448,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, turn bookmarks, and
   // Generated UI state and retirement routes resolve ownership in the handler,
   // preserving two pre-resolved routes.
-  it('contains 111 unique routes with the audited 109/2 attribution split', () => {
+  it('contains 114 unique routes with the audited 112/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(111);
-    expect(new Set(keys).size).toBe(111);
+    expect(keys).toHaveLength(114);
+    expect(new Set(keys).size).toBe(114);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(109);
+    ).toHaveLength(112);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',
