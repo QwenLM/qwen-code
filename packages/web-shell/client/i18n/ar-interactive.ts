@@ -4357,6 +4357,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} خطوة`,
       `${v?.['count']} خطوة`,
     ),
+  'tasks.waitingForInput': 'بانتظار إجابتك',
   'tasks.pill.agent': (v) => `${v?.['count'] ?? 0} وكيل محلي`,
   'tasks.pill.agents': (v) => `${v?.['count'] ?? 0} وكلاء محليين`,
   'tasks.pill.monitor': (v) => `${v?.['count'] ?? 0} مراقب`,

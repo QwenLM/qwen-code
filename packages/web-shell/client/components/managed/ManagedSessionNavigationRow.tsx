@@ -36,6 +36,17 @@ export function ManagedSessionNavigationRow({
   );
   const running = isManagedSessionRunning(session.phase);
   const label = session.title || session.sessionId;
+  const attention = [
+    !active &&
+      session.pendingApproval === true &&
+      t('sidebar.waitingForApproval'),
+    !active && session.pendingQuestion === true && t('tasks.waitingForInput'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const title = (
+    <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+  );
   const folder = session.workspace
     ? `${workspaceLabel || session.workspace.workspaceId}${session.workspace.cwdRelative === '.' ? '' : ` / ${session.workspace.cwdRelative}`}`
     : t('sidebar.noWorkspace');
@@ -84,7 +95,16 @@ export function ManagedSessionNavigationRow({
           }
         }}
       >
-        <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+        {attention ? (
+          <span className="flex min-w-0 flex-1 flex-col">
+            {title}
+            <span className="text-xs font-medium text-foreground [overflow-wrap:anywhere]">
+              {attention}
+            </span>
+          </span>
+        ) : (
+          title
+        )}
         {session.prs && session.prs.length > 0 && (
           <SessionPrBadge prs={session.prs} />
         )}

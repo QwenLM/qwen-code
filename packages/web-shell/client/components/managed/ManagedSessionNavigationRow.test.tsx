@@ -62,6 +62,29 @@ describe('Managed session navigation row', () => {
     return container.querySelector<HTMLElement>('[role="button"]')!;
   }
 
+  it('shows both reasons only on inactive rows and drops stale reasons on reuse', async () => {
+    const session = props.session;
+    props.session = {
+      ...session,
+      pendingApproval: true,
+      pendingQuestion: true,
+    };
+    await render();
+    expect(row().textContent).toBe('Task one');
+    props.active = false;
+    await render();
+    expect(row().textContent).toContain(
+      'Waiting for approval · Needs your answer',
+    );
+    props.session = { ...props.session, pendingApproval: false };
+    await render();
+    expect(row().textContent).not.toContain('Waiting for approval');
+    expect(row().textContent).toContain('Needs your answer');
+    props.session = session;
+    await render();
+    expect(row().textContent).toBe('Task one');
+  });
+
   async function hover() {
     await act(async () => {
       row().dispatchEvent(new Event('pointerover', { bubbles: true }));
