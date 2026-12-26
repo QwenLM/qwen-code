@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code-core",
   "private": true,
-  "version": "0.31.1",
+  "version": "0.32.0",
   "description": "Qwen Code Core",
   "repository": {
     "type": "git",
@@ -61,10 +61,6 @@
     "./board": {
       "types": "./dist/src/board.d.ts",
       "import": "./dist/src/board.js"
-    },
-    "./swarm": {
-      "types": "./dist/src/agents/swarm/index.d.ts",
-      "import": "./dist/src/agents/swarm/index.js"
     },
     "./noFollowOpen": {
       "types": "./dist/src/utils/no-follow-open.d.ts",
