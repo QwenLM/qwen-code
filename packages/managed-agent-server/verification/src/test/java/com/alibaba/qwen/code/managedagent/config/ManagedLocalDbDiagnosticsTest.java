@@ -14,12 +14,16 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.mock.env.MockEnvironment;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.ref.Reference;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
@@ -55,6 +59,31 @@ class ManagedLocalDbDiagnosticsTest {
     @Test
     void defaultPoolHasNoFilters() {
         local().run(context -> assertThat(context.getBean(DruidDataSource.class).getProxyFilters()).isEmpty());
+    }
+
+    @Test
+    void mysqlPoolGetsNoDiagnosticsFilter() throws Exception {
+        Path root = canonicalDirectory();
+        var source = new DataSourceProperties();
+        source.setUrl("jdbc:mysql://127.0.0.1:3306/qwen_managed_agent");
+        source.setUsername("qwen_user");
+        source.setPassword("");
+        var server = new ServerProperties();
+        server.setAddress(InetAddress.getByName("127.0.0.1"));
+        var properties = new ManagedAgentProperties();
+        properties.getAuth().setMode("signed");
+        properties.getSessionStore().setBaseUrl("http://127.0.0.1:8080");
+        var broker = properties.getRuntimeBroker();
+        broker.setVerifiedWorkspaceRecoveryEnabled(true);
+        broker.setStateDirectory(root.resolve("runtime").toString());
+        broker.setWorkspaceCwd(root.resolve("legacy").toString());
+        broker.setWorkspaceCreationRoot(root.resolve("workspaces").toString());
+        properties.getTelemetry().setMetricsExportEnabled(true);
+        try (var dataSource = new ManagedLocalConfiguration().managedLocalDataSource(source, server, properties,
+                new MockEnvironment().withProperty(
+                        "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY", root.toString()))) {
+            assertThat(dataSource.getProxyFilters()).noneMatch(ManagedLocalDbDiagnostics.class::isInstance);
+        }
     }
 
     @Test
