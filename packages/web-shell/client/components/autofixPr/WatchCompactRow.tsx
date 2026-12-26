@@ -31,6 +31,7 @@ import {
   mergePrActivitySnapshots,
   type MergeablePrActivity,
 } from '../../utils/prAttention';
+import { Button } from '../ui/button';
 import { PrLinkGroup } from '../dialogs/PrLinkGroup';
 import {
   AutofixPrWatchSummary,
@@ -113,13 +114,16 @@ export interface WatchCompactRowLinkOnlyProps
   activity?: DaemonSessionPrActivity;
   onOpenSession: (sessionId: string, cwd: string) => void;
   action?: ReactNode;
+  note?: ReactNode;
 }
 
 export interface WatchCompactRowCatalogOnlyProps
   extends WatchCompactRowCommonProps {
   kind: 'catalog-only';
   item: ClassifiedFleetPr;
+  onOpenSession?: () => void;
   action?: ReactNode;
+  note?: ReactNode;
 }
 
 export type WatchCompactRowProps =
@@ -493,6 +497,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
             }}
             onOpenSession={props.onOpenSession}
           />
+          {props.note && <div className={styles.note}>{props.note}</div>}
           {props.action && (
             <div className={styles.actionSlot}>{props.action}</div>
           )}
@@ -539,8 +544,23 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           {activityParts.length > 0 && (
             <div className={styles.activity}>{activityParts.join(' · ')}</div>
           )}
-          {props.action && (
-            <div className={styles.actionSlot}>{props.action}</div>
+          {props.note && <div className={styles.note}>{props.note}</div>}
+          {(props.onOpenSession || props.action) && (
+            <div className={styles.actionSlot}>
+              {props.onOpenSession && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-8 pointer-coarse:min-h-11"
+                  onClick={props.onOpenSession}
+                  data-testid="watch-catalog-open-session"
+                >
+                  {t('autofixPrWatches.openSession')}
+                </Button>
+              )}
+              {props.action}
+            </div>
           )}
         </>
       );
