@@ -6,6 +6,17 @@
 
 import { redactProxyCredentials } from './runtimeFetchOptions.js';
 
+export function sanitizeErrorText(
+  value: string,
+  secrets: ReadonlyArray<string | undefined> = [],
+): string {
+  let text = redactProxyCredentials(value);
+  for (const secret of secrets) {
+    if (secret) text = text.split(secret).join('<redacted>');
+  }
+  return text;
+}
+
 export class ResponsesHttpError extends Error {
   readonly headers: Headers;
   readonly requestId?: string;
@@ -20,13 +31,8 @@ export class ResponsesHttpError extends Error {
     responseHeaders?: Pick<Headers, 'get'>,
     secrets: ReadonlyArray<string | undefined> = [],
   ) {
-    const sanitize = (value: string): string => {
-      let text = redactProxyCredentials(value);
-      for (const secret of secrets) {
-        if (secret) text = text.split(secret).join('<redacted>');
-      }
-      return text;
-    };
+    const sanitize = (value: string): string =>
+      sanitizeErrorText(value, secrets);
     const headers = new Headers();
     for (const name of [
       'x-request-id',

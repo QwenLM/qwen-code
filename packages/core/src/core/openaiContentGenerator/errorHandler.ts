@@ -142,6 +142,15 @@ export class EnhancedErrorHandler implements ErrorHandler {
 
   private isTimeoutError(error: unknown): boolean {
     if (!error) return false;
+    const status = getErrorStatus(error);
+    if (
+      status !== undefined &&
+      status >= 400 &&
+      status < 500 &&
+      status !== 408
+    ) {
+      return false;
+    }
 
     const errorMessage =
       error instanceof Error
