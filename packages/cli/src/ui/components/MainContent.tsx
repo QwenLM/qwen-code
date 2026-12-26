@@ -172,9 +172,13 @@ function HistoryViewport({
   children: (rows: number) => React.ReactNode;
 }) {
   const showHint = useShowMoreLines(constrainHeight);
+  const rows = showHint && height > 1 ? height - 1 : height;
+  // Changing the set of overflowing items need not re-render the list
+  // when the height reserved for its hint stays the same.
+  const list = useMemo(() => children(rows), [children, rows]);
   return (
     <>
-      {children(showHint && height > 1 ? height - 1 : height)}
+      {list}
       {height > 1 && <ShowMoreLines constrainHeight={constrainHeight} />}
     </>
   );

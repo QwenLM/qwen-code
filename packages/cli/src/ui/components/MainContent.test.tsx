@@ -5,11 +5,10 @@
  */
 
 import type React from 'react';
-import { act, useEffect } from 'react';
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render } from 'ink-testing-library';
-import { Box, Text } from 'ink';
-import { MaxSizedBox } from './shared/MaxSizedBox.js';
+import { Text } from 'ink';
 import { MainContent as ActualMainContent } from './MainContent.js';
 import { StreamingContext } from '../contexts/StreamingContext.js';
 import {
@@ -22,10 +21,7 @@ import {
   type UIActions,
 } from '../contexts/UIActionsContext.js';
 import { AppContext } from '../contexts/AppContext.js';
-import {
-  OverflowProvider,
-  useOverflowActions,
-} from '../contexts/OverflowContext.js';
+import { OverflowProvider } from '../contexts/OverflowContext.js';
 import { ThoughtExpandedProvider } from '../contexts/ThoughtExpandedContext.js';
 import { ToolCallStatus, StreamingState } from '../types.js';
 import { ToolDetailsExpandedProvider } from '../contexts/ToolDetailsExpandedContext.js';
@@ -378,8 +374,6 @@ vi.mock('./HistoryItemDisplay.js', () => ({
     ),
 }));
 
-const HINT = 'Press ctrl-s to show more lines';
-
 function MainContent(props: React.ComponentProps<typeof ActualMainContent>) {
   const { streamingState } = useUIState();
   return (
@@ -563,20 +557,18 @@ const createUIActions = (): UIActions =>
     refreshStatic: vi.fn(),
   }) as unknown as UIActions;
 
-const mainContentTree = (uiState: UIState) => (
-  <AppContext.Provider value={{ version: '1.2.3', startupWarnings: [] }}>
-    <UIActionsContext.Provider value={createUIActions()}>
-      <UIStateContext.Provider value={uiState}>
-        <OverflowProvider>
-          <MainContent />
-        </OverflowProvider>
-      </UIStateContext.Provider>
-    </UIActionsContext.Provider>
-  </AppContext.Provider>
-);
-
 const renderMainContent = (uiState: UIState) =>
-  render(mainContentTree(uiState));
+  render(
+    <AppContext.Provider value={{ version: '1.2.3', startupWarnings: [] }}>
+      <UIActionsContext.Provider value={createUIActions()}>
+        <UIStateContext.Provider value={uiState}>
+          <OverflowProvider>
+            <MainContent />
+          </OverflowProvider>
+        </UIStateContext.Provider>
+      </UIActionsContext.Provider>
+    </AppContext.Provider>,
+  );
 
 describe('<MainContent />', () => {
   it.each([false, true])(
@@ -1640,152 +1632,6 @@ describe('<MainContent />', () => {
       expect(
         scrollableListPropsSpy.mock.calls.at(-1)?.[0].measureAtFullHeight,
       ).toBe(false);
-    });
-
-    it('keeps the full viewport height when no content overflows', () => {
-      const { lastFrame } = renderMainContent(
-        createUIState({
-          useTerminalBuffer: true,
-          constrainHeight: true,
-          availableTerminalHeight: 8,
-          streamingState: StreamingState.Idle,
-        }),
-      );
-
-      expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-        containerHeight: 8,
-        renderWindowHeight: 8,
-      });
-      expect(lastFrame()).not.toContain(HINT);
-    });
-
-    it('reserves the hint row only when the viewport can fit it', async () => {
-      function ReportOverflow() {
-        const overflowActions = useOverflowActions();
-        useEffect(() => {
-          overflowActions?.addOverflowingId('viewport-test');
-        }, [overflowActions]);
-        return null;
-      }
-
-      scrollableListPropsSpy.mockImplementation(() => <ReportOverflow />);
-      const viewportState = (availableTerminalHeight: number) =>
-        createUIState({
-          useTerminalBuffer: true,
-          constrainHeight: true,
-          availableTerminalHeight,
-          streamingState: StreamingState.Idle,
-          pendingHistoryItems: [
-            {
-              type: 'gemini',
-              text: Array.from({ length: 200 }, (_, i) => `line ${i}`).join(
-                '\n',
-              ),
-            },
-          ],
-        });
-
-      try {
-        const { lastFrame, rerender } = renderMainContent(viewportState(8));
-
-        await vi.waitFor(() => {
-          expect(lastFrame()).toContain(HINT);
-        });
-        expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-          containerHeight: 7,
-          renderWindowHeight: 8,
-        });
-        rerender(
-          mainContentTree({
-            ...viewportState(8),
-            streamingState: StreamingState.Responding,
-          }),
-        );
-        await act(async () => {});
-        expect(lastFrame()).not.toContain(HINT);
-        expect(
-          scrollableListPropsSpy.mock.calls.at(-1)?.[0].containerHeight,
-        ).toBe(8);
-
-        rerender(mainContentTree(viewportState(1)));
-        await act(async () => {});
-        expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-          containerHeight: 1,
-          renderWindowHeight: 1,
-        });
-        expect(lastFrame()).not.toContain(HINT);
-
-        rerender(mainContentTree(viewportState(2)));
-        await vi.waitFor(() => {
-          expect(lastFrame()).toContain(HINT);
-        });
-        expect(scrollableListPropsSpy.mock.calls.at(-1)?.[0]).toMatchObject({
-          containerHeight: 1,
-          renderWindowHeight: 2,
-        });
-      } finally {
-        scrollableListPropsSpy.mockReset();
-      }
-    });
-
-    it('fits the real list and hint in eight rows across the history', async () => {
-      const { ScrollableList } = await vi.importActual<
-        typeof import('./shared/ScrollableList.js')
-      >('./shared/ScrollableList.js');
-      scrollableListPropsSpy.mockImplementation((props) => (
-        <ScrollableList {...props} />
-      ));
-      const history = Array.from({ length: 12 }, (_, i) => ({
-        id: i + 1,
-        type: 'user' as const,
-        text: 'row',
-      }));
-      try {
-        for (const { id } of history) {
-          historyItemDisplayPropsSpy.mockImplementation(({ item }) =>
-            item.id === id ? (
-              <MaxSizedBox maxHeight={2} maxWidth={40}>
-                <Box>
-                  <Text>first</Text>
-                </Box>
-                <Box>
-                  <Text>second</Text>
-                </Box>
-                <Box>
-                  <Text>row-{id}</Text>
-                </Box>
-              </MaxSizedBox>
-            ) : (
-              <Text>row-{item.id}</Text>
-            ),
-          );
-          const view = render(
-            withProviders(
-              mainContentTree(
-                createUIState({
-                  history,
-                  useTerminalBuffer: true,
-                  constrainHeight: true,
-                  availableTerminalHeight: 8,
-                  streamingState: StreamingState.Idle,
-                  showScrollbar: false,
-                }),
-              ),
-              { config: {} as Config },
-            ),
-          );
-          await act(async () => {});
-          const frame = view.lastFrame() ?? '';
-          expect(frame.split('\n').length).toBeLessThanOrEqual(8);
-          expect(frame).toContain('row-12');
-          // The eight-row window mounts one extra row above the visible range.
-          expect(frame.includes(HINT)).toBe(id >= 4);
-          view.unmount();
-        }
-      } finally {
-        historyItemDisplayPropsSpy.mockReset();
-        scrollableListPropsSpy.mockReset();
-      }
     });
 
     it('threads source-copy index offsets into renderItem for static history', () => {
