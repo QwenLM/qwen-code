@@ -1,4 +1,8 @@
 import type { Message } from '../adapters/types';
+import {
+  sessionUsesAutofixPr,
+  stripLeakedAutofixPrAnswerJson,
+} from '../components/messages/autofix-pr-answer-json';
 import { writeClipboardText } from './clipboard';
 
 interface FencedCodeBlock {
@@ -353,10 +357,16 @@ function selectLatexBlock(
 }
 
 function getLastAssistantOutput(messages: readonly Message[]): string | null {
+  const stripAutofix = sessionUsesAutofixPr(messages);
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.role === 'assistant' && message.content) {
-      return message.content;
+      return stripAutofix &&
+        !message.isStreaming &&
+        message.parentToolCallId === undefined &&
+        message.agentMessage === undefined
+        ? stripLeakedAutofixPrAnswerJson(message.content)
+        : message.content;
     }
   }
   return null;

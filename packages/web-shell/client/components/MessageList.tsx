@@ -101,6 +101,7 @@ import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 import { collectHookStatisticsTurns } from './messages/hook-statistics-turns';
+import { sessionUsesAutofixPr } from './messages/autofix-pr-answer-json';
 import { MessageTimestamp } from './MessageTimestamp';
 import * as watchFixUi from './WatchFixCheckCollapseRow';
 import { useChatNoiseModeFilter } from '../chat-noise-mode/use-chat-noise-mode-filter';
@@ -4472,6 +4473,10 @@ export const MessageList = memo(
         activeHookPrompt,
       );
     }, [messages, hookSession, transcriptRenderMode, activeHookPrompt]);
+    const stripAutofixAnswerJson = useMemo(
+      () => sessionUsesAutofixPr(messages),
+      [messages],
+    );
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,
       sessionId: sourceSessionId,
@@ -6900,6 +6905,11 @@ export const MessageList = memo(
               )}
               sessionKey={readAloudSessionKey}
               hookTurn={hookTurns.get(displayItem.message.id)}
+              stripAutofixAnswerJson={
+                displayItem.message.role === 'assistant'
+                  ? stripAutofixAnswerJson
+                  : false
+              }
               onLocateBackgroundSource={
                 displayItem.message.role === 'system' &&
                 displayItem.message.source ===
@@ -7077,6 +7087,7 @@ export const MessageList = memo(
         assistantFeedbackEnabled,
         assistantFeedbackHeadById,
         hookTurns,
+        stripAutofixAnswerJson,
         historicalTurns,
         assistantFeedbackRatings,
         handleAssistantFeedbackRate,

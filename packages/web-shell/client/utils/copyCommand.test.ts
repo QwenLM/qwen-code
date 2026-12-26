@@ -372,4 +372,46 @@ describe('copyFromLastAssistantMessage', () => {
       message: 'Failed to copy to the clipboard. denied',
     });
   });
+
+  it('strips leaked trailing autofix-pr Answer JSON only in autofix-pr sessions', async () => {
+    const leaked = [
+      'Round summary only.',
+      '',
+      '```json',
+      JSON.stringify({
+        verified: true,
+        verification: 'ok',
+        commits: [],
+        items: [],
+      }),
+      '```',
+    ].join('\n');
+
+    const writeAutofix = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(
+      [
+        {
+          id: 't1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command: 'qwen autofix-pr round-begin 21372' },
+            },
+          ],
+        },
+        assistant(leaked),
+      ],
+      '',
+      writeAutofix,
+    );
+    expect(writeAutofix).toHaveBeenCalledWith('Round summary only.');
+
+    const writeOrdinary = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage([assistant(leaked)], '', writeOrdinary);
+    expect(writeOrdinary).toHaveBeenCalledWith(leaked);
+  });
 });

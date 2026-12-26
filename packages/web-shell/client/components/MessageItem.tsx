@@ -35,6 +35,7 @@ import {
   type SessionContentGenerator,
 } from './messages/AssistantMessage';
 import { AssistantMessageRow } from './messages/AssistantMessageRow';
+import { stripLeakedAutofixPrAnswerJson } from './messages/autofix-pr-answer-json';
 import { SystemMessage } from './messages/SystemMessage';
 import { ToolGroup } from './messages/ToolGroup';
 import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
@@ -119,6 +120,7 @@ interface MessageItemProps {
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
   generateContent?: SessionContentGenerator;
+  stripAutofixAnswerJson?: boolean;
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -161,6 +163,7 @@ export const MessageItem = memo(function MessageItem({
   turnSources,
   onSourceOpen,
   generateContent,
+  stripAutofixAnswerJson = false,
 }: MessageItemProps) {
   const { t } = useI18n();
   // The inline editor is owned here because the toggle (in the timestamp row)
@@ -264,7 +267,14 @@ export const MessageItem = memo(function MessageItem({
             sentTo={message.agentMessage?.sentTo}
           />
         );
-      case 'assistant':
+      case 'assistant': {
+        const assistantContent =
+          stripAutofixAnswerJson &&
+          !message.isStreaming &&
+          message.parentToolCallId === undefined &&
+          message.agentMessage === undefined
+            ? stripLeakedAutofixPrAnswerJson(message.content)
+            : message.content;
         return (
           <AssistantMessageRow
             messageId={message.id}
@@ -272,7 +282,7 @@ export const MessageItem = memo(function MessageItem({
             sourceRecordIds={message.sourceRecordIds}
             segmentId={message.segmentId}
             hookTurn={hookTurn}
-            content={message.content}
+            content={assistantContent}
             author={message.author}
             agentMessage={message.agentMessage}
             isStreaming={message.isStreaming}
@@ -290,6 +300,7 @@ export const MessageItem = memo(function MessageItem({
             onSourceOpen={onSourceOpen}
           />
         );
+      }
       case 'thinking':
         return (
           <ThinkingMessage
@@ -597,6 +608,7 @@ function areMessageItemPropsEqual(
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
   if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
+  if (prev.stripAutofixAnswerJson !== next.stripAutofixAnswerJson) return false;
   if (
     prev.turnSources !== next.turnSources ||
     prev.onSourceOpen !== next.onSourceOpen
@@ -694,6 +706,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
+        prev.parentToolCallId === next.parentToolCallId &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)
       );
     case 'thinking':
