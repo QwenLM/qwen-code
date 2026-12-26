@@ -209,6 +209,7 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
   });
 
@@ -352,6 +353,7 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
 
     act(() => root?.unmount());
@@ -373,6 +375,7 @@ describe('AutofixPrActionButton', () => {
         '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
   });
 
@@ -490,6 +493,7 @@ describe('AutofixPrActionButton', () => {
       prompt: '/autofix-pr https://github.com/acme/widgets/pull/42',
       workspaceCwd: '/repo',
       sessionTitle: 'Watch PR #42',
+      surfaceFailure: true,
     });
   });
 
@@ -574,6 +578,8 @@ describe('AutofixPrActionButton', () => {
           '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
         sessionId: 'sess-current',
         workspaceCwd: '/repo',
+        surfaceFailure: true,
+        failureFallback: 'Could not start /autofix-pr',
       });
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
     });
@@ -637,6 +643,8 @@ describe('AutofixPrActionButton', () => {
           '/autofix-pr https://github.com/acme/widgets/pull/42 --every 10 --no-reply --no-resolve keep api',
         sessionId: 'sess-owner',
         workspaceCwd: '/repo',
+        surfaceFailure: true,
+        failureFallback: 'Could not start /autofix-pr',
       });
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
     });
@@ -701,6 +709,8 @@ describe('AutofixPrActionButton', () => {
           '/autofix-pr https://github.com/acme/widgets/pull/42 --in-place --watch',
         sessionId: 'sess-own',
         workspaceCwd: '/clones/a',
+        surfaceFailure: true,
+        failureFallback: 'Could not start /autofix-pr',
       });
 
       // A session moved to clone-b does not see clone-a's watch as its own.
@@ -1125,5 +1135,41 @@ describe('AutofixPrActionButton', () => {
       expect(freshMark).toHaveBeenCalledWith('github.com/acme/widgets#42');
       expect(freshStarted).toHaveBeenCalledOnce();
     });
+  });
+
+  it('does not call onStarted when start dispatch fails in either start mode', async () => {
+    const onStarted = vi.fn();
+    const startInSession = vi.fn().mockRejectedValue(new Error('session busy'));
+    const startInNewSession = vi
+      .fn()
+      .mockRejectedValue(new Error('session create failed'));
+
+    const ctx1 = makeContext([]);
+    const btn1 = renderButton(
+      { ...ctx1, startInSession },
+      { targetSession: { sessionId: 'sess-1' }, onStarted },
+    );
+    await act(async () => {
+      btn1!.click();
+      await Promise.resolve();
+    });
+    expect(startInSession).toHaveBeenCalledWith(
+      expect.objectContaining({ surfaceFailure: true }),
+    );
+    expect(onStarted).not.toHaveBeenCalled();
+
+    act(() => root?.unmount());
+    root = null;
+
+    const ctx2 = makeContext([]);
+    const btn2 = renderButton({ ...ctx2, startInNewSession }, { onStarted });
+    await act(async () => {
+      btn2!.click();
+      await Promise.resolve();
+    });
+    expect(startInNewSession).toHaveBeenCalledWith(
+      expect.objectContaining({ surfaceFailure: true }),
+    );
+    expect(onStarted).not.toHaveBeenCalled();
   });
 });

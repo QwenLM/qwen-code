@@ -9,6 +9,7 @@ import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+  WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
   WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
@@ -65,6 +66,8 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { SubmitPrReviewDialog } from '../dialogs/SubmitPrReviewDialog';
+import { syncWorkspacePrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
 import {
@@ -80,6 +83,8 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import { PrDiscussionTimeline } from './PrDiscussionTimeline';
+import { PrReviewGuideSection } from './PrReviewGuideSection';
+import type { PrPanelSection } from './pr-link';
 import {
   PrPanelChangesSection,
   PrPanelChecksDetails,
@@ -116,7 +121,7 @@ import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import { parseGitHubPrUrl } from './pr-link';
 import styles from './PrPanelView.module.css';
 
-export type PrPanelSection = 'summary' | 'changes';
+export type { PrPanelSection };
 
 export interface PrPanelMetadata {
   title: string;
@@ -453,6 +458,25 @@ export function PrPanelView({
   const { t, language } = useI18n();
   const [linkCopied, flashLinkCopied] = useCopiedFlash();
 
+  const syncPrHandledInEventInbox = useCallback(
+    (includeMergeReady = false, expectedHeadSha?: string) => {
+      if (!expectedHeadSha) return;
+      const cachedSessions = client
+        ? getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd)
+        : undefined;
+      void syncWorkspacePrHandledInEventInbox({
+        sessions: cachedSessions,
+        workspaceCwd,
+        prUrl,
+        includeMergeReady,
+        expectedHeadSha,
+        client,
+        workspaces: capabilities?.workspaces,
+      });
+    },
+    [capabilities?.workspaces, client, prUrl, workspaceCwd],
+  );
+
   const decisionSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
@@ -460,6 +484,10 @@ export function PrPanelView({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const guideSupported =
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
+    ) === true;
   const viewedFilesSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY,
@@ -469,6 +497,9 @@ export function PrPanelView({
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
     ) === true;
+
+  const [guideMounted, setGuideMounted] = useState(initialSection === 'guide');
+  const [guideRefreshSeq, setGuideRefreshSeq] = useState(0);
 
   const [tickNow, setTickNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -537,6 +568,7 @@ export function PrPanelView({
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
+  const actionExpectedHeadRef = useRef<string | null>(null);
   const pendingViewedMutationsRef = useRef<Map<string, PendingViewedMutation>>(
     new Map(),
   );
@@ -948,7 +980,12 @@ export function PrPanelView({
 
   useEffect(() => {
     setActiveSection(initialSection);
+    setGuideMounted(initialSection === 'guide');
   }, [initialSection, navigationSeq, prNumber, workspaceCwd]);
+
+  useEffect(() => {
+    if (activeSection === 'guide') setGuideMounted(true);
+  }, [activeSection]);
 
   useEffect(() => {
     if (initialFragment?.trim()) setActiveSection('summary');
@@ -1482,6 +1519,9 @@ export function PrPanelView({
     setPendingServerDiffRefresh(true);
     void loadDecision(true);
     void loadDiscussion(true);
+    if (activeSection === 'guide') {
+      setGuideRefreshSeq((n) => n + 1);
+    }
     // Resolving a known mismatch must revalidate files even on Summary: when
     // the branch returns to the same decision head, neither release condition
     // can otherwise become true and submission would stay blocked forever.
@@ -1552,16 +1592,26 @@ export function PrPanelView({
     () => ({
       getMergeInfo: () =>
         getWorkspaceGitHubPrMergeInfo(client, workspaceCwd, prNumber, selector),
-      merge: (_p, opts) =>
-        mergeWorkspaceGitHubPr(client, workspaceCwd, prNumber, opts, selector),
-      enableAutoMerge: (_p, opts) =>
-        enableWorkspaceGitHubPrAutoMerge(
+      merge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return mergeWorkspaceGitHubPr(
           client,
           workspaceCwd,
           prNumber,
           opts,
           selector,
-        ),
+        );
+      },
+      enableAutoMerge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return enableWorkspaceGitHubPrAutoMerge(
+          client,
+          workspaceCwd,
+          prNumber,
+          opts,
+          selector,
+        );
+      },
       disableAutoMerge: () =>
         disableWorkspaceGitHubPrAutoMerge(
           client,
@@ -1587,15 +1637,17 @@ export function PrPanelView({
           prNumber,
           selector,
         ),
-      dismissReview: (_p, reviewId, message) =>
-        dismissWorkspaceGitHubPrReview(
+      dismissReview: (_p, reviewId, message) => {
+        actionExpectedHeadRef.current = decisionHeadShaRef.current;
+        return dismissWorkspaceGitHubPrReview(
           client,
           workspaceCwd,
           prNumber,
           reviewId,
           { message },
           selector,
-        ),
+        );
+      },
     }),
     [client, workspaceCwd, prNumber, selector],
   );
@@ -1645,6 +1697,7 @@ export function PrPanelView({
         { expectedHeadSha },
         selector,
       );
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return t('prDecision.actions.branchUpdated');
     });
   };
@@ -1730,6 +1783,7 @@ export function PrPanelView({
           }),
         };
       }
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return `${t('prDecision.actions.rerunQueued', { count: res.rerunRunIds.length })}${extraMsg}`;
     });
   };
@@ -1860,6 +1914,11 @@ export function PrPanelView({
     });
   }, []);
 
+  const handleOpenGuideFile = useCallback((filePath: string) => {
+    setFileFilterQuery(filePath);
+    setActiveSection('changes');
+  }, []);
+
   return (
     <div className={styles.panel} data-testid="pr-panel-view">
       <div className={styles.toolbar} data-testid="pr-panel-toolbar">
@@ -1877,6 +1936,16 @@ export function PrPanelView({
             onClick={() => setActiveSection('summary')}
           >
             {t('prPanel.tabs.summary')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSection === 'guide'}
+            className={`${styles.segmentBtn} ${activeSection === 'guide' ? styles.segmentBtnActive : ''}`}
+            data-testid="pr-panel-tab-guide"
+            onClick={() => setActiveSection('guide')}
+          >
+            {t('prPanel.tabs.guide')}
           </button>
           <button
             type="button"
@@ -2190,6 +2259,9 @@ export function PrPanelView({
                       decision?.reviewDecision === 'changes_requested'
                     }
                     compact
+                    onStarted={() =>
+                      syncPrHandledInEventInbox(false, decisionHeadSha)
+                    }
                   />
                 )}
               </div>
@@ -2530,6 +2602,21 @@ export function PrPanelView({
           />
         )}
 
+        {guideMounted && (
+          <PrReviewGuideSection
+            workspaceCwd={workspaceCwd}
+            prNumber={prNumber}
+            prUrl={effectivePrUrl}
+            repo={repo}
+            currentHeadSha={decision?.headSha}
+            supported={guideSupported}
+            hidden={activeSection !== 'guide'}
+            refreshSeq={guideRefreshSeq}
+            onOpenFileDiff={handleOpenGuideFile}
+            onAddToChatText={onAddToChatText}
+          />
+        )}
+
         {activeSection === 'changes' && (
           <PrPanelChangesSection
             prNumber={prNumber}
@@ -2593,7 +2680,16 @@ export function PrPanelView({
           headMismatch={effectiveHeadMismatch}
           panelHeadSha={decisionHeadSha}
           onReloadHead={handleRefreshAll}
-          onActionCompleted={(outcome) =>
+          onActionCompleted={(outcome) => {
+            if (
+              outcome.action === 'merged' ||
+              outcome.action === 'auto_merge_enabled'
+            ) {
+              syncPrHandledInEventInbox(
+                true,
+                actionExpectedHeadRef.current ?? undefined,
+              );
+            }
             handleAfterMutation(
               t(
                 outcome.action === 'merged'
@@ -2602,8 +2698,8 @@ export function PrPanelView({
                     ? 'prDecision.actions.autoMergeEnabled'
                     : 'prDecision.actions.autoMergeDisabled',
               ),
-            )
-          }
+            );
+          }}
         />
       )}
 
@@ -2613,13 +2709,17 @@ export function PrPanelView({
           onOpenChange={setDismissDialogOpen}
           pr={dialogPr}
           prActions={dismissHandlers}
-          onDismissed={(outcome) =>
+          onDismissed={(outcome) => {
+            syncPrHandledInEventInbox(
+              false,
+              actionExpectedHeadRef.current ?? undefined,
+            );
             handleAfterMutation(
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,
               }),
-            )
-          }
+            );
+          }}
         />
       )}
     </div>

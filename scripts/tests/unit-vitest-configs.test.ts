@@ -5,7 +5,7 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, matchesGlob, resolve } from 'node:path';
+import { join, matchesGlob, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
@@ -38,7 +38,9 @@ import networkPolicyConfig from '../../packages/network-policy/vitest.config.js'
 import nodeReplConfig from '../../packages/node-repl/vitest.config.js';
 import qwenConfig from '../../packages/qwen/vitest.config.js';
 import sdkTypescriptConfig from '../../packages/sdk-typescript/vitest.config.js';
-import serveConfig from '../../packages/serve/vitest.config.js';
+import serveConfig, {
+  resolveServeWorkspaceAliases,
+} from '../../packages/serve/vitest.config.js';
 import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
@@ -871,5 +873,118 @@ describe('autofix-gate per-file ceiling floor', () => {
         ).toBe(60_000);
       }
     }
+  });
+});
+
+describe('serve built-workspace alias fast path', () => {
+  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const findAlias = (
+    aliases: ReturnType<typeof resolveServeWorkspaceAliases>,
+    specifier: string,
+  ): string | undefined => {
+    for (const entry of aliases) {
+      if (typeof entry.find === 'string') {
+        if (entry.find === specifier) return entry.replacement;
+      } else if (entry.find.test(specifier)) {
+        // Regex entries concatenate `${ROOT}/$1`, which mixes `\` and `/` on
+        // win32 while every expectation below is a resolve() value.
+        return normalize(specifier.replace(entry.find, entry.replacement));
+      }
+    }
+    return undefined;
+  };
+
+  it('defaults to source aliases even when CI=true without QWEN_CI_USE_BUILT_CORE=1', () => {
+    const aliases = resolveServeWorkspaceAliases({
+      env: { CI: 'true' },
+      existsSync: () => true,
+    });
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/index.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core/omni')).toBe(
+      resolve(repoRoot, 'packages/core/src/omni/index.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core/storage')).toBe(
+      resolve(repoRoot, 'packages/core/src/config/storage.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
+      resolve(repoRoot, 'packages/acp-bridge/src/channel/spawnChannel.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/settings/config/settings.js')).toBe(
+      resolve(repoRoot, 'packages/settings/src/config/settings.js'),
+    );
+  });
+
+  it('resolves built dist JS targets when QWEN_CI_USE_BUILT_CORE=1 and dist exists', () => {
+    const aliases = resolveServeWorkspaceAliases({
+      env: { QWEN_CI_USE_BUILT_CORE: '1' },
+      existsSync: () => true,
+    });
+    const corePkg = JSON.parse(
+      readFileSync(join(repoRoot, 'packages/core/package.json'), 'utf8'),
+    ) as { exports: Record<string, string | { import?: string }> };
+
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/dist/index.js'),
+    );
+    for (const [subpath, entry] of Object.entries(corePkg.exports)) {
+      if (
+        subpath === '.' ||
+        subpath === './package.json' ||
+        subpath === './board' ||
+        subpath.includes('*')
+      )
+        continue;
+      const target = typeof entry === 'string' ? entry : entry.import;
+      if (!target) continue;
+      const specifier = `@qwen-code/qwen-code-core/${subpath.slice(2)}`;
+      expect(findAlias(aliases, specifier), specifier).toBe(
+        resolve(repoRoot, 'packages/core', target),
+      );
+    }
+    expect(
+      findAlias(aliases, '@qwen-code/qwen-code-core/atomicFileWrite'),
+    ).toBe(
+      findAlias(aliases, '@qwen-code/qwen-code-core/utils/atomicFileWrite.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core/noFollowOpen')).toBe(
+      findAlias(aliases, '@qwen-code/qwen-code-core/utils/no-follow-open.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
+      resolve(repoRoot, 'packages/acp-bridge/dist/channel/spawnChannel.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/settings/config/settings.js')).toBe(
+      resolve(repoRoot, 'packages/settings/dist/config/settings.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-protocol/child/methods.js')).toBe(
+      resolve(repoRoot, 'packages/acp-protocol/dist/child/methods.js'),
+    );
+    expect(findAlias(aliases, '@qwen-code/network-policy')).toBe(
+      resolve(repoRoot, 'packages/network-policy/dist/index.js'),
+    );
+    const inline = (
+      serveConfig as { test?: { server?: { deps?: { inline?: unknown[] } } } }
+    ).test?.server?.deps?.inline;
+    expect(
+      inline?.some(
+        (pattern) =>
+          pattern instanceof RegExp &&
+          pattern.test('@qwen-code/qwen-code-core/config/storage.js'),
+      ),
+    ).toBe(true);
+  });
+
+  it('falls back to source aliases when QWEN_CI_USE_BUILT_CORE=1 but dist is absent', () => {
+    const aliases = resolveServeWorkspaceAliases({
+      env: { QWEN_CI_USE_BUILT_CORE: '1' },
+      existsSync: () => false,
+    });
+    expect(findAlias(aliases, '@qwen-code/qwen-code-core')).toBe(
+      resolve(repoRoot, 'packages/core/index.ts'),
+    );
+    expect(findAlias(aliases, '@qwen-code/acp-bridge/spawnChannel')).toBe(
+      resolve(repoRoot, 'packages/acp-bridge/src/channel/spawnChannel.ts'),
+    );
   });
 });

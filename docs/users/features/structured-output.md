@@ -187,6 +187,10 @@ The session ends on the first valid call. Until then:
   `structured_output`.** Exit code `1`. The error message includes
   the turn count and a truncated preview of the model's output so
   you can see what it actually said.
+- **The foreground answer remains truncated after recovery.** Exit code `1`.
+  The error is `Response truncated due to token limits.` Text mode leaves
+  stdout empty. JSON and stream-JSON emit `error_during_execution` without
+  a structured payload.
 - **Run reaches `maxSessionTurns`.** Exit code `53`. Standard
   "Reached max session turns" exit, plus a `--json-schema`-specific
   hint that points at the three common stuck-run causes: model never
