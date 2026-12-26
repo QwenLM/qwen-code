@@ -92,13 +92,27 @@ export function isLegacyChatsDirPath(filePath: string): boolean {
   return /(?:^|[/\\])chats(?:[/\\]archive)?[/\\][^/\\]+$/.test(filePath);
 }
 
-export function isRegularTranscriptFileSync(filePath: string): boolean {
+export function statRegularTranscriptFileSync(
+  filePath: string,
+): fs.Stats | undefined {
   try {
     const stats = fs.lstatSync(filePath);
-    return stats.isFile() && !stats.isSymbolicLink();
+    if (
+      !stats ||
+      typeof stats.isFile !== 'function' ||
+      !stats.isFile() ||
+      (typeof stats.isSymbolicLink === 'function' && stats.isSymbolicLink())
+    ) {
+      return undefined;
+    }
+    return stats;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+export function isRegularTranscriptFileSync(filePath: string): boolean {
+  return statRegularTranscriptFileSync(filePath) !== undefined;
 }
 
 /**
@@ -131,23 +145,6 @@ export function resolveTranscriptPathForStateSync(
     filePath: legacyPath,
     isHarnessLocation: false,
   };
-}
-
-/**
- * Resolves the active transcript path, preferring a new-format Harness file
- * under `projects/<harnessBucket>/<id>.jsonl` when it exists over the legacy
- * `projects/<legacyBucket>/chats/<id>.jsonl`.
- */
-export function resolveActiveTranscriptPathSync(
-  chatsDir: string,
-  harnessProjectDir: string,
-  sessionId: string,
-): { readonly filePath: string; readonly isHarnessLocation: boolean } {
-  return resolveTranscriptPathForStateSync(
-    chatsDir,
-    harnessProjectDir,
-    sessionId,
-  );
 }
 
 export function sniffTranscriptFileFormatSync(

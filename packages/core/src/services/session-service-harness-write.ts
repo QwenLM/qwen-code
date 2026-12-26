@@ -106,6 +106,83 @@ export async function acquireSessionArchiveWriteLocks(
   };
 }
 
+export function selectPrimaryMaintainableIdentity(
+  snapshot: MaintainableSnapshot,
+  resolvePreferredPath: (state: SessionArchiveState) => string,
+): MaintainableFileIdentity | undefined {
+  if (!snapshot.location || snapshot.location === 'conflict') {
+    return undefined;
+  }
+  if (snapshot.identities.length === 1) {
+    return snapshot.identities[0];
+  }
+  if (
+    snapshot.identities.length === 0 ||
+    snapshot.identities.some((identity) => identity.state !== snapshot.location)
+  ) {
+    return undefined;
+  }
+  const preferredPath = resolvePreferredPath(snapshot.location);
+  return (
+    snapshot.identities.find(
+      (identity) => identity.filePath === preferredPath,
+    ) ?? snapshot.identities[0]
+  );
+}
+
+export function planStateTransition(
+  identities: readonly MaintainableFileIdentity[],
+  direction: 'archive' | 'unarchive',
+  targetPathFor: (
+    identity: MaintainableFileIdentity,
+    targetState: SessionArchiveState,
+  ) => string,
+): {
+  sourceIdentities: MaintainableFileIdentity[];
+  moves: Array<{ sourcePath: string; targetPath: string }>;
+  removals: string[];
+} {
+  const sourceState: SessionArchiveState =
+    direction === 'archive' ? 'active' : 'archived';
+  const targetState: SessionArchiveState =
+    direction === 'archive' ? 'archived' : 'active';
+  const targetFormats = new Set(
+    identities
+      .filter((identity) => identity.state === targetState)
+      .map((identity) => Boolean(identity.isHarness)),
+  );
+  const sourceIdentities: MaintainableFileIdentity[] = [];
+  const moves: Array<{ sourcePath: string; targetPath: string }> = [];
+  const removals: string[] = [];
+  for (const identity of identities) {
+    if (identity.state !== sourceState) continue;
+    sourceIdentities.push(identity);
+    if (targetFormats.has(Boolean(identity.isHarness))) {
+      removals.push(identity.filePath);
+    } else {
+      const targetPath = targetPathFor(identity, targetState);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      moves.push({ sourcePath: identity.filePath, targetPath });
+    }
+  }
+  return { sourceIdentities, moves, removals };
+}
+
+export function applyConflictIdentityResolution(
+  plan: Readonly<{
+    moves: ReadonlyArray<{ sourcePath: string; targetPath: string }>;
+    removals: readonly string[];
+  }>,
+  removeFileIfExists: (filePath: string) => void,
+): void {
+  if (plan.moves.length > 0) {
+    renameFilesWithRollback(plan.moves);
+  }
+  for (const filePath of plan.removals) {
+    removeFileIfExists(filePath);
+  }
+}
+
 export function renameFilesWithRollback(
   moves: ReadonlyArray<{ sourcePath: string; targetPath: string }>,
 ): void {
@@ -487,7 +564,9 @@ export async function findTitlesByPrefixInStateWithHarness(params: {
     throw error;
   }
 
-  let filesProcessed = harnessTitles.processed;
+  // Scope `maxFiles` per directory so a large Harness dir cannot starve legacy
+  // title collision checks.
+  let filesProcessed = 0;
   for (const name of fileNames) {
     if (!pattern.test(name)) continue;
     const sessionId = name.slice(0, -'.jsonl'.length);

@@ -24,6 +24,7 @@ import {
   clearPersistedSessionListCacheForTest,
   invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
+  peekFreshPersistedSessionListVersions,
   reconcileWorkspaceSessionListCache,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -321,7 +322,7 @@ describe('serve lifecycle (archive, unarchive, rename, delete, search) for Harne
     expect(afterRefresh.sessions).toEqual([]);
   });
 
-  it('invalidates warm list cache on reconcileWorkspaceSessionListCache when chats/ is unchanged', async () => {
+  it('refreshes warm list cache after Harness rename even when chats/ is unchanged and reconcileWorkspaceSessionListCache is called', async () => {
     const id = '33333333-cccc-4333-8333-333333333333';
     const service = new SessionService(workspaceCwd, { runtimeBaseDir });
     const chatsDir = service.getChatsDirForArchiveState('active');
@@ -355,5 +356,118 @@ describe('serve lifecycle (archive, unarchive, rename, delete, search) for Harne
     );
     expect(refreshed.sessions).toHaveLength(1);
     expect(refreshed.sessions[0]?.displayName).toBe('After Reconcile Title');
+  });
+
+  it('deletes an archived Harness session directly without unarchiving', async () => {
+    const id = '44444444-dddd-4444-8444-444444444444';
+    const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+    const coordinator = new SessionArchiveCoordinator();
+    writeHarnessTranscript(
+      harnessDir,
+      id,
+      workspaceCwd,
+      'Delete while archived',
+    );
+
+    expect(
+      (
+        await archiveDaemonSessions({
+          sessionIds: [id],
+          service,
+          bridge: makeColdBridge(),
+          coordinator,
+        })
+      ).archived,
+    ).toEqual([id]);
+
+    const archivedChatsDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedChatsDir, { recursive: true });
+    const archivedPrSidecar = path.join(archivedChatsDir, `${id}.pr.json`);
+    fs.writeFileSync(archivedPrSidecar, JSON.stringify({ prs: [] }));
+    const archivedHarnessPath = path.join(harnessDir, 'archive', `${id}.jsonl`);
+    expect(fs.existsSync(archivedHarnessPath)).toBe(true);
+
+    const deleteRes = await deleteDaemonSessions({
+      sessionIds: [id],
+      service,
+      bridge: makeColdBridge(),
+      coordinator,
+      runtimeWorkspaceCwd: workspaceCwd,
+    });
+    expect(deleteRes.removed).toEqual([id]);
+    expect(deleteRes.errors).toEqual([]);
+    expect(fs.existsSync(archivedHarnessPath)).toBe(false);
+    expect(fs.existsSync(archivedPrSidecar)).toBe(false);
+
+    const archivedAfter = await listWorkspaceSessionsForResponse(
+      undefined,
+      workspaceCwd,
+      { view: 'organized', archiveState: 'archived' },
+      { runtimeBaseDir },
+    );
+    expect(archivedAfter.sessions).toEqual([]);
+  });
+
+  it('detects out-of-band archived Harness mutations via harness dir stamp without explicit cache invalidation', async () => {
+    const id = '55555555-eeee-4555-8555-555555555555';
+    const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+    const coordinator = new SessionArchiveCoordinator();
+    const archivedChatsDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedChatsDir, { recursive: true });
+    writeHarnessTranscript(harnessDir, id, workspaceCwd, 'Archived stamp init');
+
+    expect(
+      (
+        await archiveDaemonSessions({
+          sessionIds: [id],
+          service,
+          bridge: makeColdBridge(),
+          coordinator,
+        })
+      ).archived,
+    ).toEqual([id]);
+
+    const initial = await listWorkspaceSessionsForResponse(
+      undefined,
+      workspaceCwd,
+      { view: 'organized', archiveState: 'archived' },
+      { runtimeBaseDir },
+    );
+    expect(initial.sessions).toHaveLength(1);
+    expect(initial.sessions[0]?.displayName).toBe('Archived stamp init');
+
+    // Mutate the archived Harness transcript directly on disk without calling
+    // invalidateWorkspaceSessionListCache.
+    const archivedHarnessPath = path.join(harnessDir, 'archive', `${id}.jsonl`);
+    fs.appendFileSync(
+      archivedHarnessPath,
+      JSON.stringify({
+        type: 'custom-title',
+        sessionId: id,
+        customTitle: 'Mutated Archived Title',
+        titleSource: 'manual',
+      }) + '\n',
+    );
+    const future = new Date(Date.now() + 2_000);
+    fs.utimesSync(archivedHarnessPath, future, future);
+
+    const freshVersion = await peekFreshPersistedSessionListVersions(
+      {
+        runtimeBaseDir,
+        workspaceCwd,
+        archiveState: 'archived',
+      },
+      archivedChatsDir,
+    );
+    expect(freshVersion).toBeUndefined();
+
+    const refreshed = await listWorkspaceSessionsForResponse(
+      undefined,
+      workspaceCwd,
+      { view: 'organized', archiveState: 'archived' },
+      { runtimeBaseDir },
+    );
+    expect(refreshed.sessions).toHaveLength(1);
+    expect(refreshed.sessions[0]?.displayName).toBe('Mutated Archived Title');
   });
 });

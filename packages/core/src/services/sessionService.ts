@@ -4137,10 +4137,13 @@ export class SessionService {
     if (!physical.location || (forMove && physical.location !== 'active')) {
       return undefined;
     }
-    if (physical.location === 'conflict' || physical.identities.length !== 1) {
+    const identity = harnessWrite.selectPrimaryMaintainableIdentity(
+      physical,
+      (state) => this.resolveReadSessionFilePath(sessionId, state).filePath,
+    );
+    if (!identity) {
       throw new SessionTranscriptChangedError();
     }
-    const identity = physical.identities[0];
     const maxBytes = SESSION_TRANSCRIPT_MAX_INDEX_BYTES;
     if (identity.size > maxBytes) {
       throw new SessionTranscriptTooLargeError(
@@ -4256,14 +4259,13 @@ export class SessionService {
     } catch {
       return undefined;
     }
-    if (
-      !physical.location ||
-      physical.location === 'conflict' ||
-      physical.identities.length !== 1
-    ) {
+    const identity = harnessWrite.selectPrimaryMaintainableIdentity(
+      physical,
+      (state) => this.resolveReadSessionFilePath(sessionId, state).filePath,
+    );
+    if (!identity) {
       return undefined;
     }
-    const identity = physical.identities[0]!;
     if (
       identity.size <= 0 ||
       identity.size > SESSION_TRANSCRIPT_MAX_INDEX_BYTES
@@ -5353,6 +5355,21 @@ export class SessionService {
     }
   }
 
+  private planStateTransition(
+    sessionId: string,
+    snapshot: MaintainableSessionSnapshot,
+    direction: 'archive' | 'unarchive',
+  ) {
+    return harnessWrite.planStateTransition(
+      snapshot.identities,
+      direction,
+      (id, targetState) =>
+        id.isHarness
+          ? this.getHarnessSessionFilePath(sessionId, targetState)
+          : this.getSessionFilePath(sessionId, targetState),
+    );
+  }
+
   private acquireArchiveWriteLocksForSession(sessionId: string) {
     return harnessWrite.acquireSessionArchiveWriteLocks(
       this.getSessionFilePath(sessionId, 'active'),
@@ -5409,17 +5426,15 @@ export class SessionService {
           if (!options.resolveConflicts) {
             throw new Error(`Session archive conflict: ${sessionId}`);
           }
-          const activeIdentities = snapshot.identities.filter(
-            (identity) => identity.state === 'active',
-          );
+          const plan = this.planStateTransition(sessionId, snapshot, 'archive');
           await options.assertStorageUnchanged?.();
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
-          lock.advanceGeneration(activeIdentities);
-          for (const active of activeIdentities) {
-            this.removeFileIfExists(active.filePath);
-          }
+          lock.advanceGeneration(plan.sourceIdentities);
+          harnessWrite.applyConflictIdentityResolution(plan, (p) =>
+            this.removeFileIfExists(p),
+          );
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
             options.assertCleanupOwned?.();
@@ -5482,25 +5497,14 @@ export class SessionService {
           continue;
         }
 
-        const activeIdentities = snapshot.identities.filter(
-          (identity) => identity.state === 'active',
-        );
-        const moves = activeIdentities.map((identity) => ({
-          sourcePath: identity.filePath,
-          targetPath: identity.isHarness
-            ? this.getHarnessSessionFilePath(sessionId, 'archived')
-            : this.getSessionFilePath(sessionId, 'archived'),
-        }));
-        for (const { targetPath } of moves) {
-          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        }
+        const plan = this.planStateTransition(sessionId, snapshot, 'archive');
         await options.assertStorageUnchanged?.();
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
         lock.assertHeld();
-        lock.advanceGeneration(activeIdentities);
+        lock.advanceGeneration(plan.sourceIdentities);
         try {
-          harnessWrite.renameFilesWithRollback(moves);
+          harnessWrite.renameFilesWithRollback(plan.moves);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         } catch (error) {
           throw this.sessionFileMoveError('archive', error);
@@ -6091,17 +6095,19 @@ export class SessionService {
           if (!options.resolveConflicts) {
             throw new Error(`Session archive conflict: ${sessionId}`);
           }
-          const archivedIdentities = snapshot.identities.filter(
-            (identity) => identity.state === 'archived',
+          const plan = this.planStateTransition(
+            sessionId,
+            snapshot,
+            'unarchive',
           );
           await options.assertStorageUnchanged?.();
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
           lock.assertHeld();
-          lock.advanceGeneration(archivedIdentities);
-          for (const archived of archivedIdentities) {
-            this.removeFileIfExists(archived.filePath);
-          }
+          lock.advanceGeneration(plan.sourceIdentities);
+          harnessWrite.applyConflictIdentityResolution(plan, (p) =>
+            this.removeFileIfExists(p),
+          );
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
             options.assertCleanupOwned?.();
@@ -6164,26 +6170,11 @@ export class SessionService {
           continue;
         }
 
-        const archivedIdentities = snapshot.identities.filter(
-          (identity) => identity.state === 'archived',
-        );
-        const moves = archivedIdentities.map((identity) => ({
-          sourcePath: identity.filePath,
-          targetPath: identity.isHarness
-            ? this.getHarnessSessionFilePath(sessionId, 'active')
-            : this.getSessionFilePath(sessionId, 'active'),
-        }));
-        for (const { targetPath } of moves) {
-          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-        }
-        const resolvedArchived = this.resolveReadSessionFilePath(
-          sessionId,
-          'archived',
-        );
-        const primaryArchived =
-          archivedIdentities.find(
-            (identity) => identity.filePath === resolvedArchived.filePath,
-          ) ?? archivedIdentities[0]!;
+        const plan = this.planStateTransition(sessionId, snapshot, 'unarchive');
+        const primaryArchived = harnessWrite.selectPrimaryMaintainableIdentity(
+          snapshot,
+          (state) => this.resolveReadSessionFilePath(sessionId, state).filePath,
+        )!;
         // Resolve the title before the final validation. From here through
         // rename the only permitted transcript change is our own title append.
         const writeTitle = await this.prepareUnarchiveTitle(
@@ -6200,9 +6191,9 @@ export class SessionService {
           options.assertCanMutate?.();
           lock.assertHeld();
         }
-        lock.advanceGeneration(archivedIdentities);
+        lock.advanceGeneration(plan.sourceIdentities);
         try {
-          harnessWrite.renameFilesWithRollback(moves);
+          harnessWrite.renameFilesWithRollback(plan.moves);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
         } catch (error) {
           throw this.sessionFileMoveError('unarchive', error);
@@ -7158,7 +7149,7 @@ export class SessionService {
     // body is otherwise the dominant alloc cost when many candidates exist.
     const tailBuffer = Buffer.alloc(LITE_READ_BUF_SIZE);
 
-    let filesProcessed = harnessResult.processed;
+    let filesProcessed = 0;
     for (const file of files) {
       reference?.signal.throwIfAborted();
       if (filesProcessed >= MAX_FILES_TO_PROCESS) break;

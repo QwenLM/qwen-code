@@ -479,7 +479,6 @@ export async function searchHarnessSessionFileForQuery(
     const harness = await readHarnessTranscriptFullAsync(filePath, {
       fallbackSessionId: expectedSessionId,
       maxBytes: MAX_HARNESS_SEARCH_BYTES,
-      maxLineBytes: MAX_SEARCH_LINE_BYTES,
       signal,
     });
     signal?.throwIfAborted();
@@ -1693,43 +1692,58 @@ export async function searchSessionContentInDir(options: {
         );
       sortRanked(combined);
 
-      harnessCandidates.sort(
-        (a, b) =>
-          b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-      );
-      const boundedHarness = harnessCandidates.slice(0, effectiveMaxFiles);
-      for (const [index, file] of boundedHarness.entries()) {
-        signal?.throwIfAborted();
-        if (
-          combined.length >= maxResults &&
-          combined[maxResults - 1]!.mtime > file.mtime
-        ) {
-          break;
+      const kthDistinctMtime = (
+        list: RankedHit[],
+        k: number,
+      ): number | undefined => {
+        const seen = new Set<string>();
+        for (const entry of list) {
+          const lower = entry.hit.sessionId.toLowerCase();
+          if (seen.has(lower)) continue;
+          seen.add(lower);
+          if (seen.size === k) return entry.mtime;
         }
-        if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          signal?.throwIfAborted();
-        }
-        const expectedSessionId = file.name.slice(0, -'.jsonl'.length);
-        const hit = await searchHarnessSessionFileForQuery(
-          file.filePath,
-          expectedSessionId,
-          lowerQuery,
-          belongsToProject,
-          signal,
+        return undefined;
+      };
+
+      if (!result.timedOut) {
+        harnessCandidates.sort(
+          (a, b) =>
+            b.mtime - a.mtime ||
+            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
         );
-        if (
-          hit &&
-          (!searchOptions.includeSession ||
-            (await searchOptions.includeSession(hit.sessionId, file.name)))
-        ) {
-          combined.push({
-            hit,
-            mtime: file.mtime,
-            name: file.name,
-            isHarness: true,
-          });
-          sortRanked(combined);
+        const boundedHarness = harnessCandidates.slice(0, effectiveMaxFiles);
+        for (const [index, file] of boundedHarness.entries()) {
+          signal?.throwIfAborted();
+          const cutoffMtime = kthDistinctMtime(combined, maxResults);
+          if (cutoffMtime !== undefined && cutoffMtime > file.mtime) {
+            break;
+          }
+          if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            signal?.throwIfAborted();
+          }
+          const expectedSessionId = file.name.slice(0, -'.jsonl'.length);
+          const hit = await searchHarnessSessionFileForQuery(
+            file.filePath,
+            expectedSessionId,
+            lowerQuery,
+            belongsToProject,
+            signal,
+          );
+          if (
+            hit &&
+            (!searchOptions.includeSession ||
+              (await searchOptions.includeSession(hit.sessionId, file.name)))
+          ) {
+            combined.push({
+              hit,
+              mtime: file.mtime,
+              name: file.name,
+              isHarness: true,
+            });
+            sortRanked(combined);
+          }
         }
       }
 

@@ -37,6 +37,7 @@ import {
   readHarnessTranscriptMetaAsync,
   readHarnessTranscriptMetaSync,
   resolveTranscriptPathForStateSync,
+  statRegularTranscriptFileSync,
 } from './harness-transcript-io.js';
 
 export {
@@ -202,16 +203,6 @@ export async function readHarnessHead(
   const harnessPath = harnessSessionPath(host, sessionId, state);
   if (!isRegularTranscriptFileSync(harnessPath)) return undefined;
   return (await readProjectHead(host, sessionId, harnessPath)).record;
-}
-
-export async function readActiveHarnessHead(
-  host: Pick<
-    HarnessServiceHost,
-    'runtimeBaseDir' | 'projectRoot' | 'belongsToProject'
-  >,
-  sessionId: string,
-): Promise<ChatRecord | undefined> {
-  return readHarnessHead(host, sessionId, 'active');
 }
 
 export async function isReadableCreationMeta(
@@ -778,23 +769,6 @@ function isRealDirectorySync(dirPath: string): boolean {
   }
 }
 
-function isRealRegularFileSync(filePath: string): fs.Stats | undefined {
-  try {
-    const st = fs.lstatSync(filePath);
-    if (
-      !st ||
-      typeof st.isFile !== 'function' ||
-      !st.isFile() ||
-      (typeof st.isSymbolicLink === 'function' && st.isSymbolicLink())
-    ) {
-      return undefined;
-    }
-    return st;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function collectTitlesByPrefix(
   host: Pick<HarnessServiceHost, 'belongsToProject' | 'truncatePrompt'>,
   harnessDir: string,
@@ -821,7 +795,7 @@ export async function collectTitlesByPrefix(
     if (processed >= maxFiles) break;
     processed++;
     const filePath = path.join(harnessDir, name);
-    if (!isRealRegularFileSync(filePath)) continue;
+    if (!statRegularTranscriptFileSync(filePath)) continue;
     const meta = await readHarnessTranscriptMetaAsync(filePath);
     const expectedId = name.slice(0, -'.jsonl'.length).toLowerCase();
     if (
@@ -873,7 +847,7 @@ export async function findHarnessSessionsByTitle(
   for (const name of fileNames) {
     if (!pattern.test(name)) continue;
     const filePath = path.join(harnessDir, name);
-    const stats = isRealRegularFileSync(filePath);
+    const stats = statRegularTranscriptFileSync(filePath);
     if (!stats) continue;
     files.push({ name, mtime: stats.mtimeMs, filePath });
   }
@@ -951,7 +925,7 @@ export async function countHarnessSessionsInDir(
     processed++;
     const filePath = path.join(harnessDir, name);
     try {
-      if (!isRealRegularFileSync(filePath)) continue;
+      if (!statRegularTranscriptFileSync(filePath)) continue;
       const meta = await readHarnessTranscriptMetaAsync(filePath);
       const expectedId = name.slice(0, -'.jsonl'.length).toLowerCase();
       if (
