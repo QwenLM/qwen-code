@@ -53,8 +53,8 @@ Keep `AgentMessageProjection` within its `ClassSizeRatchetTest` ceiling (819 lin
 
 #### Page 1 (`cursor == null`)
 
-- Validates session existence (`requireSession`) and `limit` (`1..100`).
-- Reads `ma_event_stream` (`covered_sequence`, `projection_version`, `last_sequence`, `replay_floor_sequence`) together with the active `turn_id` (the newest `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')` among the Session's 20 most recent Turns, the same window `findActiveTurnId` searches; `idx_ma_turn_session_created` has no status column, so an unbounded search would scan an idle Session's whole Turn history) and an H2-safe `ma_public_event` snapshot fence inside the `REPEATABLE_READ` transaction.
+- Validates session existence and `limit` (`1..100`). For H2 history pages the session lookup opens `ma_message`, `ma_resource`, `ma_public_event`, and `ma_turn` with always-false left joins inside the same `REPEATABLE_READ` transaction (see [the snapshot design](2026-12-25-managed-message-page-snapshot.md)).
+- Reads `ma_event_stream` (`covered_sequence`, `projection_version`, `last_sequence`, `replay_floor_sequence`) together with the active `turn_id` (the newest `ma_turn.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')` among the Session's 20 most recent Turns, the same window `findActiveTurnId` searches; `idx_ma_turn_session_created` has no status column, so an unbounded search would scan an idle Session's whole Turn history).
 - If `covered < replay_floor_sequence`, throws retryable `503 message_projection_pending`.
 - Does **not** reject `covered < last_sequence`.
 - When `covered < last_sequence`, performs one bounded lightweight scan of `(covered, last]` (`SELECT event_type, turn_id FROM ma_public_event ... LIMIT 257`, no `data_json` reads) using `uk_ma_public_event_business_key` to populate `UnprojectedTail`. When `covered == last`, skips the query and returns `UnprojectedTail.EMPTY`.
@@ -100,7 +100,7 @@ Update `deliverSessionLoad` and `loadItemsPage` to use `sessions.listPublicItems
 
 ## Constraints & Risks
 
-- **H2 vs MySQL `REPEATABLE_READ`**: MySQL InnoDB snapshots all tables on the first `SELECT`; H2 snapshots each table at first access. The handoff progress query includes `ma_turn` and an always-false `ma_public_event` predicate (mirroring `MessagePageCandidates`'s `ma_resource` fence) so H2 opens consistent snapshots across tables. Real MySQL 8.4 integration tests verify actual InnoDB behavior and query plans.
+- **H2 vs MySQL `REPEATABLE_READ`**: MySQL InnoDB snapshots all tables on the first `SELECT`; H2 snapshots each table at first access. The shared history-page session lookup opens `ma_message`, `ma_resource`, `ma_public_event`, and `ma_turn` with always-false left joins on H2 so every later read in the transaction sees one cut (see [the snapshot design](2026-12-25-managed-message-page-snapshot.md)). Real MySQL 8.4 integration tests verify actual InnoDB behavior and query plans.
 - **Bounded rewind limit (`1024` events)**: If >1024 events materialize between two consecutive pages of one load, Page $k$ fails closed with `409 message_projection_changed` instead of performing unbounded work.
 - **A `409` after Page 1 does not restart the load cleanly**: once ACP `session/load` has sent frames, any error ends the control stream (the existing mid-load failure path). On reconnect, `session/load` runs again from a new Page 1 cut and skips the frame offsets already delivered, so the items in those frames keep their older state. Any mid-load interruption already behaves this way; the handoff keeps its own `409` rare (a gap, a reconciliation, or more than 1024 events between two pages of one load) rather than making the resume exact.
 - **Class-size ratchet**: `AgentMessageProjection` shares page selection and row fetch with the handoff reader through `MessagePageCandidates`, lowering its ceiling from 819 to 797 lines; new handoff logic lives in `MessageHandoffReader` / `MessageHandoffRewind`.
