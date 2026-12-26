@@ -63,6 +63,8 @@
 
 ### 目录同步与轻量刷新
 
+守护进程按 PR 编号和规范化 URL 匹配目录中的绑定。只要任一列表中有多个仓库使用同一编号，各个 PR 就分别保留自己的状态、活动和关联议题。发生一对一改绑时，工作区目录沿用持久化 URL，独立会话详情沿用内存中的 URL。目录的 sidecar 达到上限后，仍不追加仅存在于内存的绑定。
+
 `SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`，**提交序号优先**排序：保留页即使最近一次刷新失败或被在途刷新标为 `stale` 仍是 last-known-good，健康态与 `updatedAt` 只在同序号内兜底决胜）与工作区页提交订阅（`subscribeWorkspacePages`，排除 `applyLiveState` 心跳，其节奏由可配置的 `SESSION_LIVE_STATE_POLL_MS` 决定——默认 5 秒、下限 1 秒，与 daemon 在 `/capabilities` 上公布的默认值/下限一致），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
 
 1. **首帧同步预读（workspace 会话）**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，让移动端按钮和刚折叠的桌面侧栏零延迟呈现 PR 状态。
