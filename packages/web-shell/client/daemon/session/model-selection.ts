@@ -24,11 +24,21 @@ export function readModelBoundary(
   previous?: DaemonConnectionState['modelBoundary'],
 ): DaemonConnectionState['modelBoundary'] {
   if (!value || typeof value !== 'object') return undefined;
-  const { revision, id, modelId, epoch } = value as Record<string, unknown>;
+  const record = value as Record<string, unknown>;
+  const { revision, id, modelId, epoch } = record;
   if (
     typeof revision !== 'number' ||
     !Number.isInteger(revision) ||
     revision < 0
+  )
+    return undefined;
+  if (
+    (record['id'] !== undefined &&
+      (typeof id !== 'string' || id.length === 0)) ||
+    (record['modelId'] !== undefined &&
+      (typeof modelId !== 'string' || modelId.length === 0)) ||
+    (record['epoch'] !== undefined &&
+      (typeof epoch !== 'string' || epoch.length === 0))
   )
     return undefined;
   if (

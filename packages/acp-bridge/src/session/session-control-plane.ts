@@ -5154,7 +5154,7 @@ export function createSessionControlPlane(
         drainQuarantinedChannelFor(entry);
       },
       opts.onCreateCurrentSessionScheduledTask,
-      async (sessionId, turn, afterPromptId) => {
+      async (sessionId, turn, afterPromptId, admissionSignal) => {
         const entry = byId.get(sessionId);
         if (
           !entry ||
@@ -5173,7 +5173,12 @@ export function createSessionControlPlane(
           return false;
         if (preceding && preceding.promptId === afterPromptId)
           await preceding.promise;
-        await entry.modelBoundary.waitForApplying();
+        try {
+          await entry.modelBoundary.waitForApplying(admissionSignal);
+        } catch {
+          return false;
+        }
+        if (admissionSignal?.aborted) return false;
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||

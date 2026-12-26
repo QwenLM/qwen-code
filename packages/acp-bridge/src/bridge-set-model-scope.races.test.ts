@@ -349,12 +349,11 @@ describe('bridge session/set_model turn-boundary races', () => {
       finishFirst();
       await first;
       await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-      // Let the second prompt block on the applying switch until its deadline.
-      await new Promise((resolve) => setTimeout(resolve, 260));
-      releaseApply();
+      // The prompt's deadline rejects it while the applying switch is held.
       await expect(second).rejects.toMatchObject({
         name: 'PromptDeadlineExceededError',
       });
+      releaseApply();
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(handle.agent.promptCalls).toHaveLength(1);
     } finally {
@@ -1463,6 +1462,60 @@ describe('bridge session/set_model turn-boundary races', () => {
       boundary.settleSwitch(owner, held, true);
       await waiting;
       expect(settled).toBe(true);
+    });
+
+    it('keeps waiting for a guarded switch after its held intent is cancelled', async () => {
+      const boundary = new ModelTurnBoundary();
+      const owner = {
+        sessionId: 'session-1',
+        events: { publish: vi.fn() },
+        promptActive: true,
+      } as unknown as ModelTurnBoundaryOwner;
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        async () => ({}),
+      );
+      const held = boundary.prepareSwitch(owner, true);
+      let settled = false;
+      const waiting = boundary.waitForApplying().then(() => {
+        settled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(settled).toBe(false);
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: '',
+          _meta: { cancelPendingModel: held?.id },
+        },
+        async () => ({}),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(settled).toBe(false);
+      boundary.settleSwitch(owner, held, true);
+      await waiting;
+      expect(settled).toBe(true);
+    });
+
+    it('rejects waitForApplying as soon as its abort signal fires', async () => {
+      const boundary = new ModelTurnBoundary();
+      const owner = {
+        sessionId: 'session-1',
+        events: { publish: vi.fn() },
+        promptActive: true,
+      } as unknown as ModelTurnBoundaryOwner;
+      const held = boundary.prepareSwitch(owner, true);
+      const controller = new AbortController();
+      const waiting = boundary.waitForApplying(controller.signal);
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+      boundary.settleSwitch(owner, held, true);
     });
   });
 });

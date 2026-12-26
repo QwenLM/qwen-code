@@ -2265,12 +2265,20 @@ describe('model turn boundary mapping', () => {
         modelId: 'beta',
       },
     };
-    for (const revision of [-1, 1.5, '3']) {
+    for (const data of [
+      { sessionId: 'session-1', revision: -1, epoch: 'e1' },
+      { sessionId: 'session-1', revision: 1.5, epoch: 'e1' },
+      { sessionId: 'session-1', revision: '3', epoch: 'e1' },
+      { sessionId: 'session-1', revision: 4, epoch: 123 },
+      { sessionId: 'session-1', revision: 4, epoch: 'e1', id: '' },
+      { sessionId: 'session-1', revision: 4, epoch: 'e1', id: 7 },
+      { sessionId: 'session-1', revision: 4, epoch: 'e1', modelId: '' },
+    ]) {
       const next = applyEvent(base, {
         v: 1,
         type: 'model_pending_changed',
-        data: { sessionId: 'session-1', revision, epoch: 'e1' },
-      } as DaemonEvent);
+        data,
+      } as unknown as DaemonEvent);
       expect(next).toBe(base);
     }
   });

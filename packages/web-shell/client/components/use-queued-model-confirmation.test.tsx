@@ -115,7 +115,60 @@ describe('useQueuedModelConfirmation', () => {
     expect(onConfirmed).toHaveBeenCalledWith('beta');
   });
 
-  it('drops a queued pick when its pending intent disappears without applying', () => {
+  it('confirms after the pending clear event that precedes model_switched', () => {
+    const onConfirmed = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
+      { initialProps: { conn: connection() } },
+    );
+    act(() => {
+      result.current.resolve('session-1', undefined, queuedResult, 'beta');
+    });
+    rerender({
+      conn: connection({
+        modelBoundary: { sessionId: 'session-1', revision: 2 },
+      }),
+    });
+    expect(onConfirmed).not.toHaveBeenCalled();
+    rerender({
+      conn: connection({
+        currentModel: 'beta',
+        modelBoundary: { sessionId: 'session-1', revision: 2 },
+      }),
+    });
+    expect(onConfirmed).toHaveBeenCalledOnce();
+    expect(onConfirmed).toHaveBeenCalledWith('beta');
+  });
+
+  it('drops a queued pick when another pending intent replaces it', () => {
+    const onConfirmed = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
+      { initialProps: { conn: connection() } },
+    );
+    act(() => {
+      result.current.resolve('session-1', undefined, queuedResult, 'beta');
+    });
+    rerender({
+      conn: connection({
+        modelBoundary: {
+          sessionId: 'session-1',
+          revision: 2,
+          id: 'intent-2',
+          modelId: 'gamma',
+        },
+      }),
+    });
+    rerender({
+      conn: connection({
+        currentModel: 'beta',
+        modelBoundary: { sessionId: 'session-1', revision: 3 },
+      }),
+    });
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('drops a queued pick when the model switches to another model', () => {
     const onConfirmed = vi.fn();
     const { result, rerender } = renderHook(
       ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
@@ -131,8 +184,14 @@ describe('useQueuedModelConfirmation', () => {
     });
     rerender({
       conn: connection({
-        currentModel: 'beta',
+        currentModel: 'gamma',
         modelBoundary: { sessionId: 'session-1', revision: 3 },
+      }),
+    });
+    rerender({
+      conn: connection({
+        currentModel: 'beta',
+        modelBoundary: { sessionId: 'session-1', revision: 4 },
       }),
     });
     expect(onConfirmed).not.toHaveBeenCalled();

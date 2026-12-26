@@ -1153,6 +1153,7 @@ function recordDaemonPartialEditRefusal(
 // means the client silently drops unknown methods; without a deadline the
 // await would wedge the prompt turn forever.
 const MID_TURN_QUEUE_DRAIN_TIMEOUT_MS = 2_000;
+const GOAL_START_TURN_TIMEOUT_MS = 5_000;
 // Secondary deadline for recovering a drain whose response arrives AFTER the
 // 2s race timeout: within this window the late answer is re-injected on the next
 // batch; beyond it (e.g. degraded transport) it is dropped rather than pushed
@@ -12294,15 +12295,43 @@ export class Session implements SessionContext {
    * SDK) with a streaming state that never settles.
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
+    const params = {
+      sessionId: this.sessionId,
+      source: 'goal',
+      turnId,
+    };
+    const timedOut = Symbol('goal-start-turn-timeout');
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await this.client.extMethod(START_TURN_METHOD, {
-        sessionId: this.sessionId,
-        source: 'goal',
-        turnId,
-      });
+      const result: unknown = await Promise.race([
+        this.client.extMethod(START_TURN_METHOD, params),
+        new Promise<typeof timedOut>((resolve) => {
+          timer = setTimeout(
+            () => resolve(timedOut),
+            GOAL_START_TURN_TIMEOUT_MS,
+          );
+          timer.unref?.();
+        }),
+      ]);
+      if (
+        result !== timedOut &&
+        (result === null ||
+          typeof result !== 'object' ||
+          (result as Record<string, unknown>)['accepted'] !== false)
+      )
+        return;
     } catch (error) {
       debugLogger.debug(
         `Goal start-turn extMethod dropped: ${this.#formatError(error)}`,
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    try {
+      await this.client.extNotification(START_TURN_METHOD, params);
+    } catch (error) {
+      debugLogger.debug(
+        `Goal start-turn extNotification dropped: ${this.#formatError(error)}`,
       );
     }
   }

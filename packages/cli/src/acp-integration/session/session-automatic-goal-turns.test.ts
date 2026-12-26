@@ -196,6 +196,28 @@ function activeGoal(
 describe('Session automatic turns under a Goal', () => {
   setupSessionTests();
 
+  it('falls back to the legacy start_turn notification when the host rejects the request form', async () => {
+    const extMethod = vi.mocked(mockClient.extMethod);
+    const answer = extMethod.getMockImplementation()!;
+    extMethod.mockImplementation(async (method, params) => {
+      if (method === '_qwencode/start_turn' && params?.['source'] === 'goal')
+        return { accepted: false };
+      return answer(method, params);
+    });
+    const notification = vi.mocked(mockClient.extNotification);
+    notification.mockClear();
+
+    const { started } = await startGoal();
+
+    await vi.waitFor(() =>
+      expect(notification).toHaveBeenCalledWith('_qwencode/start_turn', {
+        sessionId: 'test-session-id',
+        source: 'goal',
+        turnId: started[0].turnId,
+      }),
+    );
+  });
+
   it.each(['the inner turn check', 'the host admission request'])(
     'stops admitting notifications when the session is disposed during %s',
     async (stage) => {

@@ -631,11 +631,15 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
     });
     expect(readLastUsedSessionSelection(storageKey)).toBeUndefined();
 
-    mockConnection.currentModel = 'beta(openai)';
     mockConnection.modelBoundary = {
       sessionId: 'active-session-queued',
       revision: 2,
     };
+    rerender();
+    await flush();
+    expect(readLastUsedSessionSelection(storageKey)).toBeUndefined();
+
+    mockConnection.currentModel = 'beta(openai)';
     rerender();
     await flush();
     expect(readLastUsedSessionSelection(storageKey)).toMatchObject({

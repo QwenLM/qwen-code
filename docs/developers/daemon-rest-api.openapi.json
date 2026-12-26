@@ -975,7 +975,7 @@
         },
         "responses": {
           "200": {
-            "description": "Model switch applied immediately, queued for the next turn boundary, or matching pending intent cancelled; inspect `_meta.modelBoundary` for the resulting pending snapshot and `model_switched` for an applied switch.",
+            "description": "Model switch applied immediately, queued for the next turn boundary, or matching pending intent cancelled. Queued and cancelled responses carry `_meta.modelBoundary`; an applied switch emits `model_switched` and returns the ACP result.",
             "content": {
               "application/json": {
                 "schema": {

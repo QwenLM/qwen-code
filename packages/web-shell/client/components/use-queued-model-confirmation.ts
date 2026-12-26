@@ -33,6 +33,7 @@ export function useQueuedModelConfirmation(
   onConfirmed: (modelId: string) => void,
 ) {
   const queuedRef = useRef<QueuedPick | undefined>(undefined);
+  const lastModelRef = useRef(connection.currentModel);
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const onConfirmedRef = useRef(onConfirmed);
@@ -85,6 +86,8 @@ export function useQueuedModelConfirmation(
 
   useEffect(() => {
     const queued = queuedRef.current;
+    const previousModel = lastModelRef.current;
+    lastModelRef.current = connection.currentModel;
     if (!queued) return;
     if (connection.sessionId !== queued.sessionId) {
       queuedRef.current = undefined;
@@ -97,10 +100,15 @@ export function useQueuedModelConfirmation(
     }
     const boundary = connection.modelBoundary;
     if (
-      !boundary ||
-      boundary.sessionId !== queued.sessionId ||
+      boundary &&
+      boundary.sessionId === queued.sessionId &&
+      boundary.id &&
       boundary.id !== queued.id
     ) {
+      queuedRef.current = undefined;
+      return;
+    }
+    if (connection.currentModel !== previousModel) {
       queuedRef.current = undefined;
     }
   }, [connection.sessionId, connection.currentModel, connection.modelBoundary]);

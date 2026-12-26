@@ -44,6 +44,7 @@ import {
 } from './utils/same-host-staging.js';
 import { describeStatKind } from './utils/describe-stat-kind.js';
 import { GOAL_QUOTA_ERROR_CODE, publishGoalQuotaError } from './goal-quota.js';
+import * as admissionFence from './admission-fence.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -817,7 +818,7 @@ export interface BridgeClientSessionEntry {
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
   /** Live model boundary; request-shaped Goal starts wait for in-flight switches. */
-  modelBoundary?: { waitForApplying(): Promise<void> };
+  modelBoundary?: { waitForApplying(abortSignal?: AbortSignal): Promise<void> };
   currentApprovalMode?: string;
   /**
    * Set while the session's channel is quarantined for a missing workspace
@@ -1119,6 +1120,7 @@ export class BridgeClient implements Client {
       sessionId: string,
       turn: BackgroundNotificationTurn,
       afterPromptId?: string,
+      admissionSignal?: AbortSignal,
     ) => Promise<boolean>,
     /** Invoked after the child reports that it started a Goal turn. */
     private readonly onGoalTurnStart?: (sessionId: string) => void,
@@ -1819,7 +1821,11 @@ export class BridgeClient implements Client {
         if (!this.ownsSession(sessionId)) return { accepted: false };
         const entry = this.resolveEntry(sessionId);
         if (!entry) return { accepted: false };
-        await entry.modelBoundary?.waitForApplying();
+        const ready = await admissionFence.waitForBoundaryFence(
+          entry.modelBoundary,
+          admissionFence.GOAL_TURN_FENCE_TIMEOUT_MS,
+        );
+        if (!ready) return { accepted: false };
         if (
           !this.ownsSession(sessionId) ||
           this.resolveEntry(sessionId) !== entry
@@ -1842,8 +1848,12 @@ export class BridgeClient implements Client {
       if (!entry) return { accepted: false };
       const alreadyStarted = entry.backgroundTurn?.turnId === turn.turnId;
       if (this.onBackgroundTurnStart) {
-        if (!(await this.onBackgroundTurnStart(sessionId, turn, afterPromptId)))
-          return { accepted: false };
+        const onStart = this.onBackgroundTurnStart;
+        const admitted = await admissionFence.waitForAdmissionFence(
+          (signal) => onStart(sessionId, turn, afterPromptId, signal),
+          admissionFence.BACKGROUND_TURN_ADMISSION_WAIT_TIMEOUT_MS,
+        );
+        if (!admitted) return { accepted: false };
       } else {
         if (
           !alreadyStarted &&
@@ -4175,11 +4185,8 @@ export class BridgeClient implements Client {
     entry: BridgeClientSessionEntry,
     params: Record<string, unknown>,
   ): void {
-    const turnId = params['turnId'];
-    const goalTurnId =
-      typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 256
-        ? turnId
-        : undefined;
+    const goalTurnId = admissionFence.goalTurnIdOf(params);
+    if (entry.goalTurnActive && entry.goalTurnId === goalTurnId) return;
     if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
     clearSessionRetryStatus(entry);
     // A resumed Goal supersedes its own failure, not an unrelated prompt's.

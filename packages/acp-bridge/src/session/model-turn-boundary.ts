@@ -31,7 +31,39 @@ export interface ModelTurnBoundaryPending {
 
 interface SwitchRecord {
   seq: number;
+  guarded: boolean;
   pending?: ModelTurnBoundaryPending;
+}
+
+function abortWaitError(signal: AbortSignal): unknown {
+  const reason = signal.reason;
+  if (reason instanceof PromptDeadlineExceededError) return reason;
+  return new DOMException('Prompt aborted', 'AbortError');
+}
+
+async function waitForSettledPromise(
+  promise: Promise<unknown>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) {
+    await promise;
+    return;
+  }
+  if (signal.aborted) throw abortWaitError(signal);
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(abortWaitError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 export class ModelTurnBoundary {
@@ -39,7 +71,7 @@ export class ModelTurnBoundary {
   private takenPending?: ModelTurnBoundaryPending;
   private readonly pendingSeq = new WeakMap<ModelTurnBoundaryPending, number>();
   private readonly switchRecords: SwitchRecord[] = [];
-  private heldSettledWaiters: Array<() => void> = [];
+  private heldSettledWaiters = new Set<() => void>();
   private sequence = 0;
   private readonly epoch = randomUUID();
   private revision = 0;
@@ -77,21 +109,53 @@ export class ModelTurnBoundary {
     );
   }
 
-  async waitForApplying() {
-    while (this.applying.size > 0 || this.takenPending !== undefined) {
+  private hasGuardedSwitch() {
+    return this.switchRecords.some((record) => record.guarded);
+  }
+
+  async waitForApplying(abortSignal?: AbortSignal) {
+    while (
+      this.applying.size > 0 ||
+      this.takenPending !== undefined ||
+      this.hasGuardedSwitch()
+    ) {
+      if (abortSignal?.aborted) throw abortWaitError(abortSignal);
       if (this.applying.size > 0) {
-        await Promise.all([...this.applying]);
+        await waitForSettledPromise(
+          Promise.all([...this.applying]),
+          abortSignal,
+        );
       } else {
-        await new Promise<void>((resolve) => {
-          this.heldSettledWaiters.push(resolve);
-        });
+        await this.waitForHeldSettled(abortSignal);
       }
     }
   }
 
+  private waitForHeldSettled(abortSignal?: AbortSignal): Promise<void> {
+    if (abortSignal?.aborted)
+      return Promise.reject(abortWaitError(abortSignal));
+    if (!abortSignal) {
+      return new Promise<void>((resolve) => {
+        this.heldSettledWaiters.add(() => resolve());
+      });
+    }
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        this.heldSettledWaiters.delete(done);
+        reject(abortWaitError(abortSignal));
+      };
+      const done = () => {
+        abortSignal.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      this.heldSettledWaiters.add(done);
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   private notifyHeldSettled() {
-    const waiters = this.heldSettledWaiters;
-    this.heldSettledWaiters = [];
+    const waiters = [...this.heldSettledWaiters];
+    this.heldSettledWaiters.clear();
     for (const resolve of waiters) resolve();
   }
 
@@ -233,11 +297,13 @@ export class ModelTurnBoundary {
     const seq = ++this.sequence;
     if (!guarded) {
       this.clearPending(owner);
-      this.switchRecords.push({ seq });
+      this.switchRecords.push({ seq, guarded: false });
       return undefined;
     }
     const pending = this.takePending(owner);
-    this.switchRecords.push(pending ? { seq, pending } : { seq });
+    this.switchRecords.push(
+      pending ? { seq, guarded: true, pending } : { seq, guarded: true },
+    );
     return pending;
   }
 
@@ -298,8 +364,11 @@ export class ModelTurnBoundary {
     owner: T,
     abortSignal?: AbortSignal,
   ) {
-    const waited = this.applying.size > 0 || this.takenPending !== undefined;
-    await this.waitForApplying();
+    const waited =
+      this.applying.size > 0 ||
+      this.takenPending !== undefined ||
+      this.hasGuardedSwitch();
+    await this.waitForApplying(waited ? abortSignal : undefined);
     assertLive(sessionId, owner);
     if (isClosing()) throw new SessionNotFoundError(sessionId);
     if (waited && abortSignal?.aborted) {

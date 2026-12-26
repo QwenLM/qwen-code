@@ -737,6 +737,74 @@ describe('bridge session/set_model turn-boundary drain guards', () => {
     }
   });
 
+  it('refuses background admission without leaving backgroundTurn when the model fence outlives the wait budget', async () => {
+    let finish!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let releaseApply!: () => void;
+    const applyGate = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    const setModelCalls: string[] = [];
+    const handle = makeChannel({
+      promptImpl: async () => {
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (_method, params) => statusPayload(params),
+    });
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        setModelCalls.push(req.modelId);
+        await applyGate;
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const prompt = bridge.sendPrompt(
+        session.sessionId,
+        {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'test' }],
+        },
+        undefined,
+        { promptId: 'user-1' },
+      );
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
+      await bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'beta',
+        _meta: {
+          modelAtTurnBoundary: true,
+          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+        },
+      });
+      finish();
+      await prompt;
+      await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
+
+      const start = handle.agentConnection.extMethod('_qwencode/start_turn', {
+        sessionId: session.sessionId,
+        source: 'background_notification',
+        afterPromptId: 'user-1',
+        ...admittedBackgroundTurn,
+      });
+      await expect(start).resolves.toEqual({ accepted: false });
+      expect(
+        bridge.getSessionSummary(session.sessionId).backgroundTurn,
+      ).toBeUndefined();
+      releaseApply();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      releaseApply();
+      finish();
+      await bridge.shutdown();
+    }
+  });
+
   it('rejects a context status read that raced with the session closing', async () => {
     let releaseStatus!: () => void;
     const statusGate = new Promise<void>((resolve) => {
