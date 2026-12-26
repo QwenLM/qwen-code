@@ -6,7 +6,7 @@
 
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import type {
   Actions,
   ChildUnderTest,
@@ -54,7 +54,12 @@ beforeAll(async () => {
   daemon = await startDaemon(child, sandbox, model.baseUrl, startup.signal);
   await daemon.handshake;
 });
-beforeEach(() => daemon?.reset());
+beforeEach(async () => {
+  await daemon?.reset();
+});
+afterEach(async () => {
+  await daemon?.reset();
+});
 afterAll(async () => {
   startup.abort();
   await daemon?.stop();

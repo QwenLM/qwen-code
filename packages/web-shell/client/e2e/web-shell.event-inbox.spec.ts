@@ -272,12 +272,18 @@ for (const width of [390, 1360]) {
       }),
       { baseURL: String(testInfo.project.use.baseURL) },
     );
+    const north = { id: 'inbox-http:a', label: 'Test (HTTP · north)' };
+    const south = {
+      id: 'inbox-http:b',
+      label:
+        'Test (HTTP · south · gateway-team-south.service.example:8080 · QoxfMwxo)',
+    };
     await page.route('**/daemon/inbox/agent', (route) =>
-      route.fulfill({ json: { models: [], messages: [] } }),
+      route.fulfill({ json: { models: [north, south], messages: [] } }),
     );
     const settings = {
       mode: 'assist',
-      modelServiceId: 'model',
+      modelServiceId: south.id,
       workspaceIds: ['project'],
       instructions: 'persisted',
       session: {
@@ -395,7 +401,7 @@ for (const width of [390, 1360]) {
                 }
               : settings,
             workspaceIds: ['project', 'extra'],
-            modelServiceIds: ['model'],
+            modelServiceIds: [south.id, 'model', north.id],
           });
         case 'status':
           return reply({
@@ -531,6 +537,19 @@ for (const width of [390, 1360]) {
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(agent).toContainText('Event versions: e @ v1');
     await expect(agent).not.toContainText('schedulerSettings.evidence');
+    const decision = agent.getByLabel('Decision model', { exact: true });
+    await expect(decision.locator('option:checked')).toHaveText(south.label);
+    await expect(decision.locator('option')).toHaveText([
+      'Not selected',
+      south.label,
+      'model',
+      north.label,
+    ]);
+    expect(
+      await agent
+        .getByTestId('inbox-scheduler-settings-panel')
+        .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
+    ).toBeLessThanOrEqual(1);
     await agent.getByLabel('extra').click();
     await expect(
       agent.getByRole('button', { name: 'Preview matches', exact: true }),
