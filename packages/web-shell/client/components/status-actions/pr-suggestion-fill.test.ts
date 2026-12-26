@@ -427,6 +427,38 @@ describe('isDerivedFromPrSuggestionFill', () => {
     ).toBe(true);
   });
 
+  it.each([
+    'https://github.com/other/repo/pulls/42',
+    'https://github.com/other/repo/pulls/123',
+    'https://gitlab.com/other/repo/merge_requests/42',
+    'other/repo/pulls/42',
+    'other/repo/merge_requests/42',
+  ])('rejects cross-repo pull variants targeting %s', (url) => {
+    expect(
+      isDerivedFromPrSuggestionFill(
+        fixCiRecord.prompt.replaceAll(PR_URL, url),
+        fixCiRecord,
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects a standalone #N target line displaced from the target slot', () => {
+    const fourLine = {
+      ...fixCiRecord,
+      prompt: `Fix CI & push\nCheck the current state and head branch of ${PR_URL}\nFailing checks: 2 failing (build, lint)\nCommit and push necessary changes to that branch only after verification passes.`,
+    };
+    const displaced = fourLine.prompt
+      .split('\n')
+      .filter((l) => !l.includes(PR_URL))
+      .join('\n');
+    expect(isDerivedFromPrSuggestionFill(`#999\n${displaced}`, fourLine)).toBe(
+      false,
+    );
+    expect(isDerivedFromPrSuggestionFill(`${displaced}\n#999`, fourLine)).toBe(
+      false,
+    );
+  });
+
   it('locates target relative to suggestion with a non-empty pre-existing draft', () => {
     const url = fixCiRecord.prUrl!;
     const replaceTarget = (text: string) =>

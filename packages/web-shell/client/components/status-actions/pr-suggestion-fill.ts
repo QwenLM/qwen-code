@@ -242,7 +242,7 @@ function normalizePrBase(base: string): string {
 function prFillExplicitIds(text: string): string[] {
   const ids: string[] = [];
   const re =
-    /((?:https?:\/\/)?(?:www\.)?[A-Za-z0-9][^\s/]{0,254}\/[^\s/]{1,255}\/[^\s/]{1,255})\/pull\/(\d+)/gi;
+    /((?:https?:\/\/)?(?:www\.)?[A-Za-z0-9][^\s/]{0,254}\/[^\s/]{1,255}\/[^\s/]{1,255})\/(?:pull|pulls|merge_requests)\/(\d+)/gi;
   for (const m of text.matchAll(re)) {
     ids.push(`${normalizePrBase(m[1])}#${Number(m[2])}`);
   }
@@ -256,7 +256,7 @@ function prFillShorthandInfo(text: string): {
   const repoRefs: Array<{ repo: string; number: number }> = [];
   const coveredPull = new Set<number>();
   for (const m of text.matchAll(
-    /([\w.-]{1,255})\/([\w.-]{1,255})\/pull\/(\d+)/g,
+    /([\w.-]{1,255})\/([\w.-]{1,255})\/(?:pull|pulls|merge_requests)\/(\d+)/g,
   )) {
     repoRefs.push({
       repo: `${m[1]}/${m[2]}`.toLowerCase(),
@@ -271,15 +271,15 @@ function prFillShorthandInfo(text: string): {
     });
   }
   const bareNumbers: number[] = [];
-  for (const m of text.matchAll(/\bpull\/(\d+)/g)) {
+  for (const m of text.matchAll(/\b(?:pull|pulls|merge_requests)\/(\d+)/g)) {
     // Skip only when a repo-qualified parser above handled this exact pull/N.
     if (coveredPull.has(m.index)) continue;
     bareNumbers.push(Number(m[1]));
   }
   const otherRe =
-    /\b(?:pulls|merge_requests)\/(\d+)|\bPR\s*#?(\d+)|\bPR-(\d+)|\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi;
+    /\bPR\s*#?(\d+)|\bPR-(\d+)|\b(?:pull|merge)\s{1,16}request\s{0,16}#?(\d+)/gi;
   for (const m of text.matchAll(otherRe)) {
-    bareNumbers.push(Number(m[1] ?? m[2] ?? m[3] ?? m[4]));
+    bareNumbers.push(Number(m[1] ?? m[2] ?? m[3]));
   }
   return { repoRefs, bareNumbers };
 }
@@ -417,6 +417,15 @@ export function isDerivedFromPrSuggestionFill(
       }
       if (candidateMismatch) mentionsOther = true;
       if (candidateMatch && !mentionsOther) mentionsRecord = true;
+      if (!mentionsRecord && !mentionsOther) {
+        for (let w = windowStart; w < windowEnd; w++) {
+          const hashOnly = /^#(\d+)$/.exec(subLines[w]!);
+          if (hashOnly && Number(hashOnly[1]) !== recordNumber) {
+            mentionsOther = true;
+            break;
+          }
+        }
+      }
     }
     // The draft is about a different PR only when it references another PR
     // without still referencing the filled one (intact prompt or kept URL).
