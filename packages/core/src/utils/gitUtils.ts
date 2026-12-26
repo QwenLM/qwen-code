@@ -71,14 +71,11 @@ const execFileAsync = promisify(execFile);
 const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
- * Config overrides that empty every repository-configured clean/smudge/process
- * filter. `--no-textconv` does not cover them, and `git status`, `git diff`
- * and `git apply` all run the clean or smudge command a repo config names.
- * Filter names that cannot be expressed safely as `-c filter.<name>...`
- * (for example a name containing `=`) throw so callers fail closed instead of
- * letting the configured command run.
+ * Names of repository-configured filters. Names that cannot be expressed
+ * safely as `-c filter.<name>...` (for example one containing `=`) throw so
+ * callers fail closed instead of letting the configured command run.
  */
-export async function getFilterDisabledConfigSettings(
+export async function getConfiguredFilterNames(
   cwd: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<string[]> {
@@ -128,6 +125,14 @@ export async function getFilterDisabledConfigSettings(
     }
     names.add(name);
   }
+  return [...names];
+}
+
+export async function getFilterDisabledConfigSettings(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const names = await getConfiguredFilterNames(cwd, env);
   const settings: string[] = [];
   for (const name of names) {
     settings.push(

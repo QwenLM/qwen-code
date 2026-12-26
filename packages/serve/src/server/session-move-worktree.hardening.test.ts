@@ -107,6 +107,9 @@ describe('session-move-worktree hardening', () => {
 
       expect(result.worktreeOutcome).toBe('migrated');
       expect(existsSync(result.worktree!.path)).toBe(true);
+      expect(
+        readFileSync(path.join(result.worktree!.path, 'README.md'), 'utf8'),
+      ).toContain('\r\n');
       expect(existsSync(srcWt)).toBe(false);
     } finally {
       if (previousGlobal === undefined) {
@@ -428,7 +431,7 @@ describe('session-move-worktree hardening', () => {
     expect(existsSync(worktree.path)).toBe(true);
   });
 
-  it('does not execute repository clean or smudge filters during migration', async () => {
+  it('refuses migration when repository filters are active on tracked files', async () => {
     const repoA = path.join(root, 'filter-repo');
     initRepo(repoA, 'filter-seed');
     writeFileSync(path.join(repoA, '.gitattributes'), '*.txt filter=evil\n');
@@ -463,14 +466,15 @@ describe('session-move-worktree hardening', () => {
     );
     const target = new SessionService(repoB, { runtimeBaseDir });
 
-    const result = await runMove(source, target);
-
-    expect(result.worktreeOutcome).toBe('migrated');
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
     expect(existsSync(cleanSentinel)).toBe(false);
     expect(existsSync(smudgeSentinel)).toBe(false);
-    expect(
-      readFileSync(path.join(result.worktree!.path, 'note.txt'), 'utf8'),
-    ).toBe('edited\n');
+    expect(existsSync(worktree.path)).toBe(true);
+    expect(readFileSync(path.join(worktree.path, 'note.txt'), 'utf8')).toBe(
+      'edited\n',
+    );
   });
 
   it('keeps a clean cross-repo source worktree containing an untracked symlink', async () => {
@@ -610,32 +614,20 @@ describe('session-move-worktree hardening', () => {
     expect(result.worktree?.baseCommit).toBe(movedHead);
   });
 
-  it('blocks repository hooks and filters during shared-branch detach', async () => {
+  it('blocks repository hooks during shared-branch detach', async () => {
     const repoA = path.join(root, 'detach-guard-repo');
     initRepo(repoA, 'detach-guard-seed');
-    writeFileSync(path.join(repoA, '.gitattributes'), '*.txt filter=evil\n');
-    writeFileSync(path.join(repoA, 'note.txt'), 'initial\n');
     mkdirSync(path.join(repoA, '.husky'), { recursive: true });
     const hookSentinel = path.join(root, 'detach-hook-ran');
     const hookPath = path.join(repoA, '.husky', 'post-checkout');
     writeFileSync(hookPath, `#!/bin/sh\ntouch '${hookSentinel}'\n`);
     chmodSync(hookPath, 0o755);
-    git(repoA, ['add', '.gitattributes', 'note.txt', '.husky/post-checkout']);
-    git(repoA, ['commit', '-qm', 'add hook and filter files']);
+    git(repoA, ['add', '.husky/post-checkout']);
+    git(repoA, ['commit', '-qm', 'add hook file']);
     const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
     const sibling = path.join(root, 'detach-guard-sib');
     git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
     const worktree = await createWorktree(repoA, 'detach-guard-wt', baseCommit);
-    const cleanSentinel = path.join(root, 'detach-filter-clean-ran');
-    const smudgeSentinel = path.join(root, 'detach-filter-smudge-ran');
-    const cleanScript = path.join(root, 'detach-clean.sh');
-    const smudgeScript = path.join(root, 'detach-smudge.sh');
-    writeFileSync(cleanScript, `#!/bin/sh\ntouch '${cleanSentinel}'\ncat\n`);
-    writeFileSync(smudgeScript, `#!/bin/sh\ntouch '${smudgeSentinel}'\ncat\n`);
-    chmodSync(cleanScript, 0o755);
-    chmodSync(smudgeScript, 0o755);
-    git(repoA, ['config', 'filter.evil.clean', cleanScript]);
-    git(repoA, ['config', 'filter.evil.smudge', smudgeScript]);
     const source = await seedWorktreeSession(
       repoA,
       worktree.path,
@@ -650,8 +642,39 @@ describe('session-move-worktree hardening', () => {
 
     expect(result.worktreeOutcome).toBe('migrated');
     expect(existsSync(hookSentinel)).toBe(false);
-    expect(existsSync(cleanSentinel)).toBe(false);
-    expect(existsSync(smudgeSentinel)).toBe(false);
+  });
+
+  it('refuses a deleted tracked directory replacement hiding ignored content', async () => {
+    if (process.platform === 'win32') return;
+    const repoA = path.join(root, 'pathspec-dir-repo');
+    initRepo(repoA, 'pathspec-dir-seed');
+    const magicName = ':(top,literal)evil';
+    writeFileSync(path.join(repoA, magicName), 'tracked\n');
+    writeFileSync(path.join(repoA, '.gitignore'), `${magicName}/\n`);
+    git(repoA, ['--literal-pathspecs', 'add', '.gitignore', magicName]);
+    git(repoA, ['commit', '-qm', 'add pathspec magic file']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const sibling = path.join(root, 'pathspec-dir-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(repoA, 'pathspec-dir-wt', baseCommit);
+    const replacedPath = path.join(worktree.path, magicName);
+    rmSync(replacedPath, { force: true });
+    mkdirSync(replacedPath, { recursive: true });
+    writeFileSync(path.join(replacedPath, 'secret.env'), 'keep\n');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'pathspec-dir-wt' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
+    expect(existsSync(path.join(replacedPath, 'secret.env'))).toBe(true);
   });
 
   it('blocks core.alternateRefsCommand during separate-clone fetch', async () => {

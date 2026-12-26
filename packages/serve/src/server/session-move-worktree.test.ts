@@ -121,6 +121,22 @@ describe('session-move-worktree', () => {
     expect(normalizeGitRemoteUrl('git@host:/repo')).toBe(
       normalizeGitRemoteUrl('ssh://git@host/repo'),
     );
+    expect(normalizeGitRemoteUrl('/tmp/bare.git')).not.toBeNull();
+    expect(normalizeGitRemoteUrl('/tmp/bare.git')).toBe(
+      normalizeGitRemoteUrl('file:///tmp/bare.git'),
+    );
+
+    git(repoA, ['commit', '--allow-empty', '-qm', 'second commit']);
+    const bare = path.join(root, 'local-origin.git');
+    git(root, ['clone', '--bare', repoA, bare]);
+    const localSource = path.join(root, 'local-source');
+    git(root, ['clone', bare, localSource]);
+    const localShallow = path.join(root, 'local-shallow');
+    git(root, ['clone', '--depth=1', `file://${bare}`, localShallow]);
+    git(localShallow, ['remote', 'set-url', 'origin', bare]);
+    await expect(
+      classifyRepoRelationship(localSource, localShallow),
+    ).resolves.toBe('separate_clone');
   });
 
   it('migrates branch, exclusive commits, dirty edits, and untracked files across linked workspaces sharing .git', async () => {
@@ -680,6 +696,86 @@ describe('session-move-worktree', () => {
       expect(existsSync(srcWtPath)).toBe(true);
     } finally {
       cleanupSpy.mockRestore();
+    }
+  });
+
+  it('keeps an ancestor target worktree referenced by a published descendant', async () => {
+    const repoA = path.join(root, 'repo-descendant-rollback');
+    const baseCommit = initRepo(repoA, 'descendant-rollback-seed');
+    const sibling = path.join(root, 'repo-descendant-rollback-sibling');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const secondId = '550e8400-e29b-41d4-a716-446655440778';
+    const wtService = new GitWorktreeService(repoA);
+    const created = await wtService.createUserWorktree(
+      'ancestor-a',
+      baseCommit,
+      { detached: false },
+    );
+    const wt = created.worktree!;
+    await createWorktreeSessionMarkerExclusive(wt.path, SESSION_ID);
+    mkdirSync(path.join(wt.path, 'pkg'), { recursive: true });
+    writeFileSync(path.join(wt.path, 'pkg', 'child.txt'), 'child\n');
+    const source = new SessionService(repoA, { runtimeBaseDir });
+    const target = new SessionService(sibling, { runtimeBaseDir });
+    writeSessionTranscript(source, SESSION_ID, wt.path);
+    writeSessionTranscript(
+      source,
+      secondId,
+      path.join(wt.path, 'pkg'),
+      SESSION_ID,
+    );
+    await writeWorktreeSession(source.getWorktreeSessionPath(SESSION_ID), {
+      slug: 'ancestor-a',
+      worktreePath: wt.path,
+      worktreeBranch: wt.branch,
+      originalCwd: repoA,
+      workspaceCwd: repoA,
+      originalBranch: 'main',
+      originalHeadCommit: baseCommit,
+      worktreeBase: baseCommit,
+    });
+    const sourceA = source.getSessionTranscriptPath(SESSION_ID);
+    const targetA = target.getSessionTranscriptPath(SESSION_ID);
+    const targetB = target.getSessionTranscriptPath(secondId);
+    const originalUnlink = fs.unlinkSync.bind(fs);
+    let sourceUnlinkFailed = false;
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+      const filePath = String(file);
+      if (filePath === sourceA && !sourceUnlinkFailed) {
+        sourceUnlinkFailed = true;
+        throw new Error('simulated source unlink failure');
+      }
+      if (filePath === targetB && sourceUnlinkFailed) {
+        throw new Error('simulated target rollback failure');
+      }
+      return originalUnlink(file);
+    });
+    try {
+      await expect(
+        moveDaemonSession({
+          sessionIds: [SESSION_ID, secondId],
+          source,
+          target,
+          bridge: makeIdleBridge(),
+          assertCanMutate: () => {},
+        }),
+      ).rejects.toThrow('Failed to move session file');
+
+      expect(existsSync(targetA)).toBe(false);
+      expect(existsSync(targetB)).toBe(true);
+      expect(existsSync(sourceA)).toBe(true);
+      expect(
+        existsSync(path.join(sibling, '.qwen', 'worktrees', 'ancestor-a')),
+      ).toBe(true);
+      const first = JSON.parse(
+        readFileSync(targetB, 'utf8').split('\n')[0]!,
+      ) as { cwd: string };
+      expect(first.cwd).toContain(
+        path.join('.qwen', 'worktrees', 'ancestor-a', 'pkg'),
+      );
+      expect(existsSync(first.cwd)).toBe(true);
+    } finally {
+      unlinkSpy.mockRestore();
     }
   });
 

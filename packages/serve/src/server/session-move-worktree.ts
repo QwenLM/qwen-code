@@ -34,8 +34,14 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
-import { getFilterDisabledConfigArgs } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import { parseWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import {
+  getConfiguredFilterNames,
+  getFilterDisabledConfigArgs,
+} from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import {
+  InvalidWorktreeRootError,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   isWorktreePathInManagedRoots,
@@ -68,6 +74,7 @@ const GIT_NO_EXEC_DIFF_FLAGS = [
 const WORKSPACE_GIT_ENV_PASSTHROUGH = new Set([
   'git_config_global',
   'git_config_nosystem',
+  'git_config_system',
 ]);
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
@@ -255,6 +262,80 @@ async function runGitWithStdin(
   });
 }
 
+async function hasActiveTrackedFilter(
+  sourceWorktreeReal: string,
+  targetRepoTopLevel: string,
+  headCommit: string,
+): Promise<boolean> {
+  const env = workspaceGitEnvironment();
+  try {
+    const names = new Set([
+      ...(await getConfiguredFilterNames(sourceWorktreeReal, env)),
+      ...(await getConfiguredFilterNames(targetRepoTopLevel, env)),
+    ]);
+    if (names.size === 0) return false;
+    const files = (
+      await runGitBuffer(sourceWorktreeReal, [
+        'ls-tree',
+        '-r',
+        '--name-only',
+        '-z',
+        headCommit,
+      ])
+    )
+      .toString('utf8')
+      .split('\0')
+      .filter(Boolean);
+    if (files.length === 0) return false;
+    const input = `${files.join('\0')}\0`;
+    const check = (cwd: string) =>
+      new Promise<boolean>((resolve, reject) => {
+        const child = spawn(
+          'git',
+          [...GIT_NO_EXEC_CONFIG, 'check-attr', '-z', '--stdin', 'filter'],
+          { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => {
+          stdout += chunk.toString('utf8');
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk.toString('utf8');
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (code !== 0) {
+            reject(new Error(stderr || `git check-attr exited ${code}`));
+            return;
+          }
+          const fields = stdout.split('\0');
+          for (let i = 0; i + 2 < fields.length; i += 3) {
+            const attr = fields[i + 1];
+            const value = fields[i + 2];
+            if (
+              attr === 'filter' &&
+              value !== undefined &&
+              value !== 'unspecified' &&
+              value !== 'unset' &&
+              names.has(value)
+            ) {
+              resolve(true);
+              return;
+            }
+          }
+          resolve(false);
+        });
+        child.stdin.end(input);
+      });
+    return (
+      (await check(sourceWorktreeReal)) || (await check(targetRepoTopLevel))
+    );
+  } catch {
+    return true;
+  }
+}
+
 async function resolveGitCommonDirReal(dir: string): Promise<string | null> {
   try {
     const raw = (
@@ -298,6 +379,10 @@ const DEFAULT_GIT_PROTOCOL_PORTS: Record<string, string> = {
   'https:': '443',
 };
 
+function isLocalPathLike(value: string): boolean {
+  return /^([A-Za-z]:[\\/]|[./\\]|\/)/.test(value);
+}
+
 export function normalizeGitRemoteUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -307,7 +392,23 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
   let port: string;
   let pathname: string;
   const scpMatch = /^(?:([^@/\s]+)@)?(\[[^\]]+\]|[^:/\s]+):(.+)$/.exec(trimmed);
-  if (scpMatch && !trimmed.includes('://')) {
+  if (isLocalPathLike(trimmed) && !trimmed.includes('://')) {
+    const localPath = trimmed.replace(/\\/g, '/');
+    try {
+      const parsed = new URL(
+        /^[A-Za-z]:\//.test(localPath)
+          ? `file:///${localPath}`
+          : `file://${localPath}`,
+      );
+      protocol = 'file:';
+      username = '';
+      host = '';
+      port = '';
+      pathname = parsed.pathname;
+    } catch {
+      return null;
+    }
+  } else if (scpMatch && !trimmed.includes('://')) {
     protocol = 'ssh:';
     username = scpMatch[1] ?? '';
     host = scpMatch[2]!.toLowerCase();
@@ -340,6 +441,14 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
 async function getNormalizedOriginUrl(dir: string): Promise<string | null> {
   try {
     const raw = (await runGitText(dir, ['remote', 'get-url', 'origin'])).trim();
+    if (
+      isLocalPathLike(raw) &&
+      !raw.includes('://') &&
+      !raw.startsWith('/') &&
+      !/^[A-Za-z]:[\\/]/.test(raw)
+    ) {
+      return normalizeGitRemoteUrl(path.resolve(dir, raw));
+    }
     return normalizeGitRemoteUrl(raw);
   } catch {
     return null;
@@ -836,6 +945,7 @@ async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
   const deletedDirs = await listDeletedToDirectory(worktreePath);
   if (deletedDirs.length === 0) return false;
   const raw = await runGitText(worktreePath, [
+    '--literal-pathspecs',
     '--no-optional-locks',
     'ls-files',
     '--others',
@@ -1124,7 +1234,12 @@ export async function preflightWorktreeSessionMove(
   try {
     return await preflightWorktreeSessionMoveUnchecked(params);
   } catch (error) {
-    if (error instanceof SessionMoveError) throw error;
+    if (
+      error instanceof SessionMoveError ||
+      error instanceof InvalidWorktreeRootError
+    ) {
+      throw error;
+    }
     params.onWarning?.(
       `moveSession: worktree preflight failed for ${params.sessionId}: ${error}`,
     );
@@ -1298,6 +1413,19 @@ async function preflightWorktreeSessionMoveUnchecked(
   );
   const targetRepoTopLevel =
     (await targetWtService.getRepoTopLevel()) ?? targetWorkspaceCwd;
+
+  // Executing repository-configured clean/smudge filters is both unsafe and
+  // required to reproduce filtered working-tree content; fail closed instead
+  // of silently materializing raw blobs in the target checkout.
+  if (
+    await hasActiveTrackedFilter(
+      sourceWorktreeReal,
+      targetRepoTopLevel,
+      branchInfo.headCommit,
+    )
+  ) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
+  }
 
   return {
     kind: 'migrate_same_repo',
@@ -1483,7 +1611,12 @@ export async function stageWorktreeSessionMove(
   try {
     return await stageWorktreeSessionMoveUnchecked(params);
   } catch (error) {
-    if (error instanceof SessionMoveError) throw error;
+    if (
+      error instanceof SessionMoveError ||
+      error instanceof InvalidWorktreeRootError
+    ) {
+      throw error;
+    }
     params.onWarning?.(
       `moveSession: worktree staging failed for ${params.persistedSessionId}: ${error}`,
     );
@@ -1538,6 +1671,15 @@ async function stageWorktreeSessionMoveUnchecked(
     ) {
       throw new SessionMoveError(sessionId, 'worktree_conflict');
     }
+    if (
+      await hasActiveTrackedFilter(
+        plan.sourceWorktreeReal,
+        plan.targetRepoTopLevel,
+        plan.headCommit,
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
+    }
     if (plan.relation === 'separate_clone') {
       await runGitText(plan.targetRepoTopLevel, [
         'fetch',
@@ -1550,9 +1692,18 @@ async function stageWorktreeSessionMoveUnchecked(
     const createResult = await plan.targetWtService.createUserWorktree(
       targetSlug,
       plan.headCommit,
-      { detached: true, carryDirtyState: false },
+      {
+        detached: true,
+        carryDirtyState: false,
+        safeGitExecution: true,
+      },
     );
     if (!createResult.success || !createResult.worktree) {
+      if (createResult.code === 'invalid_worktree_root') {
+        throw new InvalidWorktreeRootError(
+          createResult.error ?? 'Invalid worktree root',
+        );
+      }
       throw new SessionMoveError(
         sessionId,
         createResult.code === 'worktree_merge_in_progress'
@@ -1707,20 +1858,6 @@ export async function finalizeWorktreeSessionMove(params: {
   ): Promise<boolean> => {
     if (!snapshot) return false;
     try {
-      const current = await captureWorktreeStateSnapshot(
-        plan.sourceWorktreeReal,
-      );
-      if (
-        current.head !== snapshot.head ||
-        current.indexDigest !== snapshot.indexDigest ||
-        current.worktreeDigest !== snapshot.worktreeDigest ||
-        current.untrackedDigest !== snapshot.untrackedDigest ||
-        (plan.kind === 'migrate_same_repo' &&
-          plan.relation !== 'shared_common_dir' &&
-          current.branch !== snapshot.branch)
-      ) {
-        return false;
-      }
       if (
         await isLockedOrContainsWorktrees(
           plan.sourceWorktreeReal,
@@ -1729,10 +1866,28 @@ export async function finalizeWorktreeSessionMove(params: {
       ) {
         return false;
       }
-      return !(await hasUncarriedWorktreeState(
+      if (
+        await hasUncarriedWorktreeState(
+          plan.sourceWorktreeReal,
+          plan.worktreeRoot,
+        )
+      ) {
+        return false;
+      }
+      const current = await captureWorktreeStateSnapshot(
         plan.sourceWorktreeReal,
-        plan.worktreeRoot,
-      ));
+      );
+      return (
+        current.head === snapshot.head &&
+        current.indexDigest === snapshot.indexDigest &&
+        current.worktreeDigest === snapshot.worktreeDigest &&
+        current.untrackedDigest === snapshot.untrackedDigest &&
+        !(
+          plan.kind === 'migrate_same_repo' &&
+          plan.relation !== 'shared_common_dir' &&
+          current.branch !== snapshot.branch
+        )
+      );
     } catch {
       return false;
     }

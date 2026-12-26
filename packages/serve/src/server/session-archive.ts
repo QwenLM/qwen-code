@@ -1870,6 +1870,23 @@ export async function moveDaemonSession(params: {
       // staged worktrees; deleting those checkouts would be worse than
       // leaving the partial move for cleanup.
       const keep = new Set(publishedSessionIds);
+      for (const id of publishedSessionIds) {
+        const relocation = relocations.get(id);
+        if (!relocation) continue;
+        const cwd = path.resolve(relocation.cwd);
+        for (const entry of staged) {
+          const targetWorktreePath = entry.staged.targetWorktreePath;
+          if (!targetWorktreePath) continue;
+          const relative = path.relative(path.resolve(targetWorktreePath), cwd);
+          if (
+            relative === '' ||
+            (!relative.startsWith('..') && !path.isAbsolute(relative))
+          ) {
+            keep.add(entry.persistedSessionId);
+            keep.add(entry.sessionId);
+          }
+        }
+      }
       const toRollback = staged.filter(
         (entry) =>
           !keep.has(entry.persistedSessionId) && !keep.has(entry.sessionId),

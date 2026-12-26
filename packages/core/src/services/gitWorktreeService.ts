@@ -4039,6 +4039,7 @@ export class GitWorktreeService {
        * already-existing branch is still refused below.
        */
       branchName?: string;
+      safeGitExecution?: boolean;
     },
   ): Promise<CreateWorktreeResult> {
     const signal = options?.signal;
@@ -4141,12 +4142,14 @@ export class GitWorktreeService {
       signal?.throwIfAborted();
 
       gitAddStarted = true;
-      await addWorktreeNoExec(
-        this.sourceRepoPath,
-        detached
-          ? ['worktree', 'add', '--detach', worktreePath, base]
-          : ['worktree', 'add', '-b', branchName, worktreePath, base],
-      );
+      const addArgs = detached
+        ? ['worktree', 'add', '--detach', worktreePath, base]
+        : ['worktree', 'add', '-b', branchName, worktreePath, base];
+      if (options?.safeGitExecution === true) {
+        await addWorktreeNoExec(this.sourceRepoPath, addArgs);
+      } else {
+        await git.raw(addArgs);
+      }
       checkoutCreatedByThisCall = true;
 
       // Configure core.hooksPath so commits inside the worktree run the

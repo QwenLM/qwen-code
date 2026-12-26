@@ -118,4 +118,4 @@
 8. 批量搬迁 UI 按 `movedSessionIds` 去重组响应：已随父会话搬走的选中子会话不再重复请求，其选中状态被清理；被搬迁的当前会话（包括随父会话搬走但未选中的已打开子会话）在侧栏与 Sessions Overview 中都会跟随到目标工作区。
 9. `MoveSessionDialog` 支持按名称或路径筛选；侧栏多选支持批量搬迁；Sessions Overview 在桌面端与移动端均支持单会话和批量搬迁。
 10. 全部语言包补齐新增 i18n key，单元测试、构建与类型检查通过。
-11. worktree 搬迁的 git 调用禁用 hooks、fsmonitor、diff 驱动与 clean/smudge filter，并仅允许 file 协议，避免仓库本地配置执行命令；跨仓清理把未跟踪 symlink 视为工作内容；共享目录的 worktree sidecar 与会话发布事务一同交换与回滚，幸存的目标会话保留其 sidecar；shared common dir 的目标 sidecar 仅在 finalize 真正附加分支后记录分支；部分回滚仅清理已实际回滚 move 的目标 worktree；删除前立即重新校验源 checkout，晚到改动会被保留。
+11. worktree 搬迁的 git 调用禁用 hooks、fsmonitor、diff 驱动与 clean/smudge filter，并仅允许 file 协议，避免仓库本地配置执行命令；受跟踪文件命中仓库配置 filter 的迁移会 fail closed，而不是写入原始 blob；跨仓清理把未跟踪 symlink 视为工作内容；共享目录的 worktree sidecar 与会话发布事务一同交换与回滚，幸存的目标会话保留其 sidecar；shared common dir 的目标 sidecar 仅在 finalize 真正附加分支后记录分支；部分回滚仅清理已实际回滚 move 的目标 worktree（若幸存后代仍引用祖先目标 worktree 则保留祖先）；删除前立即重新校验源 checkout，晚到改动会被保留。

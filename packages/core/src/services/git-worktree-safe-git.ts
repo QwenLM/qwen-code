@@ -13,8 +13,20 @@ import {
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import type { SimpleGit } from 'simple-git';
 
+function safeWorktreeGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...gitEnv(), GIT_ALLOW_PROTOCOL: 'file' };
+  for (const key of [
+    'GIT_CONFIG_GLOBAL',
+    'GIT_CONFIG_NOSYSTEM',
+    'GIT_CONFIG_SYSTEM',
+  ]) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return env;
+}
+
 async function getWorktreeSafeSimpleGit(repoPath: string): Promise<SimpleGit> {
-  const env = { ...gitEnv(), GIT_ALLOW_PROTOCOL: 'file' };
+  const env = safeWorktreeGitEnv();
   const extraConfig = [
     'core.hooksPath=/dev/null',
     'core.alternateRefsCommand=',
@@ -77,7 +89,7 @@ export function runWorktreeStatusNoExec(
   args: readonly string[],
   maxBuffer = 64 * 1024 * 1024,
 ): Promise<{ stdout: string; stderr: string }> {
-  const env = { ...gitEnv(), GIT_ALLOW_PROTOCOL: 'file' };
+  const env = safeWorktreeGitEnv();
   return getFilterDisabledConfigArgs(cwd, env).then((filterConfig) =>
     runGitCapture(
       cwd,
