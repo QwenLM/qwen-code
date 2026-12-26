@@ -17,6 +17,7 @@ import {
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   setSessionTranscriptAvailableHeapBudgetForTest,
+  setSessionTranscriptCooperativeReadBudgetForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptIndexCacheMaxBytesForTest,
@@ -666,6 +667,72 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
         entries: 0,
         byteSize: 0,
       });
+    });
+
+    it('recovers readPage natively when a joined pending warm for a refused identity exceeds the hard budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000012';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 80));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(4096);
+
+      const first = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(first?.replay?.records).toHaveLength(6);
+      await flushColdNativeIndexWarmsForTest();
+
+      const stats = await fs.stat(filePath);
+      const identity = { dev: stats.dev, ino: stats.ino };
+      expect(hasColdNativeSelectAccess(filePath, identity)).toBe(false);
+
+      let releaseBuild!: () => void;
+      const buildGate = new Promise<void>((resolve) => {
+        releaseBuild = resolve;
+      });
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      setSessionTranscriptCooperativeReadBudgetForTest(1, 0, async () => {
+        markStarted();
+        await buildGate;
+      });
+
+      let warmError: unknown;
+      scheduleColdNativeIndexWarm({
+        filePath,
+        fileIdentity: identity,
+        snapshotSize: stats.size,
+        lastUpdated: new Date(stats.mtimeMs).toISOString(),
+        allowPersistedIndexCache: false,
+        run: async (signal) => {
+          try {
+            await reader.readPage(sid, {
+              validateFirstRecord: () => true,
+              limit: 6,
+              signal,
+            });
+          } catch (error) {
+            warmError = error;
+            throw error;
+          }
+        },
+      });
+
+      await Promise.race([
+        started,
+        new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+      ]);
+      const pagePromise = reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      releaseBuild();
+      const page = await pagePromise;
+      await flushColdNativeIndexWarmsForTest();
+
+      expect(warmError).toBeInstanceOf(SessionTranscriptTooLargeError);
+      expect(page.records).toHaveLength(6);
     });
 
     it('recovers a diverted restore natively after a cold page read when the index exceeds its hard budget', async () => {
