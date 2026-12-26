@@ -289,7 +289,7 @@ export function buildExecDescription(
   const reuseExample =
     persistent &&
     visibleBindings.some((binding) => binding.name === ToolNames.READ_FILE)
-      ? `For example, in one cell use {
+      ? `For files that fit in a few pages, you can reassemble complete lines. Each offset scans from the start of the file. For example, in one cell use {
   const pages = [];
   for (let offset = 0; offset !== undefined; ) {
     const file = await tools.read_file({ file_path: '/path/to/events.json', offset });

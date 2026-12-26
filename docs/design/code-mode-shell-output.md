@@ -37,7 +37,7 @@ In Code Mode and the persistent REPL, `read_file` keeps display headers and trun
 
 If `lastLineIncomplete` is true, `rawText` excludes the clipped line so the next page can read it in full. If that flag is set without a continuation, a line cannot fit on a page. Stop without parsing if this happens or if any page lacks `rawText`. When JSON encoding alone makes a line larger than the raw-page budget, `rawText` is omitted and the read falls back to the ordinary display pagination contract.
 
-Line offsets resolve by scanning from the beginning of the file, so following them across many pages can repeatedly read earlier content. Use the full-file reconstruction example only for modest files or a few pages; it is not a byte-cursor API.
+Line offsets resolve by scanning from the beginning of the file, so following them across many pages can repeatedly read earlier content. Use the reconstruction loop in the REPL's `exec` tool description only for files that fit in a few pages. If appended host notices push the result over budget, the projection can shorten the display copy to keep the notices and raw lines intact. If those alone exceed the budget, the caller gets the settled output without the extra fields.
 
 ## Tool coverage
 

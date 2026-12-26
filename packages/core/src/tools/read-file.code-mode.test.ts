@@ -5,7 +5,7 @@
  */
 
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getCodeModeResultProjection,
   runWithCodeModeFields,
@@ -16,6 +16,7 @@ import {
   cleanupTmpDir,
   createTmpDir,
 } from '../test-utils/file-system-test-helpers.js';
+import { processSingleFileContent } from '../utils/fileUtils.js';
 import { ReadFileTool } from './read-file.js';
 
 describe('Code Mode text pages', () => {
@@ -39,7 +40,7 @@ describe('Code Mode text pages', () => {
         usageStatisticsEnabled: false,
       }),
     );
-    return async (offset: number, limit?: number) => {
+    return async (offset: number, limit?: number, notices = '') => {
       const invocation = tool.build({
         file_path: join(root, 'data.json'),
         offset,
@@ -54,9 +55,55 @@ describe('Code Mode text pages', () => {
       if (!project || typeof result.llmContent !== 'string') {
         throw new Error('Missing text projection');
       }
-      return project(result.llmContent);
+      return project(result.llmContent + notices);
     };
   }
+
+  it.each([24990, 25000])(
+    'keeps the complete truncation marker after %i characters',
+    async (length) => {
+      const source = 'x'.repeat(length) + '\n' + 'y'.repeat(20);
+      root = await createTmpDir({ 'data.txt': source });
+      const result = await processSingleFileContent(
+        join(root, 'data.txt'),
+        makeFakeConfig({ targetDir: root, cwd: root }),
+      );
+      expect(result.llmContent).toMatch(/\.\.\. \[truncated\]$/);
+    },
+  );
+
+  it('retries an incomplete line from a byte-limited reader', async () => {
+    root = await createTmpDir({ 'data.txt': 'first\npartial' });
+    const config = makeFakeConfig({ targetDir: root, cwd: root });
+    const readTextFile = vi
+      .spyOn(config.getFileSystemService(), 'readTextFile')
+      .mockResolvedValueOnce({
+        content: 'first\npar',
+        _meta: { originalLineCount: 2, truncatedByBytes: true },
+      })
+      .mockResolvedValueOnce({
+        content: 'partial',
+        _meta: { originalLineCount: 2 },
+      });
+    const page = (offset: number) =>
+      runWithCodeModeFields(() =>
+        processSingleFileContent(join(root, 'data.txt'), config, {
+          offset,
+          codeModeTextBudget: 1000,
+        }),
+      );
+    const first = await page(0);
+    expect(first.nextLineOffset).toBe(1);
+    expect(first.codeModeData).toEqual({
+      fields: { rawText: 'first', lastLineIncomplete: true },
+    });
+    const second = await page(first.nextLineOffset!);
+    expect(second.codeModeData).toEqual({ fields: { rawText: 'partial' } });
+    expect(second.nextLineOffset).toBeUndefined();
+    expect(readTextFile).toHaveBeenLastCalledWith(
+      expect.objectContaining({ line: 1 }),
+    );
+  });
 
   type PageCase = {
     name: string;
@@ -79,7 +126,7 @@ describe('Code Mode text pages', () => {
     ...['x', '\\'].map((character) => ({
       name: '50k threshold with ' + JSON.stringify(character),
       source: JSON.stringify(
-        Array.from({ length: 1250 }, (_, i) => i + character.repeat(92)),
+        Array.from({ length: 3400 }, (_, i) => i + character.repeat(92)),
         null,
         2,
       ),
@@ -120,9 +167,7 @@ describe('Code Mode text pages', () => {
         throw new Error('Missing raw text');
       }
       if (offset === 0) expect(result).toHaveProperty('nextOffset');
-      if (threshold === 50_000) {
-        expect(result).not.toHaveProperty('lastLineIncomplete');
-      }
+      expect(result).not.toHaveProperty('lastLineIncomplete');
       pages.push(result.rawText);
       if (!('nextOffset' in result)) break;
       const next = result.nextOffset;
@@ -134,6 +179,57 @@ describe('Code Mode text pages', () => {
     expect(pages.length).toBeGreaterThan(1);
     expect(pages.join('\n')).toBe(source);
     expect(JSON.parse(pages.join('\n'))).toEqual(JSON.parse(source));
+  });
+
+  it.each([
+    { threshold: 10_000, line: 'x'.repeat(50_000) },
+    { threshold: 25_000, line: '学'.repeat(49_000) },
+    { threshold: 25_000, line: '学'.repeat(33_333) + 'a' },
+    { threshold: 50_000, line: 'x'.repeat(49_950) },
+  ])(
+    'reads a complete first line of $line.length characters at threshold $threshold',
+    async ({ threshold, line }) => {
+      const page = await reader(line + '\ntail\nmore', threshold);
+      const first = await page(0);
+      expect(first).toMatchObject({ rawText: line, nextOffset: 1 });
+      expect(first).not.toHaveProperty('lastLineIncomplete');
+      expect(await page(1)).toHaveProperty('rawText', 'tail\nmore');
+    },
+  );
+
+  it('clips only the display of a long line following a short line', async () => {
+    const prefix = 'short\n' + 'x'.repeat(60_000);
+    const page = await reader(prefix + '\nend');
+    expect(await page(0)).toMatchObject({ rawText: prefix, nextOffset: 2 });
+    expect(await page(2)).toHaveProperty('rawText', 'end');
+  });
+
+  it('ignores a later byte cutoff after clipping the first display line', async () => {
+    const line = 'x'.repeat(30_000);
+    const source = [line, ...Array<string>(320).fill('y'.repeat(1000))].join(
+      '\n',
+    );
+    const page = await reader(source);
+    const first = await page(0);
+    expect(first).toMatchObject({ rawText: line, nextOffset: 1 });
+    expect(first).not.toHaveProperty('lastLineIncomplete');
+  });
+
+  it('makes room for host notices without losing pagination or cutting the notice', async () => {
+    const line = 'x'.repeat(49_950);
+    const page = await reader(line + '\nend', 50_000);
+    const notice =
+      '\n\n<system-reminder>' + 'y'.repeat(1000) + '</system-reminder>';
+    const result = await page(0, undefined, notice);
+    expect(result).toMatchObject({
+      rawText: line,
+      nextOffset: 1,
+      truncated: true,
+    });
+    expect(result.output.endsWith('... [truncated]' + notice)).toBe(true);
+    const oversized = await page(0, undefined, 'y'.repeat(60_000));
+    expect(oversized).not.toHaveProperty('rawText');
+    expect(oversized.truncated).toBe(true);
   });
 
   it('keeps the raw line when the combined budget shortens its display copy', async () => {
