@@ -12,7 +12,6 @@ import {
   commitHarnessSnapshotStamp,
   deleteHarnessDirStampForScope,
   isHarnessScopeStampFresh,
-  markHarnessDirStampDirtyForScope,
   prepareHarnessListLookup,
   propagateHarnessStamp,
   readHarnessProjectDirStamp,
@@ -511,14 +510,12 @@ export function reconcileWorkspaceSessionListCache(
   options: ReconcileWorkspaceSessionListCacheOptions,
 ): void {
   for (const archiveState of options.archiveStates) {
-    const scope = {
-      runtimeBaseDir: options.runtimeBaseDir,
-      workspaceCwd: options.workspaceCwd,
-      archiveState,
-    };
-    markHarnessDirStampDirtyForScope(scope);
     persistedSessionListCache.reconcile(
-      scope,
+      {
+        runtimeBaseDir: options.runtimeBaseDir,
+        workspaceCwd: options.workspaceCwd,
+        archiveState,
+      },
       options.sessionIds !== undefined
         ? { sessionIds: options.sessionIds }
         : undefined,

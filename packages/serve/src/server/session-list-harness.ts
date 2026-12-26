@@ -23,7 +23,6 @@ const harnessStampBySnapshot = new WeakMap<
   string
 >();
 const HARNESS_STAMP_STAT_CONCURRENCY = 16;
-const DIRTY_HARNESS_STAMP = '\0dirty';
 
 function harnessStampScopeKey(scope: PersistedSessionListScope): string {
   return `${scope.runtimeBaseDir}\0${scope.workspaceCwd}\0${scope.archiveState}`;
@@ -93,15 +92,6 @@ export function deleteHarnessDirStampForScope(
   scope: PersistedSessionListScope,
 ): void {
   harnessDirStampByScope.delete(harnessStampScopeKey(scope));
-}
-
-export function markHarnessDirStampDirtyForScope(
-  scope: PersistedSessionListScope,
-): void {
-  const scopeKey = harnessStampScopeKey(scope);
-  if (harnessDirStampByScope.has(scopeKey)) {
-    harnessDirStampByScope.set(scopeKey, DIRTY_HARNESS_STAMP);
-  }
 }
 
 export function clearHarnessDirStampsForTest(): void {
