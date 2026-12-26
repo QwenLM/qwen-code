@@ -75,6 +75,15 @@ export const compareMigrationVersions = (left, right) => {
 export const isMigrationFile = (name, suffix) =>
   name.toLowerCase().endsWith(suffix) && MIGRATION_NAME.test(name);
 
+export const isMigrationPath = (modules, file) =>
+  modules.some((module) =>
+    LOCATIONS.some(
+      (location) =>
+        file.startsWith(`${path.posix.join(module, ...location.dir)}/`) &&
+        isMigrationFile(path.posix.basename(file), location.suffix),
+    ),
+  );
+
 // Not readdirSync's `recursive`: a Node older than 18.17 ignores it (see
 // check-failsafe-reports.js). Flyway scans a location's subdirectories too.
 export const migrationFiles = (dir, suffix) => {

@@ -6329,6 +6329,13 @@ describe('SDK Java contract version guard', () => {
     expect(ci.on.pull_request.paths).toBeUndefined();
     const parsed = ci.jobs.lint_and_static;
     const names = parsed.steps.map((s) => s.name);
+    const freshness = parsed.steps.filter(
+      (s) => s.name === 'Check lint gate freshness',
+    );
+    expect(freshness).toHaveLength(1);
+    expect(freshness[0].if).toBe(
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}",
+    );
     const index = names.indexOf('Check the API contract version advances');
     expect(index).toBeGreaterThan(names.indexOf('Checkout'));
     const step = parsed.steps[index];
@@ -6350,7 +6357,7 @@ describe('SDK Java contract version guard', () => {
       parsed.steps.findIndex((s) => s.run?.includes('pnpm install')),
     );
     expect(step.env).toEqual({
-      BASE_REF: '${{ github.event.pull_request.base.ref }}',
+      BASE_SHA: '${{ steps.version_base.outputs.sha }}',
       GH_TOKEN: '${{ github.token }}',
       REPO: '${{ github.repository }}',
       PR_NUMBER: '${{ github.event.pull_request.number }}',
@@ -6358,9 +6365,10 @@ describe('SDK Java contract version guard', () => {
     // The default checkout is one commit deep, so the comparison copy comes
     // from a depth-one fetch of the base branch's head — not of a stale
     // merge base.
-    expect(step.run).toContain(
-      'git fetch --quiet --depth=1 --filter=blob:none origin "refs/heads/${BASE_REF}"',
+    expect(index).toBeGreaterThan(
+      names.indexOf('Fetch base branch for version checks'),
     );
+    expect(step.run).toContain('git show "${BASE_SHA}:${DOCUMENT}"');
     expect(step.run).toContain(CONTRACT_DOCUMENT);
     expect(parsed.permissions['pull-requests']).toBe('read');
     expect(step.run).toContain('--paginate');
@@ -6401,7 +6409,7 @@ describe('SDK Java contract version guard', () => {
           [
             'git',
             'if [ "$1" = fetch ]; then exit 0; fi\n' +
-              'if [ "$1" = show ] && [ "$2" = "FETCH_HEAD:$PREDECESSOR" ]; then cat "$BASE_FIXTURE"; else exit 1; fi',
+              'if [ "$1" = show ] && [ "$2" = "$BASE_SHA:$PREDECESSOR" ]; then cat "$BASE_FIXTURE"; else exit 1; fi',
           ],
         ]) {
           writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
@@ -6425,7 +6433,7 @@ describe('SDK Java contract version guard', () => {
               ...process.env,
               PATH: `${bin}:${process.env.PATH}`,
               RUNNER_TEMP: root,
-              BASE_REF: 'main',
+              BASE_SHA: 'fbde5cf0'.padEnd(40, '0'),
               REPO: 'QwenLM/qwen-code',
               PR_NUMBER: '1',
               BASE_FIXTURE: base,
