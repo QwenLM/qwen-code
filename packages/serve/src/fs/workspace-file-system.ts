@@ -1380,25 +1380,19 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         await this.materializeLazyCanonical(cwdReal);
         searchRoots.push({ cwd: cwdReal, workspace });
       }
-      const lazyPatternTargets: string[] = [];
-      for (let index = 0; index + 2 < patternParts.length; index++) {
-        if (
-          patternParts[index] !== '.qwen' ||
-          patternParts[index + 1] !== 'worktrees' ||
-          !patternParts[index + 2] ||
-          /[*?[\]{}()|!+@]/.test(patternParts[index + 2])
-        ) {
-          continue;
-        }
-        const prefix = patternParts.slice(0, index);
-        if (prefix.some((part) => /[*?[\]{}()|!+@]/.test(part))) continue;
-        lazyPatternTargets.push(
-          path.join(...prefix, '.qwen', 'worktrees', patternParts[index + 2]),
-        );
+      let literalPrefixParts = 0;
+      while (
+        literalPrefixParts < patternParts.length &&
+        !/[*?[\]{}()|!+@]/.test(patternParts[literalPrefixParts]!)
+      ) {
+        literalPrefixParts += 1;
       }
-      for (const searchRoot of searchRoots) {
-        for (const target of lazyPatternTargets) {
-          await this.materializeLazyInput(path.join(searchRoot.cwd, target));
+      const literalPrefix = patternParts.slice(0, literalPrefixParts);
+      if (literalPrefix.length > 0) {
+        for (const searchRoot of searchRoots) {
+          await this.materializeLazyInput(
+            path.join(searchRoot.cwd, ...literalPrefix),
+          );
         }
       }
       // Prune ignored directories and physical ignored entries during the

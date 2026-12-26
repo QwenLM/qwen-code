@@ -416,6 +416,22 @@ describe.runIf(process.platform === 'linux')(
       ).resolves.toBeUndefined();
     });
 
+    it('materializes a lazy worktree reached through a symlink alias for glob', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      await fsp.symlink(h.worktreeRel, path.join(h.workspace, 'alias'));
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      const hits = await fs.glob('alias/src/**/*.ts', {
+        includeIgnored: true,
+      });
+      expect(hits).toContain(path.join(h.worktree, 'src/thing.ts'));
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+    });
+
     it('materializes a nested lazy worktree for an explicit glob target', async () => {
       const h = await createNestedLazyHarness();
       scratch = h.scratch;
