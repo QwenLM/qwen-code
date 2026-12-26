@@ -155,11 +155,10 @@ import {
   type JournalGrowthSessionLimit,
 } from '../replay/compactionEngine.js';
 import { buildSessionEventBus } from './session-event-bus.js';
-import { transferRacedEvents } from './raced-restore-events.js';
+import { entryBus, transferRacedEvents } from './raced-restore-events.js';
 import {
   ackDeferredShells,
   ackLoadedShells,
-  ackShells,
   ackShellsOnSubscribe,
   includeRecoveredShellNotices,
 } from './recovered-shell-ack.js';
@@ -7594,7 +7593,7 @@ export function createSessionControlPlane(
     ci: ChannelInfo,
     sessionId: string,
     workspaceCwd: string,
-    events = createSessionEventBus(sessionId),
+    events = entryBus(sessionId, pendingRestoreEvents, createSessionEventBus),
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
@@ -8953,7 +8952,7 @@ export function createSessionControlPlane(
         throw error;
       }
       const { artifacts: existingArtifacts, historyAnchorRecordId } = tail;
-      await ackLoadedShells(existing, action, replayFields, req.deferShellAck);
+      await ackLoadedShells(existing, action, replayFields, req);
       return {
         sessionId: existing.sessionId,
         workspaceCwd: existing.workspaceCwd,
@@ -9816,8 +9815,7 @@ export function createSessionControlPlane(
         // A restore that raced another registration attaches to the live
         // entry; carry the same early artifact snapshot as a fresh restore.
         const racedArtifacts = await racedEntry.artifacts.listRestored();
-        await ackShells(racedEntry, ci?.connection, action, req.deferShellAck);
-        return {
+        const raced = {
           sessionId: racedEntry.sessionId,
           workspaceCwd: racedEntry.workspaceCwd,
           ...(racedEntry.effectiveCwd !== racedEntry.workspaceCwd
@@ -9841,6 +9839,8 @@ export function createSessionControlPlane(
           ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
           ...replayFieldsFor(racedEntry, action, liveReplayMode, resume),
         };
+        await ackLoadedShells(racedEntry, action, raced, req, ci?.connection);
+        return raced;
       }
 
       const entry = createSessionEntry(
@@ -10044,7 +10044,7 @@ export function createSessionControlPlane(
           : {}),
         ...replayFieldsFor(entry, action, liveReplayMode, resume),
       };
-      await ackShells(entry, entry.connection, action, req.deferShellAck);
+      await ackLoadedShells(entry, action, restored, req);
       return attachPromptTerminalReconciliation(
         restored,
         promptTerminalReconciliation,
@@ -13096,7 +13096,6 @@ export function createSessionControlPlane(
     },
 
     ackRecoveredShells: (sessionId) => ackDeferredShells(byId.get(sessionId)),
-
     getSessionEventEpoch(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);

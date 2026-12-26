@@ -561,6 +561,7 @@ export class EventBus {
   private readonly maxQueuedBytes: number;
   private readonly replayBudgetBytes: number;
   private closed = false;
+  private adoptedForRestore = false;
 
   constructor(
     private readonly ringSize: number = DEFAULT_RING_SIZE,
@@ -846,6 +847,17 @@ export class EventBus {
       } = this.restoreLatestCommandSnapshot(event);
       return rest;
     });
+  }
+
+  get isAdoptedForRestore(): boolean {
+    return this.adoptedForRestore;
+  }
+
+  adoptRetainedEventsInto(target: EventBus): void {
+    for (const event of this.retainedEventsForReseed()) {
+      target.publish(event);
+    }
+    this.adoptedForRestore = true;
   }
 
   seedReplayEvents(

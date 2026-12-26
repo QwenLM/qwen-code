@@ -29,6 +29,13 @@ describe('createAcpSessionBridge — raced fresh resume replay', () => {
     await vi.waitFor(() => {
       expect(handle.agent.resumeSessionCalls).toHaveLength(1);
     });
+    await handle.agentConnection.sessionUpdate({
+      sessionId: 'raced-resume',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'before registration' },
+      },
+    });
     await bridge.spawnOrAttach({
       workspaceCwd: WS_A,
       sessionScope: 'thread',
@@ -37,7 +44,7 @@ describe('createAcpSessionBridge — raced fresh resume replay', () => {
       sessionId: 'raced-resume',
       update: {
         sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'raced restore notice' },
+        content: { type: 'text', text: 'after registration' },
       },
     });
 
@@ -52,25 +59,19 @@ describe('createAcpSessionBridge — raced fresh resume replay', () => {
         lastEventId: restored.lastEventId,
       })
       [Symbol.asyncIterator]();
-    let timer: NodeJS.Timeout | undefined;
-    const next = await Promise.race([
-      iterator.next(),
+    const events = await Promise.race([
+      Promise.all([iterator.next(), iterator.next()]),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('timed out waiting for raced resume event')),
+        setTimeout(
+          () => reject(new Error('timed out waiting for raced resume events')),
           500,
         );
       }),
     ]);
-    if (timer) clearTimeout(timer);
-    expect(next.value.type).toBe('session_update');
-    expect(next.value.data).toMatchObject({
-      sessionId: 'raced-resume',
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { text: 'raced restore notice' },
-      },
-    });
+    expect(events.map(({ value }) => value.data)).toMatchObject([
+      { update: { content: { text: 'before registration' } } },
+      { update: { content: { text: 'after registration' } } },
+    ]);
 
     await iterator.return?.();
     await bridge.shutdown();

@@ -284,19 +284,40 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     );
     expect(fakeAgent.extMethodCalls).toContainEqual({
       method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-      params: { sessionId: 'raced-stream-load' },
+      params: {
+        sessionId: 'raced-stream-load',
+        taskIds: ['bg_aaaa0001'],
+      },
     });
     await bridge.shutdown();
   });
 
   it('defers load shell acknowledgements until the caller confirms delivery', async () => {
+    let conn!: AgentSideConnection;
     let fakeAgent!: FakeAgent;
     const factory = makeConnectedFactory(
-      (_connected, agent) => {
+      (connected, agent) => {
+        conn = connected;
         fakeAgent = agent;
       },
       {
-        loadSessionImpl: async () => ({}),
+        loadSessionImpl: async (p) => {
+          await conn.sessionUpdate({
+            sessionId: p.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: 'deferred notice' },
+              _meta: {
+                source: 'background_task_completed',
+                backgroundTask: {
+                  taskId: 'bg_aaaa0001',
+                  displayOnly: true,
+                },
+              },
+            },
+          });
+          return {};
+        },
       },
     );
     const bridge = makeBridge({
@@ -322,7 +343,10 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
     expect(ackCalls()).toEqual([
       {
         method: SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered,
-        params: { sessionId: 'deferred-ack-load' },
+        params: {
+          sessionId: 'deferred-ack-load',
+          taskIds: ['bg_aaaa0001'],
+        },
       },
     ]);
     await bridge.shutdown();
@@ -347,8 +371,6 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
                 source: 'background_task_completed',
                 backgroundTask: {
                   taskId: 'bg_aaaa0001',
-                  kind: 'shell',
-                  status: 'cancelled',
                   displayOnly: true,
                 },
               },

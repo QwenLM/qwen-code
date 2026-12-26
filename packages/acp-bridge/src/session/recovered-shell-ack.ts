@@ -173,13 +173,16 @@ export async function ackLoadedShells(
     compactedReplay?: readonly BridgeEvent[];
     liveJournal?: readonly BridgeEvent[];
   },
-  defer = false,
+  defer: boolean | { deferShellAck?: boolean } = false,
+  connection: ClientSideConnection | undefined = entry.connection,
 ): Promise<void> {
   if (action !== 'load') return;
   deferredLoadAcks.delete(entry);
   const taskIds = deliveredShellReportTaskIds(replay);
   if (taskIds.length === 0) return;
-  await ackShells(entry, entry.connection, 'load', defer, taskIds);
+  const deferAck =
+    typeof defer === 'boolean' ? defer : defer.deferShellAck === true;
+  await ackShells(entry, connection, 'load', deferAck, taskIds);
 }
 
 export function ackShellsOnSubscribe(

@@ -26,8 +26,6 @@ function notice(id: number, taskId: string): BridgeEvent {
           source: 'background_task_completed',
           backgroundTask: {
             taskId,
-            kind: 'shell',
-            status: 'cancelled',
             displayOnly: true,
           },
         },
@@ -44,7 +42,6 @@ describe('recovered shell ack helpers', () => {
       sessionId: 'sess-1',
       events: { canReplayFrom: () => true, epoch: 'epoch-1' },
     };
-
     await ackLoadedShells(
       entry,
       'load',
