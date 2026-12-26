@@ -13,6 +13,7 @@ import {
   type PendingInitialTitle,
 } from './session-initial-title.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   clearLiveSessionPromptTime,
   prefetchRestorePromptTime,
@@ -163,6 +164,10 @@ import {
   takePromptReconciliationResult,
 } from './session-detached-retention.js';
 import { createSessionAttachFastPath } from './session-attach-fast-path.js';
+import {
+  createResetPendingMethods,
+  ResetPendingBarrier,
+} from './reset-pending-barrier.js';
 import { createJournalGrowthPolicy } from '../replay/journalGrowthPolicy.js';
 import { summarizeReplay } from '../replay/replay-summary.js';
 import {
@@ -3347,7 +3352,7 @@ export function createSessionControlPlane(
     ),
     getEntries: () => byId.values(),
     getActiveSlots: activeSessionSlots,
-    isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
+    isResetPending: (sessionId) => resetPendingBarrier.isPending(sessionId),
     isShuttingDown: () => shuttingDown,
     isClosingOrAuthorizingClose,
     isOwnerCondemned: (entry) => {
@@ -4085,7 +4090,7 @@ export function createSessionControlPlane(
         !entry ||
         entry.channel !== ci.channel ||
         isClosingOrAuthorizingClose(entry) ||
-        resetPendingSessions.has(sessionId) ||
+        resetPendingBarrier.isPending(sessionId) ||
         ci.pendingRestoreIds.has(sessionId) ||
         !entryIsSettled(entry)
       ) {
@@ -4689,6 +4694,7 @@ export function createSessionControlPlane(
       clientCount: entry.clientIds.size,
       hasActivePrompt: hasInFlightPromptActivity(entry),
       pendingPromptCount: entry.pendingPromptCount,
+      ...(entry.sideRequestCount > 0 ? { hasActiveSideRequest: true } : {}),
       activeWorkState: entryActiveWorkState(entry),
       hasRunningBackgroundTasks: entry.hasRunningBackgroundTasks,
       ...(entry.backgroundTurn ? { backgroundTurn: entry.backgroundTurn } : {}),
@@ -4875,7 +4881,7 @@ export function createSessionControlPlane(
   // it on every outcome up to the marker flip; past the flip the release
   // belongs to a completed severance, so a post-commit failure leaves the
   // entry fenced for the retry that finishes the transfer.
-  const resetPendingSessions = new Set<string>();
+  const resetPendingBarrier = new ResetPendingBarrier();
 
   /**
    * Barrier check for the writers other than `sendPrompt`: a rewind restores
@@ -4889,7 +4895,7 @@ export function createSessionControlPlane(
    */
   function assertSessionResetNotPending(sessionId: string): void {
     assertRuntimeNotStopping();
-    if (resetPendingSessions.has(sessionId)) {
+    if (resetPendingBarrier.isPending(sessionId)) {
       throw new SessionResetPendingError(sessionId);
     }
   }
@@ -5191,7 +5197,7 @@ export function createSessionControlPlane(
           !entry ||
           entry.channel !== channel ||
           entry.closing ||
-          resetPendingSessions.has(sessionId) ||
+          resetPendingBarrier.isPending(sessionId) ||
           entry.backgroundStartsSuspended ||
           entry.goalTurnActive
         )
@@ -5207,7 +5213,7 @@ export function createSessionControlPlane(
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||
-          resetPendingSessions.has(sessionId) ||
+          resetPendingBarrier.isPending(sessionId) ||
           entry.backgroundAdmissionEpoch !== epoch ||
           entry.backgroundTurn ||
           entry.goalTurnActive ||
@@ -10491,7 +10497,7 @@ export function createSessionControlPlane(
       [...byId.values()].some(
         (e) =>
           isClosingOrAuthorizingClose(e) ||
-          resetPendingSessions.has(e.sessionId),
+          resetPendingBarrier.isPending(e.sessionId),
       )
     )
       blockedReasons.push('session_closing');
@@ -11945,7 +11951,7 @@ export function createSessionControlPlane(
       // write to a checkout whose ownership just moved. Synchronous throw so
       // the prompt route rejects before returning 202 (same admission
       // contract as PromptQueueFullError).
-      if (resetPendingSessions.has(sessionId)) {
+      if (resetPendingBarrier.isPending(sessionId)) {
         throw new SessionResetPendingError(sessionId);
       }
       assertChannelAdmitsPrompts(entry);
@@ -13277,7 +13283,8 @@ export function createSessionControlPlane(
         !isSideTask &&
         (entry.pendingPromptCount > 0 ||
           entry.promptActive ||
-          !!entry.backgroundTurn)
+          !!entry.backgroundTurn ||
+          entry.sideRequestCount > 0)
       ) {
         throw new BranchWhilePromptActiveError(sessionId);
       }
@@ -13296,7 +13303,12 @@ export function createSessionControlPlane(
                 'The session is closing',
               );
             }
-            if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
+            if (
+              (entry.promptActive ||
+                entry.backgroundTurn ||
+                entry.sideRequestCount > 0) &&
+              !isSideTask
+            ) {
               throw new BranchWhilePromptActiveError(sessionId);
             }
             assertFreshSessionsAvailable(ci.harness.executionEngine);
@@ -13965,20 +13977,14 @@ export function createSessionControlPlane(
       }
     },
 
-    setSessionResetPending(sessionId) {
-      // The barrier is id-keyed and survives entry replacement; arming a
-      // session with no live entry still counts (a dormant session is
-      // quiescent, but a restore racing the transfer must not re-admit it —
-      // the reset route holds the worktree-keyed restore lock for that).
-      resetPendingSessions.add(sessionId);
-      return byId.has(sessionId);
-    },
-
-    clearSessionResetPending(sessionId) {
-      resetPendingSessions.delete(sessionId);
-      const entry = byId.get(sessionId);
-      if (entry) drainQuarantinedChannelFor(entry);
-    },
+    ...createResetPendingMethods(
+      resetPendingBarrier,
+      (sessionId) => byId.has(sessionId),
+      (sessionId) => {
+        const entry = byId.get(sessionId);
+        if (entry) drainQuarantinedChannelFor(entry);
+      },
+    ),
 
     async severSessionClients(sessionId) {
       // Detach every registered client. The last detach runs the natural
@@ -17287,149 +17293,166 @@ export function createSessionControlPlane(
       if (signal?.aborted) {
         return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
-
-      // Race the cwd queue against the caller's abort signal so a shell
-      // command cannot park forever on a changeSessionCwd extMethod that
-      // never settles (agent crash / deadlock / partitioned ACP channel).
-      let abortResolve: (() => void) | undefined;
-      const onAbort = () => abortResolve?.();
+      const endSideRequest = beginSideRequest(entry);
       try {
-        await Promise.race([
-          entry.cwdChangeQueue,
-          new Promise<void>((resolve) => {
-            abortResolve = resolve;
-            if (signal?.aborted) return resolve();
-            signal?.addEventListener('abort', onAbort, { once: true });
-          }),
-        ]);
-      } finally {
-        signal?.removeEventListener('abort', onAbort);
-      }
-      if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true, timedOut: false };
-      }
-      assertSessionAdmitsSideRequest(entry);
-      const cwd = entry.effectiveCwd;
-      const executionId = context.shellExecutionId?.trim() || randomUUID();
-
-      entry.events.publish({
-        type: 'user_shell_command',
-        data: { sessionId, command, cwd, executionId },
-        ...(originatorClientId ? { originatorClientId } : {}),
-      });
-
-      const outputChunks: string[] = [];
-      const abort = new AbortController();
-      let shellTimedOut = false;
-      const onSignalAbort = () => abort.abort();
-      signal?.addEventListener('abort', onSignalAbort, { once: true });
-
-      try {
-        const handle = await harness.executeShell(
-          command,
-          cwd,
-          (event: ShellOutputEvent) => {
-            if (event.type === 'data') {
-              const chunk =
-                typeof event.chunk === 'string'
-                  ? event.chunk
-                  : event.chunk
-                      .map((line: Array<{ text: string }>) =>
-                        line.map((t) => t.text).join(''),
-                      )
-                      .join('\n');
-              outputChunks.push(chunk);
-              entry.events.publish({
-                type: 'session_update',
-                data: {
-                  sessionId,
-                  update: {
-                    sessionUpdate: 'shell_output',
-                    output: chunk,
-                    _meta: {
-                      serverTimestamp: Date.now(),
-                      source: 'user-shell',
-                      executionId,
-                    },
-                  },
-                },
-                ...(originatorClientId ? { originatorClientId } : {}),
-              });
-            }
-          },
-          abort.signal,
-        );
-
-        const timeoutId = setTimeout(() => {
-          shellTimedOut = true;
-          abort.abort();
-        }, SHELL_COMMAND_TIMEOUT_MS);
-        timeoutId.unref();
-
-        const result = await handle.result;
-        clearTimeout(timeoutId);
-
-        const exitCode = result.exitCode;
-        const aborted = result.aborted;
-        const output = outputChunks.join('') || result.output;
+        // Race the cwd queue against the caller's abort signal so a shell
+        // command cannot park forever on a changeSessionCwd extMethod that
+        // never settles (agent crash / deadlock / partitioned ACP channel).
+        let abortResolve: (() => void) | undefined;
+        const onAbort = () => abortResolve?.();
+        try {
+          await Promise.race([
+            entry.cwdChangeQueue,
+            new Promise<void>((resolve) => {
+              abortResolve = resolve;
+              if (signal?.aborted) return resolve();
+              signal?.addEventListener('abort', onAbort, { once: true });
+            }),
+          ]);
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+        if (signal?.aborted) {
+          return { exitCode: null, output: '', aborted: true, timedOut: false };
+        }
+        assertSessionAdmitsSideRequest(entry);
+        assertSessionResetNotPending(sessionId);
+        if (byId.get(sessionId) !== entry)
+          throw new SessionNotFoundError(sessionId);
+        const cwd = entry.effectiveCwd;
+        await materializeLazyWorktree(cwd);
+        if (signal?.aborted) {
+          return { exitCode: null, output: '', aborted: true, timedOut: false };
+        }
+        assertSessionAdmitsSideRequest(entry);
+        assertSessionResetNotPending(sessionId);
+        if (byId.get(sessionId) !== entry)
+          throw new SessionNotFoundError(sessionId);
+        if (entry.effectiveCwd !== cwd)
+          throw new Error('Session directory changed');
+        const executionId = context.shellExecutionId?.trim() || randomUUID();
 
         entry.events.publish({
-          type: 'user_shell_result',
-          data: {
-            sessionId,
-            exitCode,
-            signal: result.signal,
-            aborted,
-            timedOut: shellTimedOut,
-            executionId,
-            _meta: { serverTimestamp: Date.now() },
-          },
+          type: 'user_shell_command',
+          data: { sessionId, command, cwd, executionId },
           ...(originatorClientId ? { originatorClientId } : {}),
         });
 
-        const historyOutput =
-          output.length > MAX_SHELL_OUTPUT_FOR_HISTORY
-            ? output.substring(0, MAX_SHELL_OUTPUT_FOR_HISTORY) +
-              '\n... (truncated)'
-            : output;
+        const outputChunks: string[] = [];
+        const abort = new AbortController();
+        let shellTimedOut = false;
+        const onSignalAbort = () => abort.abort();
+        signal?.addEventListener('abort', onSignalAbort, { once: true });
 
         try {
-          await withTimeout(
-            raceLongLived(
-              entry.connection.extMethod(
-                SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
-                { sessionId, command, output: historyOutput, exitCode },
-              ),
-              getTransportClosedReject(entry),
-            ),
-            initTimeoutMs,
-            'sessionShellHistory',
+          const handle = await harness.executeShell(
+            command,
+            cwd,
+            (event: ShellOutputEvent) => {
+              if (event.type === 'data') {
+                const chunk =
+                  typeof event.chunk === 'string'
+                    ? event.chunk
+                    : event.chunk
+                        .map((line: Array<{ text: string }>) =>
+                          line.map((t) => t.text).join(''),
+                        )
+                        .join('\n');
+                outputChunks.push(chunk);
+                entry.events.publish({
+                  type: 'session_update',
+                  data: {
+                    sessionId,
+                    update: {
+                      sessionUpdate: 'shell_output',
+                      output: chunk,
+                      _meta: {
+                        serverTimestamp: Date.now(),
+                        source: 'user-shell',
+                        executionId,
+                      },
+                    },
+                  },
+                  ...(originatorClientId ? { originatorClientId } : {}),
+                });
+              }
+            },
+            abort.signal,
           );
-        } catch (err) {
-          writeServeDebugLine(
-            `shell history injection failed for session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
 
-        return { exitCode, output, aborted, timedOut: shellTimedOut };
-      } catch (err) {
-        entry.events.publish({
-          type: 'user_shell_result',
-          data: {
-            sessionId,
-            exitCode: null,
-            signal: null,
-            aborted: false,
-            timedOut: shellTimedOut,
-            error: err instanceof Error ? err.message : String(err),
-            executionId,
-            _meta: { serverTimestamp: Date.now() },
-          },
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-        throw err;
+          const timeoutId = setTimeout(() => {
+            shellTimedOut = true;
+            abort.abort();
+          }, SHELL_COMMAND_TIMEOUT_MS);
+          timeoutId.unref();
+
+          const result = await handle.result;
+          clearTimeout(timeoutId);
+
+          const exitCode = result.exitCode;
+          const aborted = result.aborted;
+          const output = outputChunks.join('') || result.output;
+
+          entry.events.publish({
+            type: 'user_shell_result',
+            data: {
+              sessionId,
+              exitCode,
+              signal: result.signal,
+              aborted,
+              timedOut: shellTimedOut,
+              executionId,
+              _meta: { serverTimestamp: Date.now() },
+            },
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
+
+          const historyOutput =
+            output.length > MAX_SHELL_OUTPUT_FOR_HISTORY
+              ? output.substring(0, MAX_SHELL_OUTPUT_FOR_HISTORY) +
+                '\n... (truncated)'
+              : output;
+
+          try {
+            await withTimeout(
+              raceLongLived(
+                entry.connection.extMethod(
+                  SERVE_CONTROL_EXT_METHODS.sessionShellHistory,
+                  { sessionId, command, output: historyOutput, exitCode },
+                ),
+                getTransportClosedReject(entry),
+              ),
+              initTimeoutMs,
+              'sessionShellHistory',
+            );
+          } catch (err) {
+            writeServeDebugLine(
+              `shell history injection failed for session ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+
+          return { exitCode, output, aborted, timedOut: shellTimedOut };
+        } catch (err) {
+          entry.events.publish({
+            type: 'user_shell_result',
+            data: {
+              sessionId,
+              exitCode: null,
+              signal: null,
+              aborted: false,
+              timedOut: shellTimedOut,
+              error: err instanceof Error ? err.message : String(err),
+              executionId,
+              _meta: { serverTimestamp: Date.now() },
+            },
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
+          throw err;
+        } finally {
+          signal?.removeEventListener('abort', onSignalAbort);
+        }
       } finally {
-        signal?.removeEventListener('abort', onSignalAbort);
+        endSideRequest();
       }
     },
 

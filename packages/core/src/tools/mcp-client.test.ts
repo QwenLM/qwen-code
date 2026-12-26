@@ -87,6 +87,11 @@ const TEST_MCP_TOOL_IDLE_TIMEOUT_MS = 300000;
 vi.mock('node:fs', () => ({
   existsSync: mockExistsSync,
 }));
+vi.mock('../services/lazy-worktree-paths.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../services/lazy-worktree-paths.js')>();
+  return { ...actual, isLazyWorktreeSync: () => false };
+});
 vi.mock('@modelcontextprotocol/client/stdio');
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => {
   const actual =

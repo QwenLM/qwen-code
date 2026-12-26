@@ -1561,6 +1561,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       runtime,
       route,
       deps.sendBridgeError,
+      { materialize: false },
     );
     if (cwd === undefined) return;
 
@@ -1663,6 +1664,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         runtime,
         route,
         deps.sendBridgeError,
+        { materialize: false },
       );
       if (cwd === undefined) return;
 
@@ -1898,6 +1900,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         runtime,
         route,
         deps.sendBridgeError,
+        { materialize: false },
       );
       if (cwd === undefined) return;
 
@@ -1982,6 +1985,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       runtime,
       route,
       deps.sendBridgeError,
+      { materialize: false },
     );
     if (cwd === undefined) return;
 

@@ -33,7 +33,12 @@ import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
 import { MCP_SERVER_COMMAND_NAME } from '../config/mcp-server-config.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
+import {
+  canonicalizeLazyWorktreePath,
+  isLazyWorktreeSync,
+} from '../services/lazy-worktree-paths.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { McpToolsRefresh } from './mcp-tools-refresh.js';
@@ -693,6 +698,7 @@ export class McpClient {
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
+    private readonly canMaterializeLazyCwd?: (cwd: string) => boolean,
   ) {
     // Agent-scoped registries get no Events: subscriptions belong to the
     // session's main agent.
@@ -1409,6 +1415,7 @@ export class McpClient {
       this.serverConfig,
       this.debugMode,
       this.sendSdkMcpMessage,
+      this.canMaterializeLazyCwd,
     );
   }
 }
@@ -2043,6 +2050,7 @@ export async function connectAndDiscover(
       debugMode,
       workspaceContext,
       sendSdkMcpMessage,
+      (cwd) => isLazyMaterializationPathTrusted(cliConfig, cwd),
     );
     connectedTransport = mcpClient.transport;
 
@@ -2952,6 +2960,7 @@ export async function connectToMcpServer(
   debugMode: boolean,
   workspaceContext: WorkspaceContext,
   sendSdkMcpMessage?: SendSdkMcpMessage,
+  canMaterializeLazyCwd?: (cwd: string) => boolean,
 ): Promise<Client> {
   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
   const mcpClient = createMcpClient('qwen-code-mcp-client', mcpServerConfig);
@@ -2987,6 +2996,7 @@ export async function connectToMcpServer(
       mcpServerConfig,
       debugMode,
       sendSdkMcpMessage,
+      canMaterializeLazyCwd,
     );
     activeTransport = transport;
     unlistenDirectories = bindWorkspaceRoots(mcpClient, workspaceContext);
@@ -3002,6 +3012,7 @@ export async function connectToMcpServer(
             mcpServerConfig,
             debugMode,
             sendSdkMcpMessage,
+            canMaterializeLazyCwd,
           );
           activeTransport = connectedTransport;
           return connectedTransport;
@@ -3402,6 +3413,7 @@ export async function createTransport(
   mcpServerConfig: MCPServerConfig,
   debugMode: boolean,
   sendSdkMcpMessage?: SendSdkMcpMessage,
+  canMaterializeLazyCwd?: (cwd: string) => boolean,
 ): Promise<Transport> {
   if (isSdkMcpServerConfig(mcpServerConfig)) {
     if (!sendSdkMcpMessage) {
@@ -3630,6 +3642,32 @@ export async function createTransport(
   }
 
   if (mcpServerConfig.command) {
+    let effectiveCwd =
+      typeof mcpServerConfig.cwd === 'string' && mcpServerConfig.cwd.length > 0
+        ? mcpServerConfig.cwd
+        : undefined;
+    if (effectiveCwd === undefined) {
+      try {
+        effectiveCwd = process.cwd();
+      } catch {
+        effectiveCwd = undefined;
+      }
+    }
+    if (effectiveCwd) {
+      const canonicalCwd =
+        (await canonicalizeLazyWorktreePath(effectiveCwd)) ?? effectiveCwd;
+      if (isLazyWorktreeSync(canonicalCwd)) {
+        if (!canMaterializeLazyCwd?.(canonicalCwd)) {
+          throw new Error(
+            'Refusing to start MCP server in an untrusted lazy worktree checkout',
+          );
+        }
+        const { materializeLazyWorktree } = await import(
+          '../services/lazy-worktree.js'
+        );
+        await materializeLazyWorktree(canonicalCwd);
+      }
+    }
     validateAgentPluginStdioRuntimePaths(mcpServerConfig);
     if (mcpServerConfig.cwd && !existsSync(mcpServerConfig.cwd)) {
       throw new Error(

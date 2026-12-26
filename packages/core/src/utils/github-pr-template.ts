@@ -6,7 +6,9 @@
 
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import { findGitRoot } from './gitUtils.js';
+import { findGitRoot, NO_EXEC_CONFIG } from './gitUtils.js';
+import { runGit } from './git-branches.js';
+import { isLazyWorktree } from './lazy-worktree-paths.js';
 import { openNoFollowWithParentIdentity } from './no-follow-open.js';
 
 export const GITHUB_PR_TEMPLATE_MAX_BYTES = 16 * 1024;
@@ -121,6 +123,48 @@ export async function readGitHubPullRequestTemplate(
       await fh.close().catch(() => {});
     }
     if (content !== null) return content;
+  }
+
+  if (await isLazyWorktree(realRoot)) {
+    for (const candidate of GITHUB_PR_TEMPLATE_CANDIDATES) {
+      try {
+        const listing = await runGit(realRoot, [
+          ...NO_EXEC_CONFIG,
+          'ls-tree',
+          '-z',
+          'HEAD',
+          '--',
+          candidate,
+        ]);
+        const entry = listing.split('\0')[0];
+        if (!entry) continue;
+        const [mode, type] = entry.split('\t')[0]!.split(' ');
+        if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+          continue;
+        }
+        let blob: string;
+        try {
+          blob = await runGit(
+            realRoot,
+            [...NO_EXEC_CONFIG, 'show', `HEAD:${candidate}`],
+            undefined,
+            GITHUB_PR_TEMPLATE_MAX_BYTES,
+          );
+        } catch (error) {
+          const partial = (error as { stdout?: unknown }).stdout;
+          if (typeof partial !== 'string') throw error;
+          blob = partial;
+        }
+        const raw = Buffer.from(blob, 'utf8');
+        const slice = trimIncompleteUtf8Tail(
+          raw.subarray(0, GITHUB_PR_TEMPLATE_MAX_BYTES),
+        );
+        const text = slice.toString('utf8');
+        if (text.trim().length > 0) return text.trimEnd();
+      } catch {
+        // Missing from HEAD or Git unavailable; try the next candidate.
+      }
+    }
   }
 
   return null;

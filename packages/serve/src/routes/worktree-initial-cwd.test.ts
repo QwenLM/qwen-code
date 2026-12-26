@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
+  armBranchFence,
   cleanupOrPreservePostSpawnWorktree,
   cleanupWorktreeAfterFailedSpawn,
   finalizeWorktreeEntryAfterSpawn,
@@ -747,4 +748,71 @@ describe('worktree-initial-cwd helpers', () => {
       );
     },
   );
+
+  describe('branch reset-pending fence helpers', () => {
+    it('arms an owned fence and releases only its own token', () => {
+      const tokens = new Set<symbol>();
+      const bridge = {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          hasActiveSideRequest: false,
+          pendingPromptCount: 0,
+        }),
+        isSessionResetPending: () => tokens.size > 0,
+        acquireSessionResetPending: () => {
+          const token = Symbol('fence');
+          tokens.add(token);
+          return () => tokens.delete(token);
+        },
+        setSessionResetPending: vi.fn(),
+        clearSessionResetPending: vi.fn(),
+      };
+
+      const release = armBranchFence(bridge, 'session-1');
+      expect(tokens.size).toBe(1);
+      release();
+      expect(tokens.size).toBe(0);
+      release();
+      expect(tokens.size).toBe(0);
+      expect(bridge.setSessionResetPending).not.toHaveBeenCalled();
+      expect(bridge.clearSessionResetPending).not.toHaveBeenCalled();
+    });
+
+    it('releases its fence when the post-arm busy recheck fails', () => {
+      const tokens = new Set<symbol>();
+      let busy = false;
+      const bridge = {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          hasActiveSideRequest: busy,
+          pendingPromptCount: 0,
+        }),
+        isSessionResetPending: () => tokens.size > 0,
+        acquireSessionResetPending: () => {
+          const token = Symbol('fence');
+          tokens.add(token);
+          busy = true;
+          return () => tokens.delete(token);
+        },
+      };
+
+      expect(() => armBranchFence(bridge, 'session-1')).toThrow();
+      expect(tokens.size).toBe(0);
+    });
+
+    it('rejects before arming when a reset barrier is already pending', () => {
+      const acquire = vi.fn();
+      const bridge = {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }),
+        isSessionResetPending: () => true,
+        acquireSessionResetPending: acquire,
+      };
+
+      expect(() => armBranchFence(bridge, 'session-1')).toThrow();
+      expect(acquire).not.toHaveBeenCalled();
+    });
+  });
 });

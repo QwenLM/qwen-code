@@ -5,6 +5,7 @@
  */
 
 import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
@@ -7017,6 +7018,7 @@ export class Session implements SessionContext {
               // interruption branches assign a concrete part list.
               parts = continuationParts!;
             } else if (isSlashInput) {
+              await materializeLazyWorktree(this.config.getWorkingDir());
               const outgoingSessionId = this.config.getSessionId();
               // Handle slash command in ACP mode using capability-based filtering
               const slashCommandResult = await handleSlashCommand(
@@ -13307,6 +13309,7 @@ export class Session implements SessionContext {
     ...args: Parameters<Session['runSharedToolBatchUntracked']>
   ): Promise<RunToolResult> {
     try {
+      await materializeLazyWorktree(this.config.getWorkingDir());
       return await this.runSharedToolBatchUntracked(...args);
     } finally {
       if (this.midTurnToolPhaseFor === args[0]) {
@@ -13451,6 +13454,7 @@ export class Session implements SessionContext {
     ...args: Parameters<Session['runToolCallsUntracked']>
   ): Promise<RunToolResult> {
     try {
+      await materializeLazyWorktree(this.config.getWorkingDir());
       return await this.runToolCallsUntracked(...args);
     } finally {
       if (this.midTurnToolPhaseFor === args[0]) {
@@ -18057,6 +18061,17 @@ export class Session implements SessionContext {
             options.onFullTurnModel,
           );
 
+    if (
+      !sshWorkspace &&
+      message.some(
+        (part) =>
+          part.type === 'resource_link' ||
+          part.type === 'resource' ||
+          (part.type === 'text' && extractAtPathCommands(part.text).length > 0),
+      )
+    ) {
+      await materializeLazyWorktree(this.config.getWorkingDir());
+    }
     const parts = message.map((part) => {
       const attachmentContext =
         part._meta?.[DAEMON_ATTACHMENT_CONTEXT_META_KEY];

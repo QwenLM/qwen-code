@@ -70,8 +70,13 @@ function makeFixture() {
 
   const runtimeBaseDir = path.join(tmpRoot, randomUUID());
   const sessionService = new SessionService(workspaceDir, { runtimeBaseDir });
-  const summaries = new Map<string, { hasActivePrompt: boolean }>();
+  const summaries = new Map<
+    string,
+    { hasActivePrompt: boolean; hasActiveSideRequest?: boolean }
+  >();
   const setSessionWorktreeCalls: unknown[][] = [];
+  const setSessionResetPendingCalls: string[] = [];
+  const clearSessionResetPendingCalls: string[] = [];
   const bridge = {
     getSessionSummary: (sessionId: string) => {
       const summary = summaries.get(sessionId);
@@ -83,8 +88,13 @@ function makeFixture() {
       effectiveCwd: workspaceDir,
       worktree: undefined,
     }),
-    setSessionResetPending: () => {},
-    clearSessionResetPending: () => {},
+    setSessionResetPending: (sessionId: string) => {
+      setSessionResetPendingCalls.push(sessionId);
+      return true;
+    },
+    clearSessionResetPending: (sessionId: string) => {
+      clearSessionResetPendingCalls.push(sessionId);
+    },
     setSessionWorktree: (...args: unknown[]) => {
       setSessionWorktreeCalls.push(args);
     },
@@ -136,6 +146,8 @@ function makeFixture() {
     app,
     sessionId,
     setSessionWorktreeCalls,
+    setSessionResetPendingCalls,
+    clearSessionResetPendingCalls,
     summaries,
     async createDetachedWorktree(): Promise<void> {
       const result = await service.createUserWorktree(slug, 'main', {
@@ -225,6 +237,8 @@ describe('POST /session/:id/worktree-branch', () => {
         baseBranch: 'main',
       },
     ]);
+    expect(fixture.setSessionResetPendingCalls).toEqual([fixture.sessionId]);
+    expect(fixture.clearSessionResetPendingCalls).toEqual([fixture.sessionId]);
   });
 
   it('branches a freshly created session with no transcript yet', async () => {
@@ -393,6 +407,26 @@ describe('POST /session/:id/worktree-branch', () => {
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('branch_while_prompt_active');
     expect(fixture.setSessionWorktreeCalls).toHaveLength(0);
+  });
+
+  it('refuses to branch while a shell request is active', async () => {
+    const fixture = makeFixture();
+    await fixture.createDetachedWorktree();
+    await fixture.writeSidecar('');
+    fixture.writeTranscript();
+    fixture.summaries.set(fixture.sessionId, {
+      hasActivePrompt: false,
+      hasActiveSideRequest: true,
+    });
+
+    const res = await request(fixture.app)
+      .post(`/session/${fixture.sessionId}/worktree-branch`)
+      .send({ name: 'feat/x' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('branch_while_prompt_active');
+    expect(fixture.setSessionWorktreeCalls).toHaveLength(0);
+    expect(fixture.setSessionResetPendingCalls).toHaveLength(0);
   });
 
   it('POST /session maps .git/index.lock to typed 409 without leaking host paths', async () => {

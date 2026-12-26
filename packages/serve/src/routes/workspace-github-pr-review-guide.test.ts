@@ -19,6 +19,7 @@ import type {
   WorkspaceGitHubPrReviewGuideMeta,
 } from '@qwen-code/qwen-code-core/utils/github-pr-review-guide-fetch.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import * as routeRuntime from '../workspace-route-runtime.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   createWorkspaceGenerationGuard,
@@ -35,6 +36,17 @@ import {
   reviewGuideCacheFileName,
   reviewGuideStoreDir,
 } from './workspace-github-pr-review-guide-store.js';
+
+vi.mock('../workspace-route-runtime.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../workspace-route-runtime.js')>();
+  return {
+    ...actual,
+    resolveSessionManagedGitCwdForRoute: vi.fn(
+      actual.resolveSessionManagedGitCwdForRoute,
+    ),
+  };
+});
 
 vi.mock(
   './workspace-github-pr-review-guide-store.js',
@@ -282,6 +294,10 @@ describe('workspace-github-pr-review-guide routes', () => {
       fetchMeta: async () => makeMeta({ headSha: currentSha }),
     });
 
+    const resolver = vi.mocked(
+      routeRuntime.resolveSessionManagedGitCwdForRoute,
+    );
+    resolver.mockClear();
     // 1. Initial GET with repo + headSha uses disk fast path (zero gh calls, zero model calls).
     const emptyRes = await request(app).get(
       `/workspaces/${primary.workspaceId}/github/prs/42/review-guide?repo=QwenLM/qwen-code&headSha=${HEAD_SHA_1}`,
@@ -320,6 +336,10 @@ describe('workspace-github-pr-review-guide routes', () => {
     expect(postRes.body.guide.mechanicalFiles[0].path).toBe('pnpm-lock.yaml');
     expect(generateFn).toHaveBeenCalledTimes(1);
     expect(fetchFiles).toHaveBeenCalledTimes(1);
+    expect(resolver).toHaveBeenCalledTimes(2);
+    for (const call of resolver.mock.calls) {
+      expect(call[5]).toEqual({ materialize: false });
+    }
 
     const storeDir = reviewGuideStoreDir(primary.sessionRuntimeBaseDir);
     const cacheFile = path.join(

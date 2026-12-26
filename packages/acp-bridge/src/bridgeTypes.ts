@@ -1262,6 +1262,8 @@ export interface BridgeSessionSummary {
    * synchronously at admission, before promptActive — covers the
    * attachment-resolution window hasActivePrompt alone misses. */
   pendingPromptCount?: number;
+  /** True while a daemon-owned side request, including a running shell command, is active. */
+  hasActiveSideRequest?: boolean;
   /** Per-session active-work observation. `idle` is emitted only from a
    * fresh snapshot that covers every negotiated hold category. */
   activeWorkState?: 'active' | 'idle' | 'unknown' | 'unsupported';
@@ -2462,9 +2464,24 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Disarm the worktree-reset admission barrier. Idempotent; the reset route
    * calls it on every transfer outcome up to the marker flip. Past the flip
    * only a completed severance clears it, so a post-commit failure leaves the
-   * barrier armed for the retry that finishes the transfer.
+   * barrier armed for the retry that finishes the transfer. Only releases the
+   * legacy sticky arm; owned barriers are released through their token.
    */
   clearSessionResetPending?(sessionId: string): void;
+
+  /**
+   * Arm an owned reset-pending barrier and return its idempotent release.
+   * Unlike the sticky legacy arm, releasing one owner never clears another
+   * route's barrier or a reset barrier intentionally left armed after a
+   * committed transfer. Optional so lightweight fakes may omit it.
+   */
+  acquireSessionResetPending?(sessionId: string): () => void;
+
+  /**
+   * Whether any reset-pending barrier (legacy or owned) is currently armed
+   * for the session id. Optional so lightweight fakes may omit it.
+   */
+  isSessionResetPending?(sessionId: string): boolean;
 
   /**
    * Detach every client registered on a live session. The last detach runs

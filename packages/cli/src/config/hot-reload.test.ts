@@ -120,6 +120,7 @@ interface FakeConfigState {
 }
 
 function makeFakeConfig(cwd: string, state: FakeConfigState) {
+  const prepareMcpServersReload = vi.fn(async () => {});
   const reinitializeMcpServers = vi.fn(async () => {});
   const setExcludedMcpServers = vi.fn((v: string[]) => {
     state.gating.excluded = v;
@@ -147,10 +148,12 @@ function makeFakeConfig(cwd: string, state: FakeConfigState) {
     setExcludedMcpServers,
     setAllowedMcpServers,
     setPendingMcpServers,
+    prepareMcpServersReload,
     reinitializeMcpServers,
   } as unknown as Config;
   return {
     config,
+    prepareMcpServersReload,
     reinitializeMcpServers,
     setExcludedMcpServers,
     setAllowedMcpServers,
@@ -404,6 +407,61 @@ describe('registerMcpHotReload', () => {
     await listener([]);
 
     expect(fc.setAllowedMcpServers).toHaveBeenCalledWith(['x']);
+  });
+
+  it('materializes before applying admission lists; a prepare failure leaves them untouched', async () => {
+    const fc = makeFakeConfig(cwd, { settingsMcp: {}, gating: {} });
+    fc.prepareMcpServersReload.mockRejectedValueOnce(
+      new Error('checkout conflict'),
+    );
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node' } };
+    merged.mcp = { excluded: ['local'] };
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledOnce();
+    expect(fc.setExcludedMcpServers).not.toHaveBeenCalled();
+    expect(fc.setAllowedMcpServers).not.toHaveBeenCalled();
+    expect(fc.setPendingMcpServers).not.toHaveBeenCalled();
+    expect(fc.reinitializeMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('passes prospective gating to prepareMcpServersReload before applying it', async () => {
+    const fc = makeFakeConfig(cwd, { settingsMcp: {}, gating: {} });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node', scope: 'workspace' } };
+    merged.mcp = { excluded: ['other'] };
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledWith(
+      { local: { command: 'node', scope: 'workspace' } },
+      undefined,
+      { excluded: ['other'], pending: ['local'] },
+    );
+    expect(fc.prepareMcpServersReload.mock.invocationCallOrder[0]).toBeLessThan(
+      fc.setExcludedMcpServers.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('passes undefined prospective excluded list when settings removed gating', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: { local: { command: 'node' } },
+      gating: { excluded: ['local'] },
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node' } };
+    merged.mcp = {};
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledWith(
+      { local: { command: 'node' } },
+      undefined,
+      { excluded: undefined, pending: [] },
+    );
+    expect(fc.setExcludedMcpServers).toHaveBeenCalledWith([]);
   });
 
   it('does NOT reconcile when neither servers nor admission lists changed', async () => {

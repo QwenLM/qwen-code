@@ -155,6 +155,7 @@ afterEach(() => {
 
 interface SessionSummaryStub {
   hasActivePrompt: boolean;
+  pendingPromptCount?: number;
   pendingInteractionCount?: number;
   baseCommit?: string;
   branch?: { name: string; baseBranch: string; baseCommit?: string };
@@ -592,6 +593,29 @@ describe('POST /session/:id/worktree-reset', () => {
     expect(fixture.fake.spawnOrAttach).not.toHaveBeenCalled();
     const oldSidecar = await expectSidecar(fixture, oldId);
     expect(oldSidecar?.supersededBy).toBeUndefined();
+    await expectMarkerOwner(fixture, oldId);
+    expect(fixture.fake.clearSessionResetPending).toHaveBeenCalledWith(oldId);
+  });
+
+  it('rejects with 409 while a prompt is admitted but not yet active', async () => {
+    const fixture = makeFixture();
+    const oldId = randomUUID();
+    fixture.writeTranscript(oldId);
+    await fixture.writeSidecar(oldId);
+    await fixture.createMarker(oldId);
+    fixture.fake.setSummary(oldId, {
+      hasActivePrompt: false,
+      pendingPromptCount: 1,
+      pendingInteractionCount: 0,
+    });
+
+    const res = await request(fixture.app)
+      .post(`/session/${oldId}/worktree-reset`)
+      .send({});
+
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('worktree_reset_active');
+    expect(fixture.fake.spawnOrAttach).not.toHaveBeenCalled();
     await expectMarkerOwner(fixture, oldId);
     expect(fixture.fake.clearSessionResetPending).toHaveBeenCalledWith(oldId);
   });

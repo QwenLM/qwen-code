@@ -124,6 +124,7 @@ export function registerWorkspaceQualifiedGitRoutes(
       runtime,
       route,
       deps.sendBridgeError,
+      { materialize: false },
     );
     if (cwd === undefined || res.destroyed) return;
     const abort = new AbortController();

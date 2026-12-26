@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   assertWorktreeRootContainment,
@@ -870,11 +871,22 @@ async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {
   }
 }
 
+export interface ResolveSessionManagedGitCwdOptions {
+  materialize?: boolean;
+  requireWorktreeRoot?: boolean;
+}
+
 export async function resolveSessionManagedGitCwd(
   req: Request,
   runtime: WorkspaceRuntime,
-  requireWorktreeRoot = false,
+  optionsOrRequireWorktreeRoot:
+    | boolean
+    | ResolveSessionManagedGitCwdOptions = false,
 ): Promise<string | null> {
+  const { materialize, requireWorktreeRoot = false } =
+    typeof optionsOrRequireWorktreeRoot === 'boolean'
+      ? { requireWorktreeRoot: optionsOrRequireWorktreeRoot }
+      : optionsOrRequireWorktreeRoot;
   const rawCwd = req.query['cwd'];
   if (requireWorktreeRoot && !rawCwd) return null;
   if (rawCwd === undefined) return runtime.workspaceCwd;
@@ -1070,6 +1082,14 @@ export async function resolveSessionManagedGitCwd(
       path.join(worktreeRoot, '.git'),
     );
     if (actualGitFile !== expectedGitFile) return null;
+    if (
+      runtime.trusted &&
+      materialize !== false &&
+      req.method &&
+      !['GET', 'HEAD'].includes(req.method)
+    ) {
+      await materializeLazyWorktree(worktreeRoot);
+    }
     return requested;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -1092,10 +1112,11 @@ export async function resolveSessionManagedGitCwdForRoute(
   runtime: WorkspaceRuntime,
   route: string,
   sendBridgeError: SendBridgeError,
+  options?: boolean | ResolveSessionManagedGitCwdOptions,
 ): Promise<string | undefined> {
   let cwd: string | null;
   try {
-    cwd = await resolveSessionManagedGitCwd(req, runtime);
+    cwd = await resolveSessionManagedGitCwd(req, runtime, options);
     runtime.generationGuard?.assertOpen();
   } catch (error) {
     sendBridgeError(res, error, { route });

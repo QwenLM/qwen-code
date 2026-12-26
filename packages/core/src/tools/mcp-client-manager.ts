@@ -34,6 +34,9 @@ import {
 } from './mcp-tool.js';
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { mcpConfigNeedsCheckout } from '../config/mcp-checkout.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
+import { isLazyWorktreeSync } from '../services/lazy-worktree-paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
@@ -1376,6 +1379,7 @@ export class McpClientManager {
             this.cliConfig.getWorkspaceContext(),
             this.cliConfig.getDebugMode(),
             sdkCallback,
+            (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
           );
           this.clients.set(name, client);
 
@@ -1689,6 +1693,7 @@ export class McpClientManager {
       this.cliConfig.getWorkspaceContext(),
       this.cliConfig.getDebugMode(),
       sdkCallback,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
     );
 
     this.clients.set(serverName, client);
@@ -3127,6 +3132,7 @@ export class McpClientManager {
         this.cliConfig.getWorkspaceContext(),
         this.cliConfig.getDebugMode(),
         sdkCallback,
+        (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
       );
       this.clients.set(serverName, client);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -3459,6 +3465,8 @@ export class McpClientManager {
     const viaPool = this.pooled !== undefined && !isSdkMcpServerConfig(config);
     const pool = this.pool;
     const budget = pool?.getBudget();
+    let reservedPoolBudgetSlot = false;
+    let reservedStandaloneSlot = false;
     if (pool && budget) {
       if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
         // Over the budget in warn mode: a soft refusal, nothing is spawned.
@@ -3468,8 +3476,12 @@ export class McpClientManager {
           reason: 'budget_warning_only',
         };
       }
-      if (!viaPool && pool.holdBudgetSlot(name, this) === 'refused') {
-        throw new McpBudgetWouldExceedError(name);
+      if (!viaPool) {
+        const held = pool.holdBudgetSlot(name, this);
+        if (held === 'refused') {
+          throw new McpBudgetWouldExceedError(name);
+        }
+        reservedPoolBudgetSlot = held === 'reserved';
       }
     } else if (this.budgetMode !== 'off') {
       // Standalone mode: use manager-level budget
@@ -3489,6 +3501,29 @@ export class McpClientManager {
           skipped: true,
           reason: 'budget_warning_only',
         };
+      }
+      reservedStandaloneSlot = reservation === 'reserved';
+    }
+
+    const needsCheckout =
+      transport === 'stdio' ||
+      (transport !== 'sdk' && mcpConfigNeedsCheckout(config));
+    if (needsCheckout) {
+      const workingDir = this.cliConfig.getWorkingDir?.();
+      if (workingDir && isLazyWorktreeSync(workingDir)) {
+        try {
+          const { materializeLazyWorktree } = await import(
+            '../services/lazy-worktree.js'
+          );
+          await materializeLazyWorktree(workingDir);
+        } catch (error) {
+          if (reservedPoolBudgetSlot) {
+            pool?.getBudget()?.drop(name, this);
+          } else if (reservedStandaloneSlot) {
+            this.releaseSlotName(name);
+          }
+          throw error;
+        }
       }
     }
 
@@ -3562,6 +3597,7 @@ export class McpClientManager {
       this.cliConfig.getWorkspaceContext(),
       this.cliConfig.getDebugMode(),
       isSdkMcpServerConfig(config) ? this.sendSdkMcpMessage : undefined,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
     );
     this.clients.set(name, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -4020,6 +4056,7 @@ export class McpClientManager {
           this.cliConfig.getWorkspaceContext(),
           this.cliConfig.getDebugMode(),
           this.sendSdkMcpMessage,
+          (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
         );
         try {
           await client.connect();

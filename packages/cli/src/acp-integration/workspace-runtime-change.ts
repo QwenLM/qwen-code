@@ -10,6 +10,11 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { WorkspaceChangeResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { loadTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
+import {
+  isTrustedLazyCdTarget,
+  materializeLazyCdTarget,
+} from './acp-agent-lazy-cd.js';
 
 export interface WorkspaceRuntimeConfigOwner {
   getConfig(): Config;
@@ -77,6 +82,7 @@ async function reconcileMcpServer(
 
 async function resolveDirectoryMutation(
   params: Record<string, unknown>,
+  folderTrustEnabled: boolean,
 ): Promise<{ action: 'add' | 'remove'; canonicalPath: string }> {
   const action = params['action'];
   const rawPath = params['path'];
@@ -98,7 +104,19 @@ async function resolveDirectoryMutation(
     : path.resolve(cwd, expanded);
   let canonicalPath = absolute;
   if (action === 'add') {
-    const stat = await fs.stat(absolute).catch(() => undefined);
+    let stat = await fs.stat(absolute).catch(() => undefined);
+    if (!stat?.isDirectory()) {
+      const canMaterialize =
+        !folderTrustEnabled ||
+        (await isTrustedLazyCdTarget(
+          absolute,
+          (candidate) => loadTrustedFolders().isPathTrusted(candidate) === true,
+        ));
+      if (canMaterialize) {
+        await materializeLazyCdTarget(cwd, absolute);
+        stat = await fs.stat(absolute).catch(() => undefined);
+      }
+    }
     if (!stat?.isDirectory()) {
       throw RequestError.invalidParams(
         undefined,
@@ -159,8 +177,6 @@ export async function applyWorkspaceRuntimeChange(
     );
   }
   if (kind === 'directories') {
-    const { action, canonicalPath } = await resolveDirectoryMutation(params);
-    const warnings: string[] = [];
     // Mirror the primary's population: the agent config first, then every
     // distinct session config. Without the agent config a removed directory
     // stays advertised by this shard, and with no live session the loop would
@@ -168,6 +184,14 @@ export async function applyWorkspaceRuntimeChange(
     const configs = new Set<Config>();
     if (options.workspaceConfig) configs.add(options.workspaceConfig);
     for (const session of sessions) configs.add(session.getConfig());
+    const folderTrustEnabled = [...configs].some(
+      (config) => config.getFolderTrust?.() === true,
+    );
+    const { action, canonicalPath } = await resolveDirectoryMutation(
+      params,
+      folderTrustEnabled,
+    );
+    const warnings: string[] = [];
     for (const config of configs) {
       const workspace = config.getWorkspaceContext();
       if (action === 'add') {

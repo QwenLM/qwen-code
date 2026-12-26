@@ -127,6 +127,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       setExcludedMcpServers: vi.fn(),
       setAllowedMcpServers: vi.fn(),
       setPendingMcpServers: vi.fn(),
+      prepareMcpServersReload: vi.fn().mockResolvedValue(undefined),
       reinitializeMcpServers: vi.fn().mockResolvedValue(undefined),
       getWorkspaceContext: vi.fn().mockReturnValue({}),
       getDebugMode: vi.fn().mockReturnValue(false),
@@ -336,6 +337,44 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     },
   );
 
+  it('leaves admission lists untouched when workspace MCP reload materialization fails', async () => {
+    const { agent, agentPromise } = await getAgent();
+    const internals = agent as unknown as {
+      workspaceMcpDiscoveryConfig: Config;
+      workspaceMcpDiscoveryPromise: Promise<void> | undefined;
+      workspaceMcpDiscoveryError: string | undefined;
+    };
+    internals.workspaceMcpDiscoveryConfig = mockConfig;
+    mockConfig.prepareMcpServersReload = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('checkout conflict'));
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: {
+        mcpServers: { local: { command: 'node' } },
+        mcp: { excluded: ['other'] },
+      },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    } as unknown as LoadedSettings);
+    try {
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceMcpReload, {}),
+      ).resolves.toEqual({ accepted: true });
+      await vi.waitFor(() =>
+        expect(internals.workspaceMcpDiscoveryError).toContain(
+          'Failed to synchronize MCP settings with live sessions',
+        ),
+      );
+      expect(mockConfig.prepareMcpServersReload).toHaveBeenCalledOnce();
+      expect(mockConfig.setExcludedMcpServers).not.toHaveBeenCalled();
+      expect(mockConfig.setAllowedMcpServers).not.toHaveBeenCalled();
+      expect(mockConfig.setPendingMcpServers).not.toHaveBeenCalled();
+      expect(mockConfig.reinitializeMcpServers).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   async function verifyDiscoveryProvenance(capability: string | undefined) {
     const mcpServers = {
       filesystem: { command: 'node', args: ['server.js'] },
@@ -503,6 +542,24 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       'bootstrap',
     ]);
     expect(mockConfig.setPendingMcpServers).toHaveBeenCalledWith(['persisted']);
+    expect(mockConfig.prepareMcpServersReload).toHaveBeenCalledWith(
+      { persisted: persistedServer, bootstrap: bootstrapServer },
+      ['persisted', 'bootstrap'],
+      { excluded: ['disabled'], pending: ['persisted'] },
+    );
+    expect(
+      (
+        mockConfig.prepareMcpServersReload as unknown as {
+          mock: { invocationCallOrder: number[] };
+        }
+      ).mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      (
+        mockConfig.setExcludedMcpServers as unknown as {
+          mock: { invocationCallOrder: number[] };
+        }
+      ).mock.invocationCallOrder[0],
+    );
     expect(discoveryConfig.setAllowedMcpServers).toHaveBeenCalledWith([
       'persisted',
       'bootstrap',

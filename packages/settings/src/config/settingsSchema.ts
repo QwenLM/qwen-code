@@ -252,6 +252,11 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
           command: hookStringProperty(
             'The command to execute when the hook is triggered. Required for "command" type. With "args", the executable to run.',
           ),
+          requiresCheckout: {
+            type: 'boolean',
+            description:
+              'Command hooks only. Set false to allow execution in a partially populated isolated worktree. True requires a full checkout before execution. Omit to keep event-based defaults.',
+          },
           args: {
             type: 'array',
             description:

@@ -38,7 +38,10 @@ import {
   isGatedMcpScope,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+import {
+  isWorkspaceTrusted,
+  loadTrustedFolders,
+} from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getCurrentLanguage } from '../../i18n/index.js';
@@ -111,6 +114,7 @@ async function getMcpServersFromConfig(): Promise<{
   servers: Record<string, MCPServerConfig>;
   display: Record<string, MCPServerConfig>;
   isTrusted: boolean;
+  folderTrustEnabled: boolean;
   allowedMcpServers: string[] | undefined;
   excludedMcpServers: string[] | undefined;
 }> {
@@ -157,6 +161,7 @@ async function getMcpServersFromConfig(): Promise<{
     servers: mcpServers,
     display: displayServers,
     isTrusted,
+    folderTrustEnabled: settings.merged.security?.folderTrust?.enabled === true,
     allowedMcpServers: settings.merged.mcp?.allowed,
     excludedMcpServers: settings.merged.mcp?.excluded,
   };
@@ -165,13 +170,20 @@ async function getMcpServersFromConfig(): Promise<{
 async function testMCPConnection(
   serverName: string,
   config: MCPServerConfig,
+  canMaterializeLazyCwd: (cwd: string) => boolean,
 ): Promise<McpConnectionResult> {
   const client = createMcpClient('mcp-test-client', config);
 
   let transport: Awaited<ReturnType<typeof createTransport>>;
   try {
     // Use the same transport creation logic as core
-    transport = await createTransport(serverName, config, false);
+    transport = await createTransport(
+      serverName,
+      config,
+      false,
+      undefined,
+      canMaterializeLazyCwd,
+    );
   } catch (error) {
     recordMCPServerLastError(serverName, getErrorMessage(error));
     await client.close();
@@ -189,7 +201,13 @@ async function testMCPConnection(
         { timeout: MCP_CONNECT_TIMEOUT_MS },
         async (probeError) => {
           if (timedOut) throw probeError;
-          const fresh = await createTransport(serverName, config, false);
+          const fresh = await createTransport(
+            serverName,
+            config,
+            false,
+            undefined,
+            canMaterializeLazyCwd,
+          );
           if (timedOut) {
             await fresh.close().catch(() => {});
             throw probeError;
@@ -231,9 +249,10 @@ async function testMCPConnection(
 async function getServerStatus(
   serverName: string,
   server: MCPServerConfig,
+  canMaterializeLazyCwd: (cwd: string) => boolean,
 ): Promise<McpConnectionResult> {
   // Test all server types by attempting actual connection
-  return await testMCPConnection(serverName, server);
+  return await testMCPConnection(serverName, server, canMaterializeLazyCwd);
 }
 
 export async function listMcpServers(argv?: {
@@ -247,9 +266,12 @@ export async function listMcpServers(argv?: {
     servers: mcpServers,
     display: displayServers,
     isTrusted,
+    folderTrustEnabled,
     allowedMcpServers,
     excludedMcpServers,
   } = await getMcpServersFromConfig();
+  const canMaterializeLazyCwd = (cwd: string): boolean =>
+    !folderTrustEnabled || loadTrustedFolders().isPathTrusted(cwd) === true;
   const serverNames = Object.keys(mcpServers);
 
   if (serverNames.length === 0) {
@@ -357,6 +379,7 @@ export async function listMcpServers(argv?: {
     const { status, timedOut } = await getServerStatus(
       serverName,
       connectConfig,
+      canMaterializeLazyCwd,
     );
 
     let statusIndicator = '';

@@ -285,7 +285,11 @@ import {
   CLIENT_GENERATION_CANCEL_REASON,
   runCancellableGeneration,
 } from './generation-cancel.js';
-import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
+import {
+  applyRequiresCheckout,
+  type QwenHookConfig,
+  type QwenHookDefinition,
+} from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -303,6 +307,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
+import {
+  resolveAddedDirectoryTarget,
+  statTrustedSessionCdTarget,
+} from './acp-agent-lazy-cd.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -2709,6 +2717,7 @@ function normalizeHookConfig(
     );
   }
   const config: QwenHookConfig = { type };
+  applyRequiresCheckout(config, input, type, configured);
   if (type === 'command') {
     const command = input['command'];
     const args = input['args'];
@@ -4787,6 +4796,10 @@ class QwenAgent implements Agent {
                 bootAllowed,
                 config.getApprovalMode() === ApprovalMode.YOLO,
               );
+          await config.prepareMcpServersReload?.(mcpServers, gating.allowed, {
+            excluded: gating.excluded,
+            pending: gating.pending,
+          });
           config.setExcludedMcpServers(gating.excluded ?? []);
           config.setAllowedMcpServers(gating.allowed);
           config.setPendingMcpServers(gating.pending);
@@ -13756,10 +13769,15 @@ class QwenAgent implements Agent {
         }
 
         // Verify directory exists
-        let stats;
-        try {
-          stats = await fs.stat(targetPath);
-        } catch {
+        const stats = await statTrustedSessionCdTarget(
+          targetPath,
+          config.getTargetDir(),
+          allowedRoots,
+          conversationDirectoryExpectation === undefined &&
+            managedRelocation !== 'live-conversation',
+          config.getFolderTrust?.() === true,
+        );
+        if (!stats) {
           if (conversationDirectoryExpectation !== undefined) {
             throw managedConversationDirectoryError(true);
           }
@@ -17356,18 +17374,11 @@ class QwenAgent implements Agent {
 
         let canonicalPath: string;
         if (action === 'add') {
-          try {
-            const stats = await fs.stat(rawPath);
-            if (!stats.isDirectory()) {
-              throw new Error('not a directory');
-            }
-            canonicalPath = await fs.realpath(rawPath);
-          } catch {
-            throw new RequestError(-32002, `Directory not found: ${rawPath}`, {
-              errorKind: 'directory_not_found',
-              path: rawPath,
-            });
-          }
+          canonicalPath = await resolveAddedDirectoryTarget(
+            rawPath,
+            this.config.getTargetDir(),
+            this.config.getFolderTrust?.() === true,
+          );
         } else {
           // Removal must still work for relative or `~` entries and after the
           // directory disappears from disk; otherwise a supported entry could

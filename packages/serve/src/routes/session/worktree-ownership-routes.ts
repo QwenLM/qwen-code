@@ -540,6 +540,8 @@ export function registerSessionWorktreeOwnershipRoutes(
                   if (
                     newSummary &&
                     (newSummary.hasActivePrompt ||
+                      newSummary.hasActiveSideRequest === true ||
+                      (newSummary.pendingPromptCount ?? 0) > 0 ||
                       (newSummary.pendingInteractionCount ?? 0) > 0)
                   ) {
                     throw new WorktreeResetActiveError(replacementId);
@@ -616,6 +618,8 @@ export function registerSessionWorktreeOwnershipRoutes(
               if (
                 oldSummary &&
                 (oldSummary.hasActivePrompt ||
+                  oldSummary.hasActiveSideRequest === true ||
+                  (oldSummary.pendingPromptCount ?? 0) > 0 ||
                   (oldSummary.pendingInteractionCount ?? 0) > 0)
               ) {
                 throw new WorktreeResetActiveError(sessionId);
@@ -725,6 +729,8 @@ export function registerSessionWorktreeOwnershipRoutes(
                 if (
                   windingDown &&
                   (windingDown.hasActivePrompt ||
+                    windingDown.hasActiveSideRequest === true ||
+                    (windingDown.pendingPromptCount ?? 0) > 0 ||
                     (windingDown.pendingInteractionCount ?? 0) > 0)
                 ) {
                   throw new WorktreeResetActiveError(sessionId);
@@ -982,6 +988,7 @@ export function registerSessionWorktreeOwnershipRoutes(
           liveOnBridge = true;
           busy =
             summary.hasActivePrompt ||
+            summary.hasActiveSideRequest === true ||
             (summary.pendingPromptCount ?? 0) > 0 ||
             (summary.pendingInteractionCount ?? 0) > 0;
           break;
@@ -1138,6 +1145,7 @@ export function registerSessionWorktreeOwnershipRoutes(
             runtime.bridge.getSessionSummary(storageSessionId);
           if (
             branchBusySummary.hasActivePrompt ||
+            branchBusySummary.hasActiveSideRequest === true ||
             (branchBusySummary.pendingPromptCount ?? 0) > 0
           ) {
             throw new BranchWhilePromptActiveError(storageSessionId);
@@ -1170,6 +1178,7 @@ export function registerSessionWorktreeOwnershipRoutes(
             storageSessionId,
           );
           const releaseOwnership = await acquireWorktreeOwnershipOp(realTarget);
+          let releaseBranchBarrier: (() => void) | undefined;
           try {
             // Re-read under the lock: a concurrent reset may have moved
             // ownership or branched the checkout since the pre-read.
@@ -1214,6 +1223,10 @@ export function registerSessionWorktreeOwnershipRoutes(
               return;
             }
             assertRuntimeGenerationOpen?.();
+            releaseBranchBarrier = wtInit.armBranchFence(
+              runtime.bridge,
+              storageSessionId,
+            );
             await wtService.createWorktreeBranch(realTarget, name);
             await writeWorktreeSession(sidecarPath, {
               ...sidecar,
@@ -1239,6 +1252,7 @@ export function registerSessionWorktreeOwnershipRoutes(
               worktree: branchedWorktree,
             });
           } finally {
+            releaseBranchBarrier?.();
             releaseOwnership();
           }
         }),

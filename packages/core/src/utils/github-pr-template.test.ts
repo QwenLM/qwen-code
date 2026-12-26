@@ -332,4 +332,125 @@ describe('readGitHubPullRequestTemplate', () => {
 
     expect(await readGitHubPullRequestTemplate(dir)).toBe('## Fallback');
   });
+
+  it('falls back to HEAD for a deferred template in a lazy worktree', async () => {
+    const repo = mkTmp();
+    childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
+    childProcess.execFileSync(
+      'git',
+      ['config', 'user.email', 'test@example.invalid'],
+      { cwd: repo },
+    );
+    childProcess.execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repo,
+    });
+    childProcess.execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+      cwd: repo,
+    });
+    fs.mkdirSync(path.join(repo, '.github'));
+    fs.writeFileSync(
+      path.join(repo, '.github', 'pull_request_template.md'),
+      '## Committed\n',
+    );
+    childProcess.execFileSync('git', ['add', '.'], { cwd: repo });
+    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'lazy');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    childProcess.execFileSync(
+      'git',
+      ['worktree', 'add', '-q', '--detach', worktree, 'HEAD'],
+      { cwd: repo },
+    );
+    fs.mkdirSync(path.join(repo, '.git', 'worktrees', 'lazy'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
+      'pending',
+    );
+    fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
+    expect(await readGitHubPullRequestTemplate(worktree)).toBe('## Committed');
+  });
+
+  it('truncates an oversized deferred template in a lazy worktree HEAD fallback', async () => {
+    const repo = mkTmp();
+    childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
+    childProcess.execFileSync(
+      'git',
+      ['config', 'user.email', 'test@example.invalid'],
+      { cwd: repo },
+    );
+    childProcess.execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repo,
+    });
+    childProcess.execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+      cwd: repo,
+    });
+    fs.mkdirSync(path.join(repo, '.github'));
+    const template = 'x'.repeat(GITHUB_PR_TEMPLATE_MAX_BYTES + 4096);
+    fs.writeFileSync(
+      path.join(repo, '.github', 'pull_request_template.md'),
+      template,
+    );
+    childProcess.execFileSync('git', ['add', '.'], { cwd: repo });
+    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'lazy');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    childProcess.execFileSync(
+      'git',
+      ['worktree', 'add', '-q', '--detach', worktree, 'HEAD'],
+      { cwd: repo },
+    );
+    fs.mkdirSync(path.join(repo, '.git', 'worktrees', 'lazy'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
+      'pending',
+    );
+    fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
+
+    const result = await readGitHubPullRequestTemplate(worktree);
+    expect(result).toBe(template.slice(0, GITHUB_PR_TEMPLATE_MAX_BYTES));
+  });
+
+  it('skips a committed symlink template in a lazy worktree HEAD fallback', async () => {
+    const repo = mkTmp();
+    childProcess.execFileSync('git', ['init', '-q'], { cwd: repo });
+    childProcess.execFileSync(
+      'git',
+      ['config', 'user.email', 'test@example.invalid'],
+      { cwd: repo },
+    );
+    childProcess.execFileSync('git', ['config', 'user.name', 'Test'], {
+      cwd: repo,
+    });
+    childProcess.execFileSync('git', ['config', 'commit.gpgsign', 'false'], {
+      cwd: repo,
+    });
+    fs.mkdirSync(path.join(repo, '.github'));
+    fs.writeFileSync(path.join(repo, 'target.md'), '## Link target\n');
+    fs.symlinkSync(
+      '../target.md',
+      path.join(repo, '.github', 'pull_request_template.md'),
+    );
+    childProcess.execFileSync('git', ['add', '.'], { cwd: repo });
+    childProcess.execFileSync('git', ['commit', '-qm', 'init'], { cwd: repo });
+    const worktree = path.join(repo, '.qwen', 'worktrees', 'lazy');
+    fs.mkdirSync(path.dirname(worktree), { recursive: true });
+    childProcess.execFileSync(
+      'git',
+      ['worktree', 'add', '-q', '--detach', worktree, 'HEAD'],
+      { cwd: repo },
+    );
+    fs.mkdirSync(path.join(repo, '.git', 'worktrees', 'lazy'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(repo, '.git', 'worktrees', 'lazy', 'qwen-lazy'),
+      'pending',
+    );
+    fs.rmSync(path.join(worktree, '.github', 'pull_request_template.md'));
+    expect(await readGitHubPullRequestTemplate(worktree)).toBeNull();
+  });
 });

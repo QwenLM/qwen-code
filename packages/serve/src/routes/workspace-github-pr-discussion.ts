@@ -635,6 +635,7 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
         runtime,
         route,
         deps.sendBridgeError,
+        { materialize: false },
       );
       if (cwd === undefined) return;
 
@@ -981,6 +982,7 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
           runtime,
           route,
           deps.sendBridgeError,
+          { materialize: false },
         );
         if (cwd === undefined) return;
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
