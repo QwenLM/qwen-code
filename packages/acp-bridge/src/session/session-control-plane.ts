@@ -9923,14 +9923,18 @@ export function createSessionControlPlane(
       }
       if (replayUpdates.length > 0) {
         const pendingLiveEvents = entry.events.retainedEventsForReseed();
-        await ci.client.seedSessionUpdates(entry, replayUpdates, {
+        const seedUpdates = ci.client.seedSessionUpdates(entry, replayUpdates, {
           ingestArtifacts:
             !deferArtifactWorkspace &&
             (restoredArtifactSnapshot === undefined || artifactRestoreFailed),
         });
+        // seedSessionUpdates seeds synchronously before awaiting artifact
+        // ingestion; republishing here keeps restore-time events ordered
+        // before anything ingestion or the live child publishes next.
         for (const event of pendingLiveEvents) {
           entry.events.publish(event);
         }
+        await seedUpdates;
         if (
           historyPageSize !== undefined &&
           entry.events
