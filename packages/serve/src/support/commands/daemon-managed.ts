@@ -459,6 +459,13 @@ export async function prepareManagedStartChildEnv(
   });
 }
 
+/** `qwen serve --managed` refuses Bun, too, but only after it has started. */
+function managedRuntimeError(): string | undefined {
+  return 'bun' in process.versions
+    ? '--managed requires Node.js; it is not supported on Bun or in the single-file executable.'
+    : undefined;
+}
+
 export function validateManagedStartOptions(
   argv: ManagedStartOptionInput,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -491,6 +498,8 @@ export function validateManagedStartOptions(
     }
     return { managed: false };
   }
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if ('error' in dbCheck) {
     return dbCheck;
   }
@@ -815,6 +824,8 @@ export function buildManagedLocalRestartPlan(
   baseEnv: NodeJS.ProcessEnv,
   cwd: string = process.cwd(),
 ): ManagedRestartPlanResult {
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if (options.web === false) {
     return {
       error:
