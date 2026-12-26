@@ -32,6 +32,16 @@ function connection(
   };
 }
 
+function withBoundary(
+  revision: number,
+  overrides: Partial<ConfirmationConnection> = {},
+): ConfirmationConnection {
+  return connection({
+    modelBoundary: { sessionId: 'session-1', revision },
+    ...overrides,
+  });
+}
+
 const queuedResult = {
   _meta: {
     modelBoundary: {
@@ -43,15 +53,24 @@ const queuedResult = {
   },
 };
 
+function setup() {
+  const onConfirmed = vi.fn();
+  const hook = renderHook(
+    ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
+    { initialProps: { conn: connection() } },
+  );
+  const track = () =>
+    act(() => {
+      hook.result.current.resolve('session-1', undefined, queuedResult, 'beta');
+    });
+  return { onConfirmed, ...hook, track };
+}
+
 describe('useQueuedModelConfirmation', () => {
   afterEach(cleanup);
 
   it('confirms a queued pick once the model switches', () => {
-    const onConfirmed = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
-      { initialProps: { conn: connection() } },
-    );
+    const { result, rerender, onConfirmed } = setup();
     let queued = false;
     act(() => {
       queued = result.current.resolve(
@@ -63,25 +82,13 @@ describe('useQueuedModelConfirmation', () => {
     });
     expect(queued).toBe(true);
     expect(onConfirmed).not.toHaveBeenCalled();
-    rerender({
-      conn: connection({
-        currentModel: 'beta',
-        modelBoundary: { sessionId: 'session-1', revision: 2 },
-      }),
-    });
-    expect(onConfirmed).toHaveBeenCalledOnce();
-    expect(onConfirmed).toHaveBeenCalledWith('beta');
+    rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
+    expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
   });
 
   it('does not confirm a cancelled queued pick', () => {
-    const onConfirmed = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
-      { initialProps: { conn: connection() } },
-    );
-    act(() => {
-      result.current.resolve('session-1', undefined, queuedResult, 'beta');
-    });
+    const { result, rerender, onConfirmed, track } = setup();
+    track();
     act(() => {
       expect(
         result.current.resolve(
@@ -92,63 +99,32 @@ describe('useQueuedModelConfirmation', () => {
         ),
       ).toBe(false);
     });
-    rerender({
-      conn: connection({
-        currentModel: 'beta',
-        modelBoundary: { sessionId: 'session-1', revision: 3 },
-      }),
-    });
+    rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 
   it('confirms an immediate non-queued selection', () => {
-    const onConfirmed = vi.fn();
-    const { result } = renderHook(
-      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
-      { initialProps: { conn: connection() } },
-    );
+    const { result, onConfirmed } = setup();
     let queued = true;
     act(() => {
       queued = result.current.resolve('session-1', undefined, {}, 'beta');
     });
     expect(queued).toBe(false);
-    expect(onConfirmed).toHaveBeenCalledWith('beta');
+    expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
   });
 
   it('confirms after the pending clear event that precedes model_switched', () => {
-    const onConfirmed = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
-      { initialProps: { conn: connection() } },
-    );
-    act(() => {
-      result.current.resolve('session-1', undefined, queuedResult, 'beta');
-    });
-    rerender({
-      conn: connection({
-        modelBoundary: { sessionId: 'session-1', revision: 2 },
-      }),
-    });
+    const { rerender, onConfirmed, track } = setup();
+    track();
+    rerender({ conn: withBoundary(2) });
     expect(onConfirmed).not.toHaveBeenCalled();
-    rerender({
-      conn: connection({
-        currentModel: 'beta',
-        modelBoundary: { sessionId: 'session-1', revision: 2 },
-      }),
-    });
-    expect(onConfirmed).toHaveBeenCalledOnce();
-    expect(onConfirmed).toHaveBeenCalledWith('beta');
+    rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
+    expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
   });
 
   it('drops a queued pick when another pending intent replaces it', () => {
-    const onConfirmed = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
-      { initialProps: { conn: connection() } },
-    );
-    act(() => {
-      result.current.resolve('session-1', undefined, queuedResult, 'beta');
-    });
+    const { rerender, onConfirmed, track } = setup();
+    track();
     rerender({
       conn: connection({
         modelBoundary: {
@@ -159,41 +135,16 @@ describe('useQueuedModelConfirmation', () => {
         },
       }),
     });
-    rerender({
-      conn: connection({
-        currentModel: 'beta',
-        modelBoundary: { sessionId: 'session-1', revision: 3 },
-      }),
-    });
+    rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 
   it('drops a queued pick when the model switches to another model', () => {
-    const onConfirmed = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
-      { initialProps: { conn: connection() } },
-    );
-    act(() => {
-      result.current.resolve('session-1', undefined, queuedResult, 'beta');
-    });
-    rerender({
-      conn: connection({
-        modelBoundary: { sessionId: 'session-1', revision: 2 },
-      }),
-    });
-    rerender({
-      conn: connection({
-        currentModel: 'gamma',
-        modelBoundary: { sessionId: 'session-1', revision: 3 },
-      }),
-    });
-    rerender({
-      conn: connection({
-        currentModel: 'beta',
-        modelBoundary: { sessionId: 'session-1', revision: 4 },
-      }),
-    });
+    const { rerender, onConfirmed, track } = setup();
+    track();
+    rerender({ conn: withBoundary(2) });
+    rerender({ conn: withBoundary(3, { currentModel: 'gamma' }) });
+    rerender({ conn: withBoundary(4, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 });
