@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTranslator, I18nProvider, type WebShellLanguage } from '../../i18n';
 import { formatRetryShortLabel } from './retry-status-label';
 import {
+  deriveSidebarRowStatus,
   resolveSidebarSessionStatus,
   SessionStatusIcon,
   type SidebarSessionStatusKind,
@@ -404,5 +405,42 @@ describe('WebShellSidebar Option A status cues', () => {
     expect(pill!.textContent).toBe('2/5');
     expect(pill!.getAttribute('aria-hidden')).toBe('true');
     expect(pill!.getAttribute('title')).toBe('重试中 (2/5 · 429)');
+  });
+});
+
+describe('deriveSidebarRowStatus label precedence', () => {
+  const t = getTranslator('en');
+  const concurrent = makeSession('precedence', {
+    hasActivePrompt: true,
+    hasRunningBackgroundTasks: true,
+  });
+
+  it('keeps the unread name when a snapshot still marks the row unread mid-turn', () => {
+    // The unread trackers clear the marker once a turn is running, so this
+    // overlap only exists in the snapshot race window; the mobile concurrent
+    // override mirrors this label-wins ordering instead of re-deriving it.
+    const derived = deriveSidebarRowStatus(concurrent, true, false, t);
+    expect(derived.statusIconKind).toBe('unread');
+    expect(derived.dotLabel).toBe(t('sidebar.completedUnread'));
+  });
+
+  it('keeps the retry label over the plain running name with concurrent background work', () => {
+    const derived = deriveSidebarRowStatus(
+      makeSession('precedence-retry', {
+        hasActivePrompt: true,
+        hasRunningBackgroundTasks: true,
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 5,
+          delayMs: 30_000,
+          retryAt: 1_800_000_000_000,
+          statusCode: 429,
+        },
+      }),
+      false,
+      false,
+      t,
+    );
+    expect(derived.dotLabel).toBe('Retrying (1/5 · 429)');
   });
 });

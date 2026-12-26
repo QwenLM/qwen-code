@@ -46,8 +46,16 @@ import {
 } from './shellCommandAnalysis.js';
 import { checkReadOnlyShellCommand } from './shellReadOnlyValidation.js';
 import type { ShellReadOnlyContext } from './gitReadOnlySafety.js';
-import { checkReadOnlyShellPathConstraints } from './shellPathConstraints.js';
-import { checkWritePermissionForPath } from '../filesystem-permissions/filesystem.js';
+import {
+  checkReadOnlyShellPathConstraints,
+  checkReadOnlyShellPathConstraintsAsync,
+  type PathConstraintResult,
+  type ShellReadPathCache,
+} from './shellPathConstraints.js';
+import {
+  checkWritePermissionForPath,
+  checkWritePermissionForPathAsync,
+} from '../filesystem-permissions/filesystem.js';
 import { isSpecialDeviceTarget } from '../../utils/specialDevicePaths.js';
 import { expandTilde } from '../filesystem-permissions/pathValidation.js';
 import { getPlatform } from '../../utils/platform.js';
@@ -963,6 +971,18 @@ function dangerousCommandOverride(
  * @param toolName The tool name (e.g., 'Bash')
  * @returns Permission result
  */
+type ShellPathCheckResult = PathConstraintResult | ToolPermissionResult;
+interface ShellPathCheck {
+  resolveSync: () => ShellPathCheckResult;
+  resolveAsync: () => Promise<ShellPathCheckResult>;
+}
+type ShellPermissionSteps = Generator<
+  ShellPathCheck,
+  ToolPermissionResult,
+  ShellPathCheckResult
+>;
+
+/** Drive the same decision order with synchronous filesystem checks. */
 export function checkShellPermission(
   input: ShellPermissionInput,
   context: PathPermissionContext,
@@ -970,6 +990,49 @@ export function checkShellPermission(
   readOnlyContext?: ShellReadOnlyContext,
   preserveProtectedPathAsk = false,
 ): ToolPermissionResult {
+  const steps = shellPermissionSteps(
+    input,
+    context,
+    toolName,
+    readOnlyContext,
+    preserveProtectedPathAsk,
+  );
+  let step = steps.next();
+  while (!step.done) {
+    step = steps.next(step.value.resolveSync());
+  }
+  return step.value;
+}
+
+/** Only await filesystem checks reached by the normal permission decision. */
+export async function checkShellPermissionAsync(
+  input: ShellPermissionInput,
+  context: PathPermissionContext,
+  toolName: string,
+  readOnlyContext?: ShellReadOnlyContext,
+  preserveProtectedPathAsk = false,
+): Promise<ToolPermissionResult> {
+  const steps = shellPermissionSteps(
+    input,
+    context,
+    toolName,
+    readOnlyContext,
+    preserveProtectedPathAsk,
+  );
+  let step = steps.next();
+  while (!step.done) {
+    step = steps.next(await step.value.resolveAsync());
+  }
+  return step.value;
+}
+
+function* shellPermissionSteps(
+  input: ShellPermissionInput,
+  context: PathPermissionContext,
+  toolName: string,
+  readOnlyContext?: ShellReadOnlyContext,
+  preserveProtectedPathAsk = false,
+): ShellPermissionSteps {
   const analysis = analyzeShellCommand(input.command);
   const runLocal = () =>
     checkShellPermissionInner(
@@ -980,7 +1043,7 @@ export function checkShellPermission(
       readOnlyContext,
       preserveProtectedPathAsk,
     );
-  if (!context.globalRules) return runLocal();
+  if (!context.globalRules) return yield* runLocal();
 
   // The same full-command and executable-segment candidates used by local deny/ask.
   const candidates = [
@@ -997,7 +1060,7 @@ export function checkShellPermission(
         commandMatchesRule(candidate, content, false),
       ),
   );
-  if (!managed) return runLocal();
+  if (!managed) return yield* runLocal();
   if (managed.kind === 'deny') return managed;
 
   // A local deny must not be hidden by an exact-ask or safety-ask fast path.
@@ -1007,17 +1070,21 @@ export function checkShellPermission(
   );
   if (localDeny) return denyByRule(toolName, localDeny);
   // This layer matches rules; the outer mode layer decides whether prompting is possible.
-  return applyManagedRuleResult(runLocal(), managed, PermissionModes.Default);
+  return applyManagedRuleResult(
+    yield* runLocal(),
+    managed,
+    PermissionModes.Default,
+  );
 }
 
-function checkShellPermissionInner(
+function* checkShellPermissionInner(
   input: ShellPermissionInput,
   context: PathPermissionContext,
   toolName: string,
   analysis: ReturnType<typeof analyzeShellCommand>,
   readOnlyContext?: ShellReadOnlyContext,
   preserveProtectedPathAsk = false,
-): ToolPermissionResult {
+): ShellPermissionSteps {
   const command = input.command;
 
   // The boundary and the execution directory, for every step that resolves a
@@ -1331,6 +1398,7 @@ function checkShellPermissionInner(
     // read sensitive files outside the workspace (e.g., cat ~/.ssh/id_rsa).
     if (permissionCwd && executionCwd) {
       const segments = readOnlyDecision.segments;
+      const readPathCache: ShellReadPathCache = new Map();
       let allPathsAllowed = true;
       let denyDecision:
         | Extract<ToolPermissionResult, { kind: 'deny' }>
@@ -1343,12 +1411,23 @@ function checkShellPermissionInner(
       for (const segment of segments) {
         const trimmed = segment.trim();
         if (!trimmed) continue;
-        const r = checkReadOnlyShellPathConstraints(
-          trimmed,
-          context,
-          executionCwd,
-          permissionCwd,
-        );
+        const r = (yield {
+          resolveSync: () =>
+            checkReadOnlyShellPathConstraints(
+              trimmed,
+              context,
+              executionCwd,
+              permissionCwd,
+            ),
+          resolveAsync: () =>
+            checkReadOnlyShellPathConstraintsAsync(
+              trimmed,
+              context,
+              executionCwd,
+              permissionCwd,
+              readPathCache,
+            ),
+        }) as PathConstraintResult;
         if (r.allowed === false) {
           allPathsAllowed = false;
           if (r.decision?.kind === 'deny') {
@@ -1458,12 +1537,25 @@ function checkShellPermissionInner(
       | Extract<ToolPermissionResult, { kind: 'deny' }>
       | undefined;
     let askDecision: Extract<ToolPermissionResult, { kind: 'ask' }> | undefined;
+    // Read and write decisions have different rules; never share their cache.
+    const writePathCache = new Map<string, ToolPermissionResult>();
     for (const target of writeTargets) {
-      const decision = checkWritePermissionForPath(
-        target.path,
-        context,
-        permissionCwd,
-      );
+      const decision = (yield {
+        resolveSync: () =>
+          checkWritePermissionForPath(target.path, context, permissionCwd),
+        resolveAsync: async () => {
+          let decision = writePathCache.get(target.path);
+          if (!decision) {
+            decision = await checkWritePermissionForPathAsync(
+              target.path,
+              context,
+              permissionCwd,
+            );
+            writePathCache.set(target.path, decision);
+          }
+          return decision;
+        },
+      }) as ToolPermissionResult;
       if (decision.kind === 'deny') {
         denyDecision ??= decision;
       } else if (decision.kind === 'ask') {

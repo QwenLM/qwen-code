@@ -12,7 +12,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const width of [1360, 390]) {
-  test(`Event Inbox PR targets the event binding and embedded session at ${width}px @smoke`, async ({
+  test(`Event Inbox PR targets the event binding and embedded session at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -100,15 +100,14 @@ for (const width of [1360, 390]) {
       'data-autofix-pr-state',
       'start',
     );
-    await page
-      .locator(`[data-web-shell-session-pr-actions-trigger="${pr.url}"]`)
-      .click();
-    for (const action of ['update-branch', 'dismiss-review', 'merge']) {
+    await expect(
+      page.locator(`[data-web-shell-session-pr-actions-trigger="${pr.url}"]`),
+    ).toHaveCount(0);
+    for (const action of ['merge', 'update-branch', 'dismiss-review']) {
       await expect(
-        page.locator(`[data-web-shell-pr-menu-${action}="42"]`),
+        page.locator(`[data-web-shell-session-pr-${action}="${pr.url}"]`),
       ).toBeVisible();
     }
-    await page.keyboard.press('Escape');
     expect(refreshes).toEqual([]);
     await refresh.click();
     await expect

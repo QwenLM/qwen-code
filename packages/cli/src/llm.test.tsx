@@ -248,7 +248,7 @@ vi.mock('@qwen-code/serve/support/utils/events.js', async (importOriginal) => {
   };
 });
 
-vi.mock('./serve/sandbox.js', () => ({
+vi.mock('@qwen-code/serve/sandbox.js', () => ({
   sandbox_command: vi.fn(() => ''), // Default to no sandbox command
   start_sandbox: vi.fn(() => Promise.resolve()), // Mock as an async function that resolves
 }));
@@ -1109,7 +1109,7 @@ describe('llm.tsx main function', () => {
     const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('./serve/sandbox.js');
+    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
     vi.mocked(start_sandbox).mockClear();
     vi.mocked(parseArguments).mockResolvedValue({
       acp: true,
@@ -1190,7 +1190,7 @@ describe('llm.tsx main function', () => {
     const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('./serve/sandbox.js');
+    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
     vi.mocked(start_sandbox).mockClear();
     vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
     vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'private-capability');
@@ -1268,7 +1268,7 @@ describe('llm.tsx main function', () => {
       const { parseArguments } = await import('./config/parse-arguments.js');
       const { loadSettings } = await import('./config/settings.js');
       const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-      const { start_sandbox } = await import('./serve/sandbox.js');
+      const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
       vi.mocked(start_sandbox).mockClear();
       vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
       delete process.env[MODEL_CATALOG_REFRESH_ENV];
@@ -2769,7 +2769,7 @@ describe('llm.tsx main function', () => {
     const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
-    const { start_sandbox } = await import('./serve/sandbox.js');
+    const { start_sandbox } = await import('@qwen-code/serve/sandbox.js');
     const { relaunchOnExitCode } = await import('./utils/relaunch.js');
 
     vi.mocked(start_sandbox).mockClear();

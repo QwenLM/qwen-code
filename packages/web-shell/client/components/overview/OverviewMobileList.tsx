@@ -127,6 +127,7 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   switch (summary.kind) {
     case 'conflict':
     case 'failingCi':
+    case 'failingVerification':
     case 'changesRequested':
       return styles.progressPillError;
     case 'unresolvedThreads':
@@ -938,10 +939,6 @@ export function OverviewMobileList({
                                 sessionId={card.sessionId}
                                 workspaceCwd={
                                   isStandalone ? undefined : card.workspaceCwd
-                                }
-                                gitCwd={card.worktree?.path}
-                                gitSessionId={
-                                  card.worktree ? card.sessionId : undefined
                                 }
                                 watchIconOnly
                               />

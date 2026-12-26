@@ -248,33 +248,43 @@ export async function loadAgentTaskRecords(
     .sort((left, right) => left.createdAt - right.createdAt);
 }
 
+export async function reconcileAgentTaskRecord(
+  projectRoot: SubagentArtifactContext,
+  sessionId: string,
+  record: AgentTaskRecord,
+): Promise<AgentTaskRecord> {
+  if (
+    record.status !== 'running' ||
+    ExecutionLifecycleService.isTaskExecutionActive(record.executionId, {
+      sessionId: record.sessionId || sessionId,
+      taskId: record.taskId,
+    })
+  ) {
+    return record;
+  }
+
+  return (
+    (await completeAgentTaskRecord(projectRoot, sessionId, record.taskId, {
+      status: 'interrupted',
+      summary:
+        record.summary ??
+        `Agent task "${record.description}" stopped before it could finish.`,
+      result:
+        record.result ??
+        'The process that owned this subagent task is no longer running.',
+    })) ?? record
+  );
+}
+
 export async function reconcileAgentTaskRecords(
   projectRoot: SubagentArtifactContext,
   sessionId: string,
 ): Promise<AgentTaskRecord[]> {
   const records = await loadAgentTaskRecords(projectRoot, sessionId);
   const reconciled = await Promise.all(
-    records.map(async (record) => {
-      if (
-        record.status !== 'running' ||
-        record.executionId === undefined ||
-        ExecutionLifecycleService.isActive(record.executionId)
-      ) {
-        return record;
-      }
-
-      return (
-        (await completeAgentTaskRecord(projectRoot, sessionId, record.taskId, {
-          status: 'interrupted',
-          summary:
-            record.summary ??
-            `Agent task "${record.description}" stopped before it could finish.`,
-          result:
-            record.result ??
-            'The process that owned this subagent task is no longer running.',
-        })) ?? record
-      );
-    }),
+    records.map((record) =>
+      reconcileAgentTaskRecord(projectRoot, sessionId, record),
+    ),
   );
 
   return reconciled;

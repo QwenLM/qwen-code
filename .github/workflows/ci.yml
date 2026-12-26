@@ -102,8 +102,8 @@ env:
   # step re-runs every suite after `npm ci`, and a push to main always
   # classifies `full` (classify_pr computes a profile only for pull_request),
   # so what the fast lane skips is still re-checked post-merge.
-  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
-  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/ci-runner-routing.web-shell-visuals.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/review-runner-schedule.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
+  HELPER_TESTS_DEP_FREE: '.github/scripts/approval-gate.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/pr-test-scope.test.mjs .github/scripts/ci/select-scripts-tests.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/check-harness-direct-edits.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs .github/scripts/ecs-runner/install-qwen-maven.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
+  HELPER_TESTS: '.github/scripts/approval-gate.test.mjs .github/scripts/harness-skip-parity.test.mjs .github/scripts/pr-safety-precheck.test.mjs .github/scripts/pr-safety-precheck.workflow.test.mjs .github/scripts/cap-release-notes.test.mjs .github/scripts/ci/classify-profile.test.mjs .github/scripts/ci/classify-platform-sensitivity.test.mjs .github/scripts/ci/classify-pr-profile.test.mjs .github/scripts/ci/classify-web-shell-smoke.test.mjs .github/scripts/ci/pr-test-scope.test.mjs .github/scripts/ci/select-scripts-tests.test.mjs .github/scripts/ci/merge-base-tip.test.mjs .github/scripts/ci/release-sync.workflow.test.mjs .github/scripts/upsert-bot-comment.test.mjs .github/scripts/ci/main-failure-signature.test.mjs .github/scripts/classify-release-notes.test.mjs .github/scripts/dsw-swe-verified/make-manifest.test.mjs .github/scripts/dsw-swe-verified/make-terminal-bench-manifest.test.mjs .github/scripts/resolve-sandbox-image.test.mjs .github/scripts/update-ecs-runner-qwen-workflow.test.mjs .github/scripts/web-shell-visuals-publish.test.mjs .github/scripts/web-shell-visuals-compose.test.mjs .github/scripts/serve-ab-diff.test.mjs .github/scripts/serve-ab-drive.test.mjs .github/scripts/qwen-triage-workflow.test.mjs .github/scripts/assign-issue-owner.test.mjs .github/scripts/auto-minimize-spam.test.mjs .github/scripts/ci-runner-routing.test.mjs .github/scripts/ci-runner-routing.harness-pnpm-smoke.test.mjs .github/scripts/ci-runner-routing.web-shell-visuals.test.mjs .github/scripts/autofix-status-heartbeat.test.mjs .github/scripts/autofix-check-evidence.test.mjs .github/scripts/assign-pr-owner.test.mjs .github/scripts/check-disk-floor.test.mjs .github/scripts/check-host-load.test.mjs .github/scripts/ci/reap-isolated-home.test.mjs .github/scripts/ci/run-in-isolated-netns.test.mjs .github/scripts/check-lint-gate-freshness.test.mjs .github/scripts/ci-disk-pressure.test.mjs .github/scripts/e2e-build.test.mjs integration-tests/concurrent-runner/export-html-from-chatrecord-jsonl.test.mjs .github/scripts/ecs-runner/qwen-docker-cleanup.test.mjs .github/scripts/ecs-runner/review-scratch-cleanup.test.mjs .github/scripts/check-harness-direct-edits.test.mjs .github/scripts/check-test-growth.test.mjs .github/scripts/check-test-file-size.test.mjs .github/scripts/check-test-duration.test.mjs .github/scripts/check-ci-budget.test.mjs .github/scripts/check-reusable-workflow-permissions.test.mjs .github/scripts/ci/review-openai-proxy.test.mjs .github/scripts/ci/review-pr-trust.test.mjs .github/scripts/ci/review-publish-comment.test.mjs .github/scripts/ecs-runner/check-font-baseline.test.mjs .github/scripts/ecs-runner/install-qwen-maven.test.mjs scripts/ci/ephemeral-runner/manager.test.mjs .github/scripts/contributor-merge-gate-docs.test.mjs .github/scripts/create-desktop-update-manifest.test.mjs .github/scripts/renew-desktop-rpm-root.test.mjs .github/scripts/codeql-timings.test.mjs'
   # The growth ratchet and its vitest mirror compare each workflow against
   # the PR's base commit to tell "this PR grew the file" apart from "the
   # baseline went stale on main" (#9904). Wired once here so every lane
@@ -160,6 +160,12 @@ jobs:
       ci_profile: '${{ steps.ci_profile.outputs.ci_profile }}'
       web_shell_smoke: '${{ steps.ci_profile.outputs.web_shell_smoke }}'
       isolated_workspace: '${{ steps.ci_profile.outputs.isolated_workspace }}'
+      run_ci_meta_tests: '${{ steps.ci_profile.outputs.run_ci_meta_tests }}'
+      affected_workspaces: '${{ steps.ci_profile.outputs.affected_workspaces }}'
+      extra_tests: '${{ steps.ci_profile.outputs.extra_tests }}'
+      skip_unit_tests: '${{ steps.ci_profile.outputs.skip_unit_tests }}'
+      skip_no_ak_integration: '${{ steps.ci_profile.outputs.skip_no_ak_integration }}'
+      unit_test_only: '${{ steps.ci_profile.outputs.unit_test_only }}'
       merge_base_tip_sha: '${{ steps.ci_profile.outputs.merge_base_tip_sha }}'
       merge_base_sha: '${{ steps.ci_profile.outputs.merge_base_sha }}'
     steps:
@@ -425,7 +431,7 @@ jobs:
             fi
           fi
           case "${profile}" in
-            docs_only|github_ci_only|java_only|full) ;;
+            docs_only|github_ci_only|ci_meta_only|java_only|full) ;;
             # harness-ci.yml builds and tests the Harness tree; this workflow
             # keeps the github_ci_only lanes (lint, Prettier, helper tests).
             harness_only) profile=github_ci_only ;;
@@ -449,20 +455,60 @@ jobs:
           fi
           # Pin both sides: a later push can change the live PR file list.
           workspace=''
+          run_ci_meta_tests=true
+          affected_workspaces=''
+          extra_tests=''
+          skip_unit_tests=false
+          skip_no_ak_integration=false
+          unit_test_only=false
           classifier=trusted-ci-classifier/.github/scripts/ci/isolated-workspace.mjs
+          scope_classifier=trusted-ci-classifier/.github/scripts/ci/pr-test-scope.mjs
           if [[ "$profile" == full && "$GITHUB_EVENT_NAME" == pull_request && -f "$classifier" ]]; then
-            if ! workspace="$(gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else [] end' | node "$classifier")"; then
-              echo "::warning::Could not prove workspace isolation. Keeping full CI."
-              workspace=''
+            compare_json="$(mktemp "${RUNNER_TEMP:-/tmp}/pr-compare-files.XXXXXX")"
+            if gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else [] end' > "$compare_json"; then
+              if ! workspace="$(node "$classifier" < "$compare_json")"; then
+                echo "::warning::Could not prove workspace isolation. Keeping full CI."
+                workspace=''
+              fi
+              if [[ -f "$scope_classifier" ]]; then
+                if scope_out="$(node "$scope_classifier" < "$compare_json" 2>/dev/null)" && [[ -n "$scope_out" ]]; then
+                  if scope_lines="$(node -e 'const s=JSON.parse(process.argv[1]);process.stdout.write([s.run_ci_meta_tests===false?"false":"true",Array.isArray(s.affected_workspaces)?s.affected_workspaces.join(","):"",Array.isArray(s.extra_tests)?s.extra_tests.join(","):"",s.skip_unit_tests===true?"true":"false",s.skip_no_ak_integration===true?"true":"false",s.unit_test_only===true?"true":"false"].join("\n")+"\n");' -- "$scope_out" 2>/dev/null)" && [[ -n "$scope_lines" ]]; then
+                    {
+                      IFS= read -r run_ci_meta_tests
+                      IFS= read -r affected_workspaces
+                      IFS= read -r extra_tests
+                      IFS= read -r skip_unit_tests
+                      IFS= read -r skip_no_ak_integration
+                      IFS= read -r unit_test_only
+                    } <<< "$scope_lines"
+                  fi
+                else
+                  echo "::warning::Could not classify PR test scope. Keeping full CI."
+                fi
+              fi
+            else
+              echo "::warning::Could not fetch compare files for PR scope. Keeping full CI."
             fi
+            rm -f "$compare_json"
             if [[ -n "$workspace" && "$workspace" != "packages/web-shell" ]]; then
               web_shell_smoke=false
               echo "Standalone workspace: $workspace"
             elif [[ -n "$workspace" ]]; then
               echo "Scoped workspace: $workspace"
+            elif [[ "$skip_unit_tests" == "true" ]]; then
+              echo "Skipping workspace unit tests (extra_tests=${extra_tests:-none}, skip_no_ak=$skip_no_ak_integration)"
+            elif [[ -n "$affected_workspaces" ]]; then
+              echo "Affected workspaces: $affected_workspaces (extra_tests=${extra_tests:-none}, unit_test_only=$unit_test_only, skip_no_ak=$skip_no_ak_integration)"
             fi
+            echo "CI meta-tests required: $run_ci_meta_tests"
           fi
           echo "isolated_workspace=$workspace" >> "$GITHUB_OUTPUT"
+          echo "run_ci_meta_tests=${run_ci_meta_tests}" >> "${GITHUB_OUTPUT}"
+          echo "affected_workspaces=${affected_workspaces}" >> "${GITHUB_OUTPUT}"
+          echo "extra_tests=${extra_tests}" >> "${GITHUB_OUTPUT}"
+          echo "skip_unit_tests=${skip_unit_tests}" >> "${GITHUB_OUTPUT}"
+          echo "skip_no_ak_integration=${skip_no_ak_integration}" >> "${GITHUB_OUTPUT}"
+          echo "unit_test_only=${unit_test_only}" >> "${GITHUB_OUTPUT}"
           echo "web_shell_smoke=${web_shell_smoke}" >> "${GITHUB_OUTPUT}"
           echo "Selected trusted web_shell_smoke: ${web_shell_smoke}"
           merge_base_tip_sha=''
@@ -519,6 +565,7 @@ jobs:
           needs.classify_pr.outputs.skip_ci == 'false' &&
           (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
            needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
+           needs.classify_pr.outputs.ci_profile == 'ci_meta_only' ||
            needs.classify_pr.outputs.ci_profile == 'java_only')
         )
       }}
@@ -726,7 +773,7 @@ jobs:
           fi
           profile="${TRUSTED_CI_PROFILE:-full}"
           case "${profile}" in
-            docs_only|github_ci_only|java_only|full) ;;
+            docs_only|github_ci_only|ci_meta_only|java_only|full) ;;
             *) profile=full ;;
           esac
           echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"
@@ -922,16 +969,16 @@ jobs:
           path: '.qwen-build-cache'
           key: '${{ steps.build_key.outputs.key }}'
 
-      # Vitest reads the CLI and core tests from source. Keep their compiled
-      # copies and incremental compiler state in the build cache only.
+      # Vitest reads the CLI, core and serve tests from source. Keep their
+      # compiled copies and incremental compiler state in the build cache only.
       - name: 'Archive the built tree'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         timeout-minutes: 8
         run: |-
           artifact="${RUNNER_TEMP}/unit-test-tree.tar.xz"
           node scripts/ci-build-cache.mjs paths |
-            XZ_OPT='-3 -T2' tar --exclude='*.tsbuildinfo' \
-              --exclude=packages/{cli,core}/dist/src/'*.test.'{js,js.map,d.ts,d.ts.map} \
+            XZ_OPT='-0 -T4' tar --exclude='*.tsbuildinfo' \
+              --exclude=packages/{cli/dist/src,core/dist/src,serve/dist}/'*.test.'{js,js.map,d.ts,d.ts.map} \
               --null -T - -cJf "$artifact"
           du -h "$artifact"
 
@@ -1212,7 +1259,7 @@ jobs:
           fi
           profile="${TRUSTED_CI_PROFILE:-full}"
           case "${profile}" in
-            docs_only|github_ci_only|java_only|full) ;;
+            docs_only|github_ci_only|ci_meta_only|java_only|full) ;;
             *) profile=full ;;
           esac
           echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"
@@ -1569,6 +1616,11 @@ jobs:
           # standalone regression is no Vitest run; the first shard runs it.
           UNIT_TEST_SHARD: '${{ matrix.shard }}/2'
           QWEN_CI_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
+          QWEN_CI_AFFECTED_WORKSPACES: '${{ needs.classify_pr.outputs.affected_workspaces }}'
+          QWEN_CI_EXTRA_TESTS: '${{ needs.classify_pr.outputs.extra_tests }}'
+          QWEN_CI_SKIP_UNIT_TESTS: "${{ needs.classify_pr.outputs.skip_unit_tests == 'true' && '1' || '' }}"
+          QWEN_CI_SKIP_WORKFLOW_TESTS: "${{ needs.classify_pr.outputs.run_ci_meta_tests == 'false' && '1' || '' }}"
+          QWEN_CI_UNIT_TEST_ONLY: "${{ needs.classify_pr.outputs.unit_test_only == 'true' && '1' || '' }}"
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: "${{ matrix.shard != 1 && '1' || '' }}"
         run: |-
           node -e "const fs = require('node:fs'); for (const key of ['HOME', 'USERPROFILE']) { const dir = process.env[key]; if (dir) fs.mkdirSync(dir, { recursive: true }); }"
@@ -1646,7 +1698,7 @@ jobs:
       # Reuse the production extension from this build. The Linux zip
       # scan still runs on shard one whenever the tool is available.
       - name: 'Package and scan Chrome extension artifacts'
-        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension') }}"
+        if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && matrix.shard == 1 && needs.classify_pr.outputs.skip_unit_tests != 'true' && (needs.classify_pr.outputs.isolated_workspace == '' || needs.classify_pr.outputs.isolated_workspace == 'packages/chrome-extension') }}"
         run: |-
           if ! command -v zip >/dev/null 2>&1; then
             echo "::warning::zip is not installed; skipping the Chrome extension artifact scan"
@@ -1740,6 +1792,7 @@ jobs:
               needs.classify_pr.outputs.skip_ci == 'false' &&
               (needs.classify_pr.outputs.ci_profile == 'docs_only' ||
                needs.classify_pr.outputs.ci_profile == 'github_ci_only' ||
+               needs.classify_pr.outputs.ci_profile == 'ci_meta_only' ||
                needs.classify_pr.outputs.ci_profile == 'java_only') &&
               needs.lint_and_static.result == 'success' && 'skipped' || 'success'
             }}
@@ -2031,11 +2084,12 @@ jobs:
           profile="${TRUSTED_CI_PROFILE:-full}"
           scripts_unit=false
           case "${profile}" in
-            docs_only|github_ci_only|full) ;;
+            docs_only|github_ci_only|ci_meta_only|full) ;;
             # A change confined to the Java packages skips the TypeScript
-            # build and test lanes, so this job runs its whole payload (the
-            # Flyway and contract checks included) plus the scripts/tests
-            # suites, seventeen of which read the Java trees.
+            # build and test lanes, so this job runs the Java-relevant static
+            # checks (Flyway, contracts, incremental lint/Prettier) plus the
+            # scripts/tests suites that read the Java trees, while skipping
+            # JS-only dependency/boundary/i18n/notices/HELPER_TESTS steps.
             java_only)
               profile=full
               scripts_unit=true
@@ -2066,6 +2120,54 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
         run: 'node scripts/check-flyway-migrations.js packages/managed-agent-server packages/sdk-java/qwencode'
 
+      - name: 'Check managed-schema migrations are immutable'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          REPO: '${{ github.repository }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: |-
+          set -euo pipefail
+          SCHEMA_DIR='packages/managed-agent-server/persistence/src/main/resources/db/managed-schema'
+          if [[ ! "${LINT_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::managed-schema immutability check requires a valid 40-char LINT_BASE_SHA, got '${LINT_BASE_SHA:-}'."
+            exit 2
+          fi
+          BASE_COMMIT="${LINT_BASE_SHA}"
+          partial=(-c extensions.partialClone=origin -c remote.origin.promisor=true)
+          if ! git cat-file -e "${BASE_COMMIT}^{commit}" 2>/dev/null; then
+            git "${partial[@]}" fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BASE_COMMIT}"
+          fi
+          BASE_ROOT="${RUNNER_TEMP}/managed-schema-base"
+          CHECK_LOG="${RUNNER_TEMP}/managed-schema-check.log"
+          rm -rf -- "${BASE_ROOT}" "${CHECK_LOG}"
+          mkdir -p -- "${BASE_ROOT}"
+          git "${partial[@]}" archive "${BASE_COMMIT}" -- "${SCHEMA_DIR}" | tar -x -C "${BASE_ROOT}"
+          set +e
+          node scripts/check-immutable-managed-schema.js "${BASE_ROOT}/${SCHEMA_DIR}" "${SCHEMA_DIR}" >"${CHECK_LOG}" 2>&1
+          rc=$?
+          set -e
+          if [ "${rc}" -eq 0 ]; then
+            cat "${CHECK_LOG}"
+            exit 0
+          fi
+          if [ "${rc}" -ne 1 ]; then
+            cat "${CHECK_LOG}" >&2
+            exit "${rc}"
+          fi
+          HAS_OVERRIDE='false'
+          if LABEL_OUT="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '[.labels[].name] | index("breaking-managed-schema-reset") != null' 2>/dev/null)"; then
+            HAS_OVERRIDE="${LABEL_OUT}"
+          else
+            echo "::warning::Could not query PR #${PR_NUMBER} labels for breaking-managed-schema-reset override; failing closed."
+          fi
+          if [ "${HAS_OVERRIDE}" = 'true' ]; then
+            node scripts/check-immutable-managed-schema.js --allow-breaking-reset "${BASE_ROOT}/${SCHEMA_DIR}" "${SCHEMA_DIR}"
+            exit $?
+          fi
+          cat "${CHECK_LOG}" >&2
+          exit 1
+
       - name: 'Check the API contract version advances'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
         env:
@@ -2091,6 +2193,16 @@ jobs:
             fi
           fi
           node scripts/check-contract-version.js "${BASE_DOCUMENT}" "${DOCUMENT}"
+
+      # packages/harness is synced from upstream; direct edits need the
+      # `harness-edit-approved` label. See the script header.
+      - name: 'Check harness direct edits'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}"
+        timeout-minutes: 5
+        env:
+          GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'node .github/scripts/check-harness-direct-edits.mjs'
 
       # PR-wide test-growth summary, advisory flag (>= 2,000 net test lines),
       # and hard limit (> 4,000 net test lines; bypassable with
@@ -2175,7 +2287,7 @@ jobs:
       # Avoid setup-node downloads on ECS, where nodejs.org may be unreachable
       # through the egress proxy; reuse the machine's Node instead.
       - name: 'Set up Node.js 22.x (hosted)'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'github-hosted' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && runner.environment == 'github-hosted' }}"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
@@ -2183,11 +2295,11 @@ jobs:
           registry-url: 'https://registry.npmjs.org/'
 
       - name: 'Cache pnpm store (hosted)'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'github-hosted' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && runner.environment == 'github-hosted' }}"
         uses: './.github/actions/pnpm-store-cache'
 
       - name: 'Use pre-installed Node.js (self-hosted)'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
       # Diff-scoped TS production file-size guard; Java-only changes skip it.
@@ -2217,7 +2329,7 @@ jobs:
         run: 'node scripts/check-folder-shape.mjs'
 
       - name: 'Configure persistent npm cache (self-hosted)'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && runner.environment == 'self-hosted' }}"
         run: |-
           cache_dir="${HOME}/.cache/qwen-code/npm"
           mkdir -p "${cache_dir}"
@@ -2226,7 +2338,7 @@ jobs:
           du -sh "${cache_dir}" 2>/dev/null || true
 
       - name: 'Configure npm for rate limiting'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: |-
           npm config set fetch-retry-mintimeout 20000
           npm config set fetch-retry-maxtimeout 120000
@@ -2239,7 +2351,7 @@ jobs:
       # `npm ci` turns that into a clear, retryable reschedule onto a host
       # with headroom, instead of a corrupted half-run.
       - name: 'Disk floor gate (self-hosted)'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/check-disk-floor.sh "${GITHUB_WORKSPACE}" "${RUNNER_TEMP:-/tmp}"'
 
       - name: 'GitHub CI helper checks'
@@ -2254,7 +2366,7 @@ jobs:
           node --test --test-concurrency=4 ${{ env.HELPER_TESTS_DEP_FREE }}
 
       - name: 'Install dependencies'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         timeout-minutes: 30
         env:
           QWEN_SKIP_PREPARE: '1'
@@ -2315,24 +2427,24 @@ jobs:
         timeout-minutes: 5
         run: 'node --test --test-concurrency=1 .github/scripts/check-lint-gate-freshness.test.mjs'
       - name: 'Report npm cache usage (self-hosted)'
-        if: "${{ always() && needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') && runner.environment == 'self-hosted' }}"
+        if: "${{ always() && needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && runner.environment == 'self-hosted' }}"
         run: |-
           cache_dir="${NPM_CONFIG_CACHE:-$(npm config get cache)}"
           echo "npm cache: ${cache_dir}"
           du -sh "${cache_dir}" 2>/dev/null || true
 
       - name: 'Audit critical runtime dependencies'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
         run: 'npm run audit:runtime:critical'
 
       - name: 'Check lockfile'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
         run: 'npm run check:lockfile'
 
       # On #20178, desktop + TUI took 13s and serve took 14s. All three
       # read the checkout. Limit the overlap to two processes and join both.
       - name: 'Check package boundaries'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
         run: |-
           npm run check:serve-boundary &
           serve_pid=$!
@@ -2343,30 +2455,30 @@ jobs:
           exit "$rc"
 
       - name: 'Install linters'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: 'node scripts/lint.js --setup'
 
-      # Also run on github_ci_only, for the same reason Run Prettier below
-      # does: the post-merge push lint lints every file, and ESLint's scope
-      # includes `.github/scripts/**/*.{js,mjs,cjs}` — which is where the
-      # whitelisted helpers live. A PR touching only those files used to pass
-      # its required Lint & Static and redden the next main push (#16958 item
-      # 3; #16899/#16920 closed this for Prettier). Not docs_only: a
+      # Also run on github_ci_only and ci_meta_only, for the same reason Run
+      # Prettier below does: the post-merge push lint lints every file, and
+      # ESLint's scope includes `.github/scripts/**/*.{js,mjs,cjs}` and
+      # `scripts/tests/**`. A PR touching only those files used to pass its
+      # required Lint & Static and redden the next main push (#16958 item 3;
+      # #16899/#16920 closed this for Prettier). Not docs_only: a
       # documentation-only change contains nothing ESLint opens. ESLint comes
       # from node_modules, so the install prelude above — already widened to
-      # this profile — is all it needs; `Install linters` fetches the external
-      # actionlint/shellcheck/yamllint binaries and stays full-gated.
+      # these profiles — is all it needs; `Install linters` fetches the external
+      # actionlint/shellcheck/yamllint binaries for full and ci_meta_only.
       - name: 'Run ESLint'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: 'node scripts/lint.js --eslint'
 
       - name: 'Run actionlint'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         timeout-minutes: 5
         run: 'node scripts/lint.js --actionlint'
 
       - name: 'Run shellcheck and yamllint'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: |-
           node scripts/lint.js --shellcheck &
           shell_pid=$!
@@ -2392,7 +2504,7 @@ jobs:
       # node_modules cost ~34s per run. Copy-in is read-only for PRs; only
       # successful push runs atomically refresh the runner-local cache.
       - name: 'Run Prettier'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: |-
           cache_src="${XDG_CACHE_HOME:-}/prettier-cli-cache.json"
           cache_dst="node_modules/.cache/prettier-cli-cache.json"
@@ -2416,21 +2528,21 @@ jobs:
           fi
 
       - name: 'Run sensitive keyword linter'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') }}"
         run: 'node scripts/lint.js --sensitive-keywords'
 
       - name: 'Run i18n check'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
         run: 'npm run check-i18n'
 
       - name: 'Generate Web Shell and VS Code companion notices'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
         run: |-
           npm run generate:notices --workspace=@qwen-code/web-shell
           npm run generate:notices --workspace=qwen-code-vscode-ide-companion
 
       - name: 'Check Web Shell and VS Code companion notices are up-to-date'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}"
         run: |-
           if [[ -n $(git status --porcelain packages/vscode-ide-companion/NOTICES.txt packages/web-shell/NOTICES.txt) ]]; then
             echo "Error: NOTICES.txt is out of date."
@@ -2446,7 +2558,9 @@ jobs:
       # `full` PR that touches those scripts skips that path and `npm run
       # test:ci` (vitest) does not collect `node:test` files — so run them here
       # too, or a compositor/publisher change could pass CI without its
-      # regression tests. Linux-only (they're platform-independent).
+      # regression tests. Also runs on `ci_meta_only` (which covers non-core
+      # workflows, `.github/scripts/**`, CI meta tests, and satellite trees)
+      # and skips on `java_only` (`scripts_unit == 'true'`). Linux-only.
       # One retry, the unit lane's contention doctrine (#10868): the battery
       # spawns real subprocess loops on the shared ECS pool, and a main push
       # has no flaky-rerun patrol — a single host hiccup failed the lane on a
@@ -2457,7 +2571,7 @@ jobs:
       # only an absorbed flake is annotated — a double failure reddens the
       # lane directly (the #11364 doctrine from e2e.yml).
       - name: 'Run .github/scripts helper tests'
-        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'ci_meta_only') && steps.ci_profile.outputs.scripts_unit != 'true' && needs.classify_pr.outputs.run_ci_meta_tests != 'false' }}"
         run: |-
           # Route os.tmpdir() off the host /tmp tmpfs: its inode quota is
           # small and shared across the pool, and e2e-build.test.mjs creates
@@ -2480,6 +2594,30 @@ jobs:
             node --test --test-concurrency=1 ${{ env.HELPER_TESTS }} &&
               echo "::warning::helper tests failed once and the retry absorbed it; attempt-1 failures: $(grep -E '^not ok' "${RUNNER_TEMP}/helper-attempt1.log" | head -5 | paste -sd ';' -) — count this toward the #12772 helper-battery recurrence threshold"
           }
+
+      # Only on a ci_meta_only change, whose build and unit-test shards skip:
+      # run the scripts/tests suites that were edited or reference the changed
+      # files (failing closed to all non-dist CI-meta suites if the base diff
+      # cannot be computed).
+      - name: 'Run scripts/tests for a CI-meta change'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'ci_meta_only' }}"
+        run: |-
+          changed_files=''
+          if [[ "${LINT_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "${LINT_BASE_SHA}^{commit}" 2>/dev/null; then
+            changed_files="$(git diff --name-only --no-renames "${LINT_BASE_SHA}...HEAD" 2>/dev/null || true)"
+          fi
+          if [ -n "${changed_files}" ]; then
+            mapfile -t suites < <(printf '%s\n' "${changed_files}" | node .github/scripts/ci/select-scripts-tests.mjs --ci-meta-for-files)
+          else
+            echo '::warning::Could not resolve diff against LINT_BASE_SHA; running all CI-meta scripts/tests.'
+            mapfile -t suites < <(node .github/scripts/ci/select-scripts-tests.mjs --ci-meta)
+          fi
+          if [ "${#suites[@]}" -eq 0 ]; then
+            echo 'No scripts/tests suites reference the changed CI-meta files; skipping scripts/tests.'
+            exit 0
+          fi
+          echo "Running ${#suites[@]} CI-meta scripts/tests suite(s): ${suites[*]}"
+          npm run test:scripts:unit -- "${suites[@]}"
 
       # Only on a java_only change, whose unit-test shards skip: the
       # scripts/tests suites that name the Java trees. Selected by content so
@@ -2566,8 +2704,6 @@ jobs:
       - 'classify_pr'
       - 'test_build'
       - 'lint_and_static'
-      - 'test_ubuntu'
-      - 'integration_no_ak_result'
     if: |-
       ${{
         !cancelled() &&
@@ -2575,9 +2711,7 @@ jobs:
           github.event_name == 'workflow_dispatch' ||
           (
             github.event_name == 'pull_request' &&
-            needs.lint_and_static.result == 'success' &&
-            needs.test_ubuntu.result == 'success' &&
-            needs.integration_no_ak_result.result == 'success'
+            needs.lint_and_static.result == 'success'
           )
         ) &&
         needs.classify_pr.outputs.skip_ci != 'true' &&
@@ -3595,6 +3729,7 @@ jobs:
         id: 'ci_profile'
         env:
           ISOLATED_WORKSPACE: '${{ needs.classify_pr.outputs.isolated_workspace }}'
+          SKIP_NO_AK_INTEGRATION: '${{ needs.classify_pr.outputs.skip_no_ak_integration }}'
           TRUSTED_CI_PROFILE: '${{ needs.classify_pr.outputs.ci_profile }}'
         run: |-
           if [ -z "${TRUSTED_CI_PROFILE}" ]; then
@@ -3602,7 +3737,7 @@ jobs:
           fi
           profile="${TRUSTED_CI_PROFILE:-full}"
           case "${profile}" in
-            docs_only|github_ci_only|java_only|full) ;;
+            docs_only|github_ci_only|ci_meta_only|java_only|full) ;;
             *) profile=full ;;
           esac
           # The trusted base proved that no CLI or no-AK suite consumes a
@@ -3617,6 +3752,9 @@ jobs:
               echo "No CLI integration surface for $ISOLATED_WORKSPACE"
               profile=isolated
             fi
+          elif [ "${SKIP_NO_AK_INTEGRATION:-}" = 'true' ]; then
+            echo "No CLI/daemon integration surface for scoped PR"
+            profile=isolated
           fi
           echo "ci_profile=${profile}" >> "${GITHUB_OUTPUT}"
           echo "no_ak_scope=${no_ak_scope}" >> "${GITHUB_OUTPUT}"
@@ -3773,6 +3911,9 @@ jobs:
               ./cli/qwen-serve-session-scheduled-tasks.test.ts
           else
             npm run test:integration:no-ak:sandbox:none -- --shard=${{ matrix.shard }}/2
+            if [ "${{ matrix.shard }}" = 2 ]; then
+              npm run test:acp-conformance
+            fi
           fi
 
       # Reclaim the run-unique HOME (constructed path, never $HOME) so it

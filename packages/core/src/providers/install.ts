@@ -6,9 +6,12 @@
 
 import { isDeepStrictEqual } from 'node:util';
 import { getModelsForProviderProtocol } from './provider-config.js';
+import { parseVisionModelSetting } from '../config/config-constants.js';
+import { resolveModelId } from '../utils/modelId.js';
 import { AuthType } from '../core/contentGenerator.js';
 import { isImageGenerationCapable } from '../models/image-generation-capability.js';
 import {
+  ModelRegistry,
   resolveModelProtocol,
   resolveProviderProtocol,
   tryResolveModelProtocol,
@@ -47,6 +50,18 @@ const DENY_ENV_KEYS = new Set([
 // ---------------------------------------------------------------------------
 // Model providers merge logic
 // ---------------------------------------------------------------------------
+
+function voiceSelectionWithoutEndpoint(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  const parsed = parseVisionModelSetting(value.trim());
+  if (!parsed || parsed.baseUrl) return undefined;
+  try {
+    return resolveModelId(parsed.selector);
+  } catch {
+    // An invalid saved selector cannot lose a unique match.
+    return undefined;
+  }
+}
 
 function isSameModelIdentity(
   a: { id: string; baseUrl?: string },
@@ -183,10 +198,15 @@ export async function applyProviderInstallPlan(
     (patch) => patch.models,
   );
   const preserveSelection =
-    serviceOnly.length > 0 &&
-    serviceOnly.every(
-      (model) => model.imageOnly || model.voiceOnly || model.realtimeOnly,
-    );
+    plan.preserveSelection ||
+    (serviceOnly.length > 0 &&
+      serviceOnly.every(
+        (model) =>
+          model.videoOnly ||
+          model.imageOnly ||
+          model.voiceOnly ||
+          model.realtimeOnly,
+      ));
   const previousEnvValues = new Map<string, string | undefined>();
   // Snapshot the runtime providers map *before* any setValue/reload so we can
   // restore in-memory state if a callback later in the flow rejects (e.g.
@@ -257,7 +277,8 @@ export async function applyProviderInstallPlan(
             (existing.id === model.id &&
               patch.ownsModel?.(existing) &&
               (preserveSelection || patch.mergeStrategy !== 'append'))) &&
-          (Boolean(existing.imageOnly) !== Boolean(model.imageOnly) ||
+          (Boolean(existing.videoOnly) !== Boolean(model.videoOnly) ||
+            Boolean(existing.imageOnly) !== Boolean(model.imageOnly) ||
             Boolean(existing.voiceOnly) !== Boolean(model.voiceOnly) ||
             Boolean(existing.realtimeOnly) !== Boolean(model.realtimeOnly) ||
             (isImageGenerationCapable(existing) &&
@@ -268,6 +289,7 @@ export async function applyProviderInstallPlan(
       preserveSelection &&
       ownBucketModels.some(
         (existing) =>
+          !existing.videoOnly &&
           !existing.imageOnly &&
           !existing.voiceOnly &&
           !existing.realtimeOnly &&
@@ -279,7 +301,10 @@ export async function applyProviderInstallPlan(
       patch.mergeStrategy !== 'append' &&
       ownBucketModels.some(
         (existing) =>
-          (existing.imageOnly || existing.voiceOnly || existing.realtimeOnly) &&
+          (existing.videoOnly ||
+            existing.imageOnly ||
+            existing.voiceOnly ||
+            existing.realtimeOnly) &&
           patch.ownsModel?.(existing) &&
           !patch.models.some((model) => model.id === existing.id),
       );
@@ -298,6 +323,75 @@ export async function applyProviderInstallPlan(
 
   const previousModelId = settings.getValue('model.name');
   const previousBaseUrl = settings.getValue('model.baseUrl');
+  const applyPatch = (
+    providers: ModelProvidersConfig,
+    patch: ProviderModelProvidersPatch,
+  ) =>
+    applyModelProvidersPatch(
+      providers,
+      preserveSelection
+        ? {
+            ...patch,
+            mergeStrategy: 'replace-owned',
+            ownsModel: (existing) =>
+              (patch.ownsModel?.(existing) ?? false) ||
+              patch.models.some((model) =>
+                isSameModelIdentity(existing, model),
+              ),
+          }
+        : patch,
+      mapping,
+    );
+  // LoadedSettings persists each write. Check the selection before touching credentials.
+  const voice = voiceSelectionWithoutEndpoint(settings.getValue('voiceModel'));
+  if (voice && serviceOnly.some((model) => model.id === voice.modelId)) {
+    // The registry also exposes cached subscription models absent from settings.
+    const cachedSubscription =
+      !voice.authType &&
+      new ModelRegistry().hasModel(AuthType.QWEN_SUBSCRIPTION, voice.modelId);
+    const count = (providers: ModelProvidersConfig) => {
+      // The registry merges identical routes across provider buckets.
+      const routes = new Set<string>();
+      if (cachedSubscription) routes.add(AuthType.QWEN_SUBSCRIPTION);
+      for (const [providerId, models] of Object.entries(providers)) {
+        if (!Array.isArray(models)) continue;
+        for (const model of models) {
+          if (
+            model.id !== voice.modelId ||
+            model.videoOnly ||
+            model.realtimeOnly
+          )
+            continue;
+          const protocol = tryResolveModelProtocol(providerId, model, mapping);
+          // ModelRegistry only reads saved account models from qwen-subscription.
+          if (
+            protocol === AuthType.QWEN_OAUTH ||
+            (protocol === AuthType.QWEN_SUBSCRIPTION && providerId !== protocol)
+          )
+            continue;
+          if (protocol && (!voice.authType || voice.authType === protocol)) {
+            routes.add(
+              protocol === AuthType.QWEN_SUBSCRIPTION
+                ? protocol
+                : `${protocol}\0${model.baseUrl ?? ''}`,
+            );
+          }
+        }
+      }
+      return routes.size;
+    };
+    const planned = (plan.modelProviders ?? []).reduce(
+      applyPatch,
+      previousRuntimeProviders,
+    );
+    if (count(previousRuntimeProviders) === 1 && count(planned) > 1) {
+      throw new ProviderInstallError(
+        'This install would make the selected voice model ambiguous. Select a specific voice endpoint or clear the voice selection before installing.',
+        'voiceModel',
+        plan.authType,
+      );
+    }
+  }
 
   // Track which step is in flight so a rethrow at the bottom can name it
   // (an EACCES from persist vs a refreshAuth rejection look identical
@@ -352,21 +446,7 @@ export async function applyProviderInstallPlan(
     };
 
     for (const patch of plan.modelProviders ?? []) {
-      updatedModelProviders = applyModelProvidersPatch(
-        updatedModelProviders,
-        preserveSelection
-          ? {
-              ...patch,
-              mergeStrategy: 'replace-owned',
-              ownsModel: (existing) =>
-                (patch.ownsModel?.(existing) ?? false) ||
-                patch.models.some((model) =>
-                  isSameModelIdentity(existing, model),
-                ),
-            }
-          : patch,
-        mapping,
-      );
+      updatedModelProviders = applyPatch(updatedModelProviders, patch);
       settings.setValue(
         `modelProviders.${patch.authType}`,
         updatedModelProviders[patch.authType] ?? [],

@@ -14,6 +14,10 @@ import {
   categorizeAndConcatenate,
   filterExcludedMemoryPaths,
   isAgentsMdExcluded,
+  isRuleMemoryPath,
+  isRulePathInSources,
+  loadRuleMetadata,
+  type RuleFrontmatterMetadata,
   resolveExcludePatterns,
   extractFrontmatterGlobs,
   getEnvironmentModelDecisionRuleEntries,
@@ -23,6 +27,7 @@ import {
   deduplicatePathsByFileIdentity,
   getLargeMemoryFiles,
   getFailedMemoryFiles,
+  getProjectRuleBaseDirectory,
   loadRuleFileStates,
   loadStaticMemoryFileStates,
   renderModelDecisionRuleEntries,
@@ -34,6 +39,7 @@ import type {
   FailedImport,
 } from '../utils/memoryImportProcessor.js';
 import type { Config } from '../config/config.js';
+import type { ContextMemoryEntry } from '../context-usage/types.js';
 import { resolveWorktreeResourcePath } from '../services/worktree/pathIdentity.js';
 import { coreEvents, CoreEvent } from '../utils/events.js';
 import { runLogger } from '../utils/runLogger.js';
@@ -49,15 +55,25 @@ import {
   evaluateAgentsMdSize,
   type AgentsMdSizeSnapshot,
 } from '../utils/agentsMdSize.js';
+import {
+  PROJECT_INSTRUCTION_LIMITS,
+  PROJECT_INSTRUCTION_TOTAL_BYTES,
+  formatInstructionReadHint,
+  markProjectInstructionBytes,
+  markProjectRuleRoots,
+  truncateInstructionContent,
+  type ProjectInstructionBytes,
+  type ProjectInstructionKind,
+} from '../utils/projectInstructionBudget.js';
 import { getScopedAutoMemoryDirs } from '../memory/structured-memory-store.js';
 import {
   loadScopedMemoryIndexFileStates,
-  renderScopedMemoryIndexFileStates,
+  renderScopedMemoryIndexEntries,
   type ScopedMemoryIndexFileState,
 } from '../memory/memory-index.js';
 import * as path from 'node:path';
 import type { Message } from '../protocol/transcript/message.js';
-import { getCurrentLocalDate } from '../utils/date.js';
+import { normalizePath } from '../utils/paths.js';
 import { raceWithAbortSignal } from '../utils/abort-race.js';
 import { inferEntrySurface } from '../config/entry-surface.js';
 
@@ -88,15 +104,49 @@ interface MemoryPathSet {
   plugin: string[];
   project: string[];
   local: string[];
+  projectRuleRoots?: readonly string[];
+}
+
+function appendOmittedInstructionHints(
+  content: string,
+  paths: readonly string[],
+  omittedPaths: ReadonlySet<string>,
+): string {
+  const omitted = paths.filter((filePath) => omittedPaths.has(filePath));
+  if (omitted.length === 0) return content;
+
+  const pathsToShow: string[] = [];
+  let pathBytesLeft = 1024;
+  for (const filePath of omitted) {
+    if (pathsToShow.length >= 5) break;
+    const line = `- ${JSON.stringify(filePath)}`;
+    const bytes = Buffer.byteLength(line) + 1;
+    if (bytes > pathBytesLeft) continue;
+    pathsToShow.push(line);
+    pathBytesLeft -= bytes;
+  }
+
+  const hints = [
+    'The automatic instruction limit omitted files. Use Read if you need their contents.',
+    ...pathsToShow,
+  ];
+  const unlisted = omitted.length - pathsToShow.length;
+  if (unlisted > 0) hints.push(`Additional omitted files: ${unlisted}.`);
+  return [content, hints.join('\n')].filter(Boolean).join('\n\n');
 }
 
 interface MemoryRefreshSnapshot {
+  jitPluginPaths: Array<[string, string]>;
+  jitPluginContents: ReadonlyMap<string, MemoryFileContent>;
+  pluginRuleSources: readonly string[];
+  pluginRuleMetadata: ReadonlyMap<string, RuleFrontmatterMetadata>;
   loadedPaths: string[];
   loadedFileIdentities: string[];
   hookFiredPaths: string[];
   globalMemory: string;
   pluginMemory: string;
   projectMemory: string;
+  projectInstructionBytes: ProjectInstructionBytes;
   localMemory: string;
   jitMemory: string;
   autoMemoryIndexContent: string;
@@ -109,6 +159,8 @@ interface MemoryRefreshSnapshot {
   filesWithExternalImports: string[];
   lastPaths: MemoryPathSet | null;
   cachedUserContext: Record<string, string> | null;
+  hierarchicalMemoryEntries: readonly ContextMemoryEntry[];
+  autoMemoryEntries: readonly ContextMemoryEntry[];
 }
 
 export class MemoryContextManager {
@@ -123,7 +175,16 @@ export class MemoryContextManager {
   private sessionExternalImportApproved = false;
   private globalMemory: string = '';
   private pluginMemory: string = '';
+  private jitPluginPaths = new Map<string, string>();
+  private jitPluginContents = new Map<string, MemoryFileContent>();
+  private pluginRuleSources: readonly string[] = [];
+  private pluginRuleMetadata: ReadonlyMap<string, RuleFrontmatterMetadata> =
+    new Map();
   private projectMemory: string = '';
+  private projectInstructionBytes: ProjectInstructionBytes = Object.freeze({
+    agentsMd: 0,
+    rules: 0,
+  });
   private localMemory: string = '';
   private jitMemory: string = '';
   /** Rendered auto-memory MEMORY.md index block (all active scope roots,
@@ -158,19 +219,23 @@ export class MemoryContextManager {
   };
   /** Memoized user context for prependUserContext injection. Cleared on refresh(). */
   private cachedUserContext: Record<string, string> | null = null;
-  /**
-   * Date embedded in the stable startup context. It intentionally survives
-   * memory refreshes; live date changes are delivered by date_change
-   * attachments without invalidating the cached prompt prefix.
-   */
-  private startupDate: string | undefined;
+  private hierarchicalMemoryEntries: readonly ContextMemoryEntry[] = [];
+  private refreshReadView?: {
+    context: Record<string, string>;
+    entries: readonly ContextMemoryEntry[];
+  };
+  private autoMemoryEntries: readonly ContextMemoryEntry[] = [];
   /** Serializes async state mutations so a failed rollback cannot clobber newer state. */
   private stateMutationTail: Promise<void> = Promise.resolve();
   private agentsMdSizeSnapshot: AgentsMdSizeSnapshot | undefined;
   private unsubscribeAgentsMdSizePolicy?: () => void;
   private disposed = false;
 
-  constructor(config: Config, isExternalImportApproved?: () => boolean) {
+  constructor(
+    config: Config,
+    isExternalImportApproved?: () => boolean,
+    private readonly loadRulesFromIncludeDirectories = false,
+  ) {
     this.config = config;
     this.isExternalImportApproved = isExternalImportApproved ?? (() => false);
     if (this.isAgentsMdSizeEnabled()) {
@@ -292,14 +357,21 @@ export class MemoryContextManager {
     observe: MemoryOperationObserver = runMemoryOperation,
   ): Promise<void> {
     const snapshot = this.captureRefreshSnapshot();
+    this.refreshReadView = {
+      context: this.getUserContext(),
+      entries: this.getContextUsageMemoryEntries(),
+    };
     if (loadReason === 'compact') {
       this.hookFiredPaths.clear();
     }
     try {
       await this.refreshUnchecked(loadReason, observe);
+      this.clearUserContextCache();
     } catch (error) {
       this.restoreRefreshSnapshot(snapshot);
       throw error;
+    } finally {
+      this.refreshReadView = undefined;
     }
     // Diagnostic-only: never roll back successfully loaded instructions because size reporting failed.
     try {
@@ -313,12 +385,17 @@ export class MemoryContextManager {
 
   private captureRefreshSnapshot(): MemoryRefreshSnapshot {
     return {
+      jitPluginPaths: [...this.jitPluginPaths],
+      jitPluginContents: new Map(this.jitPluginContents),
+      pluginRuleSources: this.pluginRuleSources,
+      pluginRuleMetadata: this.pluginRuleMetadata,
       loadedPaths: [...this.loadedPaths],
       loadedFileIdentities: [...this.loadedFileIdentities],
       hookFiredPaths: [...this.hookFiredPaths],
       globalMemory: this.globalMemory,
       pluginMemory: this.pluginMemory,
       projectMemory: this.projectMemory,
+      projectInstructionBytes: this.projectInstructionBytes,
       localMemory: this.localMemory,
       jitMemory: this.jitMemory,
       autoMemoryIndexContent: this.autoMemoryIndexContent,
@@ -331,10 +408,16 @@ export class MemoryContextManager {
       filesWithExternalImports: [...this.filesWithExternalImports],
       lastPaths: this.lastPaths,
       cachedUserContext: this.cachedUserContext,
+      hierarchicalMemoryEntries: this.hierarchicalMemoryEntries,
+      autoMemoryEntries: this.autoMemoryEntries,
     };
   }
 
   private restoreRefreshSnapshot(snapshot: MemoryRefreshSnapshot): void {
+    this.jitPluginPaths = new Map(snapshot.jitPluginPaths);
+    this.jitPluginContents = new Map(snapshot.jitPluginContents);
+    this.pluginRuleSources = snapshot.pluginRuleSources;
+    this.pluginRuleMetadata = snapshot.pluginRuleMetadata;
     this.loadedPaths.clear();
     snapshot.loadedPaths.forEach((filePath) => this.loadedPaths.add(filePath));
     this.loadedFileIdentities.clear();
@@ -348,6 +431,7 @@ export class MemoryContextManager {
     this.globalMemory = snapshot.globalMemory;
     this.pluginMemory = snapshot.pluginMemory;
     this.projectMemory = snapshot.projectMemory;
+    this.projectInstructionBytes = snapshot.projectInstructionBytes;
     this.localMemory = snapshot.localMemory;
     this.jitMemory = snapshot.jitMemory;
     this.autoMemoryIndexContent = snapshot.autoMemoryIndexContent;
@@ -360,6 +444,8 @@ export class MemoryContextManager {
     this.filesWithExternalImports = snapshot.filesWithExternalImports;
     this.lastPaths = snapshot.lastPaths;
     this.cachedUserContext = snapshot.cachedUserContext;
+    this.hierarchicalMemoryEntries = snapshot.hierarchicalMemoryEntries;
+    this.autoMemoryEntries = snapshot.autoMemoryEntries;
   }
 
   private async refreshUnchecked(
@@ -389,8 +475,26 @@ export class MemoryContextManager {
     this.jitMemory = '';
     this.staticMemoryFileStates = [];
 
+    const previousRuleMetadata = this.pluginRuleMetadata;
     const rawPaths = await observe('memory.discover_paths', () =>
       this.discoverMemoryPaths(),
+    );
+    this.jitPluginPaths = new Map(
+      [...this.jitPluginPaths].filter(
+        ([p]) =>
+          this.isPluginRulePath(p) &&
+          this.getPluginRuleMetadata(p)?.trigger === 'glob' &&
+          JSON.stringify(previousRuleMetadata.get(p)?.globs) ===
+            JSON.stringify(this.getPluginRuleMetadata(p)?.globs),
+      ),
+    );
+    preservedJitPaths.push(...this.jitPluginPaths.keys());
+    // A refresh is also the boundary for redisclosing surviving JIT bodies
+    // after compaction. Keep their expanded body and raw baseline together.
+    this.jitPluginContents = new Map(
+      (await this.readPluginRuleContents([...this.jitPluginPaths.keys()]))
+        .filter((file) => file.content !== null)
+        .map((file) => [file.filePath, file]),
     );
     const paths = filterExcludedMemoryPaths(rawPaths, [
       ...this.config.getAgentsMdExcludes(),
@@ -401,20 +505,7 @@ export class MemoryContextManager {
       () => this.loadMemoryContents(paths),
     );
 
-    this.categorizeMemoryContents(paths, contentsMap);
-
-    // Capture raw on-disk state for rule files (project `.qwen/rules/*.md` and
-    // eager user-scope `~/.qwen/rules/*.md`) so mid-session edits flow through
-    // the same edited_text_file path as MEMORY.md (seeded into readFileState by
-    // seedStaticMemoryPaths). Their injected content is otherwise frozen for the
-    // session. Non-rule paths are filtered out inside loadRuleFileStates.
-    this.ruleFileStates = await observe('memory.load_rules', () =>
-      loadRuleFileStates([...paths.global, ...paths.project], contentsMap),
-    );
-    this.staticMemoryFileStates = await observe(
-      'memory.load_static_state',
-      () => loadStaticMemoryFileStates([...this.loadedPaths], contentsMap),
-    );
+    await this.applyStartupMemoryContents(paths, contentsMap, observe);
 
     this.modelDecisionRuleIndexContent = await observe(
       'memory.load_rule_index',
@@ -449,7 +540,6 @@ export class MemoryContextManager {
       loadReason,
       importParentMap,
     );
-
   }
 
   private resolveMemoryPath(filePath: string): string {
@@ -460,11 +550,12 @@ export class MemoryContextManager {
   }
 
   private async discoverMemoryPaths() {
+    const pluginRuleSources = this.getPluginRuleSources();
     const allowedSources = this.config.getAllowedAgentSources();
     const isAllowed = (source: 'user' | 'project' | 'plugin'): boolean =>
       !allowedSources || allowedSources.includes(source);
 
-    const [global, envResult] = await Promise.all([
+    const [global, envResult, pluginEntries] = await Promise.all([
       isAllowed('user')
         ? getGlobalMemoryPaths(this.config.getAllContextFileNames())
         : Promise.resolve([]),
@@ -476,10 +567,30 @@ export class MemoryContextManager {
               .map((directory) => this.resolveMemoryPath(directory)),
             this.config.getAllContextFileNames(),
             this.config.getMemoryBoundaryMarkers(),
-            this.resolveMemoryPath(this.config.getTargetDir()),
+            this.loadRulesFromIncludeDirectories
+              ? undefined
+              : this.resolveMemoryPath(this.config.getTargetDir()),
           )
-        : Promise.resolve({ project: [] as string[], local: [] as string[] }),
+        : Promise.resolve({
+            project: [] as string[],
+            local: [] as string[],
+            projectRuleRoots: [] as string[],
+          }),
+      Promise.all(pluginRuleSources.map(loadRuleMetadata)).then((entries) =>
+        entries.flat(),
+      ),
     ]);
+    // Plugin rule state is keyed by normalized path; discovery preserves casing.
+    this.pluginRuleMetadata = new Map(
+      pluginEntries.map(({ filePath, metadata }) => [
+        normalizePath(filePath),
+        metadata,
+      ]),
+    );
+    this.pluginRuleSources = pluginRuleSources;
+    const plugin = [...this.pluginRuleMetadata]
+      .filter(([, metadata]) => metadata.trigger === 'always_on')
+      .map(([filePath]) => filePath);
 
     if (allowedSources) {
       runLogger.debug(
@@ -491,9 +602,10 @@ export class MemoryContextManager {
 
     return {
       global,
-      plugin: [],
+      plugin,
       project: envResult.project,
       local: envResult.local,
+      projectRuleRoots: envResult.projectRuleRoots,
     };
   }
 
@@ -542,6 +654,7 @@ export class MemoryContextManager {
             boundaryMarkers,
             true, // always allow external imports for global/extension/userProject
             contextFileNames,
+            this.pluginRuleSources,
           )
         : Promise.resolve([]),
       gatedDeduped.length > 0
@@ -614,22 +727,167 @@ export class MemoryContextManager {
     };
   }
 
-  private categorizeMemoryContents(
+  private async applyStartupMemoryContents(
     paths: MemoryPathSet,
     contentsMap: Map<string, MemoryFileContent>,
-  ) {
-    const hierarchicalMemory = categorizeAndConcatenate(paths, contentsMap);
+    observe: MemoryOperationObserver,
+  ): Promise<void> {
+    const trustedProject = this.config.isTrustedFolder();
+    const {
+      boundedContents,
+      renderedContents,
+      omittedPaths,
+      projectInstructionBytes,
+    } = this.limitProjectInstructionContents(
+      paths.global,
+      trustedProject ? paths.project : [],
+      contentsMap,
+      paths.plugin,
+    );
+    const hierarchicalMemory = categorizeAndConcatenate(
+      paths,
+      renderedContents,
+    );
+    const ruleFileStates = await observe('memory.load_rules', () =>
+      loadRuleFileStates(
+        [...paths.global, ...paths.plugin, ...paths.project],
+        boundedContents,
+        this.pluginRuleSources,
+      ),
+    );
+    const staticMemoryFileStates = await observe(
+      'memory.load_static_state',
+      () =>
+        loadStaticMemoryFileStates(
+          [...this.loadedPaths],
+          boundedContents,
+          this.pluginRuleSources,
+        ),
+    );
 
-    this.globalMemory = hierarchicalMemory.global || '';
-    this.pluginMemory = hierarchicalMemory.plugin || '';
+    this.projectInstructionBytes = projectInstructionBytes;
+    this.ruleFileStates = ruleFileStates;
+    this.staticMemoryFileStates = staticMemoryFileStates;
+    this.globalMemory = appendOmittedInstructionHints(
+      hierarchicalMemory.global || '',
+      paths.global,
+      omittedPaths,
+    );
+    this.pluginMemory = appendOmittedInstructionHints(
+      hierarchicalMemory.plugin || '',
+      paths.plugin,
+      omittedPaths,
+    );
     this.localMemory = hierarchicalMemory.local || '';
 
     // MCP instructions are now injected via delta attachments
     // (mcp_instructions_delta) instead of being baked into project memory.
     // See packages/core/src/attachments/generators/mcp-generators.ts
-    this.projectMemory = this.config.isTrustedFolder()
-      ? hierarchicalMemory.project || ''
+    this.projectMemory = trustedProject
+      ? appendOmittedInstructionHints(
+          hierarchicalMemory.project || '',
+          paths.project,
+          omittedPaths,
+        )
       : '';
+    this.hierarchicalMemoryEntries = (
+      ['global', 'plugin', 'project', 'local'] as const
+    ).flatMap((tier): ContextMemoryEntry[] => {
+      if (tier === 'project' && !trustedProject) return [];
+      return paths[tier].flatMap((filePath): ContextMemoryEntry[] => {
+        const content = renderedContents.get(filePath);
+        const renderedText = content
+          ? concatenateInstructions([content], tier)
+          : '';
+        if (!renderedText) return [];
+        return [
+          {
+            label: path.basename(filePath),
+            path: filePath,
+            fileType: 'instruction',
+            scope: tier === 'global' ? 'user' : tier,
+            renderedText,
+          },
+        ];
+      });
+    });
+    this.clearUserContextCache();
+  }
+
+  private limitProjectInstructionContents(
+    globalPaths: readonly string[],
+    projectPaths: readonly string[],
+    contentsMap: Map<string, MemoryFileContent>,
+    pluginPaths: readonly string[] = [],
+  ): {
+    boundedContents: Map<string, MemoryFileContent>;
+    renderedContents: Map<string, MemoryFileContent>;
+    omittedPaths: Set<string>;
+    projectInstructionBytes: ProjectInstructionBytes;
+  } {
+    const depth = (filePath: string) => filePath.split(/[/\\]/).length;
+    const projectDocs = projectPaths
+      .filter((filePath) => !isRuleMemoryPath(filePath))
+      .sort((left, right) => depth(left) - depth(right));
+    const rules = [...globalPaths, ...projectPaths]
+      .filter(isRuleMemoryPath)
+      .concat(pluginPaths);
+    const rulePaths = new Set(rules);
+    // The same rule path can be rendered in both scopes.
+    const copiesByPath = new Map<string, number>();
+    for (const filePath of [...projectDocs, ...rules]) {
+      copiesByPath.set(filePath, (copiesByPath.get(filePath) ?? 0) + 1);
+    }
+
+    const remainingBytes = { ...PROJECT_INSTRUCTION_TOTAL_BYTES };
+    let boundedContents = contentsMap;
+    let renderedContents = contentsMap;
+    const omittedPaths = new Set<string>();
+    for (const [filePath, copies] of copiesByPath) {
+      const file = contentsMap.get(filePath);
+      if (!file || file.content === null) continue;
+      const kind: ProjectInstructionKind = rulePaths.has(filePath)
+        ? 'rules'
+        : 'agentsMd';
+      const limit = Math.min(
+        PROJECT_INSTRUCTION_LIMITS[kind].fileBytes,
+        Math.floor(remainingBytes[kind] / copies),
+      );
+      const body = file.content.trim();
+      const bodyBytes = Buffer.byteLength(body);
+      if (bodyBytes <= limit) {
+        remainingBytes[kind] -= bodyBytes * copies;
+        continue;
+      }
+      const boundedBody = truncateInstructionContent(body, limit).trimEnd();
+      remainingBytes[kind] -= Buffer.byteLength(boundedBody) * copies;
+      if (boundedContents === contentsMap) {
+        boundedContents = new Map(contentsMap);
+        renderedContents = new Map(contentsMap);
+      }
+      const boundedFile = { ...file, content: boundedBody };
+      boundedContents.set(filePath, boundedFile);
+      if (boundedBody.length > 0) {
+        const hint = formatInstructionReadHint(filePath, true);
+        renderedContents.set(filePath, {
+          ...boundedFile,
+          content: `${boundedBody}\n\n${hint}`,
+        });
+      } else {
+        omittedPaths.add(filePath);
+        renderedContents.set(filePath, boundedFile);
+      }
+    }
+    return {
+      boundedContents,
+      renderedContents,
+      omittedPaths,
+      projectInstructionBytes: Object.freeze({
+        agentsMd:
+          PROJECT_INSTRUCTION_TOTAL_BYTES.agentsMd - remainingBytes.agentsMd,
+        rules: PROJECT_INSTRUCTION_TOTAL_BYTES.rules - remainingBytes.rules,
+      }),
+    };
   }
 
   /**
@@ -640,15 +898,19 @@ export class MemoryContextManager {
   private async loadAutoMemoryIndex(): Promise<void> {
     this.autoMemoryIndexContent = '';
     this.autoMemoryIndexFileStates = [];
+    this.autoMemoryEntries = [];
     if (!this.config.isAutoMemoryConsumptionEnabled?.()) return;
     if (!this.config.storage) return;
 
     this.autoMemoryIndexFileStates = await loadScopedMemoryIndexFileStates(
       getScopedAutoMemoryDirs(this.config, { includeLegacyIndex: true }),
     );
-    this.autoMemoryIndexContent = renderScopedMemoryIndexFileStates(
+    this.autoMemoryEntries = renderScopedMemoryIndexEntries(
       this.autoMemoryIndexFileStates,
     );
+    this.autoMemoryIndexContent = this.autoMemoryEntries
+      .map((entry) => entry.renderedText)
+      .join('\n\n');
   }
 
   private async loadModelDecisionRuleIndex(): Promise<string> {
@@ -662,11 +924,22 @@ export class MemoryContextManager {
         : Promise.resolve([]),
       isAllowed('project') && this.config.isTrustedFolder()
         ? getEnvironmentModelDecisionRuleEntries(
-            [this.resolveMemoryPath(this.config.getTargetDir())],
+            this.loadRulesFromIncludeDirectories
+              ? this.config
+                  .getWorkspaceContext()
+                  .getDirectories()
+                  .map((directory) => this.resolveMemoryPath(directory))
+              : [this.resolveMemoryPath(this.config.getTargetDir())],
             this.config.getMemoryBoundaryMarkers(),
           )
         : Promise.resolve([]),
     ]);
+    const pluginRules = [...this.pluginRuleMetadata].flatMap(
+      ([filePath, metadata]) =>
+        metadata.trigger === 'model_decision' && metadata.description
+          ? [{ filePath, description: metadata.description }]
+          : [],
+    );
 
     const excludePatterns = [...this.config.getAgentsMdExcludes()];
     const expandedExcludes =
@@ -678,7 +951,10 @@ export class MemoryContextManager {
           )
         : rawProjectRules;
 
-    return renderModelDecisionRuleEntries([...userRules, ...projectRules]);
+    const entries = [...userRules, ...pluginRules, ...projectRules];
+    return renderModelDecisionRuleEntries([
+      ...new Map(entries.map((entry) => [entry.filePath, entry])).values(),
+    ]);
   }
 
   /**
@@ -797,6 +1073,7 @@ export class MemoryContextManager {
       new Set(this.loadedFileIdentities),
       this.config.getMemoryBoundaryMarkers(),
       this.isExternalImportApproved() || this.sessionExternalImportApproved,
+      { sources: this.pluginRuleSources, metadata: this.pluginRuleMetadata },
     );
 
     signal?.throwIfAborted();
@@ -823,7 +1100,13 @@ export class MemoryContextManager {
     signal?.throwIfAborted();
     const newFilePaths = result.files.map((f) => f.path);
     this.markAsLoaded(newFilePaths);
-    this.trackJitDiscoveredPaths(newFilePaths);
+    this.trackJitDiscoveredPaths(newFilePaths, result.pluginRuleGlobBaseDir);
+    for (const file of result.files) {
+      if (this.isPluginRulePath(file.path)) {
+        const filePath = normalizePath(file.path);
+        this.jitPluginContents.set(filePath, { ...file, filePath });
+      }
+    }
 
     // Fire InstructionsLoaded hook for JIT-discovered files (fire-and-forget)
     const jitHookSystem = this.config.getHookSystem();
@@ -846,7 +1129,7 @@ export class MemoryContextManager {
         const hookCall = globs
           ? jitHookSystem.fireInstructionsLoadedEvent(
               filePath,
-              'Project',
+              this.isPluginRulePath(filePath) ? 'Managed' : 'Project',
               effectiveLoadReason,
               {
                 triggerFilePath: accessedPath,
@@ -855,7 +1138,7 @@ export class MemoryContextManager {
             )
           : jitHookSystem.fireInstructionsLoadedEvent(
               filePath,
-              'Project',
+              this.isPluginRulePath(filePath) ? 'Managed' : 'Project',
               effectiveLoadReason,
               {
                 triggerFilePath: accessedPath,
@@ -906,9 +1189,15 @@ export class MemoryContextManager {
 
     this.emitBlockedExternalImportWarning(result.blockedExternalImports);
     this.emitFailedImportWarningFromJit(result.failedImports);
-    const jitContent = concatenateInstructions(
-      result.files.map((f) => ({ filePath: f.path, content: f.content })),
-    );
+    const jitContent = result.files
+      .map((f) =>
+        concatenateInstructions(
+          [{ filePath: f.path, content: f.content }],
+          this.isPluginRulePath(f.path) ? 'plugin' : 'project',
+        ),
+      )
+      .filter(Boolean)
+      .join('\n\n');
 
     // Accumulate JIT content for /memory show visibility
     if (jitContent) {
@@ -976,8 +1265,21 @@ export class MemoryContextManager {
     return this.projectMemory;
   }
 
+  getProjectInstructionBytes(): ProjectInstructionBytes {
+    return this.projectInstructionBytes;
+  }
+
+  getProjectRuleRoots(): readonly string[] | undefined {
+    return this.lastPaths?.projectRuleRoots;
+  }
+
   getLocalMemory(): string {
     return this.localMemory;
+  }
+
+  getContextUsageMemoryEntries(): readonly ContextMemoryEntry[] {
+    if (this.refreshReadView) return this.refreshReadView.entries;
+    return [...this.hierarchicalMemoryEntries, ...this.autoMemoryEntries];
   }
 
   getAutoMemoryIndexFileStates(): readonly ScopedMemoryIndexFileState[] {
@@ -987,6 +1289,7 @@ export class MemoryContextManager {
   clearAutoMemoryIndex(): void {
     this.autoMemoryIndexContent = '';
     this.autoMemoryIndexFileStates = [];
+    this.autoMemoryEntries = [];
     this.clearUserContextCache();
   }
 
@@ -1004,6 +1307,7 @@ export class MemoryContextManager {
    * Cleared on refresh() (e.g. trust change, MCP context refresh).
    */
   getUserContext(): Record<string, string> {
+    if (this.refreshReadView) return this.refreshReadView.context;
     if (this.cachedUserContext) return this.cachedUserContext;
 
     const rendered = renderUserMemory({
@@ -1016,6 +1320,7 @@ export class MemoryContextManager {
     const context: Record<string, string> = {};
     if (rendered.trim().length > 0) {
       context['agentsMd'] = rendered;
+      markProjectInstructionBytes(context, this.projectInstructionBytes);
     }
     if (this.autoMemoryIndexContent.trim()) {
       // Already rendered with per-scope "Contents of <path> ..." headers.
@@ -1024,16 +1329,12 @@ export class MemoryContextManager {
     if (this.modelDecisionRuleIndexContent.trim()) {
       context['modelDecisionRules'] = this.modelDecisionRuleIndexContent.trim();
     }
-    context['currentDate'] = `Today's date is ${this.getStartupDate()}.`;
 
-    this.cachedUserContext = context;
+    this.cachedUserContext = markProjectRuleRoots(
+      context,
+      this.lastPaths?.projectRuleRoots,
+    );
     return context;
-  }
-
-  /** Return the immutable date used by the startup user-context prefix. */
-  getStartupDate(): string {
-    this.startupDate ??= getCurrentLocalDate();
-    return this.startupDate;
   }
 
   clearUserContextCache(): void {
@@ -1047,8 +1348,74 @@ export class MemoryContextManager {
   getJitDiscoveredPaths(): {
     project: readonly string[];
     local: readonly string[];
+    plugin?: readonly string[];
   } {
-    return this.jitDiscoveredPaths;
+    return {
+      ...this.jitDiscoveredPaths,
+      ...(this.jitPluginPaths.size > 0
+        ? { plugin: [...this.jitPluginPaths.keys()] }
+        : {}),
+    };
+  }
+
+  private getPluginRuleSources(): string[] {
+    // Plugin enablement already reflects the selected settings layers. Do not
+    // apply user/project resource filtering again to plugin-owned rules.
+    return [
+      ...new Set(
+        (this.config.getEnabledPlugins?.() ?? []).flatMap((plugin) => [
+          ...(plugin.rulesPath ? [plugin.rulesPath] : []),
+          ...(plugin.rulesPaths ?? []),
+        ]),
+      ),
+    ];
+  }
+
+  isPluginRulePath(filePath: string): boolean {
+    return isRulePathInSources(filePath, this.pluginRuleSources);
+  }
+
+  getPluginRuleMetadata(filePath: string): RuleFrontmatterMetadata | undefined {
+    return this.pluginRuleMetadata.get(normalizePath(filePath));
+  }
+
+  private readPluginRuleContents(
+    paths: string[],
+  ): Promise<MemoryFileContent[]> {
+    if (paths.length === 0) return Promise.resolve([]);
+    return readMemoryMdFiles(
+      paths,
+      'tree',
+      this.config.getMemoryBoundaryMarkers(),
+      true,
+      this.config.getAllContextFileNames(),
+      this.pluginRuleSources,
+    );
+  }
+
+  getJitPluginRuleContent(filePath: string): MemoryFileContent | undefined {
+    return this.jitPluginContents.get(normalizePath(filePath));
+  }
+
+  refreshJitPluginRuleContent(
+    filePath: string,
+  ): Promise<MemoryFileContent | undefined> {
+    return this.enqueueStateMutation(async () => {
+      const key = normalizePath(filePath);
+      if (
+        !this.jitPluginPaths.has(key) ||
+        this.getPluginRuleMetadata(key)?.trigger !== 'glob'
+      )
+        return undefined;
+      const [file] = await this.readPluginRuleContents([key]);
+      if (!file || file.content === null) return undefined;
+      this.jitPluginContents.set(key, file);
+      return file;
+    });
+  }
+
+  getPluginRuleGlobBaseDir(filePath: string): string | undefined {
+    return this.jitPluginPaths.get(normalizePath(filePath));
   }
 
   getFailedFiles(): readonly FailedMemoryFileInfo[] {
@@ -1069,18 +1436,21 @@ export class MemoryContextManager {
    * Should be called after the user approves external imports.
    */
   resolveExternalImports(): Promise<void> {
-    return this.enqueueStateMutation(() =>
-      this.resolveExternalImportsUnchecked(),
-    );
+    return this.enqueueStateMutation(async () => {
+      const snapshot = this.captureRefreshSnapshot();
+      try {
+        await this.resolveExternalImportsUnchecked();
+      } catch (error) {
+        this.restoreRefreshSnapshot(snapshot);
+        throw error;
+      }
+    });
   }
 
   private async resolveExternalImportsUnchecked(): Promise<void> {
     if (this.filesWithExternalImports.length === 0 || !this.lastPaths) {
       return;
     }
-
-    // Mark session-level approval so JIT discovery also allows external imports
-    this.sessionExternalImportApproved = true;
 
     runLogger.debug(
       '[DEBUG] [MemoryContextManager] Resolving external imports for:',
@@ -1107,12 +1477,16 @@ export class MemoryContextManager {
     const { contentsMap, allContents } =
       await this.loadMemoryContentsWithOverrides(paths, affectedContents);
 
-    this.categorizeMemoryContents(paths, contentsMap);
-    this.clearUserContextCache();
+    await this.applyStartupMemoryContents(
+      paths,
+      contentsMap,
+      runMemoryOperation,
+    );
 
     const largeFiles = getLargeMemoryFiles(allContents);
     this.failedFiles = getFailedMemoryFiles(allContents);
     this.emitMemoryChanged(largeFiles, this.failedFiles);
+    this.sessionExternalImportApproved = true;
   }
 
   /**
@@ -1154,6 +1528,7 @@ export class MemoryContextManager {
             this.config.getMemoryBoundaryMarkers(),
             true, // includeExternal since user approved
             this.config.getAllContextFileNames(),
+            this.pluginRuleSources,
           )
         : [];
 
@@ -1210,14 +1585,34 @@ export class MemoryContextManager {
    * so nested AGENTS.md files that were JIT-injected still appear in the list.
    * Classifies by filename: *.local.md -> local, otherwise -> project.
    */
-  private trackJitDiscoveredPaths(newPaths: string[]): void {
+  private trackJitDiscoveredPaths(
+    newPaths: string[],
+    pluginRuleGlobBaseDir?: string,
+  ): void {
     if (newPaths.length === 0) return;
-    const localFilenames = new Set(this.config.getAllLocalContextFileNames());
+    const localFilenames = new Set(
+      this.config
+        .getAllLocalContextFileNames()
+        .map((name) => path.basename(normalizePath(name))),
+    );
     const existingProject = new Set(this.jitDiscoveredPaths.project);
     const existingLocal = new Set(this.jitDiscoveredPaths.local);
+    const pluginBaseDir =
+      pluginRuleGlobBaseDir && normalizePath(pluginRuleGlobBaseDir);
     let changed = false;
     for (const p of newPaths) {
-      if (localFilenames.has(path.basename(p))) {
+      if (this.isPluginRulePath(p)) {
+        const key = normalizePath(p);
+        this.jitPluginPaths.set(
+          key,
+          pluginBaseDir ??
+            this.jitPluginPaths.get(key) ??
+            this.resolveMemoryPath(this.config.getTargetDir()),
+        );
+      } else if (
+        !isRuleMemoryPath(p) &&
+        localFilenames.has(path.basename(normalizePath(p)))
+      ) {
         if (!existingLocal.has(p)) {
           this.jitDiscoveredPaths.local.push(p);
           existingLocal.add(p);
@@ -1259,22 +1654,57 @@ export class MemoryContextManager {
    */
   restoreJitPathsFromMessages(messages: readonly Message[]): void {
     const restored: string[] = [];
+    const restoredPluginBases = new Map<string, string>();
+    const ruleRoots = this.getProjectRuleRoots();
     for (const m of messages) {
       if (m.type !== 'attachment') continue;
       const attachment = m.attachment as
-        | { type?: string; files?: Array<{ filePath?: unknown }> }
+        | {
+            type?: string;
+            files?: Array<{
+              filePath?: unknown;
+              rule?: unknown;
+              ruleGlobBaseDir?: unknown;
+              ruleGlobs?: unknown;
+            }>;
+          }
         | undefined;
       if (!attachment || attachment.type !== 'relevant_memories') continue;
       if (!Array.isArray(attachment.files)) continue;
       for (const f of attachment.files) {
         if (typeof f?.filePath === 'string' && f.filePath.length > 0) {
-          restored.push(f.filePath);
+          const filePath =
+            f.rule === true ? normalizePath(f.filePath) : f.filePath;
+          if (
+            f.rule === true &&
+            (!this.isPluginRulePath(filePath) ||
+              this.getPluginRuleMetadata(filePath)?.trigger !== 'glob' ||
+              (Array.isArray(f.ruleGlobs) &&
+                JSON.stringify(f.ruleGlobs) !==
+                  JSON.stringify(this.getPluginRuleMetadata(filePath)?.globs)))
+          ) {
+            continue;
+          }
+          const ruleRoot =
+            f.rule !== true && getProjectRuleBaseDirectory(filePath);
+          if (ruleRoot && ruleRoots && !ruleRoots.includes(ruleRoot)) continue;
+          restored.push(filePath);
+          if (
+            f.rule === true &&
+            typeof f.ruleGlobBaseDir === 'string' &&
+            path.isAbsolute(f.ruleGlobBaseDir)
+          ) {
+            restoredPluginBases.set(filePath, normalizePath(f.ruleGlobBaseDir));
+          }
         }
       }
     }
     if (restored.length === 0) return;
     this.markAsLoaded(restored);
     this.trackJitDiscoveredPaths(restored);
+    for (const [filePath, baseDir] of restoredPluginBases) {
+      this.jitPluginPaths.set(filePath, baseDir);
+    }
     this.emitMemoryChanged();
   }
 
@@ -1322,7 +1752,9 @@ export class MemoryContextManager {
     );
     return {
       global: this.lastPaths.global,
-      plugin: this.lastPaths.plugin,
+      plugin: [
+        ...new Set([...this.lastPaths.plugin, ...this.jitPluginPaths.keys()]),
+      ],
       project:
         projectExtra.length > 0
           ? [...this.lastPaths.project, ...projectExtra]

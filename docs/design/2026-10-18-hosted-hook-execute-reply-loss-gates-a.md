@@ -27,9 +27,9 @@ second command.
    `runtimeSessionId` when the dispatch reply is lost, which is what keeps the
    physical call at one.
 3. **Four cells, one fixture each.** The first two hold a solo command for one
-   second and allow; a dropped dispatch reply must resolve through status, and a
-   dropped status reply must stay unknown until a later poll of the same owner
-   settles it. Neither may add a second physical call. The third drops the
+   second and allow; a dropped dispatch reply must resolve through status, and
+   after a dropped status reply the Harness must ask again and let the Turn go
+   on. Neither may add a second physical call. The third drops the
    catalog reply before the registration commits: the failed admission is
    retried, and the retry must register the pinned catalog once. The fourth
    sends an HTTP Hook request and drops the endpoint's reply: the receipt stays
@@ -37,12 +37,12 @@ second command.
 
 ## Case
 
-| Case                 | Inject                                                                                                                  | Expect                                                                                                                                                                                                                        |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `execute-reply-lost` | A `PreToolUse` command Hook runs; the broker proxy drops the `hook-execute` control reply after the worker admitted it. | Exactly one physical call; the retry resolves the same operation through the owner's status; the record settles `settled` with `outcome=success`; the allow reaches the model once; the proxy log records the drop.           |
-| `status-reply-lost`  | The same solo command; the broker proxy drops the reply to a `hook-status` poll after the dispatch.                     | The dropped poll cannot prove the end, so the record first reports `recovery_blocked` / `outcome_unknown`; a later poll of the same owner settles it `success`, with exactly one physical call and the drop in the proxy log. |
-| `catalog-reply-lost` | The broker proxy drops the reply to the first `hook-catalog` control call, before the registration commits.             | The admission fails, the coordinator retries the Turn, and the retry settles one `hook_registration` at the pinned catalog revision; the Hook runs exactly once, and the proxy log records the drop.                          |
-| `http-reply-lost`    | A `PreToolUse` HTTP Hook posts to a local endpoint that consumes the request and drops the reply.                       | The endpoint receives exactly one request; the record stays `recovery_blocked` / `outcome_unknown`; the tool never runs; the endpoint is never called again.                                                                  |
+| Case                 | Inject                                                                                                                  | Expect                                                                                                                                                                                                              |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `execute-reply-lost` | A `PreToolUse` command Hook runs; the broker proxy drops the `hook-execute` control reply after the worker admitted it. | Exactly one physical call; the retry resolves the same operation through the owner's status; the record settles `settled` with `outcome=success`; the allow reaches the model once; the proxy log records the drop. |
+| `status-reply-lost`  | The same solo command; the broker proxy drops the reply to a `hook-status` poll after the dispatch.                     | The dropped poll proves nothing about the Hook, so the Harness polls the same owner again: the record settles `success` and the Turn goes on, with exactly one physical call and the drop in the proxy log.         |
+| `catalog-reply-lost` | The broker proxy drops the reply to the first `hook-catalog` control call, before the registration commits.             | The admission fails, the coordinator retries the Turn, and the retry settles one `hook_registration` at the pinned catalog revision; the Hook runs exactly once, and the proxy log records the drop.                |
+| `http-reply-lost`    | A `PreToolUse` HTTP Hook posts to a local endpoint that consumes the request and drops the reply.                       | The endpoint receives exactly one request; the record stays `recovery_blocked` / `outcome_unknown`; the tool never runs; the endpoint is never called again.                                                        |
 
 ## Mutation witness
 
@@ -54,10 +54,9 @@ Each witness must turn the cell red before the slice merges.
   then never settles and the `settled` assertion fails. The execute
   operation-id deduplication is a separate witness: explicitly replay the
   `hook-execute` operation.
-- `status-reply-lost`: drop the honest unknown commit in the `fire` loop
-  (the branch that records `recovery_blocked` / `outcome_unknown` when the
-  poll cannot prove the end). The record stays `running`, so the state
-  assertion fails.
+- `status-reply-lost`: leave the `fire` loop on a poll without an answer. The
+  record then reports `recovery_blocked` / `outcome_unknown` and the Turn stops,
+  so the `settled` assertion fails.
 - `catalog-reply-lost`: treat the lost catalog reply as an empty catalog
   instead of surfacing the failure, so `configure` proceeds without a
   registered pin. The Turn then runs with no Hook, and both the `hook.call`

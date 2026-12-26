@@ -65,6 +65,8 @@ describe('SkillTool authored-name resolution', () => {
       getModelInvocableCommandsProvider: () => null,
       getModelInvocableCommandsExecutor: () => null,
       getSessionId: () => 'authored-name-test',
+      isInteractive: vi.fn(() => true),
+      getExperimentalZedIntegration: () => false,
       getAutoSkillEnabled: () => true,
       isExplicitlyTrustedFolder: () => true,
       getHookSystem: () => undefined,
@@ -291,6 +293,35 @@ describe('SkillTool authored-name resolution', () => {
     const refreshed = await newTool();
     expect(validate('portable:gated', refreshed)).toBeNull();
     expect(validate('gated', refreshed)).toBeNull();
+  });
+
+  it('pins the qualified text skill during headless permission checking', async () => {
+    const skill: SkillConfig = {
+      ...mockSkills[0],
+      name: 'portable:code-review',
+      authoredName: 'code-review',
+      extensionName: 'portable',
+      level: 'extension',
+    };
+    setSkills([skill]);
+    vi.mocked(config.isInteractive).mockReturnValue(false);
+    vi.mocked(mockSkillManager.loadSkillForRuntime).mockImplementation(
+      async (name) => (name === skill.name ? skill : null),
+    );
+    await skillTool.refreshSkills();
+    const invocation = skillTool.build({ skill: 'code-review' });
+    expect(await invocation.getDefaultPermission()).toBe('allow');
+    expect(mockSkillManager.loadSkillForRuntime).toHaveBeenCalledWith(
+      skill.name,
+    );
+    loads({ ...skill, body: 'Changed after permission checking.' });
+    const result = await invocation.execute(new AbortController().signal);
+    expect(partToString(result.llmContent)).toContain(skill.body);
+    expect(partToString(result.llmContent)).not.toContain(
+      'Changed after permission checking.',
+    );
+    expect(mockSkillManager.loadSkillForRuntime).toHaveBeenCalledTimes(1);
+    expect(await execText(skill.name)).toContain('already loaded');
   });
 
   it('dedups a bare-then-qualified invocation in one session (#13683)', async () => {

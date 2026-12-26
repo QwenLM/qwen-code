@@ -19,7 +19,7 @@ function applyWorkspaceRuntimeChange(
   params: Record<string, unknown>,
   sessions: readonly WorkspaceRuntimeConfigOwner[],
   getLiveMcpConfigs?: WorkspaceRuntimeChangeOptions['getLiveMcpConfigs'],
-): Promise<Record<string, unknown>> {
+) {
   return applyRuntimeChange(params, sessions, {
     trustedParent: true,
     getLiveMcpConfigs,
