@@ -112,10 +112,7 @@ import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hoo
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
-import {
-  getChannelWorkflowOrigin,
-  parsePromptClientType,
-} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import { parsePromptClientType } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { evaluateMediaPolicyToolCall } from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
 
 import { Buffer } from 'node:buffer';
@@ -581,13 +578,17 @@ import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
   matchExtensionByRef,
-  parseExtensionRef,
 } from '../../utils/extension-mention.js';
 import {
   buildMcpServerContextText,
   matchMcpServerByRef,
-  parseMcpServerRef,
 } from '../../utils/mcp-server-mention.js';
+import { readPromptSender } from './prompt-sender.js';
+import {
+  collectExtensionMentionRefs,
+  collectMcpServerMentionRefs,
+  trackTypedText,
+} from './prompt-text-parts.js';
 
 // Import modular session components
 import type {
@@ -1779,36 +1780,6 @@ export function fireSessionPermissionDeniedForAutoMode(
         ),
     ),
   );
-}
-
-const AT_TOKEN_RE = /@([^\s,;!?()[\]{}]+)/g;
-
-function collectExtensionMentionRefs(
-  text: string,
-  mentions: Map<string, string>,
-): void {
-  for (const match of text.matchAll(AT_TOKEN_RE)) {
-    const pathName = match[1];
-    if (!pathName) continue;
-    const ref = parseExtensionRef(pathName);
-    if (ref) {
-      mentions.set(ref.name.toLowerCase(), ref.name);
-    }
-  }
-}
-
-function collectMcpServerMentionRefs(
-  text: string,
-  mentions: Map<string, string>,
-): void {
-  for (const match of text.matchAll(AT_TOKEN_RE)) {
-    const pathName = match[1];
-    if (!pathName) continue;
-    const ref = parseMcpServerRef(pathName);
-    if (ref) {
-      mentions.set(ref.name.toLowerCase(), ref.name);
-    }
-  }
 }
 
 /**
@@ -6860,6 +6831,13 @@ export class Session implements SessionContext {
             const delegatedPromptSource = readPromptSource(
               promptMetadata?.[DAEMON_PROMPT_SOURCE_META_KEY],
             );
+            const { submittedByPerson, markTyped } = readPromptSender({
+              channelTurn,
+              promptMetadata,
+              modelPrompt,
+              goalOrigin: goalTurn?.origin,
+              delegatedPromptSource,
+            });
             const checkDelegatedPrompt =
               delegatedPromptSource !== undefined &&
               this.settings.merged.enableDelegatedPromptHooks === true;
@@ -7127,6 +7105,7 @@ export class Session implements SessionContext {
                   onFullTurnModel,
                   shouldRecordSlashCommand,
                   promptId,
+                  markTyped,
                 );
               } catch (error) {
                 logConversationFinishedEvent(
@@ -7164,7 +7143,7 @@ export class Session implements SessionContext {
               parts = await this.#resolvePrompt(
                 modelPromptBlocks,
                 pendingSend.signal,
-                { promptLast: true, onFullTurnModel },
+                { promptLast: true, markTyped, onFullTurnModel },
               );
             }
 
@@ -7200,10 +7179,8 @@ export class Session implements SessionContext {
             const isUserSubmissionTurn = isFreshUserTurn && !channelTurn;
             const isNewUserPrompt =
               isFreshUserTurn &&
-              (channelTurn
-                ? getChannelWorkflowOrigin()?.userInitiated === true
-                : promptMetadata?.[DAEMON_USER_PROMPT_META_KEY] !== false &&
-                  (!delegatedPromptSource || checkDelegatedPrompt));
+              submittedByPerson &&
+              (channelTurn || !delegatedPromptSource || checkDelegatedPrompt);
             const hookSubmittedPrompt =
               isUserSubmissionTurn && submittedPrompt.trim().length > 0
                 ? submittedPrompt
@@ -17793,6 +17770,7 @@ export class Session implements SessionContext {
    *
    * @param result The result from handleSlashCommand
    * @param originalPrompt The original prompt blocks
+   * @param markTyped A person typed `originalPrompt` (#9455)
    * @returns Parts to use for the prompt, or null if command was handled without needing model interaction
    */
   async #processSlashCommandResult(
@@ -17802,6 +17780,7 @@ export class Session implements SessionContext {
     onFullTurnModel: (model: string) => boolean,
     shouldRecordResult: boolean,
     promptId: string,
+    markTyped: boolean,
   ): Promise<Part[] | null> {
     this.refreshContextFilesOnWrite =
       result.type === 'submit_prompt' &&
@@ -18006,6 +17985,7 @@ export class Session implements SessionContext {
         // keeps the user's instruction prominent (matches the normal path).
         return this.#resolvePrompt(originalPrompt, abortSignal, {
           promptLast: true,
+          markTyped,
           onFullTurnModel,
         });
 
@@ -18028,6 +18008,8 @@ export class Session implements SessionContext {
     // stays first and keeps carrying the "[User message received...]" prefix.
     options: {
       promptLast?: boolean;
+      /** A person wrote the text blocks: mark them (#9455). */
+      markTyped?: boolean;
       onFullTurnModel?: (model: string) => boolean;
       deferBridgeConversions?: boolean;
       onReferencedFileExpansion?: () => void;
@@ -18044,6 +18026,7 @@ export class Session implements SessionContext {
     const extensionMentions = new Map<string, string>();
     const mcpServerMentions = new Map<string, string>();
     const textPathSpecsToRead = new Map<string, string>();
+    const typed = trackTypedText(options.markTyped);
     const preserveUnsupportedImageForBridge = shouldRunVisionBridge(
       this.config,
     );
@@ -18068,7 +18051,7 @@ export class Session implements SessionContext {
       }
       switch (part.type) {
         case 'text':
-          if (sshWorkspace) return { text: part.text };
+          if (sshWorkspace) return typed.text(part.text);
           if (!this.config.getShellExecutionSandbox?.()) {
             collectExtensionMentionRefs(part.text, extensionMentions);
             collectMcpServerMentionRefs(part.text, mcpServerMentions);
@@ -18097,7 +18080,7 @@ export class Session implements SessionContext {
               textPathSpecsToRead.set(canonicalPath, pathSpec);
             }
           }
-          return { text: part.text };
+          return typed.text(part.text);
         case 'image':
           if (preserveUnsupportedImageForBridge) {
             return {
@@ -18240,7 +18223,7 @@ export class Session implements SessionContext {
       extensionParts.length === 0 &&
       mcpServerParts.length === 0
     ) {
-      return finish(partsToSend);
+      return finish(typed.mark(partsToSend));
     }
 
     if (
@@ -18248,7 +18231,11 @@ export class Session implements SessionContext {
       embeddedContext.length === 0 &&
       attachmentParts.length === 0
     ) {
-      return finish([...partsToSend, ...extensionParts, ...mcpServerParts]);
+      return finish([
+        ...typed.mark(partsToSend),
+        ...extensionParts,
+        ...mcpServerParts,
+      ]);
     }
 
     // Construct the initial part of the query for the LLM
@@ -18359,7 +18346,7 @@ export class Session implements SessionContext {
     // trims as before.
     const promptText =
       pathSpecsToRead.length > 0 ? initialQueryText : initialQueryText.trim();
-    const promptPart: Part = { text: promptText };
+    const promptPart: Part = typed.prompt(promptText);
     // promptLast → instruction trails the reference content (prominence fix).
     // Default → original order (instruction first), byte-identical to the
     // pre-change behaviour the mid-turn drain path depends on.

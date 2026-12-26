@@ -12,6 +12,7 @@ import {
   MOD_MAX_BYTES,
   type ModSessionMessage,
 } from '@qwen-code/qwen-code-core/mods/types.js';
+import { markTypedPrompt } from '@qwen-code/qwen-code-core/utils/typed-prompt.js';
 import { transcriptRows } from './mod-session-messages.js';
 
 const record = (
@@ -260,6 +261,36 @@ describe('transcriptRows', () => {
       ]);
     },
   );
+
+  it('omits a completed ACP slash command whose input carries the typed-prompt mark', () => {
+    const records: ChatRecord[] = [
+      record('answer', 'assistant', [{ text: 'The previous model answer.' }]),
+      {
+        ...record('docs-input', 'user', [markTypedPrompt({ text: '/docs' })]),
+        parentUuid: 'answer',
+      },
+      {
+        ...record('docs-result', 'system', undefined, 'slash_command'),
+        parentUuid: 'docs-input',
+        systemPayload: {
+          phase: 'result',
+          rawCommand: '/docs',
+          outputHistoryItems: [
+            { type: 'assistant', text: 'Qwen Code documentation' },
+          ],
+        },
+      },
+    ];
+
+    expect(transcriptRows(records, { last: 1 })).toEqual([
+      {
+        role: 'assistant',
+        text: 'The previous model answer.',
+        toolUses: [],
+        uuid: 'answer',
+      },
+    ]);
+  });
 
   it('preserves a clear input without a matching local result', () => {
     const input = {

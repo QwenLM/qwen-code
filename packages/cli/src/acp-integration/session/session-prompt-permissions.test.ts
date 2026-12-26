@@ -931,7 +931,9 @@ describe('Session', () => {
         });
 
         expect(readManyFilesSpy).not.toHaveBeenCalled();
-        expect(firstSentMessage()).toEqual([{ text: 'Check this file' }]);
+        expect(firstSentMessage()).toEqual([
+          core.markTypedPrompt({ text: 'Check this file' }),
+        ]);
       } finally {
         readManyFilesSpy.mockRestore();
         await fs.rm(tempDir, { recursive: true, force: true });
@@ -960,7 +962,9 @@ describe('Session', () => {
         });
 
         const message = firstSentMessage();
-        expect(message[0]).toEqual({ text: 'Use @ext:browser now' });
+        expect(message[0]).toEqual(
+          core.markTypedPrompt({ text: 'Use @ext:browser now' }),
+        );
         const sentText = textParts(message).join('\n');
         expect(sentText).toContain(
           '--- Extension: Browser (untrusted third-party content) ---',
@@ -995,7 +999,9 @@ describe('Session', () => {
       });
 
       const message = firstSentMessage();
-      expect(message[0]).toEqual({ text: 'Use @mcp:demo now' });
+      expect(message[0]).toEqual(
+        core.markTypedPrompt({ text: 'Use @mcp:demo now' }),
+      );
       const sentText = textParts(message).join('\n');
       expect(sentText).toContain('--- MCP Server: demo ---');
       expect(sentText).toContain('- Resources: 1');

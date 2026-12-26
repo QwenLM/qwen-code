@@ -17,8 +17,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Part } from '@google/genai';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { AUTO_MEMORY_SNAPSHOT_METADATA } from '@qwen-code/qwen-code-core/core/environmentContext.js';
+import { markTypedPrompt } from '@qwen-code/qwen-code-core/utils/typed-prompt.js';
 import * as handoff from '../managed-local-fork-extractor.js';
 import { clearPersistedSessionListCacheForTest } from '../server/session-list.js';
 import {
@@ -201,6 +204,38 @@ it('refreshes live state, parent and PR evidence independently of transcript cac
   expect(changed.prSignals).toEqual(['#42 open failing']);
   expect(versions.size).toBe(5);
   expect(versions.has(changed.version)).toBe(false);
+});
+
+it('reads a prompt marked as typed and still hides parts with other metadata (#9455)', async () => {
+  const hidden = {
+    text: 'injected memory',
+    partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true },
+  };
+  const readPrompt = async (parts: Part[]) => {
+    await writeFile(
+      file,
+      record('user', '', { message: { role: 'user', parts } }) +
+        record('assistant', 'alpha'),
+    );
+    return (await createSupervisorSnapshotCollector(runtime)()).snapshots[0];
+  };
+
+  const typed = await readPrompt([markTypedPrompt({ text: 'summarize' })]);
+  expect(typed).toMatchObject({ goal: 'summarize', incomplete: false });
+  expect(typed.analysisOnly).toBeUndefined();
+
+  // A dropped part still limits the snapshot to analysis.
+  expect(
+    await readPrompt([hidden, markTypedPrompt({ text: 'summarize it' })]),
+  ).toMatchObject({
+    goal: 'summarize it',
+    incomplete: false,
+    analysisOnly: true,
+  });
+
+  const injected = await readPrompt([hidden]);
+  expect(injected.goal).toBeUndefined();
+  expect(injected.incomplete).toBe(true);
 });
 
 it('excludes tool and thought data, redacts before UTF-8 clipping and drops damaged history', async () => {
