@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.TimeUnit;
@@ -38,7 +39,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -80,7 +81,7 @@ class ProcessTransportTest {
     @Test
     @DisabledOnOs(OS.WINDOWS)
     @org.junit.jupiter.api.Timeout(value = 10, unit = TimeUnit.SECONDS)
-    void currentlySwallowsControlResponseWriteFailureWithoutConsumingResult() throws Exception {
+    void propagatesControlResponseWriteFailureWithoutConsumingResult() throws Exception {
         Path executable = tempDir.resolve("control-request.sh");
         String script = "#!/bin/sh\n"
                 + "IFS= read -r initialize\n"
@@ -101,8 +102,7 @@ class ProcessTransportTest {
         AtomicBoolean resultConsumed = new AtomicBoolean();
         try {
             Session session = new Session(transport);
-            // Characterize the existing Runnable-wait limitation using the real process read loop.
-            assertDoesNotThrow(() -> session.sendPrompt("test", new SessionEventSimpleConsumers() {
+            assertThrows(com.alibaba.qwen.code.cli.session.exception.SessionSendPromptException.class, () -> session.sendPrompt("test", new SessionEventSimpleConsumers() {
                 @Override
                 public CLIControlResponse<? extends ControlResponsePayload> onControlRequest(
                         Session currentSession, CLIControlRequest<?> request) {
@@ -126,6 +126,316 @@ class ProcessTransportTest {
         } finally {
             transport.close();
         }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void closeBreaksBlockedStdinPipe() throws Exception {
+        Path script = tempDir.resolve("no-stdin.sh");
+        Files.writeString(script, "#!/bin/sh\necho ready\nexec sleep 60\n");
+        assertTrue(script.toFile().setExecutable(true));
+        CountDownLatch writing = new CountDownLatch(1);
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        assertEquals("ready", transport.processOutput.readLine());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<?> writer = pool.submit(() -> {
+                writing.countDown();
+                assertThrows(IOException.class, () -> transport.inputNoWaitResponse("x".repeat(1024 * 1024)));
+            });
+            assertTrue(writing.await(2, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> writer.get(300, TimeUnit.MILLISECONDS));
+            long closeStart = System.nanoTime();
+            transport.close();
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - closeStart) < 2000L);
+            writer.get(3, TimeUnit.SECONDS);
+            assertTrue(transport.process.waitFor(2, TimeUnit.SECONDS));
+        } finally {
+            transport.process.toHandle().destroyForcibly();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void blockedWriteDoesNotStopReadDeadline() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        java.io.PipedWriter pipe = new java.io.PipedWriter();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() throws IOException {
+                turnTimeout = new Timeout(5L, TimeUnit.SECONDS);
+                messageTimeout = new Timeout(200L, TimeUnit.MILLISECONDS);
+                processOutput = new java.io.BufferedReader(new java.io.PipedReader(pipe));
+                processInput = new java.io.BufferedWriter(new java.io.StringWriter()) {
+                    @Override
+                    public void write(String value, int offset, int length) throws IOException {
+                        if ("blocked".equals(value)) {
+                            writing.countDown();
+                            try {
+                                release.await();
+                            } catch (InterruptedException e) {
+                                throw new IOException(e);
+                            }
+                        }
+                    }
+                };
+            }
+        };
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            pipe.write("ready\n");
+            pipe.flush();
+            java.util.concurrent.Future<IOException> read = pool.submit(() -> assertThrows(IOException.class,
+                    () -> transport.inputWaitForMultiLine("start", line -> {
+                        pool.submit(() -> {
+                            transport.inputNoWaitResponse("blocked");
+                            return null;
+                        });
+                        try {
+                            assertTrue(writing.await(2, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                        return false;
+                    })));
+            assertTrue(writing.await(3, TimeUnit.SECONDS));
+            assertTrue(read.get(2, TimeUnit.SECONDS).getCause() instanceof TimeoutException);
+        } finally {
+            release.countDown();
+            pipe.close();
+            pool.shutdownNow();
+            transport.close();
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(5)
+    void startupUsesShorterTurnBudgetAndEofStaysTerminal() throws Exception {
+        assertEquals(25, ProcessTransport.STARTUP_SECONDS);
+        java.io.PipedWriter pipe = new java.io.PipedWriter();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() throws IOException {
+                turnTimeout = new Timeout(2L, TimeUnit.SECONDS);
+                startupTimeout = new Timeout(200L, TimeUnit.MILLISECONDS);
+                processOutput = new java.io.BufferedReader(new java.io.PipedReader(pipe));
+                processInput = new java.io.BufferedWriter(new java.io.StringWriter());
+            }
+        };
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            long started = System.nanoTime();
+            IOException failure = assertThrows(IOException.class, () -> transport.exchangeControl("init", line -> true, true));
+            assertTrue(failure.getCause() instanceof TimeoutException);
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 1500L);
+
+            java.util.concurrent.atomic.AtomicReference<String> received = new java.util.concurrent.atomic.AtomicReference<>();
+            pool.submit(() -> {
+                try {
+                    Thread.sleep(350);
+                    pipe.write("ok\n");
+                    pipe.flush();
+                } catch (Exception ignored) {
+                    // Best-effort delayed response for non-initialize control exchange.
+                }
+            });
+            transport.exchangeControl("ctrl", line -> {
+                received.set(line);
+                return true;
+            }, false);
+            assertEquals("ok", received.get());
+
+            pipe.close();
+            for (int i = 0; i < 2; i++) {
+                assertThrows(java.io.EOFException.class, () -> transport.inputWaitForOneLine("read"));
+            }
+        } finally {
+            pool.shutdownNow();
+            pipe.close();
+            transport.close();
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(5)
+    void closeReleasesReaderWhenQueueIsFullAfterExit() throws Exception {
+        CountDownLatch full = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Thread> reader = new java.util.concurrent.atomic.AtomicReference<>();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() {
+                turnTimeout = new Timeout(2L, TimeUnit.SECONDS);
+                processInput = new java.io.BufferedWriter(new java.io.StringWriter());
+                processOutput = new java.io.BufferedReader(new java.io.StringReader("")) {
+                    int count;
+
+                    @Override
+                    public String readLine() {
+                        reader.set(Thread.currentThread());
+                        if (++count == 66) {
+                            full.countDown();
+                        }
+                        return count <= 70 ? "line" : null;
+                    }
+                };
+            }
+        };
+        try {
+            assertEquals("line", transport.inputWaitForOneLine("read"));
+            assertTrue(full.await(2, TimeUnit.SECONDS));
+        } finally {
+            transport.close();
+        }
+        reader.get().join(1000);
+        assertFalse(reader.get().isAlive());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(5)
+    void closeDoesNotDeadlockWhenLauncherExitsWithPipeHoldingDescendant() throws Exception {
+        Path script = tempDir.resolve("launcher.sh");
+        Files.writeString(script, "#!/bin/sh\nIFS= read -r _\nsleep 30 &\necho $!\nIFS= read -r _\necho ready\nexit 0\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions()
+                .setPathToQwenExecutable(script.toString())
+                .setTurnTimeout(new Timeout(3L, TimeUnit.SECONDS)));
+        ProcessHandle child = null;
+        try {
+            String pid = transport.inputWaitForOneLine("spawn");
+            child = ProcessHandle.of(Long.parseLong(pid)).orElseThrow();
+            assertEquals("ready", transport.inputWaitForOneLine("exit"));
+            assertTrue(transport.process.waitFor(2, TimeUnit.SECONDS));
+            assertFalse(transport.process.isAlive());
+            assertTrue(child.isAlive());
+            transport.close();
+            child.onExit().get(2, TimeUnit.SECONDS);
+            assertFalse(child.isAlive());
+        } finally {
+            if (child != null) {
+                child.destroyForcibly();
+            }
+            transport.close();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void failedRestartPreservesLiveTransport() throws Exception {
+        Path script = tempDir.resolve("echo-loop.sh");
+        Files.writeString(script, "#!/bin/sh\nwhile IFS= read -r value; do echo \"$value\"; done\n");
+        assertTrue(script.toFile().setExecutable(true));
+        TransportOptions options = new TransportOptions()
+                .setPathToQwenExecutable(script.toString())
+                .setTurnTimeout(new Timeout(2L, TimeUnit.SECONDS));
+        ProcessTransport transport = new ProcessTransport(options);
+        try {
+            assertEquals("first", transport.inputWaitForOneLine("first"));
+            options.setPathToQwenExecutable(tempDir.resolve("missing-executable").toString());
+            assertThrows(IOException.class, transport::start);
+            assertTrue(transport.isAvailable());
+            assertEquals("second", transport.inputWaitForOneLine("second"));
+        } finally {
+            transport.close();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void restartReadsFromNewProcess() throws Exception {
+        Path script = tempDir.resolve("restart.sh");
+        Files.writeString(script, "#!/bin/sh\nread value\necho \"$value\"\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        try {
+            assertEquals("first", transport.inputWaitForOneLine("first"));
+            transport.close();
+            transport.start();
+            assertEquals("second", transport.inputWaitForOneLine("second"));
+        } finally {
+            transport.close();
+        }
+    }
+
+    @Test
+    void writesWholeFramesUnderContention() throws Exception {
+        java.io.StringWriter sink = new java.io.StringWriter();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() {
+                processInput = new java.io.BufferedWriter(sink) {
+                    @Override
+                    public void newLine() throws IOException {
+                        Thread.yield();
+                        super.newLine();
+                    }
+                };
+            }
+        };
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            for (int i = 0; i < 100; i++) {
+                String value = "frame-" + i + "-" + "x".repeat(9000);
+                pool.submit(() -> {
+                    transport.inputNoWaitResponse(value);
+                    return null;
+                });
+            }
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(100, sink.toString().lines().distinct().filter(line -> line.matches("frame-[0-9]+-x{9000}")).count());
+        } finally {
+            pool.shutdownNow();
+            transport.close();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void honorsGracefulTermination() throws Exception {
+        Path script = tempDir.resolve("graceful.sh");
+        Files.writeString(script, "#!/bin/sh\ntrap 'exit 42' TERM\necho ready\nwhile true; do sleep 1; done\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        assertEquals("ready", transport.processOutput.readLine());
+        transport.close();
+        assertEquals(42, transport.process.exitValue());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void terminatesUnresponsiveProcessAndChild() throws Exception {
+        Path script = tempDir.resolve("ignore-eof.sh");
+        Files.writeString(script, "#!/bin/sh\ntrap '' TERM\nsleep 300 &\necho $!\nwait\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        ProcessHandle child = ProcessHandle.of(Long.parseLong(transport.processOutput.readLine())).orElseThrow();
+        try {
+            transport.close();
+            assertTrue(transport.process.waitFor(5, TimeUnit.SECONDS));
+            child.onExit().get(5, TimeUnit.SECONDS);
+        } finally {
+            child.destroyForcibly();
+            transport.process.destroyForcibly();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void drainsFullPipeOnClose() throws Exception {
+        Path script = tempDir.resolve("full-pipe.sh");
+        Files.writeString(script, "#!/bin/sh\ndd if=/dev/zero bs=65536 count=32 2>/dev/null || exit 9\nexit 7\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        transport.close();
+        assertEquals(7, transport.process.exitValue());
     }
 
     @Test

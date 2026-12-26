@@ -175,7 +175,7 @@ The default simple consumer has two timeout layers. If the inner `onPermissionRe
 
 CLI deadlines depend on the request path: leader and workflow tool approvals default to 60 seconds (unless configured otherwise), while teammate approvals use the generic 30-second request deadline. Choose the outer SDK limit below the shortest applicable CLI deadline, leaving time for reply delivery. Keeping the inner limits below that outer limit lets their normal fallback replies settle first; it does not turn them into errors. Letting the outer limit expire first produces an error but can discard an inner callback's later approval. These settings do not shorten CLI deadlines or change any default fallback behavior.
 
-The legacy `ProcessTransport` currently logs callback write failures inside its asynchronous read loop and can return from `sendPrompt` without consuming a result. A successfully constructed error response therefore does not guarantee delivery after the process input stream has closed. The broader asynchronous-wait behavior is tracked separately in [#8835: java-runnable-runandwait-swallows-timeout](https://github.com/QwenLM/qwen-code/issues/8835#issuecomment-5565612693).
+The legacy `ProcessTransport` propagates read timeouts and callback write failures through `SessionSendPromptException`. A timeout or interrupted read closes the session because a late result cannot be safely matched to a subsequent prompt. Start a new session before retrying.
 
 ```java
 public static void runSimpleExample() {
@@ -381,6 +381,32 @@ The `TransportOptions` class allows configuration of how the SDK communicates wi
 - `messageTimeout`: Timeout for individual messages within a turn
 - `resumeSessionId`: ID of a previous session to resume
 - `otherOptions`: Additional command-line options to pass to the CLI
+
+### In-process MCP tools (stdio)
+
+Register local tools before constructing the session. The CLI treats SDK servers as trusted, so validate arguments in each handler. The schema is advertised to the CLI.
+
+```java
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.qwen.code.cli.session.SdkMcpServer;
+import com.alibaba.qwen.code.cli.session.Session;
+import com.alibaba.qwen.code.cli.session.event.consumers.SessionEventSimpleConsumers;
+import com.alibaba.qwen.code.cli.transport.process.ProcessTransport;
+
+// Inside a method that throws Exception
+SdkMcpServer local = new SdkMcpServer("local").tool("hello", "Return a greeting",
+        JSON.parseObject("{\"type\":\"object\",\"properties\":{}}"), args -> "Hello from Java");
+Session session = new Session(new ProcessTransport(), local);
+try {
+    session.sendPrompt("Call the hello tool", new SessionEventSimpleConsumers());
+} finally {
+    session.close();
+}
+```
+
+With the process transport, startup waits for both the CLI acknowledgement and tool discovery for every registered server. The startup deadline is the shorter of 25 seconds and the configured turn timeout. During a prompt, the message timeout applies separately to each wait for a line. While a local tool is pending, the SDK allows 25 seconds from dispatch, subject to the remaining turn budget. The CLI starts its 30-second timer earlier, so delivery and queueing can consume the five-second margin. Continuing the current live session reuses its discovered tools. Switching to another session ID starts a new CLI process.
+
+Pass additional servers as separate constructor arguments. Each session snapshots registrations at startup and requires a CLI advertising `can_handle_mcp_message`. Up to four handlers run at once, with a limit of 64 outstanding calls per session. Only tools with text results are supported. Handlers may run concurrently and should finish within the CLI's 30-second MCP timeout. Exceptions return a generic tool error. Cancellation and session close interrupt handlers and discard late results. Handlers should cooperate with interruption.
 
 ### Session Control Features
 
