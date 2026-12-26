@@ -26,12 +26,13 @@ export const TITLE_COL = 24;
 export const BRANCH_COL = 12;
 
 /**
- * Format an ISO 8601 timestamp to a UTC short form: YYYY-MM-DD HH:MM.
+ * Format a timestamp (ISO 8601 string or epoch milliseconds) to a UTC short
+ * form: YYYY-MM-DD HH:MM.
  * Uses UTC methods so the human output matches the raw data in JSON.
  */
-function formatTime(iso: string): string {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
+function formatTime(value: string | number): string {
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return String(value);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
@@ -105,7 +106,7 @@ function outputHuman(items: SessionListItem[]): void {
   const header =
     padDisplay('SESSION ID', SESSION_COL) +
     ' ' +
-    padDisplay('STARTED', TIME_COL) +
+    padDisplay('UPDATED (UTC)', TIME_COL) +
     ' ' +
     padDisplay('TITLE', TITLE_COL) +
     ' ' +
@@ -120,7 +121,15 @@ function outputHuman(items: SessionListItem[]): void {
       sanitize(String(item.sessionId ?? '')),
       SESSION_COL,
     );
-    const time = truncate(sanitize(formatTime(item.startTime)), TIME_COL);
+    // Rows are ordered by last activity, so the time column has to show the
+    // last-activity time: showing startTime made the table read as unsorted,
+    // and a session resumed today appeared dated weeks back.
+    const time = truncate(
+      sanitize(
+        formatTime(Number.isFinite(item.mtime) ? item.mtime : item.startTime),
+      ),
+      TIME_COL,
+    );
     const sanitizedPrompt = sanitize(item.prompt ?? '');
     const title = truncate(
       item.customTitle != null ? sanitize(item.customTitle) : sanitizedPrompt,

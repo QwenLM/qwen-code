@@ -747,7 +747,7 @@ Lists your recent Qwen Code sessions with metadata.
 
 **Human-readable output (default):**
 
-A table with columns: SESSION ID, STARTED (UTC timestamp), TITLE, BRANCH, PROMPT.
+A table with columns: SESSION ID, UPDATED (UTC timestamp), TITLE, BRANCH, PROMPT.
 
 **JSON output (`--json`):**
 
