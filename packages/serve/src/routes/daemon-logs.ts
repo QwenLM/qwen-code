@@ -962,8 +962,11 @@ function hasSpacedCookieHeaderPair(
   end: number,
 ): boolean {
   if (end <= start) return false;
-  return /(?:^|;)[ \t]*(?:[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+[ \t]*=|[^\s,;="'&}\]]+[ \t]+=|[^\s,;="'&}\]]+=[ \t]+(?=\S))/.test(
-    line.slice(start, end),
+  const header = line.slice(start, end);
+  return (
+    /(?:^|;|[ \t])[ \t]*(?:[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+[ \t]*=|[^\s,;="'&}\]]+[ \t]+=|[^\s,;="'&}\]]+=[ \t]+(?=\S))/.test(
+      header,
+    ) || /[ \t][^\s,;="'&}\]]+=/.test(header)
   );
 }
 

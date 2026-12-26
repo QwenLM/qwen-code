@@ -218,6 +218,7 @@ describe('daemon log route redaction matrix', () => {
       String.raw`2026-12-18T00:00:02.000Z [WARN] [DAEMON] set-cookie\u003a session=routeSetCookieColonSecret status=200`,
       '2026-12-18T00:00:03.000Z [WARN] [DAEMON] Cookie: a=1 session= routeCookieSpacedSecret status=200',
       '2026-12-18T00:00:04.000Z [WARN] [DAEMON] Cookie: a=1 status=200',
+      '2026-12-18T00:00:05.000Z [WARN] [DAEMON] headers="Cookie: a=1 session= routeQuotedSpacedCookieSecret" status=200',
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
     const { url } = await startApp({
@@ -231,6 +232,7 @@ describe('daemon log route redaction matrix', () => {
       'routeCookieColonSecret',
       'routeSetCookieColonSecret',
       'routeCookieSpacedSecret',
+      'routeQuotedSpacedCookieSecret',
     ]) {
       expect(combined).not.toContain(secret);
       const probe = await fetch(
@@ -248,6 +250,9 @@ describe('daemon log route redaction matrix', () => {
     );
     expect(body.entries[2]?.raw).toContain('Cookie: [REDACTED] status=200');
     expect(body.entries[3]?.raw).toContain('Cookie: [REDACTED] status=200');
+    expect(body.entries[4]?.raw).toContain(
+      'headers="Cookie: [REDACTED]" status=200',
+    );
   });
 
   it('keeps a second cookie header on the same line redacted across whitespace, comma and quote boundaries', async () => {

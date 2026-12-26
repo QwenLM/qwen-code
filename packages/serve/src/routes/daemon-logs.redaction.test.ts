@@ -1289,6 +1289,14 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`headers="cookie\u003a session=quotedEscapedCookieSecret" status=200`,
         'quotedEscapedCookieSecret',
       ],
+      [
+        'headers="Cookie: a=1 session= quotedSpacedCookieSecret" status=200',
+        'quotedSpacedCookieSecret',
+      ],
+      [
+        'headers="Cookie: a=1 session=quotedDenseCookieSecret" status=200',
+        'quotedDenseCookieSecret',
+      ],
       ['https://emptyPasswordUserSecret:@host/path', 'emptyPasswordUserSecret'],
     ];
     for (const [line, secret] of cases) {
@@ -1317,6 +1325,16 @@ describe('daemon log redaction escape boundaries', () => {
         'Cookie: a=1 session= spacedCookieValueSecret status=200',
       ),
     ).toBe('Cookie: [REDACTED] status=200');
+    expect(
+      redactDaemonLogText(
+        'headers="Cookie: a=1 session= quotedSpacedCookieSecret" status=200',
+      ),
+    ).toBe('headers="Cookie: [REDACTED]" status=200');
+    expect(
+      redactDaemonLogText(
+        'headers="Cookie: a=1 session=quotedDenseCookieSecret" status=200',
+      ),
+    ).toBe('headers="Cookie: [REDACTED]" status=200');
     expect(redactDaemonLogText('Cookie: a=1 status=200')).toBe(
       'Cookie: [REDACTED] status=200',
     );
