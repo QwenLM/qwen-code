@@ -85,6 +85,20 @@ describe('humanReadableCron', () => {
     }
   });
 
+  it('falls back when a fixed field is out of range', () => {
+    // parseCron rejects these, but the display layer also runs on
+    // unvalidated input (the cron-create confirmation warning names the
+    // schedule before validation). Labelling an impossible schedule
+    // "Every 2 hours" in an approval prompt misstates what is approved.
+    expect(() => parseCron('99 */2 * * *')).toThrow();
+    expect(humanReadableCron('99 */2 * * *')).toBe('99 */2 * * *');
+    expect(humanReadableCron('60 0 */1 * *')).toBe('60 0 */1 * *');
+    expect(humanReadableCron('0 24 */1 * *')).toBe('0 24 */1 * *');
+    // In-range fixed fields keep their labels.
+    expect(humanReadableCron('59 */2 * * *')).toBe('Every 2 hours');
+    expect(humanReadableCron('59 23 */1 * *')).toBe('Every day');
+  });
+
   it('keeps the friendly string when the step really is the interval', () => {
     // Divisors of 60 / 24 wrap exactly, so the label is truthful. On days only
     // `*/1` qualifies, since 1 is the sole step that divides every month.
