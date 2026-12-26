@@ -140,8 +140,10 @@ class MessagePageSnapshotTest {
 
         var page = reader.execute(status -> store.findMessagePage("tenant", "session", null, 1, true));
         assertThat(page.items()).singleElement().satisfies(item -> assertThat(item.itemId()).isEqualTo("item"));
+        var handoff = reader.execute(status -> store.findMessageHandoffPage("tenant", "session", null, 1));
+        assertThat(handoff.items()).singleElement().satisfies(item -> assertThat(item.itemId()).isEqualTo("item"));
         assertThat(source.sqls()).filteredOn(sql -> sql.contains("FROM ma_session"))
-                .singleElement().satisfies(sql -> assertThat(sql)
+                .hasSize(2).allSatisfy(sql -> assertThat(sql)
                         .contains("LEFT JOIN ma_event_stream es")
                         .doesNotContain("LEFT JOIN ma_message m", "LEFT JOIN ma_resource r",
                                 "LEFT JOIN ma_public_event e", "LEFT JOIN ma_turn t"));
