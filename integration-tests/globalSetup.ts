@@ -6,7 +6,7 @@
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { removeScratchDir } from './scratch-dir.js';
@@ -20,7 +20,7 @@ let scratchDir: string | undefined;
 const previousEnv = new Map<string, string | undefined>();
 
 export async function setup() {
-  scratchDir = await mkdtemp(join(tmpdir(), 'qwen-e2e-home-'));
+  scratchDir = await mkdtemp(resolve(tmpdir(), 'qwen-e2e-home-'));
   try {
     const home = join(scratchDir, 'home');
     const qwenHome = join(home, '.qwen');

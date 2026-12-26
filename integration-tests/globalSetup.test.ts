@@ -104,6 +104,24 @@ describe('globalSetup isolation', () => {
     },
   );
 
+  it('shares a relative temp directory with children in other working directories', async () => {
+    for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, '.');
+    await setup();
+    const temp = tmpdir();
+    execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `const file = require('node:path').join(require('node:os').tmpdir(), 'marker');
+         require('node:fs').writeFileSync(file, 'child');`,
+      ],
+      { cwd: host },
+    );
+    expect(await readFile(join(temp, 'marker'), 'utf8')).toBe('child');
+    await teardown();
+    expect(existsSync(temp)).toBe(false);
+  });
+
   it('isolates inherited auto-memory in child processes and restores the override', async () => {
     const base = join(host, 'memory-base');
     await mkdir(base);
