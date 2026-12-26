@@ -3015,7 +3015,7 @@ function testBootstrapBridgeConfiguration() {
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, the desktop Conversations-folder setting (#19428), and the
+  // shortcut, macOS notifications, the desktop Conversations-folder setting (#19428), and the
   // live Web Preview origin registration (#21395). The workspace, updater,
   // and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
@@ -3025,6 +3025,9 @@ function testBootstrapBridgeConfiguration() {
       allow: [{ url: 'http://*' }, { url: 'https://*' }, { url: 'mailto:*' }],
     },
     'allow-change-zoom',
+    'allow-turn-notification-preference',
+    'allow-request-turn-notification-authorization',
+    'allow-show-turn-notification',
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
@@ -3034,6 +3037,14 @@ function testBootstrapBridgeConfiguration() {
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
   assert.match(main, /hidden_title\(true\)/);
   assert.match(main, /initialization_script\(MACOS_TITLEBAR_INIT_SCRIPT\)/);
+  // The Web Shell routes turn notifications through the macOS host only when
+  // the host says it is macOS; without this flag it falls back to Web
+  // Notifications, which WKWebView never grants.
+  assert.match(main, /initialization_script\(MACOS_PLATFORM_INIT_SCRIPT\)/);
+  assert.match(
+    main,
+    /const MACOS_PLATFORM_INIT_SCRIPT: &str =\s*"window\.__QWEN_CODE_DESKTOP_PLATFORM__ = 'macos';";/,
+  );
 }
 
 function testZoomHotkeyScript() {

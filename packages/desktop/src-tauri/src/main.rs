@@ -2,6 +2,8 @@
 
 mod desktop_state;
 mod runtime;
+#[cfg(target_os = "macos")]
+mod turn_notification;
 
 use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
@@ -114,6 +116,11 @@ const ZOOM_HOTKEY_SCRIPT: &str = r#"
 "#;
 #[cfg(target_os = "macos")]
 const MACOS_TITLEBAR_INIT_SCRIPT: &str = "window.__QWEN_CODE_MACOS_TITLEBAR__ = true;";
+// Tells the daemon-served Web Shell it runs in the macOS host, which posts
+// turn notifications itself (see show_turn_notification). A compile-time
+// platform fact rather than a user-agent guess in the page.
+#[cfg(target_os = "macos")]
+const MACOS_PLATFORM_INIT_SCRIPT: &str = "window.__QWEN_CODE_DESKTOP_PLATFORM__ = 'macos';";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -216,6 +223,9 @@ fn main() {
             restart_runtime,
             set_web_preview_origin,
             install_update,
+            turn_notification_preference,
+            request_turn_notification_authorization,
+            show_turn_notification,
         ])
         .setup(setup_app);
 
@@ -381,7 +391,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let window_builder = window_builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .initialization_script(MACOS_TITLEBAR_INIT_SCRIPT);
+        .initialization_script(MACOS_TITLEBAR_INIT_SCRIPT)
+        .initialization_script(MACOS_PLATFORM_INIT_SCRIPT);
     let window = window_builder.build()?;
     restore_window(&window, window_state.as_ref());
     // Applied before the first document loads; on_page_load re-applies it for
@@ -481,6 +492,59 @@ fn change_zoom(
     state.settings.stage_zoom(zoom);
     state.window_dirty.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+// WebKit never grants Web Notification permission to the embedded web shell,
+// so on macOS the host posts the system notification itself and the
+// daemon-served Web Shell triggers it over IPC. Non-macOS builds no-op (the
+// Web Shell keeps the standard Web Notification path there).
+//
+// Authorization is requested only when the user turns task notifications on
+// in the Web Shell, never at launch: the notification bodies carry prompt and
+// reply excerpts, so the OS prompt follows an explicit opt-in.
+#[tauri::command]
+fn turn_notification_preference(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+    enabled: Option<bool>,
+) -> Result<bool, String> {
+    require_runtime_origin(&webview)?;
+    if let Some(value) = enabled {
+        state.settings.set_turn_notifications(value)?;
+    }
+    Ok(state.settings.turn_notifications())
+}
+
+#[tauri::command]
+async fn request_turn_notification_authorization(webview: WebviewWindow) -> Result<(), String> {
+    require_runtime_origin(&webview)?;
+    #[cfg(target_os = "macos")]
+    return tauri::async_runtime::spawn_blocking(turn_notification::request_authorization)
+        .await
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    Ok(())
+}
+
+#[tauri::command]
+async fn show_turn_notification(
+    webview: WebviewWindow,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    require_runtime_origin(&webview)?;
+    if !webview.state::<ApplicationState>().settings.turn_notifications() {
+        return Err("Turn notifications are disabled".into());
+    }
+    #[cfg(target_os = "macos")]
+    return tauri::async_runtime::spawn_blocking(move || turn_notification::show(&title, &body))
+        .await
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (title, body);
+        Ok(())
+    }
 }
 
 #[tauri::command]

@@ -15,6 +15,7 @@ import {
   type WebShellLanguage,
 } from '../../../i18n';
 import { ArrowKeyHistoryContext } from '../../../WebShellContexts';
+import { isMacOSDesktopShell } from '../../../utils/externalOpen';
 import { useBrowserNotificationSettings } from '../../../browser-turn-notifications';
 import { ReadAloudSettingsRow } from '../../../read-aloud/ReadAloudSettingsRow';
 import { MarkdownSelectionActionsSettingsRow } from '../../artifacts/MarkdownSelectionActionsSettingsRow';
@@ -550,17 +551,18 @@ export function SettingsPageRowItem({
     item.localKey === 'browserNotifications' &&
     notifications
   ) {
-    const unavailable = notifications.permission === 'unavailable';
+    const host = isMacOSDesktopShell();
+    const unavailable = !host && notifications.permission === 'unavailable';
     const statusText = unavailable
       ? 'unavailable'
       : notifications.pending
         ? 'requesting'
-        : notifications.permission === 'denied'
+        : !host && notifications.permission === 'denied'
           ? 'denied'
           : notifications.error
             ? 'error'
             : notifications.enabled
-              ? notifications.permission === 'granted'
+              ? host || notifications.permission === 'granted'
                 ? 'enabled'
                 : 'waiting'
               : 'disabled';
@@ -586,6 +588,7 @@ export function SettingsPageRowItem({
           control={
             <div className="flex items-center gap-2">
               {notifications.enabled &&
+                !host &&
                 notifications.permission === 'default' && (
                   <Button
                     variant="outline"
