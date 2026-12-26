@@ -571,6 +571,11 @@ export function projectHarnessTranscript(
           uuid: recUuid,
           parentUuid: lastProjectedUuid,
           ...base,
+          // In Harness transcripts, the user message's `uuid` is the ACP
+          // `messageId` (the daemon's promptId) and the file-history/rewind
+          // key, whereas Harness's internal `entry.promptId` is a separate
+          // random UUID generated per runner turn.
+          daemonPromptId: uuid,
           type: 'user',
           message: {
             role: 'user',

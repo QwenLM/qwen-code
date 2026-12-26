@@ -1,0 +1,1903 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import {
+  RequestError,
+  type SessionUpdate,
+  type ToolKind,
+} from '@agentclientprotocol/sdk';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  SERVE_STATUS_EXT_METHODS,
+  SESSION_LOAD_UPDATES_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import {
+  parseHarnessTranscriptJsonl,
+  projectHarnessTranscript,
+  type ProjectedChatRecord,
+  type ProjectedHarnessTranscript,
+  type ProjectedPart,
+} from '@qwen-code/acp-protocol/transcript/index.js';
+import { normalizeSessionId } from '../session-id.js';
+
+const STATUS_SCHEMA_VERSION = 1;
+const SESSION_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
+export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
+export const SESSION_TRANSCRIPT_MAX_FILE_BYTES = 256 * 1024 * 1024;
+export const SESSION_TRANSCRIPT_MAX_PAGE_BYTES = 4 * 1024 * 1024;
+
+const TURN_PREVIEW_MAX_CHARS = 160;
+const SKILL_TOOL_NAME = 'Skill';
+const MISSING_TOOL_RESULT_MESSAGE =
+  'Tool result missing from saved history; the previous run likely ended ' +
+  'before this tool completed.';
+
+export type SessionDataExtHandler = (
+  params: Record<string, unknown>,
+) => Record<string, unknown> | Promise<Record<string, unknown>>;
+
+export interface SessionDataFileHistoryManager {
+  getSnapshots(): ReadonlyArray<{
+    messageId: string;
+    timestamp: Date;
+  }>;
+  getDiffStats(messageId: string): Promise<
+    | {
+        filesChanged: string[];
+        insertions: number;
+        deletions: number;
+      }
+    | undefined
+  >;
+}
+
+export interface SessionRuntimeStatsSnapshot {
+  readonly sessionStartTimeMs?: number;
+  readonly apiLatencyMsByModel: ReadonlyMap<string, number>;
+  readonly apiErrorsByModel: ReadonlyMap<string, number>;
+  readonly toolDurationMsByName: ReadonlyMap<string, number>;
+}
+
+export interface SessionDataHost {
+  isLive(sessionId: string): boolean;
+  hasActivePrompt(sessionId: string): boolean;
+  persistSessionCheckpoint(sessionId: string): Promise<void>;
+  getLiveMessages(sessionId: string): readonly unknown[];
+  getSessionWorkspaceCwd(sessionId: string): string | undefined;
+  getSessionProjectRoot(sessionId: string): string | undefined;
+  getDefaultWorkspaceCwd(): string;
+  getSessionTranscriptPath(projectRoot: string, sessionId: string): string;
+  getFileHistoryManager(
+    sessionId: string,
+  ): SessionDataFileHistoryManager | undefined;
+  getSessionRuntimeStats(sessionId: string): SessionRuntimeStatsSnapshot;
+  /** Optional HMAC key for deterministic token tests. */
+  tokenSecret?: Buffer;
+}
+
+interface SessionRuntimeStatsState {
+  sessionStartTimeMs: number;
+  roundStartedAt?: number;
+  activeModel?: string;
+  readonly apiLatencyMsByModel: Map<string, number>;
+  readonly apiErrorsByModel: Map<string, number>;
+  readonly toolDurationMsByName: Map<string, number>;
+  readonly pendingToolStarts: Map<string, { name: string; startedAt: number }>;
+  readonly seenErrorIds: Set<string>;
+}
+
+export interface SessionStatsThreadEvent {
+  readonly kind: string;
+  readonly state?: string;
+  readonly message?: unknown;
+}
+
+/**
+ * Tracks per-session runtime timing and error counters for
+ * `qwen/status/session/stats` so concurrent sessions in one ACP child never
+ * bleed into each other.
+ */
+export class SessionRuntimeStatsTracker {
+  private readonly bySession = new Map<string, SessionRuntimeStatsState>();
+
+  markOpened(sessionId: string, now = Date.now()): void {
+    const key = normalizeSessionId(sessionId);
+    if (!this.bySession.has(key)) {
+      this.bySession.set(key, createRuntimeStatsState(now));
+    }
+  }
+
+  onThreadEvent(
+    sessionId: string,
+    event: SessionStatsThreadEvent,
+    now = Date.now(),
+  ): void {
+    const state = this.stateFor(sessionId, now);
+
+    if (event.kind === 'commandLifecycle') {
+      if (event.state === 'started') {
+        state.roundStartedAt = now;
+      } else if (
+        event.state === 'completed' ||
+        event.state === 'cancelled' ||
+        event.state === 'discarded'
+      ) {
+        state.pendingToolStarts.clear();
+      }
+      return;
+    }
+
+    if (event.kind !== 'threadMessage') return;
+
+    const msg = isPlainObject(event.message) ? event.message : undefined;
+    if (!msg) return;
+
+    if (msg['type'] === 'stream_event') {
+      const inner = isPlainObject(msg['event']) ? msg['event'] : undefined;
+      if (inner?.['type'] === 'message_start') {
+        state.roundStartedAt = now;
+        const innerMsg = isPlainObject(inner['message'])
+          ? inner['message']
+          : undefined;
+        const model = nonEmptyString(innerMsg?.['model']);
+        if (model) state.activeModel = model;
+      } else if (inner?.['type'] === 'message_stop') {
+        if (state.roundStartedAt !== undefined && state.activeModel) {
+          addMapCount(
+            state.apiLatencyMsByModel,
+            state.activeModel,
+            Math.max(0, now - state.roundStartedAt),
+          );
+        }
+        state.roundStartedAt = undefined;
+      }
+      return;
+    }
+
+    if (msg['type'] === 'assistant') {
+      const inner = isPlainObject(msg['message']) ? msg['message'] : undefined;
+      const model = nonEmptyString(inner?.['model']) ?? state.activeModel;
+      if (model) state.activeModel = model;
+
+      if (msg['isApiErrorMessage'] === true && model) {
+        const errorKey =
+          nonEmptyString(inner?.['id']) ?? nonEmptyString(msg['uuid']);
+        if (!errorKey || !state.seenErrorIds.has(errorKey)) {
+          if (errorKey) state.seenErrorIds.add(errorKey);
+          addMapCount(state.apiErrorsByModel, model, 1);
+        }
+      }
+
+      const content = inner?.['content'];
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (!isPlainObject(block) || block['type'] !== 'tool_use') continue;
+          const id = nonEmptyString(block['id']);
+          const name = nonEmptyString(block['name']);
+          if (id && name && !state.pendingToolStarts.has(id)) {
+            state.pendingToolStarts.set(id, { name, startedAt: now });
+          }
+        }
+      }
+      return;
+    }
+
+    if (msg['type'] === 'user') {
+      const inner = isPlainObject(msg['message']) ? msg['message'] : undefined;
+      const content = inner?.['content'];
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (!isPlainObject(block) || block['type'] !== 'tool_result') {
+            continue;
+          }
+          const callId = nonEmptyString(block['tool_use_id']);
+          if (!callId) continue;
+          const pending = state.pendingToolStarts.get(callId);
+          if (!pending) continue;
+          state.pendingToolStarts.delete(callId);
+          addMapCount(
+            state.toolDurationMsByName,
+            pending.name,
+            Math.max(0, now - pending.startedAt),
+          );
+        }
+      }
+      return;
+    }
+
+    if (msg['type'] === 'result') {
+      const durationMs =
+        finiteNonNegative(msg['duration_api_ms']) ??
+        finiteNonNegative(msg['duration_ms']);
+      if (
+        durationMs !== undefined &&
+        state.activeModel &&
+        state.roundStartedAt !== undefined
+      ) {
+        addMapCount(state.apiLatencyMsByModel, state.activeModel, durationMs);
+        state.roundStartedAt = undefined;
+      }
+    }
+  }
+
+  snapshot(sessionId: string): SessionRuntimeStatsSnapshot {
+    const state = this.bySession.get(normalizeSessionId(sessionId));
+    if (!state) {
+      return {
+        apiLatencyMsByModel: new Map(),
+        apiErrorsByModel: new Map(),
+        toolDurationMsByName: new Map(),
+      };
+    }
+    return {
+      sessionStartTimeMs: state.sessionStartTimeMs,
+      apiLatencyMsByModel: new Map(state.apiLatencyMsByModel),
+      apiErrorsByModel: new Map(state.apiErrorsByModel),
+      toolDurationMsByName: new Map(state.toolDurationMsByName),
+    };
+  }
+
+  clearSession(sessionId: string): void {
+    this.bySession.delete(normalizeSessionId(sessionId));
+  }
+
+  private stateFor(sessionId: string, now: number): SessionRuntimeStatsState {
+    const key = normalizeSessionId(sessionId);
+    let state = this.bySession.get(key);
+    if (!state) {
+      state = createRuntimeStatsState(now);
+      this.bySession.set(key, state);
+    }
+    return state;
+  }
+}
+
+function createRuntimeStatsState(now: number): SessionRuntimeStatsState {
+  return {
+    sessionStartTimeMs: now,
+    apiLatencyMsByModel: new Map(),
+    apiErrorsByModel: new Map(),
+    toolDurationMsByName: new Map(),
+    pendingToolStarts: new Map(),
+    seenErrorIds: new Set(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Signed opaque snapshot & cursor tokens
+// ---------------------------------------------------------------------------
+
+interface SnapshotTokenPayload {
+  readonly v: 1;
+  readonly k: 'snapshot';
+  readonly s: string;
+  readonly g: string;
+}
+
+interface CursorTokenPayload {
+  readonly v: 1;
+  readonly k: 'cursor';
+  readonly s: string;
+  readonly g: string;
+  readonly d: 'forward' | 'backward';
+  readonly i: number;
+}
+
+type TokenPayload = SnapshotTokenPayload | CursorTokenPayload;
+
+function encodeSignedToken(payload: TokenPayload, secret: Buffer): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf8').toString(
+    'base64url',
+  );
+  const sig = createHmac('sha256', secret).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function decodeSignedToken(
+  token: string,
+  secret: Buffer,
+): TokenPayload | undefined {
+  const dot = token.indexOf('.');
+  if (dot <= 0 || dot !== token.lastIndexOf('.')) return undefined;
+  const body = token.slice(0, dot);
+  const providedSig = token.slice(dot + 1);
+  if (providedSig.length === 0) return undefined;
+  const expectedSig = createHmac('sha256', secret)
+    .update(body)
+    .digest('base64url');
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(body, 'base64url').toString('utf8'),
+    );
+    if (!isPlainObject(parsed) || parsed['v'] !== 1) return undefined;
+    const s = parsed['s'];
+    const g = parsed['g'];
+    if (typeof s !== 'string' || typeof g !== 'string') return undefined;
+    if (parsed['k'] === 'snapshot') {
+      return { v: 1, k: 'snapshot', s, g };
+    }
+    if (parsed['k'] === 'cursor') {
+      const d = parsed['d'];
+      const i = parsed['i'];
+      if (
+        (d === 'forward' || d === 'backward') &&
+        typeof i === 'number' &&
+        Number.isSafeInteger(i) &&
+        i >= 0
+      ) {
+        return { v: 1, k: 'cursor', s, g, d, i };
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared transcript loading (reuses @qwen-code/acp-protocol projector)
+// ---------------------------------------------------------------------------
+
+interface LoadedProjectedTranscript {
+  readonly projected: ProjectedHarnessTranscript;
+  readonly snapshotSignature: string;
+  readonly startTime: string;
+  readonly lastUpdated: string;
+  readonly source: 'disk' | 'memory';
+}
+
+function linkInMemoryMessages(
+  messages: readonly unknown[],
+): Array<Record<string, unknown>> {
+  const linked: Array<Record<string, unknown>> = [];
+  let prevUuid: string | null = null;
+  for (let i = 0; i < messages.length; i++) {
+    const raw = messages[i];
+    if (!isPlainObject(raw)) continue;
+    const uuid = nonEmptyString(raw['uuid']) ?? `live-${i}`;
+    const existingParent = raw['parentUuid'];
+    const parentUuid =
+      typeof existingParent === 'string' && existingParent.length > 0
+        ? existingParent
+        : prevUuid;
+    linked.push({ ...raw, uuid, parentUuid });
+    prevUuid = uuid;
+  }
+  return linked;
+}
+
+async function loadProjectedTranscript(
+  sessionId: string,
+  requestedCwd: string | undefined,
+  host: SessionDataHost,
+  options: { readonly flushLive: boolean },
+): Promise<LoadedProjectedTranscript | undefined> {
+  const isLive = host.isLive(sessionId);
+  if (isLive && options.flushLive) {
+    try {
+      await host.persistSessionCheckpoint(sessionId);
+    } catch {
+      // Best-effort checkpoint flush; fall through to disk or in-memory read.
+    }
+  }
+
+  const projectRoot =
+    (isLive ? host.getSessionProjectRoot(sessionId) : undefined) ??
+    requestedCwd ??
+    (isLive ? host.getSessionWorkspaceCwd(sessionId) : undefined) ??
+    host.getDefaultWorkspaceCwd();
+  const fallbackCwd =
+    (isLive ? host.getSessionWorkspaceCwd(sessionId) : undefined) ??
+    requestedCwd ??
+    projectRoot;
+  const filePath = host.getSessionTranscriptPath(projectRoot, sessionId);
+
+  try {
+    const fileStats = await stat(filePath);
+    if (!fileStats.isFile()) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    if (fileStats.size > SESSION_TRANSCRIPT_MAX_FILE_BYTES) {
+      throw new RequestError(
+        -32011,
+        `Transcript for session ${sessionId} exceeds maximum size`,
+        {
+          errorKind: 'transcript_too_large',
+          sessionId,
+          snapshotSize: fileStats.size,
+          maxBytes: SESSION_TRANSCRIPT_MAX_FILE_BYTES,
+        },
+      );
+    }
+    const text = await readFile(filePath, 'utf8');
+    const lastUpdated = new Date(fileStats.mtimeMs).toISOString();
+    const projected = parseHarnessTranscriptJsonl(text, {
+      fallbackSessionId: sessionId,
+      fallbackCwd,
+      fallbackTimestampIso: lastUpdated,
+    });
+    if (
+      projected.metadata.sessionId &&
+      normalizeSessionId(projected.metadata.sessionId) !== sessionId
+    ) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    const startTime =
+      projected.metadata.startTime ??
+      projected.records[0]?.timestamp ??
+      lastUpdated;
+    const snapshotSignature = `d:${fileStats.dev}:${fileStats.ino}:${fileStats.size}:${Math.trunc(fileStats.mtimeMs)}`;
+    return {
+      projected,
+      snapshotSignature,
+      startTime,
+      lastUpdated,
+      source: 'disk',
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+
+  if (isLive) {
+    const liveMessages = host.getLiveMessages(sessionId);
+    const nowIso = new Date().toISOString();
+    const projected = projectHarnessTranscript(
+      linkInMemoryMessages(liveMessages),
+      {
+        fallbackSessionId: sessionId,
+        fallbackCwd,
+        fallbackTimestampIso: nowIso,
+      },
+    );
+    const startTime =
+      projected.metadata.startTime ?? projected.records[0]?.timestamp ?? nowIso;
+    const lastRecordTs = projected.records.at(-1)?.timestamp ?? startTime;
+    const lastUuid = projected.records.at(-1)?.uuid ?? 'empty';
+    return {
+      projected,
+      snapshotSignature: `m:${projected.records.length}:${lastUuid}`,
+      startTime,
+      lastUpdated: lastRecordTs,
+      source: 'memory',
+    };
+  }
+
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// ProjectedChatRecord[] -> ACP SessionUpdate[] conversion
+// ---------------------------------------------------------------------------
+
+function toEpochMs(timestamp: string | undefined): number | undefined {
+  if (!timestamp) return undefined;
+  const ms = Date.parse(timestamp);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function inferToolKind(toolName: string): ToolKind {
+  const lower = toolName.toLowerCase();
+  if (lower === 'read' || lower.includes('read_file')) return 'read';
+  if (lower === 'edit' || lower === 'write' || lower.includes('replace')) {
+    return 'edit';
+  }
+  if (lower === 'bash' || lower.includes('shell')) return 'execute';
+  if (
+    lower === 'glob' ||
+    lower === 'grep' ||
+    lower.includes('search') ||
+    lower.includes('find')
+  ) {
+    return 'search';
+  }
+  if (lower.includes('fetch') || lower.includes('web')) return 'fetch';
+  return 'other';
+}
+
+function buildUpdateEnvelope(
+  update: Record<string, unknown>,
+  record: ProjectedChatRecord,
+  extraMeta?: Record<string, unknown>,
+): SessionUpdate {
+  const timestamp = toEpochMs(record.timestamp);
+  const meta: Record<string, unknown> = {
+    ...(extraMeta ?? {}),
+    ...(timestamp !== undefined ? { timestamp } : {}),
+    [META_KEYS.recordId]: record.uuid,
+    [META_KEYS.transcript]: { sourceRecordIds: [record.uuid] },
+  };
+  return {
+    ...update,
+    ...(timestamp !== undefined ? { timestamp } : {}),
+    _meta: meta,
+  } as unknown as SessionUpdate;
+}
+
+/**
+ * Pure projection from shared `@qwen-code/acp-protocol` `ProjectedChatRecord[]`
+ * into wire-compatible ACP `SessionUpdate[]` for `qwen/status/session/transcript`
+ * and `qwen/session/loadUpdates`.
+ */
+export function projectRecordsToSessionUpdates(
+  records: readonly ProjectedChatRecord[],
+  options: { readonly finalizeDangling: boolean },
+): SessionUpdate[] {
+  const updates: SessionUpdate[] = [];
+  const pendingTools = new Map<
+    string,
+    { readonly toolName: string; readonly record: ProjectedChatRecord }
+  >();
+
+  for (const record of records) {
+    if (record.type === 'user') {
+      const parts = record.message?.parts ?? [];
+      const promptId = record.daemonPromptId ?? record.uuid;
+      const userExtra: Record<string, unknown> = { promptId };
+
+      for (const part of parts) {
+        if (typeof part.text === 'string' && part.text.length > 0) {
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'user_message_chunk',
+                messageId: promptId,
+                content: { type: 'text', text: part.text },
+              },
+              record,
+              userExtra,
+            ),
+          );
+        } else if (part.inlineData) {
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'user_message_chunk',
+                messageId: promptId,
+                content: {
+                  type: 'image',
+                  data: part.inlineData.data,
+                  mimeType: part.inlineData.mimeType,
+                },
+              },
+              record,
+              userExtra,
+            ),
+          );
+        }
+      }
+      continue;
+    }
+
+    if (record.type === 'assistant') {
+      const parts = record.message?.parts ?? [];
+      for (const part of parts) {
+        if (part.thought && typeof part.text === 'string' && part.text.length) {
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'agent_thought_chunk',
+                messageId: record.uuid,
+                content: { type: 'text', text: part.text },
+              },
+              record,
+            ),
+          );
+        } else if (
+          !part.thought &&
+          typeof part.text === 'string' &&
+          part.text.length > 0
+        ) {
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'agent_message_chunk',
+                messageId: record.uuid,
+                content: { type: 'text', text: part.text },
+              },
+              record,
+            ),
+          );
+        } else if (part.functionCall) {
+          const callId =
+            part.functionCall.id ?? `${record.uuid}:${part.functionCall.name}`;
+          const toolName = part.functionCall.name;
+          pendingTools.set(callId, { toolName, record });
+          updates.push(
+            buildUpdateEnvelope(
+              {
+                sessionUpdate: 'tool_call',
+                toolCallId: callId,
+                status: 'pending',
+                title: toolName,
+                content: [],
+                locations: [],
+                kind: inferToolKind(toolName),
+                rawInput: part.functionCall.args ?? {},
+              },
+              record,
+              { toolName },
+            ),
+          );
+        }
+      }
+
+      if (record.usageMetadata) {
+        const u = record.usageMetadata;
+        const usage: Record<string, number> = {
+          inputTokens: u.promptTokenCount ?? 0,
+          outputTokens: u.candidatesTokenCount ?? 0,
+          totalTokens:
+            u.totalTokenCount ??
+            (u.promptTokenCount ?? 0) + (u.candidatesTokenCount ?? 0),
+          ...(u.cachedContentTokenCount !== undefined
+            ? { cachedReadTokens: u.cachedContentTokenCount }
+            : {}),
+        };
+        updates.push(
+          buildUpdateEnvelope(
+            {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '' },
+            },
+            record,
+            { usage },
+          ),
+        );
+      }
+      continue;
+    }
+
+    if (record.type === 'tool_result') {
+      const fnResp = record.message?.parts.find(
+        (p) => p.functionResponse !== undefined,
+      )?.functionResponse;
+      const callId = record.toolCallResult?.callId ?? fnResp?.id;
+      if (!callId) continue;
+      const pending = pendingTools.get(callId);
+      const toolName = pending?.toolName ?? fnResp?.name ?? 'tool';
+      pendingTools.delete(callId);
+
+      const isError = record.toolCallResult?.status === 'error';
+      const displayText =
+        record.toolCallResult?.resultDisplay ??
+        record.toolCallResult?.error?.message ??
+        '';
+      updates.push(
+        buildUpdateEnvelope(
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: callId,
+            status: isError ? 'failed' : 'completed',
+            content: displayText
+              ? [
+                  {
+                    type: 'content',
+                    content: { type: 'text', text: displayText },
+                  },
+                ]
+              : [],
+            ...(displayText ? { rawOutput: displayText } : {}),
+          },
+          record,
+          { toolName },
+        ),
+      );
+    }
+  }
+
+  if (options.finalizeDangling) {
+    for (const [callId, pending] of pendingTools) {
+      updates.push(
+        buildUpdateEnvelope(
+          {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: callId,
+            status: 'failed',
+            content: [
+              {
+                type: 'content',
+                content: { type: 'text', text: MISSING_TOOL_RESULT_MESSAGE },
+              },
+            ],
+          },
+          pending.record,
+          { toolName: pending.toolName },
+        ),
+      );
+    }
+  }
+
+  return updates;
+}
+
+// ---------------------------------------------------------------------------
+// 1. qwen/status/session/transcript
+// ---------------------------------------------------------------------------
+
+interface ParsedTranscriptParams {
+  readonly sessionId: string;
+  readonly cursor?: string;
+  readonly atRecordId?: string;
+  readonly snapshot?: string;
+  readonly beforeRecordId?: string;
+  readonly direction?: 'backward';
+  readonly limit?: number;
+  readonly flushOnly: boolean;
+  readonly cwd?: string;
+}
+
+export function parseSessionTranscriptParams(
+  params: Record<string, unknown>,
+): ParsedTranscriptParams {
+  const rawSessionId = params['sessionId'];
+  if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  const sessionId = normalizeSessionId(rawSessionId);
+
+  const cursor = params['cursor'];
+  if (cursor !== undefined && typeof cursor !== 'string') {
+    throw invalidCursorError('Invalid transcript cursor');
+  }
+  const atRecordId = params['atRecordId'];
+  if (
+    atRecordId !== undefined &&
+    (typeof atRecordId !== 'string' || atRecordId.length === 0)
+  ) {
+    throw invalidTurnAnchorError('Invalid transcript turn anchor');
+  }
+  const snapshot = params['snapshot'];
+  if (
+    snapshot !== undefined &&
+    (typeof snapshot !== 'string' || snapshot.length === 0)
+  ) {
+    throw invalidCursorError('Invalid transcript snapshot');
+  }
+  const beforeRecordId = params['beforeRecordId'];
+  if (
+    beforeRecordId !== undefined &&
+    (typeof beforeRecordId !== 'string' || beforeRecordId.length === 0)
+  ) {
+    throw invalidTurnAnchorError('Invalid transcript record boundary');
+  }
+  if (
+    cursor !== undefined &&
+    (beforeRecordId !== undefined ||
+      atRecordId !== undefined ||
+      snapshot !== undefined)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Transcript cursor and record boundary are mutually exclusive',
+    );
+  }
+  const direction = params['direction'];
+  if (direction !== undefined && direction !== 'backward') {
+    throw RequestError.invalidParams(undefined, 'Invalid transcript direction');
+  }
+  if (cursor !== undefined && direction !== undefined) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Transcript cursor and direction are mutually exclusive',
+    );
+  }
+  if (beforeRecordId !== undefined && direction !== undefined) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Transcript record boundary and direction are mutually exclusive',
+    );
+  }
+  if (
+    atRecordId !== undefined &&
+    (beforeRecordId !== undefined ||
+      direction !== undefined ||
+      snapshot === undefined)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Transcript turn anchor requires its snapshot and no other anchor',
+    );
+  }
+  if (
+    snapshot !== undefined &&
+    atRecordId === undefined &&
+    beforeRecordId === undefined
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Transcript snapshot requires a record anchor',
+    );
+  }
+  const limit = params['limit'];
+  if (
+    limit !== undefined &&
+    (!Number.isSafeInteger(limit) ||
+      (limit as number) < 1 ||
+      (limit as number) > SESSION_TRANSCRIPT_MAX_LIMIT)
+  ) {
+    throw new RequestError(-32602, 'Invalid transcript limit', {
+      errorKind: 'invalid_transcript_limit',
+    });
+  }
+  const flushOnly = params['flushOnly'];
+  if (flushOnly !== undefined && typeof flushOnly !== 'boolean') {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid transcript flushOnly flag',
+    );
+  }
+  const cwd =
+    typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
+      ? params['cwd'].trim()
+      : undefined;
+
+  return {
+    sessionId,
+    ...(typeof cursor === 'string' ? { cursor } : {}),
+    ...(typeof atRecordId === 'string' ? { atRecordId } : {}),
+    ...(typeof snapshot === 'string' ? { snapshot } : {}),
+    ...(typeof beforeRecordId === 'string' ? { beforeRecordId } : {}),
+    ...(direction === 'backward' ? { direction } : {}),
+    ...(typeof limit === 'number' ? { limit } : {}),
+    flushOnly: flushOnly === true,
+    ...(cwd !== undefined ? { cwd } : {}),
+  };
+}
+
+function selectForwardSlice(
+  records: readonly ProjectedChatRecord[],
+  startIndex: number,
+  limit: number,
+  maxBytes: number,
+): { readonly start: number; readonly end: number } {
+  const maxEnd = Math.min(records.length, startIndex + limit);
+  let end = startIndex;
+  let bytes = 0;
+  while (end < maxEnd) {
+    const recBytes = Buffer.byteLength(JSON.stringify(records[end]), 'utf8');
+    if (end > startIndex && bytes + recBytes > maxBytes) break;
+    bytes += recBytes;
+    end += 1;
+  }
+  return { start: startIndex, end };
+}
+
+function selectBackwardSlice(
+  records: readonly ProjectedChatRecord[],
+  endExclusive: number,
+  limit: number,
+  maxBytes: number,
+): { readonly start: number; readonly end: number } {
+  const minStart = Math.max(0, endExclusive - limit);
+  let start = endExclusive;
+  let bytes = 0;
+  while (start > minStart) {
+    const candidate = start - 1;
+    const recBytes = Buffer.byteLength(
+      JSON.stringify(records[candidate]),
+      'utf8',
+    );
+    if (start < endExclusive && bytes + recBytes > maxBytes) break;
+    bytes += recBytes;
+    start = candidate;
+  }
+  // Keep a leading tool_result attached to its preceding assistant tool_call
+  // when doing so stays within a modest expansion budget.
+  while (start > 0 && records[start]?.type === 'tool_result') {
+    start -= 1;
+  }
+  return { start, end: endExclusive };
+}
+
+export async function handleSessionTranscript(
+  params: Record<string, unknown>,
+  host: SessionDataHost,
+  secret: Buffer,
+): Promise<Record<string, unknown>> {
+  const parsed = parseSessionTranscriptParams(params);
+  const { sessionId } = parsed;
+
+  if (parsed.flushOnly) {
+    if (host.isLive(sessionId)) {
+      await host.persistSessionCheckpoint(sessionId);
+    }
+    return { v: STATUS_SCHEMA_VERSION, sessionId, events: [], hasMore: false };
+  }
+
+  let decodedCursor: CursorTokenPayload | undefined;
+  if (parsed.cursor !== undefined) {
+    const token = decodeSignedToken(parsed.cursor, secret);
+    if (!token || token.k !== 'cursor' || token.s !== sessionId) {
+      throw invalidCursorError('Invalid transcript cursor');
+    }
+    decodedCursor = token;
+  }
+
+  let decodedSnapshot: SnapshotTokenPayload | undefined;
+  if (parsed.snapshot !== undefined) {
+    const token = decodeSignedToken(parsed.snapshot, secret);
+    if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
+      throw invalidCursorError('Invalid transcript snapshot');
+    }
+    decodedSnapshot = token;
+  }
+
+  const activePromptBeforeRead = host.hasActivePrompt(sessionId);
+  const loaded = await loadProjectedTranscript(sessionId, parsed.cwd, host, {
+    flushLive:
+      parsed.direction === 'backward' ||
+      (parsed.cursor === undefined && parsed.snapshot === undefined),
+  });
+  if (!loaded) {
+    if (parsed.cursor !== undefined || parsed.snapshot !== undefined) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    throw RequestError.resourceNotFound(`session:${sessionId}`);
+  }
+
+  if (decodedCursor && decodedCursor.g !== loaded.snapshotSignature) {
+    throw snapshotUnavailableError(sessionId);
+  }
+  if (decodedSnapshot && decodedSnapshot.g !== loaded.snapshotSignature) {
+    throw snapshotUnavailableError(sessionId);
+  }
+
+  const records = loaded.projected.records;
+  const limit = parsed.limit ?? SESSION_TRANSCRIPT_DEFAULT_LIMIT;
+
+  let slice: { readonly start: number; readonly end: number };
+  let nextDirection: 'forward' | 'backward' = 'forward';
+  let targetRecordId: string | undefined;
+  let hasOlder: boolean | undefined;
+
+  if (decodedCursor) {
+    if (decodedCursor.i > records.length) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    if (decodedCursor.d === 'backward') {
+      slice = selectBackwardSlice(
+        records,
+        decodedCursor.i,
+        limit,
+        SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+      );
+      nextDirection = 'backward';
+    } else {
+      slice = selectForwardSlice(
+        records,
+        decodedCursor.i,
+        limit,
+        SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+      );
+      nextDirection = 'forward';
+    }
+  } else if (parsed.atRecordId !== undefined) {
+    const anchorIndex = records.findIndex(
+      (record) => record.uuid === parsed.atRecordId,
+    );
+    if (anchorIndex < 0) {
+      throw invalidTurnAnchorError(
+        `Transcript anchor not found: ${parsed.atRecordId}`,
+      );
+    }
+    slice = selectForwardSlice(
+      records,
+      anchorIndex,
+      limit,
+      SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+    );
+    nextDirection = 'forward';
+    targetRecordId = parsed.atRecordId;
+    hasOlder = anchorIndex > 0;
+  } else if (parsed.beforeRecordId !== undefined) {
+    const anchorIndex = records.findIndex(
+      (record) => record.uuid === parsed.beforeRecordId,
+    );
+    if (anchorIndex < 0) {
+      throw invalidTurnAnchorError(
+        `Transcript boundary not found: ${parsed.beforeRecordId}`,
+      );
+    }
+    slice = selectBackwardSlice(
+      records,
+      anchorIndex,
+      limit,
+      SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+    );
+    nextDirection = 'backward';
+  } else if (parsed.direction === 'backward') {
+    slice = selectBackwardSlice(
+      records,
+      records.length,
+      limit,
+      SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+    );
+    nextDirection = 'backward';
+  } else {
+    slice = selectForwardSlice(
+      records,
+      0,
+      limit,
+      SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+    );
+    nextDirection = 'forward';
+  }
+
+  const pageRecords = records.slice(slice.start, slice.end);
+  const hasMore =
+    nextDirection === 'backward' ? slice.start > 0 : slice.end < records.length;
+  const finalizeDangling =
+    !activePromptBeforeRead &&
+    !host.hasActivePrompt(sessionId) &&
+    (nextDirection === 'backward' || !hasMore);
+
+  const updates = projectRecordsToSessionUpdates(pageRecords, {
+    finalizeDangling,
+  });
+
+  const nextCursor = hasMore
+    ? encodeSignedToken(
+        {
+          v: 1,
+          k: 'cursor',
+          s: sessionId,
+          g: loaded.snapshotSignature,
+          d: nextDirection,
+          i: nextDirection === 'backward' ? slice.start : slice.end,
+        },
+        secret,
+      )
+    : undefined;
+
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    sessionId,
+    events: updates.map((update) => ({
+      v: STATUS_SCHEMA_VERSION,
+      type: 'session_update',
+      data: update,
+    })),
+    ...(nextCursor !== undefined ? { nextCursor } : {}),
+    hasMore,
+    startTime: loaded.startTime,
+    lastUpdated: loaded.lastUpdated,
+    ...(loaded.projected.complete
+      ? {}
+      : { partial: true, replayError: 'Transcript file ended unexpectedly' }),
+    ...(targetRecordId !== undefined ? { targetRecordId } : {}),
+    ...(hasOlder !== undefined ? { hasOlder } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. qwen/status/session/turn_index
+// ---------------------------------------------------------------------------
+
+export interface SessionTurnIndexEntry {
+  readonly ordinal: number;
+  readonly turnId: string;
+  readonly kind: 'prompt';
+  readonly promptId?: string;
+  readonly timestamp?: string;
+  readonly label: string;
+  readonly detail?: string;
+}
+
+function summarizeParts(parts: readonly ProjectedPart[] | undefined): string {
+  if (!parts) return '';
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (!part.thought && typeof part.text === 'string') {
+      const trimmed = part.text.trim();
+      if (trimmed) texts.push(trimmed);
+    }
+  }
+  const joined = texts.join(' ').replace(/\s+/g, ' ').trim();
+  if (joined.length <= TURN_PREVIEW_MAX_CHARS) return joined;
+  return `${joined.slice(0, TURN_PREVIEW_MAX_CHARS - 1)}…`;
+}
+
+export function extractTurnIndexEntries(
+  records: readonly ProjectedChatRecord[],
+): SessionTurnIndexEntry[] {
+  const turns: Array<{
+    turnId: string;
+    promptId?: string;
+    timestamp?: string;
+    label: string;
+    detail?: string;
+  }> = [];
+
+  for (const record of records) {
+    if (record.type === 'user') {
+      const text = summarizeParts(record.message?.parts);
+      const hasImage = (record.message?.parts ?? []).some(
+        (part) => part.inlineData !== undefined,
+      );
+      const label = text || (hasImage ? '[Image]' : '');
+      const promptId = record.daemonPromptId ?? record.uuid;
+      turns.push({
+        turnId: record.uuid,
+        ...(promptId ? { promptId } : {}),
+        ...(record.timestamp ? { timestamp: record.timestamp } : {}),
+        label,
+      });
+      continue;
+    }
+
+    if (record.type === 'assistant' && turns.length > 0) {
+      const detail = summarizeParts(record.message?.parts);
+      if (detail) {
+        turns[turns.length - 1]!.detail = detail;
+      }
+    }
+  }
+
+  return turns.map((turn, ordinal) => ({
+    ordinal,
+    turnId: turn.turnId,
+    kind: 'prompt' as const,
+    ...(turn.promptId ? { promptId: turn.promptId } : {}),
+    ...(turn.timestamp ? { timestamp: turn.timestamp } : {}),
+    label: turn.label,
+    ...(turn.detail ? { detail: turn.detail } : {}),
+  }));
+}
+
+export async function handleSessionTurnIndex(
+  params: Record<string, unknown>,
+  host: SessionDataHost,
+  secret: Buffer,
+): Promise<Record<string, unknown>> {
+  const rawSessionId = params['sessionId'];
+  if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  const sessionId = normalizeSessionId(rawSessionId);
+
+  const rawSnapshot = params['snapshot'];
+  if (
+    rawSnapshot !== undefined &&
+    (typeof rawSnapshot !== 'string' || rawSnapshot.length === 0)
+  ) {
+    throw invalidCursorError('Invalid transcript snapshot');
+  }
+  const rawStart = params['start'];
+  if (
+    rawStart !== undefined &&
+    (!Number.isSafeInteger(rawStart) ||
+      (rawStart as number) < 0 ||
+      rawSnapshot === undefined)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invalid transcript turn index start',
+    );
+  }
+  const rawLimit = params['limit'];
+  if (
+    rawLimit !== undefined &&
+    (!Number.isSafeInteger(rawLimit) ||
+      (rawLimit as number) < 1 ||
+      (rawLimit as number) > SESSION_TRANSCRIPT_MAX_LIMIT)
+  ) {
+    throw new RequestError(-32602, 'Invalid transcript limit', {
+      errorKind: 'invalid_transcript_limit',
+    });
+  }
+  const cwd =
+    typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
+      ? params['cwd'].trim()
+      : undefined;
+
+  let decodedSnapshot: SnapshotTokenPayload | undefined;
+  if (rawSnapshot !== undefined) {
+    const token = decodeSignedToken(rawSnapshot, secret);
+    if (!token || token.k !== 'snapshot' || token.s !== sessionId) {
+      throw invalidCursorError('Invalid transcript snapshot');
+    }
+    decodedSnapshot = token;
+  }
+
+  const loaded = await loadProjectedTranscript(sessionId, cwd, host, {
+    flushLive: rawSnapshot === undefined,
+  });
+  if (!loaded) {
+    if (rawSnapshot !== undefined) {
+      throw snapshotUnavailableError(sessionId);
+    }
+    throw RequestError.resourceNotFound(`session:${sessionId}`);
+  }
+
+  if (decodedSnapshot && decodedSnapshot.g !== loaded.snapshotSignature) {
+    throw snapshotUnavailableError(sessionId);
+  }
+
+  const allTurns = extractTurnIndexEntries(loaded.projected.records);
+  const limit =
+    typeof rawLimit === 'number' ? rawLimit : SESSION_TRANSCRIPT_DEFAULT_LIMIT;
+  // Match legacy SessionTranscriptReader.readTurnIndexPage: omitting `start`
+  // returns the trailing window of newest turns.
+  const start =
+    typeof rawStart === 'number'
+      ? rawStart
+      : Math.max(0, allTurns.length - Math.min(limit, allTurns.length));
+  if (start > allTurns.length) {
+    throw invalidCursorError('Invalid transcript turn index start');
+  }
+  const turns = allTurns.slice(start, start + limit);
+  const snapshot =
+    rawSnapshot ??
+    encodeSignedToken(
+      {
+        v: 1,
+        k: 'snapshot',
+        s: sessionId,
+        g: loaded.snapshotSignature,
+      },
+      secret,
+    );
+
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    sessionId,
+    snapshot,
+    totalTurns: allTurns.length,
+    start,
+    turns,
+    startTime: loaded.startTime,
+    lastUpdated: loaded.lastUpdated,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. qwen/status/session/rewind_snapshots
+// ---------------------------------------------------------------------------
+
+function extractLiveUserPromptIndices(
+  messages: readonly unknown[],
+): Map<string, number> {
+  const indexByMessageId = new Map<string, number>();
+  let turnIndex = 0;
+  for (const raw of messages) {
+    if (!isPlainObject(raw) || raw['type'] !== 'user') continue;
+    if (raw['isMeta'] === true || raw['isCompactSummary'] === true) continue;
+    const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
+    if (!inner || !hasVisibleUserContent(inner['content'])) continue;
+    const uuid = nonEmptyString(raw['uuid']);
+    if (uuid && !indexByMessageId.has(uuid)) {
+      indexByMessageId.set(uuid, turnIndex);
+    }
+    turnIndex += 1;
+  }
+  return indexByMessageId;
+}
+
+export async function handleSessionRewindSnapshots(
+  params: Record<string, unknown>,
+  host: SessionDataHost,
+): Promise<Record<string, unknown>> {
+  const rawSessionId = params['sessionId'];
+  if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  const sessionId = normalizeSessionId(rawSessionId);
+  if (!host.isLive(sessionId)) {
+    throw RequestError.invalidParams(
+      undefined,
+      `Session not found for id: ${sessionId}`,
+    );
+  }
+
+  const fileHistory = host.getFileHistoryManager(sessionId);
+  if (!fileHistory) {
+    return { snapshots: [] };
+  }
+
+  const rawSnapshots = fileHistory.getSnapshots();
+  if (rawSnapshots.length === 0) {
+    return { snapshots: [] };
+  }
+
+  const userTurnIndexById = extractLiveUserPromptIndices(
+    host.getLiveMessages(sessionId),
+  );
+
+  // Deduplicate by messageId keeping the latest snapshot (matches
+  // FileHistoryManager.getDiffStats's `findLast` semantics) while preserving
+  // chronological order.
+  const latestByMessageId = new Map<
+    string,
+    { readonly messageId: string; readonly timestamp: Date }
+  >();
+  for (const snapshot of rawSnapshots) {
+    if (!snapshot.messageId) continue;
+    if (
+      userTurnIndexById.size > 0 &&
+      !userTurnIndexById.has(snapshot.messageId)
+    ) {
+      continue;
+    }
+    latestByMessageId.set(snapshot.messageId, snapshot);
+  }
+
+  const ordered = [...latestByMessageId.values()];
+  const snapshots = await Promise.all(
+    ordered.map(async (snapshot, idx) => {
+      let stats:
+        | { filesChanged: string[]; insertions: number; deletions: number }
+        | undefined;
+      try {
+        stats = await fileHistory.getDiffStats(snapshot.messageId);
+      } catch {
+        stats = undefined;
+      }
+      const turnIndex = userTurnIndexById.get(snapshot.messageId) ?? idx;
+      const timestamp =
+        snapshot.timestamp instanceof Date &&
+        Number.isFinite(snapshot.timestamp.getTime())
+          ? snapshot.timestamp.toISOString()
+          : new Date(0).toISOString();
+      return {
+        promptId: snapshot.messageId,
+        daemonPromptId: snapshot.messageId,
+        turnIndex,
+        timestamp,
+        diffStats: {
+          filesChanged: stats?.filesChanged?.length ?? 0,
+          insertions: stats?.insertions ?? 0,
+          deletions: stats?.deletions ?? 0,
+        },
+      };
+    }),
+  );
+
+  return { snapshots };
+}
+
+// ---------------------------------------------------------------------------
+// 4. qwen/status/session/stats
+// ---------------------------------------------------------------------------
+
+interface MutableModelStats {
+  api: {
+    totalRequests: number;
+    totalErrors: number;
+    totalLatencyMs: number;
+  };
+  tokens: {
+    prompt: number;
+    candidates: number;
+    total: number;
+    cached: number;
+    thoughts: number;
+  };
+}
+
+interface MutableToolStats {
+  count: number;
+  success: number;
+  fail: number;
+  durationMs: number;
+  decisions: {
+    accept: number;
+    reject: number;
+    modify: number;
+    auto_accept: number;
+  };
+}
+
+interface MutableSkillStats {
+  count: number;
+  success: number;
+  fail: number;
+}
+
+function defineOwnProp<T>(
+  record: Record<string, T>,
+  key: string,
+  value: T,
+): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function getOrCreateOwn<T>(
+  record: Record<string, T>,
+  key: string,
+  factory: () => T,
+): T {
+  if (!Object.hasOwn(record, key)) {
+    defineOwnProp(record, key, factory());
+  }
+  return record[key]!;
+}
+
+function countStructuredPatchLines(value: unknown): {
+  added: number;
+  removed: number;
+} {
+  let added = 0;
+  let removed = 0;
+  const items = Array.isArray(value) ? value : [value];
+  for (const item of items) {
+    if (!isPlainObject(item)) continue;
+    const patch = item['structuredPatch'];
+    if (!Array.isArray(patch)) continue;
+    for (const hunk of patch) {
+      if (!isPlainObject(hunk) || !Array.isArray(hunk['lines'])) continue;
+      for (const line of hunk['lines']) {
+        if (typeof line !== 'string') continue;
+        if (line.startsWith('+') && !line.startsWith('+++')) {
+          added += 1;
+        } else if (line.startsWith('-') && !line.startsWith('---')) {
+          removed += 1;
+        }
+      }
+    }
+  }
+  return { added, removed };
+}
+
+export function buildSessionStatsFromMessages(params: {
+  readonly sessionId: string;
+  readonly workspaceCwd: string;
+  readonly messages: readonly unknown[];
+  readonly runtimeStats: SessionRuntimeStatsSnapshot;
+  readonly now?: number;
+}): Record<string, unknown> {
+  const now = params.now ?? Date.now();
+  const models: Record<string, MutableModelStats> = {};
+  const toolsByName: Record<string, MutableToolStats> = {};
+  const skillsByName: Record<string, MutableSkillStats> = {};
+
+  let promptCount = 0;
+  let totalToolCalls = 0;
+  let totalToolSuccess = 0;
+  let totalToolFail = 0;
+  let totalSkillCalls = 0;
+  let totalSkillSuccess = 0;
+  let totalSkillFail = 0;
+  let totalLinesAdded = 0;
+  let totalLinesRemoved = 0;
+  let earliestTimestampMs: number | undefined;
+
+  // Deduplicate per-block assistant messages sharing the same provider response
+  // id so multi-block replies (thinking + text + tool_use) count once.
+  const assistantUsageByResponseId = new Map<
+    string,
+    {
+      model: string;
+      isError: boolean;
+      prompt: number;
+      candidates: number;
+      cached: number;
+      thoughts: number;
+      total: number;
+    }
+  >();
+  const pendingTools = new Map<
+    string,
+    { readonly toolName: string; readonly skillName?: string }
+  >();
+
+  for (let i = 0; i < params.messages.length; i++) {
+    const raw = params.messages[i];
+    if (!isPlainObject(raw)) continue;
+
+    const ts = toEpochMs(nonEmptyString(raw['timestamp']));
+    if (
+      ts !== undefined &&
+      (earliestTimestampMs === undefined || ts < earliestTimestampMs)
+    ) {
+      earliestTimestampMs = ts;
+    }
+
+    if (raw['type'] === 'user') {
+      const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
+      const content = inner?.['content'];
+      if (
+        raw['isMeta'] !== true &&
+        raw['isCompactSummary'] !== true &&
+        hasVisibleUserContent(content)
+      ) {
+        promptCount += 1;
+      }
+
+      const patchDelta = countStructuredPatchLines(raw['toolUseResult']);
+      totalLinesAdded += patchDelta.added;
+      totalLinesRemoved += patchDelta.removed;
+
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (!isPlainObject(block) || block['type'] !== 'tool_result') {
+            continue;
+          }
+          const callId = nonEmptyString(block['tool_use_id']);
+          if (!callId) continue;
+          const pending = pendingTools.get(callId);
+          if (!pending) continue;
+          pendingTools.delete(callId);
+
+          const isError = block['is_error'] === true;
+          const toolEntry = toolsByName[pending.toolName];
+          if (toolEntry) {
+            if (isError) {
+              totalToolFail += 1;
+              toolEntry.fail += 1;
+            } else {
+              totalToolSuccess += 1;
+              toolEntry.success += 1;
+            }
+          }
+          if (pending.skillName) {
+            const skillEntry = skillsByName[pending.skillName];
+            if (skillEntry) {
+              if (isError) {
+                totalSkillFail += 1;
+                skillEntry.fail += 1;
+              } else {
+                totalSkillSuccess += 1;
+                skillEntry.success += 1;
+              }
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (raw['type'] === 'assistant') {
+      const inner = isPlainObject(raw['message']) ? raw['message'] : undefined;
+      if (!inner) continue;
+      const model = nonEmptyString(inner['model']) ?? 'unknown';
+      const responseKey =
+        nonEmptyString(inner['id']) ??
+        nonEmptyString(raw['uuid']) ??
+        `assistant:${i}`;
+
+      const usage = isPlainObject(inner['usage']) ? inner['usage'] : undefined;
+      const inputTokens = finiteNonNegative(usage?.['input_tokens']) ?? 0;
+      const outputTokens = finiteNonNegative(usage?.['output_tokens']) ?? 0;
+      const cachedTokens =
+        finiteNonNegative(usage?.['cache_read_input_tokens']) ?? 0;
+      const thoughtsTokens = finiteNonNegative(usage?.['thinking_tokens']) ?? 0;
+      const totalTokens =
+        finiteNonNegative(usage?.['total_tokens']) ??
+        inputTokens + outputTokens + thoughtsTokens;
+
+      const existing = assistantUsageByResponseId.get(responseKey);
+      if (!existing) {
+        assistantUsageByResponseId.set(responseKey, {
+          model,
+          isError: raw['isApiErrorMessage'] === true,
+          prompt: inputTokens,
+          candidates: outputTokens,
+          cached: cachedTokens,
+          thoughts: thoughtsTokens,
+          total: totalTokens,
+        });
+      } else {
+        existing.isError =
+          existing.isError || raw['isApiErrorMessage'] === true;
+        existing.prompt = Math.max(existing.prompt, inputTokens);
+        existing.candidates = Math.max(existing.candidates, outputTokens);
+        existing.cached = Math.max(existing.cached, cachedTokens);
+        existing.thoughts = Math.max(existing.thoughts, thoughtsTokens);
+        existing.total = Math.max(existing.total, totalTokens);
+      }
+
+      const content = inner['content'];
+      if (Array.isArray(content)) {
+        for (const block of content) {
+          if (!isPlainObject(block) || block['type'] !== 'tool_use') continue;
+          const callId = nonEmptyString(block['id']);
+          const toolName = nonEmptyString(block['name']);
+          if (!toolName) continue;
+
+          totalToolCalls += 1;
+          const toolEntry = getOrCreateOwn(toolsByName, toolName, () => ({
+            count: 0,
+            success: 0,
+            fail: 0,
+            durationMs: 0,
+            decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 0 },
+          }));
+          toolEntry.count += 1;
+
+          let skillName: string | undefined;
+          if (toolName === SKILL_TOOL_NAME && isPlainObject(block['input'])) {
+            skillName =
+              nonEmptyString(block['input']['skill']) ??
+              nonEmptyString(block['input']['name']);
+            if (skillName) {
+              totalSkillCalls += 1;
+              const skillEntry = getOrCreateOwn(
+                skillsByName,
+                skillName,
+                () => ({ count: 0, success: 0, fail: 0 }),
+              );
+              skillEntry.count += 1;
+            }
+          }
+
+          if (callId) {
+            pendingTools.set(callId, {
+              toolName,
+              ...(skillName ? { skillName } : {}),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const entry of assistantUsageByResponseId.values()) {
+    const m = getOrCreateOwn(models, entry.model, () => ({
+      api: { totalRequests: 0, totalErrors: 0, totalLatencyMs: 0 },
+      tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
+    }));
+    m.api.totalRequests += 1;
+    if (entry.isError) m.api.totalErrors += 1;
+    m.tokens.prompt += entry.prompt;
+    m.tokens.candidates += entry.candidates;
+    m.tokens.cached += entry.cached;
+    m.tokens.thoughts += entry.thoughts;
+    m.tokens.total += entry.total;
+  }
+
+  for (const [model, latencyMs] of params.runtimeStats.apiLatencyMsByModel) {
+    if (Object.hasOwn(models, model)) {
+      models[model]!.api.totalLatencyMs += latencyMs;
+    }
+  }
+  for (const [model, errCount] of params.runtimeStats.apiErrorsByModel) {
+    if (Object.hasOwn(models, model)) {
+      models[model]!.api.totalErrors = Math.max(
+        models[model]!.api.totalErrors,
+        errCount,
+      );
+    } else if (errCount > 0) {
+      defineOwnProp(models, model, {
+        api: {
+          totalRequests: errCount,
+          totalErrors: errCount,
+          totalLatencyMs:
+            params.runtimeStats.apiLatencyMsByModel.get(model) ?? 0,
+        },
+        tokens: { prompt: 0, candidates: 0, total: 0, cached: 0, thoughts: 0 },
+      });
+    }
+  }
+
+  let totalToolDurationMs = 0;
+  for (const [toolName, durationMs] of params.runtimeStats
+    .toolDurationMsByName) {
+    if (Object.hasOwn(toolsByName, toolName)) {
+      toolsByName[toolName]!.durationMs += durationMs;
+      totalToolDurationMs += durationMs;
+    }
+  }
+
+  const sessionStartTimeMs =
+    params.runtimeStats.sessionStartTimeMs ?? earliestTimestampMs ?? now;
+
+  return {
+    v: STATUS_SCHEMA_VERSION,
+    sessionId: params.sessionId,
+    workspaceCwd: params.workspaceCwd,
+    sessionStartTimeMs,
+    durationMs: Math.max(0, now - sessionStartTimeMs),
+    promptCount,
+    models,
+    sources: [],
+    tools: {
+      totalCalls: totalToolCalls,
+      totalSuccess: totalToolSuccess,
+      totalFail: totalToolFail,
+      totalDurationMs: totalToolDurationMs,
+      byName: toolsByName,
+    },
+    files: {
+      totalLinesAdded,
+      totalLinesRemoved,
+    },
+    skills: {
+      totalCalls: totalSkillCalls,
+      totalSuccess: totalSkillSuccess,
+      totalFail: totalSkillFail,
+      byName: skillsByName,
+    },
+  };
+}
+
+export function handleSessionStats(
+  params: Record<string, unknown>,
+  host: SessionDataHost,
+): Record<string, unknown> {
+  const rawSessionId = params['sessionId'];
+  if (typeof rawSessionId !== 'string' || rawSessionId.length === 0) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  const sessionId = normalizeSessionId(rawSessionId);
+  if (!host.isLive(sessionId)) {
+    throw RequestError.invalidParams(
+      undefined,
+      `Session not found: ${sessionId}`,
+    );
+  }
+
+  const workspaceCwd =
+    host.getSessionWorkspaceCwd(sessionId) ?? host.getDefaultWorkspaceCwd();
+  return buildSessionStatsFromMessages({
+    sessionId,
+    workspaceCwd,
+    messages: host.getLiveMessages(sessionId),
+    runtimeStats: host.getSessionRuntimeStats(sessionId),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 5. qwen/session/loadUpdates
+// ---------------------------------------------------------------------------
+
+export async function handleSessionLoadUpdates(
+  params: Record<string, unknown>,
+  host: SessionDataHost,
+): Promise<Record<string, unknown>> {
+  const rawSessionId = params['sessionId'];
+  if (typeof rawSessionId !== 'string' || !SESSION_ID_RE.test(rawSessionId)) {
+    throw RequestError.invalidParams(undefined, 'Invalid or missing sessionId');
+  }
+  const sessionId = normalizeSessionId(rawSessionId);
+  const cwd =
+    typeof params['cwd'] === 'string' && params['cwd'].trim().length > 0
+      ? params['cwd'].trim()
+      : undefined;
+
+  const activePromptBeforeRead = host.hasActivePrompt(sessionId);
+  const loaded = await loadProjectedTranscript(sessionId, cwd, host, {
+    flushLive: true,
+  });
+  if (!loaded || loaded.projected.records.length === 0) {
+    return { updates: [] };
+  }
+
+  const finalizeDangling =
+    !activePromptBeforeRead && !host.hasActivePrompt(sessionId);
+  const updates = projectRecordsToSessionUpdates(loaded.projected.records, {
+    finalizeDangling,
+  });
+
+  return {
+    updates,
+    startTime: loaded.startTime,
+    lastUpdated: loaded.lastUpdated,
+    ...(loaded.projected.complete
+      ? {}
+      : { partial: true, replayError: 'Transcript file ended unexpectedly' }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Factory
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates the Class-E session data ext handlers wired into `QwenAcpServer`.
+ * `qwen/status/session/message_groups` is intentionally omitted so it continues
+ * returning JSON-RPC `-32601` (Method not found).
+ */
+export function createSessionDataHandlers(
+  host: SessionDataHost,
+): Array<[string, SessionDataExtHandler]> {
+  const secret = host.tokenSecret ?? randomBytes(32);
+  return [
+    [
+      SERVE_STATUS_EXT_METHODS.sessionTranscript,
+      (params) => handleSessionTranscript(params, host, secret),
+    ],
+    [
+      SERVE_STATUS_EXT_METHODS.sessionTurnIndex,
+      (params) => handleSessionTurnIndex(params, host, secret),
+    ],
+    [
+      SERVE_STATUS_EXT_METHODS.sessionRewindSnapshots,
+      (params) => handleSessionRewindSnapshots(params, host),
+    ],
+    [
+      SERVE_STATUS_EXT_METHODS.sessionStats,
+      (params) => handleSessionStats(params, host),
+    ],
+    [
+      SESSION_LOAD_UPDATES_METHOD,
+      (params) => handleSessionLoadUpdates(params, host),
+    ],
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Utilities
+// ---------------------------------------------------------------------------
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function finiteNonNegative(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function addMapCount(
+  map: Map<string, number>,
+  key: string,
+  delta: number,
+): void {
+  map.set(key, (map.get(key) ?? 0) + delta);
+}
+
+function hasVisibleUserContent(content: unknown): boolean {
+  if (typeof content === 'string') return content.length > 0;
+  if (!Array.isArray(content)) return false;
+  for (const block of content) {
+    if (typeof block === 'string' && block.length > 0) return true;
+    if (!isPlainObject(block)) continue;
+    if (
+      block['type'] === 'text' &&
+      typeof block['text'] === 'string' &&
+      block['text'].length > 0
+    ) {
+      return true;
+    }
+    if (block['type'] === 'image' && isPlainObject(block['source'])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function invalidCursorError(message: string): RequestError {
+  return new RequestError(-32602, message, {
+    errorKind: 'invalid_transcript_cursor',
+  });
+}
+
+function invalidTurnAnchorError(message: string): RequestError {
+  return new RequestError(-32602, message, {
+    errorKind: 'invalid_turn_anchor',
+  });
+}
+
+function snapshotUnavailableError(sessionId: string): RequestError {
+  return new RequestError(
+    -32010,
+    `Transcript snapshot is unavailable for session ${sessionId}`,
+    {
+      errorKind: 'transcript_snapshot_unavailable',
+      sessionId,
+    },
+  );
+}

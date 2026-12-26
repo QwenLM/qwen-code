@@ -681,6 +681,166 @@ it('serves workspace status endpoints (mcp, skills, tools, providers, hooks, ext
   await stop();
 });
 
+it('serves Class-E session data endpoints (transcript, turn-index, rewind snapshots, stats)', async () => {
+  const sandbox = await newSandbox();
+  const targetFile = path.join(sandbox.project, 'note.txt');
+  await fs.writeFile(targetFile, 'hello\n');
+  const fake = await startFakeModel([
+    toolCall('Edit', {
+      file_path: targetFile,
+      old_string: 'hello',
+      new_string: 'hello world',
+    }),
+    reply('Updated note.txt'),
+    reply('Second turn complete'),
+  ]);
+  onTestFinished(() => fake.close());
+  await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+  const { url, stop } = await startServe(sandbox, []);
+
+  const created = await createSession(url);
+  expect(created.status).toBe(200);
+  const { clientId } = (await created.json()) as { clientId: string };
+
+  const modeRes = await fetch(`${url}/session/${ID}/approval-mode`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({ mode: 'yolo' }),
+  });
+  expect(modeRes.ok).toBe(true);
+
+  const abort = new AbortController();
+  onTestFinished(() => abort.abort());
+  const eventsRes = await fetch(`${url}/session/${ID}/events`, {
+    signal: abort.signal,
+    headers: { accept: 'text/event-stream' },
+  });
+  let stream = '';
+  void (async () => {
+    const decoder = new TextDecoder();
+    for await (const chunk of eventsRes.body!) stream += decoder.decode(chunk);
+  })().catch(() => {});
+
+  const p1Res = await fetch(`${url}/session/${ID}/prompt`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({ prompt: [{ type: 'text', text: 'Edit note.txt' }] }),
+  });
+  expect(p1Res.status).toBe(202);
+  const p1 = (await p1Res.json()) as { promptId: string };
+  await until('first turn settled', () =>
+    stream.includes('Updated note.txt') && stream.includes('end_turn')
+      ? true
+      : undefined,
+  );
+
+  const p2Res = await fetch(`${url}/session/${ID}/prompt`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-qwen-client-id': clientId,
+    },
+    body: JSON.stringify({
+      prompt: [{ type: 'text', text: 'Follow up question' }],
+    }),
+  });
+  expect(p2Res.status).toBe(202);
+  const p2 = (await p2Res.json()) as { promptId: string };
+  await until('second turn settled', () =>
+    stream.includes('Second turn complete') ? true : undefined,
+  );
+  // Wait for the second turn's prompt_complete so runner messages and file
+  // history snapshots are finalized.
+  await until('second turn completed', () =>
+    (stream.match(/end_turn/g)?.length ?? 0) >= 2 ? true : undefined,
+  );
+
+  const [transcriptRes, turnIndexRes, snapshotsRes, statsRes] =
+    await Promise.all([
+      fetch(`${url}/session/${ID}/transcript?limit=2`),
+      fetch(`${url}/session/${ID}/turn-index?limit=1`),
+      fetch(`${url}/session/${ID}/rewind/snapshots`),
+      fetch(`${url}/session/${ID}/stats`),
+    ]);
+
+  expect(transcriptRes.status).toBe(200);
+  const transcript = (await transcriptRes.json()) as {
+    v: number;
+    sessionId: string;
+    events: Array<{ data: Record<string, unknown> }>;
+    hasMore: boolean;
+    nextCursor?: string;
+  };
+  expect(transcript.v).toBe(1);
+  expect(transcript.sessionId).toBe(ID);
+  expect(transcript.events.length).toBeGreaterThan(0);
+
+  expect(turnIndexRes.status).toBe(200);
+  const turnIndex = (await turnIndexRes.json()) as {
+    v: number;
+    totalTurns: number;
+    start: number;
+    snapshot: string;
+    turns: Array<{ promptId?: string; label: string }>;
+  };
+  expect(turnIndex.totalTurns).toBe(2);
+  expect(turnIndex.start).toBe(1);
+  expect(turnIndex.turns[0]?.promptId).toBe(p2.promptId);
+  expect(turnIndex.turns[0]?.label).toContain('Follow up question');
+
+  const turnIndexPage0 = (await (
+    await fetch(
+      `${url}/session/${ID}/turn-index?snapshot=${encodeURIComponent(turnIndex.snapshot)}&start=0&limit=1`,
+    )
+  ).json()) as { turns: Array<{ promptId?: string; label: string }> };
+  expect(turnIndexPage0.turns[0]?.promptId).toBe(p1.promptId);
+  expect(turnIndexPage0.turns[0]?.label).toContain('Edit note.txt');
+
+  expect(snapshotsRes.status).toBe(200);
+  const snapshots = (await snapshotsRes.json()) as {
+    snapshots: Array<{
+      promptId: string;
+      daemonPromptId?: string;
+      diffStats: {
+        filesChanged: number;
+        insertions: number;
+        deletions: number;
+      };
+    }>;
+  };
+  expect(snapshots.snapshots).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        promptId: p1.promptId,
+        daemonPromptId: p1.promptId,
+      }),
+    ]),
+  );
+
+  expect(statsRes.status).toBe(200);
+  const stats = (await statsRes.json()) as {
+    v: number;
+    sessionId: string;
+    promptCount: number;
+    tools: { totalCalls: number };
+  };
+  expect(stats).toMatchObject({
+    v: 1,
+    sessionId: ID,
+    promptCount: 2,
+  });
+  expect(stats.tools.totalCalls).toBeGreaterThanOrEqual(1);
+
+  abort.abort();
+  await stop();
+});
+
 it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
   const sandbox = await newSandbox();
   const settings = fakeProviderSettings('http://127.0.0.1:9/v1');
