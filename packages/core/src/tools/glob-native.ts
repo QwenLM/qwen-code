@@ -437,7 +437,6 @@ async function runRipgrepFileWalk(
     let settled = false;
     let stopped = false;
     let hitLimit = false;
-    let invalidUtf8 = false;
     let pending: Buffer = Buffer.alloc(0);
     let stderr = '';
     const matchedPaths: string[] = [];
@@ -567,10 +566,9 @@ async function runRipgrepFileWalk(
       try {
         raw = pathDecoder.decode(slice);
       } catch {
-        invalidUtf8 = true;
-        stopped = true;
-        terminateChild();
-        return false;
+        // Skip undecodable paths per entry instead of aborting the whole walk;
+        // the JS globStream fallback omits them too (lossy U+FFFD fails lstat).
+        return true;
       }
       processRawPath(raw);
       return !stopped;
@@ -623,16 +621,6 @@ async function runRipgrepFileWalk(
       }
       if (!stopped) {
         consumePending(true);
-      }
-      if (invalidUtf8) {
-        settleResolve({
-          ok: false,
-          paths: [],
-          hitLimit: false,
-          retrySingleThread: false,
-          stderr: 'ripgrep emitted a path that is not valid UTF-8',
-        });
-        return;
       }
       if (hitLimit) {
         settleResolve({
