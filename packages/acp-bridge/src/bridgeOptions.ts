@@ -364,6 +364,12 @@ export interface BridgeOptions {
    */
   sessionLifecycle?: BridgeSessionLifecycle;
   /**
+   * Optional host callback fired when a registered `clientId` loses its last
+   * reference on a session (explicit detach, teardown, or channel exit).
+   * Callback failures are swallowed so cleanup never throws.
+   */
+  onClientDetached?: (sessionId: string, clientId: string) => void;
+  /**
    * Optional diagnostic callback invoked when an ACP control-plane status/RPC
    * call settles or times out. Callback errors are ignored.
    */

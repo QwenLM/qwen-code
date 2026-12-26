@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { registerA2uiActionRoutes } from '../routes/a2ui-action.js';
 import { registerPermissionRoutes } from '../routes/permission.js';
 import { registerSessionCatalogRoutes } from '../routes/session-catalog.js';
+import { registerSessionMcpPrepareRoutes } from '../routes/session-mcp-prepare.js';
 import { registerSessionRoutes } from '../routes/session.js';
 import { registerSseEventsRoutes } from '../routes/sse-events.js';
 import { legacySessionTelemetryRoutes } from './telemetry.js';
@@ -95,6 +96,17 @@ describe('legacy session telemetry route drift guard', () => {
       mutate,
       safeBody: () => ({}),
       getMcpServers: async () => [],
+    });
+    registerSessionMcpPrepareRoutes(app, {
+      workspaceRegistry: {} as Parameters<
+        typeof registerSessionMcpPrepareRoutes
+      >[1]['workspaceRegistry'],
+      subSessionPrepare: {} as Parameters<
+        typeof registerSessionMcpPrepareRoutes
+      >[1]['subSessionPrepare'],
+      mutate,
+      safeBody: () => ({}),
+      sendBridgeError: vi.fn(),
     });
 
     const router = (app as unknown as { router: { stack: RouterLayer[] } })

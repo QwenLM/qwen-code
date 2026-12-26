@@ -756,6 +756,7 @@ export async function restoreSessionCore(options: {
   liveReplayMode: 'full' | 'summary' | undefined;
   compactedReplayMode: 'full' | 'summary' | undefined;
   clientId: string | undefined;
+  backgroundClient?: true;
   approvalMode: ApprovalMode | undefined;
   restoreSource: { sourceType?: string; sourceId?: string };
   /**
@@ -1145,6 +1146,7 @@ export async function restoreSessionCore(options: {
             : await runtime.bridge.resumeSession({
                 sessionId,
                 workspaceCwd,
+                ...(options.backgroundClient ? { backgroundClient: true } : {}),
                 ...(suppressWorktreeContextRestore
                   ? { suppressWorktreeContextRestore: true }
                   : {}),
@@ -1475,6 +1477,7 @@ export async function restoreSessionForFollowUp(options: {
     liveReplayMode: undefined,
     compactedReplayMode: undefined,
     clientId: undefined,
+    backgroundClient: true,
     approvalMode: undefined,
     restoreSource: {},
     isCancelled: () => false,

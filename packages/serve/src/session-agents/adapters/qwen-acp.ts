@@ -298,6 +298,7 @@ export function createQwenAcpAdapter(
     if (live) await bridge.closeSession(sessionId);
     const sendServer = options.sessionSend?.rotate();
     const request = {
+      backgroundClient: true as const,
       workspaceCwd,
       sessionId,
       sourceType: AGENT_SESSION_SOURCE_TYPE,

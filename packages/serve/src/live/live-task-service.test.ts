@@ -1671,6 +1671,7 @@ describe('LiveTaskService', () => {
 
     expect(result).toEqual({ threadId: 'new-task', hostId: 'local' });
     expect(harness.bridge.spawnOrAttach).toHaveBeenCalledWith({
+      backgroundClient: true,
       workspaceCwd: '/project',
       sessionScope: 'thread',
     });

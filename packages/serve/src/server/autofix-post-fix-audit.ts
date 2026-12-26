@@ -857,6 +857,7 @@ export async function runBridgeReadOnlyAuditSession(
       : undefined;
 
   const session = await runtime.bridge.spawnOrAttach({
+    backgroundClient: true,
     workspaceCwd: runtime.workspaceCwd,
     ...(startupConfig ? { startupConfig } : {}),
     sessionScope: 'thread',

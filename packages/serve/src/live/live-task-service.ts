@@ -1072,6 +1072,7 @@ export class LiveTaskService {
     prompt: string,
   ): Promise<Record<string, unknown>> {
     const session = await runtime.bridge.spawnOrAttach({
+      backgroundClient: true,
       workspaceCwd: runtime.workspaceCwd,
       sessionScope: 'thread',
     });
@@ -1156,6 +1157,7 @@ export class LiveTaskService {
       throw new SessionNotFoundError(task.bridgeSessionId);
     }
     await task.runtime.bridge.resumeSession({
+      backgroundClient: true,
       sessionId: task.bridgeSessionId,
       workspaceCwd: task.runtime.workspaceCwd,
       ...metadata,

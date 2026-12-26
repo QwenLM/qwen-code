@@ -773,6 +773,92 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     );
   });
 
+  it('attributes unqualified and qualified session runtime MCP and sub-session prepare routes (#19254)', () => {
+    const mw = daemonTelemetryMiddleware(() => '/workspace/primary');
+    for (const [method, path, route] of [
+      ['POST', '/session/sess-1/mcp/servers', 'POST /session/:id/mcp/servers'],
+      [
+        'DELETE',
+        '/session/sess-1/mcp/servers/browser',
+        'DELETE /session/:id/mcp/servers/:name',
+      ],
+      [
+        'POST',
+        '/session/sess-1/sub-session-prepare',
+        'POST /session/:id/sub-session-prepare',
+      ],
+      [
+        'DELETE',
+        '/session/sess-1/sub-session-prepare',
+        'DELETE /session/:id/sub-session-prepare',
+      ],
+      [
+        'POST',
+        '/session/sess-1/sub-session-prepare/req-1',
+        'POST /session/:id/sub-session-prepare/:requestId',
+      ],
+    ] as const) {
+      const res = mockRes(200);
+      mw(mockReq(method, path), res, vi.fn() as unknown as NextFunction);
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+        expect.not.objectContaining({ workspaceHash: expect.anything() }),
+        expect.any(Function),
+      );
+      setDaemonTelemetryWorkspace(res, '/workspace/secondary');
+      res.emit('finish');
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+        expect.objectContaining({ method, route, sessionId: 'sess-1' }),
+        expect.any(Function),
+      );
+    }
+
+    const mwQualified = daemonTelemetryMiddleware(() => '/workspace/secondary');
+    for (const [method, path, route] of [
+      [
+        'POST',
+        '/workspaces/ws-2/session/sess-2/mcp/servers',
+        'POST /workspaces/:workspace/session/:id/mcp/servers',
+      ],
+      [
+        'DELETE',
+        '/workspaces/ws-2/session/sess-2/mcp/servers/browser',
+        'DELETE /workspaces/:workspace/session/:id/mcp/servers/:name',
+      ],
+      [
+        'POST',
+        '/workspaces/ws-2/session/sess-2/sub-session-prepare',
+        'POST /workspaces/:workspace/session/:id/sub-session-prepare',
+      ],
+      [
+        'DELETE',
+        '/workspaces/ws-2/session/sess-2/sub-session-prepare',
+        'DELETE /workspaces/:workspace/session/:id/sub-session-prepare',
+      ],
+      [
+        'POST',
+        '/workspaces/ws-2/session/sess-2/sub-session-prepare/req-2',
+        'POST /workspaces/:workspace/session/:id/sub-session-prepare/:requestId',
+      ],
+    ] as const) {
+      const res = mockRes(200);
+      mwQualified(
+        mockReq(method, path),
+        res,
+        vi.fn() as unknown as NextFunction,
+      );
+      res.emit('finish');
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method,
+          route,
+          sessionId: 'sess-2',
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    }
+  });
+
   it('defers singular owner-routed workspace attribution until the handler selects a runtime', () => {
     const mw = daemonTelemetryMiddleware(() => '/workspace/primary');
 
@@ -1448,17 +1534,17 @@ describe('legacy session telemetry route catalog', () => {
   // streaming search, title suggestion, chapter titles, turn bookmarks, and
   // Generated UI state and retirement routes resolve ownership in the handler,
   // preserving two pre-resolved routes.
-  it('contains 114 unique routes with the audited 112/2 attribution split', () => {
+  it('contains 119 unique routes with the audited 117/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(114);
-    expect(new Set(keys).size).toBe(114);
+    expect(keys).toHaveLength(119);
+    expect(new Set(keys).size).toBe(119);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(112);
+    ).toHaveLength(117);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',

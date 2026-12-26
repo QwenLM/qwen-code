@@ -1635,6 +1635,7 @@ export class LiveSessionCoordinator {
     if (candidate) {
       try {
         const resumed = await runtime.bridge.resumeSession({
+          backgroundClient: true,
           sessionId: normalizeSessionIdForLookup(candidate.sessionId),
           workspaceCwd: runtime.workspaceCwd,
           ...(candidate.parentSessionId
@@ -1664,6 +1665,7 @@ export class LiveSessionCoordinator {
     }
     if (!sessionId) {
       const created = await runtime.bridge.spawnOrAttach({
+        backgroundClient: true,
         workspaceCwd: runtime.workspaceCwd,
         sessionScope: 'thread',
         sourceType: 'default',

@@ -48,6 +48,7 @@ import type { DaemonLogger } from '../daemon-logger.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
 import { MAX_SELECTOR_CHARS } from '../workspace-route-runtime.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
+import { createSubSessionPrepareCoordinator } from '../sub-session-prepare.js';
 import {
   createVirtualSubagentSessionId,
   type VirtualSubagentSessions,
@@ -336,6 +337,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
 
   async function startServer(opts: {
     runtimes: WorkspaceRuntime[];
+    subSessionPrepare?: ReturnType<typeof createSubSessionPrepareCoordinator>;
     maxSseConnections?: number;
     writerIdleTimeoutMs?: number;
     muxHeartbeatIntervalMs?: number;
@@ -355,6 +357,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     const registry = createWorkspaceRegistry(opts.runtimes);
     registerSseEventsRoutes(app, {
       bridge: registry.primary.bridge,
+      subSessionPrepare: opts.subSessionPrepare,
       workspaceRegistry: registry,
       daemonLog: opts.daemonLog,
       writerIdleTimeoutMs: opts.writerIdleTimeoutMs,
@@ -558,6 +561,51 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
           occupancyBefore.bySurface.restEvents &&
         Array.from(sessions.values()).every((s) => s.activeSubscribers === 0),
     );
+  });
+
+  it('counts only known clients for prepare and releases them on DELETE and stream close', async () => {
+    const runtime = createFakeRuntime({
+      workspaceCwd: '/work/parent',
+      workspaceId: 'ws-parent',
+      primary: true,
+      trusted: true,
+      sessions: new Map([['parent', makeSessionBus('parent')]]),
+    });
+    runtime.bridge.isKnownClientId = (_sessionId, id) => id === 'owner';
+    const subSessionPrepare = createSubSessionPrepareCoordinator();
+    const connect = vi.spyOn(subSessionPrepare, 'activeStreamConnect');
+    const disconnect = vi.spyOn(subSessionPrepare, 'activeStreamDisconnect');
+    const { baseUrl } = await startServer({
+      runtimes: [runtime],
+      subSessionPrepare,
+    });
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    const url = `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`;
+    const headers = {
+      'Content-Type': 'application/json',
+      [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+    };
+    for (const subscriptionId of ['one', 'two', 'unknown']) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          sessionId: 'parent',
+          subscriptionId,
+          clientId: subscriptionId === 'unknown' ? 'unknown' : 'owner',
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect).toHaveBeenCalledWith('/work/parent', 'parent', 'owner');
+    const removed = await fetch(`${url}/one`, { method: 'DELETE', headers });
+    expect(removed.status).toBe(200);
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    await mux.close();
+    await waitForCondition(() => disconnect.mock.calls.length === 2);
+    expect(disconnect.mock.calls).toEqual(connect.mock.calls);
   });
 
   it('enforces multi-workspace isolation and never falls back to primary runtime', async () => {
