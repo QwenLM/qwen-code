@@ -1,0 +1,630 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button } from '../../ui/button';
+import { Input } from '../../ui/input';
+import { Label } from '../../ui/label';
+import {
+  formatWorkerGatewayError,
+  useComputeNodesMessages,
+} from './compute-nodes-messages';
+import {
+  isWorkerGatewayClientError,
+  type DirectoryListEntry,
+  type DirectoryListResult,
+  type DirectoryProbeResult,
+  type WorkerGatewayNode,
+  type WorkspaceIsolationClass,
+} from './worker-gateway-client';
+
+export interface PersonalWorkerDirectoryClient {
+  listDirectory(
+    nodeId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<DirectoryListResult>;
+  probeDirectory(
+    nodeId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<DirectoryProbeResult>;
+}
+
+export interface PersonalWorkerDirectoryBrowserProps {
+  readonly node: WorkerGatewayNode;
+  readonly client: PersonalWorkerDirectoryClient;
+  readonly path: string;
+  readonly onPathChange: (nextPath: string) => void;
+  readonly isolationClass: WorkspaceIsolationClass;
+  readonly onIsolationClassChange: (next: WorkspaceIsolationClass) => void;
+  readonly disabled?: boolean;
+}
+
+interface BreadcrumbEntry {
+  readonly label: string;
+  readonly path: string;
+}
+
+function pathBasename(rawPath: string): string {
+  const trimmed = rawPath.replace(/[\\/]+$/, '');
+  if (!trimmed) return rawPath;
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
+}
+
+export function nodeSupportsDirectoryListing(node: WorkerGatewayNode): boolean {
+  return (
+    node.capabilities.length === 0 ||
+    node.capabilities.includes('files/list-dir/1')
+  );
+}
+
+export const PersonalWorkerDirectoryBrowser = React.forwardRef<
+  HTMLDivElement,
+  PersonalWorkerDirectoryBrowserProps
+>(function PersonalWorkerDirectoryBrowser(
+  {
+    node,
+    client,
+    path,
+    onPathChange,
+    isolationClass,
+    onIsolationClassChange,
+    disabled = false,
+  },
+  ref,
+) {
+  const copy = useComputeNodesMessages();
+  const [browseBusy, setBrowseBusy] = useState(false);
+  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [browseUnsupported, setBrowseUnsupported] = useState(
+    !nodeSupportsDirectoryListing(node),
+  );
+  const [currentDir, setCurrentDir] = useState<string>('');
+  const [breadcrumbs, setBreadcrumbs] = useState<readonly BreadcrumbEntry[]>(
+    [],
+  );
+  const [directories, setDirectories] = useState<readonly DirectoryListEntry[]>(
+    [],
+  );
+  const [truncated, setTruncated] = useState(false);
+
+  const [probeBusy, setProbeBusy] = useState(false);
+  const [probeState, setProbeState] = useState<{
+    readonly nodeId: string;
+    readonly path: string;
+    readonly canonicalPath?: string;
+    readonly result: DirectoryProbeResult;
+  } | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
+
+  const browseSeqRef = useRef(0);
+  const selectionSeqRef = useRef(0);
+  const browseAbortRef = useRef<AbortController | null>(null);
+  const probeSeqRef = useRef(0);
+  const probeAbortRef = useRef<AbortController | null>(null);
+  const activeNodeIdRef = useRef(node.nodeId);
+  activeNodeIdRef.current = node.nodeId;
+  const activePathRef = useRef(path.trim());
+  activePathRef.current = path.trim();
+  const onPathChangeRef = useRef(onPathChange);
+  onPathChangeRef.current = onPathChange;
+
+  const cancelBrowse = useCallback(() => {
+    browseSeqRef.current += 1;
+    browseAbortRef.current?.abort();
+    browseAbortRef.current = null;
+    setBrowseBusy(false);
+  }, []);
+
+  const cancelProbe = useCallback(() => {
+    probeSeqRef.current += 1;
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbeBusy(false);
+    setProbeState(null);
+    setProbeError(null);
+  }, []);
+
+  useEffect(
+    () => () => {
+      browseSeqRef.current += 1;
+      browseAbortRef.current?.abort();
+      probeSeqRef.current += 1;
+      probeAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  const loadDirectory = useCallback(
+    async (
+      targetPath: string,
+      nextTrail: readonly BreadcrumbEntry[],
+      syncSelection: boolean,
+    ) => {
+      const cleanPath = targetPath.trim();
+      if (!cleanPath || !node.online || node.status !== 'ACTIVE') return;
+      const requestNodeId = node.nodeId;
+      const seq = (browseSeqRef.current += 1);
+      const selectionSeq = selectionSeqRef.current;
+      browseAbortRef.current?.abort();
+      const controller = new AbortController();
+      browseAbortRef.current = controller;
+      setBrowseBusy(true);
+      setBrowseError(null);
+      try {
+        const result = await client.listDirectory(
+          requestNodeId,
+          cleanPath,
+          controller.signal,
+        );
+        if (
+          controller.signal.aborted ||
+          seq !== browseSeqRef.current ||
+          activeNodeIdRef.current !== requestNodeId
+        ) {
+          return;
+        }
+        if (!result.exists || !result.isDirectory || !result.allowed) {
+          const reason =
+            result.reason ||
+            (!result.exists
+              ? 'not_found'
+              : !result.isDirectory
+                ? 'not_a_directory'
+                : 'local_policy_denied');
+          setDirectories([]);
+          setTruncated(false);
+          setBrowseError(copy.workspaceProbeBlocked(reason));
+          return;
+        }
+        const canonical = result.canonicalPath ?? cleanPath;
+        const normalizedTrail =
+          nextTrail.length > 0
+            ? [
+                ...nextTrail.slice(0, -1),
+                {
+                  label: nextTrail[nextTrail.length - 1]!.label,
+                  path: canonical,
+                },
+              ]
+            : [{ label: canonical, path: canonical }];
+        setCurrentDir(canonical);
+        setBreadcrumbs(normalizedTrail);
+        setDirectories(result.directories);
+        setTruncated(result.truncated);
+        setBrowseUnsupported(false);
+        if (syncSelection && selectionSeq === selectionSeqRef.current) {
+          onPathChangeRef.current(canonical);
+        }
+      } catch (failure) {
+        if (
+          controller.signal.aborted ||
+          seq !== browseSeqRef.current ||
+          activeNodeIdRef.current !== requestNodeId
+        ) {
+          return;
+        }
+        if (
+          isWorkerGatewayClientError(failure) &&
+          failure.code !== 'personal_worker_not_found' &&
+          (failure.isUnsupported ||
+            failure.code === 'personal_worker_unsupported' ||
+            failure.code === 'personal_worker_list_directory_unsupported')
+        ) {
+          setBrowseUnsupported(true);
+          setDirectories([]);
+          setTruncated(false);
+          setBrowseError(null);
+          return;
+        }
+        setTruncated(false);
+        setBrowseError(formatWorkerGatewayError(failure, copy));
+      } finally {
+        if (seq === browseSeqRef.current) {
+          setBrowseBusy(false);
+          if (browseAbortRef.current === controller) {
+            browseAbortRef.current = null;
+          }
+        }
+      }
+    },
+    [client, copy, node.nodeId, node.online, node.status],
+  );
+
+  const defaultRoot = node.allowedRoots[0] ?? '';
+  const supportsList = nodeSupportsDirectoryListing(node);
+
+  useEffect(() => {
+    cancelBrowse();
+    cancelProbe();
+    setBrowseError(null);
+    setDirectories([]);
+    setTruncated(false);
+    setCurrentDir('');
+    setBreadcrumbs([]);
+    setBrowseUnsupported(!supportsList);
+    if (!node.online || node.status !== 'ACTIVE' || !defaultRoot) return;
+    if (!supportsList) return;
+    const initialPath = activePathRef.current || defaultRoot;
+    void loadDirectory(
+      initialPath,
+      [{ label: initialPath, path: initialPath }],
+      false,
+    );
+  }, [
+    cancelBrowse,
+    cancelProbe,
+    defaultRoot,
+    loadDirectory,
+    node.nodeId,
+    node.online,
+    node.status,
+    supportsList,
+  ]);
+
+  const handleSelectRoot = (root: string) => {
+    selectionSeqRef.current += 1;
+    cancelProbe();
+    onPathChange(root);
+    if (!browseUnsupported && node.online && node.status === 'ACTIVE') {
+      void loadDirectory(root, [{ label: root, path: root }], true);
+    }
+  };
+
+  const handleOpenChild = (entry: DirectoryListEntry) => {
+    selectionSeqRef.current += 1;
+    cancelProbe();
+    const nextTrail = [
+      ...(breadcrumbs.length > 0
+        ? breadcrumbs
+        : currentDir
+          ? [{ label: currentDir, path: currentDir }]
+          : []),
+      { label: entry.name, path: entry.canonicalPath },
+    ];
+    void loadDirectory(entry.canonicalPath, nextTrail, true);
+  };
+
+  const handleBreadcrumb = (index: number) => {
+    const target = breadcrumbs[index];
+    if (!target) return;
+    selectionSeqRef.current += 1;
+    cancelProbe();
+    void loadDirectory(target.path, breadcrumbs.slice(0, index + 1), true);
+  };
+
+  const handleManualPathChange = (nextPath: string) => {
+    selectionSeqRef.current += 1;
+    cancelProbe();
+    onPathChange(nextPath);
+  };
+
+  const handleProbe = async () => {
+    const requestPath = path.trim();
+    if (!requestPath || !node.online || node.status !== 'ACTIVE') return;
+    selectionSeqRef.current += 1;
+    const requestNodeId = node.nodeId;
+    const seq = (probeSeqRef.current += 1);
+    probeAbortRef.current?.abort();
+    const controller = new AbortController();
+    probeAbortRef.current = controller;
+    setProbeBusy(true);
+    setProbeError(null);
+    setProbeState(null);
+    try {
+      const result = await client.probeDirectory(
+        requestNodeId,
+        requestPath,
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        seq !== probeSeqRef.current ||
+        activeNodeIdRef.current !== requestNodeId ||
+        activePathRef.current !== requestPath
+      ) {
+        return;
+      }
+      const canonicalPath =
+        result.exists &&
+        result.isDirectory &&
+        result.allowed &&
+        result.canonicalPath?.trim()
+          ? result.canonicalPath.trim()
+          : undefined;
+      setProbeState({
+        nodeId: requestNodeId,
+        path: requestPath,
+        canonicalPath,
+        result,
+      });
+      if (canonicalPath && canonicalPath !== requestPath) {
+        onPathChangeRef.current(canonicalPath);
+      }
+    } catch (failure) {
+      if (
+        controller.signal.aborted ||
+        seq !== probeSeqRef.current ||
+        activeNodeIdRef.current !== requestNodeId ||
+        activePathRef.current !== requestPath
+      ) {
+        return;
+      }
+      setProbeError(formatWorkerGatewayError(failure, copy));
+    } finally {
+      if (seq === probeSeqRef.current) {
+        setProbeBusy(false);
+        if (probeAbortRef.current === controller) {
+          probeAbortRef.current = null;
+        }
+      }
+    }
+  };
+
+  const cleanPath = path.trim();
+  const activeProbe =
+    probeState !== null &&
+    probeState.nodeId === node.nodeId &&
+    (probeState.path === cleanPath ||
+      (probeState.canonicalPath !== undefined &&
+        probeState.canonicalPath === cleanPath))
+      ? probeState.result
+      : null;
+  const probeAllowed =
+    activeProbe !== null &&
+    activeProbe.exists &&
+    activeProbe.isDirectory &&
+    activeProbe.allowed;
+  const probeReason =
+    activeProbe?.reason ||
+    (activeProbe && !activeProbe.exists
+      ? 'not_found'
+      : activeProbe && !activeProbe.isDirectory
+        ? 'not_a_directory'
+        : 'local_policy_denied');
+  const nodeReady = node.online && node.status === 'ACTIVE';
+
+  return (
+    <div
+      ref={ref}
+      className="min-w-0 space-y-3"
+      data-testid="personal-worker-directory-browser"
+    >
+      {!nodeReady && (
+        <p
+          role="alert"
+          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          {copy.remoteDirectoryNodeOffline}
+        </p>
+      )}
+
+      {nodeReady && node.allowedRoots.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          {copy.remoteDirectoryNoRoots}
+        </p>
+      )}
+
+      {node.allowedRoots.length > 0 && (
+        <div className="min-w-0 space-y-1">
+          <p className="text-xs text-muted-foreground">
+            {copy.workspaceAllowedRootsHint}
+          </p>
+          <div className="flex min-w-0 flex-wrap gap-1.5">
+            {node.allowedRoots.map((root) => (
+              <Button
+                key={root}
+                type="button"
+                size="sm"
+                variant={currentDir === root ? 'default' : 'outline'}
+                disabled={disabled || !nodeReady}
+                className="h-6 min-w-0 max-w-full px-2 font-mono text-xs"
+                onClick={() => handleSelectRoot(root)}
+              >
+                <span className="min-w-0 truncate">{root}</span>
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {nodeReady && !browseUnsupported && node.allowedRoots.length > 0 && (
+        <div
+          className="min-w-0 space-y-2 rounded-md border border-border p-2.5"
+          data-testid="remote-directory-tree"
+        >
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+            <nav
+              aria-label={copy.remoteDirectoryCurrent}
+              className="flex min-w-0 max-w-full flex-wrap items-center gap-1 text-xs"
+            >
+              {breadcrumbs.map((crumb, index) => (
+                <React.Fragment key={`${crumb.path}-${index}`}>
+                  {index > 0 && (
+                    <span aria-hidden="true" className="text-muted-foreground">
+                      /
+                    </span>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={disabled || browseBusy}
+                    className="h-6 min-w-0 max-w-full px-1.5 font-mono text-xs"
+                    onClick={() => handleBreadcrumb(index)}
+                  >
+                    <span className="min-w-0 truncate">
+                      {index === 0 ? crumb.label : pathBasename(crumb.label)}
+                    </span>
+                  </Button>
+                </React.Fragment>
+              ))}
+            </nav>
+            {breadcrumbs.length > 1 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={disabled || browseBusy}
+                className="h-6 shrink-0 px-2 text-xs"
+                onClick={() => handleBreadcrumb(breadcrumbs.length - 2)}
+              >
+                {copy.remoteDirectoryUp}
+              </Button>
+            )}
+          </div>
+
+          {browseBusy && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {copy.remoteDirectoryBrowseLoading}
+            </p>
+          )}
+
+          {!browseBusy && browseError && (
+            <p
+              role="alert"
+              className="rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs text-destructive"
+            >
+              {browseError}
+            </p>
+          )}
+
+          {!browseBusy &&
+            !browseError &&
+            Boolean(currentDir) &&
+            directories.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                {copy.remoteDirectoryBrowseEmpty}
+              </p>
+            )}
+
+          {!browseBusy && !browseError && directories.length > 0 && (
+            <ul
+              className="max-h-44 min-w-0 space-y-1 overflow-y-auto"
+              role="list"
+              data-testid="remote-directory-list"
+            >
+              {directories.map((entry) => (
+                <li
+                  key={`${entry.name}:${entry.canonicalPath}`}
+                  className="min-w-0"
+                >
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={disabled}
+                    className="h-7 w-full min-w-0 justify-start px-2 font-mono text-xs"
+                    onClick={() => handleOpenChild(entry)}
+                  >
+                    <span className="min-w-0 truncate">{entry.name}</span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {!browseBusy && !browseError && truncated && (
+            <p className="text-xs text-muted-foreground">
+              {copy.remoteDirectoryBrowseTruncated}
+            </p>
+          )}
+        </div>
+      )}
+
+      {nodeReady && browseUnsupported && (
+        <p
+          role="status"
+          data-testid="remote-directory-unsupported"
+          className="text-xs text-muted-foreground"
+        >
+          {copy.remoteDirectoryBrowseUnsupported}
+        </p>
+      )}
+
+      <div className="space-y-1">
+        <Label htmlFor="managed-personal-worker-path">
+          {copy.workspacePathLabel}
+        </Label>
+        <div className="flex flex-col gap-1.5 sm:flex-row">
+          <Input
+            id="managed-personal-worker-path"
+            value={path}
+            disabled={disabled || !nodeReady}
+            onChange={(event) => handleManualPathChange(event.target.value)}
+            placeholder={copy.workspacePathPlaceholder}
+            autoComplete="off"
+            className="min-w-0 flex-1 font-mono text-xs"
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || probeBusy || !nodeReady || !cleanPath}
+            onClick={() => void handleProbe()}
+          >
+            {probeBusy ? copy.workspaceProbing : copy.workspaceProbe}
+          </Button>
+        </div>
+      </div>
+
+      {probeError && (
+        <p
+          role="alert"
+          className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          {probeError}
+        </p>
+      )}
+
+      {activeProbe && (
+        <div
+          role="status"
+          data-testid="remote-directory-probe-result"
+          className={
+            probeAllowed
+              ? 'rounded border border-border bg-muted/40 px-2.5 py-1.5 text-xs text-foreground'
+              : 'rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive'
+          }
+        >
+          {probeAllowed
+            ? copy.workspaceProbeAllowed(activeProbe.canonicalPath)
+            : copy.workspaceProbeBlocked(probeReason)}
+        </div>
+      )}
+
+      <div className="space-y-1">
+        <span className="block text-xs font-medium text-foreground">
+          {copy.workspaceIsolationLabel}
+        </span>
+        <div
+          role="group"
+          aria-label={copy.workspaceIsolationLabel}
+          className="flex flex-wrap gap-1.5"
+        >
+          {(['session', 'workspace'] as const).map((option) => (
+            <Button
+              key={option}
+              type="button"
+              size="sm"
+              disabled={disabled || !nodeReady}
+              variant={isolationClass === option ? 'default' : 'outline'}
+              aria-pressed={isolationClass === option}
+              onClick={() => onIsolationClassChange(option)}
+            >
+              {option === 'session'
+                ? copy.workspaceIsolationSession
+                : copy.workspaceIsolationWorkspace}
+            </Button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+});

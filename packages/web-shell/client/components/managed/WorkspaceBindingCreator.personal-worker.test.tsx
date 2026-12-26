@@ -1,0 +1,988 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ComponentProps } from 'react';
+import type { EditorHandle } from '../../hooks/useComposerCore';
+import { I18nProvider } from '../../i18n';
+import { WebShellCustomizationProvider } from '../../customization';
+import type { ManagedAgentProvider } from './managed-agent-provider';
+import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import {
+  WorkerGatewayClientError,
+  type DirectoryListResult,
+  type WorkerGatewayNode,
+} from './compute-nodes/worker-gateway-client';
+
+const editorPropsRef = vi.hoisted(() => ({
+  current: undefined as
+    | ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
+    | undefined,
+}));
+
+vi.mock('../ChatEditor', async () => {
+  const { forwardRef, useImperativeHandle } = await import('react');
+  const { WorkspaceSelector } = await import('../WorkspaceSelector');
+  return {
+    ChatEditor: forwardRef<
+      EditorHandle,
+      ComponentProps<(typeof import('../ChatEditor'))['ChatEditor']>
+    >((props, ref) => {
+      editorPropsRef.current = props;
+      useImperativeHandle(
+        ref,
+        () =>
+          ({
+            clear: vi.fn(),
+            setText: vi.fn(),
+            getText: () => '',
+          }) as unknown as EditorHandle,
+      );
+      return (
+        <div data-testid="shared-editor">
+          <WorkspaceSelector
+            workspaces={props.workspaces ?? []}
+            selectedWorkspaceCwd={props.selectedWorkspaceCwd}
+            alwaysVisible={props.workspaceSelectorAlwaysVisible}
+            disabled={props.workspaceSelectionDisabled}
+            busy={props.workspaceMutationBusy}
+            scratchSupported={props.scratchWorkspaceSupported ?? false}
+            existingFolderSupported={
+              props.existingFolderWorkspaceSupported ?? false
+            }
+            onSelectWorkspace={props.onSelectWorkspace ?? (() => {})}
+            onCreateScratch={props.onCreateScratchWorkspace ?? (() => {})}
+            onOpenExistingFolder={props.onOpenExistingWorkspace ?? (() => {})}
+            menuItems={props.workspaceMenuItems}
+          />
+        </div>
+      );
+    }),
+  };
+});
+
+function makeNode(
+  overrides: Partial<WorkerGatewayNode> = {},
+): WorkerGatewayNode {
+  return {
+    nodeId: 'pwn_mac_1',
+    displayName: 'mac-office',
+    status: 'ACTIVE',
+    onlineState: 'ONLINE',
+    online: true,
+    tokenGeneration: 1,
+    protocolVersion: 1,
+    clientVersion: '0.32.0',
+    platform: 'darwin',
+    capabilities: ['files/1', 'files/list-dir/1'],
+    allowedRoots: ['/Users/alice/Work', '/Users/alice/git'],
+    lastHeartbeatAt: 1700000000000,
+    revokedAt: null,
+    createdAt: 1700000000000,
+    updatedAt: 1700000000000,
+    ...overrides,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('WorkspaceBindingCreator personal worker directory browser', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let onCreated: ReturnType<typeof vi.fn>;
+  let onSelectWorkspace: ReturnType<typeof vi.fn>;
+  let onWorkspaceCreated: ReturnType<typeof vi.fn>;
+  let provider: ManagedAgentProvider;
+
+  async function flush() {
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+  }
+
+  async function renderDialog() {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellCustomizationProvider value={{}}>
+            <WorkspaceBindingCreator
+              provider={provider}
+              clientId="client-a"
+              workspaceCreationOpen
+              onCreated={onCreated}
+              onSelectWorkspace={onSelectWorkspace}
+              onWorkspaceCreated={onWorkspaceCreated}
+            />
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    await act(flush);
+  }
+
+  async function selectLocation(labelFragment: string) {
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="managed-workspace-location-select"]',
+    );
+    expect(trigger).not.toBeNull();
+    await act(async () => {
+      trigger!.click();
+      await flush();
+    });
+    const option = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((item) => item.textContent?.includes(labelFragment));
+    expect(option).toBeDefined();
+    await act(async () => {
+      option!.click();
+      await flush();
+    });
+    await act(flush);
+  }
+
+  async function clickButton(label: string) {
+    const button = [...document.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === label,
+    );
+    expect(button).toBeDefined();
+    await act(async () => {
+      button!.click();
+      await flush();
+    });
+    await act(flush);
+  }
+
+  async function setInputValue(id: string, value: string) {
+    const input = document.querySelector<HTMLInputElement>(`#${id}`);
+    expect(input).not.toBeNull();
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    );
+    await act(async () => {
+      descriptor?.set?.call(input, value);
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+      input!.dispatchEvent(new Event('change', { bubbles: true }));
+      await flush();
+    });
+  }
+
+  beforeEach(() => {
+    sessionStorage.clear();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    onCreated = vi.fn();
+    onSelectWorkspace = vi.fn();
+    onWorkspaceCreated = vi.fn();
+    provider = {
+      storageKey: 'managed-personal-worker-test',
+      listSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+      getSession: vi.fn(),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn().mockResolvedValue({
+          data: [
+            {
+              workspaceId: 'ws-local',
+              displayName: 'Local',
+              state: 'active',
+              canCreateSession: true,
+            },
+          ],
+          defaultWorkspace: {
+            workspaceId: 'ws-local',
+            displayName: 'Local',
+            state: 'active',
+            canCreateSession: true,
+          },
+          supported: true,
+          canCreateWorkspace: true,
+          canImportLocalDirectory: true,
+        }),
+        get: vi.fn().mockResolvedValue({
+          workspaceId: 'pw_remote_1',
+          displayName: 'app-repo',
+          state: 'active',
+          canCreateSession: true,
+          defaultCwdRelative: '.',
+        }),
+        createWorkspace: vi.fn(),
+        directories: vi.fn(),
+        createEmpty: vi.fn(),
+        createSession: vi.fn(),
+      },
+    } as unknown as ManagedAgentProvider;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    sessionStorage.clear();
+  });
+
+  it('hides the location selector when Personal Workers are unsupported', async () => {
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi.fn().mockResolvedValue({ supported: false, nodes: [] }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+    await renderDialog();
+    expect(
+      document.querySelector(
+        '[data-testid="managed-workspace-location-select"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('browses a remote Personal Worker root, descends into a child directory, creates and reads back the workspace', async () => {
+    const listDirectory = vi.fn(async (_nodeId: string, path: string) => {
+      if (path === '/Users/alice/Work') {
+        return {
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [
+            { name: 'app-repo', canonicalPath: '/Users/alice/Work/app-repo' },
+          ],
+          truncated: false,
+        };
+      }
+      return {
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/Users/alice/Work/app-repo',
+        directories: [],
+        truncated: false,
+      };
+    });
+    const createPersonalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'pw_remote_1',
+      nodeId: 'pwn_mac_1',
+      canonicalRoot: '/Users/alice/Work/app-repo',
+      virtualMountRoot: '/personal/pw_remote_1',
+      aliasPath: '/personal/pw_remote_1',
+      displayName: 'app-repo',
+      isolationClass: 'session',
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory,
+        probeDirectory: vi.fn(),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    expect(listDirectory).toHaveBeenCalledWith(
+      'pwn_mac_1',
+      '/Users/alice/Work',
+      expect.objectContaining({ clientId: 'client-a' }),
+    );
+
+    await clickButton('app-repo');
+    expect(listDirectory).toHaveBeenLastCalledWith(
+      'pwn_mac_1',
+      '/Users/alice/Work/app-repo',
+      expect.objectContaining({ clientId: 'client-a' }),
+    );
+    const pathInput = document.querySelector<HTMLInputElement>(
+      '#managed-personal-worker-path',
+    );
+    expect(pathInput?.value).toBe('/Users/alice/Work/app-repo');
+
+    await clickButton('Create workspace');
+    expect(createPersonalWorkspace).toHaveBeenCalledWith(
+      {
+        nodeId: 'pwn_mac_1',
+        path: '/Users/alice/Work/app-repo',
+        displayName: 'app-repo',
+        isolationClass: 'session',
+      },
+      expect.objectContaining({
+        clientId: 'client-a',
+        idempotencyKey: expect.any(String),
+      }),
+    );
+    expect(provider.workspaceBinding!.get).toHaveBeenCalledWith(
+      'pw_remote_1',
+      expect.objectContaining({ clientId: 'client-a' }),
+    );
+    expect(onSelectWorkspace).toHaveBeenCalledWith('pw_remote_1');
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_remote_1');
+  });
+
+  it('ignores stale directory listings when switching roots or nodes', async () => {
+    const first = deferred<DirectoryListResult>();
+    const second = deferred<DirectoryListResult>();
+    const listDirectory = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory,
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    await clickButton('/Users/alice/git');
+
+    await act(async () => {
+      second.resolve({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/Users/alice/git',
+        directories: [
+          { name: 'fresh-repo', canonicalPath: '/Users/alice/git/fresh-repo' },
+        ],
+        truncated: false,
+      });
+      await flush();
+    });
+    await act(async () => {
+      first.resolve({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/Users/alice/Work',
+        directories: [
+          { name: 'stale-repo', canonicalPath: '/Users/alice/Work/stale-repo' },
+        ],
+        truncated: false,
+      });
+      await flush();
+    });
+
+    expect(document.body.textContent).toContain('fresh-repo');
+    expect(document.body.textContent).not.toContain('stale-repo');
+  });
+
+  it('falls back cleanly to manual path entry and probe when listDirectory is unsupported', async () => {
+    const probeDirectory = vi.fn().mockResolvedValue({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/Users/alice/Work/legacy-app',
+    });
+    const createPersonalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'pw_remote_1',
+      nodeId: 'pwn_mac_1',
+      canonicalRoot: '/Users/alice/Work/legacy-app',
+      virtualMountRoot: '/personal/pw_remote_1',
+      aliasPath: '/personal/pw_remote_1',
+      displayName: 'legacy-app',
+      isolationClass: 'session',
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi
+          .fn()
+          .mockRejectedValue(
+            new WorkerGatewayClientError(
+              501,
+              'personal_worker_unsupported',
+              'Unsupported',
+            ),
+          ),
+        probeDirectory,
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    expect(
+      document.querySelector('[data-testid="remote-directory-unsupported"]'),
+    ).not.toBeNull();
+
+    await setInputValue(
+      'managed-personal-worker-path',
+      '/Users/alice/Work/legacy-app',
+    );
+    await clickButton('Probe directory');
+    expect(probeDirectory).toHaveBeenCalledWith(
+      'pwn_mac_1',
+      '/Users/alice/Work/legacy-app',
+      expect.objectContaining({
+        clientId: 'client-a',
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(
+      document.querySelector('[data-testid="remote-directory-probe-result"]')
+        ?.textContent,
+    ).toContain('/Users/alice/Work/legacy-app');
+
+    await clickButton('Create workspace');
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(1);
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_remote_1');
+  });
+
+  it('reuses the same idempotency key after an ambiguous network failure and requires active Java read-back', async () => {
+    const createPersonalWorkspace = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new WorkerGatewayClientError(0, 'network_error', 'Socket closed'),
+      )
+      .mockResolvedValue({
+        workspaceId: 'pw_remote_1',
+        nodeId: 'pwn_mac_1',
+        canonicalRoot: '/Users/alice/Work',
+        virtualMountRoot: '/personal/pw_remote_1',
+        aliasPath: '/personal/pw_remote_1',
+        displayName: 'Work',
+        isolationClass: 'session',
+      });
+    const getWorkspace = vi
+      .fn()
+      .mockResolvedValueOnce({
+        workspaceId: 'pw_remote_1',
+        displayName: 'Work',
+        state: 'provisioning',
+        canCreateSession: false,
+      })
+      .mockResolvedValueOnce({
+        workspaceId: 'pw_remote_1',
+        displayName: 'Work',
+        state: 'active',
+        canCreateSession: true,
+        defaultCwdRelative: '.',
+      });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      get: getWorkspace,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory: vi.fn(),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    await clickButton('Create workspace');
+
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(1);
+    const firstKey = createPersonalWorkspace.mock.calls[0]![1].idempotencyKey;
+    expect(onWorkspaceCreated).not.toHaveBeenCalled();
+
+    await clickButton('Retry the same request');
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(2);
+    expect(createPersonalWorkspace.mock.calls[1]![1].idempotencyKey).toBe(
+      firstKey,
+    );
+    expect(getWorkspace).toHaveBeenCalledTimes(1);
+    expect(onWorkspaceCreated).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'not yet ready',
+    );
+
+    await clickButton('Retry the same request');
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(3);
+    expect(createPersonalWorkspace.mock.calls[2]![1].idempotencyKey).toBe(
+      firstKey,
+    );
+    expect(getWorkspace).toHaveBeenCalledTimes(2);
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_remote_1');
+  });
+
+  it('blocks creating a workspace on an offline node', async () => {
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi.fn().mockResolvedValue({
+          supported: true,
+          nodes: [makeNode({ online: false, onlineState: 'OFFLINE' })],
+        }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    expect(document.body.textContent).toContain('offline');
+    const submit = [...document.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === 'Create workspace',
+    );
+    expect(submit?.disabled).toBe(true);
+  });
+
+  it('keeps the probe banner visible when probing normalizes a non-canonical path', async () => {
+    const probeDirectory = vi.fn().mockResolvedValue({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/Users/alice/Work/legacy-app',
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory,
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    await setInputValue(
+      'managed-personal-worker-path',
+      '/Users/alice/Work/legacy-app/',
+    );
+    await clickButton('Probe directory');
+
+    expect(
+      document.querySelector<HTMLInputElement>('#managed-personal-worker-path')
+        ?.value,
+    ).toBe('/Users/alice/Work/legacy-app');
+    expect(
+      document.querySelector('[data-testid="remote-directory-probe-result"]')
+        ?.textContent,
+    ).toContain('/Users/alice/Work/legacy-app');
+  });
+
+  it('does not overwrite a manually edited path when an earlier listing resolves, surfaces 404 personal_worker_not_found, and clears truncated on error', async () => {
+    const second = deferred<DirectoryListResult>();
+    const listDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/Users/alice/Work',
+        directories: [
+          { name: 'current', canonicalPath: '/Users/alice/Work/release-2' },
+          { name: 'release-2', canonicalPath: '/Users/alice/Work/release-2' },
+        ],
+        truncated: true,
+      })
+      .mockImplementationOnce(() => second.promise)
+      .mockRejectedValueOnce(
+        new WorkerGatewayClientError(
+          404,
+          'personal_worker_not_found',
+          'Personal worker device was not found.',
+        ),
+      );
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    try {
+      provider.workspaceBinding = {
+        ...provider.workspaceBinding!,
+        personalWorker: {
+          listNodes: vi
+            .fn()
+            .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+          listDirectory,
+          probeDirectory: vi.fn(),
+          createWorkspace: vi.fn(),
+        },
+      };
+
+      await renderDialog();
+      await selectLocation('mac-office');
+      expect(consoleError).not.toHaveBeenCalled();
+
+      await clickButton('/Users/alice/git');
+      await setInputValue(
+        'managed-personal-worker-path',
+        '/Users/alice/git/my-project',
+      );
+      await act(async () => {
+        second.resolve({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/git',
+          directories: [],
+          truncated: false,
+        });
+        await flush();
+      });
+      expect(
+        document.querySelector<HTMLInputElement>(
+          '#managed-personal-worker-path',
+        )?.value,
+      ).toBe('/Users/alice/git/my-project');
+
+      await clickButton('/Users/alice/Work');
+      expect(
+        document.querySelector('[data-testid="remote-directory-unsupported"]'),
+      ).toBeNull();
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        'Personal worker device was not found.',
+      );
+      expect(document.body.textContent).not.toContain('first 256');
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('hides the directory tree when a node has no allowed roots', async () => {
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi.fn().mockResolvedValue({
+          supported: true,
+          nodes: [makeNode({ allowedRoots: [] })],
+        }),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    expect(document.body.textContent).toContain('no allowed roots');
+    expect(
+      document.querySelector('[data-testid="remote-directory-tree"]'),
+    ).toBeNull();
+    expect(document.body.textContent).not.toContain('No subdirectories');
+  });
+
+  it('discovers Personal Workers when host creation is disabled, auto-selects the node, and preserves Retry on transient listNodes failure', async () => {
+    const createPersonalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'pw_remote_1',
+      nodeId: 'pwn_mac_1',
+      canonicalRoot: '/Users/alice/Work',
+      virtualMountRoot: '/personal/pw_remote_1',
+      aliasPath: '/personal/pw_remote_1',
+      displayName: 'Work',
+      isolationClass: 'session',
+    });
+    const listNodes = vi
+      .fn()
+      .mockResolvedValue({ supported: true, nodes: [makeNode()] });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      list: vi.fn().mockResolvedValue({
+        data: [
+          {
+            workspaceId: 'ws-local',
+            displayName: 'Local',
+            state: 'active',
+            canCreateSession: true,
+          },
+        ],
+        defaultWorkspace: {
+          workspaceId: 'ws-local',
+          displayName: 'Local',
+          state: 'active',
+          canCreateSession: true,
+        },
+        supported: true,
+        canCreateWorkspace: false,
+        canSelectDirectory: false,
+        canImportLocalDirectory: false,
+      }),
+      personalWorker: {
+        listNodes,
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory: vi.fn(),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellCustomizationProvider value={{}}>
+            <WorkspaceBindingCreator
+              provider={provider}
+              clientId="client-a"
+              onCreated={onCreated}
+              onSelectWorkspace={onSelectWorkspace}
+              onWorkspaceCreated={onWorkspaceCreated}
+            />
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    await act(flush);
+    expect(listNodes).toHaveBeenCalledTimes(1);
+
+    await renderDialog();
+    expect(
+      document.querySelector(
+        '[data-testid="personal-worker-directory-browser"]',
+      ),
+    ).not.toBeNull();
+    const submit = [...document.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === 'Create workspace',
+    );
+    expect(submit?.disabled).toBe(false);
+
+    // Persisted Personal Worker retry stays enabled even if listNodes rejects on reload.
+    act(() => root.unmount());
+    root = createRoot(container);
+    const pendingKey = `qwen-managed-workspace-registration:${provider.storageKey}`;
+    sessionStorage.setItem(
+      pendingKey,
+      JSON.stringify({
+        displayName: 'Work',
+        idempotencyKey: 'persisted-key-1',
+        personalWorkerNodeId: 'pwn_mac_1',
+        personalWorkerPath: '/Users/alice/Work',
+        personalWorkerIsolationClass: 'session',
+      }),
+    );
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi.fn().mockRejectedValue(new Error('gateway down')),
+        listDirectory: vi.fn(),
+        probeDirectory: vi.fn(),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+    await renderDialog();
+    const retry = [...document.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === 'Retry the same request',
+    );
+    expect(retry?.disabled).toBe(false);
+    await clickButton('Retry the same request');
+    expect(createPersonalWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        nodeId: 'pwn_mac_1',
+        path: '/Users/alice/Work',
+      }),
+      expect.objectContaining({ idempotencyKey: 'persisted-key-1' }),
+    );
+  });
+
+  it('retries a frozen host workspace even after a Personal Worker was selected, clamps long default names, resets default name on 4xx, and discards invalid pending isolationClass', async () => {
+    const pendingKey = `qwen-managed-workspace-registration:${provider.storageKey}`;
+    sessionStorage.setItem(
+      pendingKey,
+      JSON.stringify({
+        displayName: 'Bad',
+        idempotencyKey: 'k-bad',
+        personalWorkerIsolationClass: 'invalid',
+      }),
+    );
+    const longDir = 'a'.repeat(140);
+    const createPersonalWorkspace = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new WorkerGatewayClientError(
+          403,
+          'local_policy_denied',
+          'Denied by policy',
+        ),
+      )
+      .mockResolvedValueOnce({
+        workspaceId: 'pw_remote_1',
+        nodeId: 'pwn_mac_1',
+        canonicalRoot: `/Users/alice/Work/${longDir}`,
+        virtualMountRoot: '/personal/pw_remote_1',
+        aliasPath: '/personal/pw_remote_1',
+        displayName: 'a'.repeat(128),
+        isolationClass: 'session',
+      });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory: vi.fn(),
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderDialog();
+    // Invalid pending entry was discarded rather than showing Retry.
+    expect(document.body.textContent).not.toContain('Retry the same request');
+
+    await selectLocation('mac-office');
+    await setInputValue(
+      'managed-personal-worker-path',
+      '/Users/alice/Work/denied-dir',
+    );
+    await clickButton('Create workspace');
+    expect(createPersonalWorkspace).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector<HTMLInputElement>('#managed-new-workspace-name')
+        ?.value,
+    ).toBe('');
+
+    await setInputValue(
+      'managed-personal-worker-path',
+      `/Users/alice/Work/${longDir}`,
+    );
+    await clickButton('Create workspace');
+    expect(createPersonalWorkspace).toHaveBeenLastCalledWith(
+      expect.objectContaining({ displayName: 'a'.repeat(128) }),
+      expect.any(Object),
+    );
+
+    // Select a Personal Worker node, close the dialog, then fail and retry a host local-directory import
+    // while workspaceLocation still holds the previously selected Personal Worker node.
+    act(() => root.unmount());
+    root = createRoot(container);
+    const hostCreate = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary upstream 500'))
+      .mockResolvedValueOnce({
+        workspaceId: 'ws-local-2',
+        displayName: 'host-dir',
+        state: 'active',
+        canCreateSession: true,
+        defaultCwdRelative: '.',
+      });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      createWorkspace: hostCreate,
+      directories: vi.fn().mockResolvedValue({
+        root: '/tmp',
+        cwdRelative: '.',
+        directories: [{ name: 'host-dir', cwdRelative: 'host-dir' }],
+        truncated: false,
+      }),
+    };
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellCustomizationProvider value={{}}>
+            <WorkspaceBindingCreator
+              provider={provider}
+              clientId="client-a"
+              directInput
+              workspaceCreationOpen
+              onCreated={onCreated}
+              onSelectWorkspace={onSelectWorkspace}
+              onWorkspaceCreated={onWorkspaceCreated}
+            />
+          </WebShellCustomizationProvider>
+        </I18nProvider>,
+      );
+      await flush();
+    });
+    await act(flush);
+    await selectLocation('mac-office');
+    await clickButton('Close');
+
+    const chooseMenu = editorPropsRef.current?.workspaceMenuItems?.find(
+      (item) => item.key === 'choose-directory',
+    );
+    expect(chooseMenu).toBeDefined();
+    await act(async () => {
+      chooseMenu!.onSelect();
+      await flush();
+    });
+    await act(flush);
+
+    const dirInput = document.querySelector<HTMLInputElement>(
+      '[role="dialog"] input',
+    );
+    expect(dirInput).not.toBeNull();
+    const descriptor = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    );
+    await act(async () => {
+      descriptor?.set?.call(dirInput, '/tmp/host-dir');
+      dirInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      dirInput!.dispatchEvent(new Event('change', { bubbles: true }));
+      await flush();
+    });
+    const pickerSubmit = document.querySelector<HTMLButtonElement>(
+      '[role="dialog"] button[type="submit"]',
+    );
+    expect(pickerSubmit).not.toBeNull();
+    await act(async () => {
+      pickerSubmit!.click();
+      await flush();
+    });
+    await act(flush);
+
+    expect(hostCreate).toHaveBeenCalledTimes(1);
+    const hostKey = hostCreate.mock.calls[0]![1].idempotencyKey;
+    expect(
+      document.querySelector(
+        '[data-testid="managed-workspace-location-select"]',
+      )?.textContent,
+    ).toContain('Managed host');
+
+    await clickButton('Retry the same request');
+    expect(hostCreate).toHaveBeenCalledTimes(2);
+    expect(hostCreate.mock.calls[1]![1].idempotencyKey).toBe(hostKey);
+  });
+});

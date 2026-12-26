@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +29,7 @@ import {
   evaluateDirectoryAccess,
   hasControlChars,
   isLoopbackHost,
+  isPathWithinRoots,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
 import {
@@ -61,7 +63,51 @@ const MAX_REMOTE_RETIRE_BACKOFF_MS = 30_000;
 const FORWARD_HTTP_TIMEOUT_MS = 60_000;
 const MAX_FORWARD_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ROUTE_PATH_LENGTH = 4096;
+const MAX_LISTED_DIRECTORIES = 256;
+const MAX_LISTED_DIRECTORY_NAME_LENGTH = 255;
+const ABSOLUTE_HOST_PATH_PATTERN = /^(\/|[A-Za-z]:[\\/])/;
 const EXTERNAL_STORAGE_IDENTIFIER = /^[A-Za-z0-9._-]{1,128}$/;
+
+function isValidListedDirectoryName(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name.length <= MAX_LISTED_DIRECTORY_NAME_LENGTH &&
+    name !== '.' &&
+    name !== '..' &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !hasControlChars(name)
+  );
+}
+
+function isValidListedCanonicalPath(value: string): boolean {
+  if (
+    value.length === 0 ||
+    value.startsWith('//') ||
+    value.startsWith('/\\') ||
+    !ABSOLUTE_HOST_PATH_PATTERN.test(value) ||
+    Buffer.byteLength(value, 'utf8') > MAX_ROUTE_PATH_LENGTH ||
+    hasControlChars(value)
+  ) {
+    return false;
+  }
+  const winDrive = /^[A-Za-z]:[\\/]/.test(value);
+  const body = winDrive ? value.slice(3) : value.slice(1);
+  if (body.length > 0) {
+    for (const seg of body.split(/[\\/]/)) {
+      if (seg === '.' || seg === '..') {
+        return false;
+      }
+      if (winDrive && seg.length > 0) {
+        const stripped = seg.replace(/[. ]+$/, '');
+        if (stripped.length === 0 || stripped === '.' || stripped === '..') {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 const ALLOWED_HTTP_METHODS = new Set([
   'GET',
   'POST',
@@ -98,6 +144,7 @@ export interface RelayedWorkerRequest {
   requestId: string;
   kind:
     | 'PROBE_DIR'
+    | 'LIST_DIR'
     | 'REGISTER_STORAGE'
     | 'PROVISION'
     | 'OBSERVE'
@@ -344,8 +391,8 @@ export class PersonalWorkerAgent {
 
   capabilities(): string[] {
     return this.#config.allowShell
-      ? ['files/1', 'fg-shell/1', 'terminal/1']
-      : ['files/1'];
+      ? ['files/1', 'files/list-dir/1', 'fg-shell/1', 'terminal/1']
+      : ['files/1', 'files/list-dir/1'];
   }
 
   async start(externalSignal?: AbortSignal): Promise<void> {
@@ -490,6 +537,9 @@ export class PersonalWorkerAgent {
     if (kind === 'PROBE_DIR' || pathname === '/probe-directory') {
       return this.#handleProbeDirectory(req);
     }
+    if (kind === 'LIST_DIR' || pathname === '/list-directory') {
+      return this.#handleListDirectory(req);
+    }
     if (kind === 'REGISTER_STORAGE' || pathname === '/register-storage') {
       return this.#handleRegisterStorage(req);
     }
@@ -605,6 +655,117 @@ export class PersonalWorkerAgent {
       this.#config.allowedRoots,
     );
     return this.#jsonReply(200, access);
+  }
+
+  async #handleListDirectory(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const body = parseJsonObject(req.body);
+    const targetPath = typeof body?.['path'] === 'string' ? body['path'] : '';
+    const access = await evaluateDirectoryAccess(
+      targetPath,
+      this.#config.allowedRoots,
+    );
+    if (!access.allowed || !access.canonicalPath) {
+      return this.#jsonReply(200, {
+        ...access,
+        ...(access.canonicalPath &&
+        !isValidListedCanonicalPath(access.canonicalPath)
+          ? { canonicalPath: undefined }
+          : {}),
+        directories: [],
+        truncated: false,
+      });
+    }
+
+    let entries: Array<{
+      name: string;
+      isDirectory(): boolean;
+      isSymbolicLink(): boolean;
+    }>;
+    try {
+      entries = await fs.readdir(access.canonicalPath, { withFileTypes: true });
+    } catch {
+      return this.#jsonReply(200, {
+        exists: true,
+        isDirectory: true,
+        allowed: false,
+        reason: 'directory_unreadable',
+        directories: [],
+        truncated: false,
+      });
+    }
+
+    const canonicalRoots: string[] = [];
+    for (const root of this.#config.allowedRoots) {
+      try {
+        canonicalRoots.push(await fs.realpath(root));
+      } catch {
+        // Skip roots that disappeared locally; fail-closed below.
+      }
+    }
+    if (canonicalRoots.length === 0) {
+      return this.#jsonReply(200, {
+        exists: false,
+        isDirectory: false,
+        allowed: false,
+        reason: 'no_allowed_roots_configured',
+        directories: [],
+        truncated: false,
+      });
+    }
+
+    const directories: Array<{ name: string; canonicalPath: string }> = [];
+    let truncated = false;
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      if (
+        (!entry.isDirectory() && !entry.isSymbolicLink()) ||
+        !isValidListedDirectoryName(entry.name)
+      ) {
+        continue;
+      }
+      let canonicalPath: string;
+      try {
+        canonicalPath = await fs.realpath(
+          path.join(access.canonicalPath, entry.name),
+        );
+      } catch {
+        continue;
+      }
+      if (
+        !isValidListedCanonicalPath(canonicalPath) ||
+        !isPathWithinRoots(canonicalPath, canonicalRoots)
+      ) {
+        continue;
+      }
+      try {
+        const stat = await fs.stat(canonicalPath);
+        if (!stat.isDirectory()) {
+          continue;
+        }
+        await fs.access(canonicalPath, fsConstants.R_OK | fsConstants.X_OK);
+      } catch {
+        continue;
+      }
+      if (directories.length >= MAX_LISTED_DIRECTORIES) {
+        truncated = true;
+        break;
+      }
+      directories.push({
+        name: entry.name,
+        canonicalPath,
+      });
+    }
+
+    return this.#jsonReply(200, {
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: access.canonicalPath,
+      directories,
+      truncated,
+    });
   }
 
   async #handleRegisterStorage(

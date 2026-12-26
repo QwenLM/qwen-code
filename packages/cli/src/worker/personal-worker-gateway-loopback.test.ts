@@ -518,6 +518,104 @@ async function execTool(
 }
 
 describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
+  it('lists only immediate allowed child directories and keeps denied paths opaque', async () => {
+    const root = await makeTempDir('qwen-pw-list-root-');
+    const outside = await makeTempDir('qwen-pw-list-outside-');
+    const inside = path.join(root, 'inside');
+    await fs.mkdir(inside);
+    await fs.mkdir(path.join(inside, 'grandchild'));
+    await fs.writeFile(path.join(root, 'README.md'), 'ignore me');
+    if (process.platform !== 'win32') {
+      await fs.symlink(outside, path.join(root, 'escape'));
+      await fs.mkdir(path.join(root, 'bad\\name'));
+      await fs.symlink(inside, path.join(root, 'bad\nlink'));
+    }
+
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: 'http://127.0.0.1:1',
+        nodeId: 'pw_node_list',
+        deviceToken: 'token',
+        displayName: 'List Laptop',
+        allowedRoots: [root],
+        allowShell: false,
+      },
+      clientVersion: '0.31.0',
+    });
+    agents.push(agent);
+    expect(agent.capabilities()).toContain('files/list-dir/1');
+
+    const list = (targetPath: string) =>
+      agent.handleRequest({
+        requestId: randomUUID(),
+        kind: 'LIST_DIR',
+        method: 'POST',
+        path: '/list-directory',
+        headers: {},
+        body: JSON.stringify({ path: targetPath }),
+      });
+
+    const allowed = await list(root);
+    expect(allowed.status).toBe(200);
+    const allowedBody = JSON.parse(allowed.body!);
+    expect(allowedBody).toEqual({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: root,
+      directories: [{ name: 'inside', canonicalPath: inside }],
+      truncated: false,
+    });
+
+    const outsideExisting = await list(outside);
+    const outsideMissing = await list(`${outside}-missing`);
+    expect(outsideExisting.body).toBe(outsideMissing.body);
+    expect(JSON.parse(outsideExisting.body!)).toEqual({
+      exists: false,
+      isDirectory: false,
+      allowed: false,
+      reason: 'outside_allowed_roots',
+      directories: [],
+      truncated: false,
+    });
+  });
+
+  it('caps directory listing results at 256 entries', async () => {
+    const root = await makeTempDir('qwen-pw-list-cap-');
+    await Promise.all(
+      Array.from({ length: 257 }, (_, index) =>
+        fs.mkdir(path.join(root, `child-${String(index).padStart(3, '0')}`)),
+      ),
+    );
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: 'http://127.0.0.1:1',
+        nodeId: 'pw_node_list_cap',
+        deviceToken: 'token',
+        displayName: 'List Cap Laptop',
+        allowedRoots: [root],
+        allowShell: false,
+      },
+      clientVersion: '0.31.0',
+    });
+    agents.push(agent);
+
+    const reply = await agent.handleRequest({
+      requestId: randomUUID(),
+      kind: 'LIST_DIR',
+      method: 'POST',
+      path: '/list-directory',
+      headers: {},
+      body: JSON.stringify({ path: root }),
+    });
+    const body = JSON.parse(reply.body!);
+    expect(reply.status).toBe(200);
+    expect(body.directories).toHaveLength(256);
+    expect(body.truncated).toBe(true);
+  });
+
   it('runs full WSS lifecycle: externalStorage provision, file R/W, live PTY terminal, reconnect, cross-agent 4409 takeover + publication:stop-drained auto-retirement', async () => {
     const gateway = await startMockWorkerGateway();
     const workspace = await makeTempDir('qwen-pw-e2e-ws-');

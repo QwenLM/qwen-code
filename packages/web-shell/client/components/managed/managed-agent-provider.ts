@@ -21,6 +21,11 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
 import type {
+  DirectoryListResult,
+  PersonalWorkspaceRecord,
+  WorkerGatewayNode,
+} from './compute-nodes/worker-gateway-client';
+import type {
   ManagedMcpManagementCommand,
   ManagedMcpManagementSnapshot,
 } from './managed-mcp-management-types';
@@ -952,6 +957,36 @@ export interface ManagedAgentProvider {
   readonly workspaceBinding?: {
     readonly agentId: string;
     readonly registration?: ManagedWorkspaceRegistration;
+    readonly personalWorker?: {
+      listNodes(
+        options?: ManagedAgentRequestOptions,
+      ): Promise<{ supported: boolean; nodes: readonly WorkerGatewayNode[] }>;
+      listDirectory(
+        nodeId: string,
+        path: string,
+        options?: ManagedAgentRequestOptions,
+      ): Promise<DirectoryListResult>;
+      probeDirectory(
+        nodeId: string,
+        path: string,
+        options?: ManagedAgentRequestOptions,
+      ): Promise<{
+        exists: boolean;
+        isDirectory: boolean;
+        allowed: boolean;
+        canonicalPath?: string;
+        reason?: string;
+      }>;
+      createWorkspace(
+        request: {
+          nodeId: string;
+          path: string;
+          displayName?: string;
+          isolationClass?: 'session' | 'workspace';
+        },
+        options: ManagedAgentCommandOptions,
+      ): Promise<PersonalWorkspaceRecord>;
+    };
     /** Host-published models and legacy AgentDefinition presets for new Sessions. */
     readonly modelPresets?: readonly ManagedModelPreset[];
     list(
