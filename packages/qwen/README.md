@@ -17,6 +17,17 @@ Settings can be shared with 0.28 (`qwen serve`, Web Shell, the VS Code extension
 
 Invoke `dist/main.js` directly rather than `qwen` from `node_modules/.bin`: both this package and `packages/cli` declare the `qwen` bin.
 
+## Single-file executable
+
+```bash
+npm run build
+npx tsx scripts/build-qwen-aot.ts --version 1.0.0-beta.0 --outfile /tmp/qwen
+```
+
+This compiles the CLI for the machine it runs on: darwin-arm64, or linux-x64 and linux-arm64 with glibc. The result is about 300 MB and needs neither Node nor Bun. The build takes about 4 GB of memory and downloads a pinned Bun. Unlike the CLI on Node, it reads PDF files with the built-in PDFium when Poppler is not installed.
+
+Web Shell is not embedded yet, and nothing is released yet. See [the design](../../docs/design/2026-12-25-qwen-next-beta.md) for the plan and the known limits.
+
 ## What differs from the kernel defaults
 
 - `QWEN_USAGE_STATISTICS_ENABLED` overrides `privacy.usageStatisticsEnabled`, as in 0.x. See [Usage statistics](#usage-statistics).
