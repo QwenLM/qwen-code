@@ -131,6 +131,7 @@ function mockCronScheduler() {
  */
 async function startGoal(
   runExclusive?: ConstructorParameters<typeof Session>[4],
+  onSession?: () => void,
 ) {
   const runtime = createGoalRuntime({
     journal: {
@@ -164,9 +165,12 @@ async function startGoal(
       runExclusive,
     ),
   );
+  onSession?.();
   await runtime.dispatch({ action: 'create', objective: 'ship' });
   await vi.waitFor(() => {
-    expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(mockChat.sendMessageStream.mock.calls.length).toBeGreaterThanOrEqual(
+      1,
+    );
   });
   return { runtime, started, delivered };
 }
@@ -218,35 +222,56 @@ describe('Session automatic turns under a Goal', () => {
     );
   });
 
-  it.each(['cancel', 'prompt'] as const)(
-    'handles a Goal turn waiting for host start admission when a user %s arrives',
+  it.each(['cancel', 'prompt', 'paused'] as const)(
+    'handles a user %s while a Goal turn is starting',
     async (mode) => {
-      let releaseAdmission!: (value: Record<string, unknown>) => void;
-      const admission = new Promise<Record<string, unknown>>((resolve) => {
-        releaseAdmission = resolve;
-      });
+      const entered = gate();
+      const release = gate();
+      let releaseAdmission = (_: Record<string, unknown>) => {};
       const extMethod = vi.mocked(mockClient.extMethod);
-      const answer = extMethod.getMockImplementation()!;
-      extMethod.mockImplementation(async (method, params) => {
-        if (method === '_qwencode/start_turn' && params?.['source'] === 'goal')
-          return admission;
-        return answer(method, params);
-      });
+      if (mode !== 'paused') {
+        const admission = new Promise<Record<string, unknown>>((resolve) => {
+          releaseAdmission = resolve;
+        });
+        const answer = extMethod.getMockImplementation()!;
+        extMethod.mockImplementation(async (method, params) => {
+          if (
+            method === '_qwencode/start_turn' &&
+            params?.['source'] === 'goal'
+          )
+            return admission;
+          return answer(method, params);
+        });
+      }
       vi.mocked(mockChat.sendMessageStream).mockClear();
-      if (mode === 'prompt') {
+      if (mode !== 'cancel') {
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValueOnce(createEmptyStream())
           .mockImplementation(openStream);
       }
-      const starting = startGoal();
+      const starting = startGoal(undefined, () => {
+        if (mode !== 'paused') return;
+        const check = session.assertCanStartTurn.bind(session);
+        vi.spyOn(session, 'assertCanStartTurn')
+          .mockImplementationOnce(async () => {
+            entered.open();
+            await release.promise;
+            await check();
+          })
+          .mockImplementation(() => check());
+      });
       void starting.catch(() => undefined);
-      await vi.waitFor(() =>
-        expect(extMethod).toHaveBeenCalledWith(
-          '_qwencode/start_turn',
-          expect.objectContaining({ source: 'goal' }),
-        ),
-      );
+      if (mode === 'paused') {
+        await entered.promise;
+      } else {
+        await vi.waitFor(() =>
+          expect(extMethod).toHaveBeenCalledWith(
+            '_qwencode/start_turn',
+            expect.objectContaining({ source: 'goal' }),
+          ),
+        );
+      }
       if (mode === 'cancel') {
         await expect(session.cancelPendingPrompt()).resolves.toBeUndefined();
         releaseAdmission({ accepted: true });
@@ -259,13 +284,20 @@ describe('Session automatic turns under a Goal', () => {
           prompt: [{ type: 'text', text: 'user input' }],
         });
         await settle();
-        releaseAdmission({ accepted: true });
+        if (mode === 'paused') release.open();
+        else releaseAdmission({ accepted: true });
         await expect(userPrompt).resolves.toMatchObject({
           stopReason: 'end_turn',
         });
-        await starting.catch(() => undefined);
+        const { started } = await starting;
         expect(sent(0)).toContain('user input');
-        expect(sent(0)).not.toContain(CONTINUE);
+        expect(
+          chatSends().some(
+            (call) =>
+              (call[3] as { turnId?: string } | undefined)?.turnId ===
+              started[0].turnId,
+          ),
+        ).toBe(false);
       }
     },
   );

@@ -5689,6 +5689,10 @@ export class Session implements SessionContext {
     ) {
       await this.#syncLiveToolDeclarations();
     }
+    if (scheduledGoalTurn?.controller.signal.aborted) {
+      await this.#settleGoalTurn(scheduledGoalTurn, undefined, undefined);
+      return { stopReason: 'cancelled' };
+    }
     if (this.closing) {
       throw RequestError.invalidParams(undefined, 'Session is closing');
     }

@@ -16204,10 +16204,10 @@ export function createSessionControlPlane(
               entry.modelBoundary.settleSwitch(entry, held, false, true);
               applied = true;
             }
-            assertCurrentOwner();
             if (entry.restoreState) {
               entry.restoreState.configOptions = response.configOptions;
             }
+            assertCurrentOwner();
             return response;
           } finally {
             if (isModelChange) entry.modelRoundtripInFlight = false;

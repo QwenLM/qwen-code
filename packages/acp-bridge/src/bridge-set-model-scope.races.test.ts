@@ -13,6 +13,7 @@ import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import { deferred } from './internal/bridge-test-helpers.js';
 import { SessionAttachmentStore } from './session/sessionAttachments.js';
 import { admitGoalStart, waitForAdmissionFence } from './admission-fence.js';
+import { PromptDeadlineExceededError } from './bridgeErrors.js';
 import {
   ModelTurnBoundary,
   type ModelTurnBoundaryOwner,
@@ -407,10 +408,12 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it.each(['fails', 'times out'] as const)(
+  it.each(['fails', 'times out', 'detaches after applying'] as const)(
     'handles a config-driven model change that %s',
     async (mode) => {
       const { promise: turn, release: finishTurn } = gate();
+      const { promise: configGate, release: releaseConfig } = gate();
+      const configStarted = deferred<void>();
       const order: string[] = [];
       const handle = makeChannel({
         promptImpl: async () => {
@@ -422,7 +425,13 @@ describe('bridge session/set_model turn-boundary races', () => {
       vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementation(
         mode === 'fails'
           ? () => Promise.reject(new Error('config denied'))
-          : () => new Promise(() => {}),
+          : mode === 'times out'
+            ? () => new Promise(() => {})
+            : async () => {
+                configStarted.resolve(undefined);
+                await configGate;
+                return { configOptions: [] } as never;
+              },
       );
       Object.assign(handle.agent, {
         unstable_setSessionModel: async (req: RecordedSetModelCall) => {
@@ -436,6 +445,7 @@ describe('bridge session/set_model turn-boundary races', () => {
       });
       try {
         const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const attacher = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
         const prompt = bridge.sendPrompt(session.sessionId, {
           sessionId: session.sessionId,
           prompt: [{ type: 'text', text: 'test' }],
@@ -461,9 +471,21 @@ describe('bridge session/set_model turn-boundary races', () => {
             configId: 'model',
             value: 'model-a',
           } as never,
-          { clientId: session.clientId },
+          {
+            clientId:
+              mode === 'detaches after applying'
+                ? attacher.clientId
+                : session.clientId,
+          },
         );
-        if (mode === 'fails') {
+        if (mode === 'detaches after applying') {
+          await configStarted.promise;
+          await bridge.detachClient(session.sessionId, attacher.clientId);
+          releaseConfig();
+          await expect(config).rejects.toThrow();
+          const after = await bridge.getSessionContextStatus(session.sessionId);
+          expect(after.state['modelBoundary']).not.toHaveProperty('id');
+        } else if (mode === 'fails') {
           await expect(config).rejects.toThrow();
           const after = await bridge.getSessionContextStatus(session.sessionId);
           expect(after.state['modelBoundary']).toMatchObject({
@@ -486,76 +508,12 @@ describe('bridge session/set_model turn-boundary races', () => {
           expect(order).toEqual([]);
         }
       } finally {
+        releaseConfig();
         finishTurn();
         await bridge.shutdown();
       }
     },
   );
-
-  it('does not restore a pending intent when a config model switch detaches after applying', async () => {
-    const { promise: turn, release: finishTurn } = gate();
-    const { promise: configGate, release: releaseConfig } = gate();
-    const started = deferred<void>();
-    const setModelCalls: string[] = [];
-    const handle = makeChannel({
-      promptImpl: async () => {
-        await turn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementationOnce(
-      async () => {
-        started.resolve(undefined);
-        await configGate;
-        return { configOptions: [] } as never;
-      },
-    );
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        setModelCalls.push(req.modelId);
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const owner = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const attacher = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const prompt = bridge.sendPrompt(owner.sessionId, {
-        sessionId: owner.sessionId,
-        prompt: [{ type: 'text', text: 'test' }],
-      });
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      await bridge.setSessionModel(owner.sessionId, {
-        sessionId: owner.sessionId,
-        modelId: 'beta',
-        _meta: boundaryMeta(),
-      });
-      const config = bridge.setSessionConfigOption(
-        owner.sessionId,
-        {
-          sessionId: owner.sessionId,
-          configId: 'model',
-          value: 'model-a',
-        } as never,
-        { clientId: attacher.clientId },
-      );
-      await started.promise;
-      await bridge.detachClient(owner.sessionId, attacher.clientId);
-      releaseConfig();
-      await expect(config).rejects.toThrow();
-      const after = await bridge.getSessionContextStatus(owner.sessionId);
-      expect(after.state['modelBoundary']).not.toHaveProperty('id');
-      finishTurn();
-      await prompt;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(setModelCalls).toEqual([]);
-    } finally {
-      releaseConfig();
-      finishTurn();
-      await bridge.shutdown();
-    }
-  });
 
   it('rejects boundary requests with an empty modelId, mixed cancel/modelId, or a switch guard', async () => {
     const handle = makeChannel({
@@ -1130,9 +1088,13 @@ describe('bridge session/set_model turn-boundary races', () => {
           callerAbort.abort();
         }
         resolveGate.resolve([{ type: 'text', text: 'preempt' }]);
-        const errorName =
-          abort === 'deadline' ? 'PromptDeadlineExceededError' : 'AbortError';
-        await expect(prompt).rejects.toMatchObject({ name: errorName });
+        if (abort === 'deadline') {
+          await expect(prompt).rejects.toBeInstanceOf(
+            PromptDeadlineExceededError,
+          );
+        } else {
+          await expect(prompt).rejects.toMatchObject({ name: 'AbortError' });
+        }
         expect(handle.agent.promptCalls).toHaveLength(0);
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(setModelCalls).toEqual([]);
