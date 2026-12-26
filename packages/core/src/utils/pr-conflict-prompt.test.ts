@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildPrConflictResolutionPrompt,
   type PrConflictPromptLanguage,
@@ -18,6 +22,36 @@ const LANGUAGES: readonly PrConflictPromptLanguage[] = [
   'ar',
   'ja',
 ];
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'Test Author',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test Author',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trim();
+}
+
+function writeAndCommit(dir: string, file: string, message: string): void {
+  fs.writeFileSync(path.join(dir, file), `${message}\n`);
+  git(dir, 'add', file);
+  git(dir, 'commit', '-qm', message);
+}
 
 describe('buildPrConflictResolutionPrompt', () => {
   it('renders structured conflict context, shallow-clone recovery, and guardrails in all 6 locales', () => {
@@ -112,7 +146,7 @@ describe('buildPrConflictResolutionPrompt', () => {
       partialCloneFilter: 'blob:none',
     });
     expect(shallowFork).toContain(
-      'git fetch --no-filter --deepen=1000 upstream main',
+      'git fetch --no-filter --deepen=1000 upstream main && git fetch --no-filter --deepen=1000 <head-remote> <head-branch>',
     );
     expect(shallowFork).toContain('git merge-base upstream/main HEAD');
 
@@ -170,7 +204,7 @@ describe('buildPrConflictResolutionPrompt', () => {
       shallowUnrelatedHistories: true,
     });
     expect(shallowResolvedSlashBranch).toContain(
-      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000',
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000 <head-remote> feat/x',
     );
     expect(shallowResolvedSlashBranch).not.toContain(
       'origin release/2.0 feat/x',
@@ -185,7 +219,7 @@ describe('buildPrConflictResolutionPrompt', () => {
       shallowUnrelatedHistories: true,
     });
     expect(shallowPreflightSlashLabel).toContain(
-      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000',
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000 <head-remote> feat/x',
     );
     expect(shallowPreflightSlashLabel).toContain(
       'git merge-base origin/release/2.0 HEAD',
@@ -202,6 +236,17 @@ describe('buildPrConflictResolutionPrompt', () => {
       'git fetch --deepen=1000 release 2.0',
     );
     expect(shallowLocalSlashBranch).toContain('<remote> <base-branch>');
+
+    const shallowInvalidHead = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'main',
+      headRefName: 'feat/../evil',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowInvalidHead).toContain(
+      'git fetch --deepen=1000 <remote> <base-branch> && git fetch --deepen=1000 <head-remote> <head-branch>',
+    );
+    expect(shallowInvalidHead).not.toContain('<head-remote> feat/../evil');
 
     for (const malformed of [
       'refs/remotes/origin/a//b',
@@ -222,6 +267,75 @@ describe('buildPrConflictResolutionPrompt', () => {
       expect(malformedPrompt).toContain('git merge-base <base-ref> HEAD');
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'deepens base and fork head histories with the generated two-step recipe',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-prompt-git-'));
+      tempDirs.push(root);
+      const originRepo = path.join(root, 'origin.git');
+      const forkRepo = path.join(root, 'fork.git');
+      git(root, 'init', '--bare', '-q', originRepo);
+      git(root, 'init', '--bare', '-q', forkRepo);
+      const src = path.join(root, 'src');
+      git(root, 'init', '-q', '-b', 'main', src);
+      for (let index = 1; index <= 4; index += 1) {
+        writeAndCommit(src, 'base.txt', `base ${index}`);
+      }
+      git(src, 'push', '-q', originRepo, 'main:main');
+      git(src, 'checkout', '-qb', 'feat');
+      writeAndCommit(src, 'head.txt', 'head 1');
+      writeAndCommit(src, 'head.txt', 'head 2');
+      git(src, 'push', '-q', forkRepo, 'feat:feat');
+
+      const clone = path.join(root, 'clone');
+      git(
+        root,
+        'clone',
+        '-q',
+        '--depth=1',
+        '--single-branch',
+        '--branch',
+        'main',
+        `file://${originRepo}`,
+        clone,
+      );
+      git(clone, 'remote', 'add', 'fork', `file://${forkRepo}`);
+      git(clone, 'fetch', '-q', '--depth=1', 'fork', 'feat');
+      git(clone, 'checkout', '-q', '--detach', 'FETCH_HEAD');
+
+      expect(() =>
+        git(clone, 'merge-base', 'refs/remotes/origin/main', 'HEAD'),
+      ).toThrow();
+
+      const prompt = buildPrConflictResolutionPrompt(
+        {
+          number: 12,
+          baseRefName: 'refs/remotes/origin/main',
+          baseRefResolved: true,
+          headRefName: 'feat',
+          shallowUnrelatedHistories: true,
+        },
+        'en',
+      );
+      const match =
+        /`(git fetch --deepen=1000 origin main && git fetch --deepen=1000 <head-remote> feat)`/.exec(
+          prompt,
+        );
+      expect(match).not.toBeNull();
+      execFileSync('sh', ['-c', match![1].replace('<head-remote>', 'fork')], {
+        cwd: clone,
+        env: {
+          ...process.env,
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+      });
+      expect(
+        git(clone, 'merge-base', 'refs/remotes/origin/main', 'HEAD'),
+      ).toMatch(/^[0-9a-f]{40}$/);
+    },
+  );
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {
     const files = Array.from({ length: 35 }, (_, i) => `src/file-${i}.ts`);

@@ -234,20 +234,19 @@ function buildShallowFetchCommand(
   const mergeBaseRef =
     rawMergeRef && isValidRefToken(rawMergeRef) ? rawMergeRef : '<base-ref>';
   const parsed = parseRemoteBranch(baseRefToken, baseRemoteName);
-  const headToken = headRefName ? shellSafeRefToken(headRefName) : undefined;
+  const rawHeadToken = headRefName ? shellSafeRefToken(headRefName) : undefined;
+  const headToken =
+    rawHeadToken && isValidBranchName(rawHeadToken) ? rawHeadToken : undefined;
   const flags = hasPartialCloneFilter
     ? '--no-filter --deepen=1000'
     : '--deepen=1000';
+  const headArg = headToken ?? '<head-branch>';
   if (parsed) {
-    const baseFetch = `git fetch ${flags} ${parsed.remote} ${parsed.branch}`;
     return {
-      fetchCommand: headToken
-        ? `${baseFetch} && git fetch ${flags}`
-        : baseFetch,
+      fetchCommand: `git fetch ${flags} ${parsed.remote} ${parsed.branch} && git fetch ${flags} <head-remote> ${headArg}`,
       mergeBaseRef,
     };
   }
-  const headArg = headToken ?? '<head-branch>';
   return {
     fetchCommand: `git fetch ${flags} <remote> <base-branch> && git fetch ${flags} <head-remote> ${headArg}`,
     mergeBaseRef,

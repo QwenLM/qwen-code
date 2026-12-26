@@ -423,6 +423,24 @@ async function resolveAutofixConflictBaseRefs(
   return candidates;
 }
 
+function matchesPreflightHeadSha(
+  actual: string | undefined,
+  expected: string | undefined,
+): boolean {
+  if (!expected) return true;
+  const first = typeof actual === 'string' ? actual.trim() : '';
+  const second = expected.trim();
+  if (!first || !second) return false;
+  const hexShaRe = /^[0-9a-f]{7,40}$/i;
+  if (!hexShaRe.test(first) || !hexShaRe.test(second)) return false;
+  const actualLower = first.toLowerCase();
+  const expectedLower = second.toLowerCase();
+  return (
+    actualLower.startsWith(expectedLower) ||
+    expectedLower.startsWith(actualLower)
+  );
+}
+
 export function formatAutofixCentralPrompt(
   event: AutofixCentralEvent,
   preflight?: GitConflictPreflightResult,
@@ -432,7 +450,14 @@ export function formatAutofixCentralPrompt(
     return event.auditFindingsPrompt;
   }
   if (event.reason === 'merge_conflict') {
-    const trustedPreflight = resolvedBaseRef ? preflight : undefined;
+    const headMatches = matchesPreflightHeadSha(
+      preflight?.headSha,
+      event.headSha,
+    );
+    const trustedPreflight =
+      resolvedBaseRef && headMatches ? preflight : undefined;
+    const trustedBaseRef =
+      resolvedBaseRef && headMatches ? resolvedBaseRef : undefined;
     const header = [
       `[Daemon Central PR Watch] Actionable update detected for ${event.prKey} (${event.prUrl}).`,
       `Reason: ${event.reason}`,
@@ -443,9 +468,9 @@ export function formatAutofixCentralPrompt(
         {
           number: event.prNumber,
           url: event.prUrl,
-          headRefName: trustedPreflight?.headRef ?? event.headRefName,
-          baseRefName: resolvedBaseRef ?? event.baseRefName,
-          ...(resolvedBaseRef ? { baseRefResolved: true } : {}),
+          headRefName: event.headRefName?.trim() || trustedPreflight?.headRef,
+          baseRefName: trustedBaseRef ?? event.baseRefName,
+          ...(trustedBaseRef ? { baseRefResolved: true } : {}),
           ...(trustedPreflight && 'behindCount' in trustedPreflight
             ? { behindCount: trustedPreflight.behindCount }
             : {}),
@@ -1563,7 +1588,10 @@ export class AutofixCentralDriver {
             },
           ).catch(() => undefined);
           const candidateLabel = candidate.replace(/^refs\/remotes\//, '');
-          if (result?.baseRef === candidateLabel) {
+          if (
+            result?.baseRef === candidateLabel &&
+            matchesPreflightHeadSha(result.headSha, event.headSha)
+          ) {
             conflictBaseRef = candidate;
             conflictPreflight = result;
             break;

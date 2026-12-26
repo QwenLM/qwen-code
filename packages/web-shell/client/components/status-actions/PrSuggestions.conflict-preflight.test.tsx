@@ -328,7 +328,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
           .click(),
       );
       expect(fill.mock.calls[0]![0]).toContain(
-        'git fetch --no-filter --deepen=1000 origin release/2.0 && git fetch --no-filter --deepen=1000',
+        'git fetch --no-filter --deepen=1000 origin release/2.0 && git fetch --no-filter --deepen=1000 <head-remote> feat/web-shell-unified-changes-panel',
       );
 
       // Fail-open when async probe rejects: bar still works with branch refs + guardrails.

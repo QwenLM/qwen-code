@@ -78,8 +78,8 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
         status: 'conflicting',
         baseRef: 'refs/remotes/upstream/main',
         baseSha: '1'.repeat(40),
-        headRef: 'feat/web-shell-unified-changes-panel',
-        headSha: 'b'.repeat(40),
+        headRef: 'workspace-head',
+        headSha: 'a'.repeat(40),
         behindCount: 7,
         aheadCount: 1,
         conflictedFiles: ['shared.ts'],
@@ -92,6 +92,32 @@ describe('formatAutofixCentralPrompt merge_conflict integration', () => {
     expect(trusted).toContain('upstream/main');
     expect(trusted).toContain('shared.ts');
     expect(trusted).toContain('7');
+    expect(trusted).toContain('feat/web-shell-unified-changes-panel');
+    expect(trusted).not.toContain('workspace-head');
+  });
+
+  it('rejects resolved preflight hints when the checkout head SHA does not match the event', () => {
+    const prompt = formatAutofixCentralPrompt(
+      makeConflictEvent(),
+      {
+        status: 'conflicting',
+        baseRef: 'refs/remotes/upstream/main',
+        baseSha: '1'.repeat(40),
+        headRef: 'main',
+        headSha: 'b'.repeat(40),
+        behindCount: 7,
+        aheadCount: 1,
+        conflictedFiles: ['shared.ts'],
+        totalConflictedFiles: 1,
+        truncated: false,
+        isShallow: false,
+      },
+      'refs/remotes/upstream/main',
+    );
+    expect(prompt).not.toContain('upstream/main');
+    expect(prompt).not.toContain('shared.ts');
+    expect(prompt).not.toContain('behind base by 7');
+    expect(prompt).toContain("Verify the PR's base repository");
   });
 
   it('delivers structured conflict prompts through AutofixCentralDriver when merge_conflict transitions arrive', async () => {

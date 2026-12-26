@@ -1062,4 +1062,25 @@ describe('preflightMergeConflicts (real git repositories)', () => {
     });
     expect(localResult).not.toHaveProperty('baseRefRemoteName');
   });
+
+  it('does not mark a local origin/... branch as a resolved remote ref', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'a.txt': 'base\n' }, 'base');
+    git(repo, 'checkout', '-qb', 'origin/release/2.0');
+    writeAndCommit(repo, { 'a.txt': 'release\n' }, 'release');
+    git(repo, 'checkout', '-q', 'main');
+    writeAndCommit(repo, { 'a.txt': 'main\n' }, 'main2');
+    git(repo, 'checkout', '-qb', 'feature');
+    writeAndCommit(repo, { 'a.txt': 'feature\n' }, 'feature');
+
+    const result = await preflightMergeConflicts(repo, {
+      baseRef: 'origin/release/2.0',
+    });
+    expect(result).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'origin/release/2.0',
+      conflictedFiles: ['a.txt'],
+    });
+    expect(result).not.toHaveProperty('baseRefRemoteName');
+  });
 });

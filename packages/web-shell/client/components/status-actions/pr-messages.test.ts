@@ -319,7 +319,7 @@ describe('pr-messages i18n catalog', () => {
       },
     );
     expect(forkShallow).toContain(
-      'git fetch --no-filter --deepen=1000 upstream main',
+      'git fetch --no-filter --deepen=1000 upstream main && git fetch --no-filter --deepen=1000 <head-remote> <head-branch>',
     );
     expect(forkShallow).toContain(
       'git merge-base refs/remotes/upstream/main HEAD',
@@ -369,7 +369,7 @@ describe('pr-messages i18n catalog', () => {
       },
     );
     expect(resolvedSlashBranchShallow).toContain(
-      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000',
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000 <head-remote> feat/x',
     );
     expect(resolvedSlashBranchShallow).not.toContain(
       'origin release/2.0 feat/x',
@@ -390,7 +390,7 @@ describe('pr-messages i18n catalog', () => {
       },
     );
     expect(preflightSlashLabelShallow).toContain(
-      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000',
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000 <head-remote> feat/x',
     );
 
     const localSlashBranchShallow = prPrompt(
@@ -425,6 +425,23 @@ describe('pr-messages i18n catalog', () => {
     );
     expect(bareSlashBranchShallow).not.toContain('upstream qwen/main');
     expect(bareSlashBranchShallow).toContain('<remote> <base-branch>');
+
+    const invalidHeadShallow = prPrompt(
+      prMessages.en,
+      'conflict',
+      'https://github.com/o/r/pull/21894',
+      undefined,
+      undefined,
+      {
+        baseRefName: 'main',
+        headRefName: 'feat/../evil',
+        shallowUnrelatedHistories: true,
+      },
+    );
+    expect(invalidHeadShallow).toContain(
+      'git fetch --deepen=1000 <remote> <base-branch> && git fetch --deepen=1000 <head-remote> <head-branch>',
+    );
+    expect(invalidHeadShallow).not.toContain('<head-remote> feat/../evil');
 
     const minimal = prPrompt(
       prMessages.en,

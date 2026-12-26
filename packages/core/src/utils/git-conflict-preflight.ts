@@ -634,7 +634,6 @@ async function resolveBaseRef(
         {
           rev: requestedBaseRef,
           label: requestedBaseRef,
-          remoteName: 'origin',
         },
       );
     } else {
