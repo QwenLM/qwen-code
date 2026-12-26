@@ -753,11 +753,43 @@ export async function runProbe(
       : findLastGreenSha(filteredRuns.filter((run) => run.headSha !== tipSha));
     let lastGreenSha: string | null;
     if (proposedGreenSha === null) {
-      lastGreenSha =
+      const cached =
         previousBaseline !== null &&
         (!tipComplete || previousBaseline !== tipSha)
           ? previousBaseline
           : null;
+      const cachedRuns =
+        cached === null
+          ? []
+          : filteredRuns.filter((run) => run.headSha === cached);
+      const cachedLatest = new Map<string, CiWorkflowRun>();
+      for (const run of sortRunsNewestFirst(cachedRuns)) {
+        const key = workflowGroupKey(run);
+        if (!cachedLatest.has(key)) cachedLatest.set(key, run);
+      }
+      const cachedDisproved =
+        cachedLatest.size > 0 &&
+        ![...cachedLatest.values()].every(isSettledGreenRun);
+      if (cached === null) {
+        lastGreenSha = null;
+      } else if (!cachedDisproved) {
+        // Absent from the history window, or still all-green there.
+        lastGreenSha = cached;
+      } else if (!provider.listTipRuns) {
+        lastGreenSha = null;
+      } else {
+        const confirmation = await confirmGreenBaselineSha({
+          provider,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          sha: cached,
+          workflows: config.workflows,
+          ignoreWorkflows: config.ignoreWorkflows,
+        });
+        lastGreenSha = confirmation === 'disproved' ? null : cached;
+      }
     } else if (proposedGreenSha === tipSha) {
       lastGreenSha = tipComplete ? proposedGreenSha : previousBaseline;
     } else {

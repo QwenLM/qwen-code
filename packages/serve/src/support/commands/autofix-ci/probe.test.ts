@@ -517,6 +517,46 @@ describe('autofix-ci probe funnel', () => {
       lastGreenSha: null,
     });
   });
+  it('clears a cached green baseline when branch history shows its rerun failed', async () => {
+    const cached = 'a'.repeat(24);
+    const tip = 'b'.repeat(24);
+    const green = ciRun({ id: 1, headSha: cached });
+    const failed = {
+      ...ciRun({ id: 2, headSha: cached, conclusion: 'failure' }),
+      runAttempt: 2,
+    };
+    const tipRuns = Array.from({ length: 39 }, (_, i) =>
+      ciRun({ id: 10 + i, headSha: tip, conclusion: 'failure' }),
+    );
+    const failing = {
+      tipSha: tip,
+      runs: [...tipRuns, failed],
+      jobs: [ciJob({ id: 5000 })],
+      log: 'unit\tFAIL src/math.test.ts > adds',
+    };
+    const tipListing = async ({ headSha }: { headSha: string }) =>
+      headSha === tip
+        ? { runs: tipRuns, complete: true }
+        : { runs: [], complete: false };
+    await probe(makeProvider({ tipSha: cached, runs: [green] }));
+    expect(await probe(makeProvider(failing))).toMatchObject({
+      action: 'fix',
+      lastGreenSha: null,
+    });
+    await probe(makeProvider({ tipSha: cached, runs: [green] }));
+    expect(
+      await probe({ ...makeProvider(failing), listTipRuns: tipListing }),
+    ).toMatchObject({ action: 'fix', lastGreenSha: cached });
+    expect(
+      await probe({
+        ...makeProvider(failing),
+        listTipRuns: async ({ headSha }) =>
+          headSha === tip
+            ? { runs: tipRuns, complete: true }
+            : { runs: [failed], complete: true },
+      }),
+    ).toMatchObject({ action: 'fix', lastGreenSha: null });
+  });
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
     await expect(ciLog(999, makeProvider({ runs: [] }))).rejects.toMatchObject({
       code: 'no_failed_job',

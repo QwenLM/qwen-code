@@ -11,6 +11,18 @@ import {
   type CiOpenPr,
 } from './types.js';
 import {
+  compileValidatedCustomRegex,
+  CUSTOM_PATTERN_SAMPLE_BYTES,
+  MAX_CUSTOM_LINE_CHARS,
+  MAX_CUSTOM_LINES,
+  MAX_CUSTOM_NFA_STEPS_PER_PATTERN,
+  MAX_CUSTOM_NFA_TOTAL_STEPS,
+  MAX_CUSTOM_PATTERNS,
+  testLinearNfa,
+  type LinearNfa,
+} from './signature-regex-safety.js';
+export { isSafeCustomRegex } from './signature-regex-safety.js';
+import {
   advanceTestExtendHead,
   applyTestRootAliases,
   CAST_ALIAS_POST_CAST_MEMBER_RE,
@@ -24,13 +36,18 @@ import {
   isCastAliasRhs,
   JS_SKIP_COMPUTED_OPTION_RE,
   JS_SKIP_OPTION_RE,
+  optionTextEffectiveSkip,
   optionTextHasAddedSkip,
+  optionValueStaticTruthiness,
   parseTestExtendHead,
   prepareSourceLines,
   registerTestRootAliases,
   scanJsTestCallsOnLine,
   testExtendRhsStatus,
   trackCallableSkipAliases,
+  truthyOptionMemberPaths,
+  type OptionReference,
+  type OptionTaintResolver,
   type TestCallOptionTracker,
 } from './signature-test-calls.js';
 
@@ -108,642 +125,6 @@ const BUILTIN_INFRA_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
     re: /ERR_PNPM_FETCH_5\d\d|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|HTTP 50[234]\b/i,
   },
 ];
-
-const MAX_CUSTOM_PATTERN_LENGTH = 200;
-const MAX_CUSTOM_PATTERNS = 20;
-const MAX_CUSTOM_BRACE_BOUND = 20;
-const MAX_CUSTOM_NFA_STATES = 128;
-const MAX_CUSTOM_NFA_STEPS_PER_PATTERN = 800_000;
-const MAX_CUSTOM_NFA_TOTAL_STEPS = 2_000_000;
-const MAX_CUSTOM_LINES = 200;
-const MAX_CUSTOM_LINE_CHARS = 256;
-const CUSTOM_PATTERN_SAMPLE_BYTES = 32_768;
-
-type NfaAnchor = 'start' | 'end' | 'word' | 'nonword';
-type NfaState =
-  | { kind: 'pred'; test: (ch: string) => boolean; out: number }
-  | { kind: 'anchor'; anchor: NfaAnchor; out: number }
-  | { kind: 'split'; out1: number; out2: number }
-  | { kind: 'match' };
-
-interface LinearNfa {
-  states: NfaState[];
-  start: number;
-  match: number;
-}
-
-type AstNode =
-  | { kind: 'empty' }
-  | { kind: 'pred'; test: (ch: string) => boolean }
-  | { kind: 'anchor'; anchor: NfaAnchor }
-  | { kind: 'seq'; items: AstNode[] }
-  | { kind: 'alt'; branches: AstNode[] }
-  | { kind: 'repeat'; body: AstNode; min: number; max: number | null };
-
-const isWordCode = (code: number): boolean =>
-  (code >= 48 && code <= 57) ||
-  (code >= 65 && code <= 90) ||
-  (code >= 97 && code <= 122) ||
-  code === 95;
-const isWsCode = (code: number): boolean =>
-  code === 32 ||
-  code === 9 ||
-  code === 10 ||
-  code === 13 ||
-  code === 12 ||
-  code === 11;
-const isDigitCode = (code: number): boolean => code >= 48 && code <= 57;
-
-const isWordChar = (ch: string | undefined): boolean =>
-  ch !== undefined && isWordCode(ch.charCodeAt(0));
-
-/**
- * ECMAScript §22.2.2.8.2 non-Unicode `/i` canonicalization: folds via
- * single-character `toUpperCase()`, never crossing from non-ASCII (`>=128`)
- * into ASCII (`<128`) and never using multi-character expansions like `ß -> SS`.
- */
-function ecmascriptCanonical(ch: string): string {
-  const up = ch.toUpperCase();
-  if (up.length !== 1) return ch;
-  const srcCode = ch.charCodeAt(0);
-  const upCode = up.charCodeAt(0);
-  if (srcCode >= 128 && upCode < 128) return ch;
-  return up;
-}
-
-function escapeCharPred(
-  pattern: string,
-  pos: number,
-  inClass: boolean,
-): { test: (ch: string) => boolean; nextPos: number; literal?: string } | null {
-  if (pos >= pattern.length) return null;
-  const esc = pattern[pos]!;
-  if (esc === 's')
-    return { test: (c) => isWsCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'S')
-    return { test: (c) => !isWsCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'd')
-    return { test: (c) => isDigitCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'D')
-    return { test: (c) => !isDigitCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'w')
-    return { test: (c) => isWordCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  if (esc === 'W')
-    return { test: (c) => !isWordCode(c.charCodeAt(0)), nextPos: pos + 1 };
-  let ch = esc;
-  let nextPos = pos + 1;
-  if (inClass && esc === 'b') ch = '\b';
-  else if (esc === 'n') ch = '\n';
-  else if (esc === 'r') ch = '\r';
-  else if (esc === 't') ch = '\t';
-  else if (esc === 'f') ch = '\f';
-  else if (esc === 'v') ch = '\v';
-  else if (esc === '0') ch = '\0';
-  else if (esc === 'x') {
-    const hex = pattern.slice(pos + 1, pos + 3);
-    if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
-    ch = String.fromCharCode(Number.parseInt(hex, 16));
-    nextPos = pos + 3;
-  } else if (esc === 'u') {
-    const hex = pattern.slice(pos + 1, pos + 5);
-    if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
-    ch = String.fromCharCode(Number.parseInt(hex, 16));
-    nextPos = pos + 5;
-  } else if (!inClass && /[1-9]/.test(esc)) {
-    return null;
-  }
-  const canon = ecmascriptCanonical(ch);
-  return {
-    test: (c) => ecmascriptCanonical(c) === canon,
-    nextPos,
-    literal: ch,
-  };
-}
-
-function compileLinearNfa(pattern: string): LinearNfa | null {
-  let i = 0;
-
-  const parseCharClass = (): AstNode | null => {
-    i++; // consume '['
-    let negated = false;
-    if (pattern[i] === '^') {
-      negated = true;
-      i++;
-    }
-    // Precompute O(1) ASCII 128-byte bitmap + O(1) non-ASCII canonical Set
-    // (plus bounded wide-range / shorthand fallbacks) with exact ECMAScript `/i`
-    // canonicalization so large character classes stay O(1) per char.
-    const ascii = new Uint8Array(128);
-    const nonAsciiChars = new Set<string>();
-    const nonAsciiPreds: Array<(ch: string) => boolean> = [];
-    const seenShorthands = new Set<string>();
-    const markChar = (ch: string) => {
-      const code = ch.charCodeAt(0);
-      if (code < 128) {
-        ascii[code] = 1;
-        const lo = ch.toLowerCase().charCodeAt(0);
-        const up = ch.toUpperCase().charCodeAt(0);
-        if (lo < 128) ascii[lo] = 1;
-        if (up < 128) ascii[up] = 1;
-      } else {
-        nonAsciiChars.add(ecmascriptCanonical(ch));
-      }
-    };
-    const markPred = (key: string, fn: (ch: string) => boolean) => {
-      if (seenShorthands.has(key)) return;
-      seenShorthands.add(key);
-      for (let c = 0; c < 128; c++) {
-        if (fn(String.fromCharCode(c))) ascii[c] = 1;
-      }
-      nonAsciiPreds.push(fn);
-    };
-
-    while (i < pattern.length && pattern[i] !== ']') {
-      let startLit: string | undefined;
-      let startPred: ((ch: string) => boolean) | null = null;
-      let startKey = '';
-      if (pattern[i] === '\\') {
-        startKey = `\\${pattern[i + 1] ?? ''}`;
-        const res = escapeCharPred(pattern, i + 1, true);
-        if (!res) return null;
-        startPred = res.test;
-        startLit = res.literal;
-        i = res.nextPos;
-      } else {
-        startLit = pattern[i]!;
-        i++;
-      }
-      if (
-        startLit !== undefined &&
-        pattern[i] === '-' &&
-        i + 1 < pattern.length &&
-        pattern[i + 1] !== ']'
-      ) {
-        i++; // consume '-'
-        let endLit: string | undefined;
-        if (pattern[i] === '\\') {
-          const res = escapeCharPred(pattern, i + 1, true);
-          if (!res || res.literal === undefined) return null;
-          endLit = res.literal;
-          i = res.nextPos;
-        } else {
-          endLit = pattern[i]!;
-          i++;
-        }
-        const lo = startLit.charCodeAt(0);
-        const hi = endLit.charCodeAt(0);
-        if (lo > hi) return null;
-        for (let code = lo; code <= Math.min(hi, 127); code++) {
-          markChar(String.fromCharCode(code));
-        }
-        if (hi >= 128) {
-          const nonAsciiLo = Math.max(lo, 128);
-          if (hi - nonAsciiLo <= 512) {
-            for (let code = nonAsciiLo; code <= hi; code++) {
-              nonAsciiChars.add(ecmascriptCanonical(String.fromCharCode(code)));
-            }
-          } else {
-            if (nonAsciiPreds.length >= 8) return null;
-            const loHex = `\\u${nonAsciiLo.toString(16).padStart(4, '0')}`;
-            const hiHex = `\\u${hi.toString(16).padStart(4, '0')}`;
-            const rangeRe = new RegExp(`[${loHex}-${hiHex}]`, 'i');
-            nonAsciiPreds.push((c) => rangeRe.test(c));
-          }
-        }
-      } else if (startLit !== undefined) {
-        markChar(startLit);
-      } else if (startPred) {
-        markPred(startKey, startPred);
-      }
-    }
-    if (pattern[i] !== ']') return null;
-    i++; // consume ']'
-    if (negated) {
-      for (let c = 0; c < 128; c++) ascii[c] = ascii[c] ? 0 : 1;
-    }
-    const hasNonAsciiChars = nonAsciiChars.size > 0;
-    const hasNonAsciiPreds = nonAsciiPreds.length > 0;
-    return {
-      kind: 'pred',
-      test: (c) => {
-        const code = c.charCodeAt(0);
-        if (code < 128) return ascii[code] === 1;
-        let matched = false;
-        if (hasNonAsciiChars && nonAsciiChars.has(ecmascriptCanonical(c))) {
-          matched = true;
-        }
-        if (!matched && hasNonAsciiPreds) {
-          matched = nonAsciiPreds.some((fn) => fn(c));
-        }
-        return negated ? !matched : matched;
-      },
-    };
-  };
-
-  const parseAtom = (): AstNode | null => {
-    if (i >= pattern.length) return null;
-    const ch = pattern[i]!;
-    if (ch === ')' || ch === '|') return null;
-    if (ch === '^') {
-      i++;
-      return { kind: 'anchor', anchor: 'start' };
-    }
-    if (ch === '$') {
-      i++;
-      return { kind: 'anchor', anchor: 'end' };
-    }
-    if (ch === '.') {
-      i++;
-      return { kind: 'pred', test: (c) => c !== '\n' && c !== '\r' };
-    }
-    if (ch === '[') return parseCharClass();
-    if (ch === '(') {
-      i++;
-      if (pattern[i] === '?') {
-        if (pattern[i + 1] !== ':') return null;
-        i += 2;
-      }
-      const inner = parseAlt();
-      if (!inner || pattern[i] !== ')') return null;
-      i++;
-      return inner;
-    }
-    if (ch === '\\') {
-      const next = pattern[i + 1];
-      if (next === 'b') {
-        i += 2;
-        return { kind: 'anchor', anchor: 'word' };
-      }
-      if (next === 'B') {
-        i += 2;
-        return { kind: 'anchor', anchor: 'nonword' };
-      }
-      const res = escapeCharPred(pattern, i + 1, false);
-      if (!res) return null;
-      i = res.nextPos;
-      return { kind: 'pred', test: res.test };
-    }
-    if (ch === '*' || ch === '+' || ch === '?') return null;
-    i++;
-    const canon = ecmascriptCanonical(ch);
-    return { kind: 'pred', test: (c) => ecmascriptCanonical(c) === canon };
-  };
-
-  const parseQuant = (): AstNode | null => {
-    const atom = parseAtom();
-    if (!atom) return null;
-    const ch = pattern[i];
-    if (ch === '*' || ch === '+' || ch === '?') {
-      if (atom.kind === 'anchor') return null;
-      i++;
-      if (pattern[i] === '?') i++; // lazy modifier does not change boolean match
-      return {
-        kind: 'repeat',
-        body: atom,
-        min: ch === '+' ? 1 : 0,
-        max: ch === '?' ? 1 : null,
-      };
-    }
-    if (ch === '{') {
-      const brace = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
-      if (brace) {
-        if (atom.kind === 'anchor') return null;
-        const min = Number.parseInt(brace[1]!, 10);
-        const unbounded = brace[2] === ',';
-        const max = unbounded
-          ? null
-          : brace[3]
-            ? Number.parseInt(brace[3], 10)
-            : min;
-        if (
-          min > MAX_CUSTOM_BRACE_BOUND ||
-          (max !== null && (max > MAX_CUSTOM_BRACE_BOUND || max < min))
-        ) {
-          return null;
-        }
-        i += brace[0].length;
-        if (pattern[i] === '?') i++;
-        return { kind: 'repeat', body: atom, min, max };
-      }
-    }
-    return atom;
-  };
-
-  const parseSeq = (): AstNode | null => {
-    const items: AstNode[] = [];
-    while (i < pattern.length && pattern[i] !== ')' && pattern[i] !== '|') {
-      const node = parseQuant();
-      if (!node) return null;
-      items.push(node);
-    }
-    if (items.length === 0) return { kind: 'empty' };
-    return items.length === 1 ? items[0]! : { kind: 'seq', items };
-  };
-
-  const parseAlt = (): AstNode | null => {
-    const first = parseSeq();
-    if (!first) return null;
-    const branches: AstNode[] = [first];
-    while (i < pattern.length && pattern[i] === '|') {
-      i++;
-      const next = parseSeq();
-      if (!next) return null;
-      branches.push(next);
-    }
-    return branches.length === 1 ? first : { kind: 'alt', branches };
-  };
-
-  const ast = parseAlt();
-  if (!ast || i !== pattern.length) return null;
-
-  // Build Thompson NFA from AST with strict state cap so runtime is O(states * len).
-  const states: NfaState[] = [];
-  const addState = (state: NfaState): number => {
-    if (states.length >= MAX_CUSTOM_NFA_STATES) return -1;
-    states.push(state);
-    return states.length - 1;
-  };
-
-  const emit = (node: AstNode, next: number): number => {
-    if (next < 0) return -1;
-    switch (node.kind) {
-      case 'empty':
-        return next;
-      case 'pred':
-        return addState({ kind: 'pred', test: node.test, out: next });
-      case 'anchor':
-        return addState({ kind: 'anchor', anchor: node.anchor, out: next });
-      case 'seq': {
-        let target = next;
-        for (let idx = node.items.length - 1; idx >= 0; idx--) {
-          target = emit(node.items[idx]!, target);
-          if (target < 0) return -1;
-        }
-        return target;
-      }
-      case 'alt': {
-        let cur = emit(node.branches[node.branches.length - 1]!, next);
-        for (let idx = node.branches.length - 2; idx >= 0; idx--) {
-          const left = emit(node.branches[idx]!, next);
-          if (left < 0 || cur < 0) return -1;
-          cur = addState({ kind: 'split', out1: left, out2: cur });
-        }
-        return cur;
-      }
-      case 'repeat': {
-        let tail = next;
-        if (node.max === null) {
-          const splitId = addState({ kind: 'split', out1: -1, out2: next });
-          if (splitId < 0) return -1;
-          const loopStart = emit(node.body, splitId);
-          if (loopStart < 0) return -1;
-          (
-            states[splitId] as { kind: 'split'; out1: number; out2: number }
-          ).out1 = loopStart;
-          tail = splitId;
-        } else {
-          for (let k = node.max - node.min; k > 0; k--) {
-            const opt = emit(node.body, tail);
-            if (opt < 0) return -1;
-            tail = addState({ kind: 'split', out1: opt, out2: tail });
-            if (tail < 0) return -1;
-          }
-        }
-        for (let k = node.min; k > 0; k--) {
-          tail = emit(node.body, tail);
-          if (tail < 0) return -1;
-        }
-        return tail;
-      }
-      default:
-        return -1;
-    }
-  };
-
-  const match = addState({ kind: 'match' });
-  const start = emit(ast, match);
-  if (start < 0) return null;
-  return { states, start, match };
-}
-
-function testLinearNfa(
-  nfa: LinearNfa,
-  text: string,
-  visited = new Uint32Array(nfa.states.length),
-  budget?: { remaining: number },
-): boolean {
-  visited.fill(0);
-  let gen = 0;
-  let current: number[] = [];
-  let next: number[] = [];
-  const stack: number[] = [];
-  const states = nfa.states;
-  const matchState = nfa.match;
-
-  const checkAnchor = (anchor: NfaAnchor, pos: number): boolean => {
-    if (anchor === 'start') return pos === 0;
-    if (anchor === 'end') return pos === text.length;
-    const boundary = isWordChar(text[pos - 1]) !== isWordChar(text[pos]);
-    return anchor === 'word' ? boundary : !boundary;
-  };
-
-  const addClosure = (list: number[], id: number, pos: number): boolean => {
-    stack.length = 0;
-    stack.push(id);
-    while (stack.length > 0) {
-      if (budget && --budget.remaining <= 0) return false;
-      const cur = stack.pop()!;
-      if (visited[cur] === gen) continue;
-      visited[cur] = gen;
-      if (cur === matchState) return true;
-      const st = states[cur]!;
-      if (st.kind === 'split') {
-        stack.push(st.out2, st.out1);
-      } else if (st.kind === 'anchor') {
-        if (checkAnchor(st.anchor, pos)) stack.push(st.out);
-      } else {
-        list.push(cur);
-      }
-    }
-    return false;
-  };
-
-  gen++;
-  if (addClosure(current, nfa.start, 0)) return true;
-
-  for (let pos = 0; pos < text.length; pos++) {
-    if (budget && budget.remaining <= 0) return false;
-    const ch = text[pos]!;
-    next.length = 0;
-    gen++;
-    for (let idx = 0; idx < current.length; idx++) {
-      if (budget && --budget.remaining <= 0) return false;
-      const st = states[current[idx]!]!;
-      if (st.kind === 'pred' && st.test(ch)) {
-        if (addClosure(next, st.out, pos + 1)) return true;
-      }
-    }
-    if (addClosure(next, nfa.start, pos + 1)) return true;
-    const swap = current;
-    current = next;
-    next = swap;
-  }
-  return false;
-}
-
-function hasUnsafeBacktrackingConstructs(trimmed: string): boolean {
-  // Reject nested quantifiers (e.g. `(a+)+`, `(a|aa)+`, `(a?a?)+`),
-  // adjacent quantifiers, and repeated `.*` / `[\s\S]*` wildcards.
-  const groupStack: Array<{ hasQuantifierOrAlt: boolean }> = [];
-  let inCharClass = false;
-  let wildcardStars = 0;
-  let prevToken: 'none' | 'lparen' | 'quantifier' | 'wildcard' | 'other' =
-    'none';
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
-    if (ch === '\\') {
-      if (i + 1 >= trimmed.length) return true;
-      i++;
-      prevToken = 'other';
-      continue;
-    }
-    if (inCharClass) {
-      if (ch === ']') {
-        inCharClass = false;
-        prevToken = 'other';
-      }
-      continue;
-    }
-    if (ch === '[') {
-      if (trimmed.slice(i, i + 6) === '[\\s\\S]') {
-        i += 5;
-        prevToken = 'wildcard';
-        continue;
-      }
-      inCharClass = true;
-      prevToken = 'other';
-      continue;
-    }
-    if (ch === '.') {
-      prevToken = 'wildcard';
-      continue;
-    }
-    if (ch === '(') {
-      groupStack.push({ hasQuantifierOrAlt: false });
-      prevToken = 'lparen';
-      continue;
-    }
-    if (ch === ')') {
-      const closed = groupStack.pop();
-      if (!closed) return true;
-      const next = trimmed[i + 1];
-      const repeating = next === '+' || next === '*' || next === '{';
-      const optional = next === '?';
-      if (repeating && closed.hasQuantifierOrAlt) return true;
-      if (
-        groupStack.length > 0 &&
-        (closed.hasQuantifierOrAlt || repeating || optional)
-      ) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'other';
-      continue;
-    }
-    if (ch === '?') {
-      if (prevToken === 'lparen') {
-        if (trimmed[i + 1] !== ':') return true;
-        i++;
-        prevToken = 'other';
-        continue;
-      }
-      const next = trimmed[i + 1];
-      if (next === '+' || next === '*' || next === '{') return true;
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'quantifier';
-      continue;
-    }
-    if (ch === '|') {
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'other';
-      continue;
-    }
-    if (ch === '+' || ch === '*' || ch === '{') {
-      const next = trimmed[i + 1];
-      if (
-        (ch === '+' || ch === '*') &&
-        (next === '+' || next === '*' || next === '{')
-      ) {
-        return true;
-      }
-      if (
-        prevToken === 'wildcard' &&
-        (ch === '*' || ch === '+' || /^\{\d+,\}/.test(trimmed.slice(i)))
-      ) {
-        wildcardStars++;
-        if (wildcardStars > 2) return true;
-        if (
-          trimmed.slice(i + 1).startsWith('.*') ||
-          trimmed.slice(i + 1).startsWith('[\\s\\S]*')
-        ) {
-          return true;
-        }
-      }
-      if (ch === '{') {
-        const brace = /^\{(\d+)(,(\d*))?\}/.exec(trimmed.slice(i));
-        if (brace) i += brace[0].length - 1;
-      }
-      if (groupStack.length > 0) {
-        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
-      }
-      prevToken = 'quantifier';
-      continue;
-    }
-    prevToken = 'other';
-  }
-  return inCharClass || groupStack.length !== 0;
-}
-
-function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
-  const trimmed = pattern.trim();
-  if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) return null;
-  if (hasUnsafeBacktrackingConstructs(trimmed)) return null;
-  // Reject patterns that are pure repeated `.*` / `[\s\S]*` / `.{0,}`, or
-  // trivial exponential shapes like `a{0,9}`×N, `a?`×N, or `(a|a)`×N.
-  if (/(?:(?:\.|\[\\s\\S\])(?:\*|\+|\{\d+,\})){2,}/.test(trimmed)) return null;
-  if ((trimmed.match(/\{\d+,\d*\}/g)?.length ?? 0) > 6) return null;
-  if ((trimmed.match(/\?/g)?.length ?? 0) > 6) return null;
-  if ((trimmed.match(/\|/g)?.length ?? 0) > 12) return null;
-  try {
-    new RegExp(trimmed, 'i');
-  } catch {
-    return null;
-  }
-  const nfa = compileLinearNfa(trimmed);
-  if (!nfa) return null;
-  // Reject vacuous/catch-all patterns (e.g. `.*`, `.+`, `..`, `\S`, `\w`, `^`)
-  // that would misclassify ordinary test output as infrastructure noise.
-  if (
-    testLinearNfa(nfa, '') ||
-    testLinearNfa(nfa, 'ok') ||
-    testLinearNfa(nfa, 'PASS 1/1') ||
-    testLinearNfa(nfa, '00')
-  ) {
-    return null;
-  }
-  return nfa;
-}
-
-/**
- * Validates untrusted user/workspace infrastructure patterns and ensures they
- * compile into a bounded linear-time Thompson NFA (zero backtracking / ReDoS).
- */
-export function isSafeCustomRegex(pattern: string): boolean {
-  return compileValidatedCustomRegex(pattern) !== null;
-}
 
 export function classifyInfraFailure(
   text: string,
@@ -1578,6 +959,8 @@ function lineSuppliesOptionBindingBefore(
   line: string,
   name: string,
   cutoff: number,
+  binding?: OptionBinding,
+  lineIsAdded?: boolean,
 ): boolean {
   const re = new RegExp(
     `(?<![\\w$])(?:this\\s*\\.\\s*)?${escapeRegExp(name)}(?![\\w$])`,
@@ -1586,13 +969,10 @@ function lineSuppliesOptionBindingBefore(
   let m: RegExpExecArray | null;
   while ((m = re.exec(line))) {
     if (cutoff >= 0 && m.index >= cutoff) return false;
-    if (
-      m.index > 0 &&
-      line[m.index - 1] === '.' &&
-      line.slice(Math.max(0, m.index - 3), m.index) !== '...'
-    ) {
-      continue;
-    }
+    // Member accesses and spreads are resolved elsewhere: optionRefs tracks
+    // member expressions in options slots and option text evaluation
+    // resolves tainted spreads in property order.
+    if (m.index > 0 && line[m.index - 1] === '.') continue;
     const nameStart = m.index + m[0].length - name.length;
     const before = line.slice(0, nameStart);
     const after = line.slice(m.index + m[0].length);
@@ -1601,6 +981,9 @@ function lineSuppliesOptionBindingBefore(
     }
     if (/^\s*(?:\.|\?\.\s*(?!\()|\[)/.test(after)) continue;
     if (/^\s*:/.test(after) && /[{,]\s*$/.test(before)) continue;
+    if (lineIsAdded !== undefined && !lineIsAdded && !binding?.added) {
+      continue;
+    }
     return true;
   }
   return false;
@@ -1948,7 +1331,20 @@ function findOptionObjectOpen(
   return null;
 }
 
-type OptionBinding = { tainted: boolean; added: boolean; depth: number };
+type OptionBinding = {
+  tainted: boolean;
+  added: boolean;
+  depth: number;
+  members?: Map<string, boolean>;
+  truthy?: boolean | null;
+  truthyAdded?: boolean;
+};
+function cloneOptionBinding(binding: OptionBinding): OptionBinding {
+  return {
+    ...binding,
+    members: binding.members ? new Map(binding.members) : undefined,
+  };
+}
 type OptionBindingRestore = {
   name: string;
   prev: OptionBinding | null;
@@ -2014,7 +1410,7 @@ function restoreOptionBindingsToDepth(
       state.bindings.delete(entry.name);
     }
     if (entry.prev && !state.bindings.has(entry.name)) {
-      state.bindings.set(entry.name, { ...entry.prev });
+      state.bindings.set(entry.name, cloneOptionBinding(entry.prev));
     }
   }
 }
@@ -2029,13 +1425,19 @@ function declareOptionBinding(
     if (depth > prev.depth) {
       state.restores.push({
         name,
-        prev: { ...prev },
+        prev: cloneOptionBinding(prev),
         scopeDepth: depth,
       });
     }
     state.bindings.delete(name);
   }
-  state.bindings.set(name, { tainted: false, added: false, depth });
+  state.bindings.set(name, {
+    tainted: false,
+    added: false,
+    depth,
+    truthy: null,
+    truthyAdded: false,
+  });
 }
 
 function assignOptionBinding(
@@ -2047,8 +1449,17 @@ function assignOptionBinding(
   if (existing) {
     existing.tainted = false;
     existing.added = false;
+    existing.members?.clear();
+    existing.truthy = null;
+    existing.truthyAdded = false;
   } else {
-    state.bindings.set(name, { tainted: false, added: false, depth });
+    state.bindings.set(name, {
+      tainted: false,
+      added: false,
+      depth,
+      truthy: null,
+      truthyAdded: false,
+    });
   }
 }
 
@@ -2064,6 +1475,84 @@ function taintOptionBinding(
     existing.added = existing.added || isAdded;
   } else {
     state.bindings.set(name, { tainted: true, added: isAdded, depth });
+  }
+}
+
+function taintOptionMember(
+  state: OptionBindingState,
+  name: string,
+  memberPath: string,
+  depth: number,
+  isAdded: boolean,
+): void {
+  let binding = state.bindings.get(name);
+  if (!binding) {
+    binding = { tainted: false, added: false, depth, truthy: null };
+    state.bindings.set(name, binding);
+  }
+  binding.members ??= new Map();
+  binding.members.set(
+    memberPath,
+    (binding.members.get(memberPath) ?? false) || isAdded,
+  );
+}
+
+function setTruthyOptionBinding(
+  state: OptionBindingState,
+  name: string,
+  depth: number,
+  truthy: boolean | null,
+  isAdded: boolean,
+): void {
+  let binding = state.bindings.get(name);
+  if (!binding) {
+    binding = { tainted: false, added: false, depth, truthy: null };
+    state.bindings.set(name, binding);
+  }
+  if (truthy === null) {
+    binding.truthy = null;
+    binding.truthyAdded = false;
+    return;
+  }
+  const unchanged = binding.truthy === truthy;
+  binding.truthy = truthy;
+  binding.truthyAdded = unchanged
+    ? (binding.truthyAdded ?? false) || isAdded
+    : isAdded;
+}
+
+function optionSpreadResolver(state: OptionBindingState): OptionTaintResolver {
+  return (name) => {
+    const binding = state.bindings.get(name);
+    if (!binding) return null;
+    return {
+      spreadTainted: binding.tainted,
+      spreadAdded: binding.added,
+      truthy: binding.truthy ?? null,
+      truthyAdded: binding.truthyAdded ?? false,
+    };
+  };
+}
+
+function applyObjectLiteralOptions(
+  state: OptionBindingState,
+  owner: string,
+  depth: number,
+  body: string,
+  addedByChar: readonly boolean[],
+  isAdded: boolean,
+): void {
+  const effective = optionTextEffectiveSkip(
+    body,
+    addedByChar,
+    optionSpreadResolver(state),
+  );
+  const members = truthyOptionMemberPaths(body);
+  for (const memberPath of members) {
+    taintOptionMember(state, owner, memberPath, depth, isAdded);
+  }
+  if (effective.skip || members.length > 0) {
+    taintOptionBinding(state, owner, depth, isAdded || effective.added);
   }
 }
 
@@ -2490,6 +1979,32 @@ function applyLineOptionBindings(
     }
     const segment = expressionPrefix(
       line.slice(match.segmentStart, match.segmentEnd),
+    );
+    const resolve = optionSpreadResolver(state);
+    const trimmedSegment = segment.trim();
+    if (trimmedSegment.startsWith('{')) {
+      const openIdx = segment.indexOf('{');
+      const closeIdx = findMatchingDelimiter(segment, openIdx, '{', '}');
+      if (closeIdx > openIdx) {
+        const body = segment.slice(openIdx + 1, closeIdx);
+        applyObjectLiteralOptions(
+          state,
+          match.name,
+          match.depth,
+          body,
+          Array.from(body, () => isAdded),
+          isAdded,
+        );
+        continue;
+      }
+    }
+    const truthy = optionValueStaticTruthiness(segment, resolve);
+    setTruthyOptionBinding(
+      state,
+      match.name,
+      match.depth,
+      truthy.known ? truthy.truthy : null,
+      truthy.known ? isAdded || truthy.added : false,
     );
     const taintedNames = new Set(
       [...state.bindings]
@@ -3462,7 +2977,7 @@ function detectJsTestSkipsInSource(
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
     awaitingEachTemplateClose: boolean;
-    optionRefs: Array<{ name: string; added: boolean; index: number }>;
+    optionRefs: OptionReference[];
   } = {
     callStack: [],
     awaitingEachCall: false,
@@ -3528,7 +3043,7 @@ function detectJsTestSkipsInSource(
       pendingObjectOpen ||
       pendingOpenAssignVar !== null ||
       [...optionBindings.bindings.values()].some(
-        (binding) => binding.tainted || binding.added,
+        (binding) => binding.tainted || binding.added || binding.truthyAdded,
       ) ||
       optionBindings.restores.length > 0 ||
       optionFrameStack.length > 0 ||
@@ -3555,7 +3070,7 @@ function detectJsTestSkipsInSource(
       inPyTripleQuote: null,
     });
     let sanitized = sanitizedState.text;
-    registerTestRootAliases(sanitized, testRootAliases);
+    registerTestRootAliases(sanitized, testRootAliases, lines[idx]!);
     sanitized = applyTestRootAliases(sanitized, testRootAliases, jsBraceDepth);
     inTemplate = sanitizedState.inTemplate;
     templateBraceDepths = sanitizedState.templateBraceDepths;
@@ -3784,17 +3299,49 @@ function detectJsTestSkipsInSource(
           functionVarStack,
           lineStartDepth,
         );
-        const tailSpread = spreadTaintFromBindings(
-          maskedOptionLine.slice(optionOpen.braceIndex + 1),
-          optionBindings,
-        );
-        if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
-          taintOptionBinding(
-            optionBindings,
-            optionOpen.owner,
-            optionOpenOwnerDepth,
-            isAdded || tailSpread.added,
+        const closeIdx = unclosed
+          ? -1
+          : findMatchingDelimiter(sanitized, optionOpen.braceIndex, '{', '}');
+        if (closeIdx > optionOpen.braceIndex) {
+          const body = maskedOptionLine.slice(
+            optionOpen.braceIndex + 1,
+            closeIdx,
           );
+          const destructuredParams = /^\s*\)\s*(?::[^=;{}]*)?(?:=>|\{)/.test(
+            sanitized.slice(closeIdx + 1),
+          );
+          if (!destructuredParams) {
+            applyObjectLiteralOptions(
+              optionBindings,
+              optionOpen.owner,
+              optionOpenOwnerDepth,
+              body,
+              Array.from(body, () => isAdded),
+              isAdded,
+            );
+          }
+        } else {
+          const tailSpread = spreadTaintFromBindings(
+            maskedOptionLine.slice(optionOpen.braceIndex + 1),
+            optionBindings,
+          );
+          if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
+            taintOptionBinding(
+              optionBindings,
+              optionOpen.owner,
+              optionOpenOwnerDepth,
+              isAdded || tailSpread.added,
+            );
+          }
+          for (const memberPath of truthyOptionMemberPaths(tail)) {
+            taintOptionMember(
+              optionBindings,
+              optionOpen.owner,
+              memberPath,
+              optionOpenOwnerDepth,
+              isAdded,
+            );
+          }
         }
       } else if (isAdded && lineHasTruthyOptionProperty(tail)) {
         bareOptionPropertyHit = true;
@@ -3840,6 +3387,7 @@ function detectJsTestSkipsInSource(
         optionTextHasAddedSkip(
           optionFrameAtLineStart.text,
           optionFrameAtLineStart.addedByChar,
+          optionSpreadResolver(optionBindings),
         )
       ) {
         taintOptionBinding(
@@ -3908,18 +3456,23 @@ function detectJsTestSkipsInSource(
         sanitized,
         new Set(
           [...optionBindings.bindings]
-            .filter(([, binding]) => binding.tainted)
+            .filter(([, binding]) => binding.tainted || binding.members?.size)
             .map(([name]) => name),
         ),
       );
       for (const [name, binding] of optionBindings.bindings) {
-        if (!binding.tainted) continue;
-        if (!isAdded && !binding.added) continue;
+        if (!binding.tainted && !binding.members?.size) continue;
+        const memberChanged = [...(binding.members?.values() ?? [])].some(
+          Boolean,
+        );
+        if (!isAdded && !binding.added && !memberChanged) continue;
         if (
           lineSuppliesOptionBindingBefore(
             maskedBindingsLine,
             name,
             callbackStart,
+            binding,
+            isAdded,
           )
         ) {
           hits.add('js_ts_test_skip');
@@ -4068,12 +3621,25 @@ function detectJsTestSkipsInSource(
     pendingOpenAssignVar =
       extractOpenAssignmentVar(sanitized) ??
       (jsParenDepth > 0 ? pendingOpenAssignVar : null);
-    if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
+    if (
+      scanJsTestCallsOnLine(
+        jsCallState,
+        sanitized,
+        isAdded,
+        optionSpreadResolver(optionBindings),
+      )
+    ) {
       hits.add('js_ts_test_skip');
     }
     for (const ref of jsCallState.optionRefs) {
       const binding = optionBindings.bindings.get(ref.name);
-      if (!binding?.tainted || !(ref.added || binding.added)) continue;
+      if (!binding) continue;
+      if (ref.path) {
+        const memberAdded = binding.members?.get(ref.path);
+        if (memberAdded === undefined || !(ref.added || memberAdded)) continue;
+      } else if (!binding.tainted || !(ref.added || binding.added)) {
+        continue;
+      }
       const maskedForRef = maskShadowingSingleLineFunctionSpans(
         sanitized,
         new Set([ref.name]),
@@ -4160,7 +3726,7 @@ export function detectAddedTestSkips(
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
     awaitingEachTemplateClose: boolean;
-    optionRefs: Array<{ name: string; added: boolean; index: number }>;
+    optionRefs: OptionReference[];
   } = {
     callStack: [],
     awaitingEachCall: false,
@@ -4348,7 +3914,7 @@ export function detectAddedTestSkips(
     });
     let sanitized = sanitizedState.text;
     if (isJsTs) {
-      registerTestRootAliases(sanitized, testRootAliases);
+      registerTestRootAliases(sanitized, testRootAliases, rawContent);
       sanitized = applyTestRootAliases(
         sanitized,
         testRootAliases,
@@ -4591,17 +4157,49 @@ export function detectAddedTestSkips(
             functionVarStack,
             lineStartDepth,
           );
-          const tailSpread = spreadTaintFromBindings(
-            maskedOptionLine.slice(optionOpen.braceIndex + 1),
-            optionBindings,
-          );
-          if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
-            taintOptionBinding(
-              optionBindings,
-              optionOpen.owner,
-              optionOpenOwnerDepth,
-              isAdded || tailSpread.added,
+          const closeIdx = unclosed
+            ? -1
+            : findMatchingDelimiter(sanitized, optionOpen.braceIndex, '{', '}');
+          if (closeIdx > optionOpen.braceIndex) {
+            const body = maskedOptionLine.slice(
+              optionOpen.braceIndex + 1,
+              closeIdx,
             );
+            const destructuredParams = /^\s*\)\s*(?::[^=;{}]*)?(?:=>|\{)/.test(
+              sanitized.slice(closeIdx + 1),
+            );
+            if (!destructuredParams) {
+              applyObjectLiteralOptions(
+                optionBindings,
+                optionOpen.owner,
+                optionOpenOwnerDepth,
+                body,
+                Array.from(body, () => isAdded),
+                isAdded,
+              );
+            }
+          } else {
+            const tailSpread = spreadTaintFromBindings(
+              maskedOptionLine.slice(optionOpen.braceIndex + 1),
+              optionBindings,
+            );
+            if (lineHasTruthyOptionProperty(tail) || tailSpread.hit) {
+              taintOptionBinding(
+                optionBindings,
+                optionOpen.owner,
+                optionOpenOwnerDepth,
+                isAdded || tailSpread.added,
+              );
+            }
+            for (const memberPath of truthyOptionMemberPaths(tail)) {
+              taintOptionMember(
+                optionBindings,
+                optionOpen.owner,
+                memberPath,
+                optionOpenOwnerDepth,
+                isAdded,
+              );
+            }
           }
         } else if (isAdded && lineHasTruthyOptionProperty(tail)) {
           bareOptionPropertyHit = true;
@@ -4647,6 +4245,7 @@ export function detectAddedTestSkips(
           optionTextHasAddedSkip(
             optionFrameAtLineStart.text,
             optionFrameAtLineStart.addedByChar,
+            optionSpreadResolver(optionBindings),
           )
         ) {
           taintOptionBinding(
@@ -4718,18 +4317,23 @@ export function detectAddedTestSkips(
           sanitized,
           new Set(
             [...optionBindings.bindings]
-              .filter(([, binding]) => binding.tainted)
+              .filter(([, binding]) => binding.tainted || binding.members?.size)
               .map(([name]) => name),
           ),
         );
         for (const [name, binding] of optionBindings.bindings) {
-          if (!binding.tainted) continue;
-          if (!isAdded && !binding.added) continue;
+          if (!binding.tainted && !binding.members?.size) continue;
+          const memberChanged = [...(binding.members?.values() ?? [])].some(
+            Boolean,
+          );
+          if (!isAdded && !binding.added && !memberChanged) continue;
           if (
             lineSuppliesOptionBindingBefore(
               maskedBindingsLine,
               name,
               callbackStart,
+              binding,
+              isAdded,
             )
           ) {
             hits.add('js_ts_test_skip');
@@ -4878,12 +4482,26 @@ export function detectAddedTestSkips(
       pendingOpenAssignVar =
         extractOpenAssignmentVar(sanitized) ??
         (jsParenDepth > 0 ? pendingOpenAssignVar : null);
-      if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
+      if (
+        scanJsTestCallsOnLine(
+          jsCallState,
+          sanitized,
+          isAdded,
+          optionSpreadResolver(optionBindings),
+        )
+      ) {
         hits.add('js_ts_test_skip');
       }
       for (const ref of jsCallState.optionRefs) {
         const binding = optionBindings.bindings.get(ref.name);
-        if (!binding?.tainted || !(ref.added || binding.added)) continue;
+        if (!binding) continue;
+        if (ref.path) {
+          const memberAdded = binding.members?.get(ref.path);
+          if (memberAdded === undefined || !(ref.added || memberAdded))
+            continue;
+        } else if (!binding.tainted || !(ref.added || binding.added)) {
+          continue;
+        }
         const maskedForRef = maskShadowingSingleLineFunctionSpans(
           sanitized,
           new Set([ref.name]),

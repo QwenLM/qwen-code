@@ -16,6 +16,13 @@ export const JS_SKIP_OPTION_SHORTHAND_RE =
 export const JS_SKIP_COMPUTED_OPTION_RE =
   /(?:^|[,\s{])\[\s*[^\]]+\s*\]\s*:\s*(?!(?:(?:\(\s*)*(?:(?:false|null|undefined)\b|void\s+0\b|NaN\b|!\s*1|[+-]?(?:0(?:[xX]0[0_]*|[bB]0[0_]*|[oO]0[0_]*|[0_]*[0_])?(?:\.0[0_]*)?(?:[eE][+-]?0[0_]*)?n?(?![.\w]))))(?:\s*!|\s*\)+|\s+(?:as|satisfies)\s+(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)(?:\s*[|&]\s*(?:(?:readonly|keyof|typeof)\s+)*(?:\([^()\n]*\)(?:\s*\[\])?|[A-Za-z_$][\w$]*(?:\s*\[\])?(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?))*|\s*&&\s*(?:[^|,;()}\]]+|\((?:[^;{}()]|\((?:[^;{}()]|\([^;{}()]*\))*\))*\))+)*\s*(?:[,;}\])]|$))\S/;
 
+export interface OptionReference {
+  name: string;
+  added: boolean;
+  index: number;
+  path?: string;
+}
+
 export interface TestCallOptionTracker {
   parenDepth: number;
   braceDepth: number;
@@ -35,27 +42,265 @@ export function hasOpenTestCallArgumentPhase(
   return stack.some((frame) => !frame.isEachDataTable && !frame.seenCallback);
 }
 
+export interface OptionValueTaint {
+  spreadTainted: boolean;
+  spreadAdded: boolean;
+  truthy: boolean | null;
+  truthyAdded: boolean;
+}
+
+export type OptionTaintResolver = (name: string) => OptionValueTaint | null;
+
+export interface OptionValueTruthiness {
+  known: boolean;
+  truthy: boolean;
+  added: boolean;
+}
+
+export function optionValueStaticTruthiness(
+  raw: string,
+  resolve?: OptionTaintResolver,
+): OptionValueTruthiness {
+  const value = raw.trim().replace(/;$/, '').trim();
+  if (!value) return { known: false, truthy: false, added: false };
+  if (!JS_SKIP_OPTION_RE.test(`skip: ${value}`)) {
+    return { known: true, truthy: false, added: false };
+  }
+  if (/^(?:true|[1-9]\d*(?:\.\d+)?)(?:\s+as\s+const)?$/.test(value)) {
+    return { known: true, truthy: true, added: false };
+  }
+  const ident = /^([A-Za-z_$][\w$]*)(?:\s+as\s+const)?$/.exec(value);
+  if (ident && resolve) {
+    const taint = resolve(ident[1]!);
+    if (taint && taint.truthy !== null) {
+      return { known: true, truthy: taint.truthy, added: taint.truthyAdded };
+    }
+  }
+  return { known: false, truthy: false, added: false };
+}
+
+function splitOptionTopLevel(
+  text: string,
+): Array<{ start: number; end: number }> {
+  const segments: Array<{ start: number; end: number }> = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === ',' && depth === 0) {
+      segments.push({ start, end: i });
+      start = i + 1;
+    }
+  }
+  segments.push({ start, end: text.length });
+  return segments;
+}
+
+export function optionTextEffectiveSkip(
+  text: string,
+  addedByChar: readonly boolean[],
+  resolve?: OptionTaintResolver,
+): { skip: boolean; added: boolean } {
+  let skip = false;
+  let added = false;
+  for (const seg of splitOptionTopLevel(text)) {
+    const raw = text.slice(seg.start, seg.end);
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const segStart = seg.start + (raw.length - raw.trimStart().length);
+    const segAdded = addedByChar
+      .slice(segStart, segStart + trimmed.length)
+      .some(Boolean);
+    if (trimmed.startsWith('...')) {
+      const spread =
+        /^\.\.\.\s*([A-Za-z_$][\w$]*)(?:\s+(?:as|satisfies)\s+[\s\S]+)?$/.exec(
+          trimmed,
+        );
+      const taint = spread?.[1] && resolve ? resolve(spread[1]) : null;
+      if (taint?.spreadTainted) {
+        skip = true;
+        added = segAdded || taint.spreadAdded;
+      }
+      continue;
+    }
+    const prop =
+      /^(?:\[\s*['"`]?(skip|todo|skipIf|runIf|fixme)['"`]?\s*\]|['"`]?(skip|todo|skipIf|runIf|fixme)['"`]?)\s*:([\s\S]*)$/.exec(
+        trimmed,
+      );
+    if (prop) {
+      const key = (prop[1] ?? prop[2])!;
+      const value = prop[3]!;
+      const staticTruthy = optionValueStaticTruthiness(value, resolve);
+      let truthy: boolean;
+      let valueAdded = segAdded;
+      if (staticTruthy.known) {
+        truthy = staticTruthy.truthy;
+        valueAdded = segAdded || staticTruthy.added;
+      } else if (key === 'skipIf' || key === 'runIf') {
+        truthy =
+          /\S/.test(value) && !/^(?:false|null|undefined)$/.test(value.trim());
+      } else {
+        truthy = JS_SKIP_OPTION_RE.test(trimmed);
+      }
+      skip = truthy;
+      added = truthy ? valueAdded : false;
+      continue;
+    }
+    if (
+      /^(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf|fixme)['"`]?\s*\]?$/.test(
+        trimmed,
+      )
+    ) {
+      skip = true;
+      added = segAdded;
+      continue;
+    }
+    if (trimmed.startsWith('[') && JS_SKIP_COMPUTED_OPTION_RE.test(raw)) {
+      skip = true;
+      added = segAdded;
+    }
+  }
+  return { skip, added };
+}
+
 export function optionTextHasAddedSkip(
   text: string,
   addedByChar: readonly boolean[],
+  resolve?: OptionTaintResolver,
 ): boolean {
-  for (const re of [
-    JS_SKIP_OPTION_RE,
-    JS_SKIP_OPTION_SHORTHAND_RE,
-    JS_SKIP_COMPUTED_OPTION_RE,
-  ]) {
-    const match = re.exec(text);
-    if (!match) continue;
-    const end = match.index + match[0].length;
-    let start = match.index;
-    while (start < end && /[,\s]/.test(text[start]!)) {
-      start++;
-    }
-    if (addedByChar.slice(start, end).some(Boolean)) {
-      return true;
+  const effective = optionTextEffectiveSkip(text, addedByChar, resolve);
+  return effective.skip && effective.added;
+}
+
+export function truthyOptionMemberPaths(body: string): string[] {
+  const paths: string[] = [];
+  for (const seg of splitOptionTopLevel(body)) {
+    const raw = body.slice(seg.start, seg.end).trim();
+    if (!raw || raw.startsWith('...')) continue;
+    const prop =
+      /^(?:\[\s*['"`]?([A-Za-z_$][\w$]*)['"`]?\s*\]|['"`]?([A-Za-z_$][\w$]*)['"`]?)\s*:([\s\S]*)$/.exec(
+        raw,
+      );
+    if (!prop) continue;
+    const key = (prop[1] ?? prop[2])!;
+    if (/^(?:skip|todo|skipIf|runIf|fixme)$/.test(key)) continue;
+    const value = prop[3]!.trim();
+    if (!value.startsWith('{')) continue;
+    const close = findMatchingDelimiterIndex(value, 0, '{', '}');
+    if (close < 0) continue;
+    const inner = value.slice(1, close);
+    const innerAdded = Array.from(inner, () => false);
+    if (optionTextEffectiveSkip(inner, innerAdded).skip) paths.push(key);
+    for (const nested of truthyOptionMemberPaths(inner)) {
+      paths.push(`${key}.${nested}`);
     }
   }
-  return false;
+  return paths;
+}
+
+type PendingAliasDeclaration = { sanitized: string; raw: string };
+
+type TestRootAliasDeclarationState = {
+  importDecl: PendingAliasDeclaration | null;
+  requireDecl: PendingAliasDeclaration | null;
+  lastDeclaredAliases: Set<string>;
+};
+
+const testRootAliasDeclarationStates = new WeakMap<
+  Set<string>,
+  TestRootAliasDeclarationState
+>();
+
+function testRootAliasDeclarationState(
+  aliases: Set<string>,
+): TestRootAliasDeclarationState {
+  let state = testRootAliasDeclarationStates.get(aliases);
+  if (!state) {
+    state = {
+      importDecl: null,
+      requireDecl: null,
+      lastDeclaredAliases: new Set(),
+    };
+    testRootAliasDeclarationStates.set(aliases, state);
+  }
+  return state;
+}
+
+const NODE_TEST_MODULE_RE = /(['"])node:test\1/;
+
+function registerNamedImportAliases(
+  clause: string,
+  aliases: Set<string>,
+  added: Set<string>,
+): void {
+  const brace = /\{([\s\S]*?)\}/.exec(clause);
+  if (!brace) return;
+  for (const spec of brace[1]!.split(',')) {
+    const alias =
+      /^\s*(?:it|test|describe|suite)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(spec);
+    if (alias?.[1]) {
+      aliases.add(alias[1]);
+      added.add(alias[1]);
+    }
+  }
+}
+
+function parseCompleteImportDeclaration(
+  sanitized: string,
+  raw: string,
+  aliases: Set<string>,
+): Set<string> {
+  const added = new Set<string>();
+  if (/^\s*import\s+type\b/.test(sanitized)) return added;
+  const clause = /^\s*import\s+([\s\S]*?)\s+from\b/.exec(sanitized);
+  if (!clause) return added;
+  registerNamedImportAliases(clause[1]!, aliases, added);
+  if (!NODE_TEST_MODULE_RE.test(raw)) return added;
+  // The default export of `node:test` is the test() function itself.
+  const beforeBrace = clause[1]!.split('{')[0]!;
+  const def = /^\s*([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(beforeBrace);
+  if (def?.[1]) {
+    aliases.add(def[1]);
+    added.add(def[1]);
+  }
+  const defaultAs = /\bdefault\s+as\s+([A-Za-z_$][\w$]*)/.exec(clause[1]!);
+  if (defaultAs?.[1]) {
+    aliases.add(defaultAs[1]);
+    added.add(defaultAs[1]);
+  }
+  return added;
+}
+
+function importDeclarationComplete(sanitized: string): boolean {
+  if (sanitized.includes('{')) {
+    return /\}\s*from\s*['"][^'"]*['"]/.test(sanitized);
+  }
+  return /\bfrom\s*['"][^'"]*['"]/.test(sanitized);
+}
+
+function requireDestructureComplete(sanitized: string): boolean {
+  return /\}\s*=\s*require\s*\(\s*['"][^'"]*['"]\s*\)/.test(sanitized);
+}
+
+function registerRequireDestructureAliases(
+  sanitized: string,
+  aliases: Set<string>,
+): Set<string> {
+  const added = new Set<string>();
+  const brace = /\{([\s\S]*?)\}/.exec(sanitized);
+  if (!brace) return added;
+  for (const spec of brace[1]!.split(',')) {
+    const alias =
+      /^\s*(?:it|test|describe|suite)\s*:\s*([A-Za-z_$][\w$]*)\s*$/.exec(spec);
+    if (alias?.[1]) {
+      aliases.add(alias[1]);
+      added.add(alias[1]);
+    }
+  }
+  return added;
 }
 
 /**
@@ -68,13 +313,75 @@ export function optionTextHasAddedSkip(
 export function registerTestRootAliases(
   line: string,
   aliases: Set<string>,
+  rawLine: string = line,
 ): void {
-  const match = /\bimport\s*\{([^}]*)\}\s*from\s*['"][^'"]*['"]/.exec(line);
-  if (!match) return;
-  for (const spec of match[1]!.split(',')) {
-    const alias =
-      /^\s*(?:it|test|describe|suite)\s+as\s+([A-Za-z_$][\w$]*)\s*$/.exec(spec);
-    if (alias) aliases.add(alias[1]!);
+  const state = testRootAliasDeclarationState(aliases);
+  state.lastDeclaredAliases = new Set();
+  if (state.importDecl) {
+    const decl = state.importDecl;
+    decl.sanitized += `\n${line}`;
+    decl.raw += `\n${rawLine}`;
+    if (importDeclarationComplete(decl.sanitized)) {
+      state.importDecl = null;
+      state.lastDeclaredAliases = parseCompleteImportDeclaration(
+        decl.sanitized,
+        decl.raw,
+        aliases,
+      );
+    } else if (decl.sanitized.includes(';')) {
+      state.importDecl = null;
+    }
+    return;
+  }
+  if (state.requireDecl) {
+    const decl = state.requireDecl;
+    decl.sanitized += `\n${line}`;
+    decl.raw += `\n${rawLine}`;
+    if (requireDestructureComplete(decl.sanitized)) {
+      state.requireDecl = null;
+      if (NODE_TEST_MODULE_RE.test(decl.raw)) {
+        state.lastDeclaredAliases = registerRequireDestructureAliases(
+          decl.sanitized,
+          aliases,
+        );
+      }
+    } else if (decl.sanitized.includes(';')) {
+      state.requireDecl = null;
+    }
+    return;
+  }
+  if (/^\s*import\s+(?!['"(])(?!type\b)/.test(line)) {
+    if (importDeclarationComplete(line)) {
+      state.lastDeclaredAliases = parseCompleteImportDeclaration(
+        line,
+        rawLine,
+        aliases,
+      );
+    } else {
+      state.importDecl = { sanitized: line, raw: rawLine };
+    }
+    return;
+  }
+  if (/^\s*(?:export\s+)?(?:const|let|var)\s*\{/.test(line)) {
+    if (requireDestructureComplete(line)) {
+      if (NODE_TEST_MODULE_RE.test(rawLine)) {
+        state.lastDeclaredAliases = registerRequireDestructureAliases(
+          line,
+          aliases,
+        );
+      }
+    } else if (!line.includes('=')) {
+      state.requireDecl = { sanitized: line, raw: rawLine };
+    }
+    return;
+  }
+  const direct =
+    /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*['"][^'"]*['"]\s*\)/.exec(
+      line,
+    );
+  if (direct?.[1] && NODE_TEST_MODULE_RE.test(rawLine)) {
+    aliases.add(direct[1]);
+    state.lastDeclaredAliases = new Set([direct[1]]);
   }
 }
 
@@ -921,7 +1228,9 @@ function isDeclarationShadowedAt(
   line: string,
   name: string,
   index: number,
+  exempt?: ReadonlySet<string>,
 ): boolean {
+  if (exempt?.has(name)) return false;
   const check = (declarationIndex: number, names: string[]) => {
     if (!names.includes(name)) return false;
     const block = enclosingBraceRange(line, declarationIndex);
@@ -945,6 +1254,9 @@ function prepareTestRootAliasShadows(
   braceDepth: number,
 ): (name: string, index: number) => boolean {
   const state = testRootAliasShadowState(aliases as Set<string>);
+  const exempt = testRootAliasDeclarationState(
+    aliases as Set<string>,
+  ).lastDeclaredAliases;
   const lineNumber = state.lineNumber + 1;
   state.lineNumber = lineNumber;
   let delta = 0;
@@ -975,8 +1287,11 @@ function prepareTestRootAliasShadows(
       pending.tail += ` ${line}`;
     }
     if (pending.phase === 'tail' && /=(?![=>])/.test(pending.tail)) {
-      if (pending.names.length > 0) {
-        const shadow = { names: pending.names, depth: pending.depth };
+      const names = /=\s*require\s*\(\s*['"]['"]\s*\)/.test(pending.tail)
+        ? pending.names.filter((name) => !exempt.has(name))
+        : pending.names;
+      if (names.length > 0) {
+        const shadow = { names, depth: pending.depth };
         state.shadows.push(shadow);
         pendingScoped.push(shadow);
       }
@@ -1016,7 +1331,9 @@ function prepareTestRootAliasShadows(
     }
   }
   const addShadow = (names: string[], depth?: number) => {
-    const matched = names.filter((name) => aliases.has(name));
+    const matched = names.filter(
+      (name) => aliases.has(name) && !exempt.has(name),
+    );
     if (depth !== undefined && matched.length > 0) {
       state.shadows.push({ names: matched, depth });
     }
@@ -1140,7 +1457,7 @@ function prepareTestRootAliasShadows(
     }
     return (
       isAliasNameShadowedAt(line, name, index) ||
-      isDeclarationShadowedAt(line, name, index)
+      isDeclarationShadowedAt(line, name, index, exempt)
     );
   };
 }
@@ -1293,11 +1610,12 @@ export function scanJsTestCallsOnLine(
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
     awaitingEachTemplateClose: boolean;
-    optionRefs: Array<{ name: string; added: boolean; index: number }>;
+    optionRefs: OptionReference[];
     pendingRootCall?: boolean;
   },
   sanitized: string,
   lineIsAdded: boolean,
+  resolve?: OptionTaintResolver,
 ): boolean {
   let foundSkip = false;
   let i = 0;
@@ -1448,7 +1766,7 @@ export function scanJsTestCallsOnLine(
     ) {
       if (/[A-Za-z_$]/.test(ch)) {
         const ref =
-          /^([A-Za-z_$][\w$]*)(?=\s*(?:[,)]|$|\b(?:as|satisfies)\b))/.exec(
+          /^([A-Za-z_$][\w$]*)((?:\s*\.\s*[A-Za-z_$][\w$]*)*)(?=\s*(?:[,)]|$|\b(?:as|satisfies)\b))/.exec(
             sanitized.slice(i),
           );
         if (ref) {
@@ -1456,6 +1774,7 @@ export function scanJsTestCallsOnLine(
             name: ref[1]!,
             added: lineIsAdded,
             index: i,
+            path: ref[2]?.replace(/\s+/g, '').slice(1) || undefined,
           });
         }
       } else if (ch === '(') {
@@ -1568,7 +1887,9 @@ export function scanJsTestCallsOnLine(
       if (top.braceDepth === 1 && top.inOptionsObject) {
         // Evaluate the completed option object once so incremental prefixes
         // like `skip: f` (of `skip: false`) are never mistaken for a skip.
-        if (optionTextHasAddedSkip(top.optionText, top.optionAddedByChar)) {
+        if (
+          optionTextHasAddedSkip(top.optionText, top.optionAddedByChar, resolve)
+        ) {
           foundSkip = true;
         }
         top.inOptionsObject = false;

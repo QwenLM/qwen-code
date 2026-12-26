@@ -180,6 +180,35 @@ describe('autofix-ci publish symlink guard', () => {
     ).rejects.toMatchObject({ code: 'test_skip_detected' });
   });
 
+  it('rejects node:test alias skips from complete declarations', async () => {
+    for (const source of [
+      "import {\n  test as check,\n  describe,\n} from 'node:test';\ncheck.skip('x', () => {});\n",
+      "import check from 'node:test';\ncheck.skip('x', () => {});\n",
+      "const { test: check } = require('node:test');\ncheck.skip('x', () => {});\n",
+    ]) {
+      const repo = setupRepo();
+      const provider = makeProvider(repo.brokenSha);
+      const prepared = await runPrepare({
+        cwd: repo.cloneDir,
+        ...REPO,
+        provider,
+      });
+      writeCalc(prepared.worktreePath, ADD, 'fix add');
+      writeFileSync(join(prepared.worktreePath, 'alias.test.js'), source);
+      gitIn(prepared.worktreePath, 'add', 'calc.js', 'alias.test.js');
+      gitIn(prepared.worktreePath, 'commit', '-m', 'skip alias');
+      await expect(
+        runPublish({
+          cwd: repo.cloneDir,
+          ...REPO,
+          reproCommand: CALC_CHECK,
+          verifyCommand: CALC_CHECK,
+          provider,
+        }),
+      ).rejects.toMatchObject({ code: 'test_skip_detected' });
+    }
+  });
+
   it('scans a hostile bracket-slash line in linear time', () => {
     const hostile = 'x = ' + '[/]'.repeat(70_000);
     const source = `import { test as foo } from 'vitest';\n${hostile}\nfoo.skip('x');`;

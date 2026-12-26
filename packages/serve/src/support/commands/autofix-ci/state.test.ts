@@ -186,6 +186,7 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
       ['https://github.com:443/acme/demo.git', 'github.com'],
       ['https://ghe.example.test:8443/acme/demo.git', 'ghe.example.test:8443'],
       ['ssh://git@github.com:22/acme/demo.git', 'github.com'],
+      ['ssh://git@code.example.org:2222/acme/demo.git', 'code.example.org'],
     ] as const) {
       expect(parseGitHubRemoteUrl(url)).toEqual({
         host,

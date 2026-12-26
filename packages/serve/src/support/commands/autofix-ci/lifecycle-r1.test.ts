@@ -8,13 +8,11 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -26,12 +24,6 @@ import {
 import type { CiGuardProvider } from './provider.js';
 import { autofixCiPaths, readCiState } from './state.js';
 import type { CiWorkflowRun } from './types.js';
-const ADD = 'export const add = (a, b) => a + b;\n';
-const SUB = 'export const add = (a, b) => a - b;\n';
-const REPO = { repo: 'acme/demo', branch: 'main' } as const;
-const GITHUB_URL = 'https://github.com/acme/demo.git';
-const CALC_CHECK =
-  "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
 const PASS_CMD = 'node -e "process.exit(0)"';
 const DIRTY = { code: 'worktree_dirty', next: 'report' } as const;
 const TRIAGE = { code: 'verification_failed', next: 'triage_only' } as const;
@@ -39,45 +31,19 @@ const SUPERSEDED = { code: 'superseded', next: 'retry' } as const;
 const SKIP_ERR = { code: 'test_skip_detected' } as const;
 const REVERT_ERR = { code: 'invalid_revert', next: 'triage_only' } as const;
 const VF_ERR = { code: 'verification_failed' } as const;
-function gitIn(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-}
-function writeCalc(dir: string, src: string, msg: string): string {
-  writeFileSync(join(dir, 'calc.js'), src);
-  gitIn(dir, 'add', 'calc.js');
-  gitIn(dir, 'commit', '-m', msg);
-  return gitIn(dir, 'rev-parse', 'HEAD');
-}
-type Repo = {
-  root: string;
-  cloneDir: string;
-  bareDir: string;
-  greenSha: string;
-  brokenSha: string;
-};
+import {
+  ADD,
+  CALC_CHECK,
+  SUB,
+  GITHUB_URL,
+  REPO,
+  gitIn,
+  setupCiGuardRepo,
+  writeCalc,
+} from './test-utils/setup-ci-guard-repo.js';
+type Repo = ReturnType<typeof setupCiGuardRepo>;
 let repo: Repo;
-function setupRepo(): Repo {
-  const root = mkdtempSync(join(tmpdir(), 'autofix-ci-r1-'));
-  const bareDir = join(root, 'origin.git');
-  const cloneDir = join(root, 'work');
-  execFileSync('git', ['init', '--bare', bareDir], { stdio: 'ignore' });
-  execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' });
-  gitIn(cloneDir, 'config', 'core.hooksPath', '/dev/null');
-  gitIn(cloneDir, 'config', 'user.email', 'dev@example.com');
-  gitIn(cloneDir, 'config', 'user.name', 'Dev');
-  gitIn(cloneDir, 'checkout', '-b', 'main');
-  mkdirSync(join(cloneDir, '.qwen'), { recursive: true });
-  writeFileSync(
-    join(cloneDir, '.qwen', 'settings.json'),
-    JSON.stringify({ ciGuard: { enabled: true } }),
-  );
-  const greenSha = writeCalc(cloneDir, ADD, 'initial green');
-  const brokenSha = writeCalc(cloneDir, SUB, 'break add');
-  gitIn(cloneDir, 'push', '-u', 'origin', 'main');
-  gitIn(cloneDir, 'remote', 'set-url', 'origin', GITHUB_URL);
-  gitIn(cloneDir, 'config', `url.${bareDir}.insteadOf`, GITHUB_URL);
-  return { root, cloneDir, bareDir, greenSha, brokenSha };
-}
+const setupRepo = () => setupCiGuardRepo('autofix-ci-r1-');
 function makeProvider(
   brokenSha: string,
   overrides: Partial<CiGuardProvider> = {},

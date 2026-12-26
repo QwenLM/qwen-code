@@ -1035,14 +1035,16 @@ export function parseGitHubRemoteUrl(
   // HTTPS / SSH URL: https://github.com/owner/repo.git
   try {
     const url = new URL(trimmed);
-    const defaultPorts: Record<string, string> = {
-      'ssh:': '22',
-      'git+ssh:': '22',
-      'ssh+git:': '22',
-      'git:': '9418',
-    };
+    const transportProtocols = new Set([
+      'ssh:',
+      'git+ssh:',
+      'ssh+git:',
+      'git:',
+    ]);
+    // A transport port (e.g. SSH :2222) stays in Git's own remote URL; the
+    // web/API host is always the bare hostname. Explicit HTTP(S) ports survive.
     const hostPart =
-      url.port && defaultPorts[url.protocol] !== url.port
+      url.port && !transportProtocols.has(url.protocol)
         ? `${url.hostname}:${url.port}`
         : url.hostname;
     const host = normalizeGhHostForUrl(hostPart);

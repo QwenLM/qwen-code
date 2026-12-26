@@ -3,16 +3,13 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -33,57 +30,13 @@ import {
   writeCiState,
 } from './state.js';
 import type { CiOpenPr, CiRunJob, CiWorkflowRun } from './types.js';
-const ADD = 'export const add = (a, b) => a + b;\n';
-const SUB = 'export const add = (a, b) => a - b;\n';
-const REPO = { repo: 'acme/demo', branch: 'main' } as const;
-function gitIn(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
-}
-function writeCalc(dir: string, src: string, msg: string): string {
-  writeFileSync(join(dir, 'calc.js'), src);
-  gitIn(dir, 'add', 'calc.js');
-  gitIn(dir, 'commit', '-m', msg);
-  return gitIn(dir, 'rev-parse', 'HEAD');
-}
-function setupLocalAndBareRepo(): {
-  root: string;
-  cloneDir: string;
-  bareDir: string;
-  greenSha: string;
-  brokenSha: string;
-} {
-  const root = mkdtempSync(join(tmpdir(), 'autofix-ci-life-'));
-  const bareDir = join(root, 'origin.git');
-  const cloneDir = join(root, 'work');
-  execFileSync('git', ['init', '--bare', bareDir], { stdio: 'ignore' });
-  execFileSync('git', ['clone', bareDir, cloneDir], { stdio: 'ignore' });
-  gitIn(cloneDir, 'config', 'core.hooksPath', '/dev/null');
-  gitIn(cloneDir, 'config', 'user.email', 'dev@example.com');
-  gitIn(cloneDir, 'config', 'user.name', 'Dev');
-  gitIn(cloneDir, 'checkout', '-b', 'main');
-  const greenSha = writeCalc(cloneDir, ADD, 'initial green');
-  const brokenSha = writeCalc(cloneDir, SUB, 'break add');
-  mkdirSync(join(cloneDir, '.qwen'), { recursive: true });
-  writeFileSync(
-    join(cloneDir, '.qwen', 'settings.json'),
-    JSON.stringify({ ciGuard: { enabled: true } }),
-  );
-  gitIn(cloneDir, 'push', '-u', 'origin', 'main');
-  gitIn(
-    cloneDir,
-    'remote',
-    'set-url',
-    'origin',
-    'https://github.com/acme/demo.git',
-  );
-  gitIn(
-    cloneDir,
-    'config',
-    `url.${bareDir}.insteadOf`,
-    'https://github.com/acme/demo.git',
-  );
-  return { root, cloneDir, bareDir, greenSha, brokenSha };
-}
+import {
+  ADD,
+  REPO,
+  gitIn,
+  setupCiGuardRepo,
+  writeCalc,
+} from './test-utils/setup-ci-guard-repo.js';
 function writeJson(path: string, value: unknown): void {
   mkdirSync(join(path, '..'), { recursive: true });
   writeFileSync(path, JSON.stringify(value));
@@ -94,7 +47,7 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
   let bareDir: string;
   let brokenSha: string;
   beforeEach(() => {
-    const setup = setupLocalAndBareRepo();
+    const setup = setupCiGuardRepo('autofix-ci-life-');
     rootDir = setup.root;
     cloneDir = setup.cloneDir;
     bareDir = setup.bareDir;
