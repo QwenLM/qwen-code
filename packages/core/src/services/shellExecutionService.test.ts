@@ -46,26 +46,12 @@ const mockPlatform = vi.hoisted(() => vi.fn());
 const mockGetPty = vi.hoisted(() => vi.fn());
 const mockLoadXtermHeadless = vi.hoisted(() => vi.fn());
 const mockSerializeTerminalToObject = vi.hoisted(() => vi.fn());
-const mockSerializeTerminalToText = vi.hoisted(() =>
-  vi.fn((terminal: pkg.Terminal): string => {
-    const buffer = terminal.buffer.active;
-    const lines: string[] = [];
-
-    for (let i = 0; i < buffer.length; i++) {
-      const line = buffer.getLine(i);
-      const lineContent = line ? line.translateToString(true) : '';
-
-      if (line?.isWrapped && lines.length > 0) {
-        lines[lines.length - 1] += lineContent;
-        continue;
-      }
-
-      lines.push(lineContent);
-    }
-
-    return lines.join('\n').trimEnd();
-  }),
-);
+// Bare spy: the vi.mock factory below installs the real
+// serializeTerminalToText as its default implementation, so this suite
+// exercises production serialization instead of a copy that has to be
+// hand-synced on every serializer change. mockImplementationOnce still
+// overrides single calls.
+const mockSerializeTerminalToText = vi.hoisted(() => vi.fn());
 const mockGetShellConfiguration = vi.hoisted(() =>
   vi.fn().mockReturnValue({
     executable: 'bash',
@@ -108,10 +94,18 @@ vi.mock('../utils/getPty.js', () => ({
 vi.mock('../utils/load-xterm-headless.js', () => ({
   loadXtermHeadless: mockLoadXtermHeadless,
 }));
-vi.mock('../utils/terminalSerializer.js', () => ({
-  serializeTerminalToObject: mockSerializeTerminalToObject,
-  serializeTerminalToText: mockSerializeTerminalToText,
-}));
+vi.mock('../utils/terminalSerializer.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/terminalSerializer.js')>();
+  mockSerializeTerminalToText.mockImplementation(
+    actual.serializeTerminalToText,
+  );
+  return {
+    ...actual,
+    serializeTerminalToObject: mockSerializeTerminalToObject,
+    serializeTerminalToText: mockSerializeTerminalToText,
+  };
+});
 vi.mock('../utils/shell-utils.js', () => ({
   getShellConfiguration: mockGetShellConfiguration,
 }));
