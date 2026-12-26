@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -671,6 +671,90 @@ describe('session-move-worktree', () => {
       expect(existsSync(srcWtPath)).toBe(true);
     } finally {
       cleanupSpy.mockRestore();
+    }
+  });
+
+  it('rolls back only the un-published worktree after a partial rollback failure', async () => {
+    const repoA = path.join(root, 'repo-partial-rollback');
+    const baseCommit = initRepo(repoA, 'partial-rollback-seed');
+    const sibling = path.join(root, 'repo-partial-rollback-sibling');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const secondId = '550e8400-e29b-41d4-a716-446655440779';
+    const sourceWtService = new GitWorktreeService(repoA);
+    const createdA = await sourceWtService.createUserWorktree(
+      'rollback-a',
+      baseCommit,
+      { detached: false },
+    );
+    const createdB = await sourceWtService.createUserWorktree(
+      'rollback-b',
+      baseCommit,
+      { detached: false },
+    );
+    const wtA = createdA.worktree!;
+    const wtB = createdB.worktree!;
+    await createWorktreeSessionMarkerExclusive(wtA.path, SESSION_ID);
+    await createWorktreeSessionMarkerExclusive(wtB.path, secondId);
+    const source = new SessionService(repoA, { runtimeBaseDir });
+    const target = new SessionService(sibling, { runtimeBaseDir });
+    writeSessionTranscript(source, SESSION_ID, wtA.path);
+    writeSessionTranscript(source, secondId, wtB.path, SESSION_ID);
+    for (const [id, wt, slug] of [
+      [SESSION_ID, wtA, 'rollback-a'],
+      [secondId, wtB, 'rollback-b'],
+    ] as const) {
+      await writeWorktreeSession(source.getWorktreeSessionPath(id), {
+        slug,
+        worktreePath: wt.path,
+        worktreeBranch: wt.branch,
+        originalCwd: repoA,
+        workspaceCwd: repoA,
+        originalBranch: 'main',
+        originalHeadCommit: baseCommit,
+        worktreeBase: baseCommit,
+      });
+    }
+    const sourceA = source.getSessionTranscriptPath(SESSION_ID);
+    const targetA = target.getSessionTranscriptPath(SESSION_ID);
+    const targetB = target.getSessionTranscriptPath(secondId);
+    const originalUnlink = fs.unlinkSync.bind(fs);
+    let sourceUnlinkFailed = false;
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+      const filePath = String(file);
+      if (filePath === sourceA && !sourceUnlinkFailed) {
+        sourceUnlinkFailed = true;
+        throw new Error('simulated source unlink failure');
+      }
+      if (filePath === targetB && sourceUnlinkFailed) {
+        throw new Error('simulated target rollback failure');
+      }
+      return originalUnlink(file);
+    });
+    try {
+      await expect(
+        moveDaemonSession({
+          sessionIds: [SESSION_ID, secondId],
+          source,
+          target,
+          bridge: makeIdleBridge(),
+          assertCanMutate: () => {},
+        }),
+      ).rejects.toThrow('Failed to move session file');
+
+      expect(existsSync(targetA)).toBe(false);
+      expect(existsSync(targetB)).toBe(true);
+      expect(
+        existsSync(path.join(sibling, '.qwen', 'worktrees', 'rollback-a')),
+      ).toBe(false);
+      expect(
+        existsSync(path.join(sibling, '.qwen', 'worktrees', 'rollback-b')),
+      ).toBe(true);
+      expect(existsSync(target.getWorktreeSessionPath(SESSION_ID))).toBe(false);
+      expect(existsSync(target.getWorktreeSessionPath(secondId))).toBe(true);
+      expect(existsSync(wtA.path)).toBe(true);
+      expect(existsSync(wtB.path)).toBe(true);
+    } finally {
+      unlinkSpy.mockRestore();
     }
   });
 });
