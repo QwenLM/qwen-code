@@ -428,6 +428,7 @@ it('opens subagent and fork transcript outputs in source-scoped panel tabs', asy
   expect(latestMessageListProps.current).toMatchObject({
     activeTurnStartedAt: 40_000,
     catchingUp: true,
+    isChildSession: true,
     turnFileChanges: expect.any(Map),
     turnArtifacts: expect.any(Map),
   });

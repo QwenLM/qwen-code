@@ -35,6 +35,7 @@ import {
   type SessionContentGenerator,
 } from './messages/AssistantMessage';
 import { AssistantMessageRow } from './messages/AssistantMessageRow';
+import { stripLeakedAutofixPrAnswerJson } from './messages/autofix-pr-answer-json';
 import { SystemMessage } from './messages/SystemMessage';
 import { ToolGroup } from './messages/ToolGroup';
 import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
@@ -123,6 +124,7 @@ interface MessageItemProps {
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
   generateContent?: SessionContentGenerator;
+  stripAutofixAnswerJson?: boolean;
   onQuoteReply?: (quote: ReplyQuote) => void;
   onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
@@ -167,6 +169,7 @@ export const MessageItem = memo(function MessageItem({
   turnSources,
   onSourceOpen,
   generateContent,
+  stripAutofixAnswerJson = false,
   onQuoteReply,
   onLocateReplyQuote,
 }: MessageItemProps) {
@@ -273,7 +276,14 @@ export const MessageItem = memo(function MessageItem({
             onLocateReplyQuote={onLocateReplyQuote}
           />
         );
-      case 'assistant':
+      case 'assistant': {
+        const assistantContent =
+          stripAutofixAnswerJson &&
+          !message.isStreaming &&
+          message.parentToolCallId === undefined &&
+          message.agentMessage === undefined
+            ? stripLeakedAutofixPrAnswerJson(message.content)
+            : message.content;
         return (
           <AssistantMessageRow
             messageId={message.id}
@@ -281,7 +291,7 @@ export const MessageItem = memo(function MessageItem({
             sourceRecordIds={message.sourceRecordIds}
             segmentId={message.segmentId}
             hookTurn={hookTurn}
-            content={message.content}
+            content={assistantContent}
             author={message.author}
             agentMessage={message.agentMessage}
             isStreaming={message.isStreaming}
@@ -300,6 +310,7 @@ export const MessageItem = memo(function MessageItem({
             onQuoteReply={onQuoteReply}
           />
         );
+      }
       case 'thinking':
         return (
           <ThinkingMessage
@@ -610,6 +621,7 @@ function areMessageItemPropsEqual(
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
   if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
+  if (prev.stripAutofixAnswerJson !== next.stripAutofixAnswerJson) return false;
   if (prev.onQuoteReply !== next.onQuoteReply) return false;
   if (prev.onLocateReplyQuote !== next.onLocateReplyQuote) return false;
   if (
@@ -709,6 +721,7 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         stableJson(prev.sourceRecordIds) === stableJson(next.sourceRecordIds) &&
         prev.content === next.content &&
         prev.isStreaming === next.isStreaming &&
+        prev.parentToolCallId === next.parentToolCallId &&
         agentMessagesEqual(prev.agentMessage, next.agentMessage)
       );
     case 'thinking':

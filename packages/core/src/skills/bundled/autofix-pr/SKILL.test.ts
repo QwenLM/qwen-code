@@ -1027,4 +1027,33 @@ describe('bundled autofix-pr skill', () => {
     expect(resumeSection).toContain('`watchActive: true`');
     expect(resumeSection).toContain('`watchActive: false`');
   });
+
+  it('scopes the brief Answer JSON strictly to the fix subagent and forbids emitting it to the user', () => {
+    const { body } = loadSkill();
+    const commSection = body.slice(
+      body.indexOf('## Communication & Pace'),
+      body.indexOf('## Refusals'),
+    );
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    const afterFixSection =
+      body.split('## After a background fix')[1]?.split('## Trust')[0] ?? '';
+
+    expect(commSection).toContain(
+      "Never emit the fix subagent's internal `## Answer` JSON block",
+    );
+    expect(roundSection).toContain('Audience: isolated fix subagent only.');
+    expect(roundSection).toContain(
+      'Internal handoff from the isolated fix subagent to the parent session only',
+    );
+    expect(roundSection).toContain(
+      'omit this JSON block completely and report in natural language',
+    );
+    expect(roundSection).toContain(
+      "or the fix subagent's internal `Answer` JSON block",
+    );
+    expect(afterFixSection).toContain(
+      "Ignore `## Answer`: its JSON format is solely for the fix subagent's handoff, never for your reply to the user.",
+    );
+  });
 });

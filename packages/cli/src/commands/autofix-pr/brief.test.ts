@@ -18,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  clearRoundBrief,
   generateRoundBrief,
   partitionBriefEvents,
   renderRoundBrief,
@@ -294,6 +295,49 @@ describe('autofix-pr brief generator', () => {
       expect(() => generateRoundBrief(makeInput(linkRoot))).toThrow(
         /non-directory/,
       );
+    } finally {
+      rmSync(linkRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('scopes brief and Answer JSON explicitly to the isolated fix subagent and clears stale briefs safely', () => {
+    const input = makeInput(root);
+    const content = renderRoundBrief(input);
+    expect(content).not.toBeNull();
+    expect(content).toContain('Audience: isolated fix subagent only.');
+    expect(content).toContain(
+      'Internal handoff from the isolated fix subagent to the parent session only',
+    );
+    expect(content).toContain(
+      'if you are the main session replying directly to the user, omit this JSON block completely',
+    );
+
+    // clearRoundBrief removes an existing regular brief and is a no-op when absent.
+    const briefFile = generateRoundBrief(input);
+    expect(briefFile).not.toBeNull();
+    expect(existsSync(briefFile!)).toBe(true);
+    clearRoundBrief(root, input.state);
+    expect(existsSync(briefFile!)).toBe(false);
+    expect(() => clearRoundBrief(root, input.state)).not.toThrow();
+
+    // clearRoundBrief never follows a symlinked brief file or symlinked .qwen/tmp.
+    const outside = join(root, 'keep.txt');
+    writeFileSync(outside, 'keep');
+    symlinkSync(outside, briefFile!);
+    clearRoundBrief(root, input.state);
+    expect(readFileSync(outside, 'utf8')).toBe('keep');
+    expect(lstatSync(briefFile!).isSymbolicLink()).toBe(true);
+
+    const linkRoot = mkdtempSync(join(tmpdir(), 'autofix-brief-clear-sym-'));
+    try {
+      mkdirSync(join(linkRoot, '.qwen'), { recursive: true });
+      const realTmp = join(linkRoot, 'real-tmp');
+      mkdirSync(realTmp, { recursive: true });
+      const realBrief = join(realTmp, 'autofix-pr-12-brief.md');
+      writeFileSync(realBrief, 'real');
+      symlinkSync(realTmp, join(linkRoot, '.qwen', 'tmp'));
+      clearRoundBrief(linkRoot, input.state);
+      expect(readFileSync(realBrief, 'utf8')).toBe('real');
     } finally {
       rmSync(linkRoot, { recursive: true, force: true });
     }

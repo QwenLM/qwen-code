@@ -372,4 +372,151 @@ describe('copyFromLastAssistantMessage', () => {
       message: 'Failed to copy to the clipboard. denied',
     });
   });
+
+  it('strips leaked trailing autofix-pr Answer JSON only in autofix-pr sessions', async () => {
+    const leaked = [
+      'Round summary only.',
+      '',
+      '```json',
+      JSON.stringify({
+        verified: true,
+        verification: 'ok',
+        commits: [],
+        items: [],
+      }),
+      '```',
+    ].join('\n');
+
+    const writeAutofix = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(
+      [
+        {
+          id: 't1',
+          role: 'tool_group',
+          timestamp: 0,
+          tools: [
+            {
+              callId: 'c1',
+              toolName: 'run_shell_command',
+              status: 'completed',
+              args: { command: 'qwen autofix-pr round-begin 21372' },
+            },
+          ],
+        },
+        assistant(leaked),
+      ],
+      '',
+      writeAutofix,
+    );
+    expect(writeAutofix).toHaveBeenCalledWith('Round summary only.');
+
+    const writeOrdinary = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage([assistant(leaked)], '', writeOrdinary);
+    expect(writeOrdinary).toHaveBeenCalledWith(leaked);
+  });
+
+  it('shares transcript settlement between idle replay and live streaming', async () => {
+    const leaked = [
+      'Round summary only.',
+      '',
+      '```json',
+      JSON.stringify({
+        verified: true,
+        verification: 'ok',
+        commits: [],
+        items: [],
+      }),
+      '```',
+    ].join('\n');
+    const messages = [
+      {
+        id: 't1',
+        role: 'tool_group' as const,
+        timestamp: 0,
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'completed' as const,
+            args: { command: 'qwen autofix-pr round-begin 21372' },
+          },
+        ],
+      },
+      { ...assistant(leaked), isStreaming: true },
+    ];
+
+    // Idle replay: stale isStreaming flags are settled like the transcript.
+    const writeIdle = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(messages, '', writeIdle, {
+      isResponding: false,
+    });
+    expect(writeIdle).toHaveBeenCalledWith('Round summary only.');
+
+    // Real streaming output keeps the in-flight text untouched.
+    const writeStreaming = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(messages, '', writeStreaming, {
+      isResponding: true,
+    });
+    expect(writeStreaming).toHaveBeenCalledWith(leaked);
+
+    // A latched replay row settled by the rendered transcript overrides the
+    // responding heuristic.
+    const writeLatched = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(messages, '', writeLatched, {
+      isResponding: true,
+      isMessageSettled: () => true,
+    });
+    expect(writeLatched).toHaveBeenCalledWith('Round summary only.');
+  });
+
+  it('treats autofix-pr commands in heredoc bodies as documentation examples', async () => {
+    const example = [
+      'Make sure the command prints the status:',
+      '',
+      '```json',
+      '{"verified": true, "verification": "ok", "commits": [], "items": []}',
+      '```',
+    ].join('\n');
+    const messages = [
+      {
+        id: 't1',
+        role: 'tool_group' as const,
+        timestamp: 0,
+        tools: [
+          {
+            callId: 'c1',
+            toolName: 'run_shell_command',
+            status: 'completed' as const,
+            args: {
+              command: "cat <<'DOC'\nqwen autofix-pr status 42\nDOC",
+            },
+          },
+        ],
+      },
+      { ...assistant(example), isStreaming: true },
+    ];
+
+    const writeDefault = vi.fn().mockResolvedValue(undefined);
+    await copyFromLastAssistantMessage(messages, '', writeDefault, {
+      isResponding: false,
+    });
+    expect(writeDefault).toHaveBeenCalledWith(example);
+
+    const writeCode = vi.fn().mockResolvedValue(undefined);
+    const result = await copyFromLastAssistantMessage(
+      messages,
+      'code',
+      writeCode,
+      {
+        isResponding: false,
+      },
+    );
+    expect(writeCode).toHaveBeenCalledWith(
+      '{"verified": true, "verification": "ok", "commits": [], "items": []}',
+    );
+    expect(result).toEqual({
+      status: 'info',
+      message: 'Code block 1 copied to the clipboard',
+    });
+  });
 });

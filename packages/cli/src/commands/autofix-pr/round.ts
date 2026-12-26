@@ -22,7 +22,7 @@ import {
   MAX_DIRECT_JOB_IDS,
   type CiFailureDigest,
 } from './ci-log.js';
-import { generateRoundBrief } from './brief.js';
+import { clearRoundBrief, generateRoundBrief } from './brief.js';
 import { assertNoFixInFlight } from './fix.js';
 import { runPush, type PushOutcome } from './push.js';
 import { AutofixPrRefusal, refusalOf, type RefusalLine } from './refusal.js';
@@ -687,19 +687,24 @@ export async function runRoundBegin(
   );
   const watch = watchSummaryOf(root, latestState, profile);
   let briefPath: string | undefined;
-  if (taken.snapshot.action === 'fix' && args.noBrief !== true) {
+  if (args.noBrief !== true) {
     try {
-      briefPath =
-        generateRoundBrief({
-          root,
-          state: latestState,
-          worktreePath: watch.worktreePath,
-          headSha: taken.snapshot.headSha,
-          snapshotPath: taken.snapshotPath,
-          baseBehind: taken.snapshot.baseBehind,
-          events: allEvents,
-          ciLogs,
-        }) ?? undefined;
+      if (taken.snapshot.action === 'fix') {
+        briefPath =
+          generateRoundBrief({
+            root,
+            state: latestState,
+            worktreePath: watch.worktreePath,
+            headSha: taken.snapshot.headSha,
+            snapshotPath: taken.snapshotPath,
+            baseBehind: taken.snapshot.baseBehind,
+            events: allEvents,
+            ciLogs,
+          }) ?? undefined;
+      }
+      if (briefPath === undefined) {
+        clearRoundBrief(root, latestState);
+      }
     } catch {
       // The snapshot and CI logs are already persisted; an unwritable or
       // missing brief target leaves `briefPath` unset instead of failing the round.

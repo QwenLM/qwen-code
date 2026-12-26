@@ -22,6 +22,7 @@ const state = vi.hoisted(() => ({
     workspace: { contextRevision: 1 },
     capabilities: { diagnostics: true },
   },
+  messageListProps: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock('./use-managed-session', () => ({
   useManagedSession: () => ({
@@ -30,7 +31,12 @@ vi.mock('./use-managed-session', () => ({
     loading: false,
   }),
 }));
-vi.mock('../MessageList', () => ({ MessageList: () => null }));
+vi.mock('../MessageList', () => ({
+  MessageList: (props: Record<string, unknown>) => {
+    state.messageListProps = props;
+    return null;
+  },
+}));
 
 describe('ManagedChildSessionView diagnostics', () => {
   let container: HTMLDivElement;
@@ -39,6 +45,7 @@ describe('ManagedChildSessionView diagnostics', () => {
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
+    state.messageListProps = undefined;
   });
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -80,6 +87,7 @@ describe('ManagedChildSessionView diagnostics', () => {
           ),
         );
       await render();
+      expect(state.messageListProps?.['isChildSession']).toBe(true);
       const trigger = [
         ...document.querySelectorAll<HTMLButtonElement>('button'),
       ].find((button) => button.textContent === 'Session diagnostics')!;
