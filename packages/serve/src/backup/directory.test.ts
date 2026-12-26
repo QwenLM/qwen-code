@@ -16,6 +16,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -267,6 +268,20 @@ describe('DirectoryBackupStorage', () => {
     ]) {
       await expect(storage.get(key)).rejects.toThrow();
       await expect(storage.putIfAbsent(key, bytes)).rejects.toThrow();
+    }
+  });
+
+  it('rejects overlap with protected roots through the canonical target path', async () => {
+    const spy = vi
+      .spyOn(fsPromises, 'realpath')
+      .mockImplementationOnce(async () => path.join(source, 'backup'));
+    try {
+      await expect(DirectoryBackupStorage.create(options)).rejects.toThrow(
+        /overlaps protected root/,
+      );
+      expect(await readdir(directory)).toEqual([]);
+    } finally {
+      spy.mockRestore();
     }
   });
 

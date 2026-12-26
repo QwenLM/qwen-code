@@ -91,10 +91,16 @@ async function checkTarget(dir: string, roots: readonly string[]) {
     ancestors.push(p);
   }
   for (const ancestor of ancestors.reverse()) await directoryStat(ancestor);
+  const canonical = await realpath(target);
   for (const root of roots) {
     for (const protectedPath of [root, await resolveProtected(root)]) {
-      if (contains(target, protectedPath) || contains(protectedPath, target)) {
-        throw new Error('Backup target overlaps protected root');
+      for (const candidate of [target, canonical]) {
+        if (
+          contains(candidate, protectedPath) ||
+          contains(protectedPath, candidate)
+        ) {
+          throw new Error('Backup target overlaps protected root');
+        }
       }
     }
   }
