@@ -1436,6 +1436,103 @@ it('keeps a parked wake for an unrecorded reply through forced recovery', async 
   });
 });
 
+it('loads the conversation once for several recorded pending wakes', async () => {
+  const first = await startPendingCrew('watch');
+  first.control.collaboration = false;
+  first.control.failWrites = false;
+  await waitRun(first.aliceRunId);
+  await first.orchestrator.dispose();
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_second_wake',
+      agentId: alice.id,
+      status: 'completed',
+      triggerRecordIds: ['rec-second'],
+      chainDepth: 1,
+      createdAt: 1,
+      startedAt: 2,
+      endedAt: 3,
+      attempts: 1,
+      recorded: true,
+    });
+    const engagement = file.squads?.['sq_crew'];
+    if (engagement) {
+      engagement.pendingWakeRunIds = [first.aliceRunId, 'sr_second_wake'];
+    }
+  });
+  let loads = 0;
+  const second = harness(
+    {
+      ...crewOptions,
+      readAgents: async () => [
+        { ...lead, execution: { mode: 'managed-host', hostIds: ['h1'] } },
+        alice,
+      ],
+      collaborationEnabled: () => true,
+      loadRecords: async () => {
+        loads += 1;
+        return [
+          ...first.bridge.records,
+          {
+            uuid: 'rec-second',
+            type: 'user',
+            subtype: 'agent_message',
+            systemPayload: {
+              runId: 'sr_second_wake',
+              displayText: 'Second',
+              author: { agentId: alice.id, name: alice.name },
+            },
+          },
+        ];
+      },
+    },
+    first.bridge,
+  );
+  await second.orchestrator.ready();
+  expect(loads).toBe(1);
+});
+
+it('clears persisted pending wake ids on stopAll after a failed transcript restore', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_owed',
+      agentId: alice.id,
+      status: 'completed',
+      triggerRecordIds: ['rec-owed'],
+      chainDepth: 1,
+      createdAt: 1,
+      startedAt: 2,
+      endedAt: 3,
+      attempts: 1,
+      recorded: true,
+    });
+    file.squads = {
+      sq_crew: {
+        startedByRecordId: 'rec-owed',
+        leaderAgentId: lead.id,
+        active: true,
+        outstandingRunIds: [],
+        pendingWakeRunIds: ['sr_owed'],
+      },
+    };
+  });
+  const { turns, orchestrator } = harness({
+    ...crewOptions,
+    collaborationEnabled: () => true,
+    loadRecords: async () => {
+      throw new Error('transcript unavailable');
+    },
+  });
+  await orchestrator.ready();
+  let file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual(['sr_owed']);
+  await orchestrator.stopAll(SESSION, 'all');
+  file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(turns).toHaveLength(0);
+});
+
 it('drops parked wakes when stopping all runs', async () => {
   const run = await startPendingCrew('watch');
   run.control.collaboration = false;

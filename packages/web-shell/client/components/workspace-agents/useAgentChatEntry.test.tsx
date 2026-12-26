@@ -256,6 +256,7 @@ describe('built-in Codex', () => {
       '@codex-C hi',
       '@codex/foo',
       '@codex修/foo',
+      '@codexé',
     ]) {
       expect(
         latestEntry.submit(invalid, undefined, undefined, undefined, metadata),

@@ -416,6 +416,14 @@ describe('session agent routes', () => {
     });
     expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'roster');
   });
+  it('stops all runs for a local collaboration request', async () => {
+    const app = setup({ local: true, enabled: true });
+    orchestrator.stopAll.mockResolvedValueOnce(['sr_1', 'sr_codex_1']);
+    expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
+      stopped: ['sr_1', 'sr_codex_1'],
+    });
+    expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'all');
+  });
   it('refuses local Codex admission in safe mode or with an unreadable env file', () => {
     const localReq = {
       socket: { remoteAddress: '127.0.0.1' },
@@ -429,6 +437,14 @@ describe('session agent routes', () => {
     } as unknown as WorkspaceRuntime;
     expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(true);
     expect(canRunLocalCodex(remoteReq, runtime, true, true)).toBe(false);
+    expect(
+      canRunLocalCodex(
+        localReq,
+        { ...runtime, trusted: false } as unknown as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
     expect(
       canRunLocalCodex(
         localReq,

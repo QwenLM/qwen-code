@@ -1336,23 +1336,15 @@ export class SessionAgentOrchestrator {
     await this.ready();
     this.assertSessionRecovered(sessionId);
     // A member reply still being recorded no longer wakes its leader.
-    let droppedWakes = false;
-    const droppedParkedRunIds = new Set<string>();
     if (scope !== 'codex') {
       for (const settled of this.settled.values()) {
         if (settled.sessionId === sessionId && settled.wakes) {
           delete settled.wakes;
-          droppedWakes = true;
         }
       }
       for (let index = this.pausedWakes.length - 1; index >= 0; index -= 1) {
         const pending = this.pausedWakes[index]!;
-        if (pending.sessionId !== sessionId) continue;
-        this.pausedWakes.splice(index, 1);
-        droppedWakes = true;
-        for (const wake of pending.wakes) {
-          if (wake.runId) droppedParkedRunIds.add(wake.runId);
-        }
+        if (pending.sessionId === sessionId) this.pausedWakes.splice(index, 1);
       }
     }
     const runs = [...this.live.values()].filter(
@@ -1361,24 +1353,24 @@ export class SessionAgentOrchestrator {
         (scope === 'all' ||
           (live.run.agentId === BUILTIN_CODEX.id) === (scope === 'codex')),
     );
-    const clearParkedWakeIds = (state: SessionState): boolean => {
+    const clearWakeIds = (state: SessionState): boolean => {
+      if (scope === 'codex') return false;
       let changed = false;
       for (const engagement of Object.values(state.file.squads ?? {})) {
         if (!engagement.pendingWakeRunIds) continue;
-        const remaining = engagement.pendingWakeRunIds.filter(
-          (runId) => !droppedParkedRunIds.has(runId),
-        );
-        if (remaining.length === engagement.pendingWakeRunIds.length) continue;
-        if (remaining.length > 0) engagement.pendingWakeRunIds = remaining;
-        else delete engagement.pendingWakeRunIds;
+        delete engagement.pendingWakeRunIds;
         changed = true;
       }
       return changed;
     };
+    const knownSession =
+      this.states.has(sessionId) ||
+      this.sessions.has(sessionId) ||
+      this.startupStates.has(sessionId);
     if (runs.length === 0) {
-      if (droppedWakes) {
+      if (scope !== 'codex' && knownSession) {
         const state = await this.session(sessionId);
-        const cleared = clearParkedWakeIds(state);
+        const cleared = clearWakeIds(state);
         if (this.settleEngagements(state) || cleared) {
           await this.persist(state).catch(() => {});
         }
@@ -1386,7 +1378,7 @@ export class SessionAgentOrchestrator {
       return [];
     }
     const state = await this.session(sessionId);
-    if (droppedParkedRunIds.size > 0 && clearParkedWakeIds(state)) {
+    if (clearWakeIds(state)) {
       this.settleEngagements(state);
       await this.persist(state).catch(() => {});
     }
@@ -2662,6 +2654,25 @@ export class SessionAgentOrchestrator {
     if (!roster) return false;
     let changed = false;
     let failed = false;
+    let records: readonly ConversationRecordLike[] | undefined;
+    let recordsError: unknown;
+    let recordsFailed = false;
+    let recordsLoaded = false;
+    const conversation = async (): Promise<
+      readonly ConversationRecordLike[]
+    > => {
+      if (!recordsLoaded) {
+        recordsLoaded = true;
+        try {
+          records = await this.loadRecords(state.sessionId);
+        } catch (error) {
+          recordsFailed = true;
+          recordsError = error;
+        }
+      }
+      if (recordsFailed) throw recordsError;
+      return records ?? [];
+    };
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},
     )) {
@@ -2699,7 +2710,7 @@ export class SessionAgentOrchestrator {
         if (!run || run.recorded !== true) continue;
         let recordId: string | undefined;
         try {
-          recordId = await this.findAgentMessageRecord(state.sessionId, runId);
+          recordId = this.recordIdForRun(await conversation(), runId);
         } catch (error) {
           failed = true;
           writeStderrLine(
@@ -3894,10 +3905,9 @@ export class SessionAgentOrchestrator {
   }
 
   /**
-   * Wakes the leaders a member reply owed once its record settled (see
-   * {@link SettledRun.wakes}). Synchronous up to the enqueue, so no settle
-   * can end the engagement in between; a person who stopped everything
-   * meanwhile already dropped the wakes.
+   * Re-reads the roster and delivers wakes parked while collaboration was
+   * off or its leader was unavailable. Wakes with no addressable leader stay
+   * parked (logged once) while their persisted pending ids remain.
    */
   private async flushPausedWakes(): Promise<void> {
     if (!this.collaborationEnabled() || this.pausedWakes.length === 0) return;
@@ -3936,6 +3946,12 @@ export class SessionAgentOrchestrator {
     }
   }
 
+  /**
+   * Wakes the leaders a member reply owed once its record settled (see
+   * {@link SettledRun.wakes}). Synchronous up to the enqueue, so no settle
+   * can end the engagement in between; a person who stopped everything
+   * meanwhile already dropped the wakes.
+   */
   private wakeLeaders(
     sessionId: string,
     wakes: readonly PendingWake[],
@@ -4275,7 +4291,13 @@ export class SessionAgentOrchestrator {
     sessionId: string,
     runId: string,
   ): Promise<string | undefined> {
-    const records = await this.loadRecords(sessionId);
+    return this.recordIdForRun(await this.loadRecords(sessionId), runId);
+  }
+
+  private recordIdForRun(
+    records: readonly ConversationRecordLike[],
+    runId: string,
+  ): string | undefined {
     return records.find(
       (record) =>
         record.subtype === AGENT_MESSAGE_SUBTYPE &&
@@ -4477,12 +4499,9 @@ export class SessionAgentOrchestrator {
   }
 
   /**
-   * Ends every engagement of this session with nothing outstanding and no
-   * leader run queued or executing for it. Outstanding ids of runs that are
-   * no longer live (ended without a wake: a restart, a cancel) are dropped
-   * first. Also saves which member replies still owe each leader a wake
-   * (`pendingWakeRunIds`, from {@link SettledRun.wakes}), so a restart
-   * restores them (see restorePendingWakes). Returns whether anything changed.
+   * Whether engagements of this session may settle now: collaboration must be
+   * on, the session must not hold parked wakes, and recovery for it must be
+   * done or the session itself not be one of the unreadable ones.
    */
   private canSettleEngagements(sessionId: string): boolean {
     if (!this.collaborationEnabled()) return false;
@@ -4494,6 +4513,14 @@ export class SessionAgentOrchestrator {
     );
   }
 
+  /**
+   * Ends every engagement of this session with nothing outstanding and no
+   * leader run queued or executing for it. Outstanding ids of runs that are
+   * no longer live (ended without a wake: a restart, a cancel) are dropped
+   * first. Also saves which member replies still owe each leader a wake
+   * (`pendingWakeRunIds`, from {@link SettledRun.wakes}), so a restart
+   * restores them (see restorePendingWakes). Returns whether anything changed.
+   */
   private settleEngagements(state: SessionState, force = false): boolean {
     if (force && !this.collaborationEnabled()) return false;
     if (!force && !this.canSettleEngagements(state.sessionId)) {

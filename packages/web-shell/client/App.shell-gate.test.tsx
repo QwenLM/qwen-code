@@ -411,9 +411,7 @@ describe('App daemon shell capability gating', () => {
         await Promise.resolve();
       });
       await flush();
-      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
-        '@codex\n\nls',
-      );
+      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith('ls');
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
       expect(fetched.some((url) => url.includes('/codex'))).toBe(false);
     } finally {

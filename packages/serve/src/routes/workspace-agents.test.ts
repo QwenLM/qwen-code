@@ -15,6 +15,7 @@ import {
   enrollAgentHost,
   heartbeatAgentHost,
   issueAgentHostEnrollment,
+  getAgentHostsFilePath,
   getAgentsDir,
   readAgentHosts,
   readWorkspaceAgents,
@@ -476,6 +477,38 @@ it('answers 409 when replacing a missing Agent Host', async () => {
   expect(response.status).toBe(409);
   expect(response.body).toEqual({
     error: 'Agent Host to replace not found.',
+  });
+});
+
+it('answers 409 with retry guidance for a staged Host replacement', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'replace-pending');
+  const first = await issueAgentHostEnrollment(workspaceCwd);
+  const old = await enrollAgentHost(workspaceCwd, {
+    token: first.token,
+    name: 'old-host',
+    workspaceCwd: '/remote/old',
+    providers: ['Qwen Code ACP'],
+  });
+  const second = await issueAgentHostEnrollment(workspaceCwd);
+  const replacement = await enrollAgentHost(workspaceCwd, {
+    token: second.token,
+    name: 'staged-host',
+    workspaceCwd: '/remote/staged',
+    providers: ['Qwen Code ACP'],
+  });
+  await issueAgentHostEnrollment(workspaceCwd, old.host.id);
+  const hostsFile = getAgentHostsFilePath(workspaceCwd);
+  const raw = JSON.parse(await fs.readFile(hostsFile, 'utf8'));
+  raw.enrollment.replacementHostId = replacement.host.id;
+  await fs.writeFile(hostsFile, JSON.stringify(raw));
+  const response = await request(appFor(runtimeAt(workspaceCwd)))
+    .post('/workspaces/workspace/agent/hosts/enrollment')
+    .send({});
+  expect(response.status).toBe(409);
+  expect(response.body).toMatchObject({
+    error: expect.stringContaining(
+      'Retry the pending Agent Host replacement first',
+    ),
   });
 });
 

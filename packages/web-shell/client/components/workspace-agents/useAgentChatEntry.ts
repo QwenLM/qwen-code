@@ -30,15 +30,17 @@ type Submit = ComponentProps<typeof ChatEditor>['onSubmit'];
 /** The mention picker reuses one roster read for this long. */
 const ROSTER_TTL_MS = 5_000;
 
+/** Client mirror of core's `MENTION_PATTERN` (the web bundle cannot import core). */
+const MENTION_PATTERN =
+  /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+
 /**
  * The @tokens of a message, lowercased. Same rules as core's parseMentions: no
  * ASCII word character before `@`, so "请@迁移助手" counts and "a@b.dev" does
  * not; a token followed by `/` is a path, not a mention.
  */
 export function mentionTokens(text: string): string[] {
-  const pattern =
-    /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
-  return [...text.matchAll(pattern)]
+  return [...text.matchAll(MENTION_PATTERN)]
     .filter((match) => text[(match.index ?? 0) + match[0].length] !== '/')
     .flatMap((match) => (match[1] ? [match[1].toLowerCase()] : []));
 }
@@ -76,15 +78,13 @@ export function resolveMentionedAgents(
   return resolved;
 }
 
-const CODEX_MENTION_PATTERN =
-  /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
 const CODEX_NAME_LENGTH = 'codex'.length;
 
 /** Whether the text addresses Codex and carries a non-empty request. */
 export function hasCodexRequestBody(text: string): boolean {
   let found = false;
   const rest = text.replace(
-    CODEX_MENTION_PATTERN,
+    MENTION_PATTERN,
     (token: string, name: string | undefined, offset: number) => {
       if (!name) return token;
       if (text[offset + token.length] === '/') return token;

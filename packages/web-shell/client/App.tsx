@@ -24587,7 +24587,15 @@ export function App({
         startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
-        const cmd = text.slice(1).trim();
+        let cmd = text.slice(1).trim();
+        for (const tag of metadata?.codexTags ?? []) {
+          if (tag.id !== 'builtin:codex') continue;
+          const token =
+            typeof tag.serialized === 'string' && tag.serialized
+              ? tag.serialized
+              : '@codex';
+          cmd = cmd.split(token).join('').trim();
+        }
         if (!cmd) return false;
         if (hasCommandAttachments) {
           pushToast('error', t('composerShell.attachmentsUnsupported'));
