@@ -4,7 +4,7 @@
 
 ## 范围
 
-运行中的回合和 Action 能力不能识别待办。仅 Web Shell `sessions/query` 给 `WebShellSession` 增加可选 `pendingApproval` 和 `pendingQuestion`（OpenAPI 1.170.0 和生成类型）。缺失表示未知，不等于否。快照不授予响应权。不改 UI、Legacy，不迁移数据库、不加路由、不与运行时交互。
+运行中的回合和 Action 能力不能识别待办。仅 Web Shell `sessions/query` 给 `WebShellSession` 增加可选 `pendingApproval` 和 `pendingQuestion`（OpenAPI 1.171.0 和生成类型）。缺失表示未知，不等于否。快照不授予响应权。不改 UI、Legacy，不迁移数据库、不加路由、不与运行时交互。
 
 ## 设计
 

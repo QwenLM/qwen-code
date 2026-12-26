@@ -28460,6 +28460,7 @@ export function App({
       case 'status':
         return (
           <DaemonStatusDialog
+            usageWorkspaceCwd={managedMode ? undefined : activeWorkspaceCwd}
             initialTab={daemonStatusTabRequest.tab}
             tabRequestKey={daemonStatusTabRequest.key}
             overloadHint={

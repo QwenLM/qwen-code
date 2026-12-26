@@ -2779,6 +2779,8 @@ export interface components {
                 field?: string;
                 /** @description Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors. */
                 availableApprovalModes?: ("default" | "auto" | "auto-edit" | "yolo")[];
+                /** @description Names what the package compiler refused on 400 managed_package_preparation_failed; omitted on other errors and when the refusal gave no reason. */
+                reasons?: string[];
             };
         };
         /**
@@ -4030,7 +4032,8 @@ export interface components {
                 /** @enum {string} */
                 arch: "x64" | "arm64" | "any";
             };
-            components: ("skills" | "commands" | "agents" | "context" | "mcp" | "hooks" | "settings")[];
+            /** @description What the package contains. Managed Sessions do not run the workflows of a package. The other components are activated when the Runtime supports them. */
+            components: ("skills" | "commands" | "agents" | "context" | "mcp" | "hooks" | "settings" | "workflows")[];
             /** @enum {string} */
             sourceType?: "git" | "github-release" | "npm" | "directory" | "archive" | "archive-url" | "link" | "snapshot";
             /** @description Exact source commit, resolved npm version, or imported content revision. Supplied together with sourceType. */
@@ -4130,7 +4133,7 @@ export interface components {
             extensions: components["schemas"]["ManagedExtensionPackagePin"][];
             requestedExtensions: components["schemas"]["ManagedExtensionPackagePin"][];
             degradedComponents?: {
-                [key: string]: ("agents" | "mcp" | "hooks")[];
+                [key: string]: ("agents" | "mcp" | "hooks" | "workflows")[];
             };
             operation?: components["schemas"]["ManagedExtensionApplyOperation"];
             selfService?: {

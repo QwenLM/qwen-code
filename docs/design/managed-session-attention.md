@@ -4,7 +4,7 @@
 
 ## Scope
 
-Running turns and Action capabilities do not identify outstanding requests. Only Web Shell `sessions/query` adds optional `pendingApproval` and `pendingQuestion` to `WebShellSession` (OpenAPI 1.170.0 and generated types). Missing means unknown, not false. This snapshot grants no response rights. No UI, Legacy, schema migration, new route or runtime interaction.
+Running turns and Action capabilities do not identify outstanding requests. Only Web Shell `sessions/query` adds optional `pendingApproval` and `pendingQuestion` to `WebShellSession` (OpenAPI 1.171.0 and generated types). Missing means unknown, not false. This snapshot grants no response rights. No UI, Legacy, schema migration, new route or runtime interaction.
 
 ## Design
 
