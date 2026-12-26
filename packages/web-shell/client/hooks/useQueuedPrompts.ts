@@ -43,20 +43,12 @@ import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
 import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
-import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import { onceCallback, removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
-import {
-  MAX_REPLY_QUOTES_PER_MESSAGE,
-  parseReplyQuotesFromMessage,
-  type ReplyQuote,
-} from '../utils/reply-quote';
-import {
-  applyRestoredPromptQuotes,
-  canAdoptQueuedPromptQuotes,
-  planQueuedPromptQuoteRestore,
-} from '../utils/queued-prompt-quote-restore';
-import { takeMissingPromptAttachments } from '../utils/queued-prompt-attachment-restore';
+import { MAX_REPLY_QUOTES_PER_MESSAGE } from '../utils/reply-quote';
+import { canAdoptQueuedPromptQuotes } from '../utils/queued-prompt-quote-restore';
+import { restoreQueuedPromptsIntoEditor } from '../utils/queued-prompt-editor-restore';
+export { mergeRestoredPromptText } from '../utils/queued-prompt-editor-restore';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
 import type {
@@ -257,21 +249,6 @@ function annotatedFile(filePath: string): PromptFile {
       normalizeTextMediaType('', name) ??
       'application/octet-stream',
   };
-}
-
-/**
- * Merge a restored prompt's text into the editor content. Restoration paths
- * (failed submits, failed mid-turn inserts, queue clears) prepend the prompt
- * above whatever the user is currently typing — but several of them can fire
- * for the same prompt across reconnects/refreshes, and a user retrying an
- * identical message produces the same text twice. Stacking those copies is
- * what #7128 reports as "inputs concatenated after refresh", so restoring
- * text that is already present at the top of the editor is a no-op.
- */
-export function mergeRestoredPromptText(current: string, text: string): string {
-  if (!current.trim()) return text;
-  if (current === text || current.startsWith(`${text}\n`)) return current;
-  return `${text}\n${current}`;
 }
 
 type RefreshPendingPromptsResult =
@@ -1823,119 +1800,12 @@ export function useQueuedPrompts({
       }
       const editor = editorRef.current;
       if (!editor) return false;
-      const restorable = prompts.filter(
-        (prompt) =>
-          prompt.payloadCompleteness !== 'summary-only' &&
-          // Removing a queued answer reopens its card. Leave the draft alone.
-          !parseAsyncUserReply(prompt.text) &&
-          !restoredPromptIdsRef.current.has(prompt.id),
-      );
-      if (restorable.length === 0) return false;
-      const currentText = editor.getText();
-      const prepared = restorable.map((prompt) => {
-        const parsed = parseReplyQuotesFromMessage(prompt.text);
-        return parsed.quotes.length > 0
-          ? {
-              prompt,
-              text: parsed.body,
-              quotes: parsed.quotes,
-              bodyStartOffset: parsed.bodyStartOffset,
-            }
-          : {
-              prompt,
-              text: prompt.text,
-              quotes: [] as ReplyQuote[],
-              bodyStartOffset: 0,
-            };
+      return restoreQueuedPromptsIntoEditor({
+        editor,
+        prompts,
+        restoredPromptIds: restoredPromptIdsRef.current,
+        onRestorePromptLink: onRestorePromptLinkRef.current,
       });
-      const planned = planQueuedPromptQuoteRestore(
-        prepared,
-        editor.getReplyQuotes?.(),
-      );
-      const restoredText = planned
-        .map((entry) => entry.restoredText)
-        .filter(Boolean)
-        .join('\n');
-      const linkPrompt = [...restorable]
-        .reverse()
-        .find((prompt) => prompt.promptLink && prompt.text);
-      const fillToken = linkPrompt ? createPromptLinkFillToken() : undefined;
-      let textAdded = false;
-      if (restoredText) {
-        const nextText = mergeRestoredPromptText(currentText, restoredText);
-        if (nextText !== currentText) {
-          if (!currentText.trim()) {
-            if (fillToken) {
-              editor.setText(nextText, { fillToken });
-            } else {
-              editor.setText(nextText);
-            }
-          } else {
-            const addedText = nextText.slice(
-              0,
-              nextText.length - currentText.length,
-            );
-            editor.setText(addedText, {
-              prepend: true,
-              ...(fillToken ? { fillToken } : {}),
-            });
-          }
-          textAdded = true;
-        }
-      }
-      if (!textAdded) editor.restoreInputAnnotations?.([]);
-      applyRestoredPromptQuotes(editor, planned);
-      const attachmentPrompts = planned.map(({ prompt }) => prompt);
-      const currentAttachments =
-        editor.getImages && editor.getFiles
-          ? { images: editor.getImages(), files: editor.getFiles() }
-          : undefined;
-      const missingAttachments = takeMissingPromptAttachments(
-        attachmentPrompts,
-        currentAttachments,
-      );
-      if (missingAttachments.images.length > 0) {
-        editor.restoreImages(missingAttachments.images);
-      }
-      if (missingAttachments.files.length > 0) {
-        editor.restoreFiles(missingAttachments.files);
-      }
-      let annotationOffset = 0;
-      const inputAnnotations: DaemonInputAnnotation[] = [];
-      for (const { prompt, text, bodyStartOffset, overflowPrefix } of planned) {
-        if (!text && !overflowPrefix) continue;
-        const prefixShift = overflowPrefix.length;
-        for (const annotation of prompt.inputAnnotations ?? []) {
-          const start = annotation.start - bodyStartOffset + prefixShift;
-          const end = annotation.end - bodyStartOffset + prefixShift;
-          if (start < 0) continue;
-          inputAnnotations.push({
-            ...annotation,
-            start: start + annotationOffset,
-            end: end + annotationOffset,
-          });
-        }
-        annotationOffset += prefixShift + text.length;
-        if (text || overflowPrefix) annotationOffset += 1;
-      }
-      if (inputAnnotations.length > 0) {
-        editor.restoreInputAnnotations?.(inputAnnotations);
-      }
-      for (const prompt of restorable) {
-        restoredPromptIdsRef.current.add(prompt.id);
-      }
-      if (linkPrompt?.promptLink && fillToken) {
-        onRestorePromptLinkRef.current?.({
-          promptLink: linkPrompt.promptLink,
-          appliedText: linkPrompt.promptLink.promptLinkEdited
-            ? ''
-            : linkPrompt.text,
-          fillToken,
-          sessionId: linkPrompt.sessionId,
-        });
-      }
-      editor.focus();
-      return true;
     },
     [editorRef],
   );
