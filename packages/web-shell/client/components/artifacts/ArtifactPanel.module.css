@@ -919,12 +919,23 @@
 
 .diffPreview {
   border: 1px solid var(--border);
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   background: var(--muted, rgba(0, 0, 0, 0.03));
   min-height: 0;
   flex: 1 1 0;
   display: flex;
   flex-direction: column;
+}
+
+/* Per-edit diff blocks (DiffView) have no flex sizing of their own, so the
+   default flex-shrink: 1 squeezes each of them into a few-pixel sliver when a
+   turn contains many edits. Pin each child at its natural height and let the
+   panel scroll. The full-content block is excluded in the selector: its
+   CodeMirror content is laid out to its box and contributes no natural
+   height, so it sizes by its own rule instead. */
+.diffPreview > :not(.codeMirrorDiffWrap) {
+  flex-shrink: 0;
 }
 
 .codeMirrorDiff {
@@ -941,6 +952,13 @@
   flex: 1 1 0;
   display: flex;
   flex-direction: column;
+}
+
+/* Only a mixed list needs a floor. A single editor fills even a short
+   preview without introducing an outer scrollbar. */
+.diffPreview > .codeMirrorDiffWrap:not(:only-child) {
+  min-height: 320px;
+  flex-basis: 320px;
 }
 
 .diffError {

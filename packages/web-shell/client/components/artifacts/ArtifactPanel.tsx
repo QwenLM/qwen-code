@@ -3609,7 +3609,7 @@ function DiffPreview({ change }: { change: TurnOutputFileChange }) {
     <div className={styles.diffPreview}>
       {diffs.map((diff, index) =>
         diff.fileDiff && !diff.fullContent ? (
-          <DiffView key={index} diff={diff.fileDiff} />
+          <DiffView key={index} diff={diff.fileDiff} fillScrollRegion />
         ) : (
           <CodeMirrorDiff
             key={index}
