@@ -274,11 +274,13 @@ final class AgentStoreRows {
         return findSession(tenantId, sessionId, false);
     }
 
-    private Optional<SessionRecord> findSession(String tenantId, String sessionId, boolean messagePage) {
+    private Optional<SessionRecord> findSession(String tenantId, String sessionId, boolean historyPage) {
         // H2 REPEATABLE_READ snapshots tables on first access. The first session query
-        // already reads stream progress, so open the page tables in the same statement.
-        String pageTables = messagePage && JdbcLockClauses.isH2(jdbc)
-                ? " LEFT JOIN ma_message m ON 1 = 0 LEFT JOIN ma_resource r ON 1 = 0 LEFT JOIN ma_public_event e ON 1 = 0"
+        // already reads stream progress, so open every table a history page reads in
+        // the same statement.
+        String pageTables = historyPage && JdbcLockClauses.isH2(jdbc)
+                ? " LEFT JOIN ma_message m ON 1 = 0 LEFT JOIN ma_resource r ON 1 = 0"
+                        + " LEFT JOIN ma_public_event e ON 1 = 0 LEFT JOIN ma_turn t ON 1 = 0"
                 : "";
         List<SessionRecord> rows =
                 jdbc.query(
@@ -315,8 +317,8 @@ final class AgentStoreRows {
         return requireSession(tenantId, sessionId, false);
     }
 
-    SessionRecord requireSession(String tenantId, String sessionId, boolean messagePage) {
-        return findSession(tenantId, sessionId, messagePage).orElseThrow(() ->
+    SessionRecord requireSession(String tenantId, String sessionId, boolean historyPage) {
+        return findSession(tenantId, sessionId, historyPage).orElseThrow(() ->
                 new ManagedAgentException(404, "session_not_found",
                         "The Session was not found."));
     }
