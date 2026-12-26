@@ -130,6 +130,39 @@ describe('managed-workspace-github follow-up fixes', () => {
     expect(mocks.fetchPullRequestByReference).toHaveBeenCalledOnce();
   });
 
+  it('matches an explicit :80 configured host against an http remote', async () => {
+    await writeGitRepo(rootDir, {
+      origin: { url: 'http://ghe.internal/org/repo.git' },
+    });
+    mocks.fetchPullRequestByReference.mockResolvedValue({
+      status: 'pr',
+      number: 5,
+      url: 'https://ghe.internal/org/repo/pull/5',
+      state: 'open',
+    });
+    const result = await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      {
+        protocolVersion: 1,
+        operation: 'resolve',
+        ref: '#5',
+        auth: { mode: 'token', token: 'ghp_tok', host: 'ghe.internal:80' },
+      },
+      rootIdentity,
+    );
+    expect(result).toMatchObject({
+      protocolVersion: 1,
+      kind: 'ok',
+      pr: { number: 5, url: 'https://ghe.internal/org/repo/pull/5' },
+    });
+    expect(mocks.fetchPullRequestByReference.mock.calls[0]?.[0]).toBe(rootDir);
+    expect(mocks.fetchPullRequestByReference.mock.calls[0]?.[1]).toBe('5');
+    expect(mocks.fetchPullRequestByReference.mock.calls[0]?.[3]).toMatchObject({
+      repo: 'ghe.internal/org/repo',
+    });
+  });
+
   it('caps approvedBy/changesRequestedBy/unresolvedReviewThreadAuthors at 5 and emits totals only on overflow', async () => {
     const url = 'https://github.com/org/repo/pull/91';
     mocks.fetchGitHubPullRequestViewsBatch.mockResolvedValue(
@@ -305,6 +338,20 @@ describe('managed-workspace-github follow-up fixes', () => {
   });
 
   it('rejects mismatched identity.root and propagates managed_github_invalid_auth in executeSshBootstrap', async () => {
+    const identity = {
+      root: path.join(rootDir, 'other'),
+      hostId: 'a'.repeat(64),
+      device: '1',
+      inode: '2',
+      birthTime: '2026-01-01T00:00:00.000Z',
+    };
+    const marker = {
+      version: 2,
+      tenantId: 'tenant-1',
+      storageId: 'storage-1',
+      ...identity,
+      registrationId: '11111111-1111-4111-8111-111111111111',
+    };
     await expect(
       executeSshBootstrap({
         protocolVersion: 1,
@@ -314,19 +361,18 @@ describe('managed-workspace-github follow-up fixes', () => {
         root: rootDir,
         allowedRoots: [path.dirname(rootDir)],
         cwdRelative: '.',
-        identity: { root: path.join(rootDir, 'other'), hostId: 'h1' },
-        marker: {
-          markerId: 'm1',
-          token: 't1',
-          path: '.qwen-marker',
-        },
+        identity,
+        marker,
         github: {
           protocolVersion: 1,
           operation: 'list',
           auth: { mode: 'token', token: 'ghp_tok' },
         },
       }),
-    ).rejects.toMatchObject({ code: 'ssh_runtime_identity_conflict' });
+    ).rejects.toMatchObject({
+      code: 'ssh_runtime_identity_conflict',
+      message: 'Storage root conflicts.',
+    });
 
     await expect(
       executeSshBootstrap({
