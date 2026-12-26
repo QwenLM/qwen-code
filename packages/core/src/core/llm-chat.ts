@@ -3101,34 +3101,29 @@ export class LlmChat {
   /**
    * Seed the restored prompt and previous-response output token counts in one
    * step. Resume restores chat history plus both counters and their provenance
-   * from the same checkpoint, so callers must avoid the normal
-   * setLastPromptTokenCount() clearing behavior.
+   * from the same checkpoint, so the shared reset skeleton goes through
+   * setLastPromptTokenCount() and only the previous-response output count is
+   * restored afterward. ResumeTokenCounts carries no cached-content count (the
+   * transcript itself does record it), so the per-chat slot and the global
+   * telemetry mirror are both cleared. The delegated call attributes the
+   * seeded counts to the active route like any API-reported count; detecting
+   * a route that already differed at save time requires persisting route
+   * identity in the session transcript, tracked as a follow-up to #9454.
    */
   seedResumeTokenCounts(
     promptTokenCount: number,
     outputTokenCount: number,
     isEstimated = false,
   ): void {
-    this.toolBudgetUsageAnchor = undefined;
-    this.unaccountedContextSnapshots = new WeakSet<Part>();
-    // Usage saved with legacy memory on already counts visible snapshots. The
-    // rare suppressed-at-save resume relies on the pad and reactive recovery.
-    this.memorySnapshotsVisible = Boolean(this.config.getAutoMemoryContext?.());
-    this.lastPromptTokenCount = Number.isFinite(promptTokenCount)
-      ? Math.max(0, promptTokenCount)
-      : 0;
-    this.lastPromptTokenCountIsEstimated = isEstimated;
+    // setLastPromptTokenCount() assigns its count argument unguarded, so clamp
+    // the resume count to a finite value before delegating.
+    this.setLastPromptTokenCount(
+      Number.isFinite(promptTokenCount) ? Math.max(0, promptTokenCount) : 0,
+      isEstimated,
+    );
     this.lastOutputTokenCount = Number.isFinite(outputTokenCount)
       ? Math.max(0, outputTokenCount)
       : 0;
-    // Attribute the seeded counts to the active route so a model switch
-    // after resume invalidates them like any API-reported count. (Detecting
-    // a route that already differed at save time requires persisting route
-    // identity in the session transcript; tracked as a follow-up to #9454.)
-    this.tokenCountsRouteKey = this.currentRouteKey();
-    // A fresh seed supersedes any count this route retained while another
-    // route owned the slots (#9506).
-    this.tokenCountsByRouteKey.delete(this.tokenCountsRouteKey);
   }
 
   /**
