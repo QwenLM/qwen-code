@@ -69,7 +69,7 @@ import {
 } from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
-import { isCodexTag, normalizeDraftTags } from './composer-codex-tags.js';
+import { isCodexTag } from './composer-codex-tags.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
@@ -148,7 +148,6 @@ import {
   getComposerTagValue,
   isBuiltinComposerTagIconUrl,
   isPreviewableFileComposerTag,
-  isValidComposerTag,
   parseUserMessageContentSafely,
 } from '../utils/composerTag';
 // Re-exported for existing importers; the definitions moved to
@@ -206,6 +205,14 @@ import {
   type ComposerDraftContent,
   type ComposerDraftSession,
 } from './composer-draft-session';
+import {
+  REFERENCE_DRAFT_PREFIX,
+  hasCodexReference,
+  loadComposerDraftData,
+  restorableDraftTags,
+  type DraftReferenceRange,
+  type StoredComposerReferenceDraft,
+} from './composer-reference-draft';
 import {
   createPastedTextFile,
   detectTablePaste,
@@ -1184,18 +1191,10 @@ export function getComposerDraftStorageKey(
   return undefined;
 }
 
-type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
-
-type StoredComposerReferenceDraft = ComposerReferenceDraft & {
-  customInlineRanges?: DraftReferenceRange[];
-};
-
 export interface PendingComposerDraftReferences {
   draft: StoredComposerReferenceDraft;
   changes?: ChangeDesc;
 }
-
-const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
 
 function canRestoreCustomDraftReferences(
   draft: StoredComposerReferenceDraft,
@@ -1268,73 +1267,6 @@ function mapPendingDraftRange<T extends DraftReferenceRange>(
     text.slice(start, end) === pending.draft.text.slice(range.start, range.end)
     ? [{ ...range, start, end }]
     : [];
-}
-
-function hasCodexReference(draft: ComposerReferenceDraft): boolean {
-  return (
-    draft.tags.some(isCodexTag) ||
-    draft.inlineTags.some(({ tag }) => isCodexTag(tag))
-  );
-}
-
-function restorableDraftTags(
-  draft: ComposerReferenceDraft,
-  persistFileReferences: boolean,
-): WebShellComposerTag[] {
-  const allowFiles = persistFileReferences || hasCodexReference(draft);
-  return draft.tags.filter(
-    (tag) => isCodexTag(tag) || (allowFiles && tag.kind === 'file'),
-  );
-}
-
-function loadComposerDraftData(
-  storageKey: string | undefined,
-  moveInlineToTop = false,
-  persistFileReferences = false,
-): StoredComposerReferenceDraft | null {
-  if (!storageKey) return null;
-  let draft: StoredComposerReferenceDraft | null = null;
-  const shared = findComposerDraftSession(storageKey)?.content;
-  if (shared) {
-    draft = shared;
-  } else {
-    try {
-      const text = localStorage.getItem(storageKey);
-      if (text === null) return null;
-      if (text.startsWith(REFERENCE_DRAFT_PREFIX)) {
-        const saved = JSON.parse(text.slice(REFERENCE_DRAFT_PREFIX.length));
-        if (
-          typeof saved.text === 'string' &&
-          Array.isArray(saved.inlineTags) &&
-          saved.inlineTags.every(
-            (placement: InlineTagPlacement) =>
-              placement &&
-              Number.isInteger(placement.start) &&
-              Number.isInteger(placement.end) &&
-              isValidComposerTag(placement.tag),
-          ) &&
-          Array.isArray(saved.tags) &&
-          saved.tags.every(isValidComposerTag)
-        ) {
-          draft = {
-            ...saved,
-            ...normalizeDraftTags({
-              inlineTags: saved.inlineTags as InlineTagPlacement[],
-              tags: saved.tags as WebShellComposerTag[],
-            }),
-          };
-        }
-      }
-      draft ??= { text, inlineTags: [], tags: [] };
-    } catch {
-      return null;
-    }
-  }
-  if (!moveInlineToTop) return draft;
-  return hoistInlineDraftReferences(
-    draft,
-    persistFileReferences || hasCodexReference(draft),
-  );
 }
 
 function loadComposerDraft(storageKey: string | undefined): string | null {
