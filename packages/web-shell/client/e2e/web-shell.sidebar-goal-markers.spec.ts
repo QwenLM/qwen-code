@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -10,8 +10,8 @@ const WORKSPACE_CWD = '/tmp/qwen-web-shell-e2e';
 function session(
   sessionId: string,
   displayName: string,
-  goal?: { status: string; objective: string; updatedAt: string },
-) {
+  goal?: DaemonSessionSummary['goal'],
+): DaemonSessionSummary {
   return {
     sessionId,
     workspaceCwd: WORKSPACE_CWD,
@@ -114,7 +114,7 @@ function applyHarnessGoal(
   };
 }
 
-test('sidebar shows lifecycle-tinted goal markers from the catalog @smoke', async ({
+test('sidebar shows lifecycle-tinted goal markers from the catalog', async ({
   page,
   baseURL,
 }) => {
@@ -186,10 +186,7 @@ test('sidebar shows lifecycle-tinted goal markers from the catalog @smoke', asyn
   );
 });
 
-test('clicking a goal marker opens its session @smoke', async ({
-  page,
-  baseURL,
-}) => {
+test('clicking a goal marker opens its session', async ({ page, baseURL }) => {
   await openSidebar(page, baseURL!);
 
   await row(page, 'Paused Goal Session')
@@ -201,7 +198,7 @@ test('clicking a goal marker opens its session @smoke', async ({
   });
 });
 
-test('a goal-changed catalog bump repaints the marker without a reload @smoke', async ({
+test('a goal-changed catalog bump repaints the marker without a reload', async ({
   page,
   baseURL,
 }) => {
@@ -237,7 +234,7 @@ test('a goal-changed catalog bump repaints the marker without a reload @smoke', 
   );
 });
 
-test('a goal-changed catalog bump removes the marker when the goal is cleared @smoke', async ({
+test('a goal-changed catalog bump removes the marker when the goal is cleared', async ({
   page,
   baseURL,
 }) => {

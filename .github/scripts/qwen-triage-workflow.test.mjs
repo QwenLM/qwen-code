@@ -218,34 +218,6 @@ const assertUnconditional = (jobSteps, step, label) => {
   );
 };
 
-// Unknown action inputs are dropped without error — that is how the
-// settings_json bug survived in three workflows. Every agent step must pass
-// this contract before its settings are even read; callers pin their own
-// values on the returned object.
-const assertSettingsContract = (step, label) => {
-  assert.ok(step, `${label} must keep its agent step`);
-  assert.ok(
-    typeof step.with?.settings === 'string',
-    `${label} must pass a \`settings\` string`,
-  );
-  assert.equal(
-    step.with.settings_json,
-    undefined,
-    `${label}: \`settings_json\` is silently ignored by the action — never use it`,
-  );
-  const settings = JSON.parse(step.with.settings);
-  // v1 top-level keys only work through runtime migration; write the native
-  // v2 shape (the qwen-triage.yml convention).
-  for (const key of ['coreTools', 'maxSessionTurns', 'sandbox']) {
-    assert.equal(
-      settings[key],
-      undefined,
-      `${label}: v1 top-level \`${key}\` is a legacy key — use the v2 shape`,
-    );
-  }
-  return settings;
-};
-
 describe('qwen-triage: agent tool/permission settings', () => {
   it('writes settings host-side; the agent is a direct launch, not an action', () => {
     // The settings_json bug class (an unknown action input silently dropped)
@@ -512,15 +484,6 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     const secretRef = (v) =>
       typeof v === 'string' && v.includes('${{ secrets.');
     for (const s of steps.slice(agentIdx + 1)) {
-      if (s.name === 'Report skipped request') {
-        // The one exception: it runs only when the agent did NOT run.
-        assert.ok(
-          String(s.if).includes("steps.prepare.outputs.decision == 'skip'") &&
-            !String(s.if).includes("decision == 'run'"),
-          'Report skipped request must be gated on the agent not having run',
-        );
-        continue;
-      }
       for (const [key, value] of Object.entries(s.env ?? {})) {
         assert.ok(
           !secretRef(value),
@@ -559,7 +522,7 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     assert.deepEqual(publish.needs, ['resolve-pr']);
     assert.equal(
       publish.if,
-      "${{ always() && needs.resolve-pr.outputs.decision == 'run' }}",
+      "${{ always() && (needs.resolve-pr.outputs.decision == 'run' || needs.resolve-pr.outputs.decision == 'skip' || needs.resolve-pr.outputs.decision == 'unsupported' || needs.resolve-pr.outputs.decision == 'failed') }}",
     );
     assert.equal(publish['runs-on'], 'ubuntu-latest');
     assert.deepEqual(publish.permissions, { contents: 'read' });
@@ -684,22 +647,7 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
 });
 
 describe('qwen-issue-followup-bot.yml: agent settings', () => {
-  it('passes `settings:` (not the silently-dropped `settings_json:`)', () => {
-    assertSettingsContract(followupStep, 'the follow-up step');
-  });
-
   it('installs the pinned CLI job-locally so the pin binds BOTH lanes', () => {
-    // The action's 'Install Qwen Code' step skips when `qwen` is already on
-    // PATH (verified at the pinned action SHA) — always true on the ecs-qwen
-    // pool this job routes to by default, whose fleet CLI
-    // update-ecs-runner-qwen.yml maintains at `latest`. An input-only pin
-    // never bound that primary lane, so the bot there ran whatever the fleet
-    // update last installed — the exact 2026-08-15 notarget outage class the
-    // pin exists to prevent. The job-local install is prepended to PATH, so
-    // the pinned copy outranks the fleet CLI on ecs-qwen and is the only CLI
-    // on the ubuntu-latest fallback lane; without a contract test a future
-    // edit silently reverts the bot to the fleet dist-tag with nothing red
-    // at merge time.
     const install = followupJob.steps.find((s) => s.id === 'install_qwen');
     assert.ok(install, 'the pinned CLI install step must exist');
     assert.match(
@@ -722,24 +670,21 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
       ),
       'the job-local bin dir must be prepended to PATH to outrank the fleet CLI',
     );
-    // PATH prepends apply only to LATER steps, and the action's own install
-    // skips on any `qwen` already on PATH: if the install stops preceding
-    // the action step, the fleet CLI wins on ecs-qwen again.
     assert.ok(
       followupJob.steps.indexOf(install) <
         followupJob.steps.indexOf(followupStep),
-      'the pinned install must run before the action step',
-    );
-    // Single source of truth: the action input is the installed version, so
-    // it can never drift from what actually runs.
-    assert.equal(
-      String(followupStep.with?.qwen_cli_version),
-      '${{ steps.install_qwen.outputs.version }}',
+      'the pinned install must run before the follow-up step',
     );
   });
 
-  it('settings is valid JSON pinning the turn cap and gh allowlist', () => {
-    const settings = assertSettingsContract(followupStep, 'the follow-up step');
+  it('settings is valid JSON pinning read-only tools and sandbox=false', () => {
+    const rawSettings = followupStep.env?.SETTINGS_JSON;
+    assert.equal(
+      typeof rawSettings,
+      'string',
+      'follow-up step must define SETTINGS_JSON',
+    );
+    const settings = JSON.parse(rawSettings);
     assert.equal(
       settings.model?.maxSessionTurns,
       50,
@@ -751,18 +696,28 @@ describe('qwen-issue-followup-bot.yml: agent settings', () => {
       'tools.core must be an array (registration allowlist)',
     );
     for (const t of [
+      'write_file',
       'run_shell_command(gh issue view)',
-      'run_shell_command(gh issue comment)',
+      'run_shell_command(gh issue list)',
+      'run_shell_command(gh label list)',
     ]) {
       assert.ok(core.includes(t), `tools.core must include ${t}`);
     }
-    // follow-up-issues routes to the self-hosted ECS pool by default, which
-    // ships no container runtime; sandbox: true would kill the agent at
-    // startup (exit 44) on every ECS-routed run.
+    for (const forbidden of [
+      'run_shell_command(gh issue comment)',
+      'run_shell_command(gh issue edit)',
+    ]) {
+      assert.ok(
+        !core.includes(forbidden),
+        `planner tools.core must not include write command ${forbidden}`,
+      );
+    }
+    assert.equal(followupJob['runs-on'], 'ubuntu-latest');
+    assert.match(followupStep.run, /docker run --rm --init --user node/);
     assert.equal(
       settings.tools?.sandbox,
       false,
-      'tools.sandbox must stay false — the ECS pool has no container runtime',
+      'the planner already runs in a container',
     );
   });
 });
@@ -3733,6 +3688,8 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     git = true,
     mutate,
     gateHomeMode = 0o700,
+    withCorepackSeed = true,
+    seedMarker,
   }) => {
     const root = mkdtempSync(join(scenarioRoot, 'case-'));
     const ws = join(root, 'ws');
@@ -3750,6 +3707,15 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     const gateDir = join(rt, 'flake-gate');
     mkdirSync(gateDir, { recursive: true });
     chmodSync(gateDir, gateHomeMode);
+    if (withCorepackSeed) {
+      mkdirSync(join(gateDir, 'corepack-seed', 'v1', 'pnpm', '11.24.0'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(gateDir, 'corepack-seed', 'pinned-version'),
+        `${seedMarker ?? '11.24.0'}\n`,
+      );
+    }
     if (list !== null) {
       // Scenarios describe lists as newline text; the wire format is
       // NUL-delimited (the record step emits `git diff -z` through
@@ -4451,6 +4417,25 @@ describe('qwen-triage: flakiness gate — behavioral, under the production wrapp
     const { res, outputs } = runGate({ layout: UNIT, list: null });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(outputs.flake_verdict, 'error');
+  });
+  it('missing or dot-only corepack markers degrade to the `error` verdict', () => {
+    for (const [marker, options] of [
+      ['missing', { withCorepackSeed: false }],
+      ['.', { seedMarker: '.' }],
+      ['..', { seedMarker: '..' }],
+    ]) {
+      const { res, outputs } = runGate({
+        layout: UNIT,
+        list: 'scripts/tests/a.test.js\n',
+        ...options,
+      });
+      assert.equal(res.status, 0, `${marker}: ${res.stderr}`);
+      assert.equal(outputs.flake_verdict, 'error', marker);
+      assert.match(
+        outputs.flake_summary,
+        /the trusted pinned corepack seed is missing/,
+      );
+    }
   });
 
   it('out-of-scope families are skipped with logged reasons and land `n/a`', () => {

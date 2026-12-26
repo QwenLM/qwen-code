@@ -96,6 +96,22 @@ and the subject `repo:QwenLM/qwen-code:environment:production-release`; the
 release sync workflows request a token with exactly that audience, and a
 mismatch fails the sync before any upload.
 
+The RAM role's attached permission policy for `ALIYUN_OSS_ROLE_ARN` is scoped
+strictly to the production release upload prefixes (`oss:PutObject`,
+`oss:PutObjectAcl`, `oss:GetObject`, `oss:AbortMultipartUpload`,
+`oss:ListParts` — no delete permissions):
+
+- `acs:oss:*:*:qwen-code-assets/releases/qwen-code/*`
+- `acs:oss:*:*:qwen-code-assets/installation/*`
+- `acs:oss:*:*:qwen-code-assets/desktop/*`
+- `acs:oss:*:*:qwen-code-assets/live-host/*`
+- `acs:oss:*:*:qwen-code-assets/export-renderer/*`
+
+Before adding any new upload prefix to a workflow using `ALIYUN_OSS_ROLE_ARN`,
+add the corresponding `acs:oss:*:*:qwen-code-assets/<prefix>/*` resource to the
+role's Aliyun RAM permission policy and update the prefix list here (enforced
+by `scripts/tests/upload-aliyun-oss-assets.test.js`).
+
 The previous static `ALIYUN_OSS_ACCESS_KEY_ID` /
 `ALIYUN_OSS_ACCESS_KEY_SECRET` secrets are no longer read by the release sync
 workflows. Revoke the `production-release` environment secrets once a

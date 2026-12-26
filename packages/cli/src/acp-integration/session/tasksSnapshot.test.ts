@@ -15,7 +15,7 @@ import type {
   WorkflowSnapshot,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core';
+import { snapshotArgsUnavailable } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
 import {
   buildSessionAgentsStatus,
   buildSessionTasksStatus,
@@ -546,10 +546,122 @@ describe('buildSessionTasksStatus monitor correlation', () => {
     } as MonitorTask);
 
     expect(task.toolUseId).toBe('monitor-call-1');
+    expect('recentEvents' in task).toBe(false);
+  });
+
+  it('names the source of an MCP event subscription and omits it otherwise', () => {
+    const base = {
+      kind: 'monitor',
+      id: 'mon_0123456789abcdef',
+      description: 'new issues',
+      status: 'running',
+      startTime: 1_000,
+      command: 'MCP events: tracker / issue.created',
+      eventCount: 0,
+      lastEventTime: 1_000,
+      droppedLines: 0,
+    } as MonitorTask;
+    const source = {
+      type: 'mcp_events' as const,
+      server: 'tracker',
+      event: 'issue.created',
+    };
+
+    expect(serializedMonitor({ ...base, source }).source).toEqual(source);
+    expect('source' in serializedMonitor(base)).toBe(false);
+  });
+
+  it('forwards monitor maxEvents, idleTimeoutMs, cwd, and copies non-empty recentEvents', () => {
+    const sourceEvents = [
+      { at: 1_100, line: 'build started' },
+      { at: 1_500, line: 'build passed' },
+    ];
+    const task = serializedMonitor({
+      kind: 'monitor',
+      id: 'mon_meta',
+      monitorId: 'mon_meta',
+      description: 'watch CI',
+      status: 'running',
+      startTime: 1_000,
+      abortController: new AbortController(),
+      outputFile: '/tmp/mon-meta.log',
+      outputOffset: 0,
+      notified: false,
+      command: 'gh run watch',
+      cwd: '/repo/project',
+      eventCount: 2,
+      lastEventTime: 1_500,
+      maxEvents: 100,
+      idleTimeoutMs: 300_000,
+      droppedLines: 0,
+      recentEvents: sourceEvents,
+    });
+
+    expect(task.cwd).toBe('/repo/project');
+    expect(task.maxEvents).toBe(100);
+    expect(task.idleTimeoutMs).toBe(300_000);
+    expect(task.recentEvents).toEqual(sourceEvents);
+    sourceEvents.push({ at: 1_900, line: 'mutated' });
+    expect(task.recentEvents).toHaveLength(2);
+
+    const empty = serializedMonitor({
+      kind: 'monitor',
+      id: 'mon_empty',
+      monitorId: 'mon_empty',
+      description: 'quiet monitor',
+      status: 'running',
+      startTime: 1_000,
+      abortController: new AbortController(),
+      outputFile: '/tmp/mon-empty.log',
+      outputOffset: 0,
+      notified: false,
+      command: 'tail -f empty.log',
+      eventCount: 0,
+      lastEventTime: 0,
+      maxEvents: 50,
+      idleTimeoutMs: 60_000,
+      droppedLines: 0,
+      recentEvents: [],
+    });
+    expect('recentEvents' in empty).toBe(false);
   });
 });
 
 describe('buildSessionTasksStatus workflow graph', () => {
+  it('includes video jobs without requiring workflow support', () => {
+    const config = configWith([]);
+    const tasks = [
+      { taskId: 'vid_1', sessionId: 'session-1', phase: 'running' },
+    ];
+    Object.assign(config, {
+      getVideoTaskManager: () => ({ list: () => tasks }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000).videoTasks,
+    ).toEqual(tasks);
+  });
+
+  it('exposes starting background workflow ids only for workflow snapshots', () => {
+    const config = configWith([]);
+    const listStartingBackgroundRunIds = vi.fn(() => ['wf-start']);
+    Object.assign(config, {
+      getWorkflowRunRegistry: () => ({
+        list: () => [],
+        listStartingBackgroundRunIds,
+      }),
+    });
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000, [], {
+        includeWorkflows: true,
+      }).startingWorkflowRunIds,
+    ).toEqual(['wf-start']);
+    expect(
+      buildSessionTasksStatus('session-1', config, 2_000)
+        .startingWorkflowRunIds,
+    ).toBeUndefined();
+    expect(listStartingBackgroundRunIds).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves the owner of project history viewed from another chat', () => {
     const source = { ...workflowSnapshot(), parentSessionId: 'original-chat' };
     const result = buildSessionTasksStatus(

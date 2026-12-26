@@ -17,6 +17,14 @@ import type { Config } from '../config/config.js';
 import type { ToolUseContext } from './tool-types.js';
 import { TASK_STOP_TOOL_NAME } from './tool-names.js';
 import { stopTask, TaskControlError } from '../tasks/task-control.js';
+import {
+  loadAgentTaskRecords,
+  readAgentTaskRecord,
+  reconcileAgentTaskRecord,
+  type AgentTaskRecord,
+} from '../agents/agent-task-runtime.js';
+import { getSubagentArtifactContext } from '../services/subagent-transcript.js';
+import { escapeXml } from '../constants/xmlTags.js';
 import { ToolErrorType } from './tool-error.js';
 import { createToolParameterDiagnosticData } from './tool-parameter-diagnostics.js';
 
@@ -92,12 +100,21 @@ class TaskStopInvocation extends BaseToolInvocation<TaskStopToolParams, ToolResu
         sessionId,
         taskId,
         callerAgentId: ctx.agentId,
+        toolUseId: ctx.callId,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return error instanceof TaskControlError && error.code === 'not_found'
-        ? taskReferenceNotFoundError(message)
-        : taskStopError(message);
+      if (error instanceof TaskControlError && error.code === 'not_found') {
+        const persistedResult = await this.resolvePersistedNonRunningTask(
+          sessionId,
+          taskId,
+        );
+        if (persistedResult) {
+          return persistedResult;
+        }
+        return taskReferenceNotFoundError(message);
+      }
+      return taskStopError(message);
     }
     const { command } = stopped;
     const result: TaskStopResult = {
@@ -112,6 +129,70 @@ class TaskStopInvocation extends BaseToolInvocation<TaskStopToolParams, ToolResu
       toolUseResult: result,
       data: { ...result },
     };
+  }
+
+  /**
+   * 内存注册表查不到任务时，检查会话落盘的后台子 Agent 记录：
+   * 若为上次进程退出遗留的 running，先按归属校验收敛为 interrupted，
+   * 再返回准确的非运行态说明，避免模型收到误导性的 No task found。
+   */
+  private async resolvePersistedNonRunningTask(
+    sessionId: string,
+    taskId: string,
+  ): Promise<ToolResult | null> {
+    if (
+      typeof this.config.getSessionPersistence !== 'function' ||
+      !this.config.getSessionPersistence() ||
+      typeof this.config.getActiveSessionTranscriptPath !== 'function'
+    ) {
+      return null;
+    }
+
+    try {
+      const artifactContext = getSubagentArtifactContext(this.config);
+      const isSafeTaskFileId =
+        taskId.length > 0 &&
+        !taskId.includes('/') &&
+        !taskId.includes('\\') &&
+        !taskId.includes('..');
+      let record: AgentTaskRecord | null = isSafeTaskFileId
+        ? await readAgentTaskRecord(artifactContext, sessionId, taskId)
+        : null;
+      if (!record) {
+        const records = await loadAgentTaskRecords(artifactContext, sessionId);
+        // 仅在唯一匹配 agentId 或 invocationName 时回退，避免同名多任务误匹配。
+        const matches = records.filter(
+          (candidate) =>
+            candidate.taskId === taskId ||
+            candidate.agentId === taskId ||
+            (candidate.invocationName !== undefined &&
+              candidate.invocationName === taskId),
+        );
+        if (matches.length === 1) {
+          record = matches[0]!;
+        }
+      }
+      if (!record) {
+        return null;
+      }
+
+      const reconciled = await reconcileAgentTaskRecord(
+        artifactContext,
+        sessionId,
+        record,
+      );
+      if (reconciled.status === 'running') {
+        return null;
+      }
+
+      const detail =
+        reconciled.status === 'interrupted'
+          ? `Task ${reconciled.taskId} is not running (status: interrupted). The process that owned this subagent task is no longer running.`
+          : `Task ${reconciled.taskId} is not running (status: ${reconciled.status}).`;
+      return taskStopError(detail);
+    } catch {
+      return null;
+    }
   }
 }
 
@@ -135,6 +216,7 @@ function taskStopError(message: string): ToolResult {
     error: {
       message,
       type: ToolErrorType.INVALID_TOOL_PARAMS,
+      modelContent: `<tool_use_error>${escapeXml(message)}</tool_use_error>`,
     },
   };
 }

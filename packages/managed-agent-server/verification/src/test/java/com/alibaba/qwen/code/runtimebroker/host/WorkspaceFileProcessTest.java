@@ -50,8 +50,10 @@ class WorkspaceFileProcessTest {
     void acceptsOnlyTheVersionedHandshakeBeforeSendingJsonOnStdin() throws Exception {
         Path entry = temp.resolve("new ' cli.mjs");
         Files.writeString(entry, """
-                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFiles:1}}));
-                else {
+                if (process.argv.includes('--help')) {
+                  for await (const bytes of process.stdin) process.exit(9);
+                  console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFiles:1}}));
+                } else {
                   let input=''; for await (const bytes of process.stdin) input+=bytes;
                   const request=JSON.parse(input);
                   console.log(JSON.stringify({protocolVersion:1,ok:true,result:{files:request.files}}));
@@ -87,6 +89,28 @@ class WorkspaceFileProcessTest {
                 """);
         assertThat(((Number) WorkspaceFileProcess.upload(System.getProperty("node.executable", "node"), entry.toString(), request).get("received")).intValue())
                 .isEqualTo(JsonCodec.encode(request).length);
+    }
+
+    @Test
+    void uploadCapabilityCannotAuthorizeSaveOrItsStatusEvenFromCache() throws Exception {
+        Path entry = temp.resolve("upload-only.mjs");
+        Files.writeString(entry, """
+                import fs from 'node:fs';
+                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFileUpload:1}}));
+                else {
+                  let input=''; for await (const bytes of process.stdin) input+=bytes;
+                  const operation=JSON.parse(input).files.operation;
+                  fs.appendFileSync(new URL('./dispatched', import.meta.url), operation);
+                  console.log(JSON.stringify({protocolVersion:1,ok:true,result:{}}));
+                }
+                """);
+        String node = nodePath();
+        WorkspaceFileProcess.upload(node, entry.toString(), Map.of("files", Map.of("operation", "upload")));
+        for (String operation : List.of("save", "save-status")) {
+            assertThatThrownBy(() -> WorkspaceFileProcess.upload(node, entry.toString(), Map.of("files", Map.of("operation", operation))))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getCode()).isEqualTo("workspace_files_unsupported"));
+        }
+        assertThat(temp.resolve("dispatched")).hasContent("upload");
     }
 
     @Test
@@ -177,13 +201,9 @@ class WorkspaceFileProcessTest {
         var result = new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of())));
         var probes = new java.util.concurrent.atomic.AtomicInteger();
         try (var runner = mockStatic(HostCommandRunner.class)) {
-            runner.when(() -> HostCommandRunner.run(any(), any(), any())).thenAnswer(call -> {
-                List<String> command = call.getArgument(0);
-                if (!command.contains("--help")) {
-                    return result;
-                }
-                return probes.incrementAndGet() == 1 ? new HostCommandRunner.Result(1, new byte[0]) : help;
-            });
+            runner.when(() -> HostCommandRunner.run(any(), any(), any())).thenReturn(result);
+            runner.when(() -> HostCommandRunner.probe(any(), any())).thenAnswer(call ->
+                    probes.incrementAndGet() == 1 ? new HostCommandRunner.Result(1, new byte[0]) : help);
             assertThatThrownBy(() -> WorkspaceFileProcess.read(node.toString(), entry.toString(), Map.of()))
                     .isInstanceOf(RuntimeBrokerException.class);
             WorkspaceFileProcess.read(node.toString(), entry.toString(), Map.of());
@@ -195,7 +215,32 @@ class WorkspaceFileProcessTest {
             WorkspaceFileProcess.read("node", entry.toString(), Map.of());
             WorkspaceFileProcess.read("node", entry.toString(), Map.of());
             assertThat(probes.get()).isEqualTo(5);
-            runner.verify(() -> HostCommandRunner.run(any(), any(), any()), times(10));
+            runner.verify(() -> HostCommandRunner.run(any(), any(), any()), times(5));
+        }
+    }
+
+    @Test
+    void propagatesTerminalEditorReadCodesAndKeepsOtherReadFailuresUnavailable() throws Exception {
+        Path entry = temp.resolve("read-codes.mjs");
+        Files.writeString(entry, """
+                if (process.argv.includes('--help')) console.log(JSON.stringify({protocolVersion:1,capabilities:{workspaceFiles:1}}));
+                else {
+                  let input=''; for await (const bytes of process.stdin) input+=bytes;
+                  const path=JSON.parse(input).files.path;
+                  const code=path === 'large' ? 'ssh_runtime_file_too_large'
+                    : path === 'binary' ? 'ssh_runtime_file_unsupported_content'
+                    : 'ssh_runtime_state_unavailable';
+                  console.log(JSON.stringify({protocolVersion:1,ok:false,error:{code,message:'x',retryable:false}}));
+                }
+                """);
+        String node = System.getProperty("node.executable", "node");
+        for (var expected : Map.of("large", "ssh_runtime_file_too_large", "binary", "ssh_runtime_file_unsupported_content", "other", "workspace_file_unavailable").entrySet()) {
+            var request = Map.<String, Object>of("files", Map.of("operation", "read-editor", "path", expected.getKey()));
+            assertThatThrownBy(() -> WorkspaceFileProcess.read(node, entry.toString(), request))
+                    .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                        assertThat(error.getCode()).isEqualTo(expected.getValue());
+                        assertThat(error.getStatusCode()).isEqualTo(409);
+                    });
         }
     }
 

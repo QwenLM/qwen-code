@@ -6,11 +6,14 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render } from 'ink-testing-library';
-import { HooksConfigSource, HookType } from '@qwen-code/qwen-code-core';
+import {
+  HooksConfigSource,
+  HookType,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HandlerListBody } from './HandlerListBody.js';
 import type { HookConfigDisplayInfo } from './types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 

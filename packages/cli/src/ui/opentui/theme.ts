@@ -14,7 +14,7 @@
  * `applyOpenTuiTheme`, which maps one of the ink themes (via theme-parity)
  * onto the mutable `C` palette and `SYNTAX` token map.
  */
-import { SyntaxStyle, type StyleDefinitionInput } from '@opentui/core';
+import { RGBA, SyntaxStyle, type StyleDefinitionInput } from '@opentui/core';
 import type { OpenTuiThemeDefinition } from './theme-parity.js';
 import { toHex } from '../themes/color-utils.js';
 
@@ -88,7 +88,9 @@ const LIGHT: Palette = {
 
 /** Mutable palette object — components read `C.x` at render time;
  *  `applyThemeMode` mutates it and a React re-render picks it up. */
-export const C: Palette = { ...DARK };
+export const C: Palette & { markdownFg?: StyleDefinitionInput['fg'] } = {
+  ...DARK,
+};
 
 function buildSyntax(
   mode: 'dark' | 'light',
@@ -146,6 +148,7 @@ function buildSyntax(
  */
 export function markdownMarkupTokens(
   mode: 'dark' | 'light',
+  textFg?: string,
 ): Record<
   string,
   { fg?: string; bold?: boolean; italic?: boolean; underline?: boolean }
@@ -153,6 +156,7 @@ export function markdownMarkupTokens(
   const heading = mode === 'light' ? '#0550ae' : '#7aa2f7';
   const inlineCode = mode === 'light' ? '#0a3069' : '#9ece6a';
   const link = mode === 'light' ? '#0969da' : '#7aa2f7';
+  const text = textFg || (mode === 'light' ? '#1f2328' : '#e6edf3');
   const headingStyle = { fg: heading, bold: true };
   return {
     'markup.heading': headingStyle,
@@ -163,8 +167,8 @@ export function markdownMarkupTokens(
     'markup.heading.5': headingStyle,
     'markup.heading.6': headingStyle,
     'markup.raw': { fg: inlineCode },
-    'markup.italic': { italic: true },
-    'markup.strong': { bold: true },
+    'markup.italic': { fg: text, italic: true },
+    'markup.strong': { fg: text, bold: true },
     'markup.link': { fg: link },
     'markup.link.label': { fg: link },
     'markup.link.url': { fg: link, underline: true },
@@ -189,7 +193,12 @@ function dimThoughtTokens(
 ): Record<string, StyleDefinitionInput> {
   const dimmed = { ...styles };
   for (const token of Object.keys(dimmed)) {
-    if (token === 'default' || token.startsWith('markup.heading')) {
+    if (
+      token === 'default' ||
+      token === 'markup.strong' ||
+      token === 'markup.italic' ||
+      token.startsWith('markup.heading')
+    ) {
       dimmed[token] = { ...dimmed[token], fg: C.dim };
     }
   }
@@ -197,6 +206,8 @@ function dimThoughtTokens(
 }
 
 function setSyntax(styles: Record<string, StyleDefinitionInput>): void {
+  // Fenced code inherits the markdown element's fg, ignoring the default token.
+  C.markdownFg = styles['default']?.fg;
   SYNTAX = SyntaxStyle.fromStyles(styles);
   SYNTAX_DIM = SyntaxStyle.fromStyles(dimThoughtTokens(styles));
 }
@@ -285,13 +296,17 @@ export function applyOpenTuiTheme(definition: OpenTuiThemeDefinition): void {
     }
     syntaxStyles[token] = resolved;
   }
+  // TextTable otherwise defaults to white. Honor Ink's native foreground
+  // with the mode's text as a snapshot, leaving NO_COLOR entirely unset.
+  const foreground =
+    definition.palette.text === '' && palette.accent
+      ? RGBA.defaultForeground(C.text)
+      : palette.text;
   setSyntax({
-    // `default` colors unstyled markdown chunks (table cells, plain inline
-    // text); anchor it on the theme's own foreground when it resolved.
-    ...(palette.text ? { default: { fg: palette.text } } : {}),
+    ...(foreground ? { default: { fg: foreground } } : {}),
     ...syntaxStyles,
     // Markdown structure tokens are not part of the ink hljs maps; keep
     // headings/inline styling alive on the theme's dark/light family.
-    ...markdownMarkupTokens(light ? 'light' : 'dark'),
+    ...markdownMarkupTokens(light ? 'light' : 'dark', palette.text),
   });
 }

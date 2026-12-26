@@ -25,7 +25,11 @@ import {
   rootPathForSource,
   matchingRuleForInput,
   checkReadPermissionForPath,
+  checkReadPermissionForPathAsync,
   checkWritePermissionForPath,
+  checkWritePermissionForPathAsync,
+  getPathsForPermissionCheck,
+  getPathsForPermissionCheckAsync,
   getFileReadIgnorePatterns,
   DANGEROUS_FILES,
   DANGEROUS_DIRECTORIES,
@@ -1276,3 +1280,112 @@ import { qwenInternalPathDeps } from './internal-path-deps.js';
 function getConfigHomeDir(): string {
   return qwenInternalPathDeps.resolve({ cwd: '/project' }).userConfigDir!;
 }
+
+describe('async permission checks', () => {
+  let root: string;
+  let cwd: string;
+
+  beforeEach(() => {
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'async-perm-')),
+    );
+    cwd = path.join(root, 'cwd');
+    fs.mkdirSync(cwd);
+  });
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('honors Delete and Edit path restrictions and requires a separate delete grant', async () => {
+    const file = path.join(cwd, 'old.ts');
+    fs.writeFileSync(file, 'original');
+    const check = (rules: Parameters<typeof makeContext>[0]) =>
+      checkWritePermissionForPathAsync(
+        file,
+        { ...makeContext(rules), toolName: 'Delete' },
+        cwd,
+      );
+    for (const deny of ['Delete(old.ts)', 'Edit(old.ts)']) {
+      expect(
+        await check({
+          deny: { userSettings: [deny] },
+          allow: { userSettings: ['Delete(old.ts)'] },
+        }),
+      ).toMatchObject({ kind: 'deny' });
+    }
+    expect(
+      await check({ allow: { userSettings: ['Edit(old.ts)'] } }),
+    ).toMatchObject({ kind: 'ask' });
+    expect(
+      await check({ allow: { userSettings: ['Delete(old.ts)'] } }),
+    ).toMatchObject({ kind: 'allow' });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves symlink targets the same way as the sync path',
+    async () => {
+    const target = path.join(root, 'target.txt');
+    const link = path.join(root, 'link.txt');
+    fs.writeFileSync(target, 'x');
+    fs.symlinkSync(target, link);
+
+      expect(await getPathsForPermissionCheckAsync(link, cwd)).toEqual(
+        getPathsForPermissionCheck(link, cwd),
+      );
+    },
+  );
+
+  it('keeps the read decision for a path outside the workspace', async () => {
+    const outside = path.join(root, 'outside.txt');
+    fs.writeFileSync(outside, 'x');
+    const context = makeContext();
+
+    const sync = checkReadPermissionForPath(outside, context, cwd);
+    const asyncResult = await checkReadPermissionForPathAsync(
+      outside,
+      context,
+      cwd,
+    );
+
+    expect(asyncResult.kind).toBe(sync.kind);
+    expect(asyncResult).toMatchObject({
+      kind: 'ask',
+      reason: { decisionPoint: 'fs_read.outside_workspace.ask' },
+    });
+  });
+
+  it('keeps the write decision and suggestions for a path outside the workspace', async () => {
+    const outside = path.join(root, 'outside.txt');
+    fs.writeFileSync(outside, 'x');
+    const context = makeContext();
+
+    const sync = checkWritePermissionForPath(outside, context, cwd);
+    const asyncResult = await checkWritePermissionForPathAsync(
+      outside,
+      context,
+      cwd,
+    );
+
+    expect(asyncResult.kind).toBe(sync.kind);
+    expect(asyncResult).toMatchObject({
+      kind: 'ask',
+      reason: { decisionPoint: 'fs_write.outside_workspace.ask' },
+    });
+    expect(
+      asyncResult.kind === 'ask' ? asyncResult.suggestions?.length : undefined,
+    ).toBe(sync.kind === 'ask' ? sync.suggestions?.length : undefined);
+  });
+
+  it('allows a file inside the workspace like the sync path', async () => {
+    const file = path.join(cwd, 'file.txt');
+    fs.writeFileSync(file, 'x');
+
+    expect(checkReadPermissionForPath(file, makeContext(), cwd).kind).toBe(
+      'allow',
+    );
+    expect(
+      (await checkReadPermissionForPathAsync(file, makeContext(), cwd)).kind,
+    ).toBe('allow');
+  });
+});

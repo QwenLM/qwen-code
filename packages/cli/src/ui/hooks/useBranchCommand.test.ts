@@ -26,6 +26,7 @@ describe('useBranchCommand', () => {
   let flush: ReturnType<typeof vi.fn>;
   let getCurrentCustomTitle: ReturnType<typeof vi.fn>;
   let getSessionDisplayName: ReturnType<typeof vi.fn>;
+  let getSessionTitle: ReturnType<typeof vi.fn>;
   let startNewSessionConfig: ReturnType<typeof vi.fn>;
   let getGoalRuntimeReady: ReturnType<typeof vi.fn>;
   let startNewSessionUI: ReturnType<typeof vi.fn>;
@@ -67,6 +68,7 @@ describe('useBranchCommand', () => {
     settings: mockSettings,
     historyManager: { clearItems, loadHistory, addItem },
     startNewSession: startNewSessionUI,
+    dropSessionWatchTasks: vi.fn(),
     seedPromptCount,
     clearPendingState,
     setSessionName,
@@ -105,6 +107,7 @@ describe('useBranchCommand', () => {
     flush = vi.fn().mockResolvedValue(undefined);
     getCurrentCustomTitle = vi.fn().mockReturnValue(undefined);
     getSessionDisplayName = vi.fn().mockResolvedValue(undefined);
+    getSessionTitle = vi.fn().mockReturnValue(undefined);
     findSessionTitlesByPrefix = vi.fn().mockResolvedValue([]);
     startNewSessionConfig = vi.fn();
     getGoalRuntimeReady = vi.fn().mockResolvedValue({});
@@ -146,6 +149,7 @@ describe('useBranchCommand', () => {
         renameSession,
         findSessionTitlesByPrefix,
         getSessionDisplayName,
+        getSessionTitle,
       }),
       getChatRecordingService: () => ({
         finalize,
@@ -158,6 +162,7 @@ describe('useBranchCommand', () => {
       getBackgroundShellRegistry: () => backgroundShellRegistry,
       getWorkflowRunRegistry: () => workflowRunRegistry,
       startNewSession: startNewSessionConfig,
+      dropSessionWatchTasks: vi.fn(),
       getGoalRuntimeReady,
       getDebugLogger: () => ({ warn: vi.fn() }),
     };
@@ -515,6 +520,19 @@ describe('useBranchCommand', () => {
       'manual',
     );
     expect(setSessionName).toHaveBeenCalledWith('my-branch(1)');
+  });
+
+  it('shows the title a SessionStart hook gave the branch', async () => {
+    config.getLlmClient = () => ({
+      initialize: vi.fn(async () => {
+        getSessionTitle.mockReturnValue('Hooked');
+      }),
+    });
+    const { result } = renderHook(() => useBranchCommand(makeOptions()));
+    await act(async () => {
+      await result.current.handleBranch('my-branch');
+    });
+    expect(setSessionName).toHaveBeenLastCalledWith('Hooked');
   });
 
   it('increments the suffix when the default name is already taken', async () => {

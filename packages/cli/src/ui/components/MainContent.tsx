@@ -9,6 +9,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -352,6 +353,93 @@ export const MainContent = ({
     PROGRESSIVE_REPLAY_CHUNK_SIZE
       ? historyItemsWithSourceCopyOffsets
       : historyItemsWithSourceCopyOffsets.slice(0, replayCount);
+
+  // Ink's <Static> slices `items.slice(index)` where `index` tracks the last
+  // committed `items.length`. When in-memory history evicts older items from
+  // the front (window cap) or middle (`compactOldItems`), `items.length` no
+  // longer advances past `index`, which would silently drop newly appended
+  // items. Detect any removal of previously-emitted items and bump an eviction
+  // epoch so a fresh <Static> emits only items strictly newer than the last
+  // committed ID without reprinting the header or earlier scrollback.
+  const staticBaseKey = `${historyRemountKey}-${uiState.currentModel}`;
+  const [staticEviction, setStaticEviction] = useState(() => ({
+    baseKey: staticBaseKey,
+    epoch: 0,
+    watermarkId: -Infinity,
+  }));
+  const committedStaticRef = useRef({
+    baseKey: staticBaseKey,
+    epoch: 0,
+    count: 0,
+    maxId: -Infinity,
+  });
+
+  if (!useVirtualScroll && staticEviction.baseKey !== staticBaseKey) {
+    setStaticEviction({
+      baseKey: staticBaseKey,
+      epoch: 0,
+      watermarkId: -Infinity,
+    });
+  }
+
+  const effectiveStaticEviction =
+    staticEviction.baseKey === staticBaseKey
+      ? staticEviction
+      : { baseKey: staticBaseKey, epoch: 0, watermarkId: -Infinity };
+
+  const staticHistoryItems =
+    effectiveStaticEviction.epoch === 0
+      ? visibleHistoryItemsWithSourceCopyOffsets
+      : visibleHistoryItemsWithSourceCopyOffsets.filter(
+          ({ item }) => item.id > effectiveStaticEviction.watermarkId,
+        );
+
+  if (
+    !useVirtualScroll &&
+    staticEviction.baseKey === staticBaseKey &&
+    committedStaticRef.current.baseKey === staticBaseKey &&
+    committedStaticRef.current.epoch === staticEviction.epoch &&
+    committedStaticRef.current.count > 0
+  ) {
+    let newCount = 0;
+    for (const { item } of staticHistoryItems) {
+      if (item.id > committedStaticRef.current.maxId) {
+        newCount++;
+      }
+    }
+    if (
+      staticHistoryItems.length <
+      committedStaticRef.current.count + newCount
+    ) {
+      setStaticEviction({
+        baseKey: staticBaseKey,
+        epoch: staticEviction.epoch + 1,
+        watermarkId: committedStaticRef.current.maxId,
+      });
+    }
+  }
+
+  useLayoutEffect(() => {
+    if (useVirtualScroll) return;
+    let maxId = effectiveStaticEviction.watermarkId;
+    for (const { item } of staticHistoryItems) {
+      if (item.id > maxId) {
+        maxId = item.id;
+      }
+    }
+    committedStaticRef.current = {
+      baseKey: staticBaseKey,
+      epoch: effectiveStaticEviction.epoch,
+      count: staticHistoryItems.length,
+      maxId,
+    };
+  }, [
+    useVirtualScroll,
+    staticBaseKey,
+    effectiveStaticEviction.epoch,
+    effectiveStaticEviction.watermarkId,
+    staticHistoryItems,
+  ]);
 
   // Combine completed history + live pending items for the virtualized list.
   // The banner sentinel is prepended so it scrolls with content (not pinned).
@@ -731,28 +819,34 @@ export const MainContent = ({
         historyRemountKey; including both would remount Static twice.
       */}
       <Static
-        key={`${historyRemountKey}-${uiState.currentModel}`}
+        key={
+          effectiveStaticEviction.epoch === 0
+            ? staticBaseKey
+            : `${staticBaseKey}-${effectiveStaticEviction.epoch}`
+        }
         items={[
-          <AppHeader key="app-header" version={version} />,
-          <DebugModeNotification key="debug-notification" />,
-          <Notifications key="notifications" />,
-          ...visibleHistoryItemsWithSourceCopyOffsets.map(
-            ({ item: h, sourceCopyIndexOffsets }) => (
-              <HistoryItemDisplay
-                terminalWidth={terminalWidth}
-                mainAreaWidth={mainAreaWidth}
-                availableTerminalHeight={staticAreaMaxItemHeight}
-                availableTerminalHeightLlm={MAX_GEMINI_MESSAGE_LINES}
-                key={h.id}
-                item={h}
-                isPending={false}
-                commands={uiState.slashCommands}
-                sourceCopyIndexOffsets={sourceCopyIndexOffsets}
-                thoughtHeadId={thoughtHeadIdByItem.get(h)}
-                fullDetail={fullDetail}
-              />
-            ),
-          ),
+          ...(effectiveStaticEviction.epoch === 0
+            ? [
+                <AppHeader key="app-header" version={version} />,
+                <DebugModeNotification key="debug-notification" />,
+                <Notifications key="notifications" />,
+              ]
+            : []),
+          ...staticHistoryItems.map(({ item: h, sourceCopyIndexOffsets }) => (
+            <HistoryItemDisplay
+              terminalWidth={terminalWidth}
+              mainAreaWidth={mainAreaWidth}
+              availableTerminalHeight={staticAreaMaxItemHeight}
+              availableTerminalHeightLlm={MAX_GEMINI_MESSAGE_LINES}
+              key={h.id}
+              item={h}
+              isPending={false}
+              commands={uiState.slashCommands}
+              sourceCopyIndexOffsets={sourceCopyIndexOffsets}
+              thoughtHeadId={thoughtHeadIdByItem.get(h)}
+              fullDetail={fullDetail}
+            />
+          )),
         ]}
       >
         {(item) => item}

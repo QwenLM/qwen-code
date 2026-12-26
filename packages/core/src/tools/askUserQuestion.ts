@@ -18,6 +18,7 @@ import {
 } from './tools.js';
 import type { FunctionDeclaration } from '@google/genai';
 import type { Config } from '../config/config.js';
+import { canDeclareAsyncQuestions } from '../config/interaction-tools.js';
 import { ToolDisplayNames, ToolNames } from './tool-names.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { resolveInteractionMode } from '../core/prompts.js';
@@ -57,7 +58,7 @@ Usage notes:
 Plan mode note: Use this tool to clarify requirements or approaches BEFORE finalizing your plan. Do NOT ask "Is this plan ready?" or "Should I proceed?" — use ExitPlanMode for plan approval.
 `;
 
-const askUserQuestionToolSchemaData: FunctionDeclaration = {
+export const askUserQuestionToolSchemaData: FunctionDeclaration = {
   name: 'ask_user_question',
   description: askUserQuestionToolDescription,
   parametersJsonSchema: {
@@ -176,10 +177,7 @@ class AskUserQuestionToolInvocation extends BaseToolInvocation<
    * stream-json *direct* mode the first stdin frame is a plain user message,
    * so `Session.handleFirstMessage()` leaves the control system off, no
    * `PermissionController` is built and `onToolCallsUpdate` is never wired
-   * (`nonInteractiveCli.ts`, gated on `options.controlService`). Claiming a
-   * host there parks the call in `awaiting_approval` forever: the scheduler's
-   * non-interactive auto-deny carries `getInputFormat() !== STREAM_JSON` as a
-   * required conjunct, so it does not fire either.
+   * (`nonInteractiveCli.ts`, gated on `options.controlService`).
    */
   private canCollectAnswers(): boolean {
     if (resolveInteractionMode(this._config) === 'headless') {
@@ -342,6 +340,17 @@ export class AskUserQuestionTool extends BaseDeclarativeTool<
       false, // canUpdateOutput
       false, // shouldDefer — kept always-visible so the model reaches for the structured clarification UX instead of asking in plain prose
     );
+  }
+
+  override get schema(): FunctionDeclaration {
+    const schema = super.schema;
+    if (
+      canDeclareAsyncQuestions(this.config) &&
+      this.config.getToolRegistry()?.getTool(ToolNames.ASK_USER_QUESTION_ASYNC)
+    ) {
+      schema.description = `This blocks the turn. Prefer ${ToolNames.ASK_USER_QUESTION_ASYNC} when independent work can continue.\n${this.description}`;
+    }
+    return schema;
   }
 
   override validateToolParams(params: AskUserQuestionParams): string | null {

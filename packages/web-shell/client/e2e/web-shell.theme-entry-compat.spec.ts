@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -35,11 +35,16 @@ test('Home-only hosts retain an explicit theme footer without custom settings @s
   });
 });
 
-test('full standalone keeps More and its theme action @smoke', async ({
+test('full standalone keeps More and its theme action', async ({
   page,
   baseURL,
 }, info) => {
-  await installMockDaemon(page, createWebShellDaemonScenario(), { baseURL });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const daemon = await installMockDaemon(
+    page,
+    createWebShellDaemonScenario({ workspaceCwd: '/workspace/example' }),
+    { baseURL },
+  );
   await page.goto('/?language=en-US');
   await ready(page);
   await expect(page.locator(rail)).toBeVisible();
@@ -64,6 +69,16 @@ test('full standalone keeps More and its theme action @smoke', async ({
   await expect(
     menu.getByRole('button', { name: 'Switch to dark theme', exact: true }),
   ).toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('qwen-code-web-shell-theme'),
+    ),
+  ).toBe('light');
+  expect(
+    daemon.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/workspace/settings',
+    ),
+  ).toEqual([]);
   await page.screenshot({ path: info.outputPath('standalone-more-theme.png') });
 });
 
@@ -71,6 +86,7 @@ test('no-workspace standalone keeps its theme action without custom settings', a
   page,
   baseURL,
 }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
   const scenario = createWebShellDaemonScenario();
   scenario.capabilities.workspaces = [];
   delete scenario.capabilities.workspaceCwd;
@@ -87,7 +103,7 @@ test('no-workspace standalone keeps its theme action without custom settings', a
   ).toBeVisible();
 });
 
-test('omitting sidebar customization preserves the theme command picker @smoke', async ({
+test('omitting sidebar customization preserves the theme command picker', async ({
   page,
   baseURL,
 }, info) => {

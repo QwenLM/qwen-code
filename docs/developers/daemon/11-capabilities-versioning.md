@@ -9,7 +9,7 @@
 - **Some tags are conditional.** Tags listed in `CONDITIONAL_SERVE_FEATURES` are advertised only when the corresponding deployment toggle is enabled. Tag presence means the behavior exists.
 - **Capability tag = behavior contract.** Adding new behavior under an existing tag can silently break clients that preflighted the old tag. New behavior needs a new tag.
 
-The complete registry lives in `packages/cli/src/serve/capabilities.ts`.
+The complete registry lives in `packages/serve/src/capabilities.ts`.
 
 ## Responsibilities
 
@@ -109,7 +109,7 @@ Baseline tags are not present in the `Map` and are advertised unconditionally. T
 
 Foundation: `health`, `daemon_status`, `capabilities`.
 
-Sessions: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume`, `session_list`, `session_info`, `session_prompt`, `session_mid_turn_message_mutation`, `session_mid_turn_send_now`, `session_cancel`, `session_events`, `session_set_model`, `session_close`, `session_metadata`, `session_archive`, `session_archive_idle_guard`, `session_delete_idle_guard`, `session_storage_conflict_repair`, `session_export`, `session_transcript`, `session_context`, `session_context_usage`, `session_supported_commands`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `session_approval_mode_control`, `session_recap`, `session_mod_rows`, `session_btw`, **`session_btw_stream`** (conditional), **`session_shell_command`** (conditional), `session_language`, **`user_language_sync`** (conditional), `session_rewind`, `session_hooks`, `session_branch`.
+Sessions: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume`, `session_list`, `session_info`, `session_prompt`, `session_mid_turn_message_mutation`, `session_mid_turn_send_now`, `session_mid_turn_reorder`, `session_async_user_questions`, `session_cancel`, `session_events`, `session_events_multiplex`, `session_set_model`, `session_close`, `session_metadata`, `session_archive`, `session_archive_idle_guard`, `session_delete_idle_guard`, `session_delete_include_children`, `session_storage_conflict_repair`, `session_export`, `session_transcript`, `session_context`, `session_context_usage`, `session_supported_commands`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `session_approval_mode_control`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_btw`, **`session_btw_stream`** (conditional), **`session_shell_command`** (conditional), `session_language`, **`user_language_sync`** (conditional), `session_rewind`, `session_hooks`, `session_branch`.
 
 Streaming: `slow_client_warning`, `typed_event_schema`.
 
@@ -127,6 +127,8 @@ Local Extension installation: `extension_local_path_install` allows an absolute 
 
 V2 Extension batch activation: `extension_batch_activation_v2` adds queued global default-activation and selected-workspace override batches to `extension_management_v2`. Clients must pre-flight it independently because older V2 daemons expose only singular activation routes.
 
+Versioned workspace extensions: `versioned_workspace_extensions` advertises the complete versioned workspace extension HTTP contract: versioned workspace installs (`activation.versioned: true`) with workspace-scoped turn-reader isolation, optional opaque `sourceDigest` persistence and echo alongside `versionKey` and `versionSlot` on `GET /workspaces/:workspace/extensions`, workspace-scoped turn-reader isolation on `PUT /workspaces/:workspace/extensions/activation`, optional `suppressGlobalFallback` when unbinding a versioned workspace extension, and `POST /extensions/prune`. Clients spanning mixed daemon versions must pre-flight it before relying on versioned workspace installs or pruning.
+
 Explicit Extension activation refresh: `extension_activation_explicit_refresh` means singular and batch activation operations finish at the durable policy commit without directly refreshing active sessions. Clients that need immediate application should wait for activation success and submit the workspace runtime-refresh operation for each workspace whose sessions must apply the change immediately; a global default batch changes the default activation each workspace inherits unless that workspace holds an exact override for the name (or matches a legacy path rule), and it has no single refresh that covers every runtime, so workspaces the caller does not refresh converge only on the next 30-second generation-reconciler pass. Daemons without this tag already include refresh in the activation operation, so callers must not submit a compatibility refresh there.
 
 User Skill activation: `user_skill_activation` advertises `PUT /skills/activation` and the SDK's `setUserSkillsActivation`. One request saves one or more explicit User preferences, computes list changes under the settings lock, and queues refreshes. No preliminary settings read or trusted workspace is required. The response reports saved preferences and propagation scheduling; effective availability remains on workspace Skill status endpoints.
@@ -135,7 +137,7 @@ Session-selected refresh: `workspace_session_refresh` advertises the explicit Sk
 
 Workspace-qualified session reads: `workspace_persisted_transcript`, `workspace_session_export`, `workspace_archived_session_export`, `workspace_session_live_state`. The active and archived export tags are independent from each other and from `session_export` and `workspace_qualified_rest_core`, so clients must pre-flight the exact storage state they intend to export. Persisted transcript paging permits an untrusted secondary under its bounded read policy; both full export paths remain trusted-only. `workspace_session_live_state` is likewise independent from `workspace_qualified_rest_core` and is trusted-only: it serves the selected runtime's memory-only live-session snapshot and catalog version and does not extend the untrusted-secondary persisted read policy to live bridge state.
 
-Batch session catalogs: `session_catalog_batch` independently advertises `POST /sessions/catalog` for up to 20 registered workspaces, with per-workspace cursors, explicit entry errors, and optional group catalogs. The tag is unconditional, including single-workspace daemons. Discover it once and fall back to existing workspace-qualified list/group requests when absent; support cannot be inferred from `session_list`, `multi_workspace_sessions`, or `workspace_qualified_rest_core`. The batch never starts ACP and excludes internal workspaces.
+Batch session catalogs: `session_catalog_batch` independently advertises `POST /sessions/catalog` for up to 64 registered workspaces, with per-workspace cursors, explicit entry errors, and optional group catalogs. The tag is unconditional, including single-workspace daemons. Discover it once and fall back to existing workspace-qualified list/group requests when absent; support cannot be inferred from `session_list`, `multi_workspace_sessions`, or `workspace_qualified_rest_core`. The batch never starts ACP and excludes internal workspaces.
 
 Workspace mutation (Wave 4+): `workspace_memory`, `workspace_agents`, `workspace_agent_generate`, `workspace_acp_preheat`, `workspace_tool_toggle`, `workspace_skill_settings_toggle`, `workspace_skill_settings_batch_toggle`, **`workspace_settings`** (conditional), `workspace_permissions`, `workspace_init`, `workspace_github_setup`, `workspace_trust`, `workspace_mcp_restart`, `workspace_mcp_manage`, `workspace_file_read`, `workspace_file_bytes`, `workspace_file_read_cursor`, `workspace_file_write`, `workspace_file_upload`, `workspace_file_delete`, `workspace_directory_create`, `workspace_directory_delete`, **`workspace_reload`** (conditional). The two Skill settings tags replace the retired catalog-validated `workspace_skill_toggle` and `workspace_skill_batch_toggle` tags.
 
@@ -206,7 +208,7 @@ sequenceDiagram
 
 ## Dependencies
 
-- Read by `packages/cli/src/serve/server.ts` when building `/capabilities` responses.
+- Read by `packages/serve/src/server.ts` when building `/capabilities` responses.
 - Toggle input comes from `runQwenServe` / `createServeApp`, including
   authentication, MCP, origin, prompt, settings, shell, rate-limit, reload, and
   live workspace-runtime-count state.
@@ -237,9 +239,9 @@ sequenceDiagram
 
 ## References
 
-- `packages/cli/src/serve/capabilities.ts`
-- `packages/cli/src/serve/types.ts` (`ServeOptions`, `CapabilitiesEnvelope`)
-- `packages/cli/src/serve/server.ts` (envelope assembly)
+- `packages/serve/src/capabilities.ts`
+- `packages/serve/src/types.ts` (`ServeOptions`, `CapabilitiesEnvelope`)
+- `packages/serve/src/server.ts` (envelope assembly)
 - `packages/acp-bridge/src/eventBus.ts` (`EVENT_SCHEMA_VERSION`)
 - Wire reference: [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)
 - Auth and deployment guardrails: [`12-auth-security.md`](./12-auth-security.md)

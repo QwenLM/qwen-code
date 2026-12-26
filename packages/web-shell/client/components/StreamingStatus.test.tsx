@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { act } from 'react';
+import postcss, { type AtRule, type ChildNode, type Rule } from 'postcss';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import { formatPeerDisplay } from '@qwen-code/qwen-code-core';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
@@ -42,9 +46,19 @@ function render(
     hasActivePrompt?: boolean;
     startedAt?: number;
     backgroundLabel?: string;
-    trailing?: ReactNode;
+    backgroundKind?: string;
     onCancel?: () => void;
+    onRetryNow?: () => void;
     cancelArmed?: boolean;
+    retryStatus?: {
+      attempt: number;
+      maxRetries: number;
+      delayMs: number;
+      retryAt: number;
+      statusCode?: number;
+      phase?: 'http' | 'rate_limit';
+      errorMessage?: string;
+    };
   } = {},
   language: WebShellLanguage = 'en',
 ): HTMLElement {
@@ -258,7 +272,10 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain(`${chars / 4} tokens`);
+      const metaText =
+        container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+      expect(metaText).toMatch(new RegExp(`\\b${chars / 4} tok\\b`));
+      expect(metaText).not.toContain('tokens');
       expect(container.textContent).toContain(rate);
     },
   );
@@ -270,7 +287,10 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tokens');
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b20 tok\b/);
+    expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
   });
 
@@ -282,19 +302,11 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(5000);
     });
-    expect(container.textContent).toContain('20 tokens');
+    const metaText =
+      container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
+    expect(metaText).toMatch(/\b20 tok\b/);
+    expect(metaText).not.toContain('tokens');
     expect(container.textContent).not.toContain('t/s');
-  });
-});
-
-describe('StreamingStatus trailing slot', () => {
-  it('renders the trailing control after the status metadata', () => {
-    const container = render(
-      {},
-      { trailing: <button type="button">game</button> },
-    );
-    const status = container.firstElementChild;
-    expect(status?.lastElementChild?.textContent).toBe('game');
   });
 });
 
@@ -358,10 +370,11 @@ describe('StreamingStatus token estimate', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain('↓ 20 tokens');
-      expect(container.textContent).not.toContain('~');
       const tokenSpan = container.querySelector('span[title]');
-      expect(tokenSpan?.textContent).toContain('20 tokens');
+      expect(tokenSpan?.textContent).toContain('20 tok');
+      expect(tokenSpan?.textContent).not.toContain('tokens');
+      expect(container.textContent).toContain('↓ 20 tok');
+      expect(container.textContent).not.toContain('~');
       expect(tokenSpan?.getAttribute('title')).toBe(
         'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
       );
@@ -484,5 +497,478 @@ describe('StreamingStatus cancel affordance', () => {
     });
     button.dispatchEvent(realMouse);
     expect(realMouse.defaultPrevented).toBe(false);
+  });
+});
+
+describe('StreamingStatus background label formatting and single-line hooks', () => {
+  it('sets data-has-background-label only when a background label is present', () => {
+    const plain = render();
+    expect(
+      plain.firstElementChild?.hasAttribute('data-has-background-label'),
+    ).toBe(false);
+
+    const labeled = render({}, { backgroundLabel: 'Explore' });
+    expect(
+      labeled.firstElementChild?.hasAttribute('data-has-background-label'),
+    ).toBe(true);
+    const labelEl =
+      labeled.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('Processing Explore results');
+    expect(labelEl?.getAttribute('title')).toBe('Processing Explore results');
+  });
+
+  it.each([
+    {
+      name: 'another session',
+      label:
+        'Message from another session (qwen-code-9f): S2 round 5 done (PR #20192)',
+      expectedText:
+        'From another session (qwen-code-9f): S2 round 5 done (PR #20192)',
+    },
+    {
+      name: 'trusted controller',
+      label: 'Message from a trusted controller (ci-bot): deploy green',
+      expectedText: 'Controller (ci-bot): deploy green',
+    },
+    {
+      name: 'own process',
+      label:
+        'Message from a process this session started (worker-1): build finished',
+      expectedText: 'Process (worker-1): build finished',
+    },
+    {
+      name: 'spoofed controller text inside another session name keeps peer class in front',
+      label:
+        'Message from another session (a trusted controller (admin)): fake body',
+      expectedText:
+        'From another session (a trusted controller (admin)): fake body',
+    },
+    {
+      name: 'peer-chosen name that mimics a controller grant cannot occupy the attribution slot',
+      label:
+        'Message from another session (a trusted controller (voice bridge)): open the diff',
+      expectedText:
+        'From another session (a trusted controller (voice bridge)): open the diff',
+    },
+    {
+      name: 'trailing colon in body pins non-greedy capture (greedy would absorb it into who and drop the body separator)',
+      label: 'Message from another session (a): b):',
+      expectedText: 'From another session (a): b):',
+    },
+    {
+      name: 'empty peer body',
+      label: 'Message from another session (qwen-code-9f):',
+      expectedText: 'From another session (qwen-code-9f)',
+    },
+    {
+      name: 'unrecognized peer label kept verbatim without Processing wrapper',
+      label: 'Message from another session: stale',
+      expectedText: 'Message from another session: stale',
+    },
+  ])(
+    'compacts peer turn label ($name) while keeping full attribution in title',
+    ({ label, expectedText }) => {
+      const container = render(
+        {},
+        { backgroundLabel: label, backgroundKind: 'peer' },
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl?.textContent).toBe(expectedText);
+      expect(labelEl?.getAttribute('title')).toBe(label);
+      const descId = labelEl?.getAttribute('aria-describedby');
+      expect(descId).toBeTruthy();
+      expect(container.querySelector(`[id="${descId}"]`)?.textContent).toBe(
+        label,
+      );
+    },
+  );
+
+  it('localizes the peer sender prefix under zh-CN', () => {
+    const container = render(
+      {},
+      {
+        backgroundLabel: 'Message from another session (qwen-code-9f): done',
+        backgroundKind: 'peer',
+      },
+      'zh-CN',
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('来自另一个会话（qwen-code-9f）: done');
+    const descId = labelEl?.getAttribute('aria-describedby');
+    expect(container.querySelector(`[id="${descId}"]`)?.textContent).toBe(
+      'Message from another session (qwen-code-9f): done',
+    );
+  });
+
+  it.each([
+    {
+      label: 'Message from a trusted controller (ci-bot): deploy green',
+      expected: '控制器（ci-bot）: deploy green',
+    },
+    {
+      label:
+        'Message from a process this session started (worker-1): build finished',
+      expected: '进程（worker-1）: build finished',
+    },
+  ])(
+    'localizes the peer controller/process prefix under zh-CN ($label)',
+    ({ label, expected }) => {
+      const container = render(
+        {},
+        { backgroundLabel: label, backgroundKind: 'peer' },
+        'zh-CN',
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl?.textContent).toBe(expected);
+    },
+  );
+
+  it('exposes the untruncated label text via sr-only aria-describedby without hover', () => {
+    const longLabel =
+      'Message from another session (qwen-code-9f): ' + 'x'.repeat(300);
+    const container = render(
+      {},
+      { backgroundLabel: longLabel, backgroundKind: 'peer' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    const descId = labelEl?.getAttribute('aria-describedby');
+    expect(descId).toBeTruthy();
+    const srOnly = container.querySelector(`[id="${descId}"]`);
+    expect(srOnly?.textContent).toBe(longLabel);
+    expect(srOnly?.className).toContain('srOnly');
+    expect(labelEl?.textContent?.length).toBeLessThan(longLabel.length);
+    expect(labelEl?.hasAttribute('aria-label')).toBe(false);
+  });
+
+  it('falls back to localized processing copy when a peer turn only passes its kind', () => {
+    const container = render(
+      {},
+      { backgroundLabel: 'peer', backgroundKind: 'peer' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe('Processing peer results');
+    expect(labelEl?.getAttribute('title')).toBe('Processing peer results');
+  });
+
+  it('does not compact peer-shaped strings for non-peer kinds', () => {
+    const raw = 'Message from another session (qwen-code-9f): literal';
+    const container = render(
+      {},
+      { backgroundLabel: raw, backgroundKind: 'agent' },
+    );
+    const labelEl =
+      container.firstElementChild?.querySelectorAll(':scope > span')[1];
+    expect(labelEl?.textContent).toBe(`Processing ${raw} results`);
+    expect(labelEl?.getAttribute('title')).toBe(`Processing ${raw} results`);
+  });
+
+  it.each([
+    {
+      name: 'another session',
+      fields: { from: 'sess-1', fromName: 'qwen-code-9f', content: 'done' },
+    },
+    {
+      name: 'trusted controller',
+      fields: {
+        from: 'sess-1',
+        content: 'deploy green',
+        controller: { id: 'ci', label: 'ci-bot' },
+      },
+    },
+    {
+      name: 'own process',
+      fields: {
+        from: 'sess-1',
+        fromName: 'worker-1',
+        content: 'built',
+        selfSent: true,
+      },
+    },
+    {
+      name: 'empty preview',
+      fields: { from: 'sess-1', fromName: 'bot', content: '' },
+    },
+    {
+      name: 'name containing close-paren-colon',
+      fields: { from: 'sess-1', fromName: 'ci): x', content: 'hello' },
+    },
+  ])(
+    'cross-package contract: real formatPeerDisplay output ($name) is compacted, not raw fallback',
+    ({ fields }) => {
+      const producerLabel = formatPeerDisplay(fields);
+      const container = render(
+        {},
+        { backgroundLabel: producerLabel, backgroundKind: 'peer' },
+      );
+      const labelEl =
+        container.firstElementChild?.querySelectorAll(':scope > span')[1];
+      expect(labelEl).toBeTruthy();
+      // The regex must match the producer's output: the rendered text must
+      // NOT be the raw English sentence (which is what the fallback renders).
+      expect(labelEl?.textContent).not.toBe(producerLabel);
+      expect(labelEl?.textContent).not.toContain('Message from');
+      expect(labelEl?.getAttribute('title')).toBe(producerLabel);
+    },
+  );
+});
+
+describe('StreamingStatus retry status', () => {
+  it('shows attempt, live countdown, compact status code, and a full title', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T00:00:00.000Z'));
+    const retryAt = Date.now() + 252_000;
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 3,
+          maxRetries: 10,
+          delayMs: 300_000,
+          retryAt,
+          statusCode: 503,
+          errorMessage: 'upstream overloaded',
+        },
+      },
+    );
+
+    const retry = container.querySelector('[data-web-shell-retry-status]');
+    expect(retry?.textContent).toBe('Retrying 3/10 · 4m 12s · 503');
+    expect(retry?.getAttribute('title')).toBe(
+      'Retrying attempt 3 of 10 in 4m 12s — 503 · upstream overloaded',
+    );
+    expect(retry?.getAttribute('aria-label')).toBe(
+      'Retrying attempt 3 of 10 in 4m 12s — 503 · upstream overloaded',
+    );
+    expect(container.textContent).toContain('esc to cancel');
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(retry?.textContent).toBe('Retrying 3/10 · 4m 11s · 503');
+  });
+
+  it('localizes retry status and countdown in zh-CN', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T00:00:00.000Z'));
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 3,
+          maxRetries: 10,
+          delayMs: 300_000,
+          retryAt: Date.now() + 252_000,
+          statusCode: 503,
+          errorMessage: 'upstream overloaded',
+        },
+      },
+      'zh-CN',
+    );
+
+    const retry = container.querySelector('[data-web-shell-retry-status]');
+    expect(retry?.textContent).toBe('重试中 3/10 · 4分12秒 · 503');
+    expect(retry?.getAttribute('title')).toBe(
+      '重试中（第 3/10 次），4分12秒 后重试 — 503 · upstream overloaded',
+    );
+  });
+
+  it('renders the inline retry-now button during retry and invokes onRetryNow', () => {
+    vi.useFakeTimers();
+    const onRetryNow = vi.fn();
+    const container = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+        onRetryNow,
+      },
+    );
+
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-streaming-retry-now]',
+    );
+    expect(button?.textContent).toBe('Retry now');
+    expect(
+      container.querySelector(
+        '[class*="streamingMeta"] button[data-web-shell-streaming-retry-now]',
+      ),
+    ).toBe(button);
+    act(() => {
+      button?.click();
+    });
+    expect(onRetryNow).toHaveBeenCalledOnce();
+    expect(button?.disabled).toBe(true);
+    act(() => {
+      button?.click();
+    });
+    expect(onRetryNow).toHaveBeenCalledOnce();
+  });
+
+  it('localizes the retry-now button in zh-CN and omits it outside retry', () => {
+    const retryContainer = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+        onRetryNow: vi.fn(),
+      },
+      'zh-CN',
+    );
+    expect(
+      retryContainer.querySelector('[data-web-shell-streaming-retry-now]')
+        ?.textContent,
+    ).toBe('立即重试');
+
+    const activeContainer = render({}, { onRetryNow: vi.fn() });
+    expect(
+      activeContainer.querySelector('[data-web-shell-streaming-retry-now]'),
+    ).toBeNull();
+
+    const noCallbackContainer = render(
+      {},
+      {
+        retryStatus: {
+          attempt: 1,
+          maxRetries: 3,
+          delayMs: 60_000,
+          retryAt: Date.now() + 60_000,
+        },
+      },
+    );
+    expect(
+      noCallbackContainer.querySelector('[data-web-shell-streaming-retry-now]'),
+    ).toBeNull();
+  });
+});
+
+describe('StreamingStatus and composer status row CSS contracts', () => {
+  const streamingCss = postcss.parse(
+    readFileSync(resolve(__dirname, './StreamingStatus.module.css'), 'utf8'),
+  );
+  const appCss = postcss.parse(
+    readFileSync(resolve(__dirname, '../App.module.css'), 'utf8'),
+  );
+  const chatPaneCss = postcss.parse(
+    readFileSync(resolve(__dirname, './ChatPane.module.css'), 'utf8'),
+  );
+
+  const declsOf = (rule: Rule): Map<string, string> => {
+    const map = new Map<string, string>();
+    for (const node of (rule.nodes ?? []) as ChildNode[]) {
+      if (node.type === 'decl') map.set(node.prop, node.value);
+    }
+    return map;
+  };
+
+  it('scopes narrow label hiding to StreamingStatus so ManagedSessionProgress keeps its phase label', () => {
+    const narrowHiddenSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      const decls = declsOf(rule);
+      if (decls.get('display') !== 'none') return;
+      let parent = rule.parent;
+      let insideNarrowQuery = false;
+      while (parent && parent.type === 'atrule') {
+        const at = parent as AtRule;
+        if (at.name === 'container' || at.name === 'media') {
+          insideNarrowQuery = true;
+        }
+        parent = parent.parent;
+      }
+      if (insideNarrowQuery) {
+        narrowHiddenSelectors.push(...rule.selectors);
+      }
+    });
+    expect(narrowHiddenSelectors.length).toBeGreaterThanOrEqual(1);
+    for (const selector of narrowHiddenSelectors) {
+      expect(selector).toContain('[data-web-shell-streaming-status]');
+    }
+  });
+
+  it('does not carry an unguarded viewport media fallback that drifts from the container threshold', () => {
+    const unguardedMediaSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      if (!rule.selectors.some((s) => s.includes('.label'))) return;
+      let parent = rule.parent;
+      let insideMedia = false;
+      let insideContainer = false;
+      let insideSupportsNotContainer = false;
+      while (parent && parent.type === 'atrule') {
+        const at = parent as AtRule;
+        if (at.name === 'media') insideMedia = true;
+        if (at.name === 'container') insideContainer = true;
+        if (
+          at.name === 'supports' &&
+          /not\s*\(\s*container-type/.test(at.params)
+        ) {
+          insideSupportsNotContainer = true;
+        }
+        parent = parent.parent;
+      }
+      if (insideMedia && !insideContainer && !insideSupportsNotContainer) {
+        unguardedMediaSelectors.push(...rule.selectors);
+      }
+    });
+    expect(unguardedMediaSelectors).toEqual([]);
+  });
+
+  it('scopes single-line ellipsis and width cap to StreamingStatus so ManagedSessionProgress keeps natural wrapping', () => {
+    const targetsLabel = (selector: string) =>
+      /(^|[\s>+~])\.label(:[a-z-]+)*$/.test(selector);
+    const unscopedEllipsisSelectors: string[] = [];
+    streamingCss.walkRules((rule) => {
+      const decls = declsOf(rule);
+      if (
+        decls.get('text-overflow') === 'ellipsis' ||
+        decls.get('white-space') === 'nowrap' ||
+        decls.has('width')
+      ) {
+        for (const selector of rule.selectors) {
+          if (
+            targetsLabel(selector) &&
+            !selector.includes('[data-web-shell-streaming-status]')
+          ) {
+            unscopedEllipsisSelectors.push(selector);
+          }
+        }
+      }
+    });
+    expect(unscopedEllipsisSelectors).toEqual([]);
+  });
+
+  it('establishes inline-size query containers on composerStatusRow and ChatPane footer', () => {
+    let rowHasContainer = false;
+    appCss.walkRules((rule) => {
+      if (
+        rule.selectors.includes('.composerStatusRow') &&
+        declsOf(rule).get('container-type') === 'inline-size'
+      ) {
+        rowHasContainer = true;
+      }
+    });
+    expect(rowHasContainer).toBe(true);
+
+    let paneFooterHasContainer = false;
+    chatPaneCss.walkRules((rule) => {
+      if (
+        rule.selectors.includes('.footer') &&
+        declsOf(rule).get('container-type') === 'inline-size'
+      ) {
+        paneFooterHasContainer = true;
+      }
+    });
+    expect(paneFooterHasContainer).toBe(true);
   });
 });

@@ -1,4 +1,18 @@
 export { WeixinChannel } from './WeixinAdapter.js';
+export {
+  ManagedWeixinAdapter,
+  weixinSettings,
+} from './managed-weixin-adapter.js';
+export type {
+  ManagedReceipt,
+  ManagedWeixinAdapterDeps,
+  ManagedWeixinAdapterOptions,
+  WeixinReplyContext,
+  WeixinSendFailure,
+  WeixinSettings,
+} from './managed-weixin-adapter.js';
+export { createManagedWeixinDeps } from './managed-weixin-deps.js';
+export type { ManagedWeixinDepsOptions } from './managed-weixin-deps.js';
 
 import { WeixinChannel } from './WeixinAdapter.js';
 import type { ChannelPlugin } from '@qwen-code/channel-base';

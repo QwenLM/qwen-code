@@ -35,25 +35,51 @@
   font-size: 13px;
 }
 
+.emptyMessage {
+  margin: 0;
+  max-width: 36ch;
+  line-height: 1.6;
+  text-wrap: balance;
+}
+
+.emptyCommand {
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.92em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  color: var(--foreground);
+}
+
 .list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--background);
+  min-width: 0;
 }
 
-.workspace {
-  font-size: 11px;
-  color: var(--muted-foreground);
+@media (max-width: 639px) {
+  .page {
+    gap: 4px;
+  }
+
+  .list {
+    gap: 4px;
+  }
+
+  .headerRow .description {
+    display: none;
+  }
+
+  .headerRow button {
+    min-height: 44px;
+  }
+
+  .filterRow {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
 }
 
 .hint {

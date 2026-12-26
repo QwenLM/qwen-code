@@ -60,8 +60,13 @@ if (lookupFailed) {
   console.error('review-pr-trust: PR lookup failed; not a trusted review.');
   process.exit(1);
 }
-const untrusted =
-  pr.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase();
+const isSameRepo =
+  pr.head?.repo?.full_name?.toLowerCase() === repository.toLowerCase();
+const verifiedWrite = process.env.VERIFIED_WRITE_PERMISSION === 'true';
+const isOwnFork =
+  Boolean(pr.user?.login) &&
+  pr.head?.repo?.owner?.login?.toLowerCase() === pr.user.login.toLowerCase();
+const untrusted = !(isSameRepo || (verifiedWrite && isOwnFork));
 if (
   String(pr.state).toLowerCase() !== 'open' ||
   !/^[a-f0-9]{40}$/.test(pr.head?.sha || '')

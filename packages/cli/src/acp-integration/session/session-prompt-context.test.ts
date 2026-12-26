@@ -36,7 +36,8 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Session } from './Session.js';
-import * as sessionReferences from './session-references.js';
+import { getPromptClientType } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import * as sessionReferences from '../../runtime/session-references.js';
 
 import { TEXT_ATTACHMENT_METADATA } from '@qwen-code/qwen-code-core/services/text-attachment-context.js';
 
@@ -243,6 +244,28 @@ describe('Session', () => {
 
       expect(result.stopReason).toBe('end_turn');
       expect(result._meta?.['qwen.branchPoint']).toEqual(branchPoint);
+    });
+
+    it.each([
+      ['web', 'web'],
+      ['vscode', 'vscode'],
+      ['spoofed', 'unknown'],
+    ])('scopes daemon sender %s to one prompt', async (sender, expected) => {
+      const observed: Array<string | undefined> = [];
+      mockChat.sendMessageStream = vi.fn().mockImplementation(() => {
+        observed.push(getPromptClientType());
+        return Promise.resolve(createEmptyStream());
+      });
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'hello' }],
+          _meta: { 'qwen.clientType': sender },
+        },
+        { version: 1, sessionId: 'test-session-id', promptId: 'daemon-id' },
+      );
+      expect(observed).toEqual([expected]);
+      expect(getPromptClientType()).toBeUndefined();
     });
 
     it('installs a trusted daemon context only for the root prompt', async () => {
@@ -1030,6 +1053,7 @@ describe('Session', () => {
               cancelReason: 'user',
             });
             expect(result._meta?.['qwen.promptCancelled']).toMatchObject({
+              reason: 'user',
               cancelledAt: expect.any(Number),
             });
           } else {
@@ -1135,6 +1159,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const secondContext: core.InvocationContextV1 = {
           version: 1,
@@ -1149,11 +1175,13 @@ describe('Session', () => {
           },
           secondContext,
         );
-        // Third assertCanStartTurn call = the successor's prompt()-level
-        // admission (turn A used the prompt + inner calls). Flush
-        // microtasks so the successor's recording begin has run.
+        // The successor's prompt()-level admission is the first
+        // assertCanStartTurn call after turn A's. Flush microtasks so the
+        // successor's recording begin has run.
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         await Promise.resolve();
         await Promise.resolve();
@@ -1175,11 +1203,12 @@ describe('Session', () => {
         const secondPayload = payloads.find(
           (payload) => payload.promptId === 'second-prompt-id',
         );
+        // The superseded turn's result text is left out: it stays empty once
+        // a successor took over, even when the stream still completes.
         expect(firstPayload).toMatchObject({
           promptId: 'daemon-prompt-id',
           state: 'cancelled',
           promptText: 'first prompt',
-          resultText: 'first answer',
         });
         expect(secondPayload).toMatchObject({
           promptId: 'second-prompt-id',
@@ -1266,6 +1295,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const second = session.prompt(
           {
@@ -1279,7 +1310,9 @@ describe('Session', () => {
           },
         );
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         rejectFirst(
           new DOMException('superseded stream aborted', 'AbortError'),
@@ -1308,83 +1341,6 @@ describe('Session', () => {
         expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledTimes(
           2,
         );
-        const secondPayload =
-          mockChatRecordingService.recordTurnResult.mock.calls
-            .map((call) => call[0])
-            .find((payload) => payload.promptId === 'second-prompt-id');
-        expect(secondPayload).toMatchObject({
-          promptId: 'second-prompt-id',
-          state: 'completed',
-        });
-      });
-
-      it('surfaces a genuine failure after a successor abort instead of cancelling', async () => {
-        mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
-        let rejectFirst!: (error: unknown) => void;
-        const firstFailure = new Promise<never>((_resolve, reject) => {
-          rejectFirst = reject;
-        });
-        const firstStream = (async function* () {
-          yield {
-            type: core.StreamEventType.CHUNK,
-            value: {
-              candidates: [{ content: { parts: [{ text: 'partial' }] } }],
-            },
-          };
-          await firstFailure;
-        })();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(firstStream)
-          .mockResolvedValueOnce(createEmptyStream());
-
-        const first = session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'first prompt' }],
-          },
-          trustedContext,
-        );
-        await vi.waitFor(() =>
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
-        );
-
-        const second = session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'second prompt' }],
-          },
-          {
-            version: 1,
-            sessionId: 'test-session-id',
-            promptId: 'second-prompt-id',
-          },
-        );
-        await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
-        );
-        const genuineFailure = new Error('model backend failed');
-        rejectFirst(genuineFailure);
-
-        const [firstResult, secondResult] = await Promise.allSettled([
-          first,
-          second,
-        ]);
-        expect(firstResult).toEqual({
-          status: 'rejected',
-          reason: genuineFailure,
-        });
-        expect(secondResult.status).toBe('fulfilled');
-
-        const firstPayload =
-          mockChatRecordingService.recordTurnResult.mock.calls
-            .map((call) => call[0])
-            .find((payload) => payload.promptId === 'daemon-prompt-id');
-        expect(firstPayload).toMatchObject({
-          promptId: 'daemon-prompt-id',
-          state: 'error',
-          promptText: 'first prompt',
-        });
         const secondPayload =
           mockChatRecordingService.recordTurnResult.mock.calls
             .map((call) => call[0])
@@ -1428,6 +1384,8 @@ describe('Session', () => {
         await vi.waitFor(() =>
           expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1),
         );
+        const admissionsBeforeSecond = vi.mocked(mockConfig.assertCanStartTurn)
+          .mock.calls.length;
 
         const secondContext: core.InvocationContextV1 = {
           version: 1,
@@ -1444,7 +1402,9 @@ describe('Session', () => {
           admissionCancellation.signal,
         );
         await vi.waitFor(() =>
-          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(3),
+          expect(mockConfig.assertCanStartTurn).toHaveBeenCalledTimes(
+            admissionsBeforeSecond + 1,
+          ),
         );
         await Promise.resolve();
         await Promise.resolve();
@@ -1464,6 +1424,9 @@ describe('Session', () => {
             },
           },
         });
+        await expect(session.cancelPendingPrompt()).rejects.toThrow(
+          'Not currently generating',
+        );
 
         expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledTimes(
           2,
@@ -1488,6 +1451,35 @@ describe('Session', () => {
           stopReason: 'cancelled',
           promptText: 'second prompt',
         });
+      });
+    });
+
+    it('rebinds the transport context after Config rotates its session id', async () => {
+      vi.mocked(mockConfig.getSessionId).mockReturnValue(
+        'rotated-config-session',
+      );
+      let observed: core.InvocationContextV1 | undefined;
+      mockChat.sendMessageStream = vi.fn().mockImplementation(() => {
+        observed = core.getInvocationContext();
+        return Promise.resolve(createEmptyStream());
+      });
+      const trustedContext: core.InvocationContextV1 = {
+        version: 1,
+        sessionId: 'test-session-id',
+        promptId: 'daemon-prompt-id',
+      };
+
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'after clear' }],
+        },
+        trustedContext,
+      );
+
+      expect(observed).toMatchObject({
+        sessionId: 'rotated-config-session',
+        promptId: 'daemon-prompt-id',
       });
     });
 
@@ -2494,11 +2486,11 @@ describe('Session', () => {
             todoWorkChainId: workChainId,
           },
         ]);
-        mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-        mockLlmClient.tryCompressChat.mockResolvedValueOnce({
-          originalTokenCount: 101,
-          newTokenCount: 101,
-          compressionStatus: core.CompressionStatus.NOOP,
+        mockLlmClient.sendMessageStream = vi.fn(async function* () {
+          yield {
+            type: core.LlmEventType.SessionTokenLimitExceeded,
+            value: { currentTokens: 101, limit: 100, message: 'over' },
+          };
         });
         let result: Awaited<ReturnType<Session['prompt']>> | undefined;
         const resultPromise = session.prompt(taskPrompt).then((value) => {

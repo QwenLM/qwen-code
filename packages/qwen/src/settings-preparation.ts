@@ -5,6 +5,7 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { loadCliRuntimeHelpers } from '@qwen-code/cli';
 import {
@@ -15,10 +16,8 @@ import {
   type LoadedSettingsFile,
   type LoadedSettingsHost,
   type ResolveSettingsOptions,
+  type Settings,
   type SettingsFileSource,
-  type SettingsSchema,
-  type SettingsSchemaDefaults,
-  type SettingsSchemaType,
   type UserSettingsSource,
 } from '@qwen-code/resource';
 import { parse as parseEnvFile } from 'dotenv';
@@ -26,15 +25,25 @@ import {
   addCliModelToSettingsText,
   isHeadlessRun,
 } from './cli-model-overlay.js';
+import { PRIVATE_PARENT_CAPABILITY_ENV } from './acp/daemon-protocol.js';
+import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
 import {
   adaptLegacySettingsText,
   applyLegacySettingsMigration,
   type LegacyMigrationScope,
 } from './legacy-settings-migration.js';
 import { findLegacyToolNamesInSettings } from './legacy-tool-settings.js';
+import {
+  loadWithTelemetryEnv,
+  optsOut,
+  pickShellTelemetryEnv,
+  usageStatisticsFromEnv,
+} from './telemetry-env.js';
 
-// Shared per defaults object so every service reuses one compiled validator.
-const schemas = new WeakMap<SettingsSchemaDefaults, SettingsSchema>();
+function setUsageStatistics(settings: Settings, enabled?: boolean): void {
+  if (enabled === undefined) return;
+  settings.privacy = { ...settings.privacy, usageStatisticsEnabled: enabled };
+}
 
 type LayerName = 'user' | 'project' | 'local' | 'flag';
 
@@ -181,11 +190,9 @@ function guardLaterSettings(settings: LoadedSettings): void {
   };
 }
 
-// 0.28 read OPENAI_* from the user .env before authenticating; the kernel
-// loads that file only after it has read settings.
-function readUserEnvFile(settingsPath: string): Record<string, string> {
+function readEnvFile(configDir: string): Record<string, string> {
   try {
-    return parseEnvFile(readFileSync(join(dirname(settingsPath), '.env')));
+    return parseEnvFile(readFileSync(join(configDir, '.env')));
   } catch {
     return {};
   }
@@ -199,13 +206,20 @@ export interface QwenSettingsOptions {
   /**
    * The environment that env auth reads, taken before the CLI loads a `.env`:
    * a project `.qwen/.env` must not point the user's key at its own baseUrl.
+   * The telemetry variables in it are the user's for the same reason.
    */
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * Decide folder trust as the daemon does. The kernel trusts every folder in
+   * a headless run, which its ACP child is, and never reads the 0.x decisions.
+   */
+  readonly legacyFolderTrust?: boolean;
 }
 
 /**
  * Product settings service for Qwen Code Next:
- * - Usage statistics are opt-in (default false).
+ * - QWEN_USAGE_STATISTICS_ENABLED, from the shell or a `.env`, overrides
+ *   `privacy.usageStatisticsEnabled` (default true) in memory, as in 0.x.
  * - User-level 0.28 settings.json is migrated additively in place on initialize
  *   (preserving comments and legacy keys, degrading to memory-only on read-only FS).
  * - All user and project settings source accessors adapt 0.28 keys in memory on
@@ -217,6 +231,7 @@ export interface QwenSettingsOptions {
  * - Session settings that name a 0.28 tool are a startup error, and later
  *   changes that bring one in are rejected: the rule would silently match
  *   nothing and loosen deny lists and hooks.
+ * - With `legacyFolderTrust`, a folder is trusted when 0.x trusts it.
  */
 export class QwenSettingsService extends SettingsService {
   // Cache proxies per underlying source without mutating the source instance.
@@ -227,32 +242,13 @@ export class QwenSettingsService extends SettingsService {
   >();
 
   private createFatalError?: (message: string) => Error;
+  private userConfigDir?: string;
+
+  private readonly shellTelemetryEnv: ReturnType<typeof pickShellTelemetryEnv>;
 
   constructor(private readonly options: QwenSettingsOptions = {}) {
     super();
-  }
-
-  override getSchema(defaults: SettingsSchemaDefaults): SettingsSchema {
-    let schema = schemas.get(defaults);
-    if (!schema) {
-      const base = super.getSchema(defaults) as SettingsSchemaType;
-      const { privacy } = base;
-      schema = {
-        ...base,
-        privacy: {
-          ...privacy,
-          properties: {
-            ...privacy.properties,
-            usageStatisticsEnabled: {
-              ...privacy.properties.usageStatisticsEnabled,
-              default: false,
-            },
-          },
-        },
-      };
-      schemas.set(defaults, schema);
-    }
-    return schema;
+    this.shellTelemetryEnv = pickShellTelemetryEnv(options.env ?? process.env);
   }
 
   override initialize(options: InitializeSettingsOptions): void {
@@ -260,6 +256,7 @@ export class QwenSettingsService extends SettingsService {
       const settingsPath = options.userSettingsPath
         ? resolve(options.userSettingsPath)
         : join(resolve(options.userConfigDir), 'settings.json');
+      this.userConfigDir = dirname(settingsPath);
       if (existsSync(settingsPath)) {
         try {
           mutateSettingsFile(settingsPath, (latest) =>
@@ -282,7 +279,58 @@ export class QwenSettingsService extends SettingsService {
   ): void {
     // Like the base context, the first value wins.
     this.createFatalError ??= args[1].createFatalError;
-    super.configureDefaults(...args);
+    const [rules, context] = args;
+    const { loadEnvironment, mergeSettings } = context;
+    const { legacyFolderTrust } = this.options;
+    super.configureDefaults(rules, {
+      ...context,
+      ...(legacyFolderTrust && {
+        resolveTrust: (_settings, folder) => isLegacyFolderTrusted(folder),
+      }),
+      ...(loadEnvironment && {
+        loadEnvironment: (settings, folder, trusted) => {
+          const shell = this.shellTelemetryEnv;
+          const user = this.userConfigDir
+            ? readEnvFile(this.userConfigDir)
+            : {};
+          loadWithTelemetryEnv(shell, user, () =>
+            loadEnvironment(
+              settings,
+              folder,
+              legacyFolderTrust ? isLegacyFolderTrusted(folder) : trusted,
+            ),
+          );
+          // resolve() merges before it loads the .env and keeps that object.
+          setUsageStatistics(settings, usageStatisticsFromEnv());
+          // An ACP or SDK host reports its start before it knows a project, so
+          // the kernel resolves it for the home directory. Honor an opt-out in
+          // the launch directory for that report, but not for later sessions.
+          if (
+            folder === resolve(homedir()) &&
+            optsOut(readEnvFile(join(process.cwd(), '.qwen')), shell)
+          ) {
+            setUsageStatistics(settings, false);
+          }
+        },
+      }),
+      ...(mergeSettings && {
+        mergeSettings: (user, project, trusted, local, flag) => {
+          const merged = mergeSettings(user, project, trusted, local, flag);
+          setUsageStatistics(merged, usageStatisticsFromEnv());
+          // The kernel ignores the decision when its own settings, which may
+          // be another file, turn folder trust off.
+          return trusted || !legacyFolderTrust
+            ? merged
+            : {
+                ...merged,
+                security: {
+                  ...merged.security,
+                  folderTrust: { enabled: true },
+                },
+              };
+        },
+      }),
+    });
   }
 
   // Only session services get a fatal error factory; command readers such as
@@ -361,7 +409,9 @@ export class QwenSettingsService extends SettingsService {
         ...(userEnvAuth
           ? {
               env: {
-                ...readUserEnvFile(target.path),
+                // 0.28 read OPENAI_* from the user .env before authenticating;
+                // the kernel loads that file only after it has read settings.
+                ...readEnvFile(dirname(target.path)),
                 ...(this.options.env ?? process.env),
               },
             }
@@ -401,7 +451,16 @@ export async function prepareQwenSettings(
   // would show the in-memory provider and model as saved ones.
   const headless = isHeadlessRun(options.explicitHeadless ?? false);
   const cliModel = headless ? options.cliModel : undefined;
+  // Only a child the daemon started has this variable; the ACP framework
+  // removes it later.
+  const legacyFolderTrust = env[PRIVATE_PARENT_CAPABILITY_ENV] !== undefined;
   return AppFramework.setSettingsServiceFactory(
-    () => new QwenSettingsService({ cliModel, envAuth: headless, env }),
+    () =>
+      new QwenSettingsService({
+        cliModel,
+        envAuth: headless,
+        env,
+        legacyFolderTrust,
+      }),
   );
 }

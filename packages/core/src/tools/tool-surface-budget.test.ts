@@ -8,12 +8,24 @@ import { describe, expect, it } from 'vitest';
 import type { Config } from '../config/config.js';
 import type { AnyDeclarativeTool } from './tools.js';
 import { ToolNames } from './tool-names.js';
+import {
+  McpEventsTool,
+  SubscribeMcpEventTool,
+} from '../mcp/events/mcp-event-tools.js';
 import { AdvisorTool } from './advisor.js';
 import { ArtifactTool } from './artifact/artifact-tool.js';
 import type { ArtifactPublisher } from './artifact/publisher.js';
 import { AskUserQuestionTool } from './askUserQuestion.js';
+import {
+  AskUserQuestionAsyncTool,
+  WaitForUserInputTool,
+} from './async-user-question.js';
 import { AutofixPrTool } from './autofix-pr.js';
 import { CreateSubSessionTool } from './create-sub-session.js';
+import {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './sub-session-query.js';
 import { CronCreateTool } from './cron-create.js';
 import { CronDeleteTool } from './cron-delete.js';
 import { CronListTool } from './cron-list.js';
@@ -26,6 +38,7 @@ import { ExitWorktreeTool } from './exit-worktree.js';
 import { GlobTool } from './glob.js';
 import { GrepTool } from './grep.js';
 import { ImageGenTool } from './image-gen.js';
+import { VideoGenTool } from './video-gen.js';
 import { ListAgentsTool } from './list-agents.js';
 import { LoopWakeupTool } from './loop-wakeup.js';
 import { LSTool } from './ls.js';
@@ -33,6 +46,7 @@ import { LspTool } from './lsp.js';
 import { ManageMemoryTool } from './manage-memory.js';
 import { MonitorTool } from './monitor.js';
 import { NotebookEditTool } from './notebook-edit.js';
+import { PruneToolResultTool } from './prune-tool-result.js';
 import { ReadFileTool } from './read-file.js';
 import { ReadMcpResourceTool } from './read-mcp-resource.js';
 import { RecordArtifactTool } from './record-artifact.js';
@@ -141,6 +155,7 @@ type Build = (config: Config) => AnyDeclarativeTool;
 const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['team_create', (c) => new TeamCreateTool(c), 7_800],
   ['ask_user_question', (c) => new AskUserQuestionTool(c), 3_100],
+  ['ask_user_question_async', (c) => new AskUserQuestionAsyncTool(c), 2_750],
   ['read_file', (c) => new ReadFileTool(c), 2_650],
   ['search_memory', (c) => new SearchMemoryTool(c), 2_600],
   ['exit_plan_mode', (c) => new ExitPlanModeTool(c), 2_450],
@@ -155,29 +170,35 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ],
   ['tool_search', (c) => new ToolSearchTool(c), 1_600],
   ['enter_plan_mode', (c) => new EnterPlanModeTool(c), 1_400],
+  ['subscribe_mcp_event', (c) => new SubscribeMcpEventTool(c), 1_300],
   ['task_update', (c) => new TaskUpdateTool(c), 1_250],
   ['grep_search (ripgrep)', (c) => new RipGrepTool(c), 1_200],
   ['list_directory', (c) => new LSTool(c), 1_100],
   ['grep_search (fallback)', (c) => new GrepTool(c), 1_050],
   ['glob', (c) => new GlobTool(c), 800],
-  ['task_create', (c) => new TaskCreateTool(c), 650],
+  ['mcp_events', (c) => new McpEventsTool(c), 750],
+  ['task_create', (c) => new TaskCreateTool(c), 750],
   ['tool_call', () => new ToolCallTool(), 650],
   ['team_plan_approval', (c) => new TeamPlanApprovalTool(c), 600],
-  ['image_gen', (c) => new ImageGenTool(c), 600],
   ['manage_memory', (c) => new ManageMemoryTool(c), 600],
   ['display_image', (c) => new DisplayImageTool(c), 550],
   ['task_list', (c) => new TaskListTool(c), 500],
+  ['wait_for_user_input', (c) => new WaitForUserInputTool(c), 350],
   ['team_delete', (c) => new TeamDeleteTool(c), 300],
 ];
 
 /** Tools that stay out of the first request until `tool_search` loads them. */
 const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['get_goal', (c) => new GetGoalTool(c)],
+  ['image_gen', (c) => new ImageGenTool(c)],
+  ['video_gen', (c) => new VideoGenTool(c)],
   ['list_agents', (c) => new ListAgentsTool(c)],
   ['propose_goal', (c) => new ProposeGoalTool(c)],
   ['update_goal', (c) => new UpdateGoalTool(c)],
   ['advisor', (c) => new AdvisorTool(c)],
   ['create_sub_session', (c) => new CreateSubSessionTool(c)],
+  ['list_sub_sessions', (c) => new ListSubSessionsTool(c)],
+  ['wait_sub_sessions', (c) => new WaitSubSessionsTool(c)],
   ['autofix_pr', (c) => new AutofixPrTool(c)],
   ['cron_create', (c) => new CronCreateTool(c)],
   ['cron_delete', (c) => new CronDeleteTool(c)],
@@ -192,6 +213,7 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['read_mcp_resource', (c) => new ReadMcpResourceTool(c)],
   ['record_artifact', (c) => new RecordArtifactTool(c)],
   ['record_source', (c) => new RecordSourceTool(c)],
+  ['prune_tool_result', (c) => new PruneToolResultTool(c)],
   ['report_findings', () => new ReportFindingsTool()],
   ['request_shutdown', (c) => new RequestShutdownTool(c)],
   ['send_message', (c) => new SendMessageTool(c)],
@@ -237,6 +259,12 @@ describe('built-in tool surface budget (#12054)', () => {
     const tool = build(minimalConfig());
     expect(tool.shouldDefer).toBe(true);
     expect(tool.alwaysLoad).toBe(false);
+  });
+
+  it('keeps the deferred image_gen declaration within 600 characters', () => {
+    expect(
+      declarationSize(new ImageGenTool(minimalConfig())),
+    ).toBeLessThanOrEqual(600);
   });
 
   it('places every built-in tool name', () => {

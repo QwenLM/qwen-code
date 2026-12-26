@@ -5,7 +5,9 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 describe('package.json command metadata', () => {
@@ -91,6 +93,53 @@ describe('package.json command metadata', () => {
     }
   });
 
+  it('uses only vsce-supported placeholder keys and resolves them during packaging', async () => {
+    const rawManifest = readManifest();
+    const required = placeholders(rawManifest);
+    expect(required.size).toBeGreaterThan(0);
+
+    // vsce's patchNLS matches /^%([\w\d.]+)%$/i and leaves hyphenated keys unpatched.
+    for (const key of required) {
+      expect(key).toMatch(/^[\w\d.]+$/);
+    }
+
+    const vscePackagePath = resolve(
+      dirname(createRequire(import.meta.url).resolve('@vscode/vsce')),
+      'package.js',
+    );
+    const { readManifest: readVsceManifest } = (await import(
+      pathToFileURL(vscePackagePath).href
+    )) as {
+      readManifest: (
+        cwd: string,
+        nls?: boolean,
+      ) => Promise<{
+        displayName?: string;
+        description?: string;
+        contributes?: {
+          commands?: Array<{ command: string; title: string }>;
+        };
+      }>;
+    };
+
+    const packaged = await readVsceManifest(
+      resolve(import.meta.dirname, '..'),
+      true,
+    );
+    expect(packaged.displayName).toBe('Qwen Code Companion');
+    expect(packaged.description).toBe(
+      'Enable Qwen Code with direct access to your VS Code workspace.',
+    );
+    expect(placeholders(packaged)).toEqual(new Set());
+
+    const commands = packaged.contributes?.commands ?? [];
+    expect(commands.length).toBe(rawManifest.contributes.commands.length);
+    for (const command of commands) {
+      expect(command.title.length).toBeGreaterThan(0);
+      expect(command.title).not.toMatch(/^%.*%$/);
+    }
+  });
+
   it('keeps Simplified-only glyphs out of the Traditional catalog', async () => {
     // Same oracle as src/webview/strings.test.ts and web-shell's
     // client/test/zh-tw-glyphs.ts: a Han glyph the Simplified CLI pack uses
@@ -109,7 +158,7 @@ describe('package.json command metadata', () => {
       locale: 'zh' | 'zh-TW',
     ): Promise<Set<string>> {
       const url = new URL(
-        `../../cli/src/i18n/locales/${locale}.js`,
+        `../../serve/src/support/i18n/locales/${locale}.js`,
         import.meta.url,
       ).href;
       const { default: pack } = (await import(url)) as {

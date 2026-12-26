@@ -17,7 +17,8 @@ import type {
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type { Config } from '../config/config.js';
-import { getTeamName, resolveActiveTeamName } from '../agents/team/identity.js';
+import { getTeamName } from '../agents/team/identity.js';
+import { resolveTaskScope } from '../agents/team/goal-stages.js';
 import { sanitizeName } from '../agents/team/teamHelpers.js';
 import {
   assertValidTaskId,
@@ -59,10 +60,8 @@ class TaskListInvocation extends BaseToolInvocation<
   }
 
   async execute(): Promise<ToolResult> {
-    const teamName = resolveActiveTeamName(
-      this.config.getTeamContext()?.teamName,
-    );
-    if (!teamName) {
+    const scope = resolveTaskScope(this.config);
+    if (!scope) {
       const msg = 'No active team. Create a team first.';
       return {
         llmContent: msg,
@@ -118,18 +117,23 @@ class TaskListInvocation extends BaseToolInvocation<
       }
     }
 
-    const tasks = await listTasks(teamName, {
+    const tasks = await listTasks(scope.listName, {
       status: this.params.status,
       owner: ownerFilter,
       blockedBy: blockedByFilter,
     });
 
     if (tasks.length === 0) {
-      const llmContent = 'No tasks found.';
+      const llmContent = getTeamName()
+        ? 'No tasks found.\n\n' +
+          'NOTE: There are no tasks in the task list. Do NOT poll ' +
+          'task_list repeatedly — work on your assigned prompt or end ' +
+          'your turn and wait for instructions from the leader.'
+        : 'No tasks found.';
       return {
         ...codeModeFields(() => ({ tasks: [] })),
         llmContent,
-        returnDisplay: llmContent,
+        returnDisplay: 'No tasks found.',
       };
     }
 
@@ -142,7 +146,8 @@ class TaskListInvocation extends BaseToolInvocation<
 
     // Include unread leader messages if called by the
     // leader (no teammate identity = leader context).
-    const manager = this.config.getTeamManager();
+    const manager =
+      scope.kind === 'team' ? (this.config.getTeamManager?.() ?? null) : null;
     if (manager && !getTeamName()) {
       try {
         const msgs = await manager.getLeaderMessages();

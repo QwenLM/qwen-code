@@ -19,6 +19,7 @@ import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
 import {
   type Question,
+  type QuestionOption,
   type QuestionAnnotation,
   type EditorType,
   NOTES_ONLY_ANSWER,
@@ -206,6 +207,31 @@ const initialState: AskUserDialogState = {
   submitted: false,
 };
 
+/**
+ * Question text is model-supplied and only checked for uniqueness, so it can be
+ * any Object.prototype key. Plain reads return a prototype member instead of
+ * "absent", and plain writes go through the `__proto__` setter — which drops
+ * primitives and reparents the record for objects. Computed keys in an object
+ * literal define own properties, so both directions stay on the record itself.
+ */
+function ownAt<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function withKey<T>(
+  record: Record<string, T>,
+  key: string,
+  // `undefined` is the remove signal, not a storable value; no caller stores it.
+  value: T | undefined,
+): Record<string, T> {
+  if (value === undefined) {
+    const next = { ...record };
+    delete next[key];
+    return next;
+  }
+  return { ...record, [key]: value };
+}
+
 function askUserDialogReducerLogic(
   state: AskUserDialogState,
   action: AskUserDialogAction,
@@ -219,25 +245,15 @@ function askUserDialogReducerLogic(
       const { questionText, answer, annotation, submit } = action.payload;
       const hasAnswer =
         answer !== undefined && answer !== null && answer.trim() !== '';
-      const newAnswers = { ...state.answers };
-      const newAnnotations = { ...state.annotations };
-
-      if (hasAnswer) {
-        newAnswers[questionText] = answer;
-      } else {
-        delete newAnswers[questionText];
-      }
-
-      if (annotation?.preview || annotation?.notes) {
-        newAnnotations[questionText] = annotation;
-      } else {
-        delete newAnnotations[questionText];
-      }
 
       return {
         ...state,
-        answers: newAnswers,
-        annotations: newAnnotations,
+        answers: withKey(state.answers, questionText, hasAnswer ? answer : undefined),
+        annotations: withKey(
+          state.annotations,
+          questionText,
+          annotation?.preview || annotation?.notes ? annotation : undefined,
+        ),
         submitted: submit ? true : state.submitted,
       };
     }
@@ -254,14 +270,14 @@ function askUserDialogReducerLogic(
         : { ...state, isChatFocused: action.payload };
     case 'SET_NOTES': {
       const { questionText, notes } = action.payload;
-      if ((state.annotations[questionText]?.notes ?? '') === notes)
+      if ((ownAt(state.annotations, questionText)?.notes ?? '') === notes)
         return state;
       return {
         ...state,
-        annotations: {
-          ...state.annotations,
-          [questionText]: { ...state.annotations[questionText], notes },
-        },
+        annotations: withKey(state.annotations, questionText, {
+          ...ownAt(state.annotations, questionText),
+          notes,
+        }),
       };
     }
     case 'SET_EDITING_CUSTOM': {
@@ -330,17 +346,57 @@ interface AskUserDialogProps {
 interface ReviewViewProps {
   questions: Question[];
   answers: { [questionText: string]: string };
+  choiceStates: Record<string, ChoiceState>;
   onSubmit: () => void;
   onCancel: () => void;
+}
+
+/**
+ * Renders a review answer through the same projection that produced it, so a
+ * multi-select join keeps its badge and typed custom text that happens to equal
+ * a recommended label is never decorated.
+ *
+ * choiceStates holds the live draft, which runs ahead of the confirmed answer on
+ * single-select choice questions: only decorate while the two agree, otherwise
+ * the review must keep showing the confirmed answer, not the edited draft.
+ *
+ * Preview questions never dispatch choice state, so their picked option has to
+ * be recovered by exact label (PreviewQuestionView answers with option.label and
+ * keeps notes in the annotation). Their other answer shape is NOTES_ONLY_ANSWER,
+ * which is not a picked option and must never be decorated even if an option
+ * happens to carry that same label. Choice questions must not use this lookup.
+ */
+function reviewAnswerDisplay(
+  question: Question,
+  answer: string,
+  state: ChoiceState | undefined,
+): string {
+  if (!state) {
+    if (!isPreviewQuestion(question) || answer === NOTES_ONLY_ANSWER)
+      return answer;
+    const option = question.options.find((o) => o.label === answer);
+    return option
+      ? formatRecommendedLabel(option.label, option.recommended)
+      : answer;
+  }
+  if (choiceAnswer(question, state) !== answer) return answer;
+  return choiceAnswer(question, state, (option) =>
+    formatRecommendedLabel(option?.label ?? '', option?.recommended),
+  );
 }
 
 const ReviewView: React.FC<ReviewViewProps> = ({
   questions,
   answers,
+  choiceStates,
   onSubmit,
   onCancel,
 }) => {
-  const hasUnanswered = questions.some((q) => !answers[q.question]);
+  // Question text is model-supplied and only checked for uniqueness, so it can
+  // be an Object.prototype key. A plain read would report "constructor" as
+  // answered, hide the warning and render a row with no answer.
+  const answerOf = (q: Question): string => ownAt(answers, q.question) ?? '';
+  const hasUnanswered = questions.some((q) => !answerOf(q));
   const [selectedAction, setSelectedAction] = useState<'submit' | 'cancel'>(
     'submit',
   );
@@ -388,7 +444,7 @@ const ReviewView: React.FC<ReviewViewProps> = ({
 
       <Box flexDirection="column">
         {questions
-          .filter((q) => !!answers[q.question])
+          .filter((q) => !!answerOf(q))
           .map((q) => (
             <Box
               key={q.question}
@@ -399,7 +455,12 @@ const ReviewView: React.FC<ReviewViewProps> = ({
               <Text color={theme.text.primary}>{q.question}</Text>
               <Box marginLeft={2}>
                 <Text color={theme.status.success}>
-                  → {answers[q.question]}
+                  →{' '}
+                  {reviewAnswerDisplay(
+                    q,
+                    answerOf(q),
+                    ownAt(choiceStates, q.question),
+                  )}
                 </Text>
               </Box>
             </Box>
@@ -467,12 +528,22 @@ interface ChoiceState {
 }
 const EMPTY_CHOICE_STATE: ChoiceState = { selected: [], text: '' };
 
-function choiceAnswer(question: Question, state: ChoiceState): string {
+/**
+ * Single projection from selection indices to the answer string. The default
+ * undecorated form is the submitted value; the review row passes a formatter so
+ * the badge cannot drift out of sync with what the guard compares against.
+ */
+function choiceAnswer(
+  question: Question,
+  state: ChoiceState,
+  formatLabel: (option: QuestionOption | undefined) => string = (option) =>
+    option?.label ?? '',
+): string {
   return state.selected
     .map((index) =>
       index === question.options.length
         ? state.text
-        : question.options[index]?.label,
+        : formatLabel(question.options[index]),
     )
     .filter((value): value is string => !!value?.trim())
     .join(', ');
@@ -1121,19 +1192,17 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
     (notes: string) => {
       const context = questions
         .map((question) => {
-          const answer = answers[question.question];
+          const answer = ownAt(answers, question.question);
           const savedNotes =
             question === currentQuestion
               ? notes
-              : annotations[question.question]?.notes;
+              : ownAt(annotations, question.question)?.notes;
+          const draft = ownAt(choiceStates, question.question)?.text;
           return [
             `Question: ${question.question}`,
             answer ? `Answer: ${answer}` : 'No answer provided.',
             savedNotes ? `User notes: ${savedNotes}` : '',
-            choiceStates[question.question]?.text &&
-            choiceStates[question.question]?.text !== answer
-              ? `User draft: ${choiceStates[question.question]?.text}`
-              : '',
+            draft && draft !== answer ? `User draft: ${draft}` : '',
           ]
             .filter(Boolean)
             .join('\n');
@@ -1196,7 +1265,7 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
     if (!showReviewTab) return [];
     const questionTabs: TabItem[] = questions.map((q, i) => ({
       key: String(i),
-      label: `${answers[q.question] ? '☒' : '☐'} ${q.header}`,
+      label: `${ownAt(answers, q.question) ? '☒' : '☐'} ${q.header}`,
     }));
     questionTabs.push({
       key: 'review',
@@ -1297,6 +1366,7 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         <ReviewView
           questions={questions}
           answers={answers}
+          choiceStates={choiceStates}
           onSubmit={handleReviewSubmit}
           onCancel={onCancel}
         />
@@ -1321,8 +1391,8 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
           onNotesChange={handleNotesChange}
           availableWidth={contentWidth}
           availableHeight={contentAvailableHeight}
-          initialAnswer={answers[currentQuestion.question]}
-          initialAnnotation={annotations[currentQuestion.question]}
+          initialAnswer={ownAt(answers, currentQuestion.question)}
+          initialAnnotation={ownAt(annotations, currentQuestion.question)}
         />
       );
     }
@@ -1334,7 +1404,9 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         onChat={() => handleChat('')}
         onChatFocusChange={handleChatFocusChange}
         getPreferredEditor={getPreferredEditor}
-        state={choiceStates[currentQuestion.question] ?? EMPTY_CHOICE_STATE}
+        state={
+          ownAt(choiceStates, currentQuestion.question) ?? EMPTY_CHOICE_STATE
+        }
         onStateChange={handleChoiceStateChange}
         isLastQuestion={currentQuestionIndex === questions.length - 1}
         onEditingCustomOption={handleEditingCustomOption}

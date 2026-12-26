@@ -16,6 +16,7 @@ import {
 } from '@google/genai';
 import type { ErrorHandler, PipelineConfig } from './types.js';
 import {
+  chatChunkContentChars,
   ContentGenerationPipeline,
   NonSSEResponseError,
   StreamContentError,
@@ -28,6 +29,7 @@ import { openaiRequestCaptureContext } from './requestCaptureContext.js';
 import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { StreamingToolCallParser } from './streamingToolCallParser.js';
 import type { Config } from '../../config/config.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
 import {
   AuthType,
   type ContentGeneratorConfig,
@@ -41,6 +43,8 @@ import {
   DEFAULT_OPENAI_BASE_URL,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_MAX_LIFETIME_MS,
+  STREAM_PROGRESS_MIN_CHARS,
+  STREAM_PROGRESS_WINDOW_MS,
   MAX_STREAM_GUARD_TIMEOUT_MS,
   QWEN_STREAM_IDLE_TIMEOUT_MS_ENV,
   QWEN_STREAM_MAX_LIFETIME_MS_ENV,
@@ -326,7 +330,7 @@ describe('ContentGenerationPipeline', () => {
       shouldSuppressErrorLogging: vi.fn().mockReturnValue(false),
     } as unknown as ErrorHandler;
 
-    mockCliConfig = {} as Config;
+    mockCliConfig = { getUsageStatisticsEnabled: () => false } as Config;
     mockContentGeneratorConfig = {
       model: 'test-model',
       authType: 'openai' as AuthType,
@@ -414,6 +418,20 @@ describe('ContentGenerationPipeline', () => {
     const mocked = mockCompletion(messages);
     return { ...mocked, result: await pipeline.execute(request, promptId) };
   }
+
+  it('omits subscription headers for API-key auth even at the subscription URL', async () => {
+    Object.assign(mockCliConfig, {
+      getUsageStatisticsEnabled: () => true,
+      getSessionId: () => 'session-1',
+      getChannel: () => 'cli',
+    });
+    pipelineWith({
+      authType: AuthType.USE_OPENAI,
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    });
+    await executeOk();
+    expect(createMock().mock.calls[0][1].headers).toBeUndefined();
+  });
 
   /**
    * Rebuilds the pipeline with `overrides`, executes, and returns the SDK
@@ -636,6 +654,23 @@ describe('ContentGenerationPipeline', () => {
       expect(mockConverter.convertOpenAIResponseToLlm).toHaveBeenCalledWith(
         completion,
         context,
+      );
+    });
+
+    it('disables provider SDK retries under a boundedRetries context', async () => {
+      mockCompletion();
+      await retryContext.run(
+        {
+          attempt: 1,
+          retryTotalDelayMs: 0,
+          requestSetupMs: 0,
+          boundedRetries: true,
+        },
+        () => pipeline.execute(userRequest(), 'bounded-retries'),
+      );
+      expect(createMock()).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
       );
     });
 
@@ -929,6 +964,13 @@ describe('ContentGenerationPipeline', () => {
             expectedReasoningEffort: 'none',
             expectedToolChoice: 'required',
           },
+        'disable thinking on a namespaced tiered Qwen route': {
+          model: 'vendor/qwen3.8-flash',
+          includeThoughts: false,
+          expectedThinking: undefined,
+          expectedReasoningEffort: 'none',
+          expectedToolChoice: 'required',
+        },
         'emit the tier-native disable shape for unconfigured qwen3.8-flash side queries':
           {
             model: 'qwen3.8-flash',
@@ -1079,27 +1121,30 @@ describe('ContentGenerationPipeline', () => {
       },
     );
 
-    it('clamps qwen4 non-thinking output to the 131072 range', async () => {
-      // The auto budget is sized for thinking mode (262144, ceiling-exempt).
-      // With thinking disabled the non-thinking cap is 131072, so a short
-      // prompt must not ship the thinking-sized max_tokens (400 range error).
-      const apiCall = await executeWith(
-        {
-          baseUrl: DASHSCOPE_URL,
-          model: 'qwen4-max',
-          authType: AuthType.QWEN_OAUTH,
-          samplingParams: undefined,
-          reasoning: false,
-        },
-        userRequest('qwen4-max'),
-        'prompt-id',
-        DashScopeOpenAICompatibleProvider,
-      );
-      expectFields(apiCall, {
-        reasoning_effort: 'none',
-        max_tokens: 131072,
-      });
-    });
+    it.each(['qwen4-max', 'vendor/qwen4-max'])(
+      'clamps %s non-thinking output to the 131072 range',
+      async (model) => {
+        // The auto budget is sized for thinking mode (262144, ceiling-exempt).
+        // With thinking disabled the non-thinking cap is 131072, so a short
+        // prompt must not ship the thinking-sized max_tokens (400 range error).
+        const apiCall = await executeWith(
+          {
+            baseUrl: DASHSCOPE_URL,
+            model,
+            authType: AuthType.QWEN_OAUTH,
+            samplingParams: undefined,
+            reasoning: false,
+          },
+          userRequest(model),
+          'prompt-id',
+          DashScopeOpenAICompatibleProvider,
+        );
+        expectFields(apiCall, {
+          reasoning_effort: 'none',
+          max_tokens: 131072,
+        });
+      },
+    );
 
     it('keeps the qwen4 thinking-mode output budget above the non-thinking cap', async () => {
       const apiCall = await executeWith(
@@ -1219,6 +1264,27 @@ describe('ContentGenerationPipeline', () => {
 
       expectFields(apiCall, {
         reasoning_effort: 'xhigh',
+        reasoning: undefined,
+      });
+    });
+
+    it('flattens configured effort to top-level reasoning_effort for qwen4-35b-a3b on local endpoints', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          model: 'qwen4-35b-a3b',
+          samplingParams: undefined,
+          reasoning: { effort: 'low' },
+        },
+        userRequest('qwen4-35b-a3b', {
+          thinkingConfig: { includeThoughts: true },
+        }),
+        'prompt-id',
+        DefaultOpenAICompatibleProvider,
+      );
+
+      expectFields(apiCall, {
+        reasoning_effort: 'low',
         reasoning: undefined,
       });
     });
@@ -2624,6 +2690,29 @@ describe('ContentGenerationPipeline', () => {
         enable_thinking: undefined,
       });
     });
+
+    it.each([
+      [131_072, 59_241],
+      [67_433, 59_241],
+      [65_000, 65_000],
+    ])(
+      'fits explicit Qwen4 thinking budget %d only when it conflicts with the final cap',
+      async (budget, expected) => {
+        const wire = await executeWith(
+          {
+            model: 'qwen4-max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.com/v1',
+            extra_body: { thinking_budget: budget, enable_thinking: true },
+            samplingParams: undefined,
+          },
+          userRequest('qwen4-max', { maxOutputTokens: 67_433 }),
+          'main',
+          DefaultOpenAICompatibleProvider,
+        );
+        expectFields(wire, { max_tokens: 67_433, thinking_budget: expected });
+      },
+    );
 
     it('maps qwen4 subscription effort to the qwen4 thinking_budget ladder', async () => {
       const wire = await executeWithCapability(
@@ -4073,6 +4162,33 @@ describe('ContentGenerationPipeline', () => {
         enable_thinking: false,
       });
     });
+
+    it.each([
+      [{ enabled: false, summary: 'detailed' }, undefined, undefined],
+      [{ enabled: true }, undefined, 'high'],
+      [{ enabled: false }, 'max', 'max'],
+      [{ effort: 'low' }, 'max', 'max'],
+      [{ effort: 'low', summary: 'detailed' }, undefined, undefined],
+      [{ summary: 'detailed' }, undefined, 'high'],
+      [{ effort: '' }, undefined, 'high'],
+      [{ enabled: false }, 'mandatory', 'high'],
+    ] as const)(
+      'merges nested reasoning %j with %s',
+      async (nested, mode, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const mandatory = mode === 'mandatory';
+        const wire = await executeWithCapability(highMax('enable_thinking'), {
+          thinkingMandatory: mandatory,
+          reasoning: mode === 'max' ? { effort: mode } : undefined,
+          samplingParams: undefined,
+          extra_body: { reasoning: nested },
+        });
+        expectFields(wire, {
+          reasoning: mandatory ? undefined : nested,
+          reasoning_effort: expected,
+        });
+      },
+    );
 
     it('leaves nested reasoning for provider-owned wire paths', async () => {
       // `samplingParams` is the user's own wire shape and ships verbatim (the
@@ -5991,6 +6107,17 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('asks the provider to mark only the system prompt when the request does', async () => {
+      await executeOk({ ...userRequest(), promptCacheSystemOnly: true });
+
+      expect(mockProvider.buildRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        'test-prompt-id',
+        0,
+        true,
+      );
+    });
+
     it('should map JSON mode before provider enhancement', async () => {
       (mockProvider.buildRequest as Mock).mockImplementation(
         (req: OpenAI.Chat.ChatCompletionCreateParams, promptId: string) => ({
@@ -6010,6 +6137,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
       expect(createMock()).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { promptId: 'test-prompt-id' } }),
@@ -6073,6 +6201,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
     });
 
@@ -6915,9 +7044,10 @@ describe('ContentGenerationPipeline', () => {
       gated: ReturnType<typeof gatedStream>,
       count: number,
       everyMs = 500,
+      text = 'x',
     ) {
       for (let i = 0; i < count; i++) {
-        gated.push(chunk('x'));
+        gated.push(chunk(text));
         await vi.advanceTimersByTimeAsync(everyMs);
       }
     }
@@ -7426,20 +7556,162 @@ describe('ContentGenerationPipeline', () => {
       vi.stubEnv(QWEN_STREAM_MAX_LIFETIME_MS_ENV, 'not-a-number');
       const { gated, run } = await drainGated(1000); // idle never reached
       // Not tripping early proves the value did not become 0/disabled or fire
-      // at once; tripping at the default proves no other value was used.
+      // at once; tripping at the default proves no other value was used. The
+      // chunks carry enough content to pass every progress window.
       const drips = Math.ceil(DEFAULT_STREAM_MAX_LIFETIME_MS / 500);
-      await drip(gated, drips - 1);
+      await drip(gated, drips - 1, 500, 'x'.repeat(10));
       expect(run.error).toBeUndefined();
-      await drip(gated, 1);
+      await drip(gated, 1, 500, 'x'.repeat(10));
       await expectLifetimeCap(run, DEFAULT_STREAM_MAX_LIFETIME_MS);
     });
 
     it('uses the default lifetime cap when nothing overrides it', async () => {
       const { gated, run } = await drainGated(1000);
-      // Drip every 500ms up to the default cap: the idle watchdog never
-      // fires, the 15-minute lifetime cap does.
-      await drip(gated, Math.ceil(DEFAULT_STREAM_MAX_LIFETIME_MS / 500));
-      await expectLifetimeCap(run, DEFAULT_STREAM_MAX_LIFETIME_MS);
+      // A steadily producing stream (20 chars/s) passes every progress window
+      // and the old 15-minute mark; the 30-minute ceiling stops it.
+      await drip(gated, 900_000 / 500, 500, 'x'.repeat(10));
+      expect(run.error).toBeUndefined();
+      await drip(
+        gated,
+        (DEFAULT_STREAM_MAX_LIFETIME_MS - 900_000) / 500,
+        500,
+        'x'.repeat(10),
+      );
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBeUndefined();
+    });
+
+    it('cuts a stream that brings too little content per progress window', async () => {
+      const { gated, run } = await drainGated(1000);
+      // The #8597 drip: one character every 500ms resets the idle watchdog
+      // but brings ~1800 characters per 15-minute window, under the 3000 floor.
+      // Chunk n arrives after (n - 1) × 500ms of upstream wait.
+      await drip(gated, STREAM_PROGRESS_WINDOW_MS / 500);
+      expect(run.error).toBeUndefined();
+      await drip(gated, 1);
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBe(STREAM_PROGRESS_WINDOW_MS / 500 + 1);
+      expect(error.message).toContain('characters of new content');
+      expect(error.message).toContain(`${QWEN_STREAM_MAX_LIFETIME_MS_ENV}=0`);
+      expect(gated.wasReturned()).toBe(true);
+    });
+
+    it('cuts a stall one window after the last progress', async () => {
+      const { gated, run } = await drainGated(1000);
+      // Content first (#8597: reasoning and an announcement), then a drip.
+      gated.push(chunk('x'.repeat(5000)));
+      await vi.advanceTimersByTimeAsync(0);
+      // The first drip lands with no wait, drip n after (n - 1) × 500ms.
+      await drip(gated, STREAM_PROGRESS_WINDOW_MS / 500);
+      expect(run.error).toBeUndefined();
+      await drip(gated, 1);
+      expect(run.settled).toBe(true);
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBe(STREAM_PROGRESS_WINDOW_MS / 500 + 1);
+    });
+
+    it('cuts a stream of content-less chunks at the progress window', async () => {
+      const { gated, run } = await drainGated(1000);
+      for (let i = 0; i <= STREAM_PROGRESS_WINDOW_MS / 500; i++) {
+        gated.push({
+          id: 'c',
+          choices: [{ delta: { role: 'assistant' } }],
+        } as OpenAI.Chat.ChatCompletionChunk);
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBe(0);
+    });
+
+    it('lets a content-less stream that completes under the old 15-minute cap finish', async () => {
+      const { gated, run } = await drainGated(1000);
+      // Only content-less chunks up to just before the window, then the
+      // answer at 899.5 s: a stream that completed under the old cap still
+      // completes.
+      for (let i = 0; i < STREAM_PROGRESS_WINDOW_MS / 500 - 1; i++) {
+        gated.push({
+          id: 'c',
+          choices: [{ delta: { role: 'assistant' } }],
+        } as OpenAI.Chat.ChatCompletionChunk);
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      gated.push(chunk('done'));
+      await vi.advanceTimersByTimeAsync(0);
+      gated.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.done;
+      expect(run.error).toBeUndefined();
+      expect(run.completed).toBe(true);
+    });
+
+    it('counts a withheld argument that lands after a long silence', async () => {
+      // Idle watchdog off, as for a user who raised it: a provider holds an
+      // argument back past a whole window, then sends it in one chunk.
+      const { gated, run } = await drainGated(0);
+      await vi.advanceTimersByTimeAsync(STREAM_PROGRESS_WINDOW_MS + 60_000);
+      gated.push(chunk('x'.repeat(STREAM_PROGRESS_MIN_CHARS)));
+      await vi.advanceTimersByTimeAsync(0);
+      gated.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.done;
+      expect(run.error).toBeUndefined();
+      expect(run.completed).toBe(true);
+    });
+
+    it('counts every content string of a chunk for the progress window', () => {
+      expect(
+        chatChunkContentChars({
+          id: 'chunk-id',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: 'assistant',
+                content: 'ab',
+                reasoning_content: 'cde',
+                reasoning_details: [{ type: 'reasoning.text', text: 'f' }],
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'gh', arguments: '{"i":1}' },
+                  },
+                ],
+              },
+            },
+          ],
+        } as unknown as OpenAI.Chat.ChatCompletionChunk),
+      ).toBe(2 + 3 + 1 + 2 + 7);
+      expect(
+        chatChunkContentChars({
+          id: 'c',
+          choices: [],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        } as unknown as OpenAI.Chat.ChatCompletionChunk),
+      ).toBe(0);
+    });
+
+    it('turns the progress window off with the lifetime cap', async () => {
+      const { gated, run } = await drainGated(1000, 0, null);
+      await drip(gated, STREAM_PROGRESS_WINDOW_MS / 500 + 10);
+      gated.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.done;
+      expect(run.error).toBeUndefined();
+      expect(run.completed).toBe(true);
     });
 
     it('keeps the idle guard answering when the lifetime cap is disabled', async () => {

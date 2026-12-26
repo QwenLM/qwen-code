@@ -60,7 +60,6 @@ public class ToolPublicationAsyncVerificationTest {
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         bucket = new Bucket();
         fixture = PublicationJournalFixture.create(source, bucket, null);
         fixture.reserve();
@@ -72,6 +71,7 @@ public class ToolPublicationAsyncVerificationTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:async-publication-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
         return source;
     }
 
@@ -145,6 +145,11 @@ public class ToolPublicationAsyncVerificationTest {
         assertThat(data.verifyNextOperation()).isTrue();
         assertThat(status("bad-inputs").path("state").asText()).isEqualTo("FAILED");
         assertThat(status("bad-inputs").path("error").path("code").asText()).isEqualTo("invalid_request");
+        assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref f WHERE f.owner_kind = 'CAPTURE'"
+                + " AND NOT EXISTS (SELECT 1 FROM ma_resource r WHERE r.tenant_id = f.tenant_id"
+                + " AND r.session_id = f.session_id AND r.resource_id = f.resource_id)", Integer.class)).isZero();
+        assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource_ref WHERE owner_kind = 'CAPTURE'",
+                Integer.class)).isOne();
         assertThat(status("healthy").path("state").asText()).isEqualTo("SUCCEEDED");
         assertThat(data.verifyNextOperation()).isFalse();
         assertThat(bucket.opens).hasValue(1);

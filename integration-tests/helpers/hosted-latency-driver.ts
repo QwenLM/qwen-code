@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { arch, platform, release } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseSseStream } from '@qwen-code/sdk/daemon';
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
 import { HostedHarnessProcess, waitUntil } from './hosted-harness-process.js';
@@ -57,6 +58,10 @@ let initialMessages: unknown[] = [];
 let toolCallId = '';
 let contextVerified = false;
 const modelFailures: unknown[] = [];
+let showedPreambleFrame!: () => void;
+const firstPreambleFrame = new Promise<void>((resolve) => {
+  showedPreambleFrame = resolve;
+});
 const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
   try {
     assert.equal(body['model'], 'hosted-fixture');
@@ -89,6 +94,11 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       assert(JSON.stringify(messages).includes('TOOL_CONTEXT_MARKER'));
       return {
         contentChunks: [...HOSTED_TOOL_PREAMBLE_CHUNKS],
+        // The Harness joins text that is already decoded, so the second delta
+        // waits for the client to see the first. The timeout lets a projection
+        // that commits only at finish reach the frame count assertion.
+        holdAfterChunks: 1,
+        holdUntil: Promise.race([firstPreambleFrame, sleep(5_000)]),
         toolCalls: [
           fakeToolCall(
             'write_file',
@@ -135,6 +145,16 @@ const proxy = createServer(async (req, res) => {
   try {
     const route = req.url!;
     const isModel = route.startsWith('/model/');
+    // The local context-window probe sends GET /model/v1/models and GET
+    // /model/props; this proxy only times chat completions.
+    if (
+      isModel &&
+      (req.method !== 'POST' || route !== '/model/v1/chat/completions')
+    ) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end('{}');
+      return;
+    }
     const isStore = route.startsWith('/store/');
     const isWarm = route.endsWith('/runtimes:warm');
     const isAcquire = route.endsWith('/tool-sessions:acquire');
@@ -348,6 +368,7 @@ try {
               `the tool round must stream its preamble first, observed ${JSON.stringify(text)}`,
             );
             preambleFrames.push(text);
+            showedPreambleFrame();
           } else if (sample.scenario === 'tool') {
             // Keep observing after the two-delta preamble: a projection that
             // also emits the committed message would restart it. The round-2
@@ -458,7 +479,7 @@ try {
       'Packaged Hosted private protocol + Spring SQL Session Store + real local-process Broker/worker; two fresh Workspaces, one sample each.',
       'Worker startup sleeps 15000ms before importing the packaged CLI. Timings use one monotonic clock relative to prompt submission; warm response defines readiness.',
       'Model firstTextMs observes the first nonempty provider delta.content at the proxy. firstVisibleTextMs observes the first assistant text chunk over Harness SSE (250ms polling); it can follow the finish of the round that emitted it.',
-      'The tool-requesting round streams its preamble as two provider deltas; the public client must project two ordered agent_message_chunk frames whose concatenation is the preamble. A commit-at-finish projection emits one frame and fails.',
+      'The tool-requesting round streams its preamble as two provider deltas, the second only after the public client shows the first; that client must project two ordered agent_message_chunk frames whose concatenation is the preamble. A commit-at-finish projection emits one frame and fails.',
       'toolWaitMs is warm response minus first model stream finish; modelRounds separately measure provider stream time, excluding readiness wait.',
       'Isolated boot-time fixture model configuration; local deterministic OpenAI responses, not real-model latency, published-configuration deployment or public Managed REST latency.',
       'storeRequests counts HTTP requests between prompt submission and observed completion, including SSE reads; no history-growth or cache claim.',

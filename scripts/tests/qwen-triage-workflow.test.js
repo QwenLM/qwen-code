@@ -27,10 +27,29 @@ import { basename, join } from 'node:path';
 import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 import { bracketOf } from './workflow-helpers.js';
+import {
+  fixture as publishFixture,
+  publish as publishRender,
+  render as renderBody,
+  publishScript as publishScriptOf,
+  job,
+  stepIn,
+  TERMINAL_BRANCH_CASES,
+  verdictMarker,
+  WEAK,
+  STRONG,
+  FLAKY_WEAK,
+} from './verify-publish-harness.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+const preflightWorkflow = readFileSync(
+  '.github/workflows/qwen-verify-preflight.yml',
+  'utf8',
+);
+// The pre-flight job name pushes every inline stepIn call past the print width.
+const preflightStep = (name) => stepIn('verify-preflight', name);
 const cacheProducerWorkflow = readFileSync(
   '.github/workflows/pnpm-store.yml',
   'utf8',
@@ -87,20 +106,8 @@ function step(name) {
   return match?.[0] ?? '';
 }
 
-// Several step names exist in more than one job (both `tmux-testing` and
-// `verify` have "Install and build PR app"). `step()` returns the FIRST
-// match, so anything asserting on a verify-lane step must scope to the job
-// or it silently tests the tmux copy — which has bitten this suite before.
-function stepIn(jobName, stepName) {
-  const scope = job(jobName);
-  const escaped = escapeRegExp(stepName);
-  const match = scope.match(
-    new RegExp(
-      `\\n\\s+- name:\\s*(['"])${escaped}\\1[\\s\\S]*?(?=\\n\\s+- name:\\s*['"]|$)`,
-    ),
-  );
-  return match?.[0] ?? '';
-}
+// job()/stepIn() live in verify-publish-harness.js so the fidelity suite and
+// the verdict suite slice the workflow identically.
 
 // The paths publish-verify checks out at the trusted ref.
 function publisherSparseCheckout() {
@@ -108,17 +115,6 @@ function publisherSparseCheckout() {
     (s) => s.name === 'Checkout the evidence publisher scripts',
   );
   return checkout.with['sparse-checkout'].split('\n');
-}
-
-function job(name) {
-  const start = workflow.indexOf(`\n  ${name}:`);
-  if (start === -1) {
-    return '';
-  }
-  const nextJob = workflow.slice(start + 1).search(/\n {2}\S/);
-  return nextJob === -1
-    ? workflow.slice(start)
-    : workflow.slice(start, start + 1 + nextJob);
 }
 
 function ecsProxyEnv() {
@@ -337,6 +333,8 @@ function runProxyWatchdogTest(proxy) {
     );
     const driver = [
       'set -u',
+      // Egress proxy env makes the shared proxy exit before its port file.
+      'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
       'node "$1/stream.js" "$1/stream.port" 20 200 & STREAM=$!',
       'node "$1/stall.js" "$1/stall.port" & STALL=$!',
       'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/stream.port" ] && [ -s "$1/stall.port" ] && break; sleep 0.3; done',
@@ -1132,6 +1130,55 @@ describe('qwen-triage tmux workflow', () => {
     ).toBeLessThan(workflow.indexOf("- name: 'Checkout PR merge ref'"));
   });
 
+  it('treats the moved ANSI escaper and voice modules as tmux TUI surfaces', () => {
+    const resolveStep = stepIn('tmux-testing', 'Resolve PR and check state');
+    const pattern = resolveStep.match(/grep -qE '([^']+)'/)?.[1];
+    expect(pattern).toBeTruthy();
+
+    const matches = (files) => {
+      const script =
+        "if printf '%s\\n' \"$FILES\" | grep -qE '" +
+        pattern +
+        "'; then echo run; else echo na; fi";
+      const out = execFileSync('bash', ['-c', script], {
+        env: { PATH: process.env.PATH, FILES: files.join('\n') },
+        encoding: 'utf8',
+      });
+      return out.trim() === 'run';
+    };
+
+    // The moved escaper still drives the real-user tmux lane.
+    expect(
+      matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
+    ).toBe(true);
+    // So do the text helpers that moved out of textUtils.
+    expect(matches(['packages/serve/src/support/utils/terminal-text.ts'])).toBe(
+      true,
+    );
+    // So does the history gap notice, which moved with the ACP history replay.
+    expect(
+      matches(['packages/serve/src/support/ui/utils/history-gap-notice.ts']),
+    ).toBe(true);
+    // So do the session export modules.
+    expect(
+      matches([
+        'packages/serve/src/support/ui/utils/export/formatters/html.ts',
+      ]),
+    ).toBe(true);
+    // So do the moved voice modules.
+    for (const file of [
+      'packages/serve/src/support/ui/voice/voice-stream-session.ts',
+      'packages/serve/src/support/ui/voice/qwen-asr-realtime-session.ts',
+      'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
+    ]) {
+      expect(matches([file])).toBe(true);
+    }
+    // The old CLI path still matches.
+    expect(matches(['packages/cli/src/ui/utils/textUtils.ts'])).toBe(true);
+    // A CI-only change does not.
+    expect(matches(['.github/workflows/qwen-triage.yml'])).toBe(false);
+  });
+
   it('escapes injected model names and fails loudly when the signature literal is gone', () => {
     const injectStep = step('Inject model name into triage signature');
     const body = injectStep.match(/run: \|-\n([\s\S]*)$/)?.[1];
@@ -1819,8 +1866,10 @@ describe('qwen-triage verify workflow', () => {
   // report or previous-report.md from ANOTHER PR's run must never leak
   // into this run's artifacts or agent context.
   it('resets RUNNER_TEMP verify dirs before reuse on the persistent pool', () => {
-    const resolveStep = step('Resolve PR and snapshot metadata');
+    const resolveStep = preflightStep('Resolve PR and snapshot metadata');
     expect(resolveStep).toContain('rm -rf "$RUNNER_TEMP/verify-context"');
+    const clearContextStep = stepIn('verify', 'Clear stale verify context');
+    expect(clearContextStep).toContain('rm -rf "$RUNNER_TEMP/verify-context"');
     // 'Install and build PR app' also exists in the tmux job, so scope the
     // prepare assertions to the verify job's text.
     const verifyJob = job('verify');
@@ -1838,7 +1887,7 @@ describe('qwen-triage verify workflow', () => {
   it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
     'snapshots review threads in the shape the local preflight writes',
     () => {
-      const resolveStep = stepIn('verify', 'Resolve PR and snapshot metadata');
+      const resolveStep = preflightStep('Resolve PR and snapshot metadata');
       const snippet = resolveStep
         .match(/\n( {10}if ! gh api graphql[\s\S]*?\n {10}fi)\n/)?.[1]
         ?.replace(/^ {10}/gm, '');
@@ -2444,7 +2493,7 @@ describe('qwen-triage verify workflow', () => {
   it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
     'dates the history cutoff from the PR commits and their parents',
     () => {
-      const resolveStep = stepIn('verify', 'Resolve PR and snapshot metadata');
+      const resolveStep = preflightStep('Resolve PR and snapshot metadata');
       const snippet = resolveStep
         .match(
           /\n( {10}# How far back[\s\S]*?\n {10}echo "history_since=\$\{history_since\}" >> "\$GITHUB_OUTPUT")\n/,
@@ -4219,7 +4268,7 @@ describe('qwen-triage verify hardening', () => {
   // fetch/parse/fail-closed logic is what executes — not a re-statement
   // of it. Every arm asserts on the step's real GITHUB_OUTPUT.
   it('screens sponsored runs mechanically and via the model, fail-closed', async () => {
-    const resolveStep = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolveStep = preflightStep('Resolve PR and snapshot metadata');
     const script = resolveStep
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
@@ -4621,7 +4670,8 @@ describe('qwen-triage verify hardening', () => {
   it('binds the model proxy to an ephemeral port and authenticates it', () => {
     const runStep = step('Run verification agent');
     expect(runStep).not.toContain('proxy_port=8787');
-    expect(runStep).toContain("server.listen(0, '127.0.0.1'");
+    expect(runStep).toContain('OPENAI_PROXY_PORT=0');
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
     expect(runStep).toContain('QWEN_PROXY_NONCE');
     expect(runStep).toContain('!= "$proxy_nonce"');
     expect(runStep).toContain('kill -0 "$OPENAI_PROXY_PID"');
@@ -6726,7 +6776,7 @@ describe('qwen-triage verify hardening round 2', () => {
   // long list with an early code file classify as n/a via SIGPIPE) while
   // every substring test stays green.
   it('classifies changed-file lists without a SIGPIPE false negative', () => {
-    const resolve = step('Resolve PR and snapshot metadata');
+    const resolve = preflightStep('Resolve PR and snapshot metadata');
     const body = resolve.match(/run: \|-\n([\s\S]*)$/)?.[1];
     const full = body.replace(/^ {10}/gm, '');
     const start = full.indexOf('# Behavioral paths first');
@@ -6811,9 +6861,10 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(runStep).toContain('"HOME=$AGENT_HOME"');
     // The proxy must require this run's bearer, not just a fixed dummy key.
     expect(runStep).toContain('"OPENAI_API_KEY=$PROXY_TOKEN"');
-    expect(runStep).toContain(
-      'req.headers.authorization !== `Bearer ${token}`',
-    );
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    expect(
+      readFileSync('.github/scripts/ci/review-openai-proxy.cjs', 'utf8'),
+    ).toContain('!bearerMatches(req.headers.authorization)');
   });
 
   // Cleanups must not glob below a PR-writable path: .qwen/tmp can be a
@@ -6839,18 +6890,18 @@ describe('qwen-triage verify hardening round 2', () => {
   // Status/report lifecycle is keyed on machine markers, and identity
   // failures must not widen the ownership filter to every user.
   it('keys the status comment on markers and fails closed on identity', () => {
-    for (const name of [
-      'Resolve PR and snapshot metadata',
-      'Post verification report comment',
+    for (const [jobName, name] of [
+      ['verify-preflight', 'Resolve PR and snapshot metadata'],
+      ['publish-verify', 'Post verification report comment'],
     ]) {
-      const s = step(name);
+      const s = stepIn(jobName, name);
       expect(s).toContain('qwen-triage:verify-run=${GITHUB_RUN_ID}');
       expect(s).not.toContain('$bot == ""');
       expect(s).toContain('.user.login == $bot');
     }
-    expect(step('Resolve PR and snapshot metadata')).toContain(
-      'qwen-triage:verify-state=running',
-    );
+    expect(
+      stepIn('verify-preflight', 'Resolve PR and snapshot metadata'),
+    ).toContain('qwen-triage:verify-state=running');
   });
 
   it('hosts only valid, unique, in-limit PNGs and reports upload failures', () => {
@@ -7035,7 +7086,10 @@ describe('qwen-triage verify hardening round 2', () => {
           "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
           "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
           "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
-          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'c'.repeat(40)}}));",
+          "  else if (method === 'PUT') {",
+          '    fs.readFileSync(0);',
+          "    console.log(JSON.stringify({commit:{sha:'c'.repeat(40)}}));",
+          '  }',
           '  else process.exit(2);',
           '} else {',
           "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
@@ -7280,7 +7334,10 @@ describe('qwen-triage verify hardening round 2', () => {
           "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
           "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
           "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
-          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'d'.repeat(40)}}));",
+          "  else if (method === 'PUT') {",
+          '    fs.readFileSync(0);',
+          "    console.log(JSON.stringify({commit:{sha:'d'.repeat(40)}}));",
+          '  }',
           '  else process.exit(2);',
           '} else {',
           "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
@@ -7535,7 +7592,10 @@ describe('qwen-triage verify hardening round 2', () => {
           "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
           "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
           "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
-          "  else if (method === 'PUT') console.log(JSON.stringify({commit:{sha:'e'.repeat(40)}}));",
+          "  else if (method === 'PUT') {",
+          '    fs.readFileSync(0);',
+          "    console.log(JSON.stringify({commit:{sha:'e'.repeat(40)}}));",
+          '  }',
           '  else process.exit(2);',
           '} else {',
           "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
@@ -9005,7 +9065,7 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(webShellItem).toContain('Safari / iOS 16.4+');
     expect(webShellItem).toContain('QWEN_VERIFY_WEBKIT=1');
     expect(webShellItem).toContain(
-      'diffs touching only `packages/cli/src/serve/` are intentionally outside the `packages/web-shell/` WebKit path gate',
+      'diffs touching only `packages/serve/src/` are intentionally outside the `packages/web-shell/` WebKit path gate',
     );
     expect(webShellItem).toContain(
       "Never credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit (`devices['iPhone 13']`) as real iOS Safari verification.",
@@ -9080,10 +9140,14 @@ describe('qwen-triage verify hardening round 2', () => {
       'utf8',
     );
     expect(globalsCss).toContain('@supports (-webkit-touch-callout: none)');
-    expect(globalsCss).toContain('font-size: 16px;');
+    // The auto-zoom floor is scale-aware: still 16px at the standard font
+    // scale, and never capped back down to 16px at the larger presets.
+    expect(globalsCss).toContain(
+      'font-size: max(16px, var(--web-shell-text-base, 14px));',
+    );
 
     const serveCommand = readFileSync(
-      'packages/cli/src/commands/serve.ts',
+      'packages/serve/src/support/commands/serve.ts',
       'utf8',
     );
     for (const flag of [
@@ -10875,7 +10939,7 @@ describe('qwen-triage verify hardening round 2', () => {
 
     // The example needs a JDK in CI but falls outside the verify lane's
     // automatic toolchain provisioning.
-    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolve = preflightStep('Resolve PR and snapshot metadata');
     const javaTrigger = resolve.match(
       /grep -qE '([^']+)' <<<.*\n\s*echo "java=true"/,
     )?.[1];
@@ -10982,115 +11046,11 @@ describe('qwen-triage verify hardening round 2', () => {
 });
 
 describe('qwen-triage verify publish fidelity', () => {
-  const publishScript = () =>
-    step('Post verification report comment')
-      .match(/run: \|-\n([\s\S]*)$/)?.[1]
-      .replace(/^ {10}/gm, '');
+  const publishScript = publishScriptOf;
+  const publish = publishRender;
+  const render = renderBody;
 
-  // Render the publisher for a given outcome with a stubbed gh and the real
-  // artifact checker, and return the comment body it would post plus the
-  // step log. The publisher reads the agent's word only from verdict.txt
-  // beside the report, so AGENT_VERDICT names what the fixture writes there.
-  // Set only by the NO_REPORT branch below, so a later arm gets the fixture
-  // default back without clobbering arms that manage report.md themselves.
-  let reportRemovedByHelper = false;
-  const publish = (dir, env) => {
-    const out = join(dir, `body-${env.NAME}.md`);
-    const work = join(dir, 'work');
-    const verdictFile = join(
-      work,
-      'verify-results',
-      'prA-verify-1',
-      'verdict.txt',
-    );
-    rmSync(verdictFile, { force: true });
-    if (env.AGENT_VERDICT) {
-      writeFileSync(verdictFile, `${env.AGENT_VERDICT}\n`);
-    }
-    // The fixture ships a report, so the "no report" terminal shapes must
-    // say so explicitly — otherwise they would be asserting the very claim
-    // the publisher is no longer allowed to make without checking.
-    const reportFile = join(
-      work,
-      'verify-results',
-      'prA-verify-1',
-      'report.md',
-    );
-    if (env.NO_REPORT) {
-      rmSync(reportFile, { force: true });
-      reportRemovedByHelper = true;
-    } else if (reportRemovedByHelper) {
-      if (!existsSync(reportFile)) {
-        writeFileSync(reportFile, '## real report\n');
-      }
-      reportRemovedByHelper = false;
-    }
-    const res = spawnSync('bash', ['-c', publishScript()], {
-      cwd: work,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        PATH: `${dir}:${process.env.PATH}`,
-        GH_STUB_OUT: out,
-        GH_TOKEN: 'x',
-        GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-        RUNNER_TEMP: dir,
-        GITHUB_STEP_SUMMARY: '/dev/null',
-        GITHUB_RUN_ID: '1',
-        GITHUB_RUN_ATTEMPT: '1',
-        PR_NUMBER: '7999',
-        RUN_URL: 'u',
-        VERIFY_RESULT: 'success',
-        DOWNLOAD_OUTCOME: 'success',
-        VERDICT: 'pass',
-        AGENT_VERDICT: '',
-        SKIP_REASON: '',
-        PREPARE_FAILURE_PHASE: '',
-        VERIFY_PR_CHECK: join(process.cwd(), 'scripts', 'verify-pr-check.mjs'),
-        VERIFY_REPORT_SANITIZER: join(
-          process.cwd(),
-          'scripts',
-          'verify-pr-sanitize-report.mjs',
-        ),
-        ...env,
-      },
-    });
-    expect(res.status).toBe(0);
-    // The shared checker returns its state on stdout, so its diagnostics
-    // go to stderr; both streams land in the job log.
-    return {
-      body: readFileSync(out, 'utf8'),
-      log: res.stdout,
-      err: res.stderr,
-    };
-  };
-  const render = (dir, env) => publish(dir, env).body;
-
-  const fixture = () => {
-    const dir = mkdtempSync(join(tmpdir(), 'verify-publish2-'));
-    writeFileSync(
-      join(dir, 'gh'),
-      [
-        '#!/usr/bin/env bash',
-        'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$GH_STUB_OUT";; esac; done',
-        'case "$*" in *user*--jq*) echo qwen-code-ci-bot ;; *comments*GET*) echo "[]" ;; esac',
-        'exit 0',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
-    const art = join(dir, 'work', 'verify-results', 'prA-verify-1');
-    mkdirSync(art, { recursive: true });
-    writeFileSync(join(art, 'report.md'), '## real report\n');
-    writeFileSync(
-      join(art, 'assertions.json'),
-      '{"pass":10,"fail":0,"total":10}',
-    );
-    writeFileSync(
-      join(dir, 'work', 'verify-results', 'prepare.log'),
-      'npm ERR boom\n',
-    );
-    return dir;
-  };
+  const fixture = publishFixture;
 
   // The artifact download is continue-on-error, so the publisher can run
   // with no results at all. It must say so instead of rendering the
@@ -12139,104 +12099,7 @@ describe('qwen-triage verify publish fidelity', () => {
   it('opens every terminal body with its header', () => {
     const dir = fixture();
     try {
-      const weak = [
-        '<!-- qwen-triage:verify -->',
-        '<!-- qwen-triage:verify-run=41 -->',
-      ];
-      const strong = [...weak, '<!-- qwen-triage:verify-substantive -->'];
-      // Every body a flaky verdict can reach is demoted, and its header says
-      // so ahead of the substantive marker.
-      const flakyMark = '<!-- qwen-triage:verify-flaky -->';
-      const flakyWeak = [...weak, flakyMark];
-      const flakyStrong = [
-        ...flakyWeak,
-        '<!-- qwen-triage:verify-substantive -->',
-      ];
-      const variants = [
-        ['real report', strong, { AGENT_VERDICT: 'merge-ready' }],
-        [
-          'incomplete — cancelled',
-          weak,
-          { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
-        ],
-        [
-          'incomplete — infrastructure failure',
-          weak,
-          { VERIFY_RESULT: 'failure', VERDICT: '', NO_REPORT: '1' },
-        ],
-        [
-          'not run — skipped',
-          weak,
-          { VERDICT: 'skipped', SKIP_REASON: 'closed', NO_REPORT: '1' },
-        ],
-        ['not run — n/a', weak, { VERDICT: 'n/a', NO_REPORT: '1' }],
-        [
-          'results unavailable',
-          weak,
-          { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
-        ],
-        // The same arm WITH the report present: four-line header, and the
-        // report embedded. This row is what the derived-input helper hid.
-        ['results unavailable', strong, { DOWNLOAD_OUTCOME: 'failure' }],
-        [
-          'result artifact unavailable',
-          flakyStrong,
-          { DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' },
-        ],
-        [
-          'the PR could not be built',
-          strong,
-          { VERDICT: 'fail', PREPARE_FAILURE_PHASE: 'build' },
-        ],
-        [
-          'was unreachable from the runner',
-          weak,
-          {
-            VERDICT: 'infra-error',
-            PREPARE_FAILURE_PHASE: 'install',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'non-deterministic tests (flakiness gate)**',
-          flakyStrong,
-          { AGENT_VERDICT: 'merge-ready', FLAKE_VERDICT: 'flaky' },
-        ],
-        [
-          'job cancelled before the report',
-          flakyWeak,
-          {
-            VERIFY_RESULT: 'cancelled',
-            FLAKE_VERDICT: 'flaky',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'the job then failed before the report',
-          flakyWeak,
-          {
-            VERIFY_RESULT: 'failure',
-            VERDICT: '',
-            FLAKE_VERDICT: 'flaky',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'result artifact unavailable',
-          flakyWeak,
-          {
-            DOWNLOAD_OUTCOME: 'failure',
-            FLAKE_VERDICT: 'flaky',
-            NO_REPORT: '1',
-          },
-        ],
-        [
-          'real report',
-          strong,
-          { AGENT_VERDICT: 'merge-ready', FLAKE_VERDICT: 'pass' },
-        ],
-      ];
-      variants.forEach(([shown, header, env], i) => {
+      TERMINAL_BRANCH_CASES.forEach(([shown, header, env, verdict], i) => {
         // NO_REPORT is declared per row, never derived from the expected
         // header: deriving the input from the expectation lets a wrong
         // expectation delete the report and pass instead of going red.
@@ -12246,7 +12109,10 @@ describe('qwen-triage verify publish fidelity', () => {
           ...env,
         });
         expect(body).toContain(shown);
-        expect(body.split('\n\n')[0].split('\n')).toEqual(header);
+        expect(body.split('\n\n')[0].split('\n')).toEqual([
+          ...header,
+          verdictMarker(verdict),
+        ]);
       });
       // The pinned head travels as a header marker, ahead of the
       // substantive marker the branch appends: the next round's deepen
@@ -12261,9 +12127,10 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(withHead.split('\n\n')[0].split('\n')).toEqual([
-        ...weak,
+        ...WEAK,
         headMark,
         substantive,
+        verdictMarker('passed:merge_ready'),
       ]);
       const flakyWithHead = render(dir, {
         NAME: 'hdr-head-flaky',
@@ -12273,9 +12140,10 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(flakyWithHead.split('\n\n')[0].split('\n')).toEqual([
-        ...flakyWeak,
+        ...FLAKY_WEAK,
         headMark,
         substantive,
+        verdictMarker('failed:flaky'),
       ]);
       // Empty or malformed: no marker. A cancelled job's outputs come
       // through empty, and a stray value must not reach the comment.
@@ -12287,7 +12155,10 @@ describe('qwen-triage verify publish fidelity', () => {
             AGENT_VERDICT: 'merge-ready',
             VERIFY_HEAD_OID: bad,
           });
-          expect(body.split('\n\n')[0].split('\n')).toEqual(strong);
+          expect(body.split('\n\n')[0].split('\n')).toEqual([
+            ...STRONG,
+            verdictMarker('passed:merge_ready'),
+          ]);
         },
       );
       // A run whose artifact holds no report has no findings to keep.
@@ -12297,13 +12168,19 @@ describe('qwen-triage verify publish fidelity', () => {
         GITHUB_RUN_ID: '41',
       });
       expect(reportless).toContain('No report.md was found');
-      expect(reportless.split('\n\n')[0].split('\n')).toEqual(weak);
+      expect(reportless.split('\n\n')[0].split('\n')).toEqual([
+        ...WEAK,
+        verdictMarker('inconclusive:inconclusive'),
+      ]);
       const flakyReportless = render(dir, {
         NAME: 'hdr-noreport-flaky',
         GITHUB_RUN_ID: '41',
         FLAKE_VERDICT: 'flaky',
       });
-      expect(flakyReportless.split('\n\n')[0].split('\n')).toEqual(flakyWeak);
+      expect(flakyReportless.split('\n\n')[0].split('\n')).toEqual([
+        ...FLAKY_WEAK,
+        verdictMarker('failed:flaky'),
+      ]);
 
       // Written once, before the branches, which only append: a new branch
       // cannot open its body without it.
@@ -12317,7 +12194,9 @@ describe('qwen-triage verify publish fidelity', () => {
       // checked against the checkout — never an OID the agent's report wrote.
       expect(
         stepIn('publish-verify', 'Post verification report comment'),
-      ).toContain("VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'");
+      ).toContain(
+        "VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid || needs.verify-preflight.outputs.head_oid }}'",
+      );
       expect(job('verify')).toContain(
         "head_oid: '${{ steps.pr.outputs.head_oid }}'",
       );
@@ -13446,7 +13325,7 @@ describe('qwen-triage verify publish fidelity', () => {
   // gh that serves one page of `gh api --paginate` output and records every
   // write and the snapshot read.
   const statusComment = (comments) => {
-    const resolve = step('Resolve PR and snapshot metadata');
+    const resolve = preflightStep('Resolve PR and snapshot metadata');
     const start = resolve.indexOf("MARKER='<!-- qwen-triage:verify -->'");
     const end = resolve.indexOf('echo "decision=run"', start);
     expect(start).toBeGreaterThan(-1);
@@ -13751,7 +13630,7 @@ describe('qwen-triage verify execution-time controls', () => {
   // would execute a revoked author's code or an unreviewed head while every
   // queue-time test stayed green.
   it('refuses to run when the author lost write access after queueing', () => {
-    const resolve = step('Resolve PR and snapshot metadata');
+    const resolve = preflightStep('Resolve PR and snapshot metadata');
     const body = resolve
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
@@ -15042,7 +14921,7 @@ describe('qwen-triage verify round-3 hardening', () => {
     // finding-bearing with no report), but it must be mutually exclusive
     // with the header probe or the header carries the marker twice.
     expect(publish).toMatch(
-      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+printf '\\n'/,
+      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+emit_verdict failed:build_failed/,
     );
     // R2-4: one round selection, one verdict reader, one tally rule, one
     // artifact check. These are duplications, not behaviour differences, so
@@ -15092,23 +14971,31 @@ describe('qwen-triage verify round-3 hardening', () => {
   // input from the expected header lets a wrong expectation delete the
   // report and pass instead of going red.
   it('never derives a fixture input from its own expectation', () => {
-    const src = readFileSync(
+    const guardedFiles = [
+      'scripts/tests/verify-publish-harness.js',
       'scripts/tests/qwen-triage-workflow.test.js',
-      'utf8',
-    );
-    // Whole file, not a slice: a derivation could equally live in the
-    // publish()/run() fixture helpers, which sit outside the matrix. The
-    // joined literal appears nowhere in this source, so it cannot self-match.
-    expect(src).not.toContain(['wants', 'Substantive'].join(''));
-    expect(src).not.toMatch(/NO_REPORT:\s*header\b/);
-    const matrix = src.slice(
-      src.indexOf("it('opens every terminal body with its header'"),
-      src.indexOf("it('marks a body substantive only when a report exists'"),
+      'scripts/tests/qwen-triage-verify-verdict-workflow.test.js',
+    ];
+    // Scan the harness plus both suites that iterate TERMINAL_BRANCH_CASES: a
+    // derivation could live in the helpers OR in a suite's forEach / hand-built
+    // arms. The joined literal appears nowhere in these files, and the regex
+    // avoids matching itself.
+    let harnessSrc = '';
+    for (const file of guardedFiles) {
+      const src = readFileSync(file, 'utf8');
+      if (file === 'scripts/tests/verify-publish-harness.js') {
+        harnessSrc = src;
+      }
+      expect(src, file).not.toContain(['wants', 'Substantive'].join(''));
+      expect(src, file).not.toMatch(/NO_REPORT:\s*header\b/);
+    }
+    const matrix = harnessSrc.slice(
+      harnessSrc.indexOf('export const TERMINAL_BRANCH_CASES'),
     );
     // The report-present flaky download row is the one the derived helper hid.
     expect(matrix).toContain("'result artifact unavailable',");
     expect(matrix).toMatch(
-      /flakyStrong,\s*\{ DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' \}/,
+      /FLAKY_STRONG,\s*\{ DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' \}/,
     );
   });
 });
@@ -15119,7 +15006,11 @@ describe('qwen-triage verify maintainer-review round', () => {
   // real proxy and issue real requests.
   it('rejects unauthenticated calls to the model proxy', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    const proxy = runStep.match(/<<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const proxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     expect(proxy).toBeTruthy();
 
     const dir = mkdtempSync(join(tmpdir(), 'verify-proxy-'));
@@ -15151,6 +15042,8 @@ describe('qwen-triage verify maintainer-review round', () => {
       );
       const driver = [
         'set -u',
+        // Egress proxy env makes the shared proxy exit before its port file.
+        'unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy',
         'node "$1/upstream.js" "$1/up.port" & UP=$!',
         'for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$1/up.port" ] && break; sleep 0.3; done',
         'UPPORT="$(cat "$1/up.port")"',
@@ -15205,7 +15098,11 @@ describe('qwen-triage verify maintainer-review round', () => {
   // response, so the client sat on a silent socket.
   it('treats the verify proxy watchdog as idle and ends a stalled response', () => {
     const runStep = stepIn('verify', 'Run verification agent');
-    const proxy = runStep.match(/<<'NODE'\n([\s\S]*?)\n\s*NODE\n/)?.[1];
+    expect(runStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const proxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
     expect(proxy).toBeTruthy();
     const out = runProxyWatchdogTest(proxy);
     // 20 chunks at 200 ms span 4 s, longer than the 1.5 s idle window, yet
@@ -15229,7 +15126,7 @@ describe('qwen-triage verify maintainer-review round', () => {
     const publishJob = job('publish-verify');
     // The fallback has to live where the value is READ.
     expect(publishJob).toContain(
-      'needs.verify.outputs.pr_number || github.event.issue.number',
+      'needs.verify.outputs.pr_number || needs.verify-preflight.outputs.pr_number || github.event.issue.number',
     );
     // Same one-line class in the tmux sibling: a job cancelled while
     // pending never evaluates its outputs either, so without the fallback
@@ -15373,16 +15270,18 @@ describe('qwen-triage verify maintainer-review round', () => {
   it('does not forward upstream error text to the agent', () => {
     // Both lanes share the proxy design and must both keep upstream
     // topology out of the agent's error text.
-    for (const [jobName, stepName] of [
-      ['verify', 'Run verification agent'],
-      ['tmux-testing', 'Run tmux real-user testing'],
-    ]) {
-      const runStep = stepIn(jobName, stepName);
-      expect(runStep).toContain(
-        "res.end('proxy error: upstream request failed",
-      );
-      expect(runStep).not.toContain('proxy error: ${error instanceof Error');
-    }
+    const verifyStep = stepIn('verify', 'Run verification agent');
+    expect(verifyStep).toContain('cp -- "$pinned_proxy" "$proxy_script"');
+    const sharedProxy = readFileSync(
+      '.github/scripts/ci/review-openai-proxy.cjs',
+      'utf8',
+    );
+    expect(sharedProxy).toContain('if (!res.headersSent) res.writeHead(502);');
+    expect(sharedProxy).not.toContain('proxy error: ${error instanceof Error');
+
+    const tmuxStep = stepIn('tmux-testing', 'Run tmux real-user testing');
+    expect(tmuxStep).toContain("res.end('proxy error: upstream request failed");
+    expect(tmuxStep).not.toContain('proxy error: ${error instanceof Error');
   });
 });
 
@@ -15967,7 +15866,8 @@ describe('qwen-triage pnpm store producer', () => {
 
   it('keeps the container bridge out of model traffic and PR test workloads', () => {
     const workflows = parse(workflow);
-    const resolve = workflows.jobs.verify.steps.find(
+    const preflight = parse(preflightWorkflow);
+    const resolve = preflight.jobs.preflight.steps.find(
       (candidate) => candidate.id === 'pr',
     );
     expect(resolve.run).toContain(
@@ -16187,7 +16087,7 @@ describe('qwen-triage verify Java toolchain', () => {
   }
 
   it('sets java from the full paginated file list, not a pipe', () => {
-    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolve = preflightStep('Resolve PR and snapshot metadata');
     const javaLine = resolve
       .split('\n')
       .find((line) =>
@@ -16443,7 +16343,7 @@ describe('qwen-triage verify Java toolchain', () => {
       /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
     expect(tools).toContain(
-      'timeout -k 30 300 apt-get install -y --no-install-recommends util-linux zip',
+      'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
     );
     expect(tools).toContain(
       "timeout -k 30 300 npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'",
@@ -16490,7 +16390,18 @@ describe('qwen-triage verify Java toolchain', () => {
               '--max-time 1',
             )} http://127.0.0.1:${port}${path}`;
           const args = wrapper.split(' ');
-          const child = spawn(args[0], args.slice(1), { stdio: 'pipe' });
+          const child = spawn(args[0], args.slice(1), {
+            env: {
+              ...process.env,
+              HTTP_PROXY: '',
+              HTTPS_PROXY: '',
+              ALL_PROXY: '',
+              http_proxy: '',
+              https_proxy: '',
+              all_proxy: '',
+            },
+            stdio: 'pipe',
+          });
           children.push(child);
           let stderr = '';
           child.stderr.on('data', (chunk) => {
@@ -16525,7 +16436,7 @@ describe('qwen-triage verify Java toolchain', () => {
 
 describe('verify lane path-gated WebKit', () => {
   it('classifies packages/web-shell/ paths in Resolve PR and snapshot metadata', () => {
-    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolve = preflightStep('Resolve PR and snapshot metadata');
     expect(resolve).toContain(
       'if grep -qE \'^packages/web-shell/\' <<< "$files"; then',
     );
@@ -17989,22 +17900,32 @@ describe('qwen-triage automatic verify on push', () => {
       'review_requested',
       'closed',
     ]);
-    // The fork screen serves the TRIAGE lane only. Listing every action here
-    // would spend a precheck on every external push for a run whose jobs all
-    // skip — the automatic lane never accepts a fork head.
+    // The fork screen serves automatic triage on open/ready for all forks, and
+    // on push/reopen only as a candidate pre-filter for non-draft author-owned
+    // personal User forks with a trusted author_association (so external fork
+    // pushes still skip precheck-pr and authorize with zero compute).
     const precheck = doc().jobs['precheck-pr'].if;
     expect(precheck).toContain("github.event.action == 'opened'");
     expect(precheck).toContain("github.event.action == 'ready_for_review'");
-    expect(precheck).not.toContain('synchronize');
-    expect(precheck).not.toContain('reopened');
-    // This skip has no arm of its own: its correctness rests entirely on
-    // authorize's fork clause reading the precheck DECISION, so a skipped
-    // precheck yields an empty decision and denies. Pin that dependency here
-    // rather than leaving it implicit — if the clause ever stops consulting
-    // the decision, a fork push would reach authorize unscreened.
+    expect(precheck).toContain("github.event.action == 'synchronize'");
+    expect(precheck).toContain("github.event.action == 'reopened'");
+    expect(precheck).toContain("vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'");
+    expect(precheck).toContain(
+      "github.event.pull_request.head.repo.owner.type == 'User'",
+    );
+    expect(precheck).toContain(
+      'github.event.pull_request.head.repo.owner.login == github.event.pull_request.user.login',
+    );
+    // On synchronize/reopened, authorize admits a fork PR ONLY when precheck-pr
+    // API-verified write permission; decision == 'allow_triage' is scoped to
+    // opened/ready_for_review so a read-only collaborator push never reaches
+    // authorize on a hosted runner.
     const authorizeIf = doc().jobs.authorize.if;
     expect(authorizeIf).toContain(
       'contains(fromJSON(\'["opened","synchronize","reopened","ready_for_review"]\'), github.event.action)',
+    );
+    expect(authorizeIf).toContain(
+      "needs.precheck-pr.outputs.verified_write_permission == 'true'",
     );
     expect(authorizeIf).toContain(
       "needs.precheck-pr.outputs.decision == 'allow_triage'",
@@ -18073,14 +17994,19 @@ describe('qwen-triage automatic verify on push', () => {
 
   it('threads the PR number through every reader of both event shapes', () => {
     const verify = doc().jobs.verify;
+    const preflightCall = doc().jobs['verify-preflight'];
+    const preflight = parse(preflightWorkflow).jobs.preflight;
     expect(verify.outputs.pr_number).toBe(
       '${{ steps.pr.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
     );
-    const prStep = verify.steps.find(
+    expect(preflightCall.with.pr_number).toBe(
+      '${{ github.event.issue.number || github.event.pull_request.number }}',
+    );
+    const prStep = preflight.steps.find(
       (s) => s.name === 'Resolve PR and snapshot metadata',
     );
     expect(prStep.env.PR_NUMBER).toBe(
-      '${{ github.event.issue.number || github.event.pull_request.number }}',
+      '${{ inputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
     );
     // The resolve step must NOT receive the event head. An automatic round
     // targets the LIVE head, because the per-PR group's queue order is
@@ -18092,7 +18018,7 @@ describe('qwen-triage automatic verify on push', () => {
       (s) => s.name === 'Post verification report comment',
     );
     expect(publish.env.PR_NUMBER).toBe(
-      '${{ needs.verify.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
+      '${{ needs.verify.outputs.pr_number || needs.verify-preflight.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
     );
     expect(publish.env.AUTOMATIC_ROUND).toBe(
       "${{ github.event_name == 'pull_request_target' }}",
@@ -18103,7 +18029,7 @@ describe('qwen-triage automatic verify on push', () => {
     // and the silence rule would never fire. head_oid has no fallback, and the
     // resolve step writes it before any live status comment exists.
     expect(publish.env.VERIFY_JOB_HEAD_OID).toBe(
-      '${{ needs.verify.outputs.head_oid }}',
+      '${{ needs.verify.outputs.head_oid || needs.verify-preflight.outputs.head_oid }}',
     );
     expect(verify.outputs.head_oid).toBe('${{ steps.pr.outputs.head_oid }}');
   });
@@ -18283,7 +18209,7 @@ describe('qwen-triage automatic verify on push', () => {
   // implementation that reads one is killed here even though production no
   // longer sets it.
   it('verifies the live head regardless of which push spawned the round', () => {
-    const script = stepIn('verify', 'Resolve PR and snapshot metadata')
+    const script = preflightStep('Resolve PR and snapshot metadata')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     expect(script).toBeTruthy();
@@ -18950,7 +18876,7 @@ describe('qwen-triage automatic verify on push', () => {
     const permScript = step('Check principal write permission')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+    const resolveScript = preflightStep('Resolve PR and snapshot metadata')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     const publishScript = stepIn(
@@ -19151,7 +19077,7 @@ describe('qwen-triage automatic verify on push', () => {
     const authScript = step('Check principal write permission')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+    const resolveScript = preflightStep('Resolve PR and snapshot metadata')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     expect(authScript && resolveScript).toBeTruthy();
@@ -19383,7 +19309,7 @@ describe('qwen-triage automatic verify on push', () => {
   it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
     'keeps a code-to-docs rename out of the n/a branch in Resolve PR',
     () => {
-      const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      const resolveScript = preflightStep('Resolve PR and snapshot metadata')
         .match(/run: \|-\n([\s\S]*)$/)?.[1]
         .replace(/^ {10}/gm, '');
       expect(resolveScript).toBeTruthy();

@@ -41,7 +41,7 @@ import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
 } from '../release-packages.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const realReadFileSync = fs.readFileSync;
 const realReaddirSync = fs.readdirSync;
@@ -70,24 +70,22 @@ describe('package asset scripts', () => {
   it('copies the manifest and service worker into the published shell', () => {
     const rootDir = createFixtureRoot();
     stubConsole();
-    writeFile(rootDir, 'packages/web-shell/dist/index.html', '<!doctype html>');
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/assets/index-abc.js',
-      'export {};',
-    );
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/manifest.webmanifest',
-      '{"name":"Qwen Code"}',
-    );
-    writeFile(
-      rootDir,
-      'packages/web-shell/dist/sw.js',
-      'self.addEventListener("fetch", () => {});',
-    );
+    const files = [
+      ['index.html', '<!doctype html>'],
+      ['index.html.br', 'br-html'],
+      ['index.html.gz', 'gz-html'],
+      ['assets/index-abc.js', 'export {};'],
+      ['manifest.webmanifest', '{"name":"Qwen Code"}'],
+      ['manifest.webmanifest.gz', 'gz-manifest'],
+      ['sw.js', 'self.addEventListener("fetch", () => {});'],
+      ['sw.js.br', 'br-sw'],
+      ['sw.js.gz', 'gz-sw'],
+    ];
+    for (const [file, content] of files) {
+      writeFile(rootDir, `packages/web-shell/dist/${file}`, content);
+    }
     copyBundleAssets({ root: rootDir });
-    for (const file of ['manifest.webmanifest', 'sw.js']) {
+    for (const [file] of files) {
       expect(
         readFileSync(path.join(rootDir, 'dist/web-shell', file), 'utf8'),
       ).toBe(
@@ -97,6 +95,9 @@ describe('package asset scripts', () => {
         ),
       );
     }
+    expect(
+      existsSync(path.join(rootDir, 'dist/web-shell/manifest.webmanifest.br')),
+    ).toBe(false);
   });
 
   it('warns and skips a missing service worker from a stale shell build', () => {
@@ -113,6 +114,7 @@ describe('package asset scripts', () => {
       'packages/web-shell/dist/manifest.webmanifest',
       '{"name":"Qwen Code"}',
     );
+    writeFile(rootDir, 'packages/web-shell/dist/sw.js.br', 'orphan-br');
 
     expect(() => copyBundleAssets({ root: rootDir })).not.toThrow();
 
@@ -123,6 +125,9 @@ describe('package asset scripts', () => {
       ),
     ).toBe('{"name":"Qwen Code"}');
     expect(existsSync(path.join(rootDir, 'dist/web-shell/sw.js'))).toBe(false);
+    expect(existsSync(path.join(rootDir, 'dist/web-shell/sw.js.br'))).toBe(
+      false,
+    );
     expect(
       console.warn.mock.calls
         .map(([message]) => String(message))
@@ -656,7 +661,30 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it('copies the HTML export renderer into the published package', () => {
+  it('retains Web Shell .br companions when preparing the npm package', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    for (const file of [
+      'dist/web-shell/index.html.br',
+      'dist/web-shell/sw.js.br',
+      'dist/web-shell/assets/index-abc12345.js.br',
+    ]) {
+      writeFile(rootDir, file, 'br-companion');
+    }
+    stubConsole();
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    for (const file of [
+      'dist/web-shell/index.html.br',
+      'dist/web-shell/sw.js.br',
+      'dist/web-shell/assets/index-abc12345.js.br',
+    ]) {
+      expect(existsSync(path.join(rootDir, file))).toBe(true);
+    }
+  });
+
+  it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(
@@ -676,61 +704,23 @@ describe('package asset scripts', () => {
     preparePackage({ rootDir, requireNativeAudioCapture: false });
 
     expect(
-      readFileSync(
-        path.join(rootDir, 'dist', 'export-transcript-document.js'),
-        'utf8',
-      ),
-    ).toBe('window.QwenExportRenderer = true;');
+      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.js')),
+    ).toBe(false);
     expect(
-      readFileSync(
-        path.join(rootDir, 'dist', 'export-transcript-document.css'),
-        'utf8',
-      ),
-    ).toBe('body{color:red}');
+      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.css')),
+    ).toBe(false);
     const distPackageJson = JSON.parse(
       readFileSync(path.join(rootDir, 'dist', 'package.json'), 'utf8'),
     );
-    expect(distPackageJson.files).toContain('export-transcript-document.js');
-    expect(distPackageJson.files).toContain('export-transcript-document.css');
+    expect(distPackageJson.files).not.toContain(
+      'export-transcript-document.js',
+    );
+    expect(distPackageJson.files).not.toContain(
+      'export-transcript-document.css',
+    );
     expect(distPackageJson.files).toContain('execution-worker.js');
     expect(distPackageJson.files).toContain('mem0');
     expect(distPackageJson.files).toContain('generated-ui');
-  });
-
-  it('names the missing stylesheet when only the renderer JS was built', () => {
-    const rootDir = createFixtureRoot();
-    writeFile(
-      rootDir,
-      'packages/web-templates/src/export-html/dist/export-transcript-document.js',
-      'window.QwenExportRenderer = true;',
-    );
-    stubConsole();
-
-    copyBundleAssets({ root: rootDir });
-
-    const warning = console.warn.mock.calls
-      .map(([message]) => String(message))
-      .find((message) => message.includes('HTML export renderer assets'));
-    // The reachable way into that branch with the JS present is a stale
-    // web-templates build, so the warning has to name the CSS that is actually
-    // missing rather than send the operator looking for a JS file that exists.
-    expect(warning).toContain(
-      path.join(
-        rootDir,
-        'packages',
-        'web-templates',
-        'src',
-        'export-html',
-        'dist',
-        'export-transcript-document.css',
-      ),
-    );
-    expect(warning).not.toContain('export-transcript-document.js');
-    // All-or-nothing stays: prepare-package.js requires both artifacts, so the
-    // renderer JS that *was* found must not be half-published into dist/.
-    expect(
-      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.js')),
-    ).toBe(false);
   });
 
   it.each([
@@ -744,7 +734,6 @@ describe('package asset scripts', () => {
     'sandboxBwrapRelay.js',
     'sandboxLandlockRelay.js',
     'sandboxFileWorker.js',
-    'export-transcript-document.css',
   ])('fails packaging when the published %s is missing', (missingArtifact) => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
@@ -814,6 +803,20 @@ describe('package asset scripts', () => {
       ).toBe(true);
     },
   );
+
+  it("copies the sandbox profiles beside serve's compiled modules", () => {
+    const rootDir = createFixtureRoot();
+    const serveDir = path.join(rootDir, 'packages', 'serve');
+    const profile = 'sandbox-macos-permissive-open.sb';
+    writeFile(rootDir, `packages/serve/src/${profile}`, profile);
+    writeFile(rootDir, 'packages/serve/src/support/i18n/locales/en.js', 'en');
+    stubConsole();
+    copyFiles({ root: serveDir });
+    expect(readFileSync(path.join(serveDir, 'dist', profile), 'utf8')).toBe(
+      profile,
+    );
+    expect(existsSync(path.join(serveDir, 'dist', 'src'))).toBe(false);
+  });
 
   it('copies bundled skill references to both CLI and core distributions', () => {
     const rootDir = createFixtureRoot();
@@ -1013,17 +1016,47 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
-  it('copies helper binaries without vendor/<helper>/src sources', () => {
+  it('copies helper binaries without vendor/<helper> build inputs or sources', () => {
     const rootDir = createFixtureRoot();
     writeFile(
       rootDir,
-      'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
+      'packages/core/vendor/session-scan/Cargo.toml',
+      '[package]\nname = "qwen-session-scan"\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/Cargo.lock',
+      'version = 4\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/.gitignore',
+      '/target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/target/release/qwen-session-scan',
+      'scratch-target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/src/main.rs',
       'fn main() {}\n',
     );
     writeFile(
       rootDir,
       'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
       'binary\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/COPYING',
+      'license\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/ripgrep/COPYING',
+      'ripgrep-license\n',
     );
     writeFile(
       rootDir,
@@ -1052,8 +1085,26 @@ describe('package asset scripts', () => {
       ),
     ).toBe(true);
     expect(
-      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan', 'src')),
-    ).toBe(false);
+      existsSync(
+        path.join(rootDir, 'dist', 'vendor', 'session-scan', 'COPYING'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep', 'COPYING')),
+    ).toBe(true);
+    for (const skipped of [
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]) {
+      expect(
+        existsSync(
+          path.join(rootDir, 'dist', 'vendor', 'session-scan', skipped),
+        ),
+      ).toBe(false);
+    }
     expect(
       existsSync(
         path.join(
@@ -2491,12 +2542,12 @@ syncBuiltinESMExports();
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 161 MiB default unpacked size budget', () => {
+  it('enforces a 168 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 160 * 1024 * 1024);
+    truncateSync(largeFile, 167 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -2506,7 +2557,7 @@ syncBuiltinESMExports();
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 161 * 1024 * 1024);
+    truncateSync(largeFile, 168 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -2514,7 +2565,36 @@ syncBuiltinESMExports();
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 176160768 bytes/,
+    );
+  });
+
+  it('enforces a 180 MiB default unpacked size budget for host-runtime builds', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    writeFile(rootDir, 'dist/chunks/large.bin', '');
+    const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
+    truncateSync(largeFile, 179 * 1024 * 1024);
+    stubConsole();
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).not.toThrow();
+
+    truncateSync(largeFile, 180 * 1024 * 1024);
+
+    expect(() =>
+      preparePackage({
+        rootDir,
+        npmDistribution: false,
+        requireNativeAudioCapture: false,
+      }),
+    ).toThrow(
+      /Prepared package unpacked size \d+ bytes exceeds 188743680 bytes/,
     );
   });
 
@@ -2758,7 +2838,7 @@ syncBuiltinESMExports();
 
     writeFile(
       rootDir,
-      'packages/cli/src/i18n/locales/en.json',
+      'packages/serve/src/support/i18n/locales/en.json',
       '{"hello":"world"}\n',
     );
     writeFile(
@@ -2917,16 +2997,6 @@ syncBuiltinESMExports();
     mkdirSync(path.join(rootDir, 'dist', 'web-shell', 'assets'), {
       recursive: true,
     });
-    writeFile(
-      rootDir,
-      'dist/export-transcript-document.js',
-      'window.QwenExportRenderer = true;\n',
-    );
-    writeFile(
-      rootDir,
-      'dist/export-transcript-document.css',
-      'body{color:red}\n',
-    );
   }
 
   function writeFile(rootDir, relativePath, content) {

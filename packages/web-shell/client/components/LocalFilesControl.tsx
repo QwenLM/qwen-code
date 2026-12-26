@@ -13,7 +13,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { FolderOpenIcon } from 'lucide-react';
+import { ChevronRightIcon, FolderOpenIcon } from 'lucide-react';
 import type {
   DaemonCapabilities,
   DaemonClient,
@@ -27,6 +27,7 @@ import {
   useWorkspaceActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
+import { getNavigatorPlatform, isMobilePlatform } from '../utils/platform';
 import type { AcpWorkspaceSelector } from '../local-files/bridge-client';
 import {
   useLocalFilesBridge,
@@ -124,6 +125,10 @@ interface LocalFilesControlProps {
   triggerClassName: string;
   /** Keep the bridge mounted while its menu trigger is absent. */
   portalContainer?: HTMLElement | null;
+  /** Render full-row menu label and inline status indicator instead of an icon-only button. */
+  menuItem?: boolean;
+  /** Show a trailing chevron and open the sub-panel to the side (desktop popover menus). */
+  showChevron?: boolean;
   /**
    * The merged workspace list (capabilities snapshot plus a locked workspace
    * registered before the snapshot). The sidebar already holds it; resolving
@@ -260,9 +265,11 @@ export function createLocalFilesRewarm(options: {
 export function LocalFilesControl({
   triggerClassName,
   portalContainer,
+  menuItem = false,
+  showChevron = false,
   workspaces,
 }: LocalFilesControlProps) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const { baseUrl, token, capabilities, client } = useWorkspace();
   const actions = useWorkspaceActions();
   const sessionActions = useActions();
@@ -361,20 +368,17 @@ export function LocalFilesControl({
   );
   // PowerShell cannot parse the POSIX env-prefix form; copy the syntax the
   // user's shell actually accepts.
-  const daemonCommand = useMemo(() => {
-    const nav = navigator as Navigator & {
-      userAgentData?: { platform?: string };
-    };
-    return deriveLocalFilesDaemonCommand(
-      nav.userAgentData?.platform ?? nav.platform,
-    );
-  }, []);
+  const daemonCommand = useMemo(
+    () => deriveLocalFilesDaemonCommand(getNavigatorPlatform()),
+    [],
+  );
 
   const dotClass = getLocalFilesDotClass(status);
+  const mobile = useMemo(() => isMobilePlatform(), []);
   // The state is colour + a native tooltip, both invisible to assistive tech.
   // Expose it as a description (the accessible name stays the stable trigger
   // label so name-based queries and screen-reader naming are unchanged).
-  const stateDescription = getLocalFilesTooltip(status, t);
+  const stateDescription = getLocalFilesTooltip(status, t, mobile);
   const stateDescriptionId = useId();
 
   const control = (
@@ -387,11 +391,40 @@ export function LocalFilesControl({
           aria-describedby={stateDescriptionId}
           title={stateDescription}
         >
-          <FolderOpenIcon size={16} strokeWidth={1.2} aria-hidden="true" />
+          <FolderOpenIcon
+            size={16}
+            strokeWidth={1.2}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          {menuItem ? (
+            <span data-web-shell-more-label>{t('localFiles.trigger')}</span>
+          ) : null}
           <span id={stateDescriptionId} className="sr-only">
             {stateDescription}
           </span>
-          {dotClass ? (
+          {menuItem ? (
+            dotClass || showChevron ? (
+              <span
+                aria-hidden="true"
+                className="ms-auto inline-flex shrink-0 items-center gap-1.5"
+              >
+                {dotClass ? (
+                  <span
+                    data-web-shell-local-files-dot
+                    className={cn('h-2 w-2 rounded-full', dotClass)}
+                  />
+                ) : null}
+                {showChevron ? (
+                  <ChevronRightIcon
+                    size={14}
+                    strokeWidth={1.5}
+                    className="text-muted-foreground rtl:rotate-180"
+                  />
+                ) : null}
+              </span>
+            ) : null
+          ) : dotClass ? (
             <span
               aria-hidden="true"
               className={cn(
@@ -403,12 +436,15 @@ export function LocalFilesControl({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        side={showChevron ? (isRtl ? 'left' : 'right') : undefined}
         align="end"
+        sideOffset={showChevron ? 14 : undefined}
         className="w-80"
         data-web-shell-local-files-panel
       >
         <LocalFilesPanel
           status={status}
+          mobile={mobile}
           onConnect={() => void connect()}
           onDisconnect={disconnect}
           onOpenInNewTab={() => {

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 
 // Paths that can affect either Playwright suite inside `web_shell_e2e_smoke`:
-// - `packages/web-shell/**` + its workspace dependencies and `cli/src/serve/`
+// - `packages/web-shell/**` + its workspace dependencies and `packages/serve/`
 //   (imported by `client/e2e/utils/generatedUiSandbox.ts` and daemon contracts)
 // - `integration-tests/chat-transcript-document.test.ts` + its export/template
 //   dependencies (`packages/web-templates/`, `packages/cli/src/ui/utils/export/`)
@@ -11,9 +11,12 @@ const WEB_SHELL_SMOKE_PREFIXES = [
   'packages/web-shell/',
   'packages/web-templates/',
   'packages/acp-bridge/',
+  'packages/acp-protocol/',
   'packages/sdk-typescript/',
-  'packages/channels/',
-  'packages/cli/src/serve/',
+  'packages/channels/base/',
+  'packages/channels/email/',
+  'packages/channels/github/',
+  'packages/serve/',
   'packages/cli/src/ui/utils/export/',
   'integration-tests/fixtures/chat-transcript-contract/',
   'integration-tests/fixtures/mock-acp-child/',
@@ -51,9 +54,21 @@ const WEB_SHELL_SMOKE_EXACT_FILES = new Set([
   '.github/scripts/ecs-runner/check-font-baseline.sh',
 ]);
 
+function isNonBrowserUnitTest(normalized) {
+  if (normalized.startsWith('packages/web-shell/client/e2e/')) return false;
+  if (normalized === 'integration-tests/chat-transcript-document.test.ts') {
+    return false;
+  }
+  return (
+    /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(normalized) ||
+    /(?:^|\/)(?:__tests__|__snapshots__)\//.test(normalized)
+  );
+}
+
 function matchesWebShellSmoke(file) {
   const normalized = file.replace(/\\/g, '/');
   if (WEB_SHELL_SMOKE_EXACT_FILES.has(normalized)) return true;
+  if (isNonBrowserUnitTest(normalized)) return false;
   if (/^tsconfig(?:\.[^/]+)?\.json$/.test(normalized)) return true;
   return WEB_SHELL_SMOKE_PREFIXES.some((prefix) =>
     normalized.startsWith(prefix),

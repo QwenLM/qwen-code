@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type { DaemonScheduledTask } from '../daemon/workspace/types';
 import {
   createWebShellDaemonScenario,
@@ -384,7 +384,7 @@ for (const type of [
   'wecom-webhook',
   'generic-webhook',
 ] as const) {
-  test(`uses a ${type} configured destination without contacts and switches back to manual delivery @smoke`, async ({
+  test(`uses a ${type} configured destination without contacts and switches back to manual delivery`, async ({
     page,
     baseURL,
   }, info) => {
@@ -392,7 +392,7 @@ for (const type of [
   });
 }
 
-test('preserves an unsupported saved configured target until explicit repair @smoke', async ({
+test('preserves an unsupported saved configured target until explicit repair', async ({
   page,
   baseURL,
 }, info) => {
@@ -591,7 +591,7 @@ test('creates, preserves, changes and explicitly clears scheduled delivery @smok
   expect(errors).toEqual([]);
 });
 
-test('uses the primary cwd when bootstrap capabilities omit workspaces @smoke', async ({
+test('uses the primary cwd when bootstrap capabilities omit workspaces', async ({
   page,
   baseURL,
 }, info) => {
@@ -617,7 +617,7 @@ test('uses the primary cwd when bootstrap capabilities omit workspaces @smoke', 
   });
 });
 
-test('saves and clears multiple scheduled delivery Channels @smoke', async ({
+test('saves and clears multiple scheduled delivery Channels', async ({
   page,
   baseURL,
 }) => {
@@ -677,7 +677,7 @@ test('saves and clears multiple scheduled delivery Channels @smoke', async ({
   await expect(card).toHaveCount(0);
 });
 
-test('requires explicit per-run delivery resolution in a narrow Chromium viewport @smoke', async ({
+test('requires explicit per-run delivery resolution in a narrow Chromium viewport', async ({
   page,
   baseURL,
 }, info) => {
@@ -743,7 +743,7 @@ test('requires explicit per-run delivery resolution in a narrow Chromium viewpor
   expect(state.writes[0]!.body).not.toHaveProperty('delivery');
 });
 
-test('preserves saved targets without delivery capability @smoke', async ({
+test('preserves saved targets without delivery capability', async ({
   page,
   baseURL,
 }) => {
@@ -776,7 +776,7 @@ test('preserves saved targets without delivery capability @smoke', async ({
   expect(state.reads).toEqual([]);
 });
 
-test('ignores late contacts and scopes discovery and creation when workspace changes @smoke', async ({
+test('ignores late contacts and scopes discovery and creation when workspace changes', async ({
   page,
   baseURL,
 }) => {
@@ -846,7 +846,7 @@ test('ignores late contacts and scopes discovery and creation when workspace cha
   );
 });
 
-test('loads contacts only for delivery and accepts manual IDs when discovery fails @smoke', async ({
+test('loads contacts only for delivery and accepts manual IDs when discovery fails', async ({
   page,
   baseURL,
 }) => {
@@ -881,7 +881,7 @@ test('loads contacts only for delivery and accepts manual IDs when discovery fai
   });
 });
 
-test('preserves saved delivery when Channels and contact discovery fail @smoke', async ({
+test('preserves saved delivery when Channels and contact discovery fail', async ({
   page,
   baseURL,
 }) => {

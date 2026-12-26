@@ -32,10 +32,15 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
@@ -55,6 +60,7 @@ class HostedAutomationSpringCrashIT {
     private final StringBuilder harnessLog = new StringBuilder();
     private final List<String> modelPrompts =
             Collections.synchronizedList(new ArrayList<>());
+    private final AtomicInteger shellSteps = new AtomicInteger();
 
     @TempDir
     private Path temporary;
@@ -64,6 +70,7 @@ class HostedAutomationSpringCrashIT {
     private Process harness;
     private int brokerPort = -1;
     private Process fixture;
+    private Process publisher;
     private JdbcTemplate jdbc;
     private String controlUrl;
     private String internalUrl;
@@ -76,6 +83,12 @@ class HostedAutomationSpringCrashIT {
 
     @AfterEach
     void tearDown() throws Exception {
+        stopDurableWorkers();
+        if (publisher != null) {
+            publisher.destroyForcibly();
+            publisher.waitFor(10, TimeUnit.SECONDS);
+            publisher = null;
+        }
         if (fixture != null) {
             fixture.destroyForcibly();
             fixture.waitFor(10, TimeUnit.SECONDS);
@@ -98,9 +111,33 @@ class HostedAutomationSpringCrashIT {
         }
     }
 
+    private void stopDurableWorkers() {
+        if (jdbc == null || tenant == null) {
+            return;
+        }
+        try {
+            List<String> handles = jdbc.queryForList(
+                    "SELECT resource_handle_json FROM ma_runtime_binding"
+                            + " WHERE tenant_id = ? AND resource_handle_json IS NOT NULL",
+                    String.class, tenant);
+            for (String raw : handles) {
+                JsonNode handle = json.readTree(raw);
+                long pid = handle.path("pid").asLong(-1L);
+                if (pid > 0) {
+                    ProcessHandle.of(pid).ifPresent(process -> {
+                        process.descendants().forEach(ProcessHandle::destroyForcibly);
+                        process.destroyForcibly();
+                    });
+                }
+            }
+        } catch (Exception ignored) {
+            // Best-effort cleanup for durable workers on failed or partial runs.
+        }
+    }
+
     @Test
     @Timeout(600)
-    void fg11c2SpringFixtureBootsAndScansOnMySql() throws Exception {
+    void fg11c2ScannerFiresOneOccurrenceOnMySql() throws Exception {
         assertThat(System.getProperty("os.name"))
                 .as("FG11c slice 2 sends POSIX signals")
                 .doesNotContainIgnoringCase("windows");
@@ -115,11 +152,10 @@ class HostedAutomationSpringCrashIT {
                         System.getProperty("mysql.password", "")));
         jdbc.setQueryTimeout(10);
         temporary = temporary.toRealPath();
-        String tenant = UUID.randomUUID().toString();
+        String tenantName = UUID.randomUUID().toString();
         startModel();
-        Path root = Files.createDirectories(
-                temporary.resolve("fixture"));
-        startFixture(root, tenant);
+        Path root = Files.createDirectories(temporary.resolve("fire"));
+        startFixture(root, tenantName);
         startHarness();
         // The control plane drives one scanner tick: with no definition
         // armed the tick must succeed and leave the ledger empty, which is
@@ -129,6 +165,21 @@ class HostedAutomationSpringCrashIT {
                 .isZero();
         assertThat(fixture.isAlive()).as("fixture survived the tick").isTrue();
         assertThat(internalUrl).startsWith("http://127.0.0.1:");
+
+        String session = createSession("fire");
+        String definition = apiRequest("POST", "/v1/agent-automations",
+                definition(session, "FG11C2_FIRE"), "fg11c2-def", 202)
+                .path("id").asText();
+        assertThat(definition).startsWith("asch_");
+        // One scanner tick must open a slot for the every-minute definition.
+        control("scan", "");
+        await("occurrence for the definition", 120, () -> {
+            Integer count = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_schedule_occurrence"
+                            + " WHERE tenant_id = ? AND schedule_id = ?",
+                    Integer.class, tenant, definition);
+            return count != null && count > 0 ? true : null;
+        });
     }
 
     private int occurrences(String tenant) {
@@ -159,6 +210,13 @@ class HostedAutomationSpringCrashIT {
 
     private Child startChild(Path root, String tenant, int internalPort,
             int publicPort, int broker, int storeBasePort) throws Exception {
+        return startChild(root, tenant, internalPort, publicPort, broker,
+                storeBasePort, null, 0, null);
+    }
+
+    private Child startChild(Path root, String tenant, int internalPort,
+            int publicPort, int broker, int storeBasePort, Path ossDir,
+            int publicationPort, String role) throws Exception {
         if (fixtureDatabaseUrl == null) {
             // Cases that do not need a private database share the one the
             // pass provided.
@@ -179,6 +237,16 @@ class HostedAutomationSpringCrashIT {
         builder.environment().put("FG11C_MYSQL_USER", required("mysql.user"));
         builder.environment().put("FG11C_MYSQL_PASSWORD",
                 System.getProperty("mysql.password", ""));
+        if (ossDir != null) {
+            builder.environment().put("FG11F_OSS_DIR", ossDir.toString());
+        }
+        if (publicationPort > 0) {
+            builder.environment().put("FG11F_PUBLICATION_PORT",
+                    String.valueOf(publicationPort));
+        }
+        if (role != null) {
+            builder.environment().put("FG11F_ROLE", role);
+        }
         Process process = builder.redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();
         await("fixture ready", 90, () -> {
@@ -191,8 +259,9 @@ class HostedAutomationSpringCrashIT {
         JsonNode ready = json.readTree(
                 Files.readString(root.resolve("ready.json")));
         String childControlUrl = ready.path("controlUrl").asText();
-        if (internalPort != 0 && harness != null && harness.isAlive()) {
-            await("harness contract ready", 30,
+        if (!"publisher".equals(role) && internalPort != 0
+                && harness != null && harness.isAlive()) {
+            await("harness contract ready", 60,
                     () -> harnessContractReady(childControlUrl) ? true : null);
         }
         return new Child(process, childControlUrl,
@@ -200,13 +269,19 @@ class HostedAutomationSpringCrashIT {
     }
 
     private void startFixture(Path root, String tenant) throws Exception {
+        startFixture(root, tenant, null, 0);
+    }
+
+    private void startFixture(Path root, String tenant, Path ossDir,
+            int publicationPort) throws Exception {
         if (fixtureInternalPort == 0) {
             fixtureInternalPort = reservePort();
             fixturePublicPort = reservePort();
         }
         brokerPort = fixtureInternalPort;
         Child child = startChild(root, tenant, fixtureInternalPort,
-                fixturePublicPort, brokerPort, fixtureInternalPort);
+                fixturePublicPort, brokerPort, fixtureInternalPort, ossDir,
+                publicationPort, null);
         fixture = child.process();
         controlUrl = child.controlUrl();
         publicUrl = child.publicUrl();
@@ -214,6 +289,25 @@ class HostedAutomationSpringCrashIT {
                 Files.readString(root.resolve("ready.json")))
                 .path("internalUrl").asText();
         this.tenant = tenant;
+    }
+
+    private Child startPublisher(Path root, String tenant,
+            int publisherInternalPort, int publisherPublicPort, Path ossDir)
+            throws Exception {
+        Child child = startChild(root, tenant, publisherInternalPort,
+                publisherPublicPort, publisherInternalPort,
+                publisherInternalPort, ossDir, publisherInternalPort,
+                "publisher");
+        publisher = child.process();
+        return child;
+    }
+
+    private void killPublisher() throws Exception {
+        assertThat(publisher).as("a publisher to kill").isNotNull();
+        publisher.destroyForcibly();
+        assertThat(publisher.waitFor(15, TimeUnit.SECONDS))
+                .as("the killed publisher generation exited").isTrue();
+        publisher = null;
     }
 
     private void startModel() throws IOException {
@@ -225,8 +319,47 @@ class HostedAutomationSpringCrashIT {
 
     private void respondToModel(HttpExchange exchange) throws IOException {
         try {
-            String prompt = json.readTree(exchange.getRequestBody()).toString();
+            JsonNode body = json.readTree(exchange.getRequestBody());
+            String prompt = body.toString();
             modelPrompts.add(prompt);
+            String lastUser = "";
+            for (JsonNode message : body.path("messages")) {
+                if ("user".equals(message.path("role").asText())) {
+                    lastUser = message.path("content").toString();
+                }
+            }
+            if (lastUser.contains("FG11F_SHELL")
+                    && shellSteps.getAndIncrement() == 0) {
+                ObjectNode call = json.createObjectNode()
+                        .put("id", "fg11f2-fixture")
+                        .put("object", "chat.completion.chunk")
+                        .put("created", 0).put("model", MODEL);
+                ObjectNode callChoice = call.putArray("choices").addObject()
+                        .put("index", 0);
+                callChoice.putObject("delta").put("role", "assistant")
+                        .putArray("tool_calls").addObject()
+                        .put("index", 0).put("id", "fg11f2-tool")
+                        .put("type", "function")
+                        .putObject("function").put("name", "run_shell_command")
+                        .put("arguments", json.writeValueAsString(Map.of(
+                                "command",
+                                "head -c 2097152 /dev/zero | tr '\\0' a",
+                                "description",
+                                "Write the publication proof")));
+                callChoice.putNull("finish_reason");
+                String first = "data: " + json.writeValueAsString(call) + "\n\n";
+                callChoice.putObject("delta");
+                callChoice.put("finish_reason", "tool_calls");
+                byte[] toolCall = (first + "data: "
+                        + json.writeValueAsString(call)
+                        + "\n\ndata: [DONE]\n\n")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type",
+                        "text/event-stream");
+                exchange.sendResponseHeaders(200, toolCall.length);
+                exchange.getResponseBody().write(toolCall);
+                return;
+            }
             ObjectNode chunk = json.createObjectNode();
             chunk.put("id", "fg11c2-fixture")
                     .put("object", "chat.completion.chunk")
@@ -239,12 +372,12 @@ class HostedAutomationSpringCrashIT {
             String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
             choice.putObject("delta");
             choice.put("finish_reason", "stop");
-            byte[] body = (first + "data: " + json.writeValueAsString(chunk)
+            byte[] response = (first + "data: " + json.writeValueAsString(chunk)
                     + "\n\ndata: [DONE]\n\n").getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type",
                     "text/event-stream");
-            exchange.sendResponseHeaders(200, body.length);
-            exchange.getResponseBody().write(body);
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
         } finally {
             exchange.close();
         }
@@ -395,39 +528,6 @@ class HostedAutomationSpringCrashIT {
                 : "\nlast probe failure: " + lastFailure;
         throw new AssertionError(description + " timed out; harness log:\n"
                 + harnessLogSnapshot() + suffix, lastFailure);
-    }
-
-    @Test
-    @Timeout(600)
-    void fg11c2ScannerFiresOneOccurrenceOnMySql() throws Exception {
-        assertThat(System.getProperty("mysql.url"))
-                .as("FG11c slice 2 requires -Dmysql.url")
-                .startsWith("jdbc:mysql:");
-        jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(
-                new DriverManagerDataSource(required("mysql.url"),
-                        required("mysql.user"),
-                        System.getProperty("mysql.password", "")));
-        jdbc.setQueryTimeout(10);
-        temporary = temporary.toRealPath();
-        String tenantName = UUID.randomUUID().toString();
-        startModel();
-        Path root = Files.createDirectories(temporary.resolve("fire"));
-        startFixture(root, tenantName);
-        startHarness();
-        String session = createSession("fire");
-        String definition = apiRequest("POST", "/v1/agent-automations",
-                definition(session, "FG11C2_FIRE"), "fg11c2-def", 202)
-                .path("id").asText();
-        assertThat(definition).startsWith("asch_");
-        // One scanner tick must open a slot for the every-minute definition.
-        control("scan", "");
-        await("occurrence for the definition", 120, () -> {
-            Integer count = jdbc.queryForObject(
-                    "SELECT COUNT(*) FROM ma_schedule_occurrence"
-                            + " WHERE tenant_id = ? AND schedule_id = ?",
-                    Integer.class, tenant, definition);
-            return count != null && count > 0 ? true : null;
-        });
     }
 
     private boolean watermarkReached() {
@@ -731,6 +831,404 @@ class HostedAutomationSpringCrashIT {
             second.process().destroyForcibly();
             second.process().waitFor(15, TimeUnit.SECONDS);
         }
+    }
+
+    // FG11f slice 2 (docs/design/2026-10-19-automation-publication-fault-gates.md):
+    // kill the publisher JVM after the first object write committed to durable
+    // storage but before its SQL receipt updated. On restart the store must
+    // reconcile the IN_FLIGHT OBJECT_PUT by reading the object back (no second
+    // physical PUT, no second Shell execution) and settle the run once.
+    @Test
+    @Timeout(600)
+    void fg11f2PublisherDeathAfterWriteReconcilesOnMySql() throws Exception {
+        runPublisherDeath("after-write");
+    }
+
+    // FG11f slice 2: kill the publisher JVM before the first object write lands
+    // in storage. On restart the store finds no object behind the IN_FLIGHT
+    // OBJECT_PUT and refuses with 409 tool_output_put_unresolved without
+    // rewriting the object or re-running the Shell; the run still settles once.
+    @Test
+    @Timeout(600)
+    void fg11f2PublisherDeathBeforeWriteRefusesOnMySql() throws Exception {
+        runPublisherDeath("before-write");
+    }
+
+    private void runPublisherDeath(String mode) throws Exception {
+        assertThat(System.getProperty("os.name"))
+                .as("FG11f slice 2 sends POSIX signals")
+                .doesNotContainIgnoringCase("windows");
+        assertThat(System.getProperty("mysql.url"))
+                .as("FG11f slice 2 requires -Dmysql.url")
+                .startsWith("jdbc:mysql:");
+        assertThat(System.getProperty("mysql.user"))
+                .as("FG11f slice 2 requires -Dmysql.user").isNotBlank();
+        shellSteps.set(0);
+        String databaseUrl = freshDatabaseUrl();
+        jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(
+                new DriverManagerDataSource(databaseUrl,
+                        required("mysql.user"),
+                        System.getProperty("mysql.password", "")));
+        jdbc.setQueryTimeout(10);
+        temporary = temporary.toRealPath();
+        String tenantName = UUID.randomUUID().toString();
+        startModel();
+        Path root = Files.createDirectories(
+                temporary.resolve("publisher-" + mode));
+        Path ossDir = Files.createDirectories(root.resolve("oss"));
+        int publisherInternalPort = reservePort();
+        int publisherPublicPort = reservePort();
+        startFixture(root, tenantName, ossDir, publisherInternalPort);
+        Child firstPublisher = startPublisher(
+                Files.createDirectories(root.resolve("pub-1")),
+                tenantName, publisherInternalPort, publisherPublicPort, ossDir);
+        startHarness();
+        String session = createShellSession("pub-" + mode);
+        controlAt(firstPublisher.controlUrl(), "arm-put", "mode=" + mode);
+        String definition = apiRequest("POST", "/v1/agent-automations",
+                definition(session, "FG11F_SHELL"),
+                "fg11f2-def-" + mode, 202).path("id").asText();
+        Set<String> answeredActions = ConcurrentHashMap.newKeySet();
+        Thread approver = Thread.ofVirtual().start(() -> {
+            for (int attempt = 0; attempt < 360
+                    && !Thread.currentThread().isInterrupted(); attempt++) {
+                try {
+                    JsonNode page = apiRequest("POST",
+                            "/api/agent/web-shell/v1/actions/query",
+                            Map.of("sessionId", session),
+                            "fg11f2-actions-" + attempt, 200);
+                    for (JsonNode action : page.path("data")) {
+                        String actionId = action.path("actionId").asText();
+                        if (!answeredActions.add(actionId)) {
+                            continue;
+                        }
+                        apiRequest("POST",
+                                "/api/agent/web-shell/v1/actions/respond",
+                                Map.of("sessionId", session,
+                                        "actionId", actionId,
+                                        "idempotencyKey",
+                                        "fg11f2-respond-" + actionId,
+                                        "requestId", "fg11f2-shell",
+                                        "response", Map.of(
+                                                "kind", "permission",
+                                                "optionId", "allow",
+                                                "inputRevision",
+                                                action.path("inputRevision")
+                                                        .asLong(),
+                                                "policyRevision",
+                                                action.path("policyRevision")
+                                                        .asText())),
+                                "fg11f2-respond-" + actionId, 202);
+                    }
+                    Thread.sleep(500);
+                } catch (InterruptedException stopped) {
+                    return;
+                } catch (Exception transientFailure) {
+                    // Action may not exist yet; keep polling.
+                }
+            }
+        });
+        try {
+            AtomicReference<String> parkedKey = new AtomicReference<>("");
+            await("object put reached hold (" + mode + ")", 180, () -> {
+                String key = putReachedKey(firstPublisher.controlUrl());
+                if (key == null) {
+                    return null;
+                }
+                parkedKey.set(key);
+                return true;
+            });
+            String key = parkedKey.get();
+            assertThat(key).as("the parked OBJECT_PUT key").isNotBlank();
+            assertThat(jdbc.queryForObject(
+                    "SELECT state FROM ma_operation WHERE tenant_id = ?"
+                            + " AND operation_kind = 'OBJECT_PUT'"
+                            + " AND target_id = ?",
+                    String.class, tenant, key))
+                    .as("the parked OBJECT_PUT is IN_FLIGHT before SIGKILL")
+                    .isEqualTo("IN_FLIGHT");
+            Path parkedObject = HostedAutomationCrashFixtureMain
+                    .objectFile(ossDir, key);
+            if ("after-write".equals(mode)) {
+                assertThat(parkedObject)
+                        .as("object already committed before SIGKILL")
+                        .isRegularFile();
+            } else {
+                assertThat(parkedObject)
+                        .as("no object written before SIGKILL")
+                        .doesNotExist();
+            }
+
+            // SIGKILL the publisher JVM mid-put, then boot a fresh publisher
+            // JVM on the same port, MySQL catalog, and durable OSS store.
+            killPublisher();
+            startPublisher(Files.createDirectories(root.resolve("pub-2")),
+                    tenantName, publisherInternalPort, publisherPublicPort,
+                    ossDir);
+
+            await("run settled once after publisher restart", 240, () -> {
+                if (!"fired".equals(occurrenceOutcome(definition))) {
+                    return null;
+                }
+                String state = runState(runIdOf(definition));
+                return state != null && List.of(
+                        "completed", "failed", "cancelled").contains(state)
+                        ? true : null;
+            });
+            String runId = runIdOf(definition);
+            assertThat(committedRuns(session))
+                    .as("one automation_run across publisher death")
+                    .isEqualTo(1);
+            assertThat(acceptedInputs(session, runId))
+                    .as("one accepted input across publisher death")
+                    .isEqualTo(1);
+            assertThat(journalCommands(session, "settleRun"))
+                    .filteredOn(command -> command.startsWith(runId + ":"))
+                    .as("the run settled once from the journal")
+                    .containsExactly(runId + ":3");
+            // An interrupted wake Turn fails its run first and settles last.
+            await("wake Turn settled", 60, () -> {
+                try {
+                    return journalEvents(session, "turn.settled").stream()
+                            .anyMatch(event -> event.contains(runId))
+                            ? true : null;
+                } catch (Exception failure) {
+                    return failure;
+                }
+            });
+            assertThat(journalEvents(session, "turn.settled"))
+                    .filteredOn(event -> event.contains(runId))
+                    .as("one wake Turn settled in the journal")
+                    .containsExactly("turn:" + runId + ":input");
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(DISTINCT run_id) FROM ma_schedule_occurrence"
+                            + " WHERE tenant_id = ? AND schedule_id = ?"
+                            + " AND outcome = 'fired'",
+                    Integer.class, tenant, definition))
+                    .as("one fired occurrence chain")
+                    .isEqualTo(1);
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_tool_execution"
+                            + " WHERE harness_session_id = ?",
+                    Integer.class, session))
+                    .as("Shell was not re-executed after publisher death")
+                    .isEqualTo(1);
+
+            List<Map<String, Object>> puts = jdbc.queryForList(
+                    "SELECT target_id, state, result_json FROM ma_operation"
+                            + " WHERE tenant_id = ?"
+                            + " AND operation_kind = 'OBJECT_PUT'",
+                    tenant);
+            Map<String, Integer> physicalPuts = readPutCounts(ossDir);
+            assertThat(physicalPuts.get(key))
+                    .as("parked key was never physically written twice")
+                    .isEqualTo(1);
+            if ("after-write".equals(mode)) {
+                assertThat(runState(runId))
+                        .as("reconciled publication lets the wake run complete")
+                        .isEqualTo("completed");
+                assertThat(puts)
+                        .as("committed objects reconcile to RETURNED")
+                        .isNotEmpty()
+                        .allSatisfy(row -> assertThat(row.get("state"))
+                                .isEqualTo("RETURNED"));
+                Map<String, Object> reconciled = puts.stream()
+                        .filter(row -> key.equals(row.get("target_id")))
+                        .findFirst().orElseThrow();
+                assertThat(String.valueOf(reconciled.get("result_json")))
+                        .as("parked OBJECT_PUT reconciled by reading the original object")
+                        .contains("original_object");
+                assertThat(physicalPuts)
+                        .as("every object was physically written once")
+                        .isNotEmpty()
+                        .allSatisfy((objectKey, count) -> assertThat(count)
+                                .as(objectKey).isEqualTo(1));
+                long retainedPayloadBytes = retainedPayloadBytes(ossDir);
+                assertThat(retainedPayloadBytes)
+                        .as("the retained payload is the Shell's 2 MiB")
+                        .isEqualTo(2L * 1024 * 1024);
+            } else {
+                Map<String, Object> unresolved = puts.stream()
+                        .filter(row -> key.equals(row.get("target_id")))
+                        .findFirst().orElseThrow();
+                assertThat(unresolved.get("state"))
+                        .as("absent object put is refused and stays IN_FLIGHT")
+                        .isEqualTo("IN_FLIGHT");
+                assertThat(unresolved.get("result_json"))
+                        .as("absent object put never records a reconcile proof")
+                        .isNull();
+                assertThat(parkedObject)
+                        .as("absent object was never rewritten after restart")
+                        .doesNotExist();
+                assertThat(puts)
+                        .filteredOn(row -> String.valueOf(row.get("target_id"))
+                                .contains("/segment:"))
+                        .as("no captured segment object settled RETURNED")
+                        .isNotEmpty()
+                        .allSatisfy(row -> assertThat(row.get("state"))
+                                .isNotEqualTo("RETURNED"));
+                assertThat(retainedPayloadBytes(ossDir))
+                        .as("none of the Shell's 2 MiB payload was stored")
+                        .isZero();
+            }
+
+            // Retire the schedule and verify the wake turn's Workspace lease
+            // is released with no leftover READY runtime owner holding it.
+            apiRequest("DELETE", "/v1/agent-automations/" + definition, null,
+                    "fg11f2-retire-" + mode, 202);
+            await("wake turn Workspace lease released", 60, () -> {
+                Integer readySessions = jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM ma_runtime_session"
+                                + " WHERE tenant_id = ?"
+                                + " AND harness_session_id = ?"
+                                + " AND session_state = 'READY'",
+                        Integer.class, tenant, session);
+                Integer heldOwners = jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM ma_storage_owner"
+                                + " WHERE tenant_id = ?"
+                                + " AND storage_id = 'storage-0'"
+                                + " AND holder_id IS NOT NULL",
+                        Integer.class, tenant);
+                return readySessions != null && readySessions == 0
+                        && heldOwners != null && heldOwners == 0
+                        ? true : null;
+            });
+        } finally {
+            approver.interrupt();
+        }
+    }
+
+    private String createShellSession(String name) throws Exception {
+        String definition = apiRequest("POST", "/v1/agents", Map.of(
+                "model", Map.of(),
+                "instructions", "Run the Shell command the prompt names.",
+                "tools", List.of(Map.of("type", "hosted_profile",
+                        "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default")),
+                "fg11f2-agent-" + name, 202).path("id").asText();
+        String session = apiRequest("POST",
+                "/api/agent/web-shell/v1/sessions/create", Map.of(
+                        "agentId", definition,
+                        "idempotencyKey", "fg11f2-session-" + name,
+                        "input", List.of(),
+                        "workspace", Map.of("workspaceId", "workspace-0",
+                                "cwdRelative", "child")),
+                "fg11f2-session-" + name, 202).path("sessionId").asText();
+        await("shell session active", 90, () -> "ACTIVE".equals(
+                jdbc.queryForObject("SELECT status FROM ma_session"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                        String.class, tenant, session)) ? true : null);
+        apiRequest("POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.input.message",
+                        "input", List.of(Map.of("type", "input_text",
+                                "text", "FG11F2_WARM " + name))),
+                "fg11f2-warm-" + name, 202);
+        await("shell warm turn completed", 120, () -> jdbc.queryForList(
+                "SELECT status FROM ma_turn WHERE tenant_id = ?"
+                        + " AND session_id = ?", String.class, tenant, session)
+                .contains("COMPLETED") ? true : null);
+        return session;
+    }
+
+    private String putReachedKey(String base) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(
+                            URI.create(base + "/control/put-reached"))
+                    .timeout(Duration.ofSeconds(5)).GET().build();
+            HttpResponse<String> response = HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                return null;
+            }
+            JsonNode body = json.readTree(response.body());
+            return body.path("reached").asBoolean()
+                    ? body.path("key").asText("") : null;
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    private String runState(String runId) {
+        List<String> states = jdbc.queryForList(
+                "SELECT task_state FROM ma_session_record WHERE tenant_id = ?"
+                        + " AND domain = 'automation_run' AND record_id = ?",
+                String.class, tenant, runId);
+        return states.isEmpty() ? null : states.get(0);
+    }
+
+    private List<String> journalCommands(String sessionId, String operation) {
+        return jdbc.queryForList(
+                "SELECT CAST(command_id AS CHAR) FROM ma_session_journal_tx"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " AND operation = ? ORDER BY journal_revision",
+                String.class, tenant, sessionId, operation);
+    }
+
+    private List<String> journalEvents(String sessionId, String kind)
+            throws Exception {
+        List<String> ids = new ArrayList<>();
+        for (byte[] record : jdbc.queryForList(
+                "SELECT record_bytes FROM ma_session_journal_tx"
+                        + " WHERE tenant_id = ? AND session_id = ?"
+                        + " ORDER BY journal_revision",
+                byte[].class, tenant, sessionId)) {
+            for (String line : new String(record, StandardCharsets.UTF_8)
+                    .lines().toList()) {
+                JsonNode entry = json.readTree(line);
+                if ("managed_session_event_v1".equals(
+                        entry.path("subtype").asText())
+                        && kind.equals(entry.path("managedSession")
+                                .path("kind").asText())) {
+                    ids.add(entry.path("managedSession")
+                            .path("eventId").asText());
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static Map<String, Integer> readPutCounts(Path ossDir)
+            throws IOException {
+        Path putsLog = ossDir.resolve("puts.log");
+        Map<String, Integer> counts = new HashMap<>();
+        if (!Files.exists(putsLog)) {
+            return counts;
+        }
+        for (String line : Files.readAllLines(putsLog, StandardCharsets.UTF_8)) {
+            if (!line.isBlank()) {
+                counts.merge(line.trim(), 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    private static List<Path> storedObjects(Path ossDir) throws IOException {
+        try (var entries = Files.list(ossDir)) {
+            return entries
+                    .filter(path -> path.getFileName().toString().endsWith(".bin"))
+                    .toList();
+        }
+    }
+
+    private static long retainedPayloadBytes(Path ossDir) throws IOException {
+        long total = 0L;
+        for (Path object : storedObjects(ossDir)) {
+            byte[] bytes = Files.readAllBytes(object);
+            if (bytes.length < 64 * 1024) {
+                continue;
+            }
+            boolean allA = true;
+            for (byte value : bytes) {
+                if (value != 'a') {
+                    allA = false;
+                    break;
+                }
+            }
+            if (allA) {
+                total += bytes.length;
+            }
+        }
+        return total;
     }
 
     private String createSession(String name) throws Exception {

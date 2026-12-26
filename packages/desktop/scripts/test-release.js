@@ -767,7 +767,7 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
     if (leg.rpm === 'true') {
       assert.match(
         leg.container,
-        /^(?:docker\.io|quay\.io)\/[^@]+@sha256:[0-9a-f]{64}$/,
+        /^(?:docker\.io|quay\.io|ghcr\.io\/qwenlm\/qwen-code-mirror)\/[^@]+@sha256:[0-9a-f]{64}$/,
         `${leg.name} must use a digest-pinned container`,
       );
       assert.doesNotMatch(
@@ -892,10 +892,20 @@ function testDesktopReleaseSigningWorkflow() {
     /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/,
     'the bundled Node.js runtime must keep its JIT entitlement',
   );
+  assert.match(
+    nodeEntitlements,
+    /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/,
+    'the bundled Node.js runtime must allow unsigned executable memory for V8 on Intel macOS',
+  );
   assert.doesNotMatch(
     nodeEntitlements,
     /com\.apple\.security\.device\.audio-input/,
     'Node.js must not receive microphone access',
+  );
+  assert.doesNotMatch(
+    nodeEntitlements,
+    /com\.apple\.security\.get-task-allow/,
+    'Node.js must not carry get-task-allow in notarized releases',
   );
   assert.match(
     workflow,
@@ -911,6 +921,16 @@ function testDesktopReleaseSigningWorkflow() {
     workflow,
     /Print :com\.apple\.security\.device\.audio-input/,
     'the macOS signature check must keep verifying the audio-input entitlement',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-jit/,
+    'the macOS signature check must verify allow-jit on the packaged Node.js binary',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-unsigned-executable-memory/,
+    'the macOS signature check must verify allow-unsigned-executable-memory on the packaged Node.js binary',
   );
   assert.match(
     workflow,
@@ -959,8 +979,17 @@ function testDesktopReleaseHardening() {
   );
   assert.match(
     workflow,
+    /\*\.rpm\.sig\) name="\$\{name%\.rpm\.sig\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm\.sig"/,
+    'rpm signature artifacts must carry the same unique root suffix as their rpm',
+  );
+  assert.match(
+    workflow,
     /\*\.rpm\) name="\$\{name%\.rpm\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm"/,
     'rpm artifacts must carry a unique root suffix',
+  );
+  assert.ok(
+    workflow.indexOf('*.rpm.sig)') < workflow.indexOf('*.rpm)'),
+    '*.rpm.sig) must appear before *.rpm) in Linux artifact collection',
   );
 
   const prepareRuntime = fs.readFileSync(
@@ -1209,6 +1238,7 @@ function rpmOverlayFloors() {
     path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
     'utf8',
   );
+  const manifestSource = fs.readFileSync(manifestScript, 'utf8');
   const pairs = [];
   for (const [, name, body] of workflow.matchAll(
     /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
@@ -1221,9 +1251,34 @@ function rpmOverlayFloors() {
       overlay,
       `${name} builds an rpm but declares no tauri_config overlay`,
     );
+    const artifactSuffix = field('artifact_suffix');
     const glibcFloor = field('glibc_floor');
     const config = JSON.parse(
       fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const updaterTarget = config.plugins?.qwenDesktop?.updaterTarget;
+    assert.equal(
+      typeof updaterTarget,
+      'string',
+      `${overlay} must declare plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.ok(
+      updaterTarget.trim().length > 0,
+      `${overlay} must declare a non-empty plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.equal(
+      config.plugins?.updater,
+      undefined,
+      `${overlay} must not place custom keys inside plugins.updater`,
+    );
+    const escapedTarget = updaterTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedSuffix = artifactSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      manifestSource,
+      new RegExp(
+        `\\[\\s*'${escapedTarget}'\\s*,\\s*selectArtifact\\(\\s*assets\\s*,\\s*/-${escapedSuffix}\\\\\\.rpm\\$/i\\s*,\\s*'${escapedTarget}'\\s*,?\\s*\\)`,
+      ),
+      `${overlay} updaterTarget '${updaterTarget}' must match a manifest entry for -${artifactSuffix}.rpm`,
     );
     const declaredFloor = config.bundle.linux.rpm.depends
       .flatMap((dep) => {
@@ -2194,10 +2249,21 @@ globalThis.fetch = async (url) => {
     'x64-linux',
     'rg',
   );
+  const nativeDarwinScan = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'session-scan',
+    'x64-darwin',
+    'qwen-session-scan',
+  );
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
   fs.mkdirSync(path.dirname(nativeLinuxRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
   fs.writeFileSync(nativeLinuxRg, 'foreign-linux-rg');
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   const reusedNpmDist = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
@@ -2235,6 +2301,13 @@ globalThis.fetch = async (url) => {
       .update('npm-staged-darwin-x64-rg')
       .digest('hex'),
   );
+  assert.equal(
+    reusedChecksums['lib/vendor/session-scan/x64-darwin/qwen-session-scan'],
+    crypto
+      .createHash('sha256')
+      .update('npm-staged-darwin-x64-session-scan')
+      .digest('hex'),
+  );
 
   fs.rmSync(nativeDarwinRg);
   const missingNative = spawnSync(process.execPath, [testScript], {
@@ -2247,6 +2320,20 @@ globalThis.fetch = async (url) => {
     /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
   );
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
+  // S3 ships session-scan on darwin-x64 as well, so a split layout missing it
+  // must fail closed instead of silently dropping the helper.
+  fs.rmSync(nativeDarwinScan);
+  const missingNativeScan = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(missingNativeScan.status, 0);
+  assert.match(
+    missingNativeScan.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   // Legacy QWEN_CODE_ROOT (e.g. v0.29.3 darwin-arm64 before session-scan
   // existed) must succeed when rg is present and session-scan does not exist in
@@ -2360,13 +2447,388 @@ globalThis.fetch = async (url) => {
     /Required vendored binary missing for desktop target darwin-arm64: vendor\/session-scan\/arm64-darwin\/qwen-session-scan/,
   );
 
-  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
+  // A QWEN_CODE_ROOT checkout that predates the x64 session-scan helpers
+  // (0.30.8) declares ripgrep only for these targets in its own release
+  // matrix, so preparation must not demand a helper that checkout never
+  // shipped. The self-contained table stays strict when the matrix is absent
+  // or cannot be loaded.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
   fs.rmSync(path.join(sourceRoot, 'dist-native'), {
     recursive: true,
     force: true,
   });
+  const legacyScanDir = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'session-scan',
+    'arm64-linux',
+  );
+  const legacyX64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'legacy-arm64-scan',
+  );
+  fs.writeFileSync(legacyX64Rg, 'legacy-x64-rg');
+  const legacyReleaseMatrix = path.join(
+    sourceRoot,
+    'scripts',
+    'release-packages.mjs',
+  );
+  fs.mkdirSync(path.dirname(legacyReleaseMatrix), { recursive: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep'] }];\n",
+  );
+  const legacyX64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(legacyX64Res.status, 0, legacyX64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'legacy-x64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(runtimeDir, 'qwen-code', 'lib', 'vendor', 'session-scan'),
+    ),
+    false,
+  );
+
+  // The same legacy checkout in a split layout is still accepted.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const legacyX64SplitRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(legacyX64SplitRg), { recursive: true });
+  fs.writeFileSync(legacyX64SplitRg, 'legacy-split-x64-rg');
+  const legacyX64SplitRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(legacyX64SplitRes.status, 0, legacyX64SplitRes.stderr);
+
+  // If the source matrix cannot be loaded, the self-contained table keeps the
+  // fail-closed behavior: this split layout still requires the helper.
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "throw new Error('broken release matrix');\n",
+  );
+  const brokenMatrixRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(brokenMatrixRes.status, 0);
+  assert.match(
+    brokenMatrixRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+
+  // Early releases (e.g. v0.29.4) load release-packages.mjs but predate
+  // NATIVE_PLATFORM_SPECS: their macOS x64 targets shipped ripgrep only.
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'early-x64-rg');
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'early-arm64-scan',
+  );
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    'export const INDEPENDENT_PACKAGES = [];\n',
+  );
+  const earlyX64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(earlyX64Res.status, 0, earlyX64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'early-x64-rg',
+  );
+
+  // When the selected checkout declares session-scan required, a normal layout
+  // missing the entire session-scan directory still fails closed instead of
+  // skipping the requirement on directory-existence heuristics.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'declared-x64-rg');
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'session-scan'] }];\n",
+  );
+  const declaredMissingRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(declaredMissingRes.status, 0);
+  assert.match(
+    declaredMissingRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  // A present but malformed NATIVE_PLATFORM_SPECS export is a broken matrix,
+  // not an early release: the strict table still demands the x64 helper.
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'malformed-x64-rg');
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'malformed-arm64-scan',
+  );
+  for (const malformed of ["'not-an-array'", 'null']) {
+    fs.writeFileSync(
+      legacyReleaseMatrix,
+      `export const NATIVE_PLATFORM_SPECS = ${malformed};\n`,
+    );
+    const malformedRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.notEqual(malformedRes.status, 0, malformed);
+    assert.match(
+      malformedRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+    );
+  }
+
+  // A broken matrix must fail closed even when no session-scan trace exists
+  // anywhere: no vendor dir in the selected checkout, no split layout, and no
+  // copy staged from dist/vendor into the runtime lib dir.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'broken-no-trace-x64-rg');
+  // Every shape that yields no usable declaration for the selected target:
+  // non-array export, a module that throws on import, an empty array, an entry
+  // without requiredTools, a non-array requiredTools, an empty tool list, a
+  // list naming only tools this script cannot stage, a null entry, and a module
+  // that exports nothing at all.
+  for (const brokenShape of [
+    "export const NATIVE_PLATFORM_SPECS = 'not-an-array';",
+    "throw new Error('matrix cannot be loaded');",
+    'export const NATIVE_PLATFORM_SPECS = [];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: 'ripgrep' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['bogus-tool'] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [''] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [123] }];",
+    'export const NATIVE_PLATFORM_SPECS = [null];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-arm64' }, null];",
+    '',
+    '// truncated matrix',
+  ]) {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.writeFileSync(legacyReleaseMatrix, `${brokenShape}\n`);
+    const brokenNoTraceRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    const shapeLabel = brokenShape || '(empty module)';
+    assert.notEqual(brokenNoTraceRes.status, 0, shapeLabel);
+    assert.match(
+      brokenNoTraceRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+      shapeLabel,
+    );
+  }
+
+  // With no trace of any helper at all — dist/vendor is already gone here, so
+  // dropping the checkout's vendor dir leaves neither helper on disk — the same
+  // broken shape must still stop packaging instead of staging an empty runtime.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['bogus-tool'] }];\n",
+  );
+  const noHelperAtAllRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(noHelperAtAllRes.status, 0);
+  assert.match(
+    noHelperAtAllRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
+  );
+
+  // A declaration naming a known tool stays usable even when it also lists a
+  // tool this script cannot stage: only wholly unusable lists are broken data.
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'mixed-declaration-x64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'bogus-tool'] }];\n",
+  );
+  const mixedDeclarationRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(mixedDeclarationRes.status, 0, mixedDeclarationRes.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'mixed-declaration-x64-rg',
+  );
+
+  // An early release (module loads, no NATIVE_PLATFORM_SPECS export) stays
+  // accepted on a target whose pre-S3 table already required session-scan:
+  // arm64 has no late-target filtering to mask the early-release exclusion.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const earlyArm64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(earlyArm64Rg), { recursive: true });
+  fs.writeFileSync(earlyArm64Rg, 'early-arm64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    'export const INDEPENDENT_PACKAGES = [];\n',
+  );
+  const earlyArm64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.equal(earlyArm64Res.status, 0, earlyArm64Res.stderr);
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.rmSync(path.join(sourceRoot, 'scripts'), { recursive: true, force: true });
+
+  // Default local packaging (QWEN_CODE_ROOT unset) reads this repository's own
+  // manifest, so a missing required helper fails closed there too.
+  const repoVendorRg = path.join(
+    directory,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.cpSync(path.join(sourceRoot, 'dist'), path.join(directory, 'dist'), {
+    recursive: true,
+  });
+  fs.cpSync(
+    path.join(sourceRoot, 'package.json'),
+    path.join(directory, 'package.json'),
+  );
+  fs.cpSync(path.join(sourceRoot, 'LICENSE'), path.join(directory, 'LICENSE'));
+  fs.mkdirSync(path.dirname(repoVendorRg), { recursive: true });
+  fs.writeFileSync(repoVendorRg, 'repo-root-x64-rg');
+  const repoMatrix = path.join(directory, 'scripts', 'release-packages.mjs');
+  fs.mkdirSync(path.dirname(repoMatrix), { recursive: true });
+  fs.writeFileSync(
+    repoMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'session-scan'] }];\n",
+  );
+  const envWithoutRoot = { ...env };
+  delete envWithoutRoot.QWEN_CODE_ROOT;
+  const repoManifestRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: envWithoutRoot,
+  });
+  assert.notEqual(repoManifestRes.status, 0);
+  assert.match(
+    repoManifestRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  // Without a manifest the older-checkout tolerance still applies.
+  fs.rmSync(repoMatrix);
+  const noManifestRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: envWithoutRoot,
+  });
+  assert.equal(noManifestRes.status, 0, noManifestRes.stderr);
+  for (const rel of ['dist', 'scripts', 'packages/core', 'LICENSE']) {
+    fs.rmSync(path.join(directory, rel), { recursive: true, force: true });
+  }
+  fs.rmSync(path.join(directory, 'package.json'), { force: true });
+
+  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   const marker = path.join(runtimeDir, 'qwen-code', 'complete-marker');
   fs.writeFileSync(marker, 'preserve me');
@@ -2428,6 +2890,8 @@ function testUpdaterMirrorConfiguration() {
   assert.match(main, /check_update_feeds\(&endpoint_refs,/);
   assert.match(main, /for endpoint in endpoints \{/);
   assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
+  assert.match(main, /configured_updater_target\(&app\)/);
+  assert.match(main, /builder\.target\(target\)/);
   assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);
   assert.match(main, /"QWEN_DESKTOP_DISABLE_UPDATES"/);
   // The adapter must actually read the env var: without this pin, rewiring
@@ -2521,17 +2985,6 @@ function testBootstrapBridgeConfiguration() {
     [...registered].sort(),
     'build.rs must list exactly the commands main.rs registers.',
   );
-  for (const command of listed) {
-    assert.ok(
-      capability.permissions.includes(`allow-${command.replaceAll('_', '-')}`),
-      `The bootstrap capability must grant ${command}.`,
-    );
-  }
-  assert.ok(
-    registered.includes('change_zoom'),
-    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
-  );
-
   const webShellCapability = JSON.parse(
     fs.readFileSync(
       path.join(
@@ -2543,14 +2996,28 @@ function testBootstrapBridgeConfiguration() {
       'utf8',
     ),
   );
+  for (const command of listed) {
+    const permission = `allow-${command.replaceAll('_', '-')}`;
+    assert.ok(
+      capability.permissions.includes(permission) ||
+        webShellCapability.permissions.includes(permission),
+      `A desktop capability must grant ${command}.`,
+    );
+  }
+  assert.ok(
+    registered.includes('change_zoom'),
+    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
+  );
+
   assert.equal(webShellCapability.local, false);
   assert.deepEqual(webShellCapability.remote, {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, and the desktop Conversations-folder setting (#19428). The
-  // workspace, updater, and log commands stay bootstrap-only.
+  // shortcut, the desktop Conversations-folder setting (#19428), and the
+  // live Web Preview origin registration (#21395). The workspace, updater,
+  // and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2561,6 +3028,7 @@ function testBootstrapBridgeConfiguration() {
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
+    'allow-set-web-preview-origin',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
@@ -2909,6 +3377,10 @@ function testUpdateManifest(directory) {
     'Qwen-Code_0.1.0_x64-setup.exe',
     'Qwen-Code_0.1.0_amd64.AppImage',
     'Qwen-Code_0.1.0_aarch64.AppImage',
+    'Qwen-Code_0.1.0_amd64.deb',
+    'Qwen-Code_0.1.0_arm64.deb',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-fedora44.rpm',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-rhel10.rpm',
   ];
   for (const artifact of artifacts) {
     assert.ok(
@@ -2943,7 +3415,11 @@ function testUpdateManifest(directory) {
     'darwin-aarch64',
     'darwin-x86_64',
     'linux-aarch64',
+    'linux-aarch64-deb',
     'linux-x86_64',
+    'linux-x86_64-deb',
+    'linux-x86_64-rpm-fedora44',
+    'linux-x86_64-rpm-rhel10',
     'windows-x86_64',
   ]);
   for (const [platform, artifact] of [
@@ -2952,6 +3428,10 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       manifest.platforms[platform].signature,
@@ -2985,6 +3465,10 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       mirrorManifest.platforms[platform].url,
@@ -3038,7 +3522,11 @@ function testUpdateManifest(directory) {
       'darwin-aarch64',
       'darwin-x86_64',
       'linux-aarch64',
+      'linux-aarch64-deb',
       'linux-x86_64',
+      'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
       'windows-x86_64',
     ],
     'a tolerated platform whose artifact did upload must still be published',
@@ -3133,7 +3621,16 @@ function testUpdateManifest(directory) {
   assert.equal(tolerant.status, 0, tolerant.stderr);
   assert.deepEqual(
     Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-    ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+    [
+      'darwin-aarch64',
+      'darwin-x86_64',
+      'linux-aarch64-deb',
+      'linux-x86_64',
+      'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
+      'windows-x86_64',
+    ],
   );
   // A dropped key is otherwise invisible: the run exits 0 and its log is
   // byte-identical to a complete one, so the omission is only discoverable by
@@ -3161,7 +3658,15 @@ function testUpdateManifest(directory) {
     assert.equal(both.status, 0, both.stderr);
     assert.deepEqual(
       Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-      ['darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+      [
+        'darwin-x86_64',
+        'linux-aarch64-deb',
+        'linux-x86_64',
+        'linux-x86_64-deb',
+        'linux-x86_64-rpm-fedora44',
+        'linux-x86_64-rpm-rhel10',
+        'windows-x86_64',
+      ],
     );
   }
 
