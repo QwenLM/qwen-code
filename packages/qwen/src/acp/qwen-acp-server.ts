@@ -62,7 +62,10 @@ export class QwenAcpServer extends AcpServer {
   private parentState: 'pending' | 'accepted' | 'rejected' = 'pending';
   private readonly reportedModes = new WeakMap<object, string>();
   private readonly startingSessionIds = new Set<string>();
-  private readonly mcpUnsubscribers = new Map<string, () => void>();
+  private readonly mcpUnsubscribers = new Map<
+    string,
+    { readonly session: object; readonly unsubscribe: () => void }
+  >();
   private unsubscribeManager: (() => void) | undefined;
   private readonly extHandlers: ReadonlyMap<string, ExtHandler>;
 
@@ -150,7 +153,7 @@ export class QwenAcpServer extends AcpServer {
         event.type === 'sessionClosed' ||
         event.type === 'sessionTerminated'
       ) {
-        this.detachSessionMcpListener(event.sessionId);
+        this.detachStaleSessionMcpListener(event.sessionId);
       }
     });
   }
@@ -158,7 +161,7 @@ export class QwenAcpServer extends AcpServer {
   override async dispose(): Promise<void> {
     this.unsubscribeManager?.();
     this.unsubscribeManager = undefined;
-    for (const unsubscribe of this.mcpUnsubscribers.values()) {
+    for (const { unsubscribe } of this.mcpUnsubscribers.values()) {
       unsubscribe();
     }
     this.mcpUnsubscribers.clear();
@@ -313,8 +316,9 @@ export class QwenAcpServer extends AcpServer {
   private attachSessionMcpListener(sessionId: string): void {
     if (this.options.parentCapability === undefined) return;
     this.detachSessionMcpListener(sessionId);
-    const mcpManager = this.manager.get?.(sessionId)?.getSessionMcpManager?.();
-    if (!mcpManager) return;
+    const session = this.manager.get?.(sessionId);
+    const mcpManager = session?.getSessionMcpManager?.();
+    if (!session || !mcpManager) return;
     const unsubscribe = mcpManager.onServerEvent((_key, event) => {
       if (
         event.type !== 'status' &&
@@ -327,14 +331,28 @@ export class QwenAcpServer extends AcpServer {
       if (!this.manager.isLive(sessionId)) return;
       this.emitSessionMcpChanged(sessionId);
     });
-    this.mcpUnsubscribers.set(sessionId, unsubscribe);
+    this.mcpUnsubscribers.set(sessionId, { session, unsubscribe });
+  }
+
+  private detachStaleSessionMcpListener(sessionId: string): void {
+    const entry = this.mcpUnsubscribers.get(sessionId);
+    if (!entry) return;
+    // A late sessionClosed from an earlier retiring generation must not detach
+    // a listener already attached to a freshly reopened session with the same id.
+    if (
+      this.manager.isLive(sessionId) &&
+      this.manager.get?.(sessionId) === entry.session
+    ) {
+      return;
+    }
+    this.detachSessionMcpListener(sessionId);
   }
 
   private detachSessionMcpListener(sessionId: string): void {
-    const unsubscribe = this.mcpUnsubscribers.get(sessionId);
-    if (!unsubscribe) return;
+    const entry = this.mcpUnsubscribers.get(sessionId);
+    if (!entry) return;
     this.mcpUnsubscribers.delete(sessionId);
-    unsubscribe();
+    entry.unsubscribe();
   }
 
   private emitSessionMcpChanged(sessionId: string): void {

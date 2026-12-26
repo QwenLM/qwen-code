@@ -70,10 +70,9 @@ export interface WorkspaceExtensionsHost {
     readonly workspaceCwd: string;
     readonly hasSession: boolean;
     readonly getPlugins?: () => readonly LoadedPlugin[];
-    readonly getSkills?: () => ReadonlyArray<Pick<
-      SkillDefinition,
-      'name' | 'pluginName' | 'pluginId'
-    >>;
+    readonly getSkills?: () => ReadonlyArray<
+      Pick<SkillDefinition, 'name' | 'pluginName' | 'pluginId'>
+    >;
   };
 }
 
@@ -179,10 +178,9 @@ export function projectLoadedPluginToExtension(
 export function projectWorkspaceExtensionsStatus(
   workspaceCwd: string,
   plugins: readonly LoadedPlugin[],
-  allSkills?: ReadonlyArray<Pick<
-    SkillDefinition,
-    'name' | 'pluginName' | 'pluginId'
-  >>,
+  allSkills?: ReadonlyArray<
+    Pick<SkillDefinition, 'name' | 'pluginName' | 'pluginId'>
+  >,
 ): ServeWorkspaceExtensionsStatus {
   const skillsByPlugin = allSkills ? new Map<string, string[]>() : undefined;
   if (allSkills && skillsByPlugin) {
