@@ -268,7 +268,7 @@ describe('managed-local pure gateway', () => {
   }
 
   it('serves static WebShell, enforces bearer auth, exposes process-global routes, blocks legacy daemon routes, and manages discovery lifecycle', async () => {
-    gateway = await startGateway();
+    gateway = await startGateway({ managedOnlyWorkspaces: [rootDir] });
 
     // Public static assets work without auth and inject the managed-app marker.
     const indexHtml = await (await fetch(`${gateway.url}/`)).text();
@@ -406,6 +406,7 @@ describe('managed-local pure gateway', () => {
       url: gateway.url,
       workspaces: [expectedWorkspacesRoot],
       startupWorkspaces: [expectedWorkspacesRoot],
+      managedOnlyWorkspaces: [rootDir],
       primaryWorkspace: expectedWorkspacesRoot,
       auth: 'bearer',
       web: true,

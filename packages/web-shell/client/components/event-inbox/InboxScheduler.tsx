@@ -19,6 +19,7 @@ import type {
   DaemonInboxAgentPolicy,
   DaemonInboxAgentSettings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
   DaemonInboxAgentStatus,
   DaemonInboxCase,
   DaemonInboxCasePage,
@@ -260,6 +261,7 @@ export function InboxViews({
 
 export function InboxScheduler({
   client,
+  models,
   open,
   onOpen,
   onEvents,
@@ -294,6 +296,7 @@ export function InboxScheduler({
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
+  models?: DaemonInboxAgentState['models'];
   open: boolean;
   onOpen: (open: boolean) => void;
   onEvents: () => void;
@@ -1273,9 +1276,11 @@ export function InboxScheduler({
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+              data-testid="inbox-scheduler-settings-panel"
             >
               <InboxSchedulerSettings
                 view={view}
+                models={models}
                 busy={busy}
                 draftPolicy={pendingDraftPolicy}
                 refs={refs}
