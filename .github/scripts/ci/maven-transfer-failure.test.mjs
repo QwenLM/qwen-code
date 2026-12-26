@@ -74,7 +74,9 @@ function mavenTransferLog({
     ts(
       '[INFO] ------------------------------------------------------------------------',
     ),
-    ts(errorLine),
+    ...(Array.isArray(errorLine) ? errorLine : [errorLine]).map((line) =>
+      ts(line),
+    ),
     ts('[ERROR]'),
     ts(
       '[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.',
@@ -133,6 +135,7 @@ describe('isMavenTransferFailure', () => {
       '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not transfer artifact org.foo:bar:1.0 from/to central: Connection reset',
       '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not transfer artifact org.foo:bar:1.0 from/to central: Premature end of Content-Length delimited message body (expected: 12000; received: 1024)',
       '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not transfer artifact org.foo:bar:1.0 from/to central: Unexpected end of file from server',
+      '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not transfer artifact org.foo:bar:1.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): maven.aliyun.com:443 failed to respond',
       '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not transfer artifact org.foo:bar:1.0 from/to central: Remote host terminated the handshake',
       '[ERROR] Failed to execute goal on project qwen-code-sdk: Failure to transfer org.foo:bar:1.0 from https://maven.aliyun.com/repository/public was cached in the local repository. Original error: Could not transfer artifact org.foo:bar:1.0 from/to pool-central-mirror: status code: 503',
     ];
@@ -148,6 +151,95 @@ describe('isMavenTransferFailure', () => {
         isMavenTransferFailure(singleFailedStep, log),
         true,
         errorLine,
+      );
+    }
+  });
+
+  it('matches Maven 3.9+ multi-line resolution blocks', () => {
+    // Block structure measured with Apache Maven 3.9.9 (`--batch-mode
+    // --no-transfer-progress`) against a local failing mirror; sdk-java.yml
+    // pins 3.9.11, which splits the same way. The 503 cause text on each item
+    // line is the transient form already covered by the single-line suite.
+    const multilineBlocks = [
+      [
+        '[ERROR] Failed to execute goal on project probe: Could not resolve dependencies for project com.example:probe:jar:1.0.0',
+        '[ERROR] dependency: org.example.fake:has-pom:jar:1.0.0 (compile)',
+        '[ERROR] \tCould not transfer artifact org.example.fake:has-pom:jar:1.0.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503)',
+        '[ERROR] -> [Help 1]',
+      ],
+      [
+        '[ERROR] Failed to execute goal on project probe: Could not collect dependencies for project com.example:probe:jar:1.0.0',
+        '[ERROR] Failed to read artifact descriptor for org.example.fake:no-pom:jar:1.0.0',
+        '[ERROR] \tCaused by: The following artifacts could not be resolved: org.example.fake:no-pom:pom:1.0.0 (absent): Could not transfer artifact org.example.fake:no-pom:pom:1.0.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 429, reason phrase: Too Many Requests (429)',
+        '[ERROR] -> [Help 1]',
+      ],
+      [
+        '[ERROR] Plugin org.apache.maven.plugins:maven-resources-plugin:3.3.1 or one of its dependencies could not be resolved:',
+        '[ERROR] \tThe following artifacts could not be resolved: org.apache.maven.plugins:maven-resources-plugin:pom:3.3.1 (absent): Could not transfer artifact org.apache.maven.plugins:maven-resources-plugin:pom:3.3.1 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503)',
+        '[ERROR] -> [Help 1]',
+      ],
+      // `-T 2` legs emit one block per failed module, and one cause per item.
+      [
+        '[ERROR] Failed to execute goal on project mod-a: Could not resolve dependencies for project com.example:mod-a:jar:1.0.0',
+        '[ERROR] dependency: org.example.fake:has-pom:jar:1.0.0 (compile)',
+        '[ERROR] \tCould not transfer artifact org.example.fake:has-pom:jar:1.0.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): Read timed out',
+        '[ERROR] dependency: org.example.fake:other:jar:1.0.0 (test)',
+        '[ERROR] \tCould not transfer artifact org.example.fake:other:jar:1.0.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503)',
+        '[ERROR] -> [Help 1]',
+        '[ERROR] Failed to execute goal on project mod-b: Could not resolve dependencies for project com.example:mod-b:jar:1.0.0',
+        '[ERROR] dependency: org.example.fake:has-pom:jar:1.0.0 (compile)',
+        '[ERROR] \tCould not transfer artifact org.example.fake:has-pom:jar:1.0.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503)',
+        '[ERROR] -> [Help 1]',
+      ],
+    ];
+
+    for (const errorLine of multilineBlocks) {
+      const log = mavenTransferLog({
+        errorLine,
+        includePriorBuildSuccess: true,
+        includeTrailingAlwaysStep: true,
+      });
+      assert.equal(
+        isMavenTransferFailure(singleFailedStep, log),
+        true,
+        errorLine.join('\n'),
+      );
+    }
+  });
+
+  it('fails closed on Maven 3.9+ blocks whose items lack a transient cause', () => {
+    const rejected = [
+      // A deterministic 404 sharing a block with a transient 503.
+      [
+        '[ERROR] Failed to execute goal on project probe: Could not resolve dependencies for project com.example:probe:jar:1.0.0',
+        '[ERROR] dependency: org.example.fake:gone:jar:1.0.0 (compile)',
+        '[ERROR] \tCould not find artifact org.example.fake:gone:jar:1.0.0 in pool-central-mirror (https://maven.aliyun.com/repository/public)',
+        '[ERROR] dependency: org.example.fake:has-pom:jar:1.0.0 (compile)',
+        '[ERROR] \tCould not transfer artifact org.example.fake:has-pom:jar:1.0.0 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503)',
+        '[ERROR] -> [Help 1]',
+      ],
+      // A wrapper left open: no cause line ever follows it.
+      [
+        '[ERROR] Failed to execute goal on project probe: Could not resolve dependencies for project com.example:probe:jar:1.0.0',
+        '[ERROR] dependency: org.example.fake:has-pom:jar:1.0.0 (compile)',
+        '[ERROR] -> [Help 1]',
+      ],
+      // Only dependency/plugin resolution wrappers are allowlisted, so a
+      // Surefire goal wrapper stays fatal even next to a transfer error.
+      [
+        '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project qwen-managed-agent-verification: There are test failures.',
+        '[ERROR] \tCould not transfer artifact org.foo:bar:jar:1.0 from/to central: status code: 503',
+      ],
+    ];
+
+    for (const errorLine of rejected) {
+      assert.equal(
+        isMavenTransferFailure(
+          singleFailedStep,
+          mavenTransferLog({ errorLine }),
+        ),
+        false,
+        errorLine.join('\n'),
       );
     }
   });
@@ -389,6 +481,32 @@ describe('isMavenTransferFailure', () => {
       assert.ok(
         match[1].split(/\s+/).includes(suite),
         `${suite} missing from ${key}`,
+      );
+    }
+  });
+
+  it('keeps the cache write-back allowlist coupled to sdk-java-lock.sh wording', () => {
+    const helperSource = readFileSync(HELPER_PATH, 'utf8');
+    const lockScript = readFileSync(
+      join(REPO_ROOT, '.github/scripts/sdk-java-lock.sh'),
+      'utf8',
+    );
+    // WRITEBACK_LINE allowlists these verbatim; if the lock script rewords
+    // them the self-hosted legs silently stop classifying, so fail loudly.
+    for (const phrase of [
+      'Waiting for the sdk-java host lock as queue ticket ',
+      'Promoted sdk-java host lock queue ticket ',
+      'holder of ',
+      'no holder visible from this host',
+      'sdk-java-tests',
+    ]) {
+      assert.ok(
+        lockScript.includes(phrase),
+        `sdk-java-lock.sh no longer emits "${phrase}"`,
+      );
+      assert.ok(
+        helperSource.includes(phrase),
+        `WRITEBACK_LINE no longer allowlists "${phrase}"`,
       );
     }
   });

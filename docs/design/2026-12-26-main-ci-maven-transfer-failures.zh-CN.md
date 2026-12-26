@@ -4,7 +4,7 @@
 
 ## 问题背景
 
-当 `main` 分支上被监控的 Java 工作流（`SDK Java`、`Managed Agent gate` 或 `Managed Agent loop verification`）在 `run:` 步骤中遭遇 Maven 上游仓库瞬态网络故障（例如 HTTP `503`、`429`、`502`、`504`、`Read timed out`、`Connection reset` 或响应体截断）时，GitHub Actions 只会产出通用的退出码注释（`Process completed with exit code 1.`），在自托管 `sdk-java.yml` 分支上则额外附带延迟退出套件标记（`Maven suite '<stage>' failed with status 1`）。
+当 `main` 分支上被监控的 Java 工作流（`SDK Java` 或 `Managed Agent gate`）在 `run:` 步骤中遭遇 Maven 上游仓库瞬态网络故障（例如 HTTP `503`、`429`、`502`、`504`、`Read timed out`、`Connection reset` 或响应体截断）时，GitHub Actions 只会产出通用的退出码注释（`Process completed with exit code 1.`），在自托管 `sdk-java.yml` 分支上则额外附带延迟退出套件标记（`Maven suite '<stage>' failed with status 1`）。
 
 在 `.github/workflows/main-ci-failure-issue.yml` 中，`Detect infrastructure-only failures` 步骤目前只用 `INFRA_FAILURE_SIGNATURES` 匹配 check-run 注释（外加一条 E2E 产物下载重试超时特判）。Maven 的错误输出不会进入注释，因此 `infra_only` 始终为 `false`，工作流会对一次瞬态网络抖动创建 bug/autofix issue，而不是走既有的一次性重跑路径。
 
@@ -44,7 +44,8 @@
 3. 对每个以该退出标记结尾的失败步骤分段：
    - 分段包含 `[INFO] BUILD FAILURE` 及其之前的 `[INFO] Scanning for projects...`，且该扫描标记及之后不再出现 `[INFO] BUILD SUCCESS`。
    - 在失败的本次 Maven 调用正文（`Scanning for projects...` 至 `BUILD FAILURE`）中，不得出现任何 `##[error]` 行，也不得出现瞬态传输错误与标准 Maven 页脚之外的 `[ERROR]` 行。
-   - 在 `[INFO] BUILD FAILURE` 至退出标记之间，Maven 摘要/页脚至少包含一条同时匹配 Maven 传输主语（`Could not transfer artifact`、`Could not transfer metadata` 或 `Transfer failed for http(s)://...`）与瞬态上游原因（`429`/`502`/`503`/`504`、`connect`/`connection`/`read`/`socket timed out`、`connection reset`、`premature end of ... message body`、`unexpected end of file from server` 或 `remote host closed connection`/`terminated the handshake`）的 `[ERROR]` 行，且不含非传输类 `[ERROR]` 行或 `MojoFailureException` 帮助链接。
+   - 在 `[INFO] BUILD FAILURE` 至退出标记之间，Maven 摘要/页脚至少包含一条同时匹配 Maven 传输主语（`Could not transfer artifact`、`Could not transfer metadata` 或 `Transfer failed for http(s)://...`）与瞬态上游原因（`429`/`502`/`503`/`504`、`connect`/`connection`/`read`/`socket timed out`、`connection reset`、`premature end of ... message body`、`unexpected end of file from server`、`failed to respond` 或 `remote host closed connection`/`terminated the handshake`）的 `[ERROR]` 行，且不含非传输类 `[ERROR]` 行或 `MojoFailureException` 帮助链接。
+   - Maven 3.9+（`sdk-java.yml` 固定为 `3.9.11`）会把一次解析失败拆成多行 `[ERROR]` 块，且首行不含传输主语，因此放行四种未闭合的包装行——`Failed to execute goal on project <m>: Could not resolve|collect dependencies for project <gav>`、`Plugin <gav> or one of its dependencies could not be resolved:`、`dependency: <gav> (<scope>)`、`Failed to read artifact descriptor for <gav>`。未闭合的包装行仍必须到达一条瞬态原因行；出现任何其他行都会结束该块并判定该段为拒绝，因此与 `503` 子项同块的确定性 `Could not find artifact` 子项、或 Surefire goal 包装行，仍然报告 `infra_only=false`。
    - 仅当步骤以与退出码一致的 `sdk-java.yml` `##[error]Maven suite '<stage>' failed with status <N>` 结尾时，才允许 Maven 页脚之后出现已知的缓存回写告警或锁等待状态行（绝不允许出现 `##[error]`、`[ERROR]` 或 `[INFO]` 行）。
 
 ## 风险与约束
@@ -55,6 +56,7 @@
 
 ## 验证计划与验收标准
 
-- `.github/scripts/ci/maven-transfer-failure.test.mjs` 单元测试覆盖 Maven 3.x/4.x/镜像/Wagon 瞬态错误格式、`sdk-java.yml` 延迟退出缓存回写尾部、分块 BOM、无时间戳多行 `with:` 输入、确定性 HTTP `401`/`403`/`404` 拒绝、编译/Surefire/混合 `-T 2` 拒绝、恢复后再失败场景以及 CLI 退出码契约。
-- `scripts/tests/main-ci-failure-issue-workflow.maven-infra.test.js` 工作流元测试直接执行 `Detect infrastructure-only failures` 的真实 bash 脚本，覆盖第 1 次与第 2 次尝试、混合运行、日志缺失、gate reporter 排除，以及 `INFRA_FAILURE_SIGNATURES` / `rerun_infra` 不变量。
+- `.github/scripts/ci/maven-transfer-failure.test.mjs` 单元测试覆盖 Maven 3.x/4.x/镜像/Wagon 瞬态错误格式、Maven 3.9+ 多行解析块（依赖 JAR、POM descriptor、插件解析、`-T 2` 重复块）及其未闭合包装行与混合 `404` 拒绝、`sdk-java.yml` 延迟退出缓存回写尾部、分块 BOM、无时间戳多行 `with:` 输入、确定性 HTTP `401`/`403`/`404` 拒绝、编译/Surefire/混合 `-T 2` 拒绝、恢复后再失败场景以及 CLI 退出码契约。
+- 同一套件把缓存回写白名单钉在 `.github/scripts/sdk-java-lock.sh` 实际输出的措辞上，因此改动该脚本文案会让 CI 变红，而不是让自托管分支上的分类静默失效。
+- `scripts/tests/main-ci-failure-issue-workflow.maven-infra.test.js` 工作流元测试直接执行 `Detect infrastructure-only failures` 的真实 bash 脚本，覆盖第 1 次尝试（单行与 Maven 3.9 多行）与第 2 次尝试、混合运行、日志缺失、gate reporter 排除，以及 `INFRA_FAILURE_SIGNATURES` / `rerun_infra` 不变量。
 - 既有的 `main-ci-failure-issue-workflow*.test.js` 套件、`check-workflow-size.sh`、`check-test-file-size.mjs` 以及基于真实历史 `SDK Java` job 日志的回放验证全部通过。

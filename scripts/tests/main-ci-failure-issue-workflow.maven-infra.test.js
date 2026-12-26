@@ -101,7 +101,9 @@ function mavenJobLog(
     '2026-12-23T20:31:11.5292802Z [INFO] Total time:  01:14 min',
     '2026-12-23T20:31:11.5293074Z [INFO] Finished at: 2026-12-24T04:31:11+08:00',
     '2026-12-23T20:31:11.5293451Z [INFO] ------------------------------------------------------------------------',
-    `2026-12-23T20:31:11.5303050Z ${errorLine}`,
+    ...(Array.isArray(errorLine) ? errorLine : [errorLine]).map(
+      (line) => `2026-12-23T20:31:11.5303050Z ${line}`,
+    ),
     '2026-12-23T20:31:11.5306897Z [ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.',
     '2026-12-23T20:31:11.5309412Z [ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/DependencyResolutionException',
   ];
@@ -139,6 +141,14 @@ describe('main-ci-failure-issue.yml Maven transfer infra detection', () => {
       const transientLog = mavenJobLog(
         '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not transfer artifact org.junit.jupiter:junit-jupiter:jar:5.11.4 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503) -> [Help 1]',
       );
+      // Maven 3.9 (pinned as 3.9.11 in sdk-java.yml) splits a resolution
+      // failure across several [ERROR] lines instead of one.
+      const multilineLog = mavenJobLog([
+        '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not resolve dependencies for project com.alibaba:qwen-code-sdk:jar:1.0.0',
+        '[ERROR] dependency: org.junit.jupiter:junit-jupiter:jar:5.11.4 (compile)',
+        '[ERROR] \tCould not transfer artifact org.junit.jupiter:junit-jupiter:jar:5.11.4 from/to pool-central-mirror (https://maven.aliyun.com/repository/public): status code: 503, reason phrase: Service Unavailable (503)',
+        '[ERROR] -> [Help 1]',
+      ]);
       const testFailureLog = mavenJobLog(
         '[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test (default-test) on project qwen-managed-agent-verification: There are test failures.',
       );
@@ -153,6 +163,23 @@ describe('main-ci-failure-issue.yml Maven transfer infra detection', () => {
       expect(classify([job1], genericAnnotations, { 1001: transientLog })).toBe(
         'infra_only=true',
       );
+
+      // Same verdict for the multi-line block the pinned Maven really emits.
+      expect(classify([job1], genericAnnotations, { 1001: multilineLog })).toBe(
+        'infra_only=true',
+      );
+
+      // A deterministic 404 sharing that block still files the issue.
+      expect(
+        classify([job1], genericAnnotations, {
+          1001: mavenJobLog([
+            '[ERROR] Failed to execute goal on project qwen-code-sdk: Could not resolve dependencies for project com.alibaba:qwen-code-sdk:jar:1.0.0',
+            '[ERROR] dependency: org.example:gone:jar:1.0.0 (compile)',
+            '[ERROR] \tCould not find artifact org.example:gone:jar:1.0.0 in pool-central-mirror (https://maven.aliyun.com/repository/public)',
+            '[ERROR] -> [Help 1]',
+          ]),
+        }),
+      ).toBe('infra_only=false');
 
       // Same failure on attempt 2 -> file issue (never infinite rerun loop).
       expect(

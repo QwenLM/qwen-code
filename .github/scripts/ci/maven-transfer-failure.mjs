@@ -32,13 +32,21 @@ const MAVEN_TRANSFER_SUBJECT =
   /^\[ERROR\] .*(?:Could not transfer (?:artifact|metadata)\b|Transfer failed for https?:\/\/\S+)/i;
 
 const TRANSIENT_TRANSFER_CAUSE =
-  /(?:status(?: code)?[: =]+(?:429|502|503|504)\b|Return code is:\s*(?:429|502|503|504)\b|Transfer failed for https?:\/\/\S+(?:\s*-\s*status code:|\s+)(?:429|502|503|504)\b|(?:connect(?:ion)?|read|socket) timed out\b|connection reset\b|premature end of (?:Content-Length|chunk)[^\n]*message body\b|unexpected end of file from server\b|remote host (?:closed connection|terminated the handshake)\b)/i;
+  /(?:status(?: code)?[: =]+(?:429|502|503|504)\b|Return code is:\s*(?:429|502|503|504)\b|Transfer failed for https?:\/\/\S+(?:\s*-\s*status code:|\s+)(?:429|502|503|504)\b|(?:connect(?:ion)?|read|socket) timed out\b|connection reset\b|premature end of (?:Content-Length|chunk)[^\n]*message body\b|unexpected end of file from server\b|failed to respond\b|remote host (?:closed connection|terminated the handshake)\b)/i;
 
 const MAVEN_SUMMARY_INFO =
   /^\[INFO\] (?:-+|Total time: .+|Finished at: .+|Final Memory: .+)$/;
 
 const MAVEN_FOOTER =
   /^\[ERROR\](?:\s*|\s*-> \[Help \d+\]| To see the full stack trace of the errors, re-run Maven with the -e switch\.| Re-run Maven using the -X switch to enable full debug logging\.| For more information about the errors and possible solutions, please read the following articles:| \[Help \d+\] https?:\/\/\S+\/(?:PluginResolutionException|DependencyResolutionException|ProjectBuildingException|UnresolvableModelException|PluginContainerException|PluginManagerException|MojoExecutionException)| After correcting the problems, you can resume the build with the command|\s+mvn <args> -rf :\S+)$/;
+
+// Maven 3.9+ splits a dependency or plugin resolution failure into a
+// multi-line [ERROR] block: a wrapper header, optional per-artifact item
+// labels, then the transfer cause on its own indented line. A wrapper carries
+// no verdict of its own, so it is only tolerated while still open — the block
+// must reach a transient cause line or the segment is rejected.
+const MAVEN_RESOLUTION_WRAPPER =
+  /^\[ERROR\] (?:Failed to execute goal on project \S+: Could not (?:resolve|collect) dependencies for project \S+|Plugin \S+ or one of its dependencies could not be resolved:|dependency: \S+(?: \([^)]*\))?|Failed to read artifact descriptor for \S+)$/;
 
 const WRITEBACK_LINE =
   /^(?:##\[warning\]|::warning::|Waiting for the sdk-java host lock as queue ticket |Promoted sdk-java host lock queue ticket |holder of .* at timeout:|\(no holder visible from this host\))|sdk-java-tests\.lock\b/;
@@ -108,14 +116,21 @@ function isTransientMavenSegment(segment) {
   }
 
   let sawTransferError = false;
+  let openWrapper = false;
   let cursor = 0;
-  while (cursor < mavenTailEnd && isMavenTailLine(tail[cursor])) {
-    if (isTransientTransferError(tail[cursor])) {
+  while (cursor < mavenTailEnd) {
+    const line = tail[cursor];
+    if (isTransientTransferError(line)) {
       sawTransferError = true;
+      openWrapper = false;
+    } else if (MAVEN_RESOLUTION_WRAPPER.test(line)) {
+      openWrapper = true;
+    } else if (openWrapper || !isMavenTailLine(line)) {
+      break;
     }
     cursor += 1;
   }
-  if (!sawTransferError) return false;
+  if (!sawTransferError || openWrapper) return false;
 
   if (cursor < mavenTailEnd) {
     if (!hasDeferredSuiteError) return false;
