@@ -11,6 +11,7 @@ import { convertToFunctionErrorResponse } from '@qwen-code/qwen-code-core/core/c
 import type { HostedHookSession } from './hosted-hook-session.js';
 import {
   HOSTED_TOOL_INPUT_ORDER,
+  hostedConfigScopedOwnerId,
   hostedHookOccurrenceId,
 } from './hosted-hook-session.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -139,6 +140,62 @@ it.each([
     expect(broker.execute).not.toHaveBeenCalled();
   },
 );
+
+it('runs no PermissionRequest Hook for a question that a permission rule denies', async () => {
+  const { create, seen } = durableHooks({
+    [HookEventName.PreToolUse]: () => undefined,
+    [HookEventName.PermissionRequest]: allowWith(),
+    [HookEventName.PostToolBatch]: () => undefined,
+  });
+  const hooks = create();
+  // Only a Session whose Hook owner outlives the activation offers questions.
+  Object.assign(hooks.broker, {
+    runtimeSessionId: hostedConfigScopedOwnerId(
+      session.authority.sessionHeader.sessionKey,
+      1,
+    ),
+  });
+  const permissionRules = { allow: [], ask: [], deny: ['ask_user_question'] };
+  turn = createTurn(false, { mode: 'yolo', permissionRules }, hooks);
+  const question = {
+    ...calls[0],
+    name: 'ask_user_question',
+    args: {
+      questions: [
+        {
+          question: 'Which target?',
+          header: 'Target',
+          options: [
+            { label: 'A', description: 'First target' },
+            { label: 'B', description: 'Second target' },
+          ],
+        },
+      ],
+    },
+  };
+  const responses = await turn.execute(
+    [question],
+    [
+      {
+        functionCall: {
+          id: question.callId,
+          name: question.name,
+          args: question.args,
+        },
+      },
+    ],
+    'model',
+    new AbortController().signal,
+  );
+  expect(responses[0].functionResponse?.response?.['error']).toContain(
+    'The Session permission rules denied this tool call',
+  );
+  expect(seen.map(({ event }) => event)).toEqual([
+    HookEventName.PreToolUse,
+    HookEventName.PostToolBatch,
+  ]);
+  expect(actionIds()).toEqual([]);
+});
 
 it('refuses a Hook replacement whose encoding exceeds the inline Session Store limit', async () => {
   const large = { ...editC, new_string: '"'.repeat(20_000) };

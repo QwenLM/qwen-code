@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { IRouter, RequestHandler } from 'express';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import {
   inboxAgentSettingsSchema,
   type InboxAgentSettings,
@@ -317,7 +318,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       const routes = routesFor(config);
       return config.fastModel
         ? resolveInboxFastModelId(routes, config.fastModel)
-        : routes[0]?.id;
+        : routes.find((route) => !isInboxHttpModelId(route.id))?.id;
     },
     onSettingsUpdated: () => {
       reconcileRestrictedAuthorization();
@@ -373,6 +374,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     result: (id, receipt) => adapters.result?.(id, receipt),
     targetCurrent: (...args) =>
       !closing() && adapters.targetCurrent?.(...args) === true,
+    readPreferences: learning.readPreferences,
     readActiveExperience: learning.readActiveExperience,
     onCaseOutcome: learning.recordOutcome,
   });

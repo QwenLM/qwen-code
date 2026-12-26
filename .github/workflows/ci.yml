@@ -2735,6 +2735,10 @@ jobs:
       - name: 'Run scripts/tests for a Java-only change'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.scripts_unit == 'true' }}"
         run: |-
+          # Core's runtime graph reaches @qwen-code/acp-protocol's compiled
+          # transcript entry; the spawned tsx runner resolves its dist export,
+          # so build that one workspace package before the suites import core.
+          npm run build --workspace=@qwen-code/acp-protocol
           mapfile -t suites < <(git grep -l -E 'managed-agent-server/|sdk-java/' -- 'scripts/tests/*.test.*')
           if [ "${#suites[@]}" -eq 0 ]; then
             echo '::error::Found no scripts/tests suite naming the Java trees.'
