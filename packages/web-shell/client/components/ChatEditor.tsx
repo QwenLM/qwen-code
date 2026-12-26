@@ -51,7 +51,7 @@ import {
 import { useModelHoverCard } from './ModelHoverCard';
 import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
 import { useMobileEditingFocus } from './use-mobile-editing-focus';
-import { useComposerEffort, type SelectionResult } from './use-composer-effort';
+import type { SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
   DaemonWorkflowMode,
