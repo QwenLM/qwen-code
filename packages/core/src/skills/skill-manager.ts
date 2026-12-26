@@ -747,6 +747,44 @@ export class SkillManager {
   }
 
   /**
+   * Arms directory watchers using the already-populated skills cache, then
+   * runs a single stat-reused reconciliation once watchers are ready so
+   * additions, edits, or deletions during the deferred window are not lost.
+   */
+  async armWatchersIfCached(): Promise<void> {
+    if (
+      this.watchStarted ||
+      !this.skillsCache ||
+      this.config.getBareMode() ||
+      this.config.isSafeMode() ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
+      return;
+    }
+    this.watchStarted = true;
+    const generation = ++this.watchGeneration;
+    await this.ensureUserSkillsDir();
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
+    const watcherReadies = [...this.watchers.values()]
+      .map((lease) => lease.ready)
+      .filter((p): p is Promise<void> => p !== undefined);
+    if (watcherReadies.length > 0) {
+      await Promise.all(watcherReadies);
+    }
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    await this.refreshCache({ reuseDiscovery: true });
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
+  }
+
+  /**
    * Stops watching skill directories for changes.
    */
   stopWatching(): void {
