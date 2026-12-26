@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { setLanguageAsync, t } from './index.js';
+import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { localizeToolDisplayName, setLanguageAsync, t } from './index.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
 import { MUST_TRANSLATE_KEYS } from '@qwen-code/serve/support/i18n/mustTranslateKeys.js';
 import type { TranslationDict } from './translationDict.js';
@@ -257,7 +258,7 @@ describe('must-translate locale coverage', () => {
   );
 
   it.each(NON_ENGLISH_LANGUAGES)(
-    'translates all AskUserQuestion recommended and shortcut hint keys in %s',
+    'translates the AskUserQuestion tool name, recommendation and shortcut hints in %s',
     async (language) => {
       const askUserKeys = [
         '(Recommended)',
@@ -269,6 +270,12 @@ describe('must-translate locale coverage', () => {
       ] as const;
 
       await setLanguageAsync(language.code);
+      const name = ToolDisplayNames.ASK_USER_QUESTION;
+      const badge = localizeToolDisplayName(name).trim();
+      expect(badge).not.toBe('');
+      expect(badge).not.toBe(name);
+      expect(badge).not.toBe(`toolDisplayName.${name}`);
+
       for (const key of askUserKeys) {
         expect(t(key)).not.toBe(key);
       }
