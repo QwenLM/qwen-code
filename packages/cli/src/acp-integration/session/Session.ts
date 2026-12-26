@@ -13097,7 +13097,7 @@ export class Session implements SessionContext {
     const appliesSessionDefault =
       hasSessionSelection &&
       selection === REASONING_EFFORT_DEFAULT &&
-      !policy.systemDisabled;
+      !policy.keepOff;
     if (hasSessionSelection && !supported && !appliesSessionDefault) {
       this.effortPersistence.selected = undefined;
       if (hasWorkspacePreference) return;

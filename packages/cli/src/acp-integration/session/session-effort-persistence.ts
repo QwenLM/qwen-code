@@ -239,12 +239,17 @@ export class SessionEffortPersistence {
     if (routeChanged && this.config.usesWorkspaceModelPreferences?.()) {
       this.selection = undefined;
     }
+    const recordedBefore = this.recorded;
     if (this.selection !== undefined || options.forceReconcile) {
       this.reconcile(this.config.getModel(), {
         persist: options.persist ?? false,
       });
     }
-    if (!options.recordOnlyOnRouteChange || routeChanged) {
+    if (
+      !options.recordOnlyOnRouteChange ||
+      routeChanged ||
+      this.recorded !== recordedBefore
+    ) {
       await this.recordCurrentModel();
     }
   }

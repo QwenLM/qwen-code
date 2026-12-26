@@ -515,4 +515,75 @@ describe('daemon session effort', () => {
 
     expect(live.extra_body).toEqual({ enable_thinking: false, seed: 9 });
   });
+
+  it('keeps thinking off on /clear when the model has thinking disabled', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    const model = 'generic-openai-model';
+    setTestModel(model);
+    const live = {
+      model,
+      authType: AuthType.USE_OPENAI,
+      reasoning: false as const,
+    };
+    const rebuildable = { ...live };
+    Object.assign(mockConfig, {
+      getContentGeneratorConfig: () => live,
+      getModelsConfig: () => ({ getGenerationConfig: () => rebuildable }),
+      getResolvedModelConfig: vi.fn(() => undefined),
+    });
+    mockSettings.merged.model = { reasoningEffort: 'high' };
+    await session.setSessionReasoningSelection('high');
+    vi.mocked(handleSlashCommand).mockImplementationOnce(
+      async (_query, _abort, _config, _settings, hooks) => {
+        vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+        hooks?.startNewSession?.('new-session-id');
+        return { type: 'message', messageType: 'info', content: 'Cleared.' };
+      },
+    );
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: '/clear' }],
+    });
+
+    expect(live.reasoning).toBe(false);
+    expect(rebuildable.reasoning).toBe(false);
+  });
+
+  it('clears the recorded effort when a route-preserving reload drops the selection', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    setTestModel('model-a');
+    const live = {
+      model: 'model-a',
+      authType: AuthType.USE_OPENAI,
+      reasoning: { effort: 'max' as const },
+    };
+    Object.assign(mockConfig, {
+      getContentGeneratorConfig: () => live,
+      getModelsConfig: () => ({ getGenerationConfig: () => live }),
+      usesWorkspaceModelPreferences: vi.fn().mockReturnValue(true),
+      getModelPreferenceKey: vi.fn(() => 'openai/model-a'),
+      getResolvedModelConfig: vi.fn(() => ({
+        generationConfig: { reasoning: undefined },
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            efforts: ['low'],
+            defaultEffort: 'low',
+            disableField: 'reasoning_effort',
+          },
+        },
+      })),
+    });
+    mockSettings.merged.model = {};
+    await session.setSessionReasoningSelection('max');
+    mockChatRecordingService.recordSessionModel.mockClear();
+
+    await session.reloadReasoningForModelChange('openai/model-a');
+
+    expect(session.getSessionReasoningSelection()).toBeUndefined();
+    expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
+      expect.not.objectContaining({ reasoningEffort: 'max' }),
+    );
+  });
 });

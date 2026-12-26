@@ -2160,5 +2160,20 @@ describe('external reasoning controls', () => {
       true,
     );
     expect(generation.reasoning).toBeUndefined();
+
+    generation.reasoning = { effort: 'high' };
+    const legacySettings = {
+      ...settings(false),
+      merged: {
+        model: {
+          reasoningEffort: 'high',
+          generationConfig: { reasoning: undefined },
+        },
+      },
+    } as unknown as LoadedSettings;
+    expect(
+      restoreFixedReasoningSelection(config, legacySettings, undefined),
+    ).toBe(true);
+    expect(generation.reasoning).toBe(false);
   });
 });
