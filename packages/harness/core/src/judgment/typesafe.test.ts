@@ -42,9 +42,10 @@ describe('TypeSafe judgment', () => {
         response.end(JSON.stringify(result));
       },
       async (baseUrl) => {
-        const actual = await new TypeSafeJudge({ ...settings, baseUrl }, customProviderRequest).judge(
-          request,
-        );
+        const actual = await new TypeSafeJudge(
+          { ...settings, baseUrl },
+          customProviderRequest,
+        ).judge(request);
         expect(actual.answers.ok.noul).toBe(0.9);
       },
     );
@@ -79,9 +80,44 @@ describe('TypeSafe judgment', () => {
       model: 'jev-version',
       answers: result.answers,
       requestId: expect.any(String),
+      requestIdIsLocal: true,
       usage: { inputTokens: 10, outputTokens: 2 },
     });
   });
+  it.each(['test-key', 'vendor/test-key-model'])(
+    'does not retain credentials in successful model metadata: %s',
+    async (model) => {
+      const transport = send().mockResolvedValue(
+        Response.json({ ...result, model }),
+      );
+      const actual = await new TypeSafeJudge(settings, transport).judge(
+        request,
+      );
+      expect(actual.model).toBe(settings.model);
+      expect(actual.answers).toEqual(result.answers);
+      expect(actual.usage).toEqual({ inputTokens: 10, outputTokens: 2 });
+      expect(transport).toHaveBeenCalledOnce();
+    },
+  );
+  it.each(['test-key', 'vendor/test-key-model'])(
+    'does not retain credentials in failed model metadata: %s',
+    async (model) => {
+      const transport = send().mockResolvedValue(
+        Response.json({ ...result, model, answers: {} }),
+      );
+      const error = await new TypeSafeJudge(settings, transport)
+        .judge(request)
+        .catch((failure) => failure);
+      expect(error).toMatchObject({
+        judgmentParseError: true,
+        usage: { inputTokens: 10, outputTokens: 2 },
+        requestIdIsLocal: true,
+      });
+      expect(error.reportedModel).toBeUndefined();
+      expect(error.message).not.toContain(settings.apiKey);
+      expect(transport).toHaveBeenCalledOnce();
+    },
+  );
   it('recognizes the real TypeSafe token-limit error without retrying', async () => {
     const transport = send().mockResolvedValue(
       Response.json(
@@ -123,6 +159,22 @@ describe('TypeSafe judgment', () => {
     ).rejects.toThrow('503');
     expect(transport).toHaveBeenCalledTimes(3);
   });
+  it('honors hybrid attempt and timeout limits without changing shadow mode', async () => {
+    const transport = send().mockResolvedValue(
+      new Response('', { status: 503 }),
+    );
+    await expect(
+      new TypeSafeJudge(settings, transport).judge(request, {
+        singleAttempt: true,
+        requestTimeoutMs: 5000,
+      }),
+    ).rejects.toThrow('503');
+    expect(transport).toHaveBeenCalledOnce();
+    expect(transport.mock.calls[0][2]).toMatchObject({
+      singleAttempt: true,
+      requestTimeoutMs: 5000,
+    });
+  });
   it('uses one request without endpoint observation in side-effect-free mode', async () => {
     const transport = send().mockResolvedValue(
       new Response('', { status: 503 }),
@@ -135,6 +187,7 @@ describe('TypeSafe judgment', () => {
     expect(error).toMatchObject({
       message: 'TypeSafe judgment request failed (HTTP 503)',
       requestId: expect.any(String),
+      requestIdIsLocal: true,
       httpStatus: 503,
     });
     expect(transport).toHaveBeenCalledOnce();
@@ -169,7 +222,10 @@ describe('TypeSafe judgment', () => {
     const error = await new TypeSafeJudge(settings, transport)
       .judge(request)
       .catch((failure) => failure);
-    expect(error).toMatchObject({ requestId: expect.any(String) });
+    expect(error).toMatchObject({
+      requestId: expect.any(String),
+      requestIdIsLocal: true,
+    });
     expect(transport).toHaveBeenCalledOnce();
   });
   it('accepts a fractional native score', async () => {

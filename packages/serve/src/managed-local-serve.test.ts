@@ -66,6 +66,9 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  readManagedLocalStateFile: vi.fn(async () => undefined),
+  resolveManagedLocalStateDirectory: (directory?: string) =>
+    directory ?? '/tmp/managed-local-default',
   resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
 }));
 vi.mock('./managed-local-web.js', () => ({
@@ -150,6 +153,7 @@ describe('Managed local service environment', () => {
       'qwen.managed-agent.harness.approval-mode': 'default',
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
+      'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
       'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
@@ -459,6 +463,9 @@ describe('Managed local startup supervision', () => {
             path.delimiter,
           ),
         ).toContain(directory);
+        expect(
+          harnessSpawnOptions?.env?.['QWEN_MANAGED_LOCAL_TELEMETRY_DIR'],
+        ).toBe(path.join(directory, 'telemetry', 'sessions'));
         expect(mocks.startWeb).toHaveBeenCalledWith(
           expect.objectContaining({
             workspace: process.cwd(),
@@ -666,10 +673,7 @@ describe('Managed local startup supervision', () => {
       mocks.openState.mockResolvedValue({
         state,
         directory,
-        storageBackup: {
-          backupCreated: false,
-          prunedBackups: [],
-        },
+        storageBackup: { backupCreated: false, prunedBackups: [] },
         markStartupReady,
         release,
       });
@@ -1328,10 +1332,7 @@ describe('Managed local startup supervision', () => {
         managedLocalWeb: {
           javaUrl: 'http://127.0.0.1:5011',
           dataDirectory: directory,
-          localOps: {
-            javaPid: 334_568,
-            harnessPid: 334_567,
-          },
+          localOps: { javaPid: 334_568, harnessPid: 334_567 },
         },
       });
       const stdoutLines = mocks.stdout.mock.calls.flat().join('\n');

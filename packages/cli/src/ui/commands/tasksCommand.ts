@@ -12,6 +12,11 @@ import type {
 import { buildBackgroundEntryLabel } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
 import type { SlashCommand } from './types.js';
 import { CommandKind } from './types.js';
+import {
+  videoDiagnostic,
+  videoOperationLabel,
+  videoOutputLabel,
+} from '../utils/video-task-labels.js';
 import { t } from '../../i18n/index.js';
 import { formatDuration } from '../utils/formatters.js';
 import { stripUnsafeCharacters } from '../utils/textUtils.js';
@@ -167,7 +172,7 @@ export const tasksCommand: SlashCommand = {
   // interactive-mode hint at the top of the output for the soft redirect.
   supportedModes: ['interactive', 'non_interactive', 'acp'] as const,
   canRunDuringStreaming: true,
-  action: async (context) => {
+  action: async (context, args) => {
     const { config } = context.services;
     if (!config) {
       return {
@@ -177,6 +182,36 @@ export const tasksCommand: SlashCommand = {
       };
     }
 
+    const manager = config.getVideoTaskManager?.();
+    const videos = manager?.list() ?? [];
+    const retry = /^retry\s+(\S+)$/.exec(args?.trim() ?? '');
+    if (retry) {
+      const task = videos.find((item) => item.taskId === retry[1]);
+      try {
+        if (
+          !task?.canRetry ||
+          !manager ||
+          !(await manager.retryDownload(task.taskId))
+        ) {
+          return {
+            type: 'message',
+            messageType: 'error',
+            content: t('No failed video download to retry.'),
+          };
+        }
+        return {
+          type: 'message',
+          messageType: 'info',
+          content: t('Video download retry started.'),
+        };
+      } catch {
+        return {
+          type: 'message',
+          messageType: 'error',
+          content: t('Could not retry the video download.'),
+        };
+      }
+    }
     // Each registry already tags entries with `kind`, so no per-entry
     // mapping is needed here — just spread into a single sorted list.
     const agentEntries: AgentTask[] = [
@@ -194,11 +229,11 @@ export const tasksCommand: SlashCommand = {
       ...monitorEntries,
     ].sort((a, b) => a.startTime - b.startTime);
 
-    if (entries.length === 0) {
+    if (entries.length === 0 && !videos.length) {
       return {
         type: 'message' as const,
         messageType: 'info' as const,
-        content: 'No background tasks.',
+        content: t('No background tasks.'),
       };
     }
 
@@ -221,7 +256,12 @@ export const tasksCommand: SlashCommand = {
         '',
       );
     }
-    lines.push(`Background tasks (${entries.length} total)`, '');
+    lines.push(
+      t('Background tasks ({{count}} total)', {
+        count: String(entries.length + videos.length),
+      }),
+      '',
+    );
     for (const entry of entries) {
       const endTime = entry.endTime ?? now;
       const runtime = formatDuration(endTime - entry.startTime, {
@@ -239,6 +279,22 @@ export const tasksCommand: SlashCommand = {
       if (outputPath) {
         lines.push(`            output: ${outputPath}`);
       }
+    }
+
+    for (const task of videos) {
+      const elapsed = task.active
+        ? '  ' +
+          formatDuration(now - task.createdAt, { hideTrailingZeros: true })
+        : '';
+      lines.push(
+        `[${task.taskId}] ${t(task.phase)}${elapsed}  ${t('video')} (${videoOperationLabel(task.operation)})`,
+      );
+      if (task.error) lines.push('  ' + videoDiagnostic(task.error));
+      for (const output of task.outputs)
+        lines.push(
+          `  ${videoOutputLabel(output.role)}: ${output.workspacePath ?? t(output.state)}`,
+        );
+      if (task.canRetry) lines.push(`  /tasks retry ${task.taskId}`);
     }
 
     // Defense in depth: registry entries carry user-supplied / process-

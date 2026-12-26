@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sanitizeTerminalText } from '../../ui/utils/textUtils.js';
 import type { Config, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import type { CLIAssistantMessage, CLIMessage } from '../types.js';
 import {
@@ -122,6 +123,10 @@ export class JsonOutputAdapter
 
     if (this.config.getOutputFormat() === 'text') {
       if (resultMessage.is_error) {
+        if (options.partialText)
+          process.stdout.write(
+            sanitizeTerminalText(options.partialText) + '\n',
+          );
         process.stderr.write(`${resultMessage.error?.message || ''}\n`);
       } else {
         process.stdout.write(`${resultMessage.result}\n`);

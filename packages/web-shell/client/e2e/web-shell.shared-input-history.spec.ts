@@ -111,6 +111,10 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
   browser,
   baseURL,
 }) => {
+  test.skip(
+    process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+    'Mock ACP child omits forwarded methods; covered in dev-mode E2E',
+  );
   const client = await DaemonSessionClient.createOrAttach(
     new DaemonClient({ baseUrl: daemon.base, token }),
     { workspaceCwd: workspace },
@@ -215,7 +219,7 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
   }
 });
 
-test('ranks frequent prompts, syncs pin/delete across devices, and supports one-tap send @smoke', async ({
+test('ranks frequent prompts, syncs pin/delete across devices, and supports one-tap send', async ({
   browser,
   baseURL,
 }) => {
@@ -428,7 +432,7 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
   }
 });
 
-test('keeps usage counts for a prompt named __proto__ across a real page reload @smoke', async ({
+test('keeps usage counts for a prompt named __proto__ across a real page reload', async ({
   browser,
   baseURL,
 }) => {

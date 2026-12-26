@@ -36,6 +36,12 @@ public class SessionRecoveryService {
     private final HarnessConnector harness;
     private final SessionRecoveryRepository recovery;
     private final ManagedSessionStore journals;
+    private ExternalOwnerRecoveryService externalOwnerRecovery;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setExternalOwnerRecovery(ExternalOwnerRecoveryService externalOwnerRecovery) {
+        this.externalOwnerRecovery = externalOwnerRecovery;
+    }
 
     public SessionRecoveryService(ManagedAgentService sessions, SessionQueryStore store,
             HarnessCoordinator coordinator, HarnessConnector harness, SessionRecoveryRepository recovery, ManagedSessionStore journals) {
@@ -49,12 +55,26 @@ public class SessionRecoveryService {
 
     public SessionRecovery query(String tenantId, String actorId, String sessionId) {
         SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
-        return inspect(session, actorId, true);
+        return attachExternalOwnerRecovery(inspect(session, actorId, true), session, actorId);
     }
 
     SessionRecovery projection(SessionRecord session, String actorId) {
-        SessionRecovery recovery = inspect(session, actorId, true);
+        SessionRecovery recovery = attachExternalOwnerRecovery(inspect(session, actorId, true), session, actorId);
         return "turn_active".equals(recovery.reasonCode()) ? null : recovery;
+    }
+
+    private SessionRecovery attachExternalOwnerRecovery(SessionRecovery base,
+            SessionRecord session, String actorId) {
+        if (base == null || externalOwnerRecovery == null
+                || !externalOwnerRecovery.isConfirmReattachAvailable(session, actorId)) {
+            return base;
+        }
+        SessionRecoveryActions actions = base.actions();
+        return new SessionRecovery(base.state(), base.reasonCode(), base.turnId(),
+                base.nextTurnAllowed(),
+                new SessionRecoveryActions(actions.recheck(), actions.cancel(),
+                        actions.continueInNewSession(), Boolean.TRUE),
+                base.nextRecheckAt());
     }
 
     public SessionRecovery recheck(String tenantId, String actorId,
@@ -139,7 +159,7 @@ public class SessionRecoveryService {
             throw new ManagedAgentException(409,
                     "recovery_target_changed", "The Session's recovery Turn has changed.");
         }
-        return recovery;
+        return attachExternalOwnerRecovery(recovery, current, actorId);
     }
 
     private SessionRecovery inspect(SessionRecord session, String actorId, boolean publicView) {
@@ -338,6 +358,7 @@ public class SessionRecoveryService {
     private static boolean recheckIntent(TurnRecord turn) {
         return turn != null && ACTIVE.contains(turn.status())
                 && ("CANCELLING".equals(turn.status())
+                        || TurnExecutionStore.HARNESS_RECOVERY_BLOCKED.equals(turn.errorCode())
                         || TurnExecutionStore.RUNTIME_RECOVERY_BLOCKED.equals(turn.errorCode()));
     }
 

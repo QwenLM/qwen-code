@@ -412,6 +412,41 @@ export default tseslint.config(
     },
   },
   {
+    // The protocol package must stay usable without the old core, and in a
+    // browser. The hoisted node_modules resolves every workspace package, so an
+    // import the manifest does not declare would still work here.
+    files: ['packages/acp-protocol/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: String.raw`^(?!\.{1,2}/|@agentclientprotocol/sdk$)`,
+              message:
+                'acp-protocol may import only its own modules and types from @agentclientprotocol/sdk.',
+            },
+            {
+              regex: '^@agentclientprotocol/sdk$',
+              allowTypeImports: true,
+              message:
+                'acp-protocol may import only types from @agentclientprotocol/sdk.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        ...generalRestrictedSyntaxSelectors,
+        {
+          selector: 'ImportExpression, TSImportType',
+          message: 'Use a static import, which the rule above can check.',
+        },
+      ],
+    },
+  },
+  {
     // no-restricted-imports only sees static import/export declarations, so a
     // dynamic `await import('../serve/...')` would slip past the #8084 guard
     // above. Kept after the general TS block because flat config applies only
@@ -541,6 +576,7 @@ export default tseslint.config(
       'packages/cli/src/**/*.ts',
       'packages/serve/src/**/*.ts',
       'packages/settings/src/**/*.ts',
+      'packages/acp-protocol/src/**/*.ts',
     ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,
@@ -596,6 +632,8 @@ export default tseslint.config(
       'packages/*/scripts/**/*.mjs',
       'packages/*/build.mjs',
       'packages/managed-agent-server/verification/src/test/resources/**/*.mjs',
+      // The example E2E suite's harness scripts also run directly with `node`.
+      'packages/managed-agent-server/verification/example-e2e/**/*.mjs',
       // The same CSI fixtures cold-archived under sdk-java keep the node globals.
       'packages/sdk-java/managed-kubernetes-archive/verification/src/test/resources/**/*.mjs',
       // Cold-archived Kubernetes deployment scripts and their tests (#17427).

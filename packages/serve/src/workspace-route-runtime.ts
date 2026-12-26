@@ -72,6 +72,11 @@ async function isGitInfrastructureFault(
 export interface WorkspaceRouteContext {
   readonly runtime: WorkspaceRuntime;
   readonly routePrefix: string;
+  readonly fileScope?: {
+    cwd: string;
+    factory: WorkspaceRuntime['routeFileSystemFactory'];
+    assertCurrent: (resolved?: string) => void;
+  };
 }
 
 export function resolveWorkspaceEntryFromParam(
@@ -868,8 +873,10 @@ async function isLinkedWorktreeOrUnknown(cwd: string): Promise<boolean> {
 export async function resolveSessionManagedGitCwd(
   req: Request,
   runtime: WorkspaceRuntime,
+  requireWorktreeRoot = false,
 ): Promise<string | null> {
   const rawCwd = req.query['cwd'];
+  if (requireWorktreeRoot && !rawCwd) return null;
   if (rawCwd === undefined) return runtime.workspaceCwd;
   if (typeof rawCwd !== 'string' || rawCwd.length === 0) return null;
 
@@ -882,6 +889,13 @@ export async function resolveSessionManagedGitCwd(
     return null;
   }
 
+  // The Git UI accepts plain subdirectories too; a Files root must instead
+  // pass every ownership check below, never the ordinary-directory branches.
+  if (
+    requireWorktreeRoot &&
+    (requested === workspace || requested !== rawCwd || !req.query['sessionId'])
+  )
+    return null;
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
@@ -896,6 +910,7 @@ export async function resolveSessionManagedGitCwd(
     if (
       typeof stderr === 'string' &&
       /not a git repository/i.test(stderr) &&
+      !requireWorktreeRoot &&
       isWithinRoot(requested, workspace) &&
       !(await isLinkedWorktreeOrUnknown(requested))
     ) {
@@ -906,8 +921,9 @@ export async function resolveSessionManagedGitCwd(
   const repoTop = await fsPromises.realpath(stdout.trim()).catch(() => null);
   if (repoTop === null) return null;
   if (requested === workspace) return requested;
-  const parsedWorktreeRoot =
-    tryReadRuntimeWorktreeRoot(runtime) ?? parseWorktreeRoot(undefined);
+  const configuredRoot = tryReadRuntimeWorktreeRoot(runtime);
+  if (requireWorktreeRoot && !configuredRoot) return null;
+  const parsedWorktreeRoot = configuredRoot ?? parseWorktreeRoot(undefined);
   const candidateManagedRoot = path.join(
     repoTop,
     ...parsedWorktreeRoot.segments,
@@ -923,6 +939,7 @@ export async function resolveSessionManagedGitCwd(
   );
   const managedRoot: string | null = contained ? candidateManagedRoot : null;
   if (
+    !requireWorktreeRoot &&
     isWithinRoot(requested, workspace) &&
     (managedRoot === null || !isWithinRoot(requested, managedRoot))
   ) {
@@ -985,6 +1002,8 @@ export async function resolveSessionManagedGitCwd(
     }
     const worktreeRoot = await fsPromises.realpath(snapshot.worktree.path);
     if (
+      (requireWorktreeRoot &&
+        (worktreeRoot !== requested || snapshot.effectiveCwd !== requested)) ||
       path.dirname(worktreeRoot) !== managedRoot ||
       !isWithinRoot(requested, worktreeRoot)
     ) {
@@ -1008,6 +1027,19 @@ export async function resolveSessionManagedGitCwd(
       !sidecar ||
       typeof sidecar !== 'object' ||
       Array.isArray(sidecar) ||
+      (requireWorktreeRoot &&
+        ('worktreeRemoved' in sidecar ||
+          'supersededBy' in sidecar ||
+          ('workspaceCwd' in sidecar
+            ? sidecar.workspaceCwd
+            : (sidecar as Record<string, unknown>)['originalCwd']) !==
+            runtime.workspaceCwd ||
+          !('slug' in sidecar) ||
+          sidecar.slug !== snapshot.worktree.slug ||
+          sidecar.slug !== path.basename(worktreeRoot) ||
+          !(
+            await fsPromises.lstat(path.join(worktreeRoot, '.git'))
+          ).isFile())) ||
       typeof (sidecar as Record<string, unknown>)['worktreePath'] !==
         'string' ||
       (await fsPromises.realpath(
@@ -1122,9 +1154,9 @@ export function createDaemonTelemetryWorkspaceResolver(
   primaryBoundWorkspace: string,
 ): (req: Request) => string | undefined {
   return (req) => {
-    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
+    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/i);
     const singularCatalogMatch = req.path.match(
-      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
+      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/i,
     );
     const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
     if (rawSelector) {

@@ -132,10 +132,12 @@ export interface WorkspaceGenerationGuard {
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
+  onClose?(listener: () => void): () => void;
 }
 
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
+  const listeners = new Set<() => void>();
   return {
     id: randomUUID(),
     get closed() {
@@ -145,7 +147,26 @@ export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
       if (closed) throw new WorkspaceGenerationClosedError();
     },
     close() {
+      if (closed) return;
       closed = true;
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch {
+          // Guard listeners must not interrupt workspace teardown.
+        }
+      }
+      listeners.clear();
+    },
+    onClose(listener) {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
@@ -244,6 +265,14 @@ export interface WorkspaceRegistry {
   cancelDrain(runtime: WorkspaceRuntime): void;
   commitDrain(runtime: WorkspaceRuntime): void;
   completeDrain(runtime: WorkspaceRuntime): void;
+  /**
+   * Subscribe to newly activated non-internal workspace runtimes (both newly
+   * added workspaces and replacement activations such as trust reconfiguration).
+   * Returns an unsubscribe function.
+   */
+  onRuntimeActivated?(
+    listener: (entry: WorkspaceEntry, runtime: WorkspaceRuntime) => void,
+  ): () => void;
 }
 
 export interface WorkspaceRegistryOptions {
@@ -364,6 +393,22 @@ export function createWorkspaceRegistry(
 
   const byCwd = new Map<string, WorkspaceEntry>();
   const byId = new Map<string, WorkspaceEntry>();
+  const runtimeActivatedListeners = new Set<
+    (entry: WorkspaceEntry, runtime: WorkspaceRuntime) => void
+  >();
+  const notifyRuntimeActivated = (
+    entry: WorkspaceEntry,
+    runtime: WorkspaceRuntime,
+  ): void => {
+    if (entry.internal || entry.state !== 'active') return;
+    for (const listener of [...runtimeActivatedListeners]) {
+      try {
+        listener(entry, runtime);
+      } catch {
+        // Lifecycle observers are best-effort and must not block activation.
+      }
+    }
+  };
   const createEntry = (
     runtime: WorkspaceRuntime,
     generationId: number,
@@ -590,6 +635,7 @@ export function createWorkspaceRegistry(
       entry.appliedRevision = policyRevision;
       entry.state = 'active';
       delete entry.applyError;
+      notifyRuntimeActivated(entry, runtime);
       revision += 1;
       return generation;
     },
@@ -670,6 +716,7 @@ export function createWorkspaceRegistry(
       byId.set(runtime.workspaceId, entry);
       entries.push(entry);
       revision += 1;
+      notifyRuntimeActivated(entry, runtime);
     },
     beginDrain: (runtime) => {
       const entry = entryForRuntime(runtime);
@@ -751,6 +798,12 @@ export function createWorkspaceRegistry(
       return options.scanUnindexedOwners !== false
         ? scanLiveOwners(sessionId)
         : { kind: 'not_found' };
+    },
+    onRuntimeActivated: (listener) => {
+      runtimeActivatedListeners.add(listener);
+      return () => {
+        runtimeActivatedListeners.delete(listener);
+      };
     },
   };
 }

@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -50,6 +51,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -100,7 +102,12 @@ public final class LocalProcessRuntimeProvisioner
     private final boolean trustedRebootRecovery;
     private String managedExtensionCacheDirectory;
     private String managedExtensionCgroupRoot;
-    private final ExecutorService executor = pool("runtime-provisioner-", MAXIMUM_OPERATIONS);
+    private static final long QUEUE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
+    private final ThreadPoolExecutor executor = new ThreadPoolExecutor(MAXIMUM_OPERATIONS, MAXIMUM_OPERATIONS,
+            60, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_OPERATIONS),
+            Thread.ofPlatform().daemon().name("runtime-provisioner-", 0).factory());
+    private final ScheduledThreadPoolExecutor expiry = new ScheduledThreadPoolExecutor(1,
+            Thread.ofPlatform().daemon().name("runtime-admission-", 0).factory());
     private final ExecutorService probes = pool("runtime-probe-", MAXIMUM_PROBES);
     private final ExecutorService readers = pool("runtime-ready-", MAXIMUM_READERS);
     private final ExecutorService stops = pool("runtime-stop-", MAXIMUM_STOPS);
@@ -144,7 +151,64 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     private <T> CompletionStage<T> submit(Supplier<T> operation) {
-        return submit(executor, operation);
+        var task = new Startup<>(tracer.wrap(operation));
+        try {
+            executor.execute(task);
+        } catch (RejectedExecutionException rejected) {
+            if (terminated) {
+                // Keep the closed guard's refusal for callers racing close().
+                return CompletableFuture.failedFuture(failed(
+                        "Managed Runtime provisioner is closed."));
+            }
+            return CompletableFuture.failedFuture(capacity(
+                    "Managed Runtime provisioner is at capacity or closed.", rejected));
+        }
+        if (executor.getQueue().contains(task)) {
+            try {
+                var timeout = expiry.schedule(() -> {
+                    // Only the owner of a still-queued task can report pre-start refusal.
+                    if (executor.remove(task)) {
+                        task.refuse();
+                    }
+                }, task.deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+                task.result.whenComplete((value, error) -> {
+                    timeout.cancel(false);
+                    if (error != null) {
+                        executor.remove(task);
+                    }
+                });
+            } catch (RejectedExecutionException closed) {
+                // close drains the startup queue before shutting down expiry.
+            }
+        }
+        return task.result;
+    }
+
+    private final class Startup<T> implements Runnable {
+        private final long deadline = System.nanoTime() + QUEUE_WAIT_NANOS;
+        private final CompletableFuture<T> result = new CompletableFuture<>();
+        private final Supplier<T> operation;
+
+        Startup(Supplier<T> operation) {
+            this.operation = operation;
+        }
+
+        @Override
+        public void run() {
+            if (executor.isShutdown() || deadline - System.nanoTime() <= 0) {
+                refuse();
+            } else {
+                result.completeAsync(operation, Runnable::run);
+            }
+        }
+
+        void refuse() {
+            // Completing a stage runs dependent callbacks inline, including Broker JDBC work.
+            // Keep that work off both the expiry timer and the queue-draining close thread.
+            Thread.ofVirtual().name("runtime-startup-refusal").start(() -> result.completeExceptionally(
+                    capacity("Managed Runtime provisioner is at capacity or closed.",
+                            new RejectedExecutionException("Local Runtime startup expired or closed"))));
+        }
     }
 
     private <T> CompletionStage<T> submitProbe(Supplier<T> operation) {
@@ -210,6 +274,8 @@ public final class LocalProcessRuntimeProvisioner
             throw new IllegalArgumentException(
                     "worker command, directory, and transport are required");
         }
+        executor.allowCoreThreadTimeOut(true);
+        expiry.setRemoveOnCancelPolicy(true);
         this.command = List.copyOf(command);
         this.workingDirectory = workingDirectory;
         this.transport = transport;
@@ -690,11 +756,25 @@ public final class LocalProcessRuntimeProvisioner
         }
     }
 
+    private static void refuseQueued(List<Runnable> pending) {
+        for (Runnable task : pending) {
+            if (task instanceof Startup<?> startup) {
+                startup.refuse();
+            }
+        }
+    }
+
     @Override
     public void close() {
+        executor.shutdown();
+        List<Runnable> queued = new ArrayList<>();
+        executor.getQueue().drainTo(queued);
+        refuseQueued(queued);
         if (store == null) {
             terminateAll();
         }
+        refuseQueued(executor.shutdownNow());
+        expiry.shutdown();
         LocalWarmWorkerPool pool;
         lifecycle.lock();
         try {
@@ -714,7 +794,6 @@ public final class LocalProcessRuntimeProvisioner
         } finally {
             lifecycle.unlock();
         }
-        executor.shutdownNow();
         probes.shutdownNow();
         readers.shutdownNow();
         stops.shutdownNow();

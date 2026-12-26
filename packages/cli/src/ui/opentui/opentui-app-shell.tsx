@@ -42,6 +42,7 @@ import {
   type RefObject,
 } from 'react';
 import type { Config, Logger } from '@qwen-code/qwen-code-core';
+import { createCliVideoHost } from '../hooks/video-task-host.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
@@ -414,6 +415,19 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
       }
     },
     [onTranscriptEvent],
+  );
+  useEffect(
+    () =>
+      config.getVideoTaskManager?.().setHost(
+        createCliVideoHost(config, (recordedVideoTaskId, message) => {
+          addInfoItem({ type: MessageType.INFO, text: message });
+          onSubmitPrompt?.(message, undefined, {
+            invocationEchoed: true,
+            recordedVideoTaskId,
+          });
+        }),
+      ),
+    [config, addInfoItem, onSubmitPrompt],
   );
   const adoptApprovalMode = useCallback(
     (next: ApprovalMode) => {

@@ -91,9 +91,10 @@ import {
   DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
+  prepareSubSessionPolicy,
+  readCallerReasoningEffort,
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
-  resolveSessionModelPolicy,
 } from './session-model-policy.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
@@ -101,6 +102,7 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
+  type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -129,6 +131,7 @@ import {
   normalizeSessionIdForLookup,
 } from './support/config/session-id.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import { createSessionSourceRegistrar } from './create-sub-session-source.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
@@ -172,6 +175,7 @@ import {
   type RecoveredPendingNotification,
   type SubSessionTaskRegistry,
 } from './sub-session-task-registry.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export type {
   OutgoingSubSessionStatus,
@@ -322,9 +326,12 @@ export interface PersonSubSessionRequest {
 
 type LaunchResult = CreateSubSessionResult & DaemonSubSessionSendResult;
 
-/** Records a listed launch on the caller's launcher. */
+/** Reports a launch to the caller's launcher. */
 interface OutgoingReport {
   readonly signal: AbortSignal;
+  /** Independent of listing capacity. Only the caller owns the source. */
+  registerSource?: ReturnType<typeof createSessionSourceRegistrar>;
+  dispatched?(): void;
   reserve(): () => void;
   /**
    * For a launch that reports nothing back (first-turn, or a plain sent one).
@@ -425,6 +432,10 @@ export class SubSessionLaunchRefusal extends Error {
 export interface RemoteSubSessionCaller {
   /** Resolve the caller's confirmed channel only when the target inherits. */
   resolveParentModelChannel?: () => Promise<string | undefined>;
+  /** Resolve the caller's confirmed reasoning effort when the target inherits it. */
+  resolveParentReasoningEffort?: () => Promise<
+    SessionStartupConfig['reasoningEffort'] | undefined
+  >;
   /** The caller's live approval mode at admission. */
   approvalMode: ApprovalMode;
   /** Inherited automatic-memory opt-out when the parent session opted out. */
@@ -2528,6 +2539,16 @@ export function createSubSessionLauncher(
       ? AbortSignal.any([stopAc.signal, dispatchAbort.signal])
       : undefined;
 
+    const registerSource = (sessionId: string) => {
+      if (isolatedWorkspace || isScheduledTaskRunSource(info)) return;
+      if (remote?.link) return remote.report?.dispatched?.();
+      (remote?.report ?? localReport)?.registerSource?.local(
+        subSessionName(info.name || basename(boundWorkspace)),
+        boundWorkspace,
+        sessionId,
+      );
+    };
+
     const promptId = randomUUID();
     let lastEventId!: number;
     let pendingPermissionIds: readonly string[] | undefined;
@@ -2755,30 +2776,30 @@ export function createSubSessionLauncher(
           };
           assertCurrent();
         }
+        const workspaceTrusted = isTrusted?.(bridge) === true;
         if (
           remote &&
           !remote.resolveParentModelChannel &&
           !isScheduledTaskRunSource(info) &&
           !info.model?.trim() &&
           !opts.modelPolicyEnv &&
-          readsInheritedSubSessionPolicy(boundWorkspace)
+          readsInheritedSubSessionPolicy(boundWorkspace, workspaceTrusted)
         ) {
           throw new SubSessionLaunchRefusal(
             'model_policy_rejected',
             'Cannot confirm the parent model. Specify a model explicitly.',
           );
         }
-        let policyStartupConfig:
-          | Awaited<ReturnType<typeof resolveSessionModelPolicy>>
+        let policyResolution:
+          | Awaited<ReturnType<typeof prepareSubSessionPolicy>>
           | undefined;
         if (
           !isScheduledTaskRunSource(info) &&
           !info.model?.trim() &&
-          opts.modelPolicyEnv &&
-          isTrusted?.(bridge)
+          opts.modelPolicyEnv
         ) {
           try {
-            policyStartupConfig = await resolveSessionModelPolicy(
+            policyResolution = await prepareSubSessionPolicy(
               boundWorkspace,
               opts.modelPolicyEnv,
               async () => {
@@ -2793,6 +2814,7 @@ export function createSubSessionLauncher(
                   : await bridge.getSessionContextStatus(info.callerSessionId);
                 return resolveConfirmedModelChannel(status.state.models);
               },
+              { workspaceTrusted },
             );
           } catch (error) {
             throw error instanceof SubSessionLaunchRefusal
@@ -2804,18 +2826,25 @@ export function createSubSessionLauncher(
           }
           remote?.assertCurrent();
           assertLocalCurrent?.();
-          if (stopAc.signal.aborted || !isTrusted?.(bridge))
+          if (
+            stopAc.signal.aborted ||
+            (workspaceTrusted && isTrusted?.(bridge) !== true)
+          )
             throw new Error('Target workspace is no longer available.');
         }
         const callerStartupConfig = await readLocalCallerSelection();
-        const startupConfig =
-          policyStartupConfig &&
-          callerStartupConfig?.reasoningEffort !== undefined
-            ? {
-                ...policyStartupConfig,
-                reasoningEffort: callerStartupConfig.reasoningEffort,
-              }
-            : (policyStartupConfig ?? callerStartupConfig);
+        const startupConfig = policyResolution
+          ? await policyResolution.finalize({
+              callerStartupConfig,
+              readCallerEffort:
+                !reusing && !info.model && !isScheduledTaskRunSource(info)
+                  ? remote
+                    ? remote.resolveParentReasoningEffort
+                    : () =>
+                        readCallerReasoningEffort(bridge, info.callerSessionId)
+                  : undefined,
+            })
+          : callerStartupConfig;
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),
@@ -3005,12 +3034,18 @@ export function createSubSessionLauncher(
         promptAdmission = new Promise<void>((resolve) => {
           markPromptAdmitted = resolve;
         });
+        const scheduled = isScheduledTaskRunSource(info);
+        const freshSource = !reusing && !scheduled && !isolatedWorkspace;
+        // Only sent follow-ups register on admission, before the prompt is written.
+        if (info.completion === 'first-turn' || freshSource)
+          onPromptDispatched ??= () => registerSource(sessionId);
         const onPromptAdmitted = () => {
+          if (promptAdmitted) return;
           promptAdmitted = true;
           markPromptAdmitted();
+          if (!onPromptDispatched) registerSource(sessionId);
         };
         // A scheduled run's caller is not who sent it.
-        const scheduled = isScheduledTaskRunSource(info);
         const source = scheduled
           ? undefined
           : remote
@@ -3042,7 +3077,7 @@ export function createSubSessionLauncher(
                       },
                     }
                   : scheduled
-                    ? { _meta: { 'qwen.daemon.followupSuggestionCount': 0 } }
+                    ? { _meta: { [META_KEYS.followupSuggestionCount]: 0 } }
                     : {}),
               } as Parameters<AcpSessionBridge['sendPrompt']>[1],
               dispatchSignal ??
@@ -3135,6 +3170,7 @@ export function createSubSessionLauncher(
           if (!promptDispatched) {
             throw new Error('The sub-session prompt was not dispatched.');
           }
+          registerSource(sessionId);
         } finally {
           clearTimeout(timer);
         }
@@ -4189,6 +4225,12 @@ export function createSubSessionLauncher(
     let record: OutgoingSubSessionTask | undefined;
     return {
       signal: stopAc.signal,
+      registerSource: createSessionSourceRegistrar(
+        callerSessionId,
+        opts,
+        stopAc.signal,
+        trackBackgroundWork,
+      ),
       reserve() {
         const release = take(activeOutgoing, key);
         if (!release) {
@@ -4485,6 +4527,8 @@ export function createSubSessionLauncher(
                       );
                   return resolveConfirmedModelChannel(status.state.models);
                 },
+                resolveParentReasoningEffort: () =>
+                  readCallerReasoningEffort(bridge, info.callerSessionId),
               }
             : {}),
           ...(callerAutomaticMemory
@@ -4571,11 +4615,13 @@ export function createSubSessionLauncher(
         'A sub-session on another daemon reports back only to a session that records its chat. Use first-turn to wait for the result.',
       );
     }
+    const remoteCapabilities: { callerReasoningEffort?: boolean } = {};
     const binding = await resolveLinkedWorkspace(
       link,
       target.workspace,
       stopAc.signal,
       local.sessionId !== undefined,
+      remoteCapabilities,
     );
     // A person selects the remote workspace in this request. Only the tool
     // has a prior approval whose generation must still match.
@@ -4626,7 +4672,12 @@ export function createSubSessionLauncher(
     // The target refuses empty or control-character text in these fields.
     const title = subSessionName(sessionTitle(bridge, callerSessionId) ?? '');
     const name = local.name ? subSessionName(local.name) : '';
+    const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
+    const callerReasoningEffort =
+      local.model?.trim() || !remoteCapabilities.callerReasoningEffort
+        ? undefined
+        : await readCallerReasoningEffort(bridge, callerSessionId);
     // A person on this daemon has no extra privileges on the linked daemon.
     const request = {
       ...binding,
@@ -4639,6 +4690,7 @@ export function createSubSessionLauncher(
       ...(title ? { callerTitle: title } : {}),
       ...(name ? { name } : {}),
       ...(local.model ? { model: local.model } : {}),
+      ...(callerReasoningEffort !== undefined ? { callerReasoningEffort } : {}),
     };
 
     return new Promise<LaunchResult>((resolve, reject) => {
@@ -4708,6 +4760,7 @@ export function createSubSessionLauncher(
         link,
         request,
         (event) => {
+          report.registerSource?.linked(event, sourceTitle, link.name, sent);
           switch (event.type) {
             case 'accepted': {
               if (sessionId !== undefined) return;

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import {
   type BackgroundNotificationKind,
   type DroppedNotificationTally,
@@ -31,9 +32,20 @@ export interface QueuedNotification {
   interim?: boolean;
   monitor?: { id: string; status: string };
   todoWorkChainId?: string;
+  cancelSignal?: AbortSignal;
   onDelivered?: () => void;
   onDeliveryFailed?: () => void;
   displayed?: boolean;
+}
+
+export function pruneCancelledCronNotifications(
+  queue: QueuedNotification[],
+): void {
+  for (let i = queue.length - 1; i >= 0; i--) {
+    if (queue[i]!.cancelSignal?.aborted) {
+      queue.splice(i, 1);
+    }
+  }
 }
 
 export function isProtectedNotification(item: QueuedNotification): boolean {
@@ -107,4 +119,21 @@ export function prepareShellNotifications(
     );
     if (index > 0) pending.unshift(...pending.splice(index, 1));
   }
+}
+
+export function createVideoNotifier(
+  addItem: UseHistoryManagerReturn['addItem'],
+  admitNotification: (item: QueuedNotification) => void,
+) {
+  return (taskId: string, message: string) => {
+    addItem({ type: 'notification', text: message }, Date.now());
+    admitNotification({
+      kind: 'video',
+      taskId,
+      displayText: message,
+      modelText: message,
+      sendMessageType: SendMessageType.Notification,
+      displayed: true,
+    });
+  };
 }

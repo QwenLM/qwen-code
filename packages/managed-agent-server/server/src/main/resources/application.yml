@@ -143,9 +143,6 @@ qwen:
       # A takeover load may settle parked Runtime executions and can take
       # far longer than a steady-state call.
       load-timeout: '${QWEN_MANAGED_AGENT_HARNESS_LOAD_TIMEOUT:120s}'
-      # Each heartbeat is a holder-channel exchange, and an attachment whose
-      # placement is released or moves is already dropped by placement epoch.
-      heartbeat-interval: '0s'
       turn-deadline: '${QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE:30m}'
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:
@@ -186,7 +183,6 @@ qwen:
       heartbeat-interval: '15s'
       stream-timeout: '30m'
       read-grant-recheck-interval: '5s'
-      batch-interval: '75ms'
       materialize-interval: '100ms'
       delta-materialize-delay: '2s'
       replay-floor-enabled: '${QWEN_MANAGED_AGENT_REPLAY_FLOOR_ENABLED:false}'
@@ -211,6 +207,7 @@ qwen:
       workspace-id: '${QWEN_MANAGED_AGENT_WORKSPACE_ID:}'
       workspace-creation-root: '${QWEN_MANAGED_AGENT_WORKSPACE_CREATION_ROOT:}'
       local-directory-import-enabled: '${QWEN_MANAGED_AGENT_LOCAL_DIRECTORY_IMPORT_ENABLED:false}'
+      local-github-auth-enabled: '${QWEN_MANAGED_AGENT_LOCAL_GITHUB_AUTH_ENABLED:false}'
       workspace-generation: '${QWEN_MANAGED_AGENT_WORKSPACE_GENERATION:1}'
       workspace-cwd: '${QWEN_MANAGED_AGENT_WORKSPACE_CWD:}'
       isolation-class: '${QWEN_MANAGED_AGENT_RUNTIME_ISOLATION:session}'
@@ -227,6 +224,9 @@ qwen:
       external-provider-url: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_URL:}'
       external-provider-token: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_TOKEN:}'
       external-provider-id: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_PROVIDER_ID:external}'
+      external-workspace-companion-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_COMPANION_ENABLED:false}'
+      external-web-terminal: '${QWEN_MANAGED_AGENT_EXTERNAL_WEB_TERMINAL:false}'
+      external-owner-recovery-enabled: '${QWEN_MANAGED_AGENT_EXTERNAL_OWNER_RECOVERY_ENABLED:false}'
       external-request-timeout: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_REQUEST_TIMEOUT:30s}'
       external-startup-timeout: '${QWEN_MANAGED_AGENT_EXTERNAL_RUNTIME_STARTUP_TIMEOUT:2m}'
       static-endpoint: '${QWEN_MANAGED_AGENT_STATIC_RUNTIME_ENDPOINT:}'

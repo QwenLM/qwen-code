@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { parsePositiveIntegerEnv } from '../utils/env.js';
+import { MANAGED_MESSAGE_KIND } from './managed-message-chunks.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 
 export interface VerifiedResourceEntry {
@@ -11,7 +13,12 @@ export interface VerifiedResourceEntry {
   readonly bytes: Buffer;
 }
 
-const MAX_CACHED_RESOURCES = 512;
+// Covers what most Turns read back. Every resident Session holds its own cache,
+// so the memory this allows grows with the number of Sessions.
+const MAX_CACHED_RESOURCES = parsePositiveIntegerEnv(
+  process.env['QWEN_HOSTED_HARNESS_RESOURCE_CACHE_ENTRIES'],
+  256,
+);
 const MAX_CACHED_RESOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_CACHED_RESOURCE_BYTES = 4 * 1024 * 1024;
 
@@ -61,6 +68,23 @@ export class VerifiedResourceCache {
     }
     this.entries.set(ref.resourceId, { ref, bytes: copy });
     this.totalBytes += copy.byteLength;
+  }
+
+  /**
+   * Caches a resource that was read back, except a message body that would push
+   * out another one. A Turn reads all message bodies of its Session in order,
+   * so once they exceed the cache, the oldest one is the next to be read.
+   */
+  setReadBack(ref: ManagedSessionDurableRef, bytes: Buffer): void {
+    const oldest = this.entries.values().next().value;
+    if (
+      ref.kind === MANAGED_MESSAGE_KIND &&
+      oldest?.ref.kind === MANAGED_MESSAGE_KIND &&
+      (this.entries.size >= MAX_CACHED_RESOURCES ||
+        this.totalBytes + bytes.byteLength > MAX_CACHED_RESOURCE_BYTES)
+    )
+      return;
+    this.set(ref, bytes);
   }
 
   clear(): void {
