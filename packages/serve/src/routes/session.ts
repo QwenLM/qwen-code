@@ -29,6 +29,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
+import { parseSessionModelMetadata } from '../session-model-options.js';
 import {
   hashDaemonWorkspace,
   withDaemonSpan,
@@ -10036,11 +10037,25 @@ export function registerSessionRoutes(
           });
           return;
         }
+        const modelOptions = parseSessionModelMetadata(body);
+        if (modelOptions.error) {
+          res.status(400).json({ error: modelOptions.error });
+          return;
+        }
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
+        const modelRequest = { ...body };
+        delete modelRequest['persistDefault'];
+        if (modelOptions.metadata)
+          modelRequest['_meta'] = modelOptions.metadata;
         const response = await runtime.bridge.setSessionModel(
           sessionId,
-          sessionModelRequest(deps.executionSandbox, sessionId, modelId, body),
+          sessionModelRequest(
+            deps.executionSandbox,
+            sessionId,
+            modelId,
+            modelRequest,
+          ),
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(response);

@@ -7817,13 +7817,37 @@ export class DaemonClient {
    * Switch the active model for a session. Backed by ACP's currently-unstable
    * `unstable_setSessionModel`; the daemon also publishes a `model_switched`
    * event so cross-client UIs can update.
+   * `persistDefault: false` requires `session_set_model_transient` and keeps
+   * user/workspace defaults unchanged while retaining the session selection.
+   *
+   * Both call shapes are supported: the `{ clientId, persistDefault }` object
+   * resolves the new `persistDefault` field, while the positional
+   * `clientId, { persistDefault: false }` form keeps sending the pre-existing
+   * `_meta` marker without checking capabilities. Older ACP dispatchers may
+   * drop that marker and persist the default. Use the object form to require
+   * session-only behavior. Passing both option forms is an error.
    */
   async setSessionModel(
     sessionId: string,
     modelId: string,
-    clientId?: string,
+    clientOrOptions?: string | { clientId?: string; persistDefault?: boolean },
     options?: { persistDefault: false; modelSwitchGuard?: string },
   ): Promise<SetModelResult> {
+    const objectOptions =
+      typeof clientOrOptions === 'string' ? undefined : clientOrOptions;
+    if (objectOptions !== undefined && options !== undefined) {
+      throw new TypeError(
+        'Pass model options either in the object or as a trailing argument',
+      );
+    }
+    const clientId =
+      typeof clientOrOptions === 'string'
+        ? clientOrOptions
+        : objectOptions?.clientId;
+    const persistDefault = objectOptions?.persistDefault;
+    if (persistDefault === false) {
+      await this.requireCapability('session_set_model_transient');
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/model`,
       {
@@ -7831,6 +7855,7 @@ export class DaemonClient {
         headers: this.headers({ 'Content-Type': 'application/json' }, clientId),
         body: JSON.stringify({
           modelId,
+          persistDefault,
           ...(options?.persistDefault === false
             ? {
                 _meta: {

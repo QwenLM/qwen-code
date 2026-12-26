@@ -4150,25 +4150,54 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     }
   });
 
-  it('standard session/set_config_option (model) routes to the bridge', async () => {
-    const connId = await initialize();
-    await newSession(connId);
-    const sessStream = await openStream(connId, 'sess-1');
-    const got = takeFrames(sessStream, 1);
-    await new Promise((r) => setTimeout(r, 50));
-    await post(connId, {
-      jsonrpc: '2.0',
-      id: 9,
-      method: 'session/set_config_option',
-      params: { sessionId: 'sess-1', configId: 'model', value: 'qwen-max' },
-    });
-    const [frame] = (await got) as Array<{
-      id: number;
-      result: { configOptions: unknown };
-    }>;
-    expect(frame.id).toBe(9);
-    expect(bridge.lastSetModel).toMatchObject({ modelId: 'qwen-max' });
-  });
+  it.each([
+    ['session/set_model', { modelId: 'qwen-max' }],
+    ['session/set_config_option', { configId: 'model', value: 'qwen-max' }],
+  ] as const)(
+    '%s validates persistence before switching models',
+    async (method, model) => {
+      const connId = await initialize();
+      await newSession(connId);
+      const reader = frameReader(await openStream(connId, 'sess-1'));
+      const send = async (id: number, options: Record<string, unknown>) => {
+        await post(connId, {
+          jsonrpc: '2.0',
+          id,
+          method,
+          params: { sessionId: 'sess-1', ...model, ...options },
+        });
+        return reader.next();
+      };
+      try {
+        const key = 'qwen.session.modelPersistDefault';
+        const conflict = await send(901, {
+          persistDefault: false,
+          _meta: { [key]: true },
+        });
+        expect(conflict).toMatchObject({ id: 901, error: { code: -32602 } });
+        expect(bridge.lastSetModel).toBeUndefined();
+
+        expect(await send(9, {})).toMatchObject({
+          id: 9,
+          result: expect.anything(),
+        });
+        expect(bridge.lastSetModel).toMatchObject({ modelId: 'qwen-max' });
+
+        const switched = await send(902, {
+          persistDefault: false,
+          _meta: { unrelated: 'retained' },
+        });
+        expect(switched).toMatchObject({ id: 902, result: expect.anything() });
+        expect(bridge.lastSetModel).toEqual({
+          sessionId: 'sess-1',
+          modelId: 'qwen-max',
+          _meta: { unrelated: 'retained', [key]: false },
+        });
+      } finally {
+        reader.close();
+      }
+    },
+  );
 
   it('session/set_config_option (workflow_mode) reaches the same session owner with its lease', async () => {
     const connId = await initialize();
