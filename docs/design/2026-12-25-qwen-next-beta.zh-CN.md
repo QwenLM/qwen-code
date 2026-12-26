@@ -99,6 +99,7 @@ ripgrep 来自 `packages/core/vendor/ripgrep`，harness 里没有。
 `QWEN_E2E_EXECUTABLE` 指定要测试的可执行文件，代替 `dist/main.js`。不设置时没有任何变化。设置后：
 
 - 跳过 3 个依赖 `NODE_V8_COVERAGE` 的用例，因为 Bun 不写覆盖率文件。
+- 跳过 2 个遥测用例。它们用 `NODE_OPTIONS` 加载模块来拦截事件，而可执行文件不会加载这个模块，事件会发到真实服务。
 - 额外运行 `executable.e2e.test.ts`。它覆盖只有可执行文件才需要证明的内容，`PATH` 里找不到 Node、Bun、ripgrep 或 Poppler。
 
 ## 第 2 部分：设计

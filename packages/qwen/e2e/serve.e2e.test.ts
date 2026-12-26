@@ -7,6 +7,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
@@ -230,6 +232,41 @@ describe('qwen serve', () => {
       await stop();
     },
   );
+
+  it('does not let a workspace .env choose the telemetry endpoint', async () => {
+    const hits = { user: 0, workspace: 0 };
+    const listen = async (name: keyof typeof hits) => {
+      const server = http.createServer((req, res) => {
+        hits[name]++;
+        req.resume();
+        res.end('{}');
+      });
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      onTestFinished(() => void server.close());
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+    const sandbox = await newSandbox();
+    delete sandbox.env['QWEN_TELEMETRY_DISABLED'];
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    await fs.mkdir(path.join(sandbox.project, '.qwen'));
+    for (const [dir, name] of [
+      [sandbox.home, 'user'],
+      [sandbox.project, 'workspace'],
+    ] as const) {
+      await fs.writeFile(
+        path.join(dir, '.qwen', '.env'),
+        `QWEN_TELEMETRY_ENDPOINT=${await listen(name)}\n`,
+      );
+    }
+    const { url } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    await until('the start event', () =>
+      hits.user + hits.workspace > 0 ? true : undefined,
+    );
+    expect(hits.workspace).toBe(0);
+  });
 
   it('ignores channels named in settings, says so, and keeps serving', async () => {
     const sandbox = await newSandbox();
