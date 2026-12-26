@@ -66,6 +66,8 @@ import { writeClipboardText } from '../../utils/clipboard';
 import { timeAgo } from '../../utils/timeAgo';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { SubmitPrReviewDialog } from '../dialogs/SubmitPrReviewDialog';
+import { syncWorkspacePrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import { DismissPrReviewDialog } from '../sidebar/DismissPrReviewDialog';
 import { MergePrDialog } from '../sidebar/MergePrDialog';
 import {
@@ -456,6 +458,25 @@ export function PrPanelView({
   const { t, language } = useI18n();
   const [linkCopied, flashLinkCopied] = useCopiedFlash();
 
+  const syncPrHandledInEventInbox = useCallback(
+    (includeMergeReady = false, expectedHeadSha?: string) => {
+      if (!expectedHeadSha) return;
+      const cachedSessions = client
+        ? getSessionCatalogStore(client).peekWorkspaceSessions(workspaceCwd)
+        : undefined;
+      void syncWorkspacePrHandledInEventInbox({
+        sessions: cachedSessions,
+        workspaceCwd,
+        prUrl,
+        includeMergeReady,
+        expectedHeadSha,
+        client,
+        workspaces: capabilities?.workspaces,
+      });
+    },
+    [capabilities?.workspaces, client, prUrl, workspaceCwd],
+  );
+
   const decisionSupported =
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
@@ -547,6 +568,7 @@ export function PrPanelView({
     Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
   >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
+  const actionExpectedHeadRef = useRef<string | null>(null);
   const pendingViewedMutationsRef = useRef<Map<string, PendingViewedMutation>>(
     new Map(),
   );
@@ -1570,16 +1592,26 @@ export function PrPanelView({
     () => ({
       getMergeInfo: () =>
         getWorkspaceGitHubPrMergeInfo(client, workspaceCwd, prNumber, selector),
-      merge: (_p, opts) =>
-        mergeWorkspaceGitHubPr(client, workspaceCwd, prNumber, opts, selector),
-      enableAutoMerge: (_p, opts) =>
-        enableWorkspaceGitHubPrAutoMerge(
+      merge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return mergeWorkspaceGitHubPr(
           client,
           workspaceCwd,
           prNumber,
           opts,
           selector,
-        ),
+        );
+      },
+      enableAutoMerge: (_p, opts) => {
+        actionExpectedHeadRef.current = opts.expectedHeadSha;
+        return enableWorkspaceGitHubPrAutoMerge(
+          client,
+          workspaceCwd,
+          prNumber,
+          opts,
+          selector,
+        );
+      },
       disableAutoMerge: () =>
         disableWorkspaceGitHubPrAutoMerge(
           client,
@@ -1605,15 +1637,17 @@ export function PrPanelView({
           prNumber,
           selector,
         ),
-      dismissReview: (_p, reviewId, message) =>
-        dismissWorkspaceGitHubPrReview(
+      dismissReview: (_p, reviewId, message) => {
+        actionExpectedHeadRef.current = decisionHeadShaRef.current;
+        return dismissWorkspaceGitHubPrReview(
           client,
           workspaceCwd,
           prNumber,
           reviewId,
           { message },
           selector,
-        ),
+        );
+      },
     }),
     [client, workspaceCwd, prNumber, selector],
   );
@@ -1663,6 +1697,7 @@ export function PrPanelView({
         { expectedHeadSha },
         selector,
       );
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return t('prDecision.actions.branchUpdated');
     });
   };
@@ -1748,6 +1783,7 @@ export function PrPanelView({
           }),
         };
       }
+      syncPrHandledInEventInbox(false, expectedHeadSha);
       return `${t('prDecision.actions.rerunQueued', { count: res.rerunRunIds.length })}${extraMsg}`;
     });
   };
@@ -2223,6 +2259,9 @@ export function PrPanelView({
                       decision?.reviewDecision === 'changes_requested'
                     }
                     compact
+                    onStarted={() =>
+                      syncPrHandledInEventInbox(false, decisionHeadSha)
+                    }
                   />
                 )}
               </div>
@@ -2641,7 +2680,16 @@ export function PrPanelView({
           headMismatch={effectiveHeadMismatch}
           panelHeadSha={decisionHeadSha}
           onReloadHead={handleRefreshAll}
-          onActionCompleted={(outcome) =>
+          onActionCompleted={(outcome) => {
+            if (
+              outcome.action === 'merged' ||
+              outcome.action === 'auto_merge_enabled'
+            ) {
+              syncPrHandledInEventInbox(
+                true,
+                actionExpectedHeadRef.current ?? undefined,
+              );
+            }
             handleAfterMutation(
               t(
                 outcome.action === 'merged'
@@ -2650,8 +2698,8 @@ export function PrPanelView({
                     ? 'prDecision.actions.autoMergeEnabled'
                     : 'prDecision.actions.autoMergeDisabled',
               ),
-            )
-          }
+            );
+          }}
         />
       )}
 
@@ -2661,13 +2709,17 @@ export function PrPanelView({
           onOpenChange={setDismissDialogOpen}
           pr={dialogPr}
           prActions={dismissHandlers}
-          onDismissed={(outcome) =>
+          onDismissed={(outcome) => {
+            syncPrHandledInEventInbox(
+              false,
+              actionExpectedHeadRef.current ?? undefined,
+            );
             handleAfterMutation(
               t('prDecision.actions.dismissCompleted', {
                 count: outcome.dismissedCount,
               }),
-            )
-          }
+            );
+          }}
         />
       )}
     </div>
