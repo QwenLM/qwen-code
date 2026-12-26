@@ -7,8 +7,8 @@
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
-import { promisify, stripVTControlCharacters } from 'node:util';
+import { execFileSync } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 import { createDebugLogger } from './debugLogger.js';
 import { readGitBranchFast } from './git-branch-fast.js';
 
@@ -67,7 +67,6 @@ export const NO_EXEC_CONFIG = NO_EXEC_CONFIG_SETTINGS.flatMap((setting) => [
   setting,
 ]) as readonly string[];
 
-const execFileAsync = promisify(execFile);
 const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 /**
@@ -81,7 +80,7 @@ export async function getConfiguredFilterNames(
 ): Promise<string[]> {
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync(
+    stdout = execFileSync(
       'git',
       [
         ...NO_EXEC_CONFIG,
@@ -95,16 +94,18 @@ export async function getConfiguredFilterNames(
         env: env ?? process.env,
         encoding: 'utf8',
         maxBuffer: 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
       },
-    ));
+    );
   } catch (error) {
     const failure = error as {
+      status?: unknown;
       code?: unknown;
       stdout?: string;
       stderr?: string;
     };
     if (
-      (failure.code === 1 &&
+      ((failure.status === 1 || failure.code === 1) &&
         !(failure.stdout ?? '').trim() &&
         !(failure.stderr ?? '').trim()) ||
       failure.code === 'ENOENT' ||

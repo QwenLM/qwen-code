@@ -4,8 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import * as childProcess from 'node:child_process';
 import { gitEnv } from '../utils/git-branches.js';
 import {
   NO_EXEC_CONFIG,
@@ -14,8 +13,6 @@ import {
 } from '../utils/gitUtils.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import type { SimpleGit } from 'simple-git';
-
-const execFileAsync = promisify(execFile);
 
 export interface WorktreeHasWorkOptions {
   worktreeRoot?: string;
@@ -101,10 +98,18 @@ export async function runWorktreeStatusNoExec(
 ): Promise<{ stdout: string; stderr: string }> {
   const env = safeWorktreeGitEnv();
   const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
-  const result = await execFileAsync(
-    'git',
-    [...NO_EXEC_CONFIG, ...filterConfig, ...args],
-    { cwd, env, encoding: 'utf8', maxBuffer, timeout: 30_000 },
-  );
-  return { stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    childProcess.execFile(
+      'git',
+      [...NO_EXEC_CONFIG, ...filterConfig, ...args],
+      { cwd, env, encoding: 'utf8', maxBuffer, timeout: 30_000 },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve({ stdout: stdout ?? '', stderr: stderr ?? '' });
+      },
+    );
+  });
 }
