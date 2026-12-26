@@ -1274,7 +1274,9 @@ export async function main() {
       attachSettingsWatcherHotReload(settingsWatcher);
     }
 
-    registerLspHotReload(config, registerCleanup);
+    if (!lightweightStandbyBootstrap) {
+      registerLspHotReload(config, registerCleanup);
+    }
 
     const extensionRefreshState = new ExtensionRefreshState();
     const extensionFileWatcher =
@@ -1487,7 +1489,8 @@ export async function main() {
           ...(lightweightStandbyBootstrap
             ? {
                 standbyOnlyLightweightBootstrap: true,
-                onPostInitialize: () => {
+                onFirstTurnSettled: () => {
+                  registerLspHotReload(config, registerCleanup);
                   if (
                     isBareMode(argv.bare) ||
                     config.getShellExecutionSandbox?.()

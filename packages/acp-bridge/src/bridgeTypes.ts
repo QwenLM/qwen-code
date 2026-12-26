@@ -441,10 +441,10 @@ export interface BridgeSpawnRequest {
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
    * Start commit captured at creation for a plain session (no branch/worktree
-   * meta), set by the daemon route before spawn. The change overview's commit
-   * fallback scopes its window to `<baseCommit>..HEAD`.
+   * meta), set by the daemon route before spawn. `null` indicates the caller
+   * already resolved that no HEAD commit exists so the bridge skips probing.
    */
-  baseCommit?: string;
+  baseCommit?: string | null;
   /**
    * Optional caller-supplied session id. When provided, the agent uses this
    * id instead of generating a random UUID. Must be validated at the route
@@ -2628,6 +2628,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * `SessionNotFoundError` when the id is unknown.
    */
   getSessionEventEpoch(sessionId: string): string;
+
+  /** True when the live session was freshly spawned and has not yet admitted a prompt. */
+  isFreshZeroTurnSession?(sessionId: string): boolean;
 
   /**
    * Return the original event cursor for an admitted prompt. Retries must use

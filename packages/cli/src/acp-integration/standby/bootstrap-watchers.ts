@@ -5,7 +5,11 @@
  */
 
 import type { StandbyExtensionPin } from '@qwen-code/acp-bridge/standbyChannelPool';
-import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type {
+  Config,
+  ConfigInitializeOptions,
+} from '@qwen-code/qwen-code-core/config/config.js';
+import { enableDeferredConfigWatchers } from '@qwen-code/qwen-code-core/config/deferred-watchers.js';
 import type { DebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import type { SettingsWatcher } from '../../config/settingsWatcher.js';
@@ -14,37 +18,64 @@ import { startAcpHooksSettingsWatcher } from '../hooks-settings-reload.js';
 export interface AcpStandbyBootstrapOptions {
   settingsWatcher?: SettingsWatcher;
   standbyOnlyLightweightBootstrap?: boolean;
-  onPostInitialize?: () => SettingsWatcher | undefined;
+  onFirstTurnSettled?: () => SettingsWatcher | undefined;
   compiledIndexPath?: string;
   extensionPins?: readonly StandbyExtensionPin[];
 }
 
 export interface AcpHooksSettingsWatcherLifecycle {
   startImmediateIfEnabled(): void;
-  onInitializeResponse(): void;
+  onFirstTurnSettled(): void;
+  hasFirstTurnSettled(): boolean;
+  armSessionIfSettled(sessionConfig: Config): void;
   markClosing(): void;
   stop(): void;
+}
+
+export function applyStandbyDeferredInitOptions(
+  initializeOptions: ConfigInitializeOptions,
+  deferWatchers: boolean,
+): ConfigInitializeOptions {
+  if (!deferWatchers) return initializeOptions;
+  return {
+    ...initializeOptions,
+    skipFileWatching: initializeOptions.skipFileWatching ?? true,
+    deferSkillWatching: initializeOptions.deferSkillWatching ?? true,
+    deferBackgroundScans: initializeOptions.deferBackgroundScans ?? true,
+  };
 }
 
 export function createAcpHooksSettingsWatcherLifecycle(params: {
   config: Config;
   settings: LoadedSettings;
   getAgent: () =>
-    | { applyHooksReloadToKnownConfigs(force: boolean): Promise<unknown> }
+    | {
+        applyHooksReloadToKnownConfigs(force: boolean): Promise<unknown>;
+        getActiveSessions?(): ReadonlyArray<{ getConfig(): Config }>;
+      }
     | undefined;
   options?: AcpStandbyBootstrapOptions;
   debugLogger: Pick<DebugLogger, 'warn'>;
 }): AcpHooksSettingsWatcherLifecycle {
   const { config, settings, getAgent, options, debugLogger } = params;
   let stopHooksSettingsWatcher: () => void = () => {};
-  let postInitializeWatchersStarted = false;
+  let deferredWatchersScheduled = false;
+  let firstTurnSettled = options?.standbyOnlyLightweightBootstrap !== true;
   let acpClosing = false;
+  let pendingArmTimer: NodeJS.Immediate | undefined;
 
   const reloadHooks = () => {
     const agent = getAgent();
     return agent
       ? agent.applyHooksReloadToKnownConfigs(true)
       : Promise.resolve();
+  };
+
+  const cancelPendingArm = () => {
+    if (pendingArmTimer !== undefined) {
+      clearImmediate(pendingArmTimer);
+      pendingArmTimer = undefined;
+    }
   };
 
   return {
@@ -60,34 +91,76 @@ export function createAcpHooksSettingsWatcherLifecycle(params: {
         );
       }
     },
-    onInitializeResponse() {
+    hasFirstTurnSettled() {
+      return firstTurnSettled;
+    },
+    armSessionIfSettled(sessionConfig: Config) {
       if (
-        options?.standbyOnlyLightweightBootstrap === true &&
-        !postInitializeWatchersStarted &&
-        !acpClosing &&
-        !config.getShellExecutionSandbox?.()
+        options?.standbyOnlyLightweightBootstrap !== true ||
+        !firstTurnSettled ||
+        acpClosing
       ) {
-        postInitializeWatchersStarted = true;
-        try {
-          const deferredWatcher = options.onPostInitialize?.();
-          stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
-            settings,
-            reloadHooks,
-            deferredWatcher ?? options.settingsWatcher,
-          );
-        } catch (err) {
-          debugLogger.warn(
-            `[ACP] Deferred settings watcher startup failed: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
+        return;
+      }
+      void enableDeferredConfigWatchers(sessionConfig).catch((err: unknown) => {
+        debugLogger.warn(
+          `[ACP] Deferred session watcher startup failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      });
+    },
+    onFirstTurnSettled() {
+      if (
+        options?.standbyOnlyLightweightBootstrap !== true ||
+        deferredWatchersScheduled ||
+        acpClosing
+      ) {
+        return;
+      }
+      deferredWatchersScheduled = true;
+      firstTurnSettled = true;
+      pendingArmTimer = setImmediate(() => {
+        pendingArmTimer = undefined;
+        if (acpClosing) return;
+        if (!config.getShellExecutionSandbox?.()) {
+          try {
+            const deferredWatcher = options.onFirstTurnSettled?.();
+            stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
+              settings,
+              reloadHooks,
+              deferredWatcher ?? options.settingsWatcher,
+            );
+          } catch (err) {
+            debugLogger.warn(
+              `[ACP] Deferred settings watcher startup failed: ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          }
+        }
+        const agent = getAgent();
+        for (const session of agent?.getActiveSessions?.() ?? []) {
+          void enableDeferredConfigWatchers(session.getConfig()).catch(
+            (err: unknown) => {
+              debugLogger.warn(
+                `[ACP] Deferred session watcher startup failed: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            },
           );
         }
-      }
+      });
+      pendingArmTimer.unref?.();
     },
     markClosing() {
       acpClosing = true;
+      cancelPendingArm();
     },
     stop() {
+      acpClosing = true;
+      cancelPendingArm();
       stopHooksSettingsWatcher();
     },
   };

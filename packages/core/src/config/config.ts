@@ -44,7 +44,6 @@ import { ModelAvailabilityService } from '../core/model-availability-service.js'
 // Node built-ins
 import type { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
-import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import process from 'node:process';
 
@@ -136,8 +135,6 @@ import {
   StandardFileSystemService,
   type FileEncodingType,
 } from '../services/fileSystemService.js';
-import { cleanupStaleAgentWorktrees } from '../services/worktreeCleanup.js';
-import { resolveWorktreeRootPath } from '../utils/worktree-root.js';
 import {
   CronScheduler,
   DEFAULT_RECURRING_MAX_AGE_DAYS,
@@ -150,7 +147,10 @@ import {
   validateMemoryPressureConfig,
   type MemoryPressureConfig,
 } from '../services/memoryPressureMonitor.js';
-import { findGitRoot } from '../utils/gitUtils.js';
+import {
+  runAutoSkillCuratorForConfig,
+  scheduleStaleAgentWorktreeSweep,
+} from './deferred-watchers.js';
 
 // Tools — only lightweight imports; tool classes are lazy-loaded via dynamic import
 import {
@@ -206,7 +206,6 @@ import {
   ensureConfigSkillManagerInitialized,
 } from './skill-manager-init.js';
 import { clearCollectedSkillEntriesCache } from '../tools/skill-utils.js';
-import { maybeRunAutoSkillCurator } from '../skills/skill-curator.js';
 import {
   authoredSkillName,
   skillRestrictionNames,
@@ -2157,6 +2156,10 @@ export interface ConfigInitializeOptions {
   skipLlmInitialization?: boolean;
   /** Load hooks without starting a filesystem subscription for bootstrap configs. */
   skipFileWatching?: boolean;
+  /** Populate SkillManager cache without starting chokidar watchers yet. */
+  deferSkillWatching?: boolean;
+  /** Defer post-init background hygiene scans until after the first turn. */
+  deferBackgroundScans?: boolean;
   /** @deprecated Use `skipLlmInitialization`; retained until a future major release. */
   skipGeminiInitialization?: boolean;
   /**
@@ -3280,6 +3283,7 @@ export class Config {
   private hooksInitializationSkipped = false;
   /** Startup `skipFileWatching` option preserved for lazy hook-system builds. */
   private hooksSkipFileWatching = false;
+  private deferredBackgroundScans = false;
   /** Serializes concurrent hot `disableAllHooks` toggles. */
   private disableAllHooksToggleChain: Promise<void> = Promise.resolve();
   private readonly stopHookBlockingCap: number;
@@ -4360,25 +4364,10 @@ export class Config {
     this.initializeBundledGeneratedUi(options);
     recordStartupEvent('config_initialize_skills_start');
     if (!options?.skipSkillManager) {
-      if (
-        !this.provisionalWorkspace &&
-        this.getAutoSkillEnabled() &&
-        this.isTrustedFolder()
-      ) {
-        try {
-          const curatorResult = await maybeRunAutoSkillCurator(
-            this.getProjectRoot(),
-          );
-          if (curatorResult.status === 'ran') {
-            this.debugLogger.debug(
-              `Auto-skill curator checked ${curatorResult.result.checked} skill(s) and archived ${curatorResult.result.archived.length}.`,
-            );
-          }
-        } catch (error) {
-          this.debugLogger.warn(
-            `Auto-skill curator skipped: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+      if (options?.deferBackgroundScans) {
+        this.deferredBackgroundScans = true;
+      } else {
+        await runAutoSkillCuratorForConfig(this);
       }
       this.skillManager = new SkillManager(
         this,
@@ -4387,7 +4376,8 @@ export class Config {
       if (
         this.shellExecutionSandbox ||
         this.getBareMode() ||
-        this.isSafeMode()
+        this.isSafeMode() ||
+        options?.deferSkillWatching
       ) {
         await this.skillManager.refreshCache();
       } else {
@@ -4558,65 +4548,10 @@ export class Config {
     // directly would cause launches from a monorepo subdirectory to
     // scan `<subdir>/.qwen/worktrees/` — which never exists — and the
     // sweep would silently be a no-op forever.
-    if (
-      !this.shellExecutionSandbox &&
-      !this.getBareMode() &&
-      this.sessionSourceType !== 'agent-host' &&
-      !this.provisionalWorkspace
-    ) {
-      void (async () => {
-        try {
-          // Resolve the repo top-level FIRST. The previous code bailed
-          // on `fs.access(<targetDir>/.qwen/worktrees)` before resolving,
-          // so a monorepo subdir launch (where `targetDir` is the
-          // subdir, not the repo root) always early-returned and the
-          // sweep was permanently a no-op. Fast-bail still happens, just
-          // against the *correct* directory.
-          const anchorRoot = this.storage.getProjectRoot();
-          const root = findGitRoot(anchorRoot) ?? anchorRoot;
-          const worktreeRoot = this.getWorktreeRoot();
-          const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
-          try {
-            await fsPromises.access(worktreesDir);
-          } catch {
-            // Skipped (no worktrees dir) is the common-case happy
-            // path on every CLI start for ~99% of users. `debug` so
-            // operators can opt in via `--debug` when they actually
-            // want to confirm the sweep is wired up — `info` would
-            // be log noise.
-            this.debugLogger.debug(
-              `Stale worktree sweep skipped: ${worktreesDir} does not exist`,
-            );
-            return;
-          }
-          const removed = await cleanupStaleAgentWorktrees(root, {
-            worktreeRoot,
-          });
-          if (removed > 0) {
-            // Only the "actually removed something" path warrants
-            // `info` — that's the signal an operator chasing a leak
-            // would grep for. The "ran, found nothing" path is
-            // reconstructable at `debug` and is otherwise noise:
-            // every CLI start that has any worktree dir would emit
-            // it, drowning the actually-actionable message.
-            this.debugLogger.info(
-              `Stale worktree sweep removed ${removed} ephemeral worktree(s) under ${root}`,
-            );
-          } else {
-            this.debugLogger.debug(
-              `Stale worktree sweep ran under ${root}: nothing to remove`,
-            );
-          }
-        } catch (error: unknown) {
-          // Promote sweep errors to `warn` for the same reason: a
-          // permission failure / disk full / repo-corruption case
-          // should leave a visible breadcrumb instead of being
-          // invisible at the default log level.
-          this.debugLogger.warn(
-            `Stale worktree sweep failed (non-fatal): ${error}`,
-          );
-        }
-      })();
+    if (options?.deferBackgroundScans) {
+      this.deferredBackgroundScans = true;
+    } else {
+      scheduleStaleAgentWorktreeSweep(this);
     }
   }
 
@@ -6036,8 +5971,14 @@ export class Config {
       !this.shouldSkipBuiltinTools() &&
       this.sessionExecutionEngine !== 'managed'
     ) {
-      await this.syncWebSearchToolRegistration(this.toolRegistry);
-      await this.llmClient?.setTools();
+      const webSearchChanged = await this.syncWebSearchToolRegistration(
+        this.toolRegistry,
+      );
+      if (
+        !(isInitialAuth && !webSearchChanged && this.llmClient?.hasSetTools?.())
+      ) {
+        await this.llmClient?.setTools();
+      }
     }
 
     // Fire auth_success notification hook (supports both interactive & non-interactive)
@@ -13786,6 +13727,20 @@ export class Config {
     return this.skillManager;
   }
 
+  isShutdownRequested(): boolean {
+    return this.shutdownRequested;
+  }
+
+  clearHooksSkipFileWatching(): void {
+    this.hooksSkipFileWatching = false;
+  }
+
+  consumeDeferredBackgroundScans(): boolean {
+    if (!this.deferredBackgroundScans) return false;
+    this.deferredBackgroundScans = false;
+    return true;
+  }
+
   setSettingsWatcher(watcher: { stopWatching(): void }): void {
     if (this.settingsWatcher && this.settingsWatcher !== watcher) {
       this.settingsWatcher.stopWatching();
@@ -14127,7 +14082,10 @@ export class Config {
   private async syncWebSearchToolRegistration(
     registry: ToolRegistry,
     forSubAgent = false,
-  ): Promise<void> {
+  ): Promise<boolean> {
+    const hadActive = registry.getTool(ToolNames.WEB_SEARCH) !== undefined;
+    const hadDeferred = registry.isPermissionDeferred(ToolNames.WEB_SEARCH);
+    const hadTool = hadActive || hadDeferred;
     registry.unregisterTool(ToolNames.WEB_SEARCH);
     const hasExplicitBackend =
       !!this.webSearchSettings?.model?.trim() ||
@@ -14139,7 +14097,7 @@ export class Config {
       this.webSearchSettings?.enabled === false ||
       (hasExplicitBackend && this.webSearchSettings?.enabled !== true)
     )
-      return;
+      return hadTool;
     const { evaluateWebSearchGate } = await import('../tools/web-search.js');
     const gate = evaluateWebSearchGate(this);
     if (gate.ok) {
@@ -14148,10 +14106,14 @@ export class Config {
         return new WebSearchTool(this);
       });
       await registry.ensureTool(ToolNames.WEB_SEARCH);
+      const hasActive = registry.getTool(ToolNames.WEB_SEARCH) !== undefined;
+      const hasDeferred = registry.isPermissionDeferred(ToolNames.WEB_SEARCH);
+      return hadActive !== hasActive || hadDeferred !== hasDeferred;
     } else if (!gate.silent && !this.webSearchNoticeEmitted && !forSubAgent) {
       this.webSearchNoticeEmitted = true;
       this.warnings.push(gate.notice);
     }
+    return hadTool;
   }
 
   private async syncAdvisorToolRegistration(
