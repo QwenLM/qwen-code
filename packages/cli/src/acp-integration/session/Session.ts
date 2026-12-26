@@ -5655,6 +5655,10 @@ export class Session implements SessionContext {
     restricted?: toolCeiling.RestrictedTurnCapture,
     abortCapture?: { controller?: AbortController },
   ): Promise<PromptResponse> {
+    if (scheduledGoalTurn?.controller.signal.aborted) {
+      await this.#settleGoalTurn(scheduledGoalTurn, undefined, undefined);
+      return { stopReason: 'cancelled' };
+    }
     this.assertHistoryContextAvailable();
     if (this.closing) {
       throw RequestError.invalidParams(undefined, 'Session is closing');
@@ -5743,9 +5747,10 @@ export class Session implements SessionContext {
     // awaiting the previous prompt so a session/cancel during that wait
     // targets us. A cancel during admission cannot target this pending prompt.
     this.pendingPrompt?.abort(NEW_PROMPT_ABORT_REASON);
-    // Only abort a borrowed turn here. A regular continuation may still be
-    // starting and unable to settle an abort before it owns pendingPrompt.
-    if (!scheduledGoalTurn && !this.goalProcessing)
+    // A user prompt preempts an active Goal turn even while it is still in
+    // its start handshake; the Goal drain settles an aborted turn before it
+    // can own pendingPrompt.
+    if (!scheduledGoalTurn)
       this.activeGoalTurn?.controller.abort(NEW_PROMPT_ABORT_REASON);
     const pendingSend = goalTurn?.controller ?? new AbortController();
     if (turnRecording) turnRecording.abortController = pendingSend;
@@ -5898,6 +5903,8 @@ export class Session implements SessionContext {
       // reservation is a no-op, so the wider guard costs nothing.
       if (reservedGoalRuntime && reservedGoalTurnKey) {
         await reservedGoalRuntime.releaseTurn(reservedGoalTurnKey);
+      } else if (goalTurn) {
+        await this.#settleGoalTurn(goalTurn, undefined, undefined);
       }
       releasePendingSend();
       return { stopReason: 'cancelled' };
