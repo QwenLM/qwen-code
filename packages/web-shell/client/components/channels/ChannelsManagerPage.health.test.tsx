@@ -120,6 +120,7 @@ it('filters all five runtime states independently without changing counts or ret
   render('/b');
   expect(badges()).toEqual(['stopped']);
   expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
+  expect(filters().map((el) => el.textContent)).toEqual(['All 1', 'Stopped 1']);
 });
 
 it('shares one bounded journal and displays only the newest qualifying times per instance', () => {
@@ -139,6 +140,12 @@ it('shares one bounded journal and displays only the newest qualifying times per
           at: later,
         },
         { channel: 'starting', type: 'inbound', outcome: 'accepted', at },
+        {
+          channel: 'starting',
+          type: 'inbound',
+          outcome: 'accepted',
+          at: '2027-02-30T00:00:00.000Z',
+        },
         { channel: 'starting', type: 'inbound', outcome: 'skipped', at: later },
         { channel: 'partial', type: 'inbound', outcome: 'accepted', at: 'bad' },
       ],
@@ -208,6 +215,108 @@ it('keeps startup preference visible without enabling read-only writes', async (
     checkbox?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   expect(startup).not.toHaveBeenCalled();
+});
+
+it('disables card writes while a refresh is loading', () => {
+  channels.mockReturnValue({
+    channels: instances,
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    loading: true,
+  });
+  render();
+  expect(
+    host
+      .querySelector('[aria-label="More actions for connected"]')
+      ?.hasAttribute('disabled'),
+  ).toBe(true);
+  const start = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Start',
+  );
+  expect(start?.hasAttribute('disabled')).toBe(true);
+});
+
+it('disables menu writes while another channel action is in flight', async () => {
+  let resolveStart!: () => void;
+  const start = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveStart = resolve;
+      }),
+  );
+  channels.mockReturnValue({
+    channels: {
+      connected: instances['connected'],
+      stopped: instances['stopped'],
+    },
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup: startup,
+    start,
+  });
+  render();
+  const more = host.querySelector('[aria-label="More actions for connected"]');
+  await act(async () => {
+    more?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const openItems = document.querySelectorAll('[role^="menuitem"]');
+  expect(openItems).toHaveLength(3);
+  for (const item of openItems)
+    expect(item.getAttribute('aria-disabled')).not.toBe('true');
+  const startButton = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Start',
+  );
+  await act(async () => {
+    startButton?.click();
+  });
+  expect(start).toHaveBeenCalledWith('stopped');
+  const busyItems = document.querySelectorAll('[role^="menuitem"]');
+  expect(busyItems).toHaveLength(3);
+  for (const item of busyItems)
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+  await act(async () => {
+    resolveStart();
+  });
+});
+
+it('clears a failed card action after a successful refresh', async () => {
+  const setStartup = vi.fn().mockRejectedValue(new Error('revision conflict'));
+  const reload = vi.fn().mockResolvedValue({
+    catalog: [],
+    snapshot: { revision: '2', instances },
+  });
+  channels.mockReturnValue({
+    channels: instances,
+    catalog: [],
+    snapshot: { revision: '1' },
+    setStartup,
+    reload,
+  });
+  render();
+  const more = host.querySelector('[aria-label="More actions for connected"]');
+  await act(async () => {
+    more?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.click();
+  await act(async () => {});
+  expect(setStartup).toHaveBeenCalledWith('connected', {
+    expectedRevision: '1',
+    enabled: true,
+  });
+  expect(host.textContent).toContain('revision conflict');
+  const refresh = Array.from(host.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Refresh',
+  );
+  await act(async () => {
+    refresh?.click();
+  });
+  expect(reload).toHaveBeenCalled();
+  expect(host.textContent).not.toContain('revision conflict');
 });
 
 it('skips reads for untrusted or empty workspaces', () => {

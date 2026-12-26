@@ -1078,7 +1078,8 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (
     method === 'GET' &&
     (/^\/workspaces\/[^/]+\/channel-types\/?$/.test(path) ||
-      /^\/workspaces\/[^/]+\/channels\/?$/.test(path))
+      /^\/workspaces\/[^/]+\/channels\/?$/.test(path) ||
+      /^\/workspaces\/[^/]+\/channels\/events\/?$/.test(path))
   ) {
     return true;
   }
@@ -1879,6 +1880,13 @@ async function handleDaemonRoute(
   }
   if (method === 'GET' && /^\/workspaces\/[^/]+\/channels\/?$/.test(path)) {
     await json(route, scenario.channels);
+    return;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/[^/]+\/channels\/events\/?$/.test(path)
+  ) {
+    await json(route, { events: [], truncated: false });
     return;
   }
   const pairingMatch = path.match(

@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -148,6 +149,13 @@ function isActivityType(type: string): type is ActivityType {
   return (ACTIVITY_TYPES as readonly string[]).includes(type);
 }
 
+function activityTime(at: string): number | undefined {
+  const time = Date.parse(at);
+  return Number.isFinite(time) && new Date(time).toISOString() === at
+    ? time
+    : undefined;
+}
+
 const STATUS_DESCRIPTION_KEYS: Record<
   DaemonChannelRuntimeState['state'],
   string
@@ -179,6 +187,7 @@ export function ChannelsManagerPage({
   onInspectLogs,
 }: ChannelsManagerPageProps) {
   const { t, language } = useI18n();
+  const startupHintId = useId();
   const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
@@ -425,8 +434,8 @@ export function ChannelsManagerPage({
     for (const { channel, type, at, outcome } of journal?.events ?? []) {
       if (!isActivityType(type) || !ACTIVITY_OUTCOMES[type].includes(outcome))
         continue;
-      const time = Date.parse(at);
-      if (!Number.isFinite(time)) continue;
+      const time = activityTime(at);
+      if (time === undefined) continue;
       const latest = byChannel.get(channel) ?? new Map<ActivityType, number>();
       latest.set(type, Math.max(time, latest.get(type) ?? time));
       byChannel.set(channel, latest);
@@ -450,6 +459,22 @@ export function ChannelsManagerPage({
       return catalog.find((item) => item.type === type)?.displayName ?? type;
     },
     [catalog, t],
+  );
+
+  const clearWorkspaceActionErrors = useCallback(
+    (workspaceCwd: string | undefined) => {
+      const prefix = `${workspaceCwd ?? ''}\0`;
+      setActionErrors((current) =>
+        Object.keys(current).some((key) => key.startsWith(prefix))
+          ? Object.fromEntries(
+              Object.entries(current).filter(
+                ([key]) => !key.startsWith(prefix),
+              ),
+            )
+          : current,
+      );
+    },
+    [],
   );
 
   const descriptorFor = useCallback(
@@ -477,7 +502,8 @@ export function ChannelsManagerPage({
       !deleteTarget ||
       deleteTarget.workspaceCwd !== activeWorkspaceCwd ||
       !snapshot ||
-      deleting
+      deleting ||
+      loading
     ) {
       return;
     }
@@ -500,7 +526,7 @@ export function ChannelsManagerPage({
     } finally {
       setDeleting(false);
     }
-  }, [activeWorkspaceCwd, deleteTarget, deleting, remove, snapshot]);
+  }, [activeWorkspaceCwd, deleteTarget, deleting, loading, remove, snapshot]);
 
   const runAction = useCallback(
     async (
@@ -508,7 +534,7 @@ export function ChannelsManagerPage({
       action: ChannelAction,
       operation: () => Promise<unknown>,
     ) => {
-      if (!canManage || busy || !activeWorkspaceCwd) return;
+      if (!canManage || busy || loading || !activeWorkspaceCwd) return;
       const workspaceCwd = activeWorkspaceCwd;
       const errorKey = actionErrorKey(workspaceCwd, channel.name);
       setBusyByWorkspace((current) => ({
@@ -542,11 +568,11 @@ export function ChannelsManagerPage({
         });
       }
     },
-    [activeWorkspaceCwd, busy, canManage],
+    [loading, activeWorkspaceCwd, busy, canManage],
   );
 
   const renderPrimaryAction = (channel: DaemonChannelInstanceSnapshot) => {
-    const disabled = !canManage || busy !== null;
+    const disabled = !canManage || busy !== null || loading;
     if (channel.runtime.state === 'stopped') {
       return (
         <Button
@@ -681,7 +707,11 @@ export function ChannelsManagerPage({
               busy !== null ||
               deleting
             }
-            onClick={() => void reload()}
+            onClick={() =>
+              void reload().then((result) => {
+                if (result) clearWorkspaceActionErrors(activeWorkspaceCwd);
+              })
+            }
           >
             {loading ? <Spinner /> : <RefreshCwIcon />}
             {t('channels.action.refresh')}
@@ -907,7 +937,12 @@ export function ChannelsManagerPage({
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={!canManage || busy !== null || !snapshot}
+                            disabled={
+                              !canManage ||
+                              busy !== null ||
+                              !snapshot ||
+                              loading
+                            }
                             aria-label={t('channels.action.editNamed', {
                               name: channel.name,
                             })}
@@ -928,7 +963,7 @@ export function ChannelsManagerPage({
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              disabled={busy !== null || !snapshot}
+                              disabled={busy !== null || !snapshot || loading}
                               aria-label={t('channels.action.moreNamed', {
                                 name: channel.name,
                               })}
@@ -949,7 +984,9 @@ export function ChannelsManagerPage({
                             <DropdownMenuGroup>
                               {canRestart ? (
                                 <DropdownMenuItem
-                                  disabled={!canManage || busy !== null}
+                                  disabled={
+                                    !canManage || busy !== null || loading
+                                  }
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -963,9 +1000,13 @@ export function ChannelsManagerPage({
                               <DropdownMenuCheckboxItem
                                 checked={channel.startsWithServe}
                                 disabled={
-                                  !canManage || busy !== null || !snapshot
+                                  !canManage ||
+                                  busy !== null ||
+                                  !snapshot ||
+                                  loading
                                 }
-                                aria-describedby={`channel-startup-hint-${index}`}
+                                aria-label={t('channels.startsWithServe')}
+                                aria-describedby={`channel-startup-hint-${startupHintId}-${index}`}
                                 onCheckedChange={(enabled) =>
                                   void runAction(channel, 'startup', () =>
                                     setStartup(channel.name, {
@@ -979,7 +1020,7 @@ export function ChannelsManagerPage({
                                 <span className="flex min-w-0 flex-col">
                                   <span>{t('channels.startsWithServe')}</span>
                                   <span
-                                    id={`channel-startup-hint-${index}`}
+                                    id={`channel-startup-hint-${startupHintId}-${index}`}
                                     className="text-xs leading-snug font-normal whitespace-normal text-muted-foreground"
                                   >
                                     {t('channels.startsWithServe.description')}
@@ -988,7 +1029,9 @@ export function ChannelsManagerPage({
                               </DropdownMenuCheckboxItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                disabled={!canManage || busy !== null}
+                                disabled={
+                                  !canManage || busy !== null || loading
+                                }
                                 variant="destructive"
                                 aria-label={t('channels.action.deleteNamed', {
                                   name: channel.name,
@@ -1048,7 +1091,7 @@ export function ChannelsManagerPage({
                   type="button"
                   className={styles.platformCard}
                   data-testid={`channel-platform-${platform.type}`}
-                  disabled={!canManage || !snapshot}
+                  disabled={!canManage || !snapshot || loading}
                   aria-label={t('channels.platform.configureNamed', {
                     platform: getPlatformName(platform),
                   })}

@@ -25,7 +25,7 @@ async function installChannelsMock(
     capabilities: { features: CHANNELS_SCENARIO_FEATURES },
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  const eventRequests: Array<{ channel: string | null }> = [];
+  const eventRequests: Array<{ channel: string | null; at: number }> = [];
 
   await page.route('**/channels/types*', async (route) => {
     await route.fulfill({
@@ -52,7 +52,7 @@ async function installChannelsMock(
     const url = new URL(route.request().url());
     const channel =
       url.searchParams.get('channels') ?? url.searchParams.get('channel');
-    eventRequests.push({ channel });
+    eventRequests.push({ channel, at: Date.now() });
     const allEvents = [
       {
         at: '2026-12-17T08:10:00.000Z',
@@ -149,6 +149,9 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     await expect(page.locator('[data-slot="card"] time')).toHaveCount(2);
     expect(eventRequests.length).toBeGreaterThanOrEqual(1);
     expect(eventRequests.every(({ channel }) => channel === null)).toBe(true);
+    expect(
+      eventRequests.filter(({ at }) => at - eventRequests[0]!.at < 1000),
+    ).toHaveLength(1);
 
     // Clicking "Logs" on gh-bot jumps directly to Activity logs filtered to gh-bot.
     const initialRequests = eventRequests.length;
@@ -162,11 +165,9 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     const list = page.getByTestId('channel-events-list');
     await expect(list).toBeVisible();
     await expect(list.locator('li')).toHaveCount(1);
-    expect(
-      eventRequests
-        .slice(initialRequests)
-        .some(({ channel }) => channel === 'gh-bot'),
-    ).toBe(true);
+    const logRequests = eventRequests.slice(initialRequests);
+    expect(logRequests.length).toBeGreaterThanOrEqual(1);
+    expect(logRequests.every(({ channel }) => channel === 'gh-bot')).toBe(true);
     // Only one h1 (no double panel header) and desktop channel column remains visible.
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.locator('[data-web-shell-home-column]')).toBeVisible();

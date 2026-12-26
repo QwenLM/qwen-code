@@ -56,20 +56,26 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
+  const errorWorkspaceRef = useRef<string>();
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
     }
-    const data = workspaceClient
-      ? await Promise.all([
-          workspaceClient.workspaceChannelTypes(),
-          workspaceClient.workspaceChannels(),
-        ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
-      : await actions.loadChannels();
-    return {
-      ...data,
-      workspaceCwd,
-    };
+    try {
+      const data = workspaceClient
+        ? await Promise.all([
+            workspaceClient.workspaceChannelTypes(),
+            workspaceClient.workspaceChannels(),
+          ]).then(([catalog, snapshot]) => ({ catalog, snapshot }))
+        : await actions.loadChannels();
+      return {
+        ...data,
+        workspaceCwd,
+      };
+    } catch (error) {
+      errorWorkspaceRef.current = workspaceCwd;
+      throw error;
+    }
   }, [actions, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
@@ -211,7 +217,8 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       ? { catalog: current.catalog, snapshot: current.snapshot }
       : undefined,
     loading: resource.loading,
-    error: resource.error,
+    error:
+      errorWorkspaceRef.current === workspaceCwd ? resource.error : undefined,
     reload,
     catalog: current?.catalog ?? [],
     snapshot: current?.snapshot,
