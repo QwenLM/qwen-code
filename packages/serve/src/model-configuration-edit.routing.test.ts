@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
@@ -327,6 +328,9 @@ describe('model configuration edits after a settings reload', () => {
     ).toBe(true);
     const saved = load();
     expect(saved.user.originalSettings.batch?.baseUrl).toBe(placeholder);
+    expect(saved.user.originalSettings.modelFallbacks).toBe(
+      `openai:new\0${placeholder}`,
+    );
     expect(saved.merged.batch).toMatchObject({ model: 'new', baseUrl: b });
     expect(saved.merged.modelFallbacks).toBe(`openai:new\0${b}`);
   });
@@ -359,5 +363,92 @@ describe('model configuration edits after a settings reload', () => {
       provider: 'myvoice',
       id: 'new',
     });
+  });
+
+  it('keeps the active selection on the renamed route under an ambient auth baseUrl override', () => {
+    const gw = 'https://gw.example/v1';
+    const fast = `openai:old\0${DEFAULT_OPENAI_BASE_URL}`;
+    expect(
+      plan(
+        {
+          security: { auth: { selectedType: 'openai', baseUrl: gw } },
+          model: { name: 'old', baseUrl: gw },
+          fastModel: fast,
+          modelProviders: {
+            openai: [{ id: 'old', envKey: 'OPENAI_API_KEY' }],
+          },
+        },
+        {},
+        { modelId: 'new' },
+      ).ok,
+    ).toBe(true);
+    const saved = load();
+    expect(saved.user.settings).toMatchObject({
+      model: { name: 'new', baseUrl: gw },
+      fastModel: `openai:new\0${DEFAULT_OPENAI_BASE_URL}`,
+    });
+    expect(selected()).toMatchObject({ model: 'new' });
+  });
+
+  it('refuses updating an existing workspace pin to a new User endpoint', () => {
+    expect(
+      plan(
+        {
+          model: { name: 'old', baseUrl: placeholder },
+          modelProviders: {
+            openai: [sibling, { id: 'old', envKey: 'OPENAI_API_KEY' }],
+          },
+        },
+        {
+          fastModel: `openai:old\0${DEFAULT_OPENAI_BASE_URL}`,
+        },
+        { modelId: 'new', baseUrl: 'https://user-gw.example/v1' },
+      ),
+    ).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'workspace_endpoint_required',
+    });
+    expect(JSON.stringify(load().workspace.originalSettings)).not.toContain(
+      'user-gw.example',
+    );
+  });
+
+  it('keeps an empty workspace endpoint suffix when adding a baseUrl', () => {
+    expect(
+      plan(
+        {
+          model: { name: 'old' },
+          modelProviders: { openai: [{ id: 'old', envKey: 'OPENAI_API_KEY' }] },
+        },
+        { fastModel: 'openai:old\0' },
+        { baseUrl: 'https://new.example/v1' },
+      ).ok,
+    ).toBe(true);
+    const saved = load();
+    expect(saved.user.settings.modelProviders?.['openai']?.[0]?.baseUrl).toBe(
+      'https://new.example/v1',
+    );
+    expect(saved.workspace.originalSettings.fastModel).toBe('openai:old\0');
+  });
+
+  it('refuses rewriting an existing workspace batch baseUrl pin to a new User endpoint', () => {
+    expect(
+      plan(
+        {
+          modelProviders: { openai: [old] },
+          batch: { model: 'old' },
+        },
+        { batch: { model: 'old', baseUrl: b } },
+        { modelId: 'new', baseUrl: 'https://user-gw.example/v1' },
+      ),
+    ).toMatchObject({
+      ok: false,
+      status: 409,
+      code: 'workspace_endpoint_required',
+    });
+    expect(JSON.stringify(load().workspace.originalSettings)).not.toContain(
+      'user-gw.example',
+    );
   });
 });

@@ -333,6 +333,17 @@ function buildConfigurationPatch(
   return patch;
 }
 
+function sameAuthFamily(
+  authType: string | undefined,
+  target: string | undefined,
+): boolean {
+  if (authType === target) return true;
+  if (!authType || !target) return false;
+  const inOpenAiFamily = (value: string) =>
+    value === 'openai' || value === 'openai-responses';
+  return inOpenAiFamily(authType) && inOpenAiFamily(target);
+}
+
 export function ModelProviderEditDialog({
   open,
   editImmediately,
@@ -408,7 +419,7 @@ export function ModelProviderEditDialog({
       if (
         existing &&
         !draftsByKey[configKey] &&
-        existing.baseline.authType === configuration.authType &&
+        sameAuthFamily(existing.baseline.authType, configuration.authType) &&
         (!existing.baseline.scope ||
           !configuration.scope ||
           existing.baseline.scope === configuration.scope)

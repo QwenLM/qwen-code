@@ -693,6 +693,17 @@ export function guardWorkspaceControl(
   });
 }
 
+function sameAuthFamily(
+  authType: string | undefined,
+  target: string | undefined,
+): boolean {
+  if (authType === target) return true;
+  if (!authType || !target) return false;
+  const inOpenAiFamily = (value: string) =>
+    value === 'openai' || value === 'openai-responses';
+  return inOpenAiFamily(authType) && inOpenAiFamily(target);
+}
+
 export function ModelManagementSection({
   allowAdd = true,
   allowDelete = true,
@@ -742,6 +753,8 @@ export function ModelManagementSection({
     scope?: 'user' | 'workspace';
   } | null>(null);
   const siblingKeysRef = useRef(new Set<string>());
+  const dialogTargetResolvedRef = useRef(false);
+  const previousDialogConfigKeysRef = useRef(new Set<string>());
   const lastDialogEntryRef = useRef<ModelProviderEditDialogEntry | undefined>(
     undefined,
   );
@@ -853,6 +866,24 @@ export function ModelManagementSection({
       (entry) => entry.configuration?.key === openDialogTarget.configKey,
     );
     if (direct) return direct;
+    // Once the target is lost (deleted or ambiguous), later rows must not be
+    // mistaken for its rotated successor, or a draft could land on another row.
+    if (!dialogTargetResolvedRef.current) return undefined;
+    const currentConfigKeys = new Set(
+      entries
+        .map((entry) => entry.configuration?.key)
+        .filter((key): key is string => key !== undefined),
+    );
+    // If a known sibling key vanished in this same refresh, an appearing key
+    // may be that sibling's rotation rather than the edited row's.
+    if (
+      [...siblingKeysRef.current].some(
+        (key) =>
+          previousDialogConfigKeysRef.current.has(key) &&
+          !currentConfigKeys.has(key),
+      )
+    )
+      return undefined;
 
     // Only a newly appearing key can be a rotated version of the edited row.
     // A surviving sibling must never receive its draft after a deletion.
@@ -860,7 +891,8 @@ export function ModelManagementSection({
       ({ configuration }) =>
         configuration &&
         !siblingKeysRef.current.has(configuration.key) &&
-        configuration.authType === openDialogTarget.authType &&
+        !previousDialogConfigKeysRef.current.has(configuration.key) &&
+        sameAuthFamily(configuration.authType, openDialogTarget.authType) &&
         configuration.scope === openDialogTarget.scope &&
         (configuration.modelId === openDialogTarget.modelId ||
           (openDialogTarget.baseUrl &&
@@ -871,12 +903,47 @@ export function ModelManagementSection({
   useEffect(() => {
     if (!openDialogTarget) {
       siblingKeysRef.current.clear();
-    } else if (activeDialogEntry) {
-      for (const row of entries) {
-        if (row !== activeDialogEntry && row.configuration) {
-          siblingKeysRef.current.add(row.configuration.key);
-        }
+      dialogTargetResolvedRef.current = false;
+      previousDialogConfigKeysRef.current.clear();
+      return;
+    }
+    const currentConfigKeys = new Set(
+      entries
+        .map((row) => row.configuration?.key)
+        .filter((key): key is string => key !== undefined),
+    );
+    // An empty catalog is a transient reload/reset snapshot, not proof that
+    // the edited row vanished; keep the previous anchor state until rows return.
+    if (currentConfigKeys.size === 0) return;
+    dialogTargetResolvedRef.current = Boolean(activeDialogEntry);
+    previousDialogConfigKeysRef.current = currentConfigKeys;
+    if (!activeDialogEntry) return;
+    for (const row of entries) {
+      if (row !== activeDialogEntry && row.configuration) {
+        siblingKeysRef.current.add(row.configuration.key);
       }
+    }
+    const configuration = activeDialogEntry.configuration;
+    if (configuration) {
+      setOpenDialogTarget((prev) =>
+        prev &&
+        (prev.rowKey !== activeDialogEntry.rowKey ||
+          prev.configKey !== configuration.key ||
+          prev.baseUrl !== configuration.baseUrl ||
+          prev.authType !== configuration.authType ||
+          prev.modelId !== configuration.modelId ||
+          prev.scope !== configuration.scope)
+          ? {
+              ...prev,
+              rowKey: activeDialogEntry.rowKey,
+              configKey: configuration.key,
+              baseUrl: configuration.baseUrl,
+              authType: configuration.authType,
+              modelId: configuration.modelId,
+              scope: configuration.scope,
+            }
+          : prev,
+      );
     }
   }, [openDialogTarget, activeDialogEntry, entries]);
 
@@ -1183,6 +1250,12 @@ export function ModelManagementSection({
           }
         }}
         onSavedKey={(nextKey, nextModelId) => {
+          const previousKey = openDialogTarget?.configKey;
+          if (previousKey && nextKey !== previousKey) {
+            siblingKeysRef.current.add(previousKey);
+          }
+          dialogTargetResolvedRef.current = true;
+          previousDialogConfigKeysRef.current.clear();
           setOpenDialogTarget((prev) =>
             prev
               ? {

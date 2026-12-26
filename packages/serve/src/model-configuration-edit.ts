@@ -5,6 +5,7 @@
  */
 
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import {
   resolveProviderProtocol,
   tryResolveModelProtocol,
@@ -25,7 +26,7 @@ import {
   modelKey,
 } from './model-configuration.js';
 import { listLiveRealtimeRoutes } from './live/provider-credentials.js';
-import { resolveDefaultBaseUrl } from './model-connection-probe.js';
+import { resolveVendorDefaultBaseUrl } from './model-connection-probe.js';
 import { isBlockedAuthProviderHost } from './server/auth-provider-helpers.js';
 import {
   computeSessionModelPolicyChannel,
@@ -123,6 +124,52 @@ function isOpenAiFamily(authType: string | undefined): boolean {
     authType === AuthType.USE_OPENAI ||
     authType === AuthType.USE_OPENAI_RESPONSES
   );
+}
+
+/**
+ * Mirrors the endpoint a modelProviders entry resolves to at runtime: its
+ * declared baseUrl, otherwise an ambient CLI/env/settings auth override, and
+ * finally the registry default (only openai carries one). Pickers persist this
+ * effective endpoint into selectors and preference keys.
+ */
+function effectiveModelEndpoint(
+  authType: string,
+  declaredBaseUrl: string | undefined,
+  loaded: Pick<LoadedSettings, 'merged'>,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (declaredBaseUrl) return declaredBaseUrl;
+  const envKeys =
+    AUTH_ENV_MAPPINGS[authType as keyof typeof AUTH_ENV_MAPPINGS]?.baseUrl ??
+    [];
+  for (const key of envKeys) {
+    const value = env[key]?.trim();
+    if (value) return value;
+  }
+  const auth = loaded.merged.security?.auth;
+  const authBaseUrl = auth?.baseUrl?.trim();
+  if (
+    authBaseUrl &&
+    (!auth?.selectedType ||
+      auth.selectedType === authType ||
+      (isOpenAiFamily(auth.selectedType) && isOpenAiFamily(authType)))
+  ) {
+    return authBaseUrl;
+  }
+  return modelRegistryDefaultBaseUrl(authType as AuthType) || undefined;
+}
+
+function routeEndpointCandidates(
+  authType: string,
+  declaredBaseUrl: string | undefined,
+  loaded: Pick<LoadedSettings, 'merged'>,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (declaredBaseUrl) return [declaredBaseUrl];
+  const effective = effectiveModelEndpoint(authType, undefined, loaded, env);
+  const registryDefault =
+    modelRegistryDefaultBaseUrl(authType as AuthType) || '';
+  return [...new Set([effective ?? '', registryDefault])];
 }
 
 function validateAndNormalizeBaseUrl(
@@ -446,8 +493,66 @@ function resolvePreferenceEndpoint(
   loaded: LoadedSettings,
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
-  if (explicitBaseUrl) return explicitBaseUrl;
-  return resolveDefaultBaseUrl(authType, loaded, env);
+  return effectiveModelEndpoint(authType, explicitBaseUrl, loaded, env);
+}
+
+function renamePromptHookModels(
+  hooks: unknown,
+  rename: (value: string) => string | undefined,
+): { value: unknown; changed: boolean; conflicted: boolean } {
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
+    return { value: hooks, changed: false, conflicted: false };
+  }
+  let changed = false;
+  let conflicted = false;
+  const nextEvents: Record<string, unknown> = {};
+  for (const [eventName, groups] of Object.entries(
+    hooks as Record<string, unknown>,
+  )) {
+    if (!Array.isArray(groups)) {
+      nextEvents[eventName] = groups;
+      continue;
+    }
+    let eventChanged = false;
+    const nextGroups = groups.map((group) => {
+      if (!group || typeof group !== 'object' || Array.isArray(group)) {
+        return group;
+      }
+      const record = group as Record<string, unknown>;
+      const list = record['hooks'];
+      if (!Array.isArray(list)) return group;
+      let listChanged = false;
+      const nextList = list.map((hook) => {
+        if (!hook || typeof hook !== 'object' || Array.isArray(hook)) {
+          return hook;
+        }
+        const entry = hook as Record<string, unknown>;
+        if (entry['type'] !== 'prompt' || typeof entry['model'] !== 'string') {
+          return hook;
+        }
+        const mapped = rename(entry['model']);
+        if (mapped === undefined) {
+          conflicted = true;
+          return hook;
+        }
+        if (mapped === entry['model']) return hook;
+        listChanged = true;
+        return { ...entry, model: mapped };
+      });
+      if (!listChanged) return group;
+      eventChanged = true;
+      return { ...record, hooks: nextList };
+    });
+    if (eventChanged) {
+      changed = true;
+      nextEvents[eventName] = nextGroups;
+    } else {
+      nextEvents[eventName] = groups;
+    }
+  }
+  return changed
+    ? { value: nextEvents, changed: true, conflicted }
+    : { value: hooks, changed: false, conflicted };
 }
 
 export function planModelConfigurationPatch(
@@ -579,6 +684,21 @@ export function planModelConfigurationPatch(
   const newBaseUrl = updatedResolved.baseUrl;
   const oldEnvKey = match.model.envKey;
   const newEnvKey = updatedResolved.envKey;
+  const currentPurpose = match.model.videoOnly
+    ? 'video'
+    : match.model.imageOnly
+      ? 'image'
+      : match.model.voiceOnly
+        ? 'voice'
+        : match.model.realtimeOnly
+          ? 'realtime'
+          : match.model.fastOnly
+            ? 'fast'
+            : match.model.visionOnly
+              ? 'vision'
+              : 'chat';
+  const purposeChanged =
+    patch.purpose !== undefined && patch.purpose !== currentPurpose;
 
   const isSibling = (entry: NonNullable<typeof match>) =>
     entry.scope !== scope ||
@@ -661,15 +781,39 @@ export function planModelConfigurationPatch(
     !updatedResolved.realtimeOnly;
 
   if (channelChanged) {
+    const oldPreferenceEndpoint = resolvePreferenceEndpoint(
+      oldAuthType,
+      oldBaseUrl,
+      loaded,
+      env,
+    );
     const oldResolvedKey = getModelPreferenceKey(
       oldAuthType,
       oldModelId,
-      resolvePreferenceEndpoint(oldAuthType, oldBaseUrl, loaded, env),
+      oldPreferenceEndpoint,
+    );
+    // Older edits resolved undeclared endpoints through the connection-probe
+    // vendor defaults; keep finding keys stored under that scheme, including
+    // keys written before an ambient env/auth baseUrl override existed.
+    const legacyOldEndpoint =
+      oldBaseUrl || resolveVendorDefaultBaseUrl(oldAuthType);
+    const legacyOldKey = getModelPreferenceKey(
+      oldAuthType,
+      oldModelId,
+      legacyOldEndpoint,
     );
     const oldExplicitKey = getModelPreferenceKey(
       oldAuthType,
       oldModelId,
       oldBaseUrl || undefined,
+    );
+    const preferenceCandidates = [
+      { key: oldResolvedKey, endpoint: oldPreferenceEndpoint },
+      { key: legacyOldKey, endpoint: legacyOldEndpoint },
+      { key: oldExplicitKey, endpoint: oldBaseUrl || undefined },
+    ].filter(
+      (candidate, index, list) =>
+        list.findIndex((entry) => entry.key === candidate.key) === index,
     );
     const newResolvedKey = getModelPreferenceKey(
       nextAuthType,
@@ -732,19 +876,25 @@ export function planModelConfigurationPatch(
               ? newModelId
               : newQualifiedSelector;
           }
-          if (sharedWorkspace && !pin && newBaseUrl) return undefined;
+          if (sharedWorkspace && pin === undefined && newBaseUrl)
+            return undefined;
           const suffix =
             !baseUrlChanged && pin && oldBaseUrl
               ? pin
-              : updatedRaw.baseUrl ||
-                (advisor || pin === ''
-                  ? ''
-                  : modelRegistryDefaultBaseUrl(nextAuthType));
+              : sharedWorkspace && pin === ''
+                ? ''
+                : updatedRaw.baseUrl ||
+                  (advisor || pin === ''
+                    ? ''
+                    : modelRegistryDefaultBaseUrl(nextAuthType));
+          if (sharedWorkspace && pin === '' && newBaseUrl && siblingHasNewId)
+            return undefined;
+          if (sharedWorkspace && newBaseUrl && suffix !== pin) return undefined;
           return `${newQualifiedSelector}\0${suffix}`;
         };
 
         const raw = prefFile.originalSettings;
-        if (patch.purpose === undefined || modelIdChanged) {
+        if (!purposeChanged || modelIdChanged) {
           for (const auxKey of [
             'videoModel',
             'imageModel',
@@ -760,6 +910,94 @@ export function planModelConfigurationPatch(
             if (next === undefined) return privateEndpoint;
             if (next !== value)
               writes.push({ scope: prefScope, key: auxKey, value: next });
+          }
+
+          const rawRecord = raw as Record<string, unknown>;
+          const tools = rawRecord['tools'] as
+            | Record<string, unknown>
+            | undefined;
+          const webSearch = tools?.['webSearch'] as
+            | Record<string, unknown>
+            | undefined;
+          if (typeof webSearch?.['model'] === 'string') {
+            const next = migrateSelector(webSearch['model']);
+            if (next === undefined) return privateEndpoint;
+            if (next !== webSearch['model'])
+              writes.push({
+                scope: prefScope,
+                key: 'tools.webSearch.model',
+                value: next,
+              });
+          }
+          const agents = rawRecord['agents'] as
+            | Record<string, unknown>
+            | undefined;
+          const builtin = agents?.['builtin'] as
+            | Record<string, unknown>
+            | undefined;
+          if (typeof builtin?.['exploreModel'] === 'string') {
+            const next = migrateSelector(builtin['exploreModel']);
+            if (next === undefined) return privateEndpoint;
+            if (next !== builtin['exploreModel'])
+              writes.push({
+                scope: prefScope,
+                key: 'agents.builtin.exploreModel',
+                value: next,
+              });
+          }
+          const grades = agents?.['modelGrades'];
+          if (grades && typeof grades === 'object' && !Array.isArray(grades)) {
+            let nextGrades: Record<string, unknown> | undefined;
+            for (const [grade, gradeSelector] of Object.entries(
+              grades as Record<string, unknown>,
+            )) {
+              if (typeof gradeSelector !== 'string') continue;
+              const next = migrateSelector(gradeSelector);
+              if (next === undefined) return privateEndpoint;
+              if (next !== gradeSelector) {
+                nextGrades ??= { ...(grades as Record<string, unknown>) };
+                nextGrades[grade] = next;
+              }
+            }
+            if (nextGrades) {
+              writes.push({
+                scope: prefScope,
+                key: 'agents.modelGrades',
+                value: nextGrades,
+              });
+            }
+          }
+          const omni = rawRecord['omni'] as Record<string, unknown> | undefined;
+          const omniMemory = omni?.['memory'] as
+            | Record<string, unknown>
+            | undefined;
+          const omniRecall = omniMemory?.['recall'] as
+            | Record<string, unknown>
+            | undefined;
+          const omniSideQuery = omniRecall?.['sideQuery'] as
+            | Record<string, unknown>
+            | undefined;
+          if (typeof omniSideQuery?.['model'] === 'string') {
+            const next = migrateSelector(omniSideQuery['model']);
+            if (next === undefined) return privateEndpoint;
+            if (next !== omniSideQuery['model'])
+              writes.push({
+                scope: prefScope,
+                key: 'omni.memory.recall.sideQuery.model',
+                value: next,
+              });
+          }
+          const hooksRewrite = renamePromptHookModels(
+            rawRecord['hooks'],
+            migrateSelector,
+          );
+          if (hooksRewrite.conflicted) return privateEndpoint;
+          if (hooksRewrite.changed) {
+            writes.push({
+              scope: prefScope,
+              key: 'hooks',
+              value: hooksRewrite.value,
+            });
           }
         }
 
@@ -823,7 +1061,7 @@ export function planModelConfigurationPatch(
             });
           if (batch.baseUrl ? baseUrlChanged : siblingHasNewId) {
             if (!newBaseUrl) return ambiguousRoute;
-            if (sharedWorkspace && !batch.baseUrl) return privateEndpoint;
+            if (sharedWorkspace) return privateEndpoint;
             writes.push({
               scope: prefScope,
               key: 'batch.baseUrl',
@@ -934,30 +1172,31 @@ export function planModelConfigurationPatch(
       if (!routeChanged) continue;
       const rawPrefs = prefFile.originalSettings.model?.preferences;
       if (!rawPrefs || typeof rawPrefs !== 'object') continue;
-      const sourceKey = Object.hasOwn(rawPrefs, oldResolvedKey)
-        ? oldResolvedKey
-        : oldExplicitKey !== oldResolvedKey &&
-            Object.hasOwn(rawPrefs, oldExplicitKey)
-          ? oldExplicitKey
-          : undefined;
-      if (
-        sourceKey &&
-        sourceKey !== newResolvedKey &&
-        !Object.hasOwn(rawPrefs, newResolvedKey)
-      ) {
-        if (
-          scopeRemaining.some(
-            (entry) =>
-              entry.scope === prefScope &&
-              entry.authType === oldAuthType &&
-              entry.model.id === oldModelId &&
-              (entry.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
-          )
+      const ownedBySibling = (endpoint: string | undefined) =>
+        scopeRemaining.some(
+          (entry) =>
+            entry.scope === prefScope &&
+            entry.authType === oldAuthType &&
+            entry.model.id === oldModelId &&
+            (effectiveModelEndpoint(
+              entry.authType,
+              entry.model.baseUrl || undefined,
+              loaded,
+              env,
+            ) ?? '') === (endpoint ?? ''),
+        );
+      const sourceKeys = preferenceCandidates
+        .filter(
+          (candidate) =>
+            candidate.key !== newResolvedKey &&
+            Object.hasOwn(rawPrefs, candidate.key) &&
+            !ownedBySibling(candidate.endpoint),
         )
-          continue;
+        .map((candidate) => candidate.key);
+      if (sourceKeys.length > 0 && !Object.hasOwn(rawPrefs, newResolvedKey)) {
         const nextPrefs = { ...rawPrefs };
-        nextPrefs[newResolvedKey] = rawPrefs[sourceKey];
-        delete nextPrefs[sourceKey];
+        nextPrefs[newResolvedKey] = rawPrefs[sourceKeys[0]];
+        for (const key of sourceKeys) delete nextPrefs[key];
         writes.push({
           scope: prefScope,
           key: 'model.preferences',
@@ -970,9 +1209,14 @@ export function planModelConfigurationPatch(
   if (modelIdChanged || baseUrlChanged) {
     // The picker persists the effective endpoint into `model.baseUrl`, so match
     // the selection against the old route's effective endpoint, not only its
-    // declared baseUrl.
-    const oldSelEffectiveBaseUrl =
-      oldBaseUrl || modelRegistryDefaultBaseUrl(oldAuthType);
+    // declared baseUrl. Pickers persist either the ambient override or the
+    // registry default depending on when the selection was written.
+    const oldSelectionEndpoints = routeEndpointCandidates(
+      oldAuthType,
+      oldBaseUrl,
+      loaded,
+      env,
+    );
     let userNameChanged = false;
     let userBaseUrl = loaded.user.settings.model?.baseUrl;
     for (const selectionScope of [SettingScope.User, SettingScope.Workspace]) {
@@ -1030,7 +1274,8 @@ export function planModelConfigurationPatch(
       if (effectiveName !== oldModelId) continue;
 
       const scopeRemaining = remainingForScope(selectionScope);
-      const exactUrlMatch = (effectiveBaseUrl ?? '') === oldSelEffectiveBaseUrl;
+      const selectionEndpoint = effectiveBaseUrl ?? '';
+      const exactUrlMatch = oldSelectionEndpoints.includes(selectionEndpoint);
       const unpinnedIdMatch =
         !effectiveBaseUrl &&
         !scopeRemaining.some(
@@ -1044,9 +1289,12 @@ export function planModelConfigurationPatch(
         scopeRemaining.some(
           (entry) =>
             entry.model.id === oldModelId &&
-            (entry.model.baseUrl ||
-              modelRegistryDefaultBaseUrl(entry.authType)) ===
-              oldSelEffectiveBaseUrl &&
+            routeEndpointCandidates(
+              entry.authType,
+              entry.model.baseUrl,
+              loaded,
+              env,
+            ).includes(selectionEndpoint) &&
             (entry.authType === oldAuthType ||
               // The selection prefers its selected authType: a same-route
               // OpenAI-family sibling with that auth still owns it, so renaming
@@ -1137,28 +1385,8 @@ export function planModelConfigurationPatch(
     }
   }
 
-  // Other persisted settings also reference a model by id and would dangle on a
-  // rename: web-search / explore selectors and the
-  // per-model concurrency and pricing maps. Migrate them in each eligible scope
-  // unless a sibling there still serves the old id.
+  // Per-model key maps also reference the old id and would linger on a rename.
   if (modelIdChanged) {
-    const renameSelector = (value: unknown): string | undefined => {
-      if (typeof value !== 'string') return undefined;
-      let parsed: ReturnType<typeof resolveModelId>;
-      try {
-        parsed = resolveModelId(value);
-      } catch {
-        parsed = undefined;
-      }
-      if (
-        !parsed ||
-        parsed.modelId !== oldModelId ||
-        (parsed.authType && parsed.authType !== oldAuthType)
-      )
-        return undefined;
-      const prefix = parsed.authType ? `${nextAuthType}:` : '';
-      return `${prefix}${newModelId}`;
-    };
     const renameRecordKey = (
       record: unknown,
     ): Record<string, unknown> | undefined => {
@@ -1184,30 +1412,7 @@ export function planModelConfigurationPatch(
         string,
         unknown
       >;
-      const tools = raw['tools'] as Record<string, unknown> | undefined;
-      const webSearch = tools?.['webSearch'] as
-        | Record<string, unknown>
-        | undefined;
-      const webSearchModel = renameSelector(webSearch?.['model']);
-      if (webSearchModel !== undefined) {
-        writes.push({
-          scope: refScope,
-          key: 'tools.webSearch.model',
-          value: webSearchModel,
-        });
-      }
       const agents = raw['agents'] as Record<string, unknown> | undefined;
-      const builtin = agents?.['builtin'] as
-        | Record<string, unknown>
-        | undefined;
-      const exploreModel = renameSelector(builtin?.['exploreModel']);
-      if (exploreModel !== undefined) {
-        writes.push({
-          scope: refScope,
-          key: 'agents.builtin.exploreModel',
-          value: exploreModel,
-        });
-      }
       const maxParallel = renameRecordKey(agents?.['maxParallelAgentsByModel']);
       if (maxParallel) {
         writes.push({

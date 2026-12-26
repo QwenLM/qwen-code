@@ -1208,4 +1208,387 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     loaded.setValues(plan.writes);
     expect(readWorkspace().model.baseUrl).toBeUndefined();
   });
+
+  it('migrates selectors when a route change resends the unchanged purpose', () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeUser({
+      fastModel: `openai:gpt-chat\0${oldUrl}`,
+      modelProviders: { openai: [{ id: 'gpt-chat', baseUrl: oldUrl }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      baseUrl: newUrl,
+      purpose: 'chat',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().fastModel).toBe(`openai:gpt-chat\0${newUrl}`);
+  });
+
+  it('migrates the selection and registry-default aux pin under an auth override', () => {
+    const gw = 'https://gw.example/v1';
+    for (const persistedBaseUrl of [gw, DEFAULT_OPENAI_BASE_URL]) {
+      writeUser({
+        security: { auth: { selectedType: 'openai', baseUrl: gw } },
+        model: { name: 'gpt-old', baseUrl: persistedBaseUrl },
+        fastModel: `openai:gpt-old\0${DEFAULT_OPENAI_BASE_URL}`,
+        modelProviders: {
+          openai: [{ id: 'gpt-old', envKey: 'OPENAI_API_KEY' }],
+        },
+      });
+      const loaded = load();
+      const key = listModelConfigurations(loaded)[0]!.key;
+      const plan = planModelConfigurationPatch(loaded, key, {
+        modelId: 'gpt-new',
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      loaded.setValues(plan.writes);
+      const saved = readUser();
+      expect(saved.model).toMatchObject({
+        name: 'gpt-new',
+        baseUrl: persistedBaseUrl,
+      });
+      expect(saved.fastModel).toBe(
+        `openai:gpt-new\0${DEFAULT_OPENAI_BASE_URL}`,
+      );
+    }
+  });
+
+  it('migrates an ambient-endpoint selection and registry-default aux pin under an env override', () => {
+    const gw = 'https://env-gw.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-old', baseUrl: gw },
+      fastModel: `openai:gpt-old\0${DEFAULT_OPENAI_BASE_URL}`,
+      modelProviders: {
+        openai: [{ id: 'gpt-old', envKey: 'OPENAI_API_KEY' }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(
+      loaded,
+      key,
+      { modelId: 'gpt-new' },
+      { env: { OPENAI_BASE_URL: gw } },
+    );
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.model).toMatchObject({ name: 'gpt-new', baseUrl: gw });
+    expect(saved.fastModel).toBe(`openai:gpt-new\0${DEFAULT_OPENAI_BASE_URL}`);
+  });
+
+  it('pins an unpinned reference to the registry default rather than an env override', () => {
+    const gw = 'https://env-gw.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      fastModel: 'openai:gpt-old',
+      modelProviders: {
+        openai: [
+          { id: 'gpt-old', envKey: 'OPENAI_API_KEY' },
+          { id: 'gpt-new', baseUrl: 'https://a.example/v1' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'gpt-old',
+    )!.key;
+    const plan = planModelConfigurationPatch(
+      loaded,
+      key,
+      { modelId: 'gpt-new' },
+      { env: { OPENAI_BASE_URL: gw } },
+    );
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    expect(readUser().fastModel).toBe(
+      `openai:gpt-new\0${DEFAULT_OPENAI_BASE_URL}`,
+    );
+  });
+
+  it('writes runtime preference keys for non-OpenAI default endpoints on rename', () => {
+    for (const [authType, id] of [
+      ['anthropic', 'claude-old'],
+      ['gemini', 'gem-old'],
+      ['openai-responses', 'resp-old'],
+    ] as const) {
+      const oldKey = getModelPreferenceKey(authType, id, undefined);
+      writeUser({
+        security: { auth: { selectedType: authType } },
+        model: {
+          name: id,
+          preferences: { [oldKey]: { contextWindow: 64000 } },
+        },
+        modelProviders: { [authType]: [{ id }] },
+      });
+      const loaded = load();
+      const key = listModelConfigurations(loaded)[0]!.key;
+      const plan = planModelConfigurationPatch(loaded, key, {
+        modelId: `${id}-new`,
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      loaded.setValues(plan.writes);
+      const prefs = readUser().model.preferences;
+      expect(prefs[oldKey]).toBeUndefined();
+      expect(
+        prefs[getModelPreferenceKey(authType, `${id}-new`, undefined)],
+      ).toEqual({ contextWindow: 64000 });
+      expect(Object.keys(prefs)).toHaveLength(1);
+    }
+  });
+
+  it('discovers a legacy vendor-default preference key under an auth baseUrl override', () => {
+    const legacyKey = getModelPreferenceKey(
+      'anthropic',
+      'claude-old',
+      'https://api.anthropic.com',
+    );
+    const gw = 'https://gw.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'anthropic', baseUrl: gw } },
+      model: {
+        name: 'claude-old',
+        preferences: { [legacyKey]: { contextWindow: 32000 } },
+      },
+      modelProviders: { anthropic: [{ id: 'claude-old' }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'claude-new',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const prefs = readUser().model.preferences;
+    expect(prefs[legacyKey]).toBeUndefined();
+    expect(prefs[getModelPreferenceKey('anthropic', 'claude-new', gw)]).toEqual(
+      { contextWindow: 32000 },
+    );
+  });
+
+  it('cleans every stale preference key variant when migrating', () => {
+    const gw = 'https://gw.example/v1';
+    const runtimeKey = getModelPreferenceKey('anthropic', 'claude-old', gw);
+    const legacyKey = getModelPreferenceKey(
+      'anthropic',
+      'claude-old',
+      'https://api.anthropic.com',
+    );
+    const explicitKey = getModelPreferenceKey(
+      'anthropic',
+      'claude-old',
+      undefined,
+    );
+    writeUser({
+      security: { auth: { selectedType: 'anthropic', baseUrl: gw } },
+      model: {
+        name: 'claude-old',
+        preferences: {
+          [runtimeKey]: { contextWindow: 48000 },
+          [legacyKey]: { contextWindow: 32000 },
+          [explicitKey]: { contextWindow: 16000 },
+        },
+      },
+      modelProviders: { anthropic: [{ id: 'claude-old' }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'claude-new',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const prefs = readUser().model.preferences;
+    expect(Object.keys(prefs)).toEqual([
+      getModelPreferenceKey('anthropic', 'claude-new', gw),
+    ]);
+    expect(prefs[getModelPreferenceKey('anthropic', 'claude-new', gw)]).toEqual(
+      { contextWindow: 48000 },
+    );
+  });
+
+  it('does not steal a sibling preference key that matches a legacy vendor default', () => {
+    const siblingKey = getModelPreferenceKey(
+      'anthropic',
+      'claude-x',
+      'https://api.anthropic.com',
+    );
+    writeUser({
+      security: { auth: { selectedType: 'anthropic' } },
+      model: { preferences: { [siblingKey]: { contextWindow: 96000 } } },
+      modelProviders: {
+        anthropic: [
+          { id: 'claude-x' },
+          { id: 'claude-x', baseUrl: 'https://api.anthropic.com' },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) =>
+        c.authType === 'anthropic' && c.modelId === 'claude-x' && !c.baseUrl,
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'claude-y',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.some((w) => w.key === 'model.preferences')).toBe(false);
+  });
+
+  it('keeps a default-endpoint preference served by an explicit default-URL sibling', () => {
+    const prefKey = getModelPreferenceKey(
+      'openai',
+      'gpt-4o',
+      DEFAULT_OPENAI_BASE_URL,
+    );
+    writeUser({
+      model: { preferences: { [prefKey]: { contextWindow: 48000 } } },
+      modelProviders: {
+        openai: [
+          { id: 'gpt-4o' },
+          { id: 'gpt-4o', baseUrl: DEFAULT_OPENAI_BASE_URL },
+        ],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.modelId === 'gpt-4o' && !c.baseUrl,
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'gpt-4.1',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.some((w) => w.key === 'model.preferences')).toBe(false);
+  });
+
+  it('updates webSearch and explore protocol prefixes on a wireApi switch', () => {
+    const baseUrl = 'https://gw.example/v1';
+    writeUser({
+      tools: { webSearch: { model: 'openai:gpt-4o' } },
+      agents: { builtin: { exploreModel: 'openai:gpt-4o' } },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl }] },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      wireApi: 'responses',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.tools.webSearch.model).toBe('openai-responses:gpt-4o');
+    expect(saved.agents.builtin.exploreModel).toBe('openai-responses:gpt-4o');
+  });
+
+  it('migrates protocol-qualified selectors when another protocol keeps the old id', () => {
+    writeUser({
+      providerProtocol: { alt: 'anthropic' },
+      tools: { webSearch: { model: 'openai:shared' } },
+      agents: { builtin: { exploreModel: 'openai:shared' } },
+      modelProviders: {
+        openai: [{ id: 'shared', baseUrl: 'https://a.example/v1' }],
+        alt: [{ id: 'shared', baseUrl: 'https://b.example/v1' }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) => c.authType === 'openai' && c.modelId === 'shared',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'shared-v2',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.tools.webSearch.model).toBe('openai:shared-v2');
+    expect(saved.agents.builtin.exploreModel).toBe('openai:shared-v2');
+  });
+
+  it('migrates model grades, recall side-query model, and prompt hook models on rename', () => {
+    writeUser({
+      agents: {
+        modelGrades: {
+          fast: 'fast',
+          legacy: 'old-model',
+          qualified: 'openai:old-model',
+        },
+      },
+      omni: { memory: { recall: { sideQuery: { model: 'old-model' } } } },
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'run_shell_command',
+            hooks: [
+              { type: 'prompt', prompt: 'check', model: 'openai:old-model' },
+              { type: 'command', command: 'echo ok' },
+            ],
+          },
+        ],
+      },
+      modelProviders: {
+        openai: [{ id: 'old-model', baseUrl: 'https://gw.example/v1' }],
+      },
+    });
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    loaded.setValues(plan.writes);
+    const saved = readUser();
+    expect(saved.agents.modelGrades).toEqual({
+      fast: 'fast',
+      legacy: 'new-model',
+      qualified: 'openai:new-model',
+    });
+    expect(saved.omni.memory.recall.sideQuery.model).toBe('new-model');
+    expect(saved.hooks.PreToolUse[0].hooks[0].model).toBe('openai:new-model');
+    expect(saved.hooks.PreToolUse[0].hooks[1]).toEqual({
+      type: 'command',
+      command: 'echo ok',
+    });
+  });
+
+  it('keeps User sibling references when a workspace supplies the provider protocol', () => {
+    writeUser({
+      modelFallbacks: 'old-model',
+      modelProviders: {
+        alt: [
+          { id: 'old-model', baseUrl: 'https://a.example/v1' },
+          { id: 'old-model', baseUrl: 'https://b.example/v1' },
+        ],
+      },
+    });
+    writeWorkspace({ providerProtocol: { alt: 'openai' } });
+    const loaded = load();
+    const key = listModelConfigurations(loaded).find(
+      (c) =>
+        c.authType === 'openai' &&
+        c.modelId === 'old-model' &&
+        c.baseUrl === 'https://a.example/v1',
+    )!.key;
+    const plan = planModelConfigurationPatch(loaded, key, {
+      modelId: 'new-model',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.some((w) => w.key === 'modelFallbacks')).toBe(false);
+  });
 });

@@ -87,10 +87,10 @@ export function modelEntries(loaded: LoadedSettings, onlyScope?: SettingScope) {
           SettingScope.SystemDefaults,
         ]
       : [onlyScope];
-  const protocols =
-    onlyScope === undefined
-      ? loaded.merged.providerProtocol
-      : loaded.forScope(onlyScope).settings.providerProtocol;
+  // Resolve provider protocols from the effective merged map even when
+  // listing a single scope's providers, so scope-local reference checks agree
+  // with how the edited entry and its siblings actually route.
+  const protocols = loaded.merged.providerProtocol;
   return scopes.flatMap((scope) => {
     const providers = loaded.forScope(scope).settings.modelProviders ?? {};
     return Object.entries(providers).flatMap(([provider, models]) => {

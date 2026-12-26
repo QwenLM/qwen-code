@@ -1038,14 +1038,15 @@ export class LoadedSettings {
       const scope = scopeList[i]!;
       try {
         assertCanCommit?.();
-        // These keys are whole maps whose entries can be removed by a rename
-        // (model preferences, per-model concurrency caps, per-model pricing);
-        // replace the subtree instead of deep-merging so retired keys do not
-        // linger on disk.
+        // These keys are whole maps/arrays whose entries can change or be
+        // removed by a model rename (model preferences, per-model concurrency
+        // caps, per-model pricing, prompt-hook definitions); replace the
+        // subtree instead of deep-merging so stale entries do not linger.
         const wholeRecordKeys = new Set([
           'model.preferences',
           'agents.maxParallelAgentsByModel',
           'modelPricing',
+          'hooks',
         ]);
         const replacePaths = writes
           .filter(

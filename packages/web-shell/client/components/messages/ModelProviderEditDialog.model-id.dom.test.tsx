@@ -469,6 +469,266 @@ describe('ModelProviderEditDialog modelId editing', () => {
     expect(rebasedName?.value).toBe('My GPT');
   });
 
+  it('keeps a deleted row draft off a different default-endpoint row in the same refresh', () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'def-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'Default',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const replacement: DaemonModelConfiguration = {
+      ...initial,
+      key: 'def-2',
+      modelId: 'gpt-4.1',
+      name: 'Replacement',
+    };
+    const onUpdateConfiguration = vi.fn();
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('Default');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const name = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="gpt-4o"]',
+    )!;
+    setInputValue(name, 'My Draft');
+    renderSection({ configurations: [replacement], onUpdateConfiguration });
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(openDialog.textContent).toMatch(/model catalog changed/i);
+    expect(submitDisabled(openDialog)).toBe(true);
+    expect(
+      openDialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')
+        ?.value,
+    ).toBe('My Draft');
+    act(() => {
+      openDialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('follows an external wireApi change within the OpenAI family and keeps the draft', () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'wire-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example/v1',
+      wireApi: 'chat-completions',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const rotated: DaemonModelConfiguration = {
+      ...initial,
+      key: 'wire-2',
+      authType: 'openai-responses',
+      wireApi: 'responses',
+    };
+    const onUpdateConfiguration = vi.fn();
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const name = dialog.querySelector<HTMLInputElement>(
+      'input[placeholder="gpt-4o"]',
+    )!;
+    setInputValue(name, 'My GPT');
+    renderSection({ configurations: [rotated], onUpdateConfiguration });
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(openDialog.querySelector('form')).not.toBeNull();
+    expect(modelIdInput(openDialog).value).toBe('gpt-4o');
+    expect(
+      openDialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')
+        ?.value,
+    ).toBe('My GPT');
+    expect(submitDisabled(openDialog)).toBe(false);
+  });
+
+  it('keeps a deleted row draft off a sibling that rotates while stale', () => {
+    const first: DaemonModelConfiguration = {
+      key: 'sib-a',
+      authType: 'openai',
+      modelId: 'shared',
+      name: 'First',
+      baseUrl: 'https://a.example/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const second: DaemonModelConfiguration = {
+      ...first,
+      key: 'sib-b',
+      name: 'Second',
+      baseUrl: 'https://b.example/v1',
+    };
+    const onUpdateConfiguration = vi.fn();
+    renderSection({ configurations: [first, second], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('First');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const url = dialog.querySelector<HTMLInputElement>('input[type="url"]')!;
+    setInputValue(url, 'https://edited.example/v1');
+    renderSection({ configurations: [second], onUpdateConfiguration });
+    renderSection({
+      configurations: [
+        { ...second, key: 'sib-b2', baseUrl: 'https://b2.example/v1' },
+      ],
+      onUpdateConfiguration,
+    });
+    expect(url.value).toBe('https://edited.example/v1');
+    expect(dialog.textContent).toMatch(/model catalog changed/i);
+    expect(submitDisabled(dialog)).toBe(true);
+    act(() => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('keeps a deleted row draft off a sibling that rotates in the same refresh', () => {
+    const first: DaemonModelConfiguration = {
+      key: 'same-a',
+      authType: 'openai',
+      modelId: 'shared',
+      name: 'First',
+      baseUrl: 'https://a.example/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const second: DaemonModelConfiguration = {
+      ...first,
+      key: 'same-b',
+      name: 'Second',
+      baseUrl: 'https://b.example/v1',
+    };
+    const onUpdateConfiguration = vi.fn();
+    renderSection({ configurations: [first, second], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('First');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    const url = dialog.querySelector<HTMLInputElement>('input[type="url"]')!;
+    setInputValue(url, 'https://edited.example/v1');
+    renderSection({
+      configurations: [
+        { ...second, key: 'same-b2', baseUrl: 'https://b2.example/v1' },
+      ],
+      onUpdateConfiguration,
+    });
+    expect(url.value).toBe('https://edited.example/v1');
+    expect(dialog.textContent).toMatch(/model catalog changed/i);
+    expect(submitDisabled(dialog)).toBe(true);
+    act(() => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('keeps following a model after a baseUrl save then an external modelId rename', async () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'anch-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://before.example/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const saved: DaemonModelConfiguration = {
+      ...initial,
+      key: 'anch-2',
+      baseUrl: 'https://after.example/v1',
+    };
+    const onUpdateConfiguration = vi.fn(async () => {
+      renderSection({ configurations: [saved], onUpdateConfiguration });
+      return {
+        updated: true as const,
+        key: 'anch-2',
+        requiresRestart: true,
+      };
+    });
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://after.example/v1',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    const savedDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(savedDialog.querySelector('form')).toBeNull();
+    act(() => buttonByText(savedDialog, 'Edit configuration').click());
+    renderSection({
+      configurations: [{ ...saved, key: 'anch-3', modelId: 'gpt-4.1' }],
+      onUpdateConfiguration,
+    });
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(openDialog.querySelector('form')).not.toBeNull();
+    expect(modelIdInput(openDialog).value).toBe('gpt-4.1');
+    expect(submitDisabled(openDialog)).toBe(false);
+  });
+
+  it('keeps following a model after a same-key save then an external rename', async () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'same-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      baseUrl: 'https://x.example/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const renamedName: DaemonModelConfiguration = {
+      ...initial,
+      name: 'My GPT',
+    };
+    const onUpdateConfiguration = vi.fn(async () => {
+      renderSection({ configurations: [renamedName], onUpdateConfiguration });
+      return {
+        updated: true as const,
+        key: 'same-1',
+        requiresRestart: true,
+      };
+    });
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'My GPT',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    const savedDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(savedDialog.querySelector('form')).toBeNull();
+    renderSection({
+      configurations: [{ ...renamedName, key: 'same-2', modelId: 'gpt-4.1' }],
+      onUpdateConfiguration,
+    });
+    const openDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(openDialog.textContent).not.toMatch(/model catalog changed/i);
+    act(() => buttonByText(openDialog, 'Edit configuration').click());
+    const editing = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(editing.querySelector('form')).not.toBeNull();
+    expect(modelIdInput(editing).value).toBe('gpt-4.1');
+  });
+
   it('stays anchored to the renamed entry when the save resolves without a key', async () => {
     const initial: DaemonModelConfiguration = {
       key: 'nk-1',
@@ -503,6 +763,92 @@ describe('ModelProviderEditDialog modelId editing', () => {
     const settled = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(settled.textContent).toContain('gpt-4.1');
     expect(settled.textContent).toContain('GPT-4.1');
+  });
+
+  it('stays anchored after a keyless save of a default-endpoint model rename', async () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'dn-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'GPT-4o',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const renamed: DaemonModelConfiguration = {
+      ...initial,
+      key: 'dn-2',
+      modelId: 'gpt-4.1',
+      name: 'GPT-4.1',
+    };
+    const onUpdateConfiguration = vi.fn(async () => {
+      renderSection({ configurations: [renamed], onUpdateConfiguration });
+      return { updated: true as const, requiresRestart: true };
+    });
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('GPT-4o');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(modelIdInput(dialog), 'gpt-4.1');
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    const settled = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(settled.textContent).not.toMatch(/model catalog changed/i);
+    expect(settled.textContent).toContain('GPT-4.1');
+  });
+
+  it('does not fall back to the pre-save row when refresh lags behind save', async () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'lag-1',
+      authType: 'openai',
+      modelId: 'gpt-4o',
+      name: 'Before',
+      baseUrl: 'https://before.example/v1',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const onUpdateConfiguration = vi.fn(async () => ({
+      updated: true as const,
+      key: 'lag-2',
+      requiresRestart: true,
+    }));
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('Before');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(modelIdInput(dialog), 'gpt-4.1');
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://after.example/v1',
+    );
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="gpt-4o"]')!,
+      'After',
+    );
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    renderSection({
+      configurations: [
+        {
+          ...initial,
+          key: 'lag-2',
+          modelId: 'gpt-4.1',
+          name: 'After',
+          baseUrl: 'https://after.example/v1',
+        },
+      ],
+      onUpdateConfiguration,
+    });
+    const refreshed = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(refreshed.textContent).not.toMatch(/model catalog changed/i);
+    expect(refreshed.textContent).toContain('After');
   });
 
   it('anchors to the refreshed configuration row when providers still carry the pre-save row', async () => {
