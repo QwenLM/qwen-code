@@ -357,6 +357,7 @@ it('disables card writes while a refresh is loading while keeping More focusable
   expect(start?.hasAttribute('disabled')).toBe(true);
   expect(editButton()?.hasAttribute('disabled')).toBe(true);
   expect(platformButton()?.hasAttribute('disabled')).toBe(true);
+  expect(methodButtons()).toHaveLength(2);
   for (const button of methodButtons())
     expect(button.hasAttribute('disabled')).toBe(true);
   await act(async () => {
@@ -373,6 +374,7 @@ it('disables card writes while a refresh is loading while keeping More focusable
   render();
   expect(editButton()?.hasAttribute('disabled')).toBe(false);
   expect(platformButton()?.hasAttribute('disabled')).toBe(false);
+  expect(methodButtons()).toHaveLength(2);
   for (const button of methodButtons())
     expect(button.hasAttribute('disabled')).toBe(false);
 });
@@ -731,8 +733,9 @@ it('clears a failed card action only after a successful refresh', async () => {
       new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
     );
   });
-  document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.click();
-  await act(async () => {});
+  await act(async () => {
+    document.querySelector<HTMLElement>('[role="menuitemcheckbox"]')?.click();
+  });
   expect(setStartup).toHaveBeenCalledWith('connected', {
     expectedRevision: '1',
     enabled: true,
