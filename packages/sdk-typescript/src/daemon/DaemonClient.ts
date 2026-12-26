@@ -32,6 +32,10 @@ import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
+import {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+} from './skill-files.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
@@ -6873,6 +6877,13 @@ export class DaemonClient {
     );
   }
 
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) => this.jsonRequest(path, label, opts),
+      '/workspace/config/skills',
+    );
+  }
+
   workspaceSettings(opts?: {
     clientId?: string;
   }): Promise<DaemonWorkspaceSettingsStatus> {
@@ -10504,6 +10515,19 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       `/config/skills/${urlEncode(skillName)}?scope=${scope}`,
       'DELETE /workspaces/:workspace/config/skills/:name',
       { method: 'DELETE', mode: 'rest' },
+    );
+  }
+
+  workspaceConfigSkillFiles(): DaemonSkillFilesClient {
+    return createDaemonSkillFilesClient(
+      (path, label, opts) =>
+        this.client.workspaceJsonRequest(
+          this.workspaceSelector,
+          path,
+          label,
+          opts,
+        ),
+      '/config/skills',
     );
   }
 

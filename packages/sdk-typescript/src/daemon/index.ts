@@ -129,6 +129,12 @@ export type {
 export { DaemonAttachmentUploadError } from './DaemonAttachmentUploadError.js';
 export { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 export {
+  createDaemonSkillFilesClient,
+  type DaemonSkillFilesClient,
+  type DaemonSkillFilesReadOptions,
+  type DaemonSkillFilesRequestOptions,
+} from './skill-files.js';
+export {
   DaemonClient,
   DaemonHttpError,
   DaemonPendingPromptLimitError,
@@ -694,6 +700,16 @@ export type {
   DaemonSkillInstallAttempt,
   DaemonSkillInstallOptions,
   DaemonSkillMutationResult,
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
   DaemonSettingDescriptor,
   DaemonFastModelDiagnostic,
   DaemonFastModelIssue,

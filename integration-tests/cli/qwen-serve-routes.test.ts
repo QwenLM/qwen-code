@@ -526,6 +526,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_skill_manage',
       'skill_archive_install',
       'skill_zip_file_source',
+      'workspace_skill_files',
       'web_shell_brand',
       'workspace_settings',
       'workspace_model_preferences',

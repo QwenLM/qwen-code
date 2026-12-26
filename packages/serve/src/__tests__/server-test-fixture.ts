@@ -837,7 +837,12 @@ const EXPECTED_REGISTERED_FEATURES = [
       return [feature, 'workspace_skills_config_runtime'];
     }
     if (feature === 'workspace_skill_manage') {
-      return [feature, 'skill_archive_install', 'skill_zip_file_source'];
+      return [
+        feature,
+        'skill_archive_install',
+        'skill_zip_file_source',
+        'workspace_skill_files',
+      ];
     }
     if (feature === 'session_artifacts') {
       return [

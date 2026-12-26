@@ -7,6 +7,10 @@ import {
   useWebShellNavigation,
   type NavigationSessionProps,
 } from './navigation';
+import {
+  continueGuardedNavigation,
+  registerUnsavedNavigationGuard,
+} from './unsaved-navigation-guard';
 import { clearRemoteWorkspaceAddStep } from './config/remote-workspace-add';
 import type { WebShellProps } from './App';
 import {
@@ -203,6 +207,30 @@ describe('navigation ownership', () => {
     expect(push).not.toHaveBeenCalled();
     expect(target.sessionId).toBe('a');
   });
+  it('guards browser history popstate navigation while an unsaved guard is active', () => {
+    render();
+    act(() => controller!.openPage('plugins'));
+    expect(window.location.pathname).toBe('/agentic-code/plugins');
+    expect(controller!.route.page).toBe('plugins');
+    const guarded: Array<() => void> = [];
+    const unregister = registerUnsavedNavigationGuard((proceed) => {
+      guarded.push(proceed);
+    });
+    try {
+      window.history.replaceState(null, '', '/agentic-code');
+      act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+      expect(window.location.pathname).toBe('/agentic-code/plugins');
+      expect(controller!.route.page).toBe('plugins');
+      expect(guarded).toHaveLength(1);
+
+      act(() => continueGuardedNavigation(guarded[0]!));
+      expect(window.location.pathname).toBe('/agentic-code');
+      expect(controller!.route.page).toBe('chat');
+    } finally {
+      unregister();
+    }
+  });
+
   it('direct page return is an empty target and popstate does not write history', () => {
     window.history.replaceState(null, '', '/agentic-code/goals');
     render();

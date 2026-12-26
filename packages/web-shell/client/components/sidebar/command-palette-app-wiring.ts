@@ -13,6 +13,7 @@ import type {
   CommandPaletteContextProps,
   CommandPaletteSettingTarget,
 } from './command-palette-items';
+import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
 import { useCommandPaletteShortcut } from './use-command-palette-shortcut';
 
 export interface RunPaletteCommandDeps {
@@ -62,6 +63,9 @@ export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
   onOpenSettingTarget: (target: CommandPaletteSettingTarget) => void;
   projectFeaturesAvailable: boolean;
   setPluginInitialTab: (tab: 'skills') => void;
+  setPluginNavigationRequest: (
+    update: (previous: number | undefined) => number,
+  ) => void;
   openPanel: (panel: 'plugins') => void;
   onOpenTokenUsage: (() => void) | undefined;
   onOpenContextUsage: (() => void) | undefined;
@@ -81,6 +85,7 @@ export function useAppCommandPalette({
   onOpenSettingTarget,
   projectFeaturesAvailable,
   setPluginInitialTab,
+  setPluginNavigationRequest,
   openPanel,
   onOpenTokenUsage,
   onOpenContextUsage,
@@ -112,10 +117,18 @@ export function useAppCommandPalette({
   );
 
   const openSkills = useCallback(() => {
-    setPluginInitialTab('skills');
-    closeMobileDrawer();
-    openPanel('plugins');
-  }, [closeMobileDrawer, openPanel, setPluginInitialTab]);
+    runNavigationWithGuard(() => {
+      setPluginInitialTab('skills');
+      setPluginNavigationRequest((n) => (n ?? 0) + 1);
+      closeMobileDrawer();
+      openPanel('plugins');
+    });
+  }, [
+    closeMobileDrawer,
+    openPanel,
+    setPluginInitialTab,
+    setPluginNavigationRequest,
+  ]);
 
   return useMemo<CommandPaletteContextProps>(
     () => ({

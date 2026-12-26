@@ -16,6 +16,7 @@ import {
 } from 'react';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
+import { runNavigationWithGuard } from './unsaved-navigation-guard';
 import { useOptionalWorkspaceRuntime } from './utils/workspace-context';
 import {
   buildNavigationUrl,
@@ -172,6 +173,10 @@ export function WebShellNavigationBoundary({
   const basePath = normalizeNavigationBasePath(options?.basePath);
   const daemonBaseUrl = useOptionalWorkspaceRuntime()?.baseUrl;
   const sessionMoves = useRef(new Map<string, WorkspaceMoves>());
+  const lastLocationRef = useRef({
+    href: window.location.href,
+    state: window.history.state as unknown,
+  });
   const resolveMovedRoute = useCallback(
     (url: URL, route: WebShellRoute | undefined) => {
       if (route?.page !== 'chat' || !route.sessionId || route.context) {
@@ -202,6 +207,10 @@ export function WebShellNavigationBoundary({
           },
           '',
         );
+        lastLocationRef.current = {
+          href: window.location.href,
+          state: window.history.state as unknown,
+        };
       }
       return sessionTarget(route);
     },
@@ -292,6 +301,10 @@ export function WebShellNavigationBoundary({
           );
         }
       }
+      lastLocationRef.current = {
+        href: window.location.href,
+        state: window.history.state as unknown,
+      };
       const next: NavigationState = {
         route,
         target,
@@ -334,7 +347,10 @@ export function WebShellNavigationBoundary({
 
   useEffect(() => {
     if (!enabled) return;
-    const handlePopState = () => {
+    const applyPopState = (replayTarget?: { state: unknown; href: string }) => {
+      if (replayTarget) {
+        window.history.pushState(replayTarget.state, '', replayTarget.href);
+      }
       const url = new URL(window.location.href);
       const savedRoute = readNavigationUrl(url, basePath);
       const route = resolveMovedRoute(url, savedRoute);
@@ -360,6 +376,23 @@ export function WebShellNavigationBoundary({
         : undefined;
       restoringHistory.current = changed;
       commit(route, target, 'replay');
+      lastLocationRef.current = {
+        href: window.location.href,
+        state: window.history.state as unknown,
+      };
+    };
+    const handlePopState = () => {
+      const targetHref = window.location.href;
+      const targetState = window.history.state as unknown;
+      const previous = lastLocationRef.current;
+      let replayTarget: { state: unknown; href: string } | undefined;
+      const proceed = () => applyPopState(replayTarget);
+      const intercepted = runNavigationWithGuard(proceed);
+      if (intercepted && previous) {
+        window.history.pushState(previous.state, '', previous.href);
+        lastLocationRef.current = previous;
+        replayTarget = { state: targetState, href: targetHref };
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);

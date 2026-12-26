@@ -4796,6 +4796,19 @@ export interface DaemonSkillMutationResult {
 }
 
 export type {
+  DaemonSkillSourceMetadata,
+  DaemonSkillFileEntry,
+  DaemonSkillFilesResult,
+  DaemonSkillFileContent,
+  DaemonSkillCreateRequest,
+  DaemonSkillFileWriteRequest,
+  DaemonSkillFileWriteResult,
+  DaemonSkillFileDeleteResult,
+  DaemonSkillRefreshSummary,
+  DaemonSkillSourceRefreshResult,
+} from './skill-files-types.js';
+
+export type {
   DaemonSettingDescriptor,
   DaemonFastModelDiagnostic,
   DaemonFastModelIssue,

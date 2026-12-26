@@ -642,6 +642,7 @@ describe('serve execution-sandbox guards', () => {
         'workspace_skills_config_runtime',
         'skill_archive_install',
         'skill_zip_file_source',
+        'workspace_skill_files',
       ]) {
         expect(features).not.toContain(forbidden);
       }
@@ -891,6 +892,7 @@ describe('serve execution-sandbox guards', () => {
       ['workspace_skills_config_runtime', { workspaceRuntimeAvailable: true }],
       ['skill_archive_install', { workspaceRuntimeAvailable: true }],
       ['skill_zip_file_source', { workspaceRuntimeAvailable: true }],
+      ['workspace_skill_files', { workspaceRuntimeAvailable: true }],
     ];
 
     it.each(suppressed)(
