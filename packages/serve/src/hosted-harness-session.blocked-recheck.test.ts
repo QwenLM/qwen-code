@@ -28,14 +28,17 @@ import type { LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
+import { ManagedSessionStoreTransportError } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type {
   ManagedHookControl,
   ManagedHookOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import * as modelRecovery from './hosted-model-recovery.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import * as stdio from './support/utils/stdioHelpers.js';
 
 const RUNTIME = {
   bindingId: 'binding',
@@ -197,7 +200,7 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     const restart = async () => {
       server = await app(true);
     };
-    return { blocks, load, prompt, recheck, restart };
+    return { blocks, load, prompt, recheck, restart, status };
   }
 
   const hooked = { toolProfile: FILE_PROFILE, hookCatalog: hookPin };
@@ -448,7 +451,8 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     ).toContain('SKILL_BODY');
   });
 
-  it('repeats a model call without progress only once', async () => {
+  /** Every model call is lost, the first one after it saved its request. */
+  function losesAnswers() {
     const lost = async () => {
       throw new HostedToolRecoveryRequiredError(new Error('unknown outcome'));
     };
@@ -480,6 +484,10 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
       await input.modelScope!.beginMainAttempt('model-b', request);
       return lost();
     });
+  }
+
+  it('repeats a model call without progress only once', async () => {
+    losesAnswers();
     const { blocks, recheck } = await blockTurn();
 
     expect(await recheck()).toBe(false);
@@ -488,6 +496,30 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
     expect(await recheck()).toBe(false);
     await blocks();
     expect(state.model).toHaveBeenCalledTimes(2);
+  });
+
+  it('names the Store failure of a recovery in place', async () => {
+    losesAnswers();
+    const { load, recheck, status } = await blockTurn();
+    vi.spyOn(
+      modelRecovery,
+      'findHostedCommittedModelOutput',
+    ).mockRejectedValueOnce(new ManagedSessionStoreTransportError('gone'));
+    const stderr = vi.spyOn(stdio, 'writeStderrLineSafe');
+
+    const { body } = await load().expect(409);
+    expect(body.code).toBe('hosted_turn_recovery_required');
+    expect(await status()).toMatchObject({
+      recoveryBlocked: true,
+      recoveryReason: 'managed_session_store_unavailable',
+    });
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining('Hosted recovery redrive failed: '),
+    );
+    expect(state.model).toHaveBeenCalledOnce();
+
+    expect(await recheck()).toBe(false);
+    await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
   });
 
   describe('once the Session has stopped its writes', () => {
@@ -618,6 +650,46 @@ describe('Hosted Harness recheck of a blocked Turn', () => {
         expect(await outcome()).toBe('cancelled');
       },
     );
+
+    it('does not repeat it again after a reopen that failed', async () => {
+      state.model.mockImplementation(refuseAnswer());
+      const { blocks, load, recheck } = await blockTurn();
+      state.appendFault = undefined;
+      vi.spyOn(
+        LocalJsonlManagedSessionJournalStore.prototype,
+        'open',
+      ).mockRejectedValueOnce(new Error('store gone'));
+      await load().expect(503);
+
+      expect(await recheck()).toBe(true);
+      await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2));
+      await blocks();
+      state.appendFault = undefined;
+      expect(await recheck()).toBe(false);
+      expect(state.model).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves a Turn whose cancellation was refused to the next one', async () => {
+      state.model.mockImplementationOnce(refuseAnswer());
+      const { load } = await blockTurn(hooked);
+      state.appendFault = undefined;
+      const target = { cancellationPromptId: PROMPT_ID };
+      await cancel(load, target).expect(200);
+      state.appendFault = async (_journal, records) => {
+        if (JSON.stringify(records).includes('"turn.settled"'))
+          throw new Error('refused');
+      };
+      await cancel(load, target).expect(409);
+      state.appendFault = undefined;
+
+      const opened = state.openedJournals.length;
+      await load().expect(200);
+      expect(state.openedJournals.length).toBe(opened);
+      await cancel(load, target).expect(200);
+      await cancel(load, target).expect(200);
+      expect(await outcome()).toBe('cancelled');
+      expect(state.model).toHaveBeenCalledOnce();
+    });
 
     it('opens a Session once for two cancellations at the same time', async () => {
       state.model.mockImplementationOnce(refuseAnswer());

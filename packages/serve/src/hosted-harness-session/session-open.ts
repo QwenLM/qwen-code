@@ -509,6 +509,8 @@ export function registerHostedSessionOpenRoutes({
       : undefined;
   };
 
+  /** The Turn whose stopped writer was dropped, until a recovery opened it. */
+  const replacedWriters = new Map<string, string>();
   /** Lets this load open the Session again from its journal, or refuses. */
   const dropForReopen = async (
     sessionId: string,
@@ -519,12 +521,17 @@ export function registerHostedSessionOpenRoutes({
     // Joining the eviction of another load would open the Session twice.
     if (openings.inFlight.has(sessionId))
       return 'hosted_session_already_attached';
+    const stopped = resident.managed.authority.writesStopped
+      ? unsettledPromptId(resident)
+      : undefined;
     const eviction = await evictSupersededResident(
       sessionId,
       resident,
       trigger,
     );
-    return eviction === 'evicted' ? undefined : 'hosted_session_closing';
+    if (eviction !== 'evicted') return 'hosted_session_closing';
+    if (stopped !== undefined) replacedWriters.set(sessionId, stopped);
+    return undefined;
   };
 
   const open = async (
@@ -901,7 +908,6 @@ export function registerHostedSessionOpenRoutes({
       return error(res, 409, 'hosted_lifecycle_profile_unavailable');
     }
     let resident = sessions.get(sessionId);
-    let replacedWriter = false;
     if (
       resident &&
       resident.externalPackageChildren !== externalPackageChildren
@@ -1526,7 +1532,6 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       if (recheck === 'rebuild') {
-        replacedWriter = resident.managed.authority.writesStopped;
         const refusal = await dropForReopen(
           sessionId,
           resident,
@@ -3735,7 +3740,7 @@ export function registerHostedSessionOpenRoutes({
         session.takenUp = {
           promptId: unsettled,
           progress: await turnProgress(session, unsettled),
-          replacedWriter,
+          replacedWriter: replacedWriters.get(sessionId) === unsettled,
         };
       if (!session.lifecycle) await settleCancelledHookTurn(session);
       if (resume)
@@ -3858,6 +3863,7 @@ export function registerHostedSessionOpenRoutes({
       // The registered Session now carries the owed lease itself; the
       // refusal-time record is discharged.
       refusedAdoptions.delete(sessionId);
+      if (session.takenUp) replacedWriters.delete(sessionId);
       sendAttachment(res, sessionId, session, recovery);
       if (settlePromptId)
         runSettleProjection(
