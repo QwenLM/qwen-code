@@ -6,6 +6,7 @@
 
 import express from 'express';
 import request from 'supertest';
+import { listenForRouteTest } from './loopback.test-helper.js';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type {
   WorkspaceRegistry,
@@ -100,7 +101,7 @@ beforeEach(() => {
   ensure.mockResolvedValue([]);
 });
 
-function setup() {
+async function setup() {
   const runtime = {
     workspaceId: 'workspace',
     workspaceCwd: '/work/selected',
@@ -112,8 +113,9 @@ function setup() {
   } as unknown as WorkspaceRegistry;
   const app = express();
   registerAgentHostTransportRoutes(app, registry, undefined, () => true);
+  const server = await listenForRouteTest(app);
   const post = (route: string, input: unknown) =>
-    request(app)
+    request(server)
       .post(`/agent-hosts/workspace/host/${route}`)
       .set('Authorization', `AgentHost ${SECRET}`)
       .send(input as object);
@@ -131,7 +133,8 @@ it('omits unresolved recovering leases from heartbeat but keeps refusals', async
     .mockReturnValueOnce({ ok: false, reason: 'cancelled', cancelled: true })
     .mockReturnValueOnce({ ok: false, reason: 'lease_mismatch' });
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen'],
@@ -158,7 +161,8 @@ it('keeps heartbeat successful while recovery is still failing', async () => {
     reason: 'unknown_run',
   });
 
-  const response = await setup().beat({
+  const { beat } = await setup();
+  const response = await beat({
     workspaceCwd: '/remote',
     protocol: 2,
     providers: ['qwen'],
@@ -171,7 +175,7 @@ it('keeps heartbeat successful while recovery is still failing', async () => {
 });
 
 it('keeps unknown results and events retryable only for unrecovered sessions', async () => {
-  const { result, events } = setup();
+  const { result, events } = await setup();
   orchestrator.hasUnrecoveredSession.mockImplementation(
     (sessionId) => sessionId === LEASE.sessionId,
   );

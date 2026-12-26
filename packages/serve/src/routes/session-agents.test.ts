@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import type { RequestHandler } from 'express';
 import request from 'supertest';
+import { listenForRouteTest } from './loopback.test-helper.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   resolveSseAdmissionCaps,
@@ -107,7 +108,7 @@ afterEach(() => {
   apps = [];
 });
 
-function setup(
+function createApp(
   options: {
     enabled?: boolean;
     trusted?: boolean;
@@ -162,15 +163,19 @@ function setup(
   return app;
 }
 
+function setup(options?: Parameters<typeof createApp>[0]) {
+  return listenForRouteTest(createApp(options));
+}
+
 describe('session agent routes', () => {
   it('brings up recovery for the local-only surface before any request', () => {
-    setup({ enabled: false, local: true });
+    createApp({ enabled: false, local: true });
     expect(ensureOrchestrator).toHaveBeenCalledTimes(1);
     expect(ensureOrchestrator.mock.calls[0]![0]).toMatchObject({
       workspaceCwd: '/work/ws',
     });
     ensureOrchestrator.mockClear();
-    setup({ enabled: false, local: true, trusted: false });
+    createApp({ enabled: false, local: true, trusted: false });
     expect(ensureOrchestrator).not.toHaveBeenCalled();
   });
   it('recovers a local Codex workspace while another workspace keeps collaboration on', () => {
@@ -213,7 +218,7 @@ describe('session agent routes', () => {
     expect(collaborationFlags).toEqual([true, false]);
   });
   it('answers workspace_busy with Retry-After when recovery is locked', async () => {
-    const app = setup({ enabled: true, local: true });
+    const app = await setup({ enabled: true, local: true });
     const busy = new Error('Lock file is already being held');
     orchestrator.snapshot.mockRejectedValueOnce(busy);
     orchestrator.stopAll.mockRejectedValueOnce(busy);
@@ -234,7 +239,7 @@ describe('session agent routes', () => {
     expect(cancel.body).toEqual({ error: 'workspace_busy' });
   });
   it('probes and dispatches only installed Codex for an owned live session', async () => {
-    const app = setup({ local: true, enabled: false });
+    const app = await setup({ local: true, enabled: false });
     const input = { text: '@codex hi', clientMessageId: 'abc', codexOffset: 0 };
     const diagnostics = await import('../session-agents/codex-diagnostics.js');
     const resolve = vi
@@ -287,7 +292,7 @@ describe('session agent routes', () => {
     }
   });
   it('probes Codex before retrying a built-in run', async () => {
-    const app = setup({ local: true, enabled: false });
+    const app = await setup({ local: true, enabled: false });
     const diagnostics = await import('../session-agents/codex-diagnostics.js');
     const program = {
       executable: '/work/ws/bin/codex',
@@ -326,7 +331,7 @@ describe('session agent routes', () => {
     }
   });
   it('keeps other roles inaccessible on the local-only surface', async () => {
-    const app = setup({ enabled: false, local: true });
+    const app = await setup({ enabled: false, local: true });
     const codex = {
       type: 'run',
       author: { agentId: 'builtin:codex' },
@@ -347,20 +352,21 @@ describe('session agent routes', () => {
     ])
       expect((await request(app).post(`${BASE}/${path}`)).status).toBe(404);
     expect(
-      (await request(setup({ local: false })).post(`${BASE}/codex`)).status,
+      (await request(await setup({ local: false })).post(`${BASE}/codex`))
+        .status,
     ).toBe(404);
     expect(
       (
-        await request(setup({ local: true, trusted: false })).post(
+        await request(await setup({ local: true, trusted: false })).post(
           `${BASE}/codex`,
         )
       ).status,
     ).toBe(403);
     expect(
       (
-        await request(setup({ local: true, worktree: process.cwd() })).post(
-          `${BASE}/codex`,
-        )
+        await request(
+          await setup({ local: true, worktree: process.cwd() }),
+        ).post(`${BASE}/codex`)
       ).status,
     ).toBe(409);
     vi.stubEnv('QWEN_CODE_SAFE_MODE', '1');
@@ -372,7 +378,7 @@ describe('session agent routes', () => {
     expect(orchestrator.mention).not.toHaveBeenCalled();
   });
   it('answers codex_cwd_changed when the session worktree is missing', async () => {
-    const app = setup({
+    const app = await setup({
       enabled: false,
       local: true,
       worktree: '/nonexistent-verify-probe',
@@ -384,12 +390,12 @@ describe('session agent routes', () => {
   });
   it('refuses Codex admission from workspace safe mode and unreadable env files', async () => {
     for (const app of [
-      setup({
+      await setup({
         enabled: false,
         local: true,
         env: { QWEN_CODE_SAFE_MODE: '1' },
       }),
-      setup({ enabled: false, local: true, envFileReadFailed: true }),
+      await setup({ enabled: false, local: true, envFileReadFailed: true }),
     ]) {
       const response = await request(app)
         .post(`${BASE}/codex`)
@@ -399,7 +405,7 @@ describe('session agent routes', () => {
     }
   });
   it('filters Codex runs from a roster-only view and stops only roster runs', async () => {
-    const app = setup({ local: false, enabled: true });
+    const app = await setup({ local: false, enabled: true });
     const codex = {
       type: 'run',
       author: { agentId: 'builtin:codex' },
@@ -417,7 +423,7 @@ describe('session agent routes', () => {
     expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'roster');
   });
   it('stops all runs for a local collaboration request', async () => {
-    const app = setup({ local: true, enabled: true });
+    const app = await setup({ local: true, enabled: true });
     orchestrator.stopAll.mockResolvedValueOnce(['sr_1', 'sr_codex_1']);
     expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
       stopped: ['sr_1', 'sr_codex_1'],
@@ -482,7 +488,7 @@ describe('session agent routes', () => {
     }
   });
   it('keeps Codex controls usable after the session leaves the project root', async () => {
-    const app = setup({
+    const app = await setup({
       enabled: false,
       local: true,
       currentCwd: '/work/ws/sub',
@@ -522,7 +528,7 @@ describe('session agent routes', () => {
   });
   it('returns the run snapshot', async () => {
     orchestrator.snapshot.mockResolvedValue([{ type: 'run', runId: 'r1' }]);
-    const res = await request(setup()).get(`${BASE}/runs`);
+    const res = await request(await setup()).get(`${BASE}/runs`);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
       frames: [{ type: 'run', runId: 'r1' }],
@@ -532,7 +538,7 @@ describe('session agent routes', () => {
   });
 
   it('distinguishes a missing orchestrator from a recovered empty snapshot', async () => {
-    const app = setup();
+    const app = await setup();
     getOrchestrator.mockReturnValueOnce(undefined);
     expect((await request(app).get(`${BASE}/runs`)).body).toEqual({
       frames: [],
@@ -547,12 +553,13 @@ describe('session agent routes', () => {
 
   it('refuses when collaboration is off, the workspace untrusted, or the id bad', async () => {
     expect(
-      (await request(setup({ enabled: false })).get(`${BASE}/runs`)).body,
+      (await request(await setup({ enabled: false })).get(`${BASE}/runs`)).body,
     ).toEqual({ error: 'agent_collaboration_disabled' });
     expect(
-      (await request(setup({ trusted: false })).get(`${BASE}/runs`)).status,
+      (await request(await setup({ trusted: false })).get(`${BASE}/runs`))
+        .status,
     ).toBe(403);
-    const bad = await request(setup()).get(
+    const bad = await request(await setup()).get(
       '/workspaces/ws/agent/sessions/not-a-session/runs',
     );
     expect(bad.status).toBe(400);
@@ -560,7 +567,7 @@ describe('session agent routes', () => {
   });
 
   it('posts a mention and maps orchestrator refusals', async () => {
-    const app = setup();
+    const app = await setup();
     orchestrator.mention.mockResolvedValue({ recordId: 'rec-1', runs: [] });
     const ok = await request(app)
       .post(`${BASE}/mentions`)
@@ -597,7 +604,7 @@ describe('session agent routes', () => {
   });
 
   it('cancels, retries, stops and answers permissions', async () => {
-    const app = setup();
+    const app = await setup();
     orchestrator.cancel.mockResolvedValueOnce(true);
     expect((await request(app).post(`${BASE}/runs/r1/cancel`)).body).toEqual({
       cancelled: true,
@@ -646,7 +653,7 @@ describe('session agent routes', () => {
   });
 
   it('authenticates session_send by the binding token on loopback', async () => {
-    const app = setup();
+    const app = await setup();
     const path = sessionSendPath('ws', SESSION, 'ag_1');
     const token = 'a'.repeat(64);
 
@@ -686,7 +693,7 @@ describe('session agent routes', () => {
   });
 
   it('does not expose paths when session_send fails unexpectedly', async () => {
-    const app = setup();
+    const app = await setup();
     const token = 'a'.repeat(64);
     orchestrator.postFromAgent.mockRejectedValueOnce(
       new Error("EACCES: permission denied, scandir '/srv/secret/agent-host'"),
@@ -822,7 +829,7 @@ describe('session agent routes', () => {
       orchestrator.mention.mockResolvedValueOnce({ recordId: 'r', runs: [] });
 
       enabled = false;
-      const accepted = await request(app)
+      const accepted = await request(await listenForRouteTest(app))
         .post(`${BASE}/codex`)
         .send({ text: '@codex hi', clientMessageId: 'm1' });
       expect(accepted.status).toBe(202);
@@ -930,7 +937,7 @@ describe('session agent routes', () => {
   });
 
   it('does not expose filesystem paths when a request fails unexpectedly', async () => {
-    const app = setup();
+    const app = await setup();
     orchestrator.snapshot.mockRejectedValueOnce(
       new Error(
         "EACCES: permission denied, scandir '/srv/daemon/agent-host/sessions'",
@@ -952,7 +959,7 @@ describe('session agent routes', () => {
       .spyOn(stdio, 'writeStderrLine')
       .mockImplementation(() => {});
     try {
-      const app = setup();
+      const app = await setup();
       orchestrator.snapshot.mockRejectedValueOnce(
         new Error(
           "EACCES: permission denied, scandir '/srv/daemon/agent-host'",
@@ -971,7 +978,7 @@ describe('session agent routes', () => {
 
 describe('session-events SSE admission (issue #17554)', () => {
   it('counts the agent event stream and refuses at the shared cap', async () => {
-    const app = setup({
+    const app = createApp({
       caps: resolveSseAdmissionCaps({
         maxConnections: 10,
         maxSseConnections: 1,
