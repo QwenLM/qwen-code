@@ -22,6 +22,9 @@ export const inboxSettingsMessages = {
     automatic: 'Automatic within grants',
     modelServiceId: 'Decision model',
     executionModelServiceId: 'New session model',
+    missingModel: 'Can’t find a model?',
+    modelTransport:
+      'Prefer HTTPS. It’s required by default, with existing loopback exceptions. For non-loopback HTTP, the exact base URL must be allowed in the user setting serve.inboxHttpModelBaseUrls. HTTP exposes credentials and event content in plain text.',
     choose: 'Not selected',
     inherit: 'Inherit',
     unavailable: 'Unavailable',
@@ -82,6 +85,9 @@ export const inboxSettingsMessages = {
     automatic: '授权内自动执行',
     modelServiceId: '决策模型',
     executionModelServiceId: '新会话模型',
+    missingModel: '找不到模型？',
+    modelTransport:
+      '请优先使用 HTTPS。除已有的回环地址例外，默认要求使用 HTTPS。非回环 HTTP 的基础 URL 必须与用户级设置 serve.inboxHttpModelBaseUrls 中的授权项精确匹配。HTTP 会以明文暴露凭证和事件内容。',
     choose: '未选择',
     inherit: '继承',
     unavailable: '不可用',
@@ -142,6 +148,9 @@ export const inboxSettingsMessages = {
     automatic: '授權內自動執行',
     modelServiceId: '決策模型',
     executionModelServiceId: '新工作階段模型',
+    missingModel: '找不到模型？',
+    modelTransport:
+      '請優先使用 HTTPS。除既有的回送位址例外，預設要求使用 HTTPS。非回送 HTTP 的基底 URL 必須與使用者層級設定 serve.inboxHttpModelBaseUrls 中的授權項目完全相符。HTTP 會以明文暴露認證資訊和事件內容。',
     choose: '未選取',
     inherit: '繼承',
     unavailable: '無法使用',
@@ -202,6 +211,9 @@ export const inboxSettingsMessages = {
     automatic: 'Автоматически в пределах прав',
     modelServiceId: 'Модель решений',
     executionModelServiceId: 'Модель новых сеансов',
+    missingModel: 'Не нашли модель?',
+    modelTransport:
+      'Предпочитайте HTTPS. По умолчанию он обязателен, кроме предусмотренных исключений для петлевых адресов. Для HTTP вне петлевого интерфейса нужно явно разрешить точный базовый URL в пользовательской настройке serve.inboxHttpModelBaseUrls. HTTP передаёт учётные данные и содержимое событий открытым текстом.',
     choose: 'Не выбрано',
     inherit: 'Наследовать',
     unavailable: 'Недоступно',
@@ -263,6 +275,9 @@ export const inboxSettingsMessages = {
     automatic: 'تلقائي ضمن الصلاحيات',
     modelServiceId: 'نموذج القرار',
     executionModelServiceId: 'نموذج الجلسة الجديدة',
+    missingModel: 'لا تجد النموذج؟',
+    modelTransport:
+      'يُفضّل استخدام HTTPS، وهو مطلوب افتراضيًا باستثناء حالات الاسترجاع المحلي المحددة. لاستخدام HTTP خارج الاسترجاع المحلي، يجب أن يطابق عنوان URL الأساسي تمامًا أحد العناوين المسموح بها في إعداد المستخدم serve.inboxHttpModelBaseUrls. يكشف HTTP بيانات الاعتماد ومحتوى الأحداث بنص صريح غير مشفّر.',
     choose: 'غير محدد',
     inherit: 'توريث',
     unavailable: 'غير متاح',
@@ -323,6 +338,9 @@ export const inboxSettingsMessages = {
     automatic: '許可内で自動',
     modelServiceId: '判断モデル',
     executionModelServiceId: '新規セッションモデル',
+    missingModel: 'モデルが見つかりませんか？',
+    modelTransport:
+      'HTTPS を推奨します。既存のループバック例外を除き、既定では HTTPS が必要です。ループバック以外で HTTP を使うには、ベース URL がユーザー設定 serve.inboxHttpModelBaseUrls の許可項目と完全に一致する必要があります。HTTP では認証情報とイベント内容が平文で送信され、漏えいの危険があります。',
     choose: '未選択',
     inherit: '継承',
     unavailable: '利用不可',

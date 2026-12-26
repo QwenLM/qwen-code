@@ -196,11 +196,15 @@ function Editor({
       </label>
     );
   }
+  const sessionModels = view.modelServiceIds.filter(
+    (id) => !id.trim().startsWith('inbox-http:'),
+  );
   function model(key: 'modelServiceId' | 'executionModelServiceId') {
+    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
     return select(
       key,
       draft[key] ?? '',
-      ['', ...view.modelServiceIds],
+      ['', ...ids],
       (id) => edit({ [key]: id || undefined }),
       (id) => id || label(key === 'modelServiceId' ? 'choose' : 'inherit'),
     );
@@ -208,9 +212,10 @@ function Editor({
   const available = (id: string) => workspaceIds.includes(id);
   const valid =
     (draft.mode === 'off' || !!draft.modelServiceId) &&
-    [draft.modelServiceId, draft.executionModelServiceId].every(
-      (id) => !id || view.modelServiceIds.includes(id),
-    ) &&
+    (!draft.modelServiceId ||
+      view.modelServiceIds.includes(draft.modelServiceId)) &&
+    (!draft.executionModelServiceId ||
+      sessionModels.includes(draft.executionModelServiceId)) &&
     workspaceIds.every((id) => view.workspaceIds.includes(id)) &&
     Number.isSafeInteger(session.archiveDelayMinutes) &&
     session.archiveDelayMinutes >= 0 &&
@@ -281,6 +286,10 @@ function Editor({
         {model('modelServiceId')}
         {model('executionModelServiceId')}
       </div>
+      <details className="min-w-0">
+        <summary className="cursor-pointer">{label('missingModel')}</summary>
+        <p className="mt-1 text-muted-foreground">{label('modelTransport')}</p>
+      </details>
       {multi('workspaceIds', view.workspaceIds, workspaceIds, (workspaceIds) =>
         edit({ workspaceIds }),
       )}
