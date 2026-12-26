@@ -4,7 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircleIcon,
   CheckIcon,
@@ -219,12 +226,12 @@ export function SkillFilesEditor({
     uneditableReason === null &&
     draftContent !== savedContent;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
   const isBusy = saving || addingFile || deletingFile;
-  useEffect(() => {
+  useLayoutEffect(() => {
     onBusyChange?.(isBusy);
   }, [isBusy, onBusyChange]);
 
