@@ -50,6 +50,10 @@ import type { BridgeEvent, EventBus } from './eventBus.js';
 // so a rename can't silently break the protocol.
 import { MID_TURN_MESSAGE_INJECTED_EVENT } from './daemonEventTypes.js';
 import {
+  publishReasoningSelectionPersistedFromUpdate,
+  type ReasoningSelectionPersistedHandler,
+} from './bridgeClient-reasoning-persistence.js';
+import {
   CHILD_NOTIFICATIONS,
   MOD_LOG_NOTIFICATION,
   PUBLISH_VIDEO_ARTIFACT_METHOD,
@@ -1138,6 +1142,7 @@ export class BridgeClient implements Client {
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
+    private readonly onReasoningSelectionPersisted?: ReasoningSelectionPersistedHandler,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1417,6 +1422,12 @@ export class BridgeClient implements Client {
     } catch {
       // Metrics callback failed; artifact processing must still run.
     }
+    publishReasoningSelectionPersistedFromUpdate(
+      update,
+      params.sessionId,
+      prepared.turn.originatorClientId,
+      this.onReasoningSelectionPersisted,
+    );
     if (entry && prepared.artifacts.length > 0) {
       await this.upsertAndPublishArtifacts(
         entry,

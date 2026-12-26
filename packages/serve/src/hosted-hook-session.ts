@@ -319,6 +319,13 @@ function sequentialInput(
   event: HookEventName,
 ): HookInput {
   if (!result.success || !result.output) return input;
+  // An allow decides nothing about a question, so the next Hook of the group
+  // must judge the question that the user will see.
+  if (
+    event === HookEventName.PermissionRequest &&
+    Reflect.get(input, 'tool_name') === 'ask_user_question'
+  )
+    return input;
   const effective = applyHookOutputToInput(input, result.output, event);
   const output = result.output.hookSpecificOutput;
   const decision =

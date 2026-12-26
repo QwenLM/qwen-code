@@ -17,7 +17,11 @@ import {
   normalizeReasoningEffort,
   REASONING_EFFORT_TIERS,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import { formatEffortChangeMessage, getEffortDisplay } from './effort-utils.js';
+import {
+  formatEffortChangeMessage,
+  formatEffortPolicyLockedMessage,
+  getEffortDisplay,
+} from './effort-utils.js';
 import { getReasoningEffortsForConfig } from '../../acp-integration/model-configuration.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 
@@ -132,12 +136,19 @@ export const effortCommand: SlashCommand = {
         content: t('Settings service not available.'),
       };
     } else {
-      applyModelReasoningEffort(
+      const { policyLocked, applied } = applyModelReasoningEffort(
         config,
         settings,
         tier,
         context.executionPolicy?.persistModelSelection !== false,
       );
+      if (policyLocked) {
+        return {
+          type: 'message',
+          messageType: 'info',
+          content: formatEffortPolicyLockedMessage(tier, applied),
+        };
+      }
     }
 
     return {
