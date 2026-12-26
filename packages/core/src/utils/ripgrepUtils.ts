@@ -41,6 +41,13 @@ const RIPGREP_WSL_TIMEOUT_MS = 60_000;
 
 export type RipgrepMode = 'builtin' | 'system';
 
+// CLI startup and daemon preflight point to different diagnostic logs.
+export const RIPGREP_PROBE_FAILURE = {
+  message: 'Ripgrep could not run.',
+  hint: 'Install a working rg on PATH for faster searches.',
+  log: 'Ripgrep availability check failed',
+} as const;
+
 export type RipgrepFailureKind =
   | 'eagain'
   | 'timeout'

@@ -1545,9 +1545,10 @@ export function createServeApp(
   ).getVoiceCacheVersion = () => serveSettingsVersion;
   const statusProvider =
     deps.statusProvider ??
-    createDaemonStatusProvider(
-      primaryEffectiveEnv ? { env: primaryEffectiveEnv } : {},
-    );
+    createDaemonStatusProvider({
+      ...(primaryEffectiveEnv && { env: primaryEffectiveEnv }),
+      daemonLog: deps.daemonLog,
+    });
   let reclaimIdleAcp: IdleAcpReclaimer | undefined;
   let defaultBridgeForAdmission: AcpSessionBridge | undefined;
   // Embedded callers have no earlier CLI validation. Reject unsafe origins
