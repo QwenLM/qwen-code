@@ -80,8 +80,27 @@ export function persistModelReasoningPreference(options: {
   } = options;
 
   const commit = (): PersistReasoningPreferenceResult => {
-    const modelKey = config.getModelPreferenceKey?.({ includeInactive: true });
+    const routeModelKey = config.getModelPreferenceKey?.({
+      includeInactive: true,
+    });
+    const modelKey =
+      config.hasModelPreferencesStore?.() === false ? undefined : routeModelKey;
     if (!modelKey) {
+      if (
+        routeModelKey &&
+        isReasoningSelectionPolicyLocked(
+          settings,
+          routeModelKey,
+          selection,
+          toggleOnly,
+        )
+      ) {
+        if (bestEffort) return { persisted: false };
+        throw RequestError.invalidParams(
+          undefined,
+          'This model reasoning preference is managed by policy',
+        );
+      }
       const scope = persistLegacyGlobalReasoningSelection(settings, selection);
       return { persisted: true, scope, settingsKey: 'model.reasoningEffort' };
     }

@@ -6961,6 +6961,10 @@ export class Config {
     return this.workspaceModelPreferences;
   }
 
+  hasModelPreferencesStore(): boolean {
+    return this.modelPreferences !== undefined;
+  }
+
   hasWorkspaceModelReasoningPreference(): boolean {
     const key = this.modelPreferenceDefaults?.key;
     return Boolean(
@@ -6978,6 +6982,7 @@ export class Config {
     if (!this.workspaceModelPreferences) return;
     const defaults = this.modelPreferenceDefaults;
     const previous = defaults && this.modelPreferences?.[defaults.key];
+    const previousDefaultEffort = this.modelPreferenceDefaultEffort;
     this.modelPreferences = preferences;
     this.modelPreferenceDefaultEffort =
       defaultEffort === 'none'
@@ -6986,10 +6991,13 @@ export class Config {
     if (!this.contentGeneratorConfig || !defaults) return;
     const current = preferences[defaults.key];
     const contextChanged = previous?.contextWindow !== current?.contextWindow;
+    const defaultEffortChanged =
+      previousDefaultEffort !== this.modelPreferenceDefaultEffort;
     const reasoningChanged =
       !preserveSessionReasoning &&
       (previous?.reasoning?.enabled !== current?.reasoning?.enabled ||
-        previous?.reasoning?.effort !== current?.reasoning?.effort);
+        previous?.reasoning?.effort !== current?.reasoning?.effort ||
+        defaultEffortChanged);
     if (!contextChanged && !reasoningChanged) return;
     this.applyModelPreferences(
       this.contentGeneratorConfig,

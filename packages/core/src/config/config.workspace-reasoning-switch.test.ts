@@ -452,4 +452,30 @@ describe('Config workspace reasoning preference on model switch', () => {
 
     expect(config.getReasoningEffort()).toBe('high');
   });
+
+  it('reapplies a changed legacy default effort to workspace sessions without per-model preferences', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = workspaceConfig(
+      AuthType.USE_OPENAI,
+      'model-a',
+      baseUrl,
+      [route('model-a', baseUrl, 'API_KEY_A')],
+      {
+        generationConfig: {
+          model: 'model-a',
+          baseUrl,
+          apiKey: 'test-key',
+          reasoning: { effort: 'low' },
+        },
+      },
+    );
+    stubResolver(baseUrl);
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getReasoningEffort()).toBe('low');
+
+    config.setWorkspaceModelPreferences({}, 'high');
+
+    expect(config.getReasoningEffort()).toBe('high');
+  });
 });

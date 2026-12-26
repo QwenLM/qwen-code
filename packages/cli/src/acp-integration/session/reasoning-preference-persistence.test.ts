@@ -106,6 +106,27 @@ describe('persistModelReasoningPreference', () => {
   const MODEL_A = 'openai/qwen3.8-max#route-a';
   const MODEL_B = 'openai/gpt-5.4#route-b';
 
+  it('falls back to legacy model.reasoningEffort when the config has no model-preferences store', () => {
+    const { settings, readUser } = createTempSettings();
+    const { config, setModelPreferences } = createMockConfig(MODEL_A);
+    Object.assign(config, { hasModelPreferencesStore: () => false });
+
+    const result = persistModelReasoningPreference({
+      config,
+      settings,
+      selection: 'high',
+      bestEffort: true,
+    });
+
+    expect(result).toEqual({
+      persisted: true,
+      scope: 'user',
+      settingsKey: 'model.reasoningEffort',
+    });
+    expect(readUser()).toEqual({ model: { reasoningEffort: 'high' } });
+    expect(setModelPreferences).not.toHaveBeenCalled();
+  });
+
   it('remembers each model effort independently without touching other models or legacy global effort', () => {
     const { settings, readUser } = createTempSettings({
       user: {

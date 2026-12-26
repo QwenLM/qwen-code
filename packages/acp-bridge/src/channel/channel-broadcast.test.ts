@@ -237,10 +237,12 @@ describe('shard broadcast result merging', () => {
     });
     const retire = vi.fn(async () => {});
     const warnings: string[] = [];
+    const withWorkspaceControl = vi.fn(async (_channel, fn) => fn());
     const err = await fanOutWorkspaceCommandToShards(
       makeContext([primary, sibling], {
         retireUnacknowledged: retire,
         onWarning: (message) => warnings.push(message),
+        withWorkspaceControl,
       }),
       primary,
       { sessionsRefreshed: ['s1'] },
@@ -254,6 +256,12 @@ describe('shard broadcast result merging', () => {
       (err as WorkspaceChangePartiallyAppliedError).unacknowledgedChannelIds,
     ).toEqual(['sibling']);
     expect(retire).not.toHaveBeenCalled();
+    expect(withWorkspaceControl).toHaveBeenCalledWith(
+      sibling.harness,
+      expect.any(Function),
+      true,
+      false,
+    );
     expect(warnings.some((w) => w.includes('reload failed'))).toBe(true);
   });
 });

@@ -33,6 +33,8 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
   readonly withWorkspaceControl: <R>(
     channel: HarnessChannel,
     fn: () => Promise<R>,
+    recordUse?: boolean,
+    retireOnTimeout?: boolean,
   ) => Promise<R>;
   readonly invokeChannel: (
     target: T,
@@ -224,10 +226,16 @@ export async function fanOutWorkspaceCommandToShards<
         } satisfies WorkspaceChangeParams)
       : (params ?? {});
 
+  const isModelPreferencesReload =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+    params?.['modelPreferencesOnly'] === true;
   const settled = await Promise.allSettled(
     siblings.map((sibling) =>
-      ctx.withWorkspaceControl(sibling.harness, () =>
-        ctx.invokeChannel(sibling, fanoutMethod, fanoutParams, timeoutMs),
+      ctx.withWorkspaceControl(
+        sibling.harness,
+        () => ctx.invokeChannel(sibling, fanoutMethod, fanoutParams, timeoutMs),
+        true,
+        !isModelPreferencesReload,
       ),
     ),
   );
@@ -236,9 +244,6 @@ export async function fanOutWorkspaceCommandToShards<
     method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
     params?.['generatedUiOnly'] !== true &&
     params?.['modelPreferencesOnly'] !== true;
-  const isModelPreferencesReload =
-    method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-    params?.['modelPreferencesOnly'] === true;
   if (
     isPermissions ||
     isDirectories ||

@@ -481,6 +481,7 @@ import {
   hasTieredManifestReasoning,
   isReasoningOffBySavedPreference,
   isSystemReasoningPolicyDisabled,
+  isSystemReasoningPolicyEnabled,
   isReasoningSelectionSupported,
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
@@ -7824,15 +7825,32 @@ class QwenAgent implements Agent {
           const reasoningSettings = session.getSettings?.();
           if (
             selected !== REASONING_EFFORT_NONE &&
+            isSystemReasoningPolicyDisabled(config, reasoningSettings)
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Reasoning effort cannot be applied while thinking is disabled',
+            );
+          }
+          if (
+            selected === REASONING_EFFORT_NONE &&
+            isSystemReasoningPolicyEnabled(config, reasoningSettings)
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Reasoning effort cannot be disabled while system policy keeps thinking enabled',
+            );
+          }
+          if (
+            selected !== REASONING_EFFORT_NONE &&
             generation.reasoning === false &&
-            (isSystemReasoningPolicyDisabled(config, reasoningSettings) ||
-              (!modelReasoning &&
-                tierSelected &&
-                !isReasoningOffBySavedPreference(
-                  config,
-                  reasoningSettings,
-                  defaultReasoning,
-                )))
+            !modelReasoning &&
+            tierSelected &&
+            !isReasoningOffBySavedPreference(
+              config,
+              reasoningSettings,
+              defaultReasoning,
+            )
           ) {
             throw RequestError.invalidParams(
               undefined,

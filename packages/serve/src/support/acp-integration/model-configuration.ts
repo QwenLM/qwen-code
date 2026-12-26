@@ -738,6 +738,18 @@ export function isSystemReasoningPolicyDisabled(
   );
 }
 
+export function isSystemReasoningPolicyEnabled(
+  config: Config,
+  settings: LoadedSettings | undefined,
+): boolean {
+  const modelKey = config.getModelPreferenceKey?.({ includeInactive: true });
+  return (
+    modelKey !== undefined &&
+    settings?.system?.settings?.model?.preferences?.[modelKey]?.reasoning
+      ?.enabled === true
+  );
+}
+
 export function isReasoningOffBySavedPreference(
   config: Config,
   settings: LoadedSettings | undefined,
