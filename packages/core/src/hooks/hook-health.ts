@@ -323,15 +323,23 @@ function inspectTimeout(
   };
 }
 
+// Only use the raw spelling as evidence about the actual invocation.
+// Display metadata must never become a filesystem path to probe.
+export function hasLiteralHookDollars(token: string, raw?: string): boolean {
+  return (
+    typeof raw === 'string' &&
+    raw.includes('$$') &&
+    !raw.replace(/\$\$/g, '').includes('$') &&
+    raw.replace(/\$\$/g, '$') === token
+  );
+}
+
 function isProbeableAbsolutePath(token: string, raw?: string): boolean {
   if (!token || token.includes('`')) return false;
-  // Probe only the actual invocation. Every dollar must be explained by an
-  // escape, and project-directory substitutions still happen at execution.
+  // Project-directory substitutions still happen at execution.
   if (
     token.includes('$') &&
-    (typeof raw !== 'string' ||
-      raw.replace(/\$\$/g, '').includes('$') ||
-      raw.replace(/\$\$/g, '$') !== token ||
+    (!hasLiteralHookDollars(token, raw) ||
       token.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
   )
     return false;

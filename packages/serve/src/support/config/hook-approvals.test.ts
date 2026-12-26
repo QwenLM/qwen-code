@@ -163,6 +163,21 @@ describe('hook-approvals (hash-bound approval store)', () => {
     const invalid = subject(execHooks('command', 'guard.js'));
     expect(hashProjectHooks(invalid)).toBe(earlierHash(invalid));
     const file = path.join(dir, HOOK_APPROVALS_FILENAME);
+    const shell = subject({
+      Stop: [{ hooks: [{ type: 'command', command: 'echo $$' }] }],
+    });
+    const legacyHash = earlierHash(shell);
+    expect(hashProjectHooks(shell)).toBe(legacyHash);
+    for (const status of ['approved', 'rejected']) {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({
+          [normalizeProjectRoot(projectRoot)]: { hash: legacyHash, status },
+        }),
+      );
+      expect(loadHookApprovals().getState(shell)).toBe(status);
+      resetHookApprovalsForTesting();
+    }
     for (const escaped of [
       subject(execHooks('command', ['$$HOME'])),
       subject(execHooks('command', [], '/opt/$$HOME/tool')),

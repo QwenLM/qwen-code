@@ -106,6 +106,25 @@ describe('inspectHookHealth', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it.each([
+    ['$$HOME/$BIN', '$HOME/$BIN'],
+    ['$$$HOME/missing', '$$HOME/missing'],
+    ['$${QWEN_PROJECT_DIR}/tool', '${QWEN_PROJECT_DIR}/tool'],
+  ])(
+    'defers probing %s when a runtime placeholder remains',
+    (raw, resolved) => {
+      expect(
+        inspectHookHealth(
+          command({
+            command: join(tmpRoot(), resolved),
+            commandForDisplay: join(tmpRoot(), raw),
+            args: [],
+          }),
+        ),
+      ).toEqual({ status: 'ok' });
+    },
+  );
+
   it('reports ok for an existing absolute executable (exec form)', () => {
     const script = join(tmpRoot(), 'tool.sh');
     writeFileSync(script, '#!/bin/sh\nexit 0\n');

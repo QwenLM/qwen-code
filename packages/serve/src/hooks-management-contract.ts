@@ -14,8 +14,14 @@
 
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import * as path from 'node:path';
-import { EXEC_FORM_PROJECT_DIR_PLACEHOLDER } from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
-import { inspectHookHealth } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
+import {
+  EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  isCommandHookArgs,
+} from '@qwen-code/qwen-code-core/utils/exec-hook-config.js';
+import {
+  hasLiteralHookDollars,
+  inspectHookHealth,
+} from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 import {
   HookType,
   type CommandHookConfig,
@@ -327,6 +333,19 @@ const INTERPRETER_RE =
 const SHELL_INTERPRETER_RE = /^(?:bash|sh|zsh|dash)(?:\.exe)?$/;
 const UNEXPANDED_VAR_RE = /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*/;
 
+function hasUnexpandedExecVariable(token: string, raw?: string): boolean {
+  // Exclude the known workspace placeholder before checking for literal
+  // dollars. The workspace path itself may contain a dollar sign.
+  const pathText = token.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, '');
+  return (
+    UNEXPANDED_VAR_RE.test(pathText) &&
+    !hasLiteralHookDollars(
+      pathText,
+      raw?.replace(EXEC_FORM_PROJECT_DIR_PLACEHOLDER, ''),
+    )
+  );
+}
+
 function interpreterName(command: string): string {
   const base = path.basename(command);
   return process.platform === 'win32' ? base.toLowerCase() : base;
@@ -431,19 +450,23 @@ export function checkHookHealth(
   // Core owns the static health contract — the TUI renders the same verdict.
   // The wire redacts exec-form args, so an exec hook whose args were withheld
   // is handed to core as an interpreter-less invocation of its executable.
-  const exec = Array.isArray(config.args) || config.commandText !== undefined;
+  const args = Array.isArray(config.args)
+    ? config.args.filter((arg): arg is string => typeof arg === 'string')
+    : undefined;
+  const exec = args !== undefined || config.commandText !== undefined;
   const coreConfig: CommandHookConfig = {
     type: HookType.Command,
     command,
-    ...(exec
-      ? {
-          args: Array.isArray(config.args)
-            ? config.args.filter(
-                (arg): arg is string => typeof arg === 'string',
-              )
-            : [],
-        }
-      : {}),
+    ...(exec && { args: args ?? [] }),
+    ...(exec &&
+      typeof config.commandForDisplay === 'string' && {
+        commandForDisplay: config.commandForDisplay,
+      }),
+    ...(isCommandHookArgs(config.args) &&
+      isCommandHookArgs(config.argsForDisplay) &&
+      config.args.length === config.argsForDisplay.length && {
+        argsForDisplay: config.argsForDisplay,
+      }),
     ...(typeof config.timeout === 'number' ? { timeout: config.timeout } : {}),
   };
   // The daemon's own cross-platform diagnosis runs first: on win32 core
@@ -451,14 +474,7 @@ export function checkHookHealth(
   // missing_executable before any platform check, which would bury the more
   // specific platform_path_mismatch. It covers an interpreter's script arg in
   // both shell and exec form, not only the command's first token.
-  if (
-    platformPathMismatch(
-      command,
-      exec && Array.isArray(config.args)
-        ? config.args.filter((arg): arg is string => typeof arg === 'string')
-        : undefined,
-    )
-  ) {
+  if (platformPathMismatch(command, args)) {
     return {
       status: 'broken',
       code: 'platform_path_mismatch',
@@ -482,7 +498,7 @@ export function checkHookHealth(
     );
     if (
       !executable ||
-      (!UNEXPANDED_VAR_RE.test(executable) &&
+      (!hasUnexpandedExecVariable(command, coreConfig.commandForDisplay) &&
         !executableExists(
           executable,
           workspaceCwd,
@@ -497,10 +513,7 @@ export function checkHookHealth(
       };
     }
     const name = interpreterName(executable);
-    if (Array.isArray(config.args)) {
-      const args = config.args.filter(
-        (arg): arg is string => typeof arg === 'string',
-      );
+    if (args) {
       if (INTERPRETER_RE.test(name)) {
         searchScriptOnPath = SHELL_INTERPRETER_RE.test(name);
         script = interpreterScript(args, searchScriptOnPath);
@@ -524,7 +537,14 @@ export function checkHookHealth(
       exec ? EXEC_FORM_PROJECT_DIR_PLACEHOLDER : SHELL_PROJECT_DIR,
       () => workspaceCwd,
     );
-    const dynamicUnexpanded = exec && UNEXPANDED_VAR_RE.test(expanded);
+    // Only a unique argument can be matched to its original spelling.
+    const index = args?.indexOf(script) ?? -1;
+    const rawScript =
+      index >= 0 && index === args?.lastIndexOf(script)
+        ? coreConfig.argsForDisplay?.[index]
+        : undefined;
+    const dynamicUnexpanded =
+      exec && hasUnexpandedExecVariable(script, rawScript);
     const bareName =
       process.platform === 'win32'
         ? !/[\\/:]/.test(expanded)

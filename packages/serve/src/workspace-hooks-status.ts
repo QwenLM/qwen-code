@@ -333,6 +333,8 @@ export function enrichWorkspaceHooksStatus(
                 ...entry.config,
                 command: position.config.command,
                 args: position.config.args,
+                commandForDisplay: position.config.commandForDisplay,
+                argsForDisplay: position.config.argsForDisplay,
               }
             : entry.config,
           status.workspaceCwd,

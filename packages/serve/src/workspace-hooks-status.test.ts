@@ -129,6 +129,45 @@ describe('enrichWorkspaceHooksStatus', () => {
     },
   );
 
+  it.each(['command', 'script'])(
+    'checks literal dollars in the matched %s without exposing display metadata',
+    (kind) => {
+      const missing = path.join(workspace, '$$HOME', 'missing.js');
+      const config = {
+        type: 'command' as const,
+        command: kind === 'command' ? missing : process.execPath,
+        args: kind === 'command' ? [] : [missing],
+      };
+      fs.writeFileSync(
+        path.join(home, 'settings.json'),
+        JSON.stringify({
+          hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [config] }] },
+        }),
+      );
+      const status = baseStatus();
+      const wire = {
+        type: 'command' as const,
+        command: config.command,
+        commandText: config.command,
+      };
+      status.hooks = [
+        {
+          ...status.hooks[0],
+          source: 'user',
+          hookKey: computeHookKey('PreToolUse', 'Bash', config),
+          config: wire,
+        },
+      ];
+      const result = enrichWorkspaceHooksStatus(status, load());
+      expect(result.brokenCount).toBe(1);
+      expect(result.hooks[0].health).toEqual({
+        status: 'broken',
+        code: kind === 'command' ? 'missing_executable' : 'missing_script',
+      });
+      expect(result.hooks[0].config).toEqual(wire);
+    },
+  );
+
   it('checks exec scripts from the matched settings row without exposing resolved arguments', () => {
     const status = baseStatus();
     const config = {
