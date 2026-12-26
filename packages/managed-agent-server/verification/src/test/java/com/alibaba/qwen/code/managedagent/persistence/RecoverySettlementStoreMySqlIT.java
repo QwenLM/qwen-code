@@ -149,7 +149,7 @@ class RecoverySettlementStoreMySqlIT extends RecoverySettlementStoreTest {
                 });
                 var retraction = executor.submit(() -> {
                     start.await();
-                    proxied.retractContinuationOutput(TENANT, sessionId, turnId, OWNER, "boot", "epoch-original");
+                    proxied.retractContinuationOutput(TENANT, sessionId, turnId, OWNER, "boot", "epoch-original", 0);
                     return null;
                 });
                 var projection = executor.submit(() -> {

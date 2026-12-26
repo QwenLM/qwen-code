@@ -17,6 +17,7 @@ import {
   formatCapacityBytes,
   formatCountdownMmSs,
   isCandidateEligible,
+  isPairingLoopbackHost,
   type WorkerGatewayNode,
 } from './worker-gateway-client';
 
@@ -43,6 +44,44 @@ function makeNode(
   };
 }
 
+function parseMsvcCommandLine(commandLine: string): string[] {
+  const args: string[] = [];
+  let i = 0;
+  while (i < commandLine.length) {
+    while (commandLine[i] === ' ' || commandLine[i] === '\t') i++;
+    if (i >= commandLine.length) break;
+    let arg = '';
+    let inQuotes = false;
+    while (
+      i < commandLine.length &&
+      (inQuotes || (commandLine[i] !== ' ' && commandLine[i] !== '\t'))
+    ) {
+      if (commandLine[i] === '\\') {
+        let slashes = 0;
+        while (commandLine[i] === '\\') {
+          slashes++;
+          i++;
+        }
+        if (commandLine[i] === '"') {
+          arg += '\\'.repeat(slashes >> 1);
+          if (slashes % 2) arg += '"';
+          else inQuotes = !inQuotes;
+          i++;
+        } else {
+          arg += '\\'.repeat(slashes);
+        }
+      } else if (commandLine[i] === '"') {
+        inQuotes = !inQuotes;
+        i++;
+      } else {
+        arg += commandLine[i++];
+      }
+    }
+    args.push(arg);
+  }
+  return args;
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -51,6 +90,64 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('worker-gateway-client', () => {
+  it.each([
+    undefined,
+    'http://remote.example',
+    'https://gw.example/?x=1',
+    'https://gw.example/qwen',
+    'http://192.168.1.2:8780',
+  ])(
+    'does not issue a token without a trusted managed gateway origin (%s)',
+    async (publicUrl) => {
+      const request = vi.fn(async () =>
+        jsonResponse({ workerGateway: { enabled: true, publicUrl } }),
+      );
+      await expect(
+        createWorkerGatewayClient({ request }).createEnrollmentToken(),
+      ).rejects.toThrow('Worker gateway address unavailable');
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledWith(
+        '/managed/local/ops/status',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    },
+  );
+
+  it('accepts the full loopback range for pairing gateway hosts', () => {
+    for (const host of [
+      'localhost',
+      '127.0.0.1',
+      '127.0.0.2',
+      '::1',
+      '[::1]',
+    ]) {
+      expect(isPairingLoopbackHost(host)).toBe(true);
+    }
+    expect(isPairingLoopbackHost('192.168.1.2')).toBe(false);
+  });
+
+  it('carries a verified loopback Gateway origin on the issued enrollment token', async () => {
+    const request = vi.fn(async (path: string) =>
+      path === '/managed/local/ops/status'
+        ? jsonResponse({
+            workerGateway: {
+              enabled: true,
+              publicUrl: 'http://127.0.0.2:8780',
+            },
+          })
+        : jsonResponse({
+            pairingId: 'pair',
+            enrollmentToken: 'qw_enr_once',
+            displayName: 'Host',
+            expiresAt: 1,
+          }),
+    );
+    const issued = await createWorkerGatewayClient({
+      request,
+    }).createEnrollmentToken();
+    expect(issued.gatewayOrigin).toBe('http://127.0.0.2:8780');
+  });
+
   it('calls device-code approve/deny and enrollment token endpoints with expected payloads and headers without exposing browser device-code start or poll', async () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -308,12 +405,120 @@ describe('worker-gateway-client', () => {
     expect(formatCapacityBytes(null)).toBeNull();
     expect(formatCountdownMmSs(125_000, 0)).toBe('02:05');
     expect(formatCountdownMmSs(0, 10_000)).toBe('00:00');
-    expect(buildWorkerEnrollCommand('tok_123', 'https://gw.example.com/')).toBe(
-      'qwen worker connect --server https://gw.example.com --token tok_123 --root <path> --start',
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com/',
+        '/srv/app',
+      ),
+    ).toBe(
+      'qwen worker connect --server https://gw.example.com --token tok_123 --root /srv/app --start',
     );
-    expect(buildWorkerEnrollCommand('tok_123')).toBe(
-      'qwen worker connect --token tok_123 --root <path> --start',
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        "/srv/Bob's $repo",
+      ),
+    ).toContain(`--root '/srv/Bob'"'"'s $repo' --start`);
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        '/srv/$repo',
+      ),
+    ).toContain(`--root '/srv/$repo' --start`);
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        'C:\\Users\\Alice\\My Project',
+      ),
+    ).toContain('--root "C:\\Users\\Alice\\My Project" --start');
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        'C:\\Projects\\R&D',
+      ),
+    ).toContain('--root "C:\\Projects\\R&D" --start');
+    for (const unsafeRoot of [
+      'C:\\Projects\\$repo',
+      'C:\\Projects\\%USER%\\repo',
+      'C:\\Projects\\`repo',
+      'C:\\x"; calc; echo "',
+      '\\\\server\\$share\\repo',
+    ]) {
+      expect(() =>
+        buildWorkerEnrollCommand(
+          'tok_123',
+          'https://gw.example.com',
+          unsafeRoot,
+        ),
+      ).toThrow(/cannot contain/);
+    }
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'http://[::1]:4170',
+        'C:\\Projects\\R&D',
+      ),
+    ).toContain(
+      '--server "http://[::1]:4170" --token tok_123 --root "C:\\Projects\\R&D" --start',
     );
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com/',
+        'C:\\Users\\alice\\project\\',
+      ),
+    ).toContain('--root "C:\\Users\\alice\\project\\\\" --start');
+    for (const unsafeServer of [
+      'https://gw.example.com/$gw',
+      'https://gw.example.com/a%20b',
+      'https://gw.example.com/a"b',
+    ]) {
+      expect(() =>
+        buildWorkerEnrollCommand('tok_123', unsafeServer, 'C:\\Projects\\ok'),
+      ).toThrow(/cannot contain/);
+    }
+    for (const winCase of [
+      {
+        root: 'C:\\Users\\alice\\My Project',
+        server: 'https://gw.example.com',
+      },
+      { root: 'C:\\Users\\alice\\project\\', server: 'http://[::1]:4170' },
+      {
+        root: '\\\\server\\share\\dir\\',
+        server: 'https://gw.example.com/base/',
+      },
+      { root: 'C:\\', server: 'https://gw.example.com' },
+    ]) {
+      const cmd = buildWorkerEnrollCommand(
+        'tok_123',
+        winCase.server,
+        winCase.root,
+      );
+      expect(parseMsvcCommandLine(cmd)).toEqual([
+        'qwen',
+        'worker',
+        'connect',
+        '--server',
+        winCase.server.replace(/\/+$/, ''),
+        '--token',
+        'tok_123',
+        '--root',
+        winCase.root,
+        '--start',
+      ]);
+    }
+    expect(
+      buildWorkerEnrollCommand(
+        'tok_123',
+        'https://gw.example.com',
+        '\\\\server\\share\\repo',
+      ),
+    ).toContain('--root "\\\\server\\share\\repo" --start');
     expect(isCandidateEligible({ nodeId: 'a', score: 0.8 })).toBe(true);
     expect(
       isCandidateEligible({ nodeId: 'b', ineligibleReason: 'draining' }),

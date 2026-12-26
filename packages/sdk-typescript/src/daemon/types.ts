@@ -31,6 +31,10 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
 import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
+import type {
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 import type { DaemonWorkspaceNewSessionPolicyPreview } from './workspace-new-session-policy.js';
 
@@ -40,6 +44,17 @@ export type {
   DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceNewSessionPolicyScope,
 } from './workspace-new-session-policy.js';
+
+export type {
+  DaemonUsageFailureReason,
+  DaemonUsageErrorReason,
+  DaemonUsageErrorDay,
+  DaemonUsageErrorModel,
+  DaemonUsageErrors,
+  DaemonUsageQuotaWindowStatus,
+  DaemonUsageQuotaWindowSource,
+  DaemonUsageQuotaWindow,
+} from './usage-types.js';
 
 export type {
   DaemonWorkspaceRemovalActivity,
@@ -880,6 +895,8 @@ export interface DaemonCapabilities {
    * omit it; polling consumers should default to 5000 ms.
    */
   sessionLiveStatePollIntervalMs?: number;
+  /** Single-session DELETE accepts `requireIdle=true` and refuses busy sessions. */
+  sessionCloseRequireIdle?: boolean;
   mode: DaemonMode;
   /**
    * Feature tags the client should gate UI off (e.g. `permission_vote`,
@@ -1039,6 +1056,7 @@ export interface DaemonStatusReportSession {
   pendingPromptCount: number;
   pendingPermissionCount: number;
   hasActivePrompt: boolean;
+  hasRunningBackgroundTasks?: boolean;
   lastEventId: number;
   eventRingCount?: number;
   eventRingBytes?: number;
@@ -1562,6 +1580,11 @@ export interface DaemonStatusReport {
       activePrompts: number;
       pendingPrompts?: number;
       queuedPrompts?: number;
+      runningBackgroundTaskSessions?: number;
+      /** Subset of sessions with running background tasks and no active prompt. */
+      backgroundOnlySessions?: number;
+      /** At least one session with background work is visible in full.sessions. */
+      hasInspectableBackgroundSessions?: boolean;
       lastActivityAt: string | null;
       idleSinceMs: number | null;
     };
@@ -1616,6 +1639,13 @@ export interface DaemonStatusReport {
   };
 }
 
+/** Worktree disposition reported by `POST /session/:id/move` when moving a worktree session. */
+export type DaemonSessionMoveWorktreeOutcome =
+  | 'migrated'
+  | 'detached_cleaned_source'
+  | 'detached_kept_source'
+  | 'detached_missing_source';
+
 /** Result of `POST /session/:id/move`. */
 export interface DaemonSessionMoveResult {
   sessionId: string;
@@ -1623,6 +1653,12 @@ export interface DaemonSessionMoveResult {
   workspaceCwd: string;
   /** The requested session and its moved descendants. Omitted for a single move. */
   movedSessionIds?: string[];
+  /** Present when the requested worktree session was migrated into a new target worktree. */
+  worktree?: DaemonWorktreeInfo;
+  /** Present when the requested session had a worktree binding. */
+  worktreeOutcome?: DaemonSessionMoveWorktreeOutcome;
+  /** Source worktree directory kept on disk because it was dirty, ahead, locked, protected, or changed after capture. */
+  preservedWorktreePath?: string;
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -2369,21 +2405,38 @@ export interface SessionMetadataResult {
 
 type OpenStringUnion<T extends string> = T | (string & {});
 
-/** Known artifact kinds mirrored from the daemon/core contract. */
 export type SessionSourceLocator =
   | { type: 'workspace_file'; workspacePath: string }
   | { type: 'attachment'; attachmentId: string }
-  | { type: 'url'; url: string };
+  | { type: 'url'; url: string }
+  | { type: 'session'; scope: 'local'; workspaceCwd: string; sessionId: string }
+  | {
+      type: 'session';
+      scope: 'remote';
+      daemonLink: string;
+      workspaceId: string;
+      workspaceGeneration: string;
+      sessionId: string;
+    }
+  | {
+      type: 'session';
+      scope: 'external';
+      targetKey: string;
+      sessionId: string;
+    };
 
 export interface SessionSourceInput {
   title: string;
-  locator: SessionSourceLocator;
+  locator: Exclude<SessionSourceLocator, { scope: 'local' | 'remote' }>;
   description?: string;
+  /** UTC receipt time for a delegation. Reuse the same value on retries. */
+  acceptedAt?: string;
 }
 
-export interface SessionSource extends SessionSourceInput {
+export interface SessionSource extends Omit<SessionSourceInput, 'locator'> {
+  locator: SessionSourceLocator;
   id: string;
-  kind: 'file' | 'link';
+  kind: 'file' | 'link' | 'session';
   workspaceCwd?: string;
   createdAt: string;
   updatedAt: string;
@@ -2395,7 +2448,7 @@ export interface SessionSourcesResult {
 }
 
 export interface SessionSourcesSnapshot extends SessionSourcesResult {
-  version: 1;
+  version: 1 | 2;
 }
 
 export interface SessionSourceUpsertResult {
@@ -4093,6 +4146,8 @@ export type DaemonSessionTaskWithWorkflowStatus =
 
 export interface DaemonSessionTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4136,6 +4191,8 @@ export interface DaemonAgentTrace {
 
 export interface DaemonSessionWorkflowTasksStatus {
   videoTasks?: DaemonVideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   v: 1;
   sessionId: string;
   now: number;
@@ -4411,6 +4468,10 @@ export interface DaemonUsageHeatmapDay {
  */
 export interface DaemonUsageDashboard {
   generatedAt: string;
+  /** When the summary sources finished loading, before any cached reaggregation. */
+  dataAsOf?: string;
+  /** Daemon clock at response time, used to compute age without client clock skew. */
+  serverTime?: string;
   /** The window `summary` covers unless a specific date is selected. */
   range: DaemonUsageRange;
   /** Explicitly selected daemon-local day (YYYY-MM-DD), if requested. */
@@ -4443,6 +4504,10 @@ export interface DaemonUsageDashboard {
   /** Per-day cells keyed by local `YYYY-MM-DD`, trailing `heatmapDays`. */
   heatmap: Record<string, DaemonUsageHeatmapDay>;
   heatmapDays: number;
+  /** Aggregated model failure breakdown for the selected range. */
+  errors?: DaemonUsageErrors;
+  /** Active observed rate-limit / quota windows, omitted when none are active. */
+  quotaWindows?: DaemonUsageQuotaWindow[];
 }
 
 export type DaemonUsageDashboardProgressStage =

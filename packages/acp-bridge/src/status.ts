@@ -156,6 +156,21 @@ export type BridgeModRowAnswer =
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
 
+/**
+ * Which of a scheduled run's two messages a delivery is. A run whose work
+ * settles within its first turn sends one message and names no stage.
+ */
+export type ScheduledDeliveryStage = 'interim' | 'final';
+
+export function scheduledDeliveryId(
+  taskId: string,
+  firedAt: number,
+  stage?: ScheduledDeliveryStage,
+): string {
+  const fireId = `${taskId}:${firedAt}`;
+  return stage === 'final' ? `${fireId}:final` : fireId;
+}
+
 export type ServeStatus =
   | 'ok'
   | 'warning'
@@ -1128,6 +1143,8 @@ export interface ServeSessionTasksStatus {
   sessionId: string;
   now: number;
   videoTasks?: VideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   tasks: ServeSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: ServeSessionScheduledTaskStatus[];

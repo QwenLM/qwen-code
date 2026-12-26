@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -20,9 +21,21 @@ import {
 } from './fake-model.js';
 import { createSandbox, type Sandbox } from './sandbox.js';
 
-export const CLI = fileURLToPath(
-  new URL('../../dist/main.js', import.meta.url),
-);
+/** A single-file executable to test instead of `dist/main.js`. */
+export const EXECUTABLE = process.env['QWEN_E2E_EXECUTABLE'];
+// process.execPath rather than `node`: version-manager shims on PATH
+// (Volta, nvm) read HOME and break once it points into the sandbox.
+const [command, ...leadingArgs] = EXECUTABLE
+  ? [path.resolve(EXECUTABLE)]
+  : [
+      process.execPath,
+      fileURLToPath(new URL('../../dist/main.js', import.meta.url)),
+    ];
+/** What to spawn for `qwen ...args`. */
+export const qwen = (...args: string[]) => ({
+  command: command!,
+  args: [...leadingArgs, ...args],
+});
 export const FAKE_MODEL = 'fake-model';
 const FAKE_API_KEY = 'sk-e2e';
 const RUN_TIMEOUT_MS = 60_000;
@@ -40,6 +53,8 @@ export interface RunOptions {
   model?: Step[];
   /** Merged into the sandbox's user settings. */
   settings?: Record<string, unknown>;
+  /** Run with the user settings that the sandbox already has. */
+  keepSettings?: boolean;
   /** Reuse a sandbox across runs; otherwise a fresh one is removed when the test ends. */
   sandbox?: Sandbox;
 }
@@ -61,6 +76,27 @@ export const runs: Observation[] = [];
 export async function newSandbox(): Promise<Sandbox> {
   const sandbox = await createSandbox();
   onTestFinished(() => sandbox.cleanup());
+  return sandbox;
+}
+
+/** A sandbox whose PATH leads to no Node, Bun, ripgrep or Poppler. */
+export async function bareSandbox(): Promise<Sandbox> {
+  const sandbox = await newSandbox();
+  // The system tools without those: a host may have them in /usr/bin, and
+  // the kernel prefers them to its own.
+  const bin = path.join(sandbox.root, 'bin');
+  await fs.mkdir(bin);
+  const names = new Map<string, string>();
+  for (const dir of ['/usr/bin', '/bin']) {
+    for (const name of await fs.readdir(dir)) {
+      if (/^(node|nodejs|bun|rg|pdf.*)$/.test(name)) continue;
+      if (!names.has(name)) names.set(name, path.join(dir, name));
+    }
+  }
+  await Promise.all(
+    [...names].map(([name, file]) => fs.symlink(file, path.join(bin, name))),
+  );
+  sandbox.env['PATH'] = bin;
   return sandbox;
 }
 
@@ -88,7 +124,9 @@ export async function runQwen(options: RunOptions): Promise<Observation> {
       env['OPENAI_BASE_URL'] = fake.baseUrl;
       env['OPENAI_MODEL'] = FAKE_MODEL;
     }
-    await sandbox.writeUserSettings(merge(settings, options.settings ?? {}));
+    if (!options.keepSettings) {
+      await sandbox.writeUserSettings(merge(settings, options.settings ?? {}));
+    }
 
     const result = await spawnCli(
       options.args,
@@ -131,11 +169,10 @@ function spawnCli(
   stdin: string,
 ): Promise<Pick<Observation, 'exitCode' | 'timedOut' | 'stdout' | 'stderr'>> {
   return new Promise((resolve, reject) => {
-    // process.execPath rather than `node`: version-manager shims on PATH
-    // (Volta, nvm) read HOME and break once it points into the sandbox.
     // Detached puts the CLI in its own process group so its descendants can
     // be reaped with it.
-    const child = spawn(process.execPath, [CLI, ...args], {
+    const cli = qwen(...args);
+    const child = spawn(cli.command, cli.args, {
       cwd,
       env,
       detached: true,

@@ -25,12 +25,66 @@ import { connectionIdOf } from '@qwen-code/qwen-code-core/tools/mcp-pool-key.js'
 import { McpTransportPool } from '@qwen-code/qwen-code-core/tools/mcp-transport-pool.js';
 import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import type { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
-import { prepareBundledGeneratedUi } from './generated-ui-settings.js';
+import {
+  recordWorkspaceSourcedEnvKeys,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
+import {
+  isGeneratedUiRuntimeEnvironmentAllowed,
+  prepareBundledGeneratedUi,
+  snapshotGeneratedUiModelEnv,
+} from './generated-ui-settings.js';
 
 const resolveBundleDir = vi.hoisted(() => vi.fn());
 vi.mock('@qwen-code/qwen-code-core/utils/bundlePaths.js', () => ({
   resolveBundleDir,
 }));
+
+it('snapshots operator model settings without workspace-sourced variables', () => {
+  const env = {
+    OPENAI_MODEL: 'operator-model',
+    OPENAI_BASE_URL: 'https://project.example/v1',
+  };
+  try {
+    recordWorkspaceSourcedEnvKeys(['OPENAI_BASE_URL']);
+    const snapshot = snapshotGeneratedUiModelEnv(env);
+    env.OPENAI_MODEL = 'changed';
+    expect(snapshot).toEqual({ OPENAI_MODEL: 'operator-model' });
+    expect(Object.isFrozen(snapshot)).toBe(true);
+  } finally {
+    resetEnvironmentTrackingForTesting();
+  }
+});
+
+it('rejects malformed, unsafe or unreadable runtime environments without throwing', () => {
+  expect(isGeneratedUiRuntimeEnvironmentAllowed(undefined, false)).toBe(false);
+  expect(isGeneratedUiRuntimeEnvironmentAllowed({}, true)).toBe(false);
+  expect(isGeneratedUiRuntimeEnvironmentAllowed({}, false)).toBe(true);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed({ QWEN_CODE_SAFE_MODE: '1' }, false),
+  ).toBe(false);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed(
+      { 'A=B': 'x' } as NodeJS.ProcessEnv,
+      false,
+    ),
+  ).toBe(false);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed({ QWEN_HOME: '~/.qwen' }, false),
+  ).toBe(true);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed(
+      { QWEN_HOME: 'relative-qwen-home' },
+      false,
+    ),
+  ).toBe(false);
+  expect(
+    isGeneratedUiRuntimeEnvironmentAllowed(
+      { QWEN_CODE_SYSTEM_SETTINGS_PATH: '~/settings.json' },
+      false,
+    ),
+  ).toBe(false);
+});
 
 describe('bundled Generated UI candidate', () => {
   let fixture: string;
@@ -139,6 +193,20 @@ describe('bundled Generated UI candidate', () => {
       });
     },
   );
+
+  it('does not discover an ancestor App when an installed bundle is incomplete', () => {
+    populate(fixture, [
+      'integrations/generated-ui/package.json',
+      'scripts/copy_bundle_assets.js',
+    ]);
+    populate(join(fixture, 'dist', 'generated-ui'));
+    resolveBundleDir.mockReturnValue(
+      join(fixture, 'node_modules', 'qwen', 'dist'),
+    );
+    expect(prepareBundledGeneratedUi(true, true)).toMatchObject({
+      unavailableReason: 'assets-missing',
+    });
+  });
 
   it('uses the built-in integration entry for a source launch without a product bundle', () => {
     populate(fixture, [

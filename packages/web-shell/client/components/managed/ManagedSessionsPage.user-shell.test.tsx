@@ -674,6 +674,27 @@ describe('ManagedSessionsPage', () => {
     }
   });
 
+  it('routes full-width bang submissions through runUserShell', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await mocks.editorProps!.onSubmit('！pwd');
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledWith(
+      's1',
+      'pwd',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+  });
   it('routes multiline shell-mode submissions through runUserShell', async () => {
     const runUserShell = vi.fn().mockResolvedValue(undefined);
     provider = { ...provider, runUserShell };

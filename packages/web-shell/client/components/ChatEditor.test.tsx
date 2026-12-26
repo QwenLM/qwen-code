@@ -1117,7 +1117,7 @@ describe('ChatEditor voice toolbar integration', () => {
     expect(composerCoreState.focus).toHaveBeenCalled();
   });
 
-  it('does not insert anything when the finalized dictation is empty', async () => {
+  it('cancels submission without inserting when finalized dictation is blank', async () => {
     composerCoreState.hasContent = true;
     voiceButtonState.flush.mockResolvedValue('   ');
     renderChatEditor({ visibleToolbarActions: ['voice'] });
@@ -1128,7 +1128,7 @@ describe('ChatEditor voice toolbar integration', () => {
       | undefined;
     expect(prepareSubmit).toBeTypeOf('function');
     await act(async () => {
-      await prepareSubmit!();
+      await expect(prepareSubmit!()).rejects.toThrow();
     });
     expect(voiceButtonState.flush).toHaveBeenCalledOnce();
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
@@ -3871,9 +3871,9 @@ describe('ChatEditor Plan toolbar switch fallback', () => {
     const trigger = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-mode-button]',
     )!;
-    expect(trigger.textContent).toBe('');
+    expect(trigger.textContent).toBe('Full Access');
     expect(trigger.getAttribute('aria-description')).toBe('Full Access');
-    expect(trigger.querySelector('[class*="toolBtnArrow"]')).toBeNull();
+    expect(trigger.querySelector('[class*="toolBtnArrow"]')).not.toBeNull();
     act(() => trigger.click());
     const labels = Array.from(
       document.querySelectorAll('[data-web-shell-toolbar-popover] button'),
@@ -10673,7 +10673,7 @@ describe('ChatEditor composerIntegrations boundary', () => {
     });
     await act(async () => {
       resolveStaleFlush('must not insert into session 2');
-      await staleFlushPending;
+      await expect(staleFlushPending).rejects.toThrow();
     });
     expect(composerCoreState.insertText).not.toHaveBeenCalled();
 
