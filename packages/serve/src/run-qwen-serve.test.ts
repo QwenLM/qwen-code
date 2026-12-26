@@ -74,6 +74,7 @@ import {
   resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
 import { loadEnvironment } from '@qwen-code/settings/config/environment.js';
+import { isLazyMaterializationPathTrusted as lazyTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import { isOwnInterfaceAddress } from './local-bind-addresses.js';
@@ -8567,13 +8568,23 @@ describe('runQwenServe deployment profiles', () => {
       // live marker; a co-resident independent daemon must not clear it.
       expect(process.env[QWEN_CODE_MANAGED_RUNTIME_ENV]).toBe('1');
       const { loadCliConfig } = await import('./support/config/config.js');
-      const turnConfig = await loadCliConfig({}, {
+      const trustEnabled = {
+        security: { folderTrust: { enabled: true } },
+      };
+      const turnConfig = await loadCliConfig(trustEnabled, {
         acp: true,
         sessionId: 'co-resident-turn',
         sessionIdGenerated: true,
       } as CliArgs);
       expect(turnConfig.getChannel()).toBe('managed');
       expect(turnConfig.getProxy()).toBeUndefined();
+      const folders = vi.spyOn(trustedFoldersRuntime, 'loadTrustedFolders');
+      folders.mockReturnValue({
+        isPathTrusted: (candidate) => candidate === workspaceA,
+      } as never);
+      expect(lazyTrust(turnConfig, workspaceA)).toBe(true);
+      expect(lazyTrust(turnConfig, workspaceB)).toBe(false);
+      folders.mockRestore();
       await b.close();
       b = undefined;
       await a.close();
