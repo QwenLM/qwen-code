@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
@@ -111,6 +111,21 @@ function Editor({
   }
   const keys = rowKeysRef.current;
   const newRowKey = () => `row-${++nextRowKey.current}`;
+  const moveFocus = useRef<{
+    memberKey: string;
+    direction: 'up' | 'down';
+  } | null>(null);
+  const moveButtons = useRef(new Map<string, HTMLButtonElement>());
+  useEffect(() => {
+    const pending = moveFocus.current;
+    if (!pending) return;
+    const button = moveButtons.current.get(
+      `${pending.memberKey}:${pending.direction}`,
+    );
+    if (!button) return;
+    if (!button.disabled) button.focus();
+    moveFocus.current = null;
+  }, [draft.modelPools]);
   const { workspaceIds, session, limits, knowledge, policies, learning } =
     draft;
   const previewRefs = refs.filter(
@@ -396,6 +411,7 @@ function Editor({
                   )}
                 </div>
                 {members.map((member, j) => {
+                  const memberKey = memberKeys[j] ?? String(j);
                   const update = (value: typeof member) =>
                     change({ members: replace(members, j, value) });
                   function move(to: number) {
@@ -406,10 +422,15 @@ function Editor({
                     const [movedKey] = nextKeys.splice(j, 1);
                     if (movedKey) nextKeys.splice(to, 0, movedKey);
                     keys.members[i] = nextKeys;
+                    if (to === 0) {
+                      moveFocus.current = { memberKey, direction: 'down' };
+                    } else if (to === members.length - 1) {
+                      moveFocus.current = { memberKey, direction: 'up' };
+                    }
                     change({ members: next });
                   }
                   return (
-                    <fieldset key={memberKeys[j] ?? j} className={panel}>
+                    <fieldset key={memberKey} className={panel}>
                       <legend>
                         {label('member')} {j + 1}
                       </legend>
@@ -446,6 +467,11 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
+                          ref={(element) => {
+                            const key = `${memberKey}:up`;
+                            if (element) moveButtons.current.set(key, element);
+                            else moveButtons.current.delete(key);
+                          }}
                           disabled={j === 0}
                           onClick={() => move(j - 1)}
                         >
@@ -455,6 +481,11 @@ function Editor({
                           type="button"
                           size="sm"
                           variant="outline"
+                          ref={(element) => {
+                            const key = `${memberKey}:down`;
+                            if (element) moveButtons.current.set(key, element);
+                            else moveButtons.current.delete(key);
+                          }}
                           disabled={j === members.length - 1}
                           onClick={() => move(j + 1)}
                         >

@@ -297,6 +297,52 @@ describe('InboxSchedulerSettings', () => {
     ).toStrictEqual(['medium', 'low', 'high']);
   });
 
+  it('moves keyboard focus to the opposite enabled control at a reorder boundary', () => {
+    const pool = {
+      id: 'p',
+      name: 'Pool',
+      purpose: 'maintenance',
+      costTier: 'flash' as const,
+      members: [
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'low' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'medium' as const,
+          enabled: true,
+        },
+        {
+          modelServiceId: 'model1',
+          reasoningEffort: 'high' as const,
+          enabled: true,
+        },
+      ],
+    };
+    const { onSave } = setup({
+      view: { ...view, settings: { ...view.settings, modelPools: [pool] } },
+    });
+    fireEvent.click(screen.getByText(/Model pools/));
+    const first = within(screen.getByRole('group', { name: 'Member 1' }));
+    const moveDown = first.getByRole('button', { name: 'Move down' });
+    moveDown.focus();
+    fireEvent.click(moveDown);
+    fireEvent.click(moveDown);
+    const boundaryRow = within(screen.getByRole('group', { name: 'Member 3' }));
+    expect((moveDown as HTMLButtonElement).disabled).toBe(true);
+    expect(document.activeElement).toBe(
+      boundaryRow.getByRole('button', { name: 'Move up' }),
+    );
+    click('Save settings');
+    expect(
+      onSave.mock.calls[0][0].modelPools[0].members.map(
+        (member: { reasoningEffort?: string }) => member.reasoningEffort,
+      ),
+    ).toStrictEqual(['medium', 'high', 'low']);
+  });
+
   it('preserves custom purposes and blocks duplicate IDs and stale models even when disabled', () => {
     const pool = {
       id: 'one',
