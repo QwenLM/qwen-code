@@ -30,6 +30,10 @@ import {
 import type { LoadedSettings } from '../../config/settings.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
 import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
+import {
+  restoreWorktreeContext,
+  WorktreeRestoreRefusedError,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 
 export interface UseResumeCommandOptions {
   config: Config | null;
@@ -49,6 +53,13 @@ export interface UseResumeCommandOptions {
   seedPromptCount: (count: number, userPromptCountSeed?: number) => void;
   clearPendingState?: () => void;
   setSessionName?: (name: string | null) => void;
+  /**
+   * Called after a successful in-app `/resume` with the restored worktree
+   * context message (or null when the resumed session has no live worktree).
+   * AppContainer arms its one-shot `[Resumed] Active worktree` reminder from
+   * this; without it the resumed model never sees the reminder.
+   */
+  onResumeWorktreeContext?: (contextMessage: string | null) => void;
   remount?: () => void;
 }
 
@@ -100,6 +111,7 @@ export function useResumeCommand(
     seedPromptCount,
     clearPendingState,
     setSessionName,
+    onResumeWorktreeContext,
     remount,
   } = options;
 
@@ -280,6 +292,46 @@ export function useResumeCommand(
           );
         }
 
+        // Restore the resumed session's worktree context, mirroring the
+        // startup --resume path in AppContainer (#22026). Without this, an
+        // in-app /resume into a session whose worktree is still alive leaves
+        // the model without the one-shot `[Resumed] Active worktree` reminder
+        // and the transcript without its INFO notice. A previous session's
+        // reminder no longer applies once the swap has committed.
+        onResumeWorktreeContext?.(null);
+        if (!config.getShellExecutionSandbox?.()) {
+          try {
+            const restored = await restoreWorktreeContext(
+              sessionService.getWorktreeSessionPath(sessionId),
+              (err) => {
+                if (err instanceof WorktreeRestoreRefusedError) {
+                  addItem(
+                    { type: MessageType.WARNING, text: err.message },
+                    Date.now(),
+                  );
+                  return;
+                }
+                // eslint-disable-next-line no-console
+                console.debug('worktree session restore warning:', err);
+              },
+              sessionId,
+              config.getWorktreeRoot?.(),
+            );
+            if (restored.contextMessage) {
+              addItem(
+                { type: MessageType.INFO, text: restored.contextMessage },
+                Date.now(),
+              );
+              onResumeWorktreeContext?.(restored.contextMessage);
+            }
+          } catch (error) {
+            // Best-effort: failures here only affect UI hint visibility,
+            // not the resumed conversation itself.
+            // eslint-disable-next-line no-console
+            console.debug('worktree session restore failed:', error);
+          }
+        }
+
         // SessionStart hook is handled during chat initialization so its
         // additionalContext can be injected into the resumed model context.
 
@@ -393,6 +445,7 @@ export function useResumeCommand(
       seedPromptCount,
       clearPendingState,
       setSessionName,
+      onResumeWorktreeContext,
       remount,
       settings.merged.ui?.history?.collapseOnResume,
       settings.merged.ui?.history?.collapsePreviewCount,
