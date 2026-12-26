@@ -145,12 +145,19 @@ export function ManagedStandaloneSidebar({
   const settings = useContext(ManagedSettingsContext);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsDiscardOpen, setSettingsDiscardOpen] = useState(false);
+  const [settingsDiscardDeferred, setSettingsDiscardDeferred] = useState(false);
   const settingsDirtyRef = useRef(false);
+  const settingsSavingRef = useRef(false);
   const pendingSettingsAction = useRef<(() => void) | null>(null);
   const setSettingsDraftDirty = useCallback((dirty: boolean) => {
     settingsDirtyRef.current = dirty;
     setSettingsDirty(dirty);
+  }, []);
+  const setSettingsDraftSaving = useCallback((saving: boolean) => {
+    settingsSavingRef.current = saving;
+    setSettingsSaving(saving);
   }, []);
   const guardSettingsNavigation = useCallback((action: () => void) => {
     if (!settingsDirtyRef.current) {
@@ -163,22 +170,34 @@ export function ManagedStandaloneSidebar({
   const cancelSettingsDiscard = useCallback(() => {
     pendingSettingsAction.current = null;
     setSettingsDiscardOpen(false);
+    setSettingsDiscardDeferred(false);
   }, []);
   const confirmSettingsDiscard = useCallback(() => {
     const action = pendingSettingsAction.current;
-    pendingSettingsAction.current = null;
+    if (!action) return;
     setSettingsDiscardOpen(false);
+    if (settingsSavingRef.current) {
+      setSettingsDiscardDeferred(true);
+      return;
+    }
+    pendingSettingsAction.current = null;
     settingsDirtyRef.current = false;
     setSettingsDirty(false);
-    action?.();
+    action();
   }, []);
   const settingsDraft = useMemo<ManagedSettingsDraft>(
     () => ({
       dirty: settingsDirty,
       setDirty: setSettingsDraftDirty,
+      setSaving: setSettingsDraftSaving,
       guardNavigation: guardSettingsNavigation,
     }),
-    [settingsDirty, setSettingsDraftDirty, guardSettingsNavigation],
+    [
+      settingsDirty,
+      setSettingsDraftDirty,
+      setSettingsDraftSaving,
+      guardSettingsNavigation,
+    ],
   );
   useEffect(() => {
     if (settingsDirty) return;
@@ -188,6 +207,13 @@ export function ManagedStandaloneSidebar({
     setSettingsDiscardOpen(false);
     action();
   }, [settingsDirty]);
+  useEffect(() => {
+    if (settingsSaving || !settingsDiscardDeferred) return;
+    setSettingsDiscardDeferred(false);
+    if (!settingsDirtyRef.current) return;
+    settingsDirtyRef.current = false;
+    setSettingsDirty(false);
+  }, [settingsSaving, settingsDiscardDeferred]);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const compact = width <= 760;

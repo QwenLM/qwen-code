@@ -62,7 +62,13 @@ export function ModelDefaultsDiscardDialog({
           <AlertDialogCancel onClick={onCancel}>
             {t('settings.modelPreferences.continueEditing')}
           </AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={onConfirm}>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={(event) => {
+              event.preventDefault();
+              onConfirm();
+            }}
+          >
             {t('settings.modelPreferences.discardChanges')}
           </AlertDialogAction>
         </AlertDialogFooter>

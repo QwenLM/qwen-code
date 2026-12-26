@@ -333,17 +333,7 @@ it('guards unsaved Managed defaults when closing Settings', async () => {
   ).toContain('Managed Model');
 });
 
-it('closes the discard prompt and applies the queued action when an in-flight save clears the draft', async () => {
-  const originalFetch = globalThis.fetch;
-  const update = Promise.withResolvers<Response>();
-  const updateStarted = Promise.withResolvers<void>();
-  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
-    if (url.endsWith('/model-preferences/update')) {
-      updateStarted.resolve();
-      return update.promise;
-    }
-    return originalFetch(url, init);
-  });
+async function openModelSettings() {
   await boot();
   await act(async () =>
     host
@@ -363,6 +353,10 @@ it('closes the discard prompt and applies the queued action when an in-flight sa
   ).find((button) => button.textContent?.includes('Model'))!;
   await act(async () => modelTab.click());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  return dialog;
+}
+
+async function selectModelSetting(dialog: HTMLElement, label: string) {
   const modelSelect = dialog.querySelector<HTMLButtonElement>(
     '[role="combobox"][aria-label="New session model"]',
   )!;
@@ -373,18 +367,51 @@ it('closes the discard prompt and applies the queued action when an in-flight sa
   );
   const option = Array.from(
     document.querySelectorAll<HTMLElement>('[role="option"]'),
-  ).find((element) => element.textContent === 'Other Model')!;
+  ).find((element) => element.textContent === label)!;
   await act(async () =>
     option.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     ),
   );
+}
+
+async function clickSaveAndWait(dialog: HTMLElement, started: Promise<void>) {
   await act(async () => {
     Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
       .find((button) => button.textContent === 'Save')!
       .click();
-    await updateStarted.promise;
+    await started;
   });
+}
+
+async function closeDialogAndDiscard(dialog: HTMLElement) {
+  await act(async () =>
+    dialog
+      .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+      .click(),
+  );
+  const prompt = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  await act(async () =>
+    Array.from(prompt.querySelectorAll('button'))
+      .find((button) => button.textContent === 'Discard changes')!
+      .click(),
+  );
+}
+
+it('closes the discard prompt and applies the queued action when an in-flight save clears the draft', async () => {
+  const originalFetch = globalThis.fetch;
+  const update = Promise.withResolvers<Response>();
+  const updateStarted = Promise.withResolvers<void>();
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url.endsWith('/model-preferences/update')) {
+      updateStarted.resolve();
+      return update.promise;
+    }
+    return originalFetch(url, init);
+  });
+  const dialog = await openModelSettings();
+  await selectModelSetting(dialog, 'Other Model');
+  await clickSaveAndWait(dialog, updateStarted.promise);
   await act(async () =>
     dialog
       .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
@@ -406,6 +433,43 @@ it('closes the discard prompt and applies the queued action when an in-flight sa
   expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
+
+it.each([false, true])(
+  'defers a discard during an in-flight save until the save settles (failure: %s)',
+  async (fails) => {
+    const originalFetch = globalThis.fetch;
+    const update = Promise.withResolvers<Response>();
+    const updateStarted = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      if (url.endsWith('/model-preferences/update')) {
+        updateStarted.resolve();
+        return update.promise;
+      }
+      return originalFetch(url, init);
+    });
+    const dialog = await openModelSettings();
+    await selectModelSetting(dialog, 'Other Model');
+    await clickSaveAndWait(dialog, updateStarted.promise);
+    await closeDialogAndDiscard(dialog);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    await act(async () => {
+      update.resolve(
+        fails
+          ? Response.json({}, { status: 500 })
+          : Response.json({
+              models: [
+                { modelId: 'managed-model', label: 'Managed Model' },
+                { modelId: 'other-model', label: 'Other Model' },
+              ],
+              user: { modelId: 'other-model' },
+            }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+  },
+);
 
 it('groups gateway sessions, keeps the draft mounted and queries archives only on demand', async () => {
   await boot();

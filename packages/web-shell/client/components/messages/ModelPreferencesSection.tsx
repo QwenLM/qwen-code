@@ -276,6 +276,7 @@ export function useModelDefaults(
     scope,
     needsReload,
     readOnly: !writable || saving === scope,
+    saving: saving !== undefined,
     dirtyCounts,
     totalDirty,
     modifiedKeys: modifiedKeys as ReadonlySet<string>,
@@ -545,6 +546,7 @@ export function ModelDefaultsEditor({
 export function useModelDraftLeaveGuard(
   hasDirty: boolean,
   discardAll: () => void,
+  saving = false,
 ): {
   dialogOpen: boolean;
   guardNavigation: (action: () => void) => void;
@@ -552,9 +554,12 @@ export function useModelDraftLeaveGuard(
   confirmDiscard: () => void;
 } {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [discardDeferred, setDiscardDeferred] = useState(false);
   const pendingActionRef = useRef<(() => void) | null>(null);
   const hasDirtyRef = useRef(hasDirty);
   hasDirtyRef.current = hasDirty;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
 
   useEffect(() => {
     if (!hasDirty) {
@@ -574,6 +579,13 @@ export function useModelDraftLeaveGuard(
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [hasDirty]);
 
+  useEffect(() => {
+    if (saving || !discardDeferred) return;
+    setDiscardDeferred(false);
+    if (!hasDirtyRef.current) return;
+    discardAll();
+  }, [discardDeferred, discardAll, saving]);
+
   const guardNavigation = useCallback((action: () => void) => {
     if (!hasDirtyRef.current) {
       action();
@@ -586,13 +598,18 @@ export function useModelDraftLeaveGuard(
   const cancelDiscard = useCallback(() => {
     pendingActionRef.current = null;
     setDialogOpen(false);
+    setDiscardDeferred(false);
   }, []);
 
   const confirmDiscard = useCallback(() => {
     const action = pendingActionRef.current;
     if (!action) return;
-    pendingActionRef.current = null;
     setDialogOpen(false);
+    if (savingRef.current) {
+      setDiscardDeferred(true);
+      return;
+    }
+    pendingActionRef.current = null;
     discardAll();
     action();
   }, [discardAll]);

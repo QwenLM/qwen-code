@@ -354,6 +354,14 @@ export type ManagedModelPreferencesListener = (
   workspaceId?: string,
 ) => void;
 
+export function isUnsupportedModelPreferencesError(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('status' in error)) {
+    return false;
+  }
+  const status = (error as { status?: unknown }).status;
+  return status === 404 || status === 405 || status === 501;
+}
+
 export interface ManagedSessionModels {
   models: {
     modelId: string;

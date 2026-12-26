@@ -7,6 +7,7 @@ import { SettingsRow } from '../messages/settings/SettingsRow';
 import { FieldGroup } from '../ui/field';
 import { getManagedClientId } from './managed-session-storage';
 import { ManagedSettingsDraftContext } from './managed-settings-draft';
+import { isUnsupportedModelPreferencesError } from './managed-agent-provider';
 import type {
   ManagedAgentProvider,
   ManagedAgentWorkspace,
@@ -73,10 +74,17 @@ function Preferences({
   const supportedRef = useRef(false);
   const draftController = useContext(ManagedSettingsDraftContext);
   const setDraftDirty = draftController?.setDirty;
+  const setSavingDraft = draftController?.setSaving;
   useEffect(() => {
     setDraftDirty?.(Boolean(draft));
   }, [draft, setDraftDirty]);
-  useEffect(() => () => setDraftDirty?.(false), [setDraftDirty]);
+  useEffect(
+    () => () => {
+      setDraftDirty?.(false);
+      setSavingDraft?.(false);
+    },
+    [setDraftDirty, setSavingDraft],
+  );
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -127,12 +135,8 @@ function Preferences({
       },
       (error: unknown) => {
         if (signal.aborted) return;
-        const code =
-          error && typeof error === 'object' && 'status' in error
-            ? error.status
-            : undefined;
         setStatus(
-          (code === 404 || code === 405 || code === 501) &&
+          isUnsupportedModelPreferencesError(error) &&
             (!workspaceId || !supportedRef.current)
             ? 'unsupported'
             : 'failed',
@@ -166,6 +170,7 @@ function Preferences({
   );
   const saving = status === 'saving';
   async function save(selection?: ManagedModelDefault) {
+    setSavingDraft?.(true);
     setStatus('saving');
     try {
       const result = await api.update(
@@ -180,6 +185,8 @@ function Preferences({
       setStatus('saved');
     } catch {
       setStatus('error');
+    } finally {
+      setSavingDraft?.(false);
     }
   }
   return (

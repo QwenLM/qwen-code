@@ -809,6 +809,40 @@ describe('Managed creation defaults', () => {
     });
   });
 
+  it.each([404, 405, 501])(
+    'keeps legacy creation usable when session options return %i',
+    async (status) => {
+      const getSessionOptions = vi
+        .fn()
+        .mockRejectedValue(Object.assign(new Error('missing'), { status }));
+      const host = {
+        ...provider,
+        workspaceBinding: {
+          ...provider.workspaceBinding!,
+          list: vi.fn().mockResolvedValue({
+            supported: true,
+            data: workspaces,
+            supportsApprovalModeSelection: false,
+          }),
+          getSessionOptions,
+        },
+      };
+      query.mockResolvedValue({ models, user, workspace });
+      await render('one', true, host);
+      await flush();
+      expect(getSessionOptions).toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalled();
+      expect(alertText()).toBe('');
+      await send();
+      expect(create.mock.calls[0][0]).toMatchObject({
+        workspaceId: 'one',
+        agentId: 'qwen-code',
+      });
+      expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
+      expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+    },
+  );
+
   it('applies workspace defaults when approval options lack supported modes', async () => {
     const getSessionOptions = vi.fn().mockResolvedValue({
       approvalMode: 'default',

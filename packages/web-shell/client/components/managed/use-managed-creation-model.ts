@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { isUnsupportedModelPreferencesError } from './managed-agent-provider';
 import type {
   ManagedAgentProvider,
   ManagedModelPreferencesSnapshot,
@@ -14,14 +15,6 @@ export function managedModelKey(item: {
   return item.modelId === undefined
     ? `agent:${encodeURIComponent(item.agentId)}`
     : `model:${encodeURIComponent(item.agentId)}:${encodeURIComponent(item.modelId)}`;
-}
-
-function isUnsupportedPreferencesError(error: unknown): boolean {
-  if (!error || typeof error !== 'object' || !('status' in error)) {
-    return false;
-  }
-  const status = (error as { status?: unknown }).status;
-  return status === 404 || status === 405 || status === 501;
 }
 
 type LoadState = {
@@ -98,7 +91,7 @@ export function useManagedCreationModel(
         .catch((error: unknown) => {
           if (signal.aborted) return;
           const unsupported =
-            isUnsupportedPreferencesError(error) &&
+            isUnsupportedModelPreferencesError(error) &&
             knownRef.current?.preferences !== preferences;
           setState({
             preferences,

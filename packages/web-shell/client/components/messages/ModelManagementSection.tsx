@@ -599,6 +599,7 @@ export function useSettingsModelDefaults({
   const leaveGuard = useModelDraftLeaveGuard(
     controller.totalDirty > 0,
     controller.discardAll,
+    controller.saving,
   );
   const searchableEntries = useMemo<SearchableModelEntry[]>(
     () =>

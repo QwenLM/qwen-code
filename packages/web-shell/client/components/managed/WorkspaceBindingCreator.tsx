@@ -96,7 +96,10 @@ import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
-import { isManagedInitialApprovalMode } from './managed-agent-provider';
+import {
+  isManagedInitialApprovalMode,
+  isUnsupportedModelPreferencesError,
+} from './managed-agent-provider';
 import { managedRequestId } from './managed-session-storage';
 import { RemoteWorkspaceRegistration } from './RemoteWorkspaceRegistration';
 import {
@@ -742,13 +745,18 @@ export function WorkspaceBindingCreator({
         }));
       } catch (failure) {
         if (abort.signal.aborted) return;
+        const unsupported =
+          !supportsApprovalModeSelection &&
+          isUnsupportedModelPreferencesError(failure);
         setSessionOptions(undefined);
         setOptionsError(
-          `${t(
-            supportsApprovalModeSelection
-              ? 'managed.approvalOptionsLoadFailed'
-              : 'managed.model.optionsError',
-          )} ${message(failure)}`,
+          unsupported
+            ? undefined
+            : `${t(
+                supportsApprovalModeSelection
+                  ? 'managed.approvalOptionsLoadFailed'
+                  : 'managed.model.optionsError',
+              )} ${message(failure)}`,
         );
       } finally {
         if (!abort.signal.aborted) setOptionsLoading(false);
