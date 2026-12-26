@@ -322,4 +322,47 @@ describe('github-pr-discussion SDK helpers & runtime guards', () => {
     );
     expect(calledInit.signal).toBeDefined();
   });
+
+  it('revalidates the summary with If-None-Match and reuses the cached body on 304', async () => {
+    const payload = {
+      v: 1,
+      workspaceCwd: '/work/main',
+      available: true,
+      discussion: makeValidDiscussion(),
+    };
+    const seen: Array<{ url: string; inm: string | null }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const inm = new Headers(init?.headers).get('if-none-match');
+      seen.push({ url, inm });
+      if (inm === 'W/"summary-1"') {
+        return new Response(null, {
+          status: 304,
+          headers: { etag: 'W/"summary-1"' },
+        });
+      }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: 'W/"summary-1"' },
+      });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchImpl,
+    });
+    const ws = client.workspaceById('primary');
+    const first = await ws.getGitHubPullRequestDiscussionSummary(42);
+    const second = await ws.getGitHubPullRequestDiscussionSummary(42);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.inm).toBeNull();
+    expect(seen[1]?.inm).toBe('W/"summary-1"');
+    expect(first.available).toBe(true);
+    expect(second).toEqual(first);
+
+    // refresh=1 uses its own URL so it does not send the cached validator.
+    await ws.getGitHubPullRequestDiscussionSummary(42, { refresh: true });
+    expect(seen).toHaveLength(3);
+    expect(seen[2]?.url).toContain('refresh=1');
+    expect(seen[2]?.inm).toBeNull();
+  });
 });
