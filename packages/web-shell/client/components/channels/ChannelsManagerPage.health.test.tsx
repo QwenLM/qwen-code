@@ -1,0 +1,194 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { ChannelsManagerPage } from './ChannelsManagerPage';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const { events, channels } = vi.hoisted(() => ({
+  events: vi.fn(),
+  channels: vi.fn(),
+}));
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useConnection: () => ({}),
+  useWorkspace: () => ({
+    token: 'test',
+    capabilities: {
+      features: ['channel_management'],
+      workspaces: ['/a', '/b', '/untrusted'].map((cwd) => ({
+        id: cwd,
+        cwd,
+        trusted: cwd !== '/untrusted',
+      })),
+    },
+  }),
+  useStatusReport: () => ({}),
+  useChannels: channels,
+  useChannelEvents: events,
+}));
+
+const states = ['connected', 'starting', 'partial', 'error', 'stopped'];
+const instances = Object.fromEntries(
+  states.map((state, index) => [
+    state,
+    {
+      name: state,
+      runtime: { state },
+      config: { type: index === 0 ? 'github' : 'dingtalk' },
+      startsWithServe: false,
+    },
+  ]),
+);
+let root: Root;
+let host: HTMLDivElement;
+
+beforeEach(() => {
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  channels.mockReturnValue({
+    channels: instances,
+    catalog: [],
+    snapshot: { revision: '1' },
+  });
+  events.mockReset().mockReturnValue({ data: { events: [] } });
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function render(cwd = '/a') {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <ChannelsManagerPage workspaceCwd={cwd} />
+      </I18nProvider>,
+    ),
+  );
+}
+function badges() {
+  return Array.from(host.querySelectorAll('[data-runtime-state]'), (el) =>
+    el.getAttribute('data-runtime-state'),
+  );
+}
+
+it('filters all five runtime states independently without changing counts or retaining a workspace filter', () => {
+  render();
+  const filters = host.querySelectorAll<HTMLButtonElement>(
+    'button[aria-pressed]',
+  );
+  expect(Array.from(filters, (el) => el.textContent)).toEqual([
+    'All 5',
+    'Connected 1',
+    'Starting 1',
+    'Partially connected 1',
+    'Error 1',
+    'Stopped 1',
+  ]);
+  for (const [i, state] of states.entries()) {
+    act(() => filters[i + 1].click());
+    expect(badges()).toEqual([state]);
+    expect(filters[i + 1].getAttribute('aria-pressed')).toBe('true');
+    expect(filters[0].textContent).toBe('All 5');
+  }
+  render('/b');
+  expect(badges()).toHaveLength(5);
+  expect(events).toHaveBeenLastCalledWith(
+    expect.objectContaining({ workspaceCwd: '/b' }),
+  );
+  act(() => filters[4].click());
+  channels.mockReturnValue({
+    channels: { stopped: instances['stopped'] },
+    catalog: [],
+  });
+  render('/b');
+  expect(badges()).toEqual(['stopped']);
+  expect(filters[0].getAttribute('aria-pressed')).toBe('true');
+});
+
+it('shares one bounded journal and displays only the newest qualifying times per instance', () => {
+  const at = '2026-10-01T11:00:00.000Z';
+  const later = '2026-10-01T12:00:00.000Z';
+  events.mockReturnValue({
+    data: {
+      truncated: true,
+      events: [
+        { channel: 'connected', type: 'poll', outcome: 'failed', at: later },
+        { channel: 'connected', type: 'poll', outcome: 'ok', at },
+        { channel: 'connected', type: 'outbound', outcome: 'posted', at },
+        {
+          channel: 'connected',
+          type: 'outbound',
+          outcome: 'posting',
+          at: later,
+        },
+        { channel: 'starting', type: 'inbound', outcome: 'accepted', at },
+        { channel: 'starting', type: 'inbound', outcome: 'skipped', at: later },
+        { channel: 'partial', type: 'inbound', outcome: 'accepted', at: 'bad' },
+      ],
+    },
+  });
+  render();
+  expect(events).toHaveBeenCalledTimes(1);
+  expect(events).toHaveBeenCalledWith({
+    enabled: true,
+    workspaceCwd: '/a',
+    types: ['inbound', 'outbound', 'poll'],
+    limit: 200,
+  });
+  const card = (state: string) =>
+    host
+      .querySelector(`[data-runtime-state="${state}"]`)!
+      .closest('[data-slot="card"]')!;
+  expect(
+    Array.from(card('connected').querySelectorAll('time'), (el) => el.dateTime),
+  ).toEqual([at, later]);
+  expect(card('starting').querySelector('time')?.dateTime).toBe(at);
+  expect(card('partial').textContent).toContain('No recent records');
+  events.mockReturnValue({ error: new Error('journal unavailable') });
+  render();
+  expect(host.querySelector('time')).toBeNull();
+  expect(badges()).toHaveLength(5);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('keeps startup preference visible without enabling read-only writes', async () => {
+  render('/untrusted');
+  const more = host.querySelector('[aria-label="More actions for connected"]');
+  await act(async () => {
+    more?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const items = document.querySelectorAll('[role^="menuitem"]');
+  expect(items).toHaveLength(3);
+  for (const item of items)
+    expect(item.getAttribute('aria-disabled')).toBe('true');
+  expect(
+    document
+      .querySelector('[role="menuitemcheckbox"]')
+      ?.getAttribute('aria-checked'),
+  ).toBe('false');
+});
+
+it('skips reads for untrusted or empty workspaces', () => {
+  render('/untrusted');
+  expect(events).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false }),
+  );
+  channels.mockReturnValue({ channels: {}, catalog: [] });
+  render('/a');
+  expect(events).toHaveBeenLastCalledWith(
+    expect.objectContaining({ enabled: false }),
+  );
+});

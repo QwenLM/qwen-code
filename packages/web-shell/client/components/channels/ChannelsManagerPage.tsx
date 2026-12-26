@@ -32,6 +32,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import {
+  useChannelEvents,
   useChannels,
   useConnection,
   useStatusReport,
@@ -63,12 +64,12 @@ import {
   CardAction,
   CardContent,
   CardDescription,
-  CardFooter,
   CardHeader,
   CardTitle,
 } from '../ui/card';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -90,7 +91,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../ui/select';
-import { Switch } from '../ui/switch';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
 import type { WeixinLoginApi } from './WeixinLoginPanel';
@@ -165,7 +165,8 @@ export function ChannelsManagerPage({
   onWorkspaceCwdChange,
   onInspectLogs,
 }: ChannelsManagerPageProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const [filter, setFilter] = useState<DaemonChannelRuntimeState['state']>();
   const connection = useConnection();
   const workspace = useWorkspace();
   // WeChat login is process-global, so it uses the root client rather than the
@@ -307,6 +308,7 @@ export function ChannelsManagerPage({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setFilter(undefined);
     setMethodPlatformType(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
@@ -387,6 +389,50 @@ export function ChannelsManagerPage({
         .filter((channel) => isSupportedChannelType(channel.config.type))
         .sort((left, right) => left.name.localeCompare(right.name)),
     [channels],
+  );
+  const counts = new Map<DaemonChannelRuntimeState['state'], number>();
+  for (const { runtime } of instances) {
+    counts.set(runtime.state, (counts.get(runtime.state) ?? 0) + 1);
+  }
+  const activeFilter = filter && counts.has(filter) ? filter : undefined;
+  if (filter && !activeFilter) setFilter(undefined);
+
+  const showActivity =
+    supportsManagement &&
+    activeWorkspace?.trusted === true &&
+    instances.length > 0;
+  const { data: journal, error: journalError } = useChannelEvents({
+    enabled: showActivity,
+    workspaceCwd: activeWorkspaceCwd,
+    types: ['inbound', 'outbound', 'poll'],
+    limit: 200,
+  });
+  const activity = useMemo(() => {
+    const byChannel = new Map<string, Map<string, number>>();
+    for (const { channel, type, at, outcome } of journal?.events ?? []) {
+      if (
+        !(
+          (type === 'inbound' && outcome === 'accepted') ||
+          (type === 'outbound' && outcome === 'posted') ||
+          (type === 'poll' && (outcome === 'ok' || outcome === 'failed'))
+        )
+      )
+        continue;
+      const time = Date.parse(at);
+      if (!Number.isFinite(time)) continue;
+      const latest = byChannel.get(channel) ?? new Map<string, number>();
+      latest.set(type, Math.max(time, latest.get(type) ?? time));
+      byChannel.set(channel, latest);
+    }
+    return byChannel;
+  }, [journal]);
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(language, {
+        dateStyle: 'short',
+        timeStyle: 'short',
+      }),
+    [language],
   );
   const channelTypeLabel = useCallback(
     (channel: DaemonChannelInstanceSnapshot) => {
@@ -709,7 +755,45 @@ export function ChannelsManagerPage({
           ) : null}
           {instances.length > 0 ? (
             <div className={styles.channelGrid}>
+              <div
+                role="group"
+                aria-label={t('channels.health.filter')}
+                className="flex flex-wrap gap-1 tabular-nums"
+              >
+                <Button
+                  size="sm"
+                  variant={!activeFilter ? 'secondary' : 'ghost'}
+                  aria-pressed={!activeFilter}
+                  onClick={() => setFilter(undefined)}
+                >
+                  {t('channels.health.all')} {instances.length}
+                </Button>
+                {(
+                  [
+                    'connected',
+                    'starting',
+                    'partial',
+                    'error',
+                    'stopped',
+                  ] as const
+                ).map((state) =>
+                  counts.has(state) ? (
+                    <Button
+                      key={state}
+                      size="sm"
+                      variant={activeFilter === state ? 'secondary' : 'ghost'}
+                      aria-pressed={activeFilter === state}
+                      onClick={() => setFilter(state)}
+                    >
+                      {t(STATUS_KEYS[state])} {counts.get(state)}
+                    </Button>
+                  ) : null,
+                )}
+              </div>
               {instances.map((channel) => {
+                if (activeFilter && channel.runtime.state !== activeFilter)
+                  return null;
+                const recent = activity.get(channel.name);
                 const descriptor = descriptorFor(channel);
                 const runtimeError =
                   actionErrors[
@@ -767,6 +851,29 @@ export function ChannelsManagerPage({
                               )}
                             </span>
                           </CardDescription>
+                          {showActivity && journal && !journalError ? (
+                            <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground tabular-nums">
+                              {recent
+                                ? ['inbound', 'outbound', 'poll'].map(
+                                    (type) => {
+                                      const time = recent.get(type);
+                                      return time === undefined ? null : (
+                                        <span key={type}>
+                                          {t(`channels.health.${type}`)}{' '}
+                                          <time
+                                            dateTime={new Date(
+                                              time,
+                                            ).toISOString()}
+                                          >
+                                            {formatter.format(time)}
+                                          </time>
+                                        </span>
+                                      );
+                                    },
+                                  )
+                                : t('channels.health.none')}
+                            </div>
+                          ) : null}
                         </div>
                       </div>
                       <CardAction className={styles.cardActionGroup}>
@@ -812,9 +919,7 @@ export function ChannelsManagerPage({
                             <Button
                               size="icon-sm"
                               variant="ghost"
-                              disabled={
-                                !canManage || busy !== null || !snapshot
-                              }
+                              disabled={busy !== null || !snapshot}
                               aria-label={t('channels.action.moreNamed', {
                                 name: channel.name,
                               })}
@@ -832,6 +937,7 @@ export function ChannelsManagerPage({
                             <DropdownMenuGroup>
                               {canRestart ? (
                                 <DropdownMenuItem
+                                  disabled={!canManage}
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -842,8 +948,30 @@ export function ChannelsManagerPage({
                                   {t('channels.action.restart')}
                                 </DropdownMenuItem>
                               ) : null}
-                              {canRestart ? <DropdownMenuSeparator /> : null}
+                              <DropdownMenuCheckboxItem
+                                checked={channel.startsWithServe}
+                                disabled={
+                                  !canManage || busy !== null || !snapshot
+                                }
+                                aria-label={t(
+                                  'channels.action.startWithServeNamed',
+                                  { name: channel.name },
+                                )}
+                                onCheckedChange={(enabled) =>
+                                  void runAction(channel, 'startup', () =>
+                                    setStartup(channel.name, {
+                                      expectedRevision:
+                                        snapshot?.revision ?? '',
+                                      enabled,
+                                    }),
+                                  )
+                                }
+                              >
+                                {t('channels.startsWithServe')}
+                              </DropdownMenuCheckboxItem>
+                              <DropdownMenuSeparator />
                               <DropdownMenuItem
+                                disabled={!canManage}
                                 variant="destructive"
                                 aria-label={t('channels.action.deleteNamed', {
                                   name: channel.name,
@@ -876,34 +1004,6 @@ export function ChannelsManagerPage({
                         </Alert>
                       </CardContent>
                     ) : null}
-                    <CardFooter className={styles.channelFooter}>
-                      <label className={styles.startupControl}>
-                        <span className={styles.startupCopy}>
-                          <span className={styles.startupLabel}>
-                            {t('channels.startsWithServe')}
-                          </span>
-                          <span className={styles.startupDescription}>
-                            {t('channels.startsWithServe.description')}
-                          </span>
-                        </span>
-                        <Switch
-                          size="sm"
-                          checked={channel.startsWithServe}
-                          disabled={!canManage || busy !== null || !snapshot}
-                          aria-label={t('channels.action.startWithServeNamed', {
-                            name: channel.name,
-                          })}
-                          onCheckedChange={(enabled) =>
-                            void runAction(channel, 'startup', () =>
-                              setStartup(channel.name, {
-                                expectedRevision: snapshot?.revision ?? '',
-                                enabled,
-                              }),
-                            )
-                          }
-                        />
-                      </label>
-                    </CardFooter>
                   </Card>
                 );
               })}

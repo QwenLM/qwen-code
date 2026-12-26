@@ -146,8 +146,8 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     await expect(
       page.getByRole('tab', { name: 'Activity logs' }),
     ).toBeVisible();
-    // Configuration tab does not eagerly fetch channel events.
-    expect(eventRequests).toHaveLength(0);
+    await expect(page.locator('[data-slot="card"] time')).toHaveCount(2);
+    expect(eventRequests).toEqual([{ channel: null }]);
 
     // Clicking "Logs" on gh-bot jumps directly to Activity logs filtered to gh-bot.
     await page
