@@ -317,14 +317,14 @@ final class AgentSessionPolicies {
         Map<String, Object> initial = creationSkills.initialSelection(tenantId, sessionId);
         if (initial != null) {
             if (initial.get("operationId").equals(body.path("command").path("operationId").asText())) {
-                if (!beforeInitialTurnSubmission(tenantId, sessionId) || !isBootstrapRevision(body)
+                if (!beforeInitialTurnSubmission(tenantId, sessionId) || !ManagedConfigStore.isBootstrapRevision(body)
                         || !objectMapper.valueToTree(initial).equals(body.path("command"))) {
                     throw new ManagedAgentException(409, "extension_initialization_conflict", "Initial extension selection conflicts with its creation receipt.");
                 }
                 return;
             }
-            JsonNode configuration = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
-            if (configuration == null || !Set.of("active", "failed").contains(configuration.path("phase").asText())) {
+            JsonNode current = ManagedMcpSettings.find(jdbc, tenantId, sessionId);
+            if (current == null || !current.path("operationId").equals(body.path("operationId")) && !Set.of("active", "failed").contains(current.path("phase").asText())) {
                 throw new ManagedAgentException(409, "extension_initialization_required", "Initial extension configuration must settle first.");
             }
         }
@@ -335,7 +335,7 @@ final class AgentSessionPolicies {
 
     void requireChildExtensionBootstrap(SessionRecord child, StoreModels.SessionLineage lineage, JsonNode body) {
         JsonNode command = ExternalPackageChildAdmission.childExtensionBootstrapCommand(jdbc, configRecords, objectMapper, child, lineage);
-        if (!beforeInitialTurnSubmission(child.tenantId(), child.sessionId()) || !isBootstrapRevision(body)
+        if (!beforeInitialTurnSubmission(child.tenantId(), child.sessionId()) || !ManagedConfigStore.isBootstrapRevision(body)
                 || !command.equals(body.path("command"))) {
             throw new ManagedAgentException(409, "child_launch_snapshot_invalid", "Child extension bootstrap conflicts with its launch snapshot");
         }
@@ -348,11 +348,8 @@ final class AgentSessionPolicies {
                         + JdbcLockClauses.share(jdbc), tenantId, sessionId).isEmpty();
     }
 
-    static boolean isBootstrapRevision(JsonNode body) {
-        return "apply".equals(body.path("mode").asText()) && body.path("previousConfigRevision").asLong(-1) == 0
-                && body.path("configRevision").asLong(-1) == 1
-                || "recoverPrevious".equals(body.path("mode").asText()) && body.path("previousConfigRevision").asLong(-1) == 1
-                && body.path("configRevision").asLong(-1) == 2;
+    void requireConfigurationOpenForTurn(String tenantId, String sessionId) {
+        ManagedConfigStore.requireOpenForTurn(jdbc, objectMapper, creationSkills, tenantId, sessionId);
     }
 
     Optional<List<String>> externalPackageChildMcpServers(SessionRecord session, RuntimeBindingRecord binding,
@@ -443,8 +440,7 @@ final class AgentSessionPolicies {
     // matching the recovery scan's own population.
     boolean hasOpenExecutionOperation(String tenantId,
             String sessionId) {
-        if (ManagedConfigStore.blocked(jdbc, tenantId, sessionId)
-                || UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
+        if (UserShellAdmission.hasUserShellHold(jdbc, tenantId, sessionId, "")) {
             return true;
         }
         Integer operations = jdbc.queryForObject("SELECT COUNT(*) FROM"
@@ -709,7 +705,8 @@ final class AgentSessionPolicies {
         if (!live && !sealedHeadAdmitted && (hasActiveTurn(tenantId, sessionId) || hasDecidableAction(session))) {
             throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn or approval");
         }
-        if ((live ? hasOpenExecutionOperation(tenantId, sessionId) : hasOpenOperation(tenantId, sessionId))
+        if ((live ? ManagedConfigStore.blocked(jdbc, tenantId, sessionId) || hasOpenExecutionOperation(tenantId, sessionId)
+                        : hasOpenOperation(tenantId, sessionId))
                 || !live && hasRetainedRuntimeSession(tenantId, sessionId)
                 || !jdbc.queryForList("SELECT 1 FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                         + " AND (status IN ('RECOVERY_BLOCKED', 'CANCELLING') OR status IN ('ACCEPTED', 'RUNNING')"

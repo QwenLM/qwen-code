@@ -999,6 +999,27 @@ describe('usage-stats route (real loader against seeded history)', () => {
       expect(res.status).toBe(200);
       expect(res.body.summary.totalTokens).toBe(1000);
       expect(res.body.summary.sessions).toBe(1);
+      expect(Date.parse(res.body.serverTime)).toBeGreaterThanOrEqual(
+        Date.parse(res.body.generatedAt),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns a fresh response serverTime while serving a cached dashboard', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-04-12T10:00:00.000Z'));
+      const app = mount({ cacheTtlMs: 60_000 });
+      const first = await request(app).get('/usage/dashboard?range=today');
+      expect(first.status).toBe(200);
+      expect(first.body.serverTime).toBe('2026-04-12T10:00:00.000Z');
+      vi.advanceTimersByTime(15_000);
+      const cached = await request(app).get('/usage/dashboard?range=today');
+      expect(cached.status).toBe(200);
+      expect(cached.body.generatedAt).toBe(first.body.generatedAt);
+      expect(cached.body.serverTime).toBe('2026-04-12T10:00:15.000Z');
     } finally {
       vi.useRealTimers();
     }

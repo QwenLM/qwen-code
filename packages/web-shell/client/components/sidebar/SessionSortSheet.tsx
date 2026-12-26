@@ -51,6 +51,8 @@ export interface SessionSortSheetProps {
   createdAtEnabled?: boolean;
   detailed: boolean;
   onDetailedChange: (next: boolean) => void;
+  foldWorking?: boolean;
+  onFoldWorkingChange?: (next: boolean) => void;
   currentWorkspaceLabel: string;
   triggerClassName: string;
 }
@@ -71,6 +73,8 @@ export function SessionSortSheet({
   createdAtEnabled = false,
   detailed,
   onDetailedChange,
+  foldWorking = false,
+  onFoldWorkingChange,
   currentWorkspaceLabel,
   triggerClassName,
 }: SessionSortSheetProps) {
@@ -356,6 +360,31 @@ export function SessionSortSheet({
                   })}
                 </div>
 
+                {onFoldWorkingChange && (
+                  <div className="border-t border-border/60 pt-2">
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={foldWorking}
+                      className={OPTION_ROW_CLASS}
+                      onClick={() => {
+                        onFoldWorkingChange(!foldWorking);
+                        handleOpenChange(false);
+                      }}
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {t('sidebar.foldWorking')}
+                      </span>
+                      {foldWorking && (
+                        <CheckIcon
+                          className="size-4 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  </div>
+                )}
+
                 <div className="border-t border-border/60 pt-2">
                   <button
                     type="button"
@@ -391,6 +420,7 @@ export function SessionSortSheet({
                         onWorkspaceChange,
                         onChange,
                         onDetailedChange,
+                        onFoldWorkingChange,
                         recencyEnabled,
                       });
                       handleOpenChange(false);

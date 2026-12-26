@@ -49,8 +49,7 @@ describe('removeScratchDir', () => {
     // load-bearing: drop maxRetries to 0 and the first ENOTEMPTY reaches the
     // catch, the tree survives, and this case goes red. The ENOTDIR case above
     // cannot do this -- it is outside the retryable set, so it is equally red
-    // or green whatever the budget is. The prefix is deliberately not
-    // qwen-e2e-home-*, so globalSetup's sweeper cannot race this tree.
+    // or green whatever the budget is.
     const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
     const root = join(tmpRoot, 'straggler-root');
     const target = join(root, 'artifacts');

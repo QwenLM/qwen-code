@@ -83,7 +83,23 @@ import type {
 } from '@qwen-code/acp-bridge';
 import { parseCallerSuppliedSessionId } from '../support/config/session-id.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import type { DaemonScheduledTaskWebhookSummary } from '@qwen-code/sdk/daemon';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
+import {
+  SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS,
+  ScheduledTaskWebhookStoreError,
+  buildWebhookTriggerPath,
+  cascadeDeleteScheduledTaskWebhookRecord,
+  findScheduledTaskWebhooksByTaskId,
+  loadScheduledTaskLatestDeliveries,
+  loadScheduledTaskWebhooks,
+  reconcileScheduledTaskWebhooks,
+  toWebhookSummary,
+  webhookDeliveryStorageKey,
+  webhookOwnerStorageKey,
+  withScheduledTaskWebhookTaskLock,
+} from '../scheduled-task-webhooks.js';
+import { registerScheduledTaskWebhookManagementRoutes } from './scheduled-task-webhooks.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -138,6 +154,10 @@ export interface ScheduledTasksSessionBridge {
     signal?: AbortSignal,
     context?: { onPromptAdmitted?: () => void },
   ): Promise<unknown>;
+  resumeSession?(req: {
+    sessionId: string;
+    workspaceCwd: string;
+  }): Promise<unknown>;
   closeSession(
     sessionId: string,
     context?: BridgeClientRequestContext,
@@ -520,7 +540,7 @@ export async function createScheduledTaskWithExistingSession(
   return task;
 }
 
-function requireOpenGeneration(
+export function requireOpenGeneration(
   target: ScheduledTaskTarget,
   res: Response,
 ): boolean {
@@ -655,16 +675,24 @@ async function teardownBoundSession(
   }
 }
 
-async function dispatchTaskToFreshSession(
+export async function dispatchTaskToFreshSession(
   target: ScheduledTaskTarget,
   task: DurableCronTask,
+  options?: {
+    promptText?: string;
+    triggeredAt?: number;
+    revalidateBeforePrompt?: () => Promise<{
+      promptText: string;
+      task: DurableCronTask;
+    }>;
+  },
 ): Promise<string> {
   const { bridge } = target;
   const sendPrompt = bridge?.sendPrompt?.bind(bridge);
   if (!bridge || !sendPrompt || !task.sessionId) {
     throw new Error('Fresh-session dispatch is unavailable for this task');
   }
-  const triggeredAt = task.lastFiredAt ?? Date.now();
+  const triggeredAt = options?.triggeredAt ?? task.lastFiredAt ?? Date.now();
   const child = await runWithScheduledTaskTarget(target, () =>
     bridge.spawnOrAttach({
       workspaceCwd: target.workspaceCwd,
@@ -676,15 +704,30 @@ async function dispatchTaskToFreshSession(
     }),
   );
   try {
+    target.assertGenerationOpen?.();
     if (task.modelServiceId && child.modelApplied === false) {
       throw new Error(
         `Scheduled task model selection failed: ${task.modelServiceId}`,
       );
     }
+    const revalidated = await options?.revalidateBeforePrompt?.();
+    const currentTask = revalidated?.task ?? task;
+    const effectivePromptText =
+      revalidated?.promptText ??
+      options?.promptText ??
+      buildScheduledTaskRunPrompt({
+        id: task.id,
+        name: task.name,
+        cron: task.cron,
+        prompt: task.prompt,
+        triggeredAt,
+        trigger: 'manual',
+        ...(task.gate ? { gate: task.gate } : {}),
+      });
     try {
       bridge.updateSessionMetadata(child.sessionId, {
         displayName: scheduledTaskRunSessionName(
-          task.name ?? task.prompt,
+          currentTask.name ?? currentTask.prompt,
           triggeredAt,
         ),
         titleSource: 'auto',
@@ -692,6 +735,7 @@ async function dispatchTaskToFreshSession(
     } catch {
       // The prompt can still run with the generated session id as its label.
     }
+    target.assertGenerationOpen?.();
     let markPromptAdmitted!: () => void;
     const promptAdmitted = new Promise<void>((resolve) => {
       markPromptAdmitted = resolve;
@@ -704,15 +748,7 @@ async function dispatchTaskToFreshSession(
         prompt: [
           {
             type: 'text',
-            text: buildScheduledTaskRunPrompt({
-              id: task.id,
-              name: task.name,
-              cron: task.cron,
-              prompt: task.prompt,
-              triggeredAt,
-              trigger: 'manual',
-              ...(task.gate ? { gate: task.gate } : {}),
-            }),
+            text: effectivePromptText,
           },
         ],
       },
@@ -733,20 +769,20 @@ async function dispatchTaskToFreshSession(
         (error) => Promise.reject(error),
       ),
     ]);
-    if (task.groupId) {
+    if (currentTask.groupId) {
       try {
         await runWithScheduledTaskTarget(target, () =>
           createSessionOrganizationService(
             target.workspaceCwd,
           ).updateSessionOrganization(child.sessionId, {
-            groupId: task.groupId,
+            groupId: currentTask.groupId,
             color: null,
           }),
         );
         bridge.markSessionCatalogChanged?.();
       } catch (error) {
         writeStderrLine(
-          `qwen serve: scheduled-task session ${child.sessionId} could not be assigned to group ${task.groupId}: ${error instanceof Error ? error.message : String(error)}`,
+          `qwen serve: scheduled-task session ${child.sessionId} could not be assigned to group ${currentTask.groupId}: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
     }
@@ -816,7 +852,7 @@ interface RegisterWorkspaceQualifiedScheduledTasksRoutesDeps {
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
 }
 
-async function runWithScheduledTaskTarget<T>(
+export async function runWithScheduledTaskTarget<T>(
   target: ScheduledTaskTarget,
   fn: () => T | Promise<T>,
 ): Promise<Awaited<T>> {
@@ -851,6 +887,8 @@ interface ScheduledTaskView {
   gate: string | null;
   /** Summary of the gate's recent runs; null until the gate first ran. */
   gateStatus: CronGateStatus | null;
+  /** Redacted summary of the task's external webhook trigger, when configured. */
+  webhook?: DaemonScheduledTaskWebhookSummary | null;
 }
 
 const GATE_REQUIRES_RECURRING_MESSAGE =
@@ -942,7 +980,10 @@ export function registerScheduledTaskDelivery(
 ): void {
   if (!store || !task.sessionId) return;
   const deliveries = getCronTaskDeliveries(task);
-  if (deliveries.length === 0) return;
+  if (deliveries.length === 0) {
+    store.revokeScheduledTask(workspaceCwd, task.sessionId, task.id);
+    return;
+  }
   store.registerScheduledTask(workspaceCwd, {
     sessionId: task.sessionId,
     taskId: task.id,
@@ -993,12 +1034,12 @@ function canonicalCron(cron: string): string | null {
   }
 }
 
-interface ExpectedScheduledTaskOwner {
+export interface ExpectedScheduledTaskOwner {
   provided: boolean;
   sessionId: string | null;
 }
 
-function readExpectedScheduledTaskOwner(
+export function readExpectedScheduledTaskOwner(
   req: Request,
   res: Response,
 ): ExpectedScheduledTaskOwner | undefined {
@@ -1033,7 +1074,7 @@ function scheduledTaskDeletionGuardId(
     : cronTaskLegacyDeletionId(id);
 }
 
-function findScheduledTaskIndex(
+export function findScheduledTaskIndex(
   tasks: readonly DurableCronTask[],
   id: string,
   expectedOwner: ExpectedScheduledTaskOwner,
@@ -1054,7 +1095,7 @@ function findScheduledTaskIndex(
   return { index: matches === 1 ? index : -1, ambiguous: matches > 1 };
 }
 
-function sendAmbiguousScheduledTaskIdError(
+export function sendAmbiguousScheduledTaskIdError(
   res: Response,
   ambiguous: boolean,
 ): boolean {
@@ -1066,7 +1107,7 @@ function sendAmbiguousScheduledTaskIdError(
   return true;
 }
 
-function sendScheduledTaskOverload(
+export function sendScheduledTaskOverload(
   res: Response,
   error: SystemOverloadedError,
   route: string,
@@ -1120,6 +1161,10 @@ function registerScheduledTaskCrudRoutes(
         }
       } catch (error) {
         if (sendActivityGateError(res, error)) return;
+        if (error instanceof ScheduledTaskWebhookStoreError) {
+          res.status(500).json({ error: error.message, code: error.code });
+          return;
+        }
         throw error;
       }
     };
@@ -1127,13 +1172,52 @@ function registerScheduledTaskCrudRoutes(
   // ── List ──────────────────────────────────────────────────────────
   app.get(
     base,
-    withTarget(async (_req, res, target) => {
+    withTarget(async (req, res, target) => {
       try {
+        await runWithScheduledTaskTarget(target, () =>
+          reconcileScheduledTaskWebhooks(target.workspaceCwd),
+        );
         const tasks = await runWithScheduledTaskTarget(target, () =>
           readCronTasks(target.workspaceCwd),
         );
+        const [webhooks, latestDeliveries] = await runWithScheduledTaskTarget(
+          target,
+          () =>
+            Promise.all([
+              loadScheduledTaskWebhooks(target.workspaceCwd).catch(() => []),
+              loadScheduledTaskLatestDeliveries(target.workspaceCwd).catch(
+                () => new Map(),
+              ),
+            ]),
+        );
         if (!requireOpenGeneration(target, res)) return;
-        res.status(200).json({ v: 1, tasks: tasks.map(toView) });
+        const webhookByOwner = new Map(
+          webhooks.map((entry) => [
+            webhookOwnerStorageKey(entry.taskId, entry.sessionId),
+            entry,
+          ]),
+        );
+        const workspaceParam =
+          typeof req.params['workspace'] === 'string'
+            ? req.params['workspace']
+            : undefined;
+        const views = tasks.map((task) => {
+          const view = toView(task);
+          const ownerKey = webhookOwnerStorageKey(
+            task.id,
+            task.sessionId ?? null,
+          );
+          const record = webhookByOwner.get(ownerKey);
+          if (record) {
+            view.webhook = toWebhookSummary(
+              record,
+              buildWebhookTriggerPath(prefix, workspaceParam, task.id),
+              latestDeliveries.get(webhookDeliveryStorageKey(record)),
+            );
+          }
+          return view;
+        });
+        res.status(200).json({ v: 1, tasks: views });
       } catch (err) {
         if (sendActivityGateError(res, err)) return;
         // A malformed/corrupt file throws (fix-or-delete contract) rather than
@@ -1839,6 +1923,7 @@ function registerScheduledTaskCrudRoutes(
       let blockedByArchive = false;
       let blockedLegacy = false;
       let blockedGateOneShot = false;
+      let blockedWebhookConversion = false;
       let blockedSessionModeDelivery = false;
       let blockedLegacyDeliveryWrite = false;
       let blockedSessionModeUnavailable = false;
@@ -1846,209 +1931,254 @@ function registerScheduledTaskCrudRoutes(
       let blockedGroupNotFound = false;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
-      try {
-        await runWithScheduledTaskTarget(target, () =>
-          updateCronTasks(
-            workspaceCwd,
-            (tasks) => {
-              const match = findScheduledTaskIndex(tasks, id, expectedOwner);
-              if (match.ambiguous) {
-                ambiguousId = true;
-                return tasks;
-              }
-              const idx = match.index;
-              if (idx === -1) return tasks; // not found → no write
-              found = true;
-              const current = tasks[idx]!;
-              if (
-                missingGroupId !== undefined &&
-                current.groupId !== missingGroupId
-              ) {
-                blockedGroupNotFound = true;
-                return tasks;
-              }
-              // Both per-run admission checks apply to an actual CONVERSION.
-              // Re-sending the mode the task already has changes nothing, so it
-              // must not be refused (see the note on `patch.sessionMode` above).
-              const convertingToPerRun =
-                patch.sessionMode === 'per_run' &&
-                current.sessionMode !== 'per_run';
-              if (convertingToPerRun && (!bridge || !bridge.sendPrompt)) {
-                blockedSessionModeUnavailable = true;
-                return tasks; // no write
-              }
-              // `dispatchTaskToFreshSession` needs a bound session to attribute
-              // the child to and throws without one. Tool-created durable tasks
-              // start unbound (`cron_create` omits sessionId), so accepting the
-              // conversion here would leave a task whose every manual run 500s
-              // with a phantom failed-run record until keepalive binds it.
-              if (convertingToPerRun && !current.sessionId) {
-                blockedSessionModeUnbound = true;
-                return tasks; // no write
-              }
-              // A legacy guarded task (isolated + precondition, both removed) can't be
-              // enabled: `toView` reports it disabled, so the only PATCH the Web Shell
-              // sends for it is the Enable toggle — which would 200 here and then read
-              // back disabled again, an Enable control that can never succeed with no
-              // error explaining why. Reject the enable with the recreate remediation
-              // instead of acknowledging an update that changes nothing runnable.
-              if (patch.enabled === true && taskHasLegacyCondition(current)) {
-                blockedLegacy = true;
-                return tasks; // no write
-              }
-              // A legacy guarded task's `condition` is its own fail-closed
-              // marker, not a gate's downgrade fuse: clearing a gate would strip
-              // it (always-run), and setting one would dress it up as a gate.
-              if (
-                (patch.gate !== undefined || clearGate) &&
-                taskHasLegacyCondition(current)
-              ) {
-                blockedLegacy = true;
-                return tasks; // no write
-              }
-              // A task disabled BY archiving its session (`disabledByArchive`) can't
-              // be re-enabled through this generic PATCH: its bound session is still
-              // archived and can't fire, so flipping `enabled: true` here would show
-              // an enabled task with a countdown that never runs. The task/session
-              // lifecycle must stay coupled — the caller has to unarchive the session
-              // (which clears the marker and reloads it). Reject and leave the file
-              // untouched.
-              if (
-                patch.enabled === true &&
-                current.disabledByArchive === true
-              ) {
-                blockedByArchive = true;
-                return tasks; // no write
-              }
-              let next: DurableCronTask = { ...current, ...patch };
-              // `name: null/""` clears the field rather than storing an empty name,
-              // so toView reports it as unnamed and isValidTask never sees a "".
-              if (clearName) delete next.name;
-              if (deliveries !== undefined) {
-                if ('delivery' in body && current.deliveries) {
-                  blockedLegacyDeliveryWrite = true;
+      const applyPatch = async (): Promise<boolean> => {
+        let taskWebhookSessions: Set<string | null> | undefined;
+        if (patch.recurring === false) {
+          try {
+            const records = await runWithScheduledTaskTarget(target, () =>
+              findScheduledTaskWebhooksByTaskId(workspaceCwd, id),
+            );
+            taskWebhookSessions = new Set(
+              records.map((entry) => entry.sessionId),
+            );
+          } catch (error) {
+            if (error instanceof ScheduledTaskWebhookStoreError) {
+              res.status(500).json({ error: error.message, code: error.code });
+              return false;
+            }
+            writeStderrLine(
+              `qwen serve: PATCH ${base}/${id} failed to inspect scheduled task webhooks: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            res.status(500).json({
+              error: 'Failed to update scheduled task',
+              code: 'scheduled_tasks_write_failed',
+            });
+            return false;
+          }
+        }
+        try {
+          await runWithScheduledTaskTarget(target, () =>
+            updateCronTasks(
+              workspaceCwd,
+              (tasks) => {
+                const match = findScheduledTaskIndex(tasks, id, expectedOwner);
+                if (match.ambiguous) {
+                  ambiguousId = true;
                   return tasks;
                 }
-                delete next.delivery;
-                delete next.deliveries;
-                Object.assign(next, cronTaskDeliveryFields(deliveries));
-              }
-              if (clearModelServiceId) delete next.modelServiceId;
-              if (clearGroupId) delete next.groupId;
-              if (next.sessionMode !== 'per_run') {
-                delete next.modelServiceId;
-                delete next.groupId;
-              }
-              if (
-                next.sessionMode === 'per_run' &&
-                getCronTaskDeliveries(next).length > 0
-              ) {
-                blockedSessionModeDelivery = true;
-                return tasks;
-              }
-              // The downgrade fuse (`condition`) moves with the gate, and a
-              // changed or cleared gate starts its status over: the summary
-              // described a different command.
-              if (clearGate || patch.gate !== undefined) {
-                next = withTaskGate(next, clearGate ? undefined : patch.gate);
-                if (clearGate || patch.gate !== current.gate) {
-                  delete next.gateStatus;
-                }
-              }
-              // Refused only when this edit makes the combination (sets a
-              // gate, or turns the task one-shot): a task already in it, from
-              // an older daemon or a hand edit, keeps its other edits and can
-              // still clear the gate.
-              if (
-                next.gate !== undefined &&
-                !next.recurring &&
-                ((patch.gate !== undefined && patch.gate !== current.gate) ||
-                  (patch.recurring === false && current.recurring !== false))
-              ) {
-                blockedGateOneShot = true;
-                return tasks;
-              }
-              // Re-seat the task's schedule anchor to "now" whenever an edit would
-              // otherwise let the scheduler retroactively fire an already-past slot.
-              const justReEnabled =
-                current.enabled === false && patch.enabled === true;
-              // Compare the EFFECTIVE schedule, not the raw string: a cosmetic edit
-              // (`0 9 * * *` → `00 9 * * *`, whitespace) must not re-seat the anchor
-              // and drop a legitimately-pending catch-up fire.
-              const cronChanged =
-                patch.cron !== undefined &&
-                canonicalCron(patch.cron) !== canonicalCron(current.cron);
-              const becameRecurring =
-                patch.recurring === true && current.recurring !== true;
-              const becameOneShot =
-                patch.recurring === false && current.recurring !== false;
-              // A bare re-enable of a one-shot whose last run is a failed
-              // dispatch is a RETRY request, not a schedule change: its slot
-              // was already consumed by the fire that failed, and re-seating
-              // the anchor would strand it (a date-pinned cron's next
-              // occurrence is up to a year out, and the tick's candidate
-              // window only spans the jitter around now). Keep the consumed
-              // anchors so the scheduler's missed-one-shot pass delivers it —
-              // the confirm-first notification is the one-shot retry surface.
-              const retryFailedOneShot =
-                !next.recurring &&
-                justReEnabled &&
-                !cronChanged &&
-                !becameOneShot &&
-                current.runs?.at(-1)?.sessionDispatchFailed === true;
-              // Re-seated REGARDLESS of enabled: a schedule edit made while the task
-              // is paused must not leave a stale anchor that fires retroactively when
-              // it's later re-enabled in a SEPARATE request (the re-enable patch has no
-              // schedule change of its own to trigger the re-seat). Re-seating a paused
-              // task's anchor is harmless — it doesn't fire until enabled.
-              {
-                const now = Date.now();
-                const minute = now - (now % 60_000);
+                const idx = match.index;
+                if (idx === -1) return tasks; // not found → no write
+                found = true;
+                const current = tasks[idx]!;
                 if (
-                  next.recurring &&
-                  (justReEnabled || cronChanged || becameRecurring)
+                  missingGroupId !== undefined &&
+                  current.groupId !== missingGroupId
                 ) {
-                  // A recurring task's anchor is lastFiredAt: resume from now so a
-                  // re-enable / cron edit / one-shot→recurring flip doesn't retroactively
-                  // fire a past slot (matters most for a bound task, whose catch-up runs
-                  // on every file-watch reload).
-                  next.lastFiredAt = minute;
-                } else if (
-                  !next.recurring &&
-                  !retryFailedOneShot &&
-                  (justReEnabled || cronChanged || becameOneShot)
-                ) {
-                  // A one-shot's anchor is createdAt. Re-seat it on a schedule change
-                  // (cron edit, or recurring→one-shot) OR a re-enable so the task fires
-                  // at its NEXT occurrence — otherwise the scheduler reads its original
-                  // long-past slot as a MISSED one-shot and fires + permanently deletes
-                  // it. A one-shot disabled past its slot then re-enabled would
-                  // otherwise be silently destroyed on the next reload.
-                  next.createdAt = now;
-                  next.lastFiredAt = minute;
+                  blockedGroupNotFound = true;
+                  return tasks;
                 }
-              }
-              delete next.prLink;
-              updated = next;
-              rollbackBefore = tasks;
-              rollbackAfter = tasks.map((t, i) => (i === idx ? next : t));
-              return rollbackAfter;
-            },
-            { assertCanCommit: target.assertGenerationOpen },
-          ),
-        );
-      } catch (err) {
-        if (sendActivityGateError(res, err)) return;
-        if (sendGenerationClosedError(res, err)) return;
-        writeStderrLine(
-          `qwen serve: PATCH ${base}/${id} failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        res.status(500).json({
-          error: 'Failed to update scheduled task',
-          code: 'scheduled_tasks_write_failed',
-        });
-        return;
-      }
+                // Both per-run admission checks apply to an actual CONVERSION.
+                // Re-sending the mode the task already has changes nothing, so it
+                // must not be refused (see the note on `patch.sessionMode` above).
+                const convertingToPerRun =
+                  patch.sessionMode === 'per_run' &&
+                  current.sessionMode !== 'per_run';
+                if (convertingToPerRun && (!bridge || !bridge.sendPrompt)) {
+                  blockedSessionModeUnavailable = true;
+                  return tasks; // no write
+                }
+                // `dispatchTaskToFreshSession` needs a bound session to attribute
+                // the child to and throws without one. Tool-created durable tasks
+                // start unbound (`cron_create` omits sessionId), so accepting the
+                // conversion here would leave a task whose every manual run 500s
+                // with a phantom failed-run record until keepalive binds it.
+                if (convertingToPerRun && !current.sessionId) {
+                  blockedSessionModeUnbound = true;
+                  return tasks; // no write
+                }
+                // A legacy guarded task (isolated + precondition, both removed) can't be
+                // enabled: `toView` reports it disabled, so the only PATCH the Web Shell
+                // sends for it is the Enable toggle — which would 200 here and then read
+                // back disabled again, an Enable control that can never succeed with no
+                // error explaining why. Reject the enable with the recreate remediation
+                // instead of acknowledging an update that changes nothing runnable.
+                if (patch.enabled === true && taskHasLegacyCondition(current)) {
+                  blockedLegacy = true;
+                  return tasks; // no write
+                }
+                // A legacy guarded task's `condition` is its own fail-closed
+                // marker, not a gate's downgrade fuse: clearing a gate would strip
+                // it (always-run), and setting one would dress it up as a gate.
+                if (
+                  (patch.gate !== undefined || clearGate) &&
+                  taskHasLegacyCondition(current)
+                ) {
+                  blockedLegacy = true;
+                  return tasks; // no write
+                }
+                // A task disabled BY archiving its session (`disabledByArchive`) can't
+                // be re-enabled through this generic PATCH: its bound session is still
+                // archived and can't fire, so flipping `enabled: true` here would show
+                // an enabled task with a countdown that never runs. The task/session
+                // lifecycle must stay coupled — the caller has to unarchive the session
+                // (which clears the marker and reloads it). Reject and leave the file
+                // untouched.
+                if (
+                  patch.enabled === true &&
+                  current.disabledByArchive === true
+                ) {
+                  blockedByArchive = true;
+                  return tasks; // no write
+                }
+                let next: DurableCronTask = { ...current, ...patch };
+                // `name: null/""` clears the field rather than storing an empty name,
+                // so toView reports it as unnamed and isValidTask never sees a "".
+                if (clearName) delete next.name;
+                if (deliveries !== undefined) {
+                  if ('delivery' in body && current.deliveries) {
+                    blockedLegacyDeliveryWrite = true;
+                    return tasks;
+                  }
+                  delete next.delivery;
+                  delete next.deliveries;
+                  Object.assign(next, cronTaskDeliveryFields(deliveries));
+                }
+                if (clearModelServiceId) delete next.modelServiceId;
+                if (clearGroupId) delete next.groupId;
+                if (next.sessionMode !== 'per_run') {
+                  delete next.modelServiceId;
+                  delete next.groupId;
+                }
+                if (
+                  next.sessionMode === 'per_run' &&
+                  getCronTaskDeliveries(next).length > 0
+                ) {
+                  blockedSessionModeDelivery = true;
+                  return tasks;
+                }
+                // The downgrade fuse (`condition`) moves with the gate, and a
+                // changed or cleared gate starts its status over: the summary
+                // described a different command.
+                if (clearGate || patch.gate !== undefined) {
+                  next = withTaskGate(next, clearGate ? undefined : patch.gate);
+                  if (clearGate || patch.gate !== current.gate) {
+                    delete next.gateStatus;
+                  }
+                }
+                // Refused only when this edit makes the combination (sets a
+                // gate, or turns the task one-shot): a task already in it, from
+                // an older daemon or a hand edit, keeps its other edits and can
+                // still clear the gate.
+                if (
+                  next.gate !== undefined &&
+                  !next.recurring &&
+                  ((patch.gate !== undefined && patch.gate !== current.gate) ||
+                    (patch.recurring === false && current.recurring !== false))
+                ) {
+                  blockedGateOneShot = true;
+                  return tasks;
+                }
+                if (
+                  patch.recurring === false &&
+                  current.recurring !== false &&
+                  taskWebhookSessions?.has(current.sessionId ?? null)
+                ) {
+                  blockedWebhookConversion = true;
+                  return tasks;
+                }
+                // Re-seat the task's schedule anchor to "now" whenever an edit would
+                // otherwise let the scheduler retroactively fire an already-past slot.
+                const justReEnabled =
+                  current.enabled === false && patch.enabled === true;
+                // Compare the EFFECTIVE schedule, not the raw string: a cosmetic edit
+                // (`0 9 * * *` → `00 9 * * *`, whitespace) must not re-seat the anchor
+                // and drop a legitimately-pending catch-up fire.
+                const cronChanged =
+                  patch.cron !== undefined &&
+                  canonicalCron(patch.cron) !== canonicalCron(current.cron);
+                const becameRecurring =
+                  patch.recurring === true && current.recurring !== true;
+                const becameOneShot =
+                  patch.recurring === false && current.recurring !== false;
+                // A bare re-enable of a one-shot whose last run is a failed
+                // dispatch is a RETRY request, not a schedule change: its slot
+                // was already consumed by the fire that failed, and re-seating
+                // the anchor would strand it (a date-pinned cron's next
+                // occurrence is up to a year out, and the tick's candidate
+                // window only spans the jitter around now). Keep the consumed
+                // anchors so the scheduler's missed-one-shot pass delivers it —
+                // the confirm-first notification is the one-shot retry surface.
+                const retryFailedOneShot =
+                  !next.recurring &&
+                  justReEnabled &&
+                  !cronChanged &&
+                  !becameOneShot &&
+                  current.runs?.at(-1)?.sessionDispatchFailed === true;
+                // Re-seated REGARDLESS of enabled: a schedule edit made while the task
+                // is paused must not leave a stale anchor that fires retroactively when
+                // it's later re-enabled in a SEPARATE request (the re-enable patch has no
+                // schedule change of its own to trigger the re-seat). Re-seating a paused
+                // task's anchor is harmless — it doesn't fire until enabled.
+                {
+                  const now = Date.now();
+                  const minute = now - (now % 60_000);
+                  if (
+                    next.recurring &&
+                    (justReEnabled || cronChanged || becameRecurring)
+                  ) {
+                    // A recurring task's anchor is lastFiredAt: resume from now so a
+                    // re-enable / cron edit / one-shot→recurring flip doesn't retroactively
+                    // fire a past slot (matters most for a bound task, whose catch-up runs
+                    // on every file-watch reload).
+                    next.lastFiredAt = minute;
+                  } else if (
+                    !next.recurring &&
+                    !retryFailedOneShot &&
+                    (justReEnabled || cronChanged || becameOneShot)
+                  ) {
+                    // A one-shot's anchor is createdAt. Re-seat it on a schedule change
+                    // (cron edit, or recurring→one-shot) OR a re-enable so the task fires
+                    // at its NEXT occurrence — otherwise the scheduler reads its original
+                    // long-past slot as a MISSED one-shot and fires + permanently deletes
+                    // it. A one-shot disabled past its slot then re-enabled would
+                    // otherwise be silently destroyed on the next reload.
+                    next.createdAt = now;
+                    next.lastFiredAt = minute;
+                  }
+                }
+                delete next.prLink;
+                updated = next;
+                rollbackBefore = tasks;
+                rollbackAfter = tasks.map((t, i) => (i === idx ? next : t));
+                return rollbackAfter;
+              },
+              { assertCanCommit: target.assertGenerationOpen },
+            ),
+          );
+        } catch (err) {
+          if (sendActivityGateError(res, err)) return false;
+          if (sendGenerationClosedError(res, err)) return false;
+          writeStderrLine(
+            `qwen serve: PATCH ${base}/${id} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          res.status(500).json({
+            error: 'Failed to update scheduled task',
+            code: 'scheduled_tasks_write_failed',
+          });
+          return false;
+        }
+        return true;
+      };
+      const patchDeadline = Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
+      const patchApplied =
+        patch.recurring === false
+          ? await runWithScheduledTaskTarget(target, () =>
+              withScheduledTaskWebhookTaskLock(workspaceCwd, id, applyPatch, {
+                deadline: patchDeadline,
+              }),
+            )
+          : await applyPatch();
+      if (!patchApplied) return;
       if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
       if (rollbackBefore && rollbackAfter) {
         try {
@@ -2134,6 +2264,14 @@ function registerScheduledTaskCrudRoutes(
         });
         return;
       }
+      if (blockedWebhookConversion) {
+        res.status(409).json({
+          error:
+            'This task has a configured webhook. Remove the webhook before converting it to a one-shot task.',
+          code: 'task_has_webhook',
+        });
+        return;
+      }
       if (!updated) {
         res
           .status(404)
@@ -2172,13 +2310,6 @@ function registerScheduledTaskCrudRoutes(
         workspaceCwd,
         updated,
       );
-      if (deliveries?.length === 0 && updated.sessionId) {
-        channelDeliveryAuthorizations?.revokeScheduledTask(
-          workspaceCwd,
-          updated.sessionId,
-          updated.id,
-        );
-      }
       res.status(200).json(toView(updated));
     }),
   );
@@ -2208,82 +2339,128 @@ function registerScheduledTaskCrudRoutes(
       let ambiguousId = false;
       let rollbackBefore: DurableCronTask[] | undefined;
       let rollbackAfter: DurableCronTask[] | undefined;
-      try {
-        await runWithScheduledTaskTarget(target, async () => {
+      let webhookSnapshot: Array<{
+        taskId: string;
+        sessionId: string | null;
+        webhookId: string;
+      }> = [];
+      const applyDelete = async (): Promise<boolean> => {
+        try {
+          webhookSnapshot = await runWithScheduledTaskTarget(target, () =>
+            loadScheduledTaskWebhooks(workspaceCwd),
+          );
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: DELETE ${base}/${id} failed to snapshot webhook records: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        try {
+          await runWithScheduledTaskTarget(target, async () => {
+            try {
+              await access(getCronFilePath(workspaceCwd));
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+              throw error;
+            }
+            await updateCronTasks(
+              workspaceCwd,
+              (tasks) => {
+                const selection = findScheduledTaskIndex(
+                  tasks,
+                  id,
+                  expectedOwner,
+                );
+                if (selection.ambiguous) {
+                  ambiguousId = true;
+                  return tasks;
+                }
+                const idx = selection.index;
+                if (idx === -1) return tasks; // not found → no write
+                const match = tasks[idx]!.sessionId;
+                if (typeof match === 'string' && match.length > 0) {
+                  boundSessionId = match;
+                  sessionOwnedByTask = tasks[idx]!.sessionOwnedByTask !== false;
+                }
+                removed = true;
+                rollbackBefore = tasks;
+                rollbackAfter = tasks.filter((_, i) => i !== idx);
+                return rollbackAfter;
+              },
+              {
+                assertCanCommit: target.assertGenerationOpen,
+                // Rejected owners and ambiguous ids cannot veto restoration.
+                // A bound-owner intent also records a consumed task's deletion.
+                deletionIds: () =>
+                  ambiguousId
+                    ? []
+                    : [scheduledTaskDeletionGuardId(id, expectedOwner)],
+              },
+            );
+          });
+        } catch (err) {
+          if (sendActivityGateError(res, err)) return false;
+          if (sendGenerationClosedError(res, err)) return false;
+          writeStderrLine(
+            `qwen serve: DELETE ${base}/${id} failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          res.status(500).json({
+            error: 'Failed to delete scheduled task',
+            code: 'scheduled_tasks_write_failed',
+          });
+          return false;
+        }
+        if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return false;
+        if (rollbackBefore && rollbackAfter) {
           try {
-            await access(getCronFilePath(workspaceCwd));
+            target.assertGenerationOpen?.();
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+            await rollbackCronMutation(
+              target,
+              rollbackBefore,
+              rollbackAfter,
+              `DELETE ${base}/${id}`,
+            );
+            if (sendGenerationClosedError(res, error)) return false;
             throw error;
           }
-          await updateCronTasks(
-            workspaceCwd,
-            (tasks) => {
-              const selection = findScheduledTaskIndex(
-                tasks,
-                id,
-                expectedOwner,
-              );
-              if (selection.ambiguous) {
-                ambiguousId = true;
-                return tasks;
-              }
-              const idx = selection.index;
-              if (idx === -1) return tasks; // not found → no write
-              const match = tasks[idx]!.sessionId;
-              if (typeof match === 'string' && match.length > 0) {
-                boundSessionId = match;
-                sessionOwnedByTask = tasks[idx]!.sessionOwnedByTask !== false;
-              }
-              removed = true;
-              rollbackBefore = tasks;
-              rollbackAfter = tasks.filter((_, i) => i !== idx);
-              return rollbackAfter;
-            },
-            {
-              assertCanCommit: target.assertGenerationOpen,
-              // Rejected owners and ambiguous ids cannot veto restoration.
-              // A bound-owner intent also records a consumed task's deletion.
-              deletionIds: () =>
-                ambiguousId
-                  ? []
-                  : [scheduledTaskDeletionGuardId(id, expectedOwner)],
-            },
-          );
-        });
-      } catch (err) {
-        if (sendActivityGateError(res, err)) return;
-        if (sendGenerationClosedError(res, err)) return;
-        writeStderrLine(
-          `qwen serve: DELETE ${base}/${id} failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        res.status(500).json({
-          error: 'Failed to delete scheduled task',
-          code: 'scheduled_tasks_write_failed',
-        });
-        return;
-      }
-      if (sendAmbiguousScheduledTaskIdError(res, ambiguousId)) return;
-      if (rollbackBefore && rollbackAfter) {
-        try {
-          target.assertGenerationOpen?.();
-        } catch (error) {
-          await rollbackCronMutation(
-            target,
-            rollbackBefore,
-            rollbackAfter,
-            `DELETE ${base}/${id}`,
-          );
-          if (sendGenerationClosedError(res, error)) return;
-          throw error;
         }
-      }
-      if (!removed) {
-        res
-          .status(404)
-          .json({ error: 'Task not found', code: 'task_not_found' });
-        return;
-      }
+        if (!removed) {
+          res
+            .status(404)
+            .json({ error: 'Task not found', code: 'task_not_found' });
+          return false;
+        }
+        const removedWebhookIds = webhookSnapshot
+          .filter(
+            (record) =>
+              record.taskId === id &&
+              record.sessionId === (boundSessionId ?? null),
+          )
+          .map((record) => record.webhookId);
+        await runWithScheduledTaskTarget(target, () =>
+          cascadeDeleteScheduledTaskWebhookRecord(
+            workspaceCwd,
+            id,
+            boundSessionId ?? null,
+            removedWebhookIds.length > 0
+              ? { webhookIds: removedWebhookIds }
+              : undefined,
+          ),
+        ).catch((error) => {
+          writeStderrLine(
+            `qwen serve: DELETE ${base}/${id} failed to clean up webhook records: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+        return true;
+      };
+      const deleteDeadline =
+        Date.now() + SCHEDULED_TASK_WEBHOOK_WRITE_BUDGET_MS;
+      const deleted = await runWithScheduledTaskTarget(target, () =>
+        withScheduledTaskWebhookTaskLock(workspaceCwd, id, applyDelete, {
+          deadline: deleteDeadline,
+        }),
+      );
+      if (!deleted) return;
       // Remove the now-orphaned live session only after its child confirms that
       // no background work still owns it. The idle reaper retries after holds
       // clear; the transcript remains on disk as history either way.
@@ -2554,12 +2731,25 @@ function registerScheduledTaskCrudRoutes(
           );
         });
       }
-      if (!updated.recurring && updated.sessionId) {
-        channelDeliveryAuthorizations?.revokeScheduledTask(
-          workspaceCwd,
-          updated.sessionId,
-          updated.id,
-        );
+      if (!updated.recurring) {
+        await runWithScheduledTaskTarget(target, () =>
+          cascadeDeleteScheduledTaskWebhookRecord(
+            workspaceCwd,
+            updated!.id,
+            updated!.sessionId ?? null,
+          ),
+        ).catch((error) => {
+          writeStderrLine(
+            `qwen serve: POST ${base}/${id}/run failed to clean up scheduled task webhook: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+        if (updated.sessionId) {
+          channelDeliveryAuthorizations?.revokeScheduledTask(
+            workspaceCwd,
+            updated.sessionId,
+            updated.id,
+          );
+        }
       }
       const view = toView(updated);
       // A consumed one-shot was removed from the store — its manual run WAS its
@@ -2570,6 +2760,14 @@ function registerScheduledTaskCrudRoutes(
       res.status(200).json(view);
     }),
   );
+
+  registerScheduledTaskWebhookManagementRoutes(app, {
+    prefix,
+    base,
+    mutate,
+    safeBody,
+    withTarget,
+  });
 }
 
 /**

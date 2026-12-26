@@ -159,7 +159,7 @@
   white-space: normal;
   border-color: transparent;
   background: var(--error-color, #d9534f);
-  color: #fff;
+  color: var(--destructive-foreground, var(--primary-foreground));
 }
 
 .feedback {

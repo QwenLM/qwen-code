@@ -372,7 +372,64 @@ test('passes an optional resident Session limit to Harness Pods and fails closed
   }
 });
 
-test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async () => {
+test('parks waiting Turns only when server.actionParking is on', async () => {
+  for (const [args, value] of [
+    [[], 'false'],
+    [['--set', 'server.actionParking=true'], 'true'],
+  ]) {
+    const { spec } = find(await render(args), 'Deployment', 'fixture').spec
+      .template;
+    const serverEnv = env(spec.containers[0]);
+    assert.equal(
+      serverEnv.QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED.value,
+      value,
+    );
+    assert.equal(serverEnv.QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED.value, value);
+  }
+});
+
+for (const [name, variable, max] of [
+  ['approvalTimeoutSeconds', 'QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT', 86400],
+  ['turnDeadlineSeconds', 'QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE', 2147483],
+]) {
+  test(`passes an optional server.${name} and fails closed on invalid values`, async (t) => {
+    const limit = async (args) =>
+      env(
+        find(await render(args), 'Deployment', 'fixture').spec.template.spec
+          .containers[0],
+      )[variable]?.value;
+
+    for (const args of [[], ['--set', `server.${name}=null`]])
+      assert.equal(await limit(args), undefined);
+    for (const seconds of [1, max])
+      assert.equal(
+        await limit(['--set', `server.${name}=${seconds}`]),
+        `${seconds}s`,
+      );
+
+    // Helm reads a number in a values file as a float, and one in --set as an int.
+    const directory = await mkdtemp(join(tmpdir(), 'qwen-turn-limit-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const values = join(directory, 'values.yaml');
+    await writeFile(values, `server:\n  ${name}: 28800\n`);
+    assert.equal(await limit(['-f', values]), '28800s');
+
+    for (const [flag, value] of [
+      ['--set', '0'],
+      ['--set', '1.5'],
+      ['--set', String(max + 1)],
+      ['--set-string', '600'],
+    ])
+      await assert.rejects(
+        render([flag, `server.${name}=${value}`]),
+        new RegExp(
+          `Set server\\.${name} to an integer between 1 and ${max}, or leave it empty\\.`,
+        ),
+      );
+  });
+}
+
+test('keeps the Harness Pod grace period longer than its drain limit and fails closed on invalid limits', async (t) => {
   const drain = async (args) => {
     const { spec } = find(await render(args), 'Deployment', 'fixture-harness')
       .spec.template;
@@ -385,7 +442,21 @@ test('keeps the Harness Pod grace period longer than its drain limit and fails c
 
   for (const args of [[], ['--set', 'harness.drainTimeoutSeconds=null']])
     assert.deepEqual(await drain(args), { grace: 60, limit: undefined });
-  assert.deepEqual(await drain(['--set', 'harness.drainTimeoutSeconds=600']), {
+  for (const [seconds, grace, limit] of [
+    [1, 16, '1000'],
+    [999999, 1000014, '999999000'],
+  ])
+    assert.deepEqual(
+      await drain(['--set', `harness.drainTimeoutSeconds=${seconds}`]),
+      { grace, limit },
+    );
+
+  // Helm reads a number in a values file as a float, and one in --set as an int.
+  const directory = await mkdtemp(join(tmpdir(), 'qwen-drain-limit-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const values = join(directory, 'values.yaml');
+  await writeFile(values, 'harness:\n  drainTimeoutSeconds: 600\n');
+  assert.deepEqual(await drain(['-f', values]), {
     grace: 615,
     limit: '600000',
   });
