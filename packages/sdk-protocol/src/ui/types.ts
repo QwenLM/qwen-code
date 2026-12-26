@@ -301,9 +301,16 @@ export interface DaemonUiToolUpdateEvent extends DaemonUiEventBase {
   /**
    * Set when the event only carries a late-arriving tool name (a metadata
    * lifecycle frame). Reducers may name an existing block by `toolCallId`
-   * but must not create a block from it.
+   * (scoped to the matching main/subagent side) or park the name without
+   * creating a block. Activity and terminal renderers should ignore it.
    */
   nameOnly?: boolean;
+  /**
+   * Sub-agent instance id carried by `_meta.toolLifecycle.subagentId` (or
+   * explicit metadata). Disambiguates colliding `toolCallId` values between
+   * main-session and sub-agent tool calls.
+   */
+  subagentId?: string;
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
@@ -1207,6 +1214,10 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
    */
   subagentType?: string;
   /**
+   * Sub-agent instance id when carried by lifecycle or tool metadata.
+   */
+  subagentId?: string;
+  /**
    * The agent that produced this block, when it was not the session's root
    * agent. Carried through from the event so renderers can attribute a block
    * by path without walking `parentToolCallId` chains.
@@ -1383,9 +1394,11 @@ export interface DaemonTranscriptState
   blockIndexById: Readonly<Record<string, number>>;
   toolBlockByCallId: Record<string, string>;
   /**
-   * Late tool name keyed by call id, for lifecycle frames that arrive before
-   * the block they name (mid-run attach). The create path consumes its entry;
-   * the oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
+   * Late tool name keyed by JSON-encoded `[subagentId ?? null, callId]` for
+   * lifecycle frames that arrive before the block they name (mid-run attach).
+   * Tuple keys isolate subagent vs main-session call ids and avoid numeric-key
+   * reordering in `Object.keys`. The create path consumes its entry once; the
+   * oldest entry is evicted past `MAX_PENDING_TOOL_NAMES`. #16301
    */
   pendingToolNameByCallId: Record<string, string>;
   trimmedToolNotificationByCallId: Record<string, true>;
