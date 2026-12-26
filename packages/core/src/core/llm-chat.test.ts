@@ -17297,6 +17297,71 @@ describe('LlmChat', async () => {
       },
     );
 
+    describe('fast compression image estimates', () => {
+      const png =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+      const image = () => ({
+        inlineData: { mimeType: 'image/png', data: png },
+      });
+
+      beforeEach(() => {
+        pinFastCompressionIdleClear();
+        vi.stubEnv('QWEN_MC_KEEP_RECENT', undefined);
+        vi.stubEnv('QWEN_IMAGE_TOKEN_ESTIMATE', undefined);
+        vi.mocked(mockConfig.getChatCompression).mockReturnValue({
+          imageTokenEstimate: 800,
+        });
+        chat.setHistory([content('user', image(), image())]);
+      });
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      // One image survives and the cleared image leaves a 10-token placeholder.
+      it.each([
+        { env: undefined, expected: 9210 },
+        { env: '3200', expected: 6810 },
+        { env: 'invalid', expected: 9210 },
+      ])('adjusts the API baseline with env=$env', ({ env, expected }) => {
+        vi.stubEnv('QWEN_IMAGE_TOKEN_ESTIMATE', env);
+        chat.seedResumeTokenCounts(10_000, 0, false);
+
+        const { info, microcompactMeta } = chat.compressFast();
+
+        expect(microcompactMeta?.mediaCleared).toBe(1);
+        expect(info.originalTokenCount).toBe(10_000);
+        expect(info.originalTokenCountIsEstimated).toBe(false);
+        expect(info.newTokenCountIsEstimated).toBe(true);
+        expect(info.newTokenCount).toBe(expected);
+        expect(chat.getLastPromptTokenCount()).toBe(expected);
+      });
+
+      it('prices both histories without an API baseline', () => {
+        expect(chat.compressFast().info).toMatchObject({
+          compressionStatus: CompressionStatus.COMPRESSED,
+          originalTokenCount: 1600,
+          newTokenCount: 810,
+          originalTokenCountIsEstimated: true,
+          newTokenCountIsEstimated: true,
+        });
+      });
+
+      it('keeps both images when the placeholder costs more than the image', () => {
+        vi.mocked(mockConfig.getChatCompression).mockReturnValue({
+          imageTokenEstimate: 1,
+        });
+        chat.seedResumeTokenCounts(10_000, 0, false);
+
+        expect(chat.compressFast().info).toMatchObject({
+          compressionStatus: CompressionStatus.NOOP,
+          originalTokenCount: 10_000,
+          newTokenCount: 10_000,
+        });
+        expect(chat.getHistory()).toEqual([content('user', image(), image())]);
+      });
+    });
+
     // Issue #9309: /compress-fast then /compress banners use two scales (API
     // count incl. system prompt + tools vs a history-only re-estimate), so
     // each exposes its estimated side instead of implying lost context.

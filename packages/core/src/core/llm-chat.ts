@@ -3382,7 +3382,13 @@ export class LlmChat {
     // Use the same estimator on both sides so the NOOP gate compares
     // apples to apples. The API-authoritative lastPromptTokenCount is
     // then adjusted by the estimated delta — never replaced wholesale.
-    const beforeEstimate = estimateContentTokens(this.history);
+    const imageTokenEstimate = resolveSlimmingConfig(
+      this.config.getChatCompression(),
+    ).imageTokenEstimate;
+    const beforeEstimate = estimateContentTokens(
+      this.history,
+      imageTokenEstimate,
+    );
     const projectRoot = this.config.getProjectRoot();
     const targetDir = this.config.getTargetDir?.() ?? projectRoot;
     const owner = this.config.getProjectMemoryOwner?.();
@@ -3405,7 +3411,7 @@ export class LlmChat {
       .map((c) => (c.role === 'model' ? stripThoughtPartsFromContent(c) : c))
       .filter((c): c is Content => c !== null);
 
-    const afterEstimate = estimateContentTokens(newHistory);
+    const afterEstimate = estimateContentTokens(newHistory, imageTokenEstimate);
 
     if (afterEstimate >= beforeEstimate) {
       const apiBaseline = this.lastPromptTokenCount || beforeEstimate;
