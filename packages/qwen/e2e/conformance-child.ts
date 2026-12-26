@@ -49,7 +49,6 @@ const child: ChildUnderTest = {
       [SERVE_CONTROL_EXT_METHODS.sessionParent]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.sessionSource]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceChange]: NOT_YET,
-      [SERVE_CONTROL_EXT_METHODS.workspaceDirectories]: NOT_YET,
       [SERVE_CONTROL_EXT_METHODS.workspaceReload]: NOT_YET,
     },
     childToDaemonNotifications: {

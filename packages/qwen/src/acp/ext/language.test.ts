@@ -1,0 +1,378 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { I18nService } from '@qwen-code/core';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createLanguageHandlers, type LanguageHost } from './language.js';
+
+const SESSION_ID = '11111111-1111-4111-8111-11111111111a';
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeFakeI18n() {
+  const configureUi = vi.fn();
+  const service = {
+    dynamicContentEnabled: true,
+    configureUi,
+  } as unknown as I18nService;
+  return { service, configureUi };
+}
+
+function makeHost(overrides: Partial<LanguageHost> = {}) {
+  const live = new Set<string>([SESSION_ID]);
+  const i18n = makeFakeI18n();
+  const setSessionLanguage = vi.fn(async () => ({ language: null }));
+  const setLanguageForAllSessions = vi.fn(() => [
+    { sessionId: SESSION_ID, ok: true },
+  ]);
+  const persistUserSettings = vi.fn();
+  const host: LanguageHost = {
+    isLive: (id) => live.has(id),
+    getPrimaryDirectory: () => '/work',
+    setSessionLanguage,
+    setLanguageForAllSessions,
+    getI18nService: () => i18n.service,
+    isTrusted: () => true,
+    persistUserSettings,
+    env: { LANG: 'en_US.UTF-8' },
+    ...overrides,
+  };
+  return {
+    host,
+    live,
+    i18n,
+    setSessionLanguage,
+    setLanguageForAllSessions,
+    persistUserSettings,
+    handlers: createLanguageHandlers(host),
+  };
+}
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('qwen/control/session/language', () => {
+  it.each([
+    {},
+    { sessionId: '', language: 'zh' },
+    { sessionId: SESSION_ID, language: '' },
+    { sessionId: SESSION_ID, language: 'klingon' },
+    { sessionId: SESSION_ID, language: 42 },
+  ])('rejects invalid params %j', async (params) => {
+    const { handlers } = makeHost();
+    await expect(handlers.sessionLanguage(params)).rejects.toMatchObject({
+      code: -32602,
+    });
+  });
+
+  it('rejects unknown sessions', async () => {
+    const { handlers, live } = makeHost();
+    live.clear();
+    await expect(
+      handlers.sessionLanguage({ sessionId: SESSION_ID, language: 'zh' }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringContaining('Session not found'),
+    });
+  });
+
+  it('switches UI locale and persists general.language without touching output language when syncOutputLanguage is false', async () => {
+    const { handlers, i18n, persistUserSettings, setSessionLanguage } =
+      makeHost();
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID.toUpperCase(),
+      language: 'zh',
+      syncOutputLanguage: false,
+    });
+
+    expect(result).toEqual({
+      language: 'zh',
+      outputLanguage: null,
+      refreshed: false,
+    });
+    expect(i18n.configureUi).toHaveBeenCalledWith({
+      preference: 'zh-CN',
+      locale: 'zh-CN',
+      dynamicContentEnabled: true,
+    });
+    expect(persistUserSettings).toHaveBeenCalledWith({ language: 'zh' });
+    expect(setSessionLanguage).not.toHaveBeenCalled();
+  });
+
+  it('maps non-zh/en UI languages to en fallback in harness while returning the 0.28 code', async () => {
+    const { handlers, i18n, setSessionLanguage, persistUserSettings } =
+      makeHost();
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'ja',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'ja',
+      outputLanguage: 'Japanese',
+      refreshed: true,
+    });
+    expect(i18n.configureUi).toHaveBeenCalledWith({
+      preference: 'en',
+      locale: 'en',
+      dynamicContentEnabled: true,
+    });
+    expect(persistUserSettings).toHaveBeenCalledWith({
+      language: 'ja',
+      outputLanguage: 'Japanese',
+    });
+    expect(setSessionLanguage).toHaveBeenCalledWith(SESSION_ID, 'Japanese');
+  });
+
+  it('clears AI reply language when language is auto and syncOutputLanguage is true', async () => {
+    const { handlers, i18n, setSessionLanguage, persistUserSettings } =
+      makeHost({ env: { LANG: 'zh_CN.UTF-8' } });
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'auto',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'zh',
+      outputLanguage: 'auto',
+      refreshed: true,
+    });
+    expect(i18n.configureUi).toHaveBeenCalledWith({
+      preference: 'auto',
+      locale: 'zh-CN',
+      dynamicContentEnabled: true,
+    });
+    expect(persistUserSettings).toHaveBeenCalledWith({
+      language: 'auto',
+      outputLanguage: 'auto',
+    });
+    expect(setSessionLanguage).toHaveBeenCalledWith(SESSION_ID, null);
+  });
+
+  it('reports refreshed=false when session language update fails', async () => {
+    const { handlers } = makeHost({
+      setSessionLanguage: vi.fn(async () => {
+        throw new Error('boom');
+      }),
+    });
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'zh',
+      outputLanguage: 'Chinese',
+      refreshed: false,
+    });
+  });
+
+  it('persists 0.28 keys to user settings.json and clears shadowing harness keys', async () => {
+    const root = await makeTempDir('qwen-lang-home-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(workspace, { recursive: true });
+    const settingsPath = path.join(qwenHome, 'settings.json');
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        language: 'French',
+        ui: { language: 'en' },
+      }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      persistUserSettings: undefined,
+    });
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'zh',
+      outputLanguage: 'Chinese',
+      refreshed: true,
+    });
+    const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(saved['general']).toEqual({
+      language: 'zh',
+      outputLanguage: 'Chinese',
+    });
+    expect(saved['language']).toBeUndefined();
+    expect(saved['ui']).toBeUndefined();
+  });
+});
+
+describe('qwen/control/user/language', () => {
+  it('rejects invalid language', async () => {
+    const { handlers } = makeHost();
+    await expect(
+      handlers.userLanguage({ language: 'invalid' }),
+    ).rejects.toMatchObject({ code: -32602 });
+  });
+
+  it('switches UI locale without calling setLanguageForAllSessions when syncOutputLanguage is false', async () => {
+    const { handlers, i18n, persistUserSettings, setLanguageForAllSessions } =
+      makeHost();
+
+    const result = await handlers.userLanguage({
+      language: 'zh',
+      syncOutputLanguage: false,
+    });
+
+    expect(result).toEqual({ language: 'zh', sessions: 0, failed: 0 });
+    expect(i18n.configureUi).toHaveBeenCalledWith({
+      preference: 'zh-CN',
+      locale: 'zh-CN',
+      dynamicContentEnabled: true,
+    });
+    expect(persistUserSettings).not.toHaveBeenCalled();
+    expect(setLanguageForAllSessions).not.toHaveBeenCalled();
+  });
+
+  it('fans out reply language to all live sessions and reports counts', async () => {
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: 's1', ok: true },
+      { sessionId: 's2', ok: false, error: 'terminated' },
+    ]);
+    const { handlers } = makeHost({ setLanguageForAllSessions });
+
+    const result = await handlers.userLanguage({
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    expect(setLanguageForAllSessions).toHaveBeenCalledWith('Chinese');
+    expect(result).toEqual({ language: 'zh', sessions: 2, failed: 1 });
+  });
+
+  it('handles cold workspaces with zero live sessions cleanly', async () => {
+    const setLanguageForAllSessions = vi.fn(() => []);
+    const { handlers } = makeHost({ setLanguageForAllSessions });
+
+    const result = await handlers.userLanguage({
+      language: 'auto',
+      syncOutputLanguage: true,
+    });
+
+    expect(setLanguageForAllSessions).toHaveBeenCalledWith(null);
+    expect(result).toEqual({ language: 'en', sessions: 0, failed: 0 });
+  });
+
+  it('handles workspace outputOnly sync without switching UI locale and reads effective outputLanguage from disk', async () => {
+    const root = await makeTempDir('qwen-lang-output-only-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: 'Japanese' } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers, i18n } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+
+    // Establish current UI language as zh first.
+    await handlers.userLanguage({ language: 'zh', syncOutputLanguage: false });
+    i18n.configureUi.mockClear();
+
+    const result = await handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+
+    expect(i18n.configureUi).not.toHaveBeenCalled();
+    expect(setLanguageForAllSessions).toHaveBeenCalledWith('Japanese');
+    expect(result).toEqual({ language: 'zh', sessions: 1, failed: 0 });
+  });
+
+  it('preserves workspace general.outputLanguage override on user-level language sync', async () => {
+    const root = await makeTempDir('qwen-lang-ws-override-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: 'Japanese' } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+
+    const result = await handlers.userLanguage({
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    expect(setLanguageForAllSessions).toHaveBeenCalledWith('Japanese');
+    expect(result).toEqual({ language: 'zh', sessions: 1, failed: 0 });
+  });
+
+  it('throws internal error instead of clearing session languages when outputOnly settings reload fails', async () => {
+    const setLanguageForAllSessions = vi.fn(() => []);
+    const { handlers } = makeHost({
+      readEffectiveOutputLanguage: () => {
+        throw new Error('corrupt json');
+      },
+      setLanguageForAllSessions,
+    });
+
+    await expect(
+      handlers.userLanguage({
+        language: 'en',
+        syncOutputLanguage: true,
+        scope: 'workspace',
+        outputOnly: true,
+      }),
+    ).rejects.toMatchObject({ code: -32603 });
+    expect(setLanguageForAllSessions).not.toHaveBeenCalled();
+  });
+});
