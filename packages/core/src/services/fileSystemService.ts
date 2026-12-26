@@ -313,7 +313,13 @@ export function prepareTextFileContent(
   iconvLite?: IconvLite,
 ): PreparedTextFileContent | undefined {
   const lineEnding = meta?.['lineEnding'] as string | undefined;
-  const shouldUseCrlf = needsCrlfLineEndings(filePath) || lineEnding === 'crlf';
+  const preserveLineEndings =
+    (meta as Record<string, unknown> | null | undefined)?.[
+      'preserveLineEndings'
+    ] === true;
+  const shouldUseCrlf =
+    !preserveLineEndings &&
+    (needsCrlfLineEndings(filePath) || lineEnding === 'crlf');
   const normalizedContent = shouldUseCrlf
     ? ensureCrlfLineEndings(content)
     : content;
