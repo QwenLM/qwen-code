@@ -44,6 +44,7 @@ let refusal: string;
 let started: 'settled' | 'running';
 /** What becomes of the Broker's reply once the Worker started the Hook. */
 let reply: 'sent' | 'lost' | 'held';
+let dropHeldReply: (() => void) | undefined;
 /** The Worker's answer to a cancel. A lost cancel reaches it only when repeated. */
 let cancelReply: 'settled' | 'running' | 'lost';
 /** Runs before the Broker answers a control. */
@@ -118,6 +119,7 @@ beforeEach(async () => {
   refusal = 'runtime_reconcile_in_progress';
   started = 'settled';
   reply = 'sent';
+  dropHeldReply = undefined;
   cancelReply = 'settled';
   beforeAnswer = () => {};
   faults = {};
@@ -208,6 +210,7 @@ beforeEach(async () => {
     const answer = worker(body.operation);
     if (kind === 'hook-execute' && reply !== 'sent') {
       if (reply === 'lost') res.destroy();
+      else dropHeldReply = () => res.destroy();
       return;
     }
     res.end(JSON.stringify({ ...envelope, result: answer }));
@@ -219,15 +222,25 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-  await new Promise<void>((resolve) => {
-    server.close(() => resolve());
-    server.closeAllConnections();
-  });
-  await session.close();
-  await rm(root, { recursive: true, force: true });
+  try {
+    if (dropHeldReply) {
+      // The earlier owner's fire() is still awaiting the held response. Let it
+      // observe the settled operation before closing the broker and its store.
+      collisions = {};
+      dropHeldReply();
+      await hooks.drain();
+    }
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    await session.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 function execution() {
