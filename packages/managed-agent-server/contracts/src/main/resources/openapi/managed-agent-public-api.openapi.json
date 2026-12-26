@@ -15184,6 +15184,14 @@
               }
             ]
           },
+          "pendingApproval": {
+            "type": "boolean",
+            "description": "Owner-only sessions/query snapshot of unexpired permission requests without an admitted decision on this root session. Absent means unknown, not authorization."
+          },
+          "pendingQuestion": {
+            "type": "boolean",
+            "description": "Owner-only sessions/query snapshot of unexpired questions without an admitted answer on this root session. Absent means unknown, not authorization."
+          },
           "prs": {
             "type": "array",
             "items": {
