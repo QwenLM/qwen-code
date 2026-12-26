@@ -35,6 +35,7 @@ export interface DaemonGitConflictPreflightResult {
   status: DaemonGitConflictPreflightStatus;
   reason?: DaemonGitConflictPreflightUnavailableReason;
   baseRef?: string;
+  baseRefRemoteName?: string;
   baseSha?: string;
   headRef?: string;
   headSha?: string;

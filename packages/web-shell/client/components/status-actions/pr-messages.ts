@@ -16,6 +16,7 @@ import {
 export interface PrConflictPromptDetails {
   readonly headRefName?: string;
   readonly baseRefName?: string;
+  readonly baseRemoteName?: string;
   readonly baseRefResolved?: boolean;
   readonly behindCount?: number;
   readonly conflictedFiles?: readonly string[];
@@ -152,11 +153,47 @@ function safeDisplayRefLabel(
     : placeholder;
 }
 
+function isValidRefToken(token: string): boolean {
+  if (
+    !token ||
+    token.startsWith('-') ||
+    token.startsWith('/') ||
+    token.endsWith('/') ||
+    token.endsWith('.') ||
+    token.includes('//') ||
+    token.includes('..') ||
+    !/^[A-Za-z0-9._/-]+$/.test(token)
+  ) {
+    return false;
+  }
+  return token
+    .split('/')
+    .every(
+      (component) =>
+        component.length > 0 &&
+        !component.startsWith('.') &&
+        !component.endsWith('.lock'),
+    );
+}
+
+function isValidRemoteName(remote: string): boolean {
+  return (
+    /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) &&
+    !remote.includes('..') &&
+    !remote.endsWith('.lock')
+  );
+}
+
+function isValidBranchName(branch: string): boolean {
+  return !branch.startsWith('-') && isValidRefToken(branch);
+}
+
 function parseRemoteBranch(
   baseRefToken: string,
+  baseRemoteName?: string,
 ): { remote: string; branch: string } | undefined {
   const token = shellSafeRefToken(baseRefToken);
-  if (!token) return undefined;
+  if (!token || !isValidRefToken(token)) return undefined;
   let rest = token;
   let resolvedRemoteRef = false;
   if (rest.startsWith('refs/remotes/')) {
@@ -165,23 +202,23 @@ function parseRemoteBranch(
   } else if (rest.startsWith('refs/')) {
     return undefined;
   }
-  const slash = rest.indexOf('/');
-  if (
-    slash <= 0 ||
-    (!resolvedRemoteRef && rest.indexOf('/', slash + 1) !== -1)
-  ) {
-    return undefined;
+  const hintToken = baseRemoteName
+    ? shellSafeRefToken(baseRemoteName)
+    : undefined;
+  const remoteHint =
+    hintToken && isValidRemoteName(hintToken) ? hintToken : undefined;
+  if (remoteHint && rest.startsWith(`${remoteHint}/`)) {
+    const branch = rest.slice(remoteHint.length + 1);
+    return isValidBranchName(branch)
+      ? { remote: remoteHint, branch }
+      : undefined;
   }
+  if (!resolvedRemoteRef) return undefined;
+  const slash = rest.indexOf('/');
+  if (slash <= 0) return undefined;
   const remote = rest.slice(0, slash);
   const branch = rest.slice(slash + 1);
-  if (
-    !branch ||
-    branch.startsWith('-') ||
-    branch.includes('..') ||
-    !/^[A-Za-z0-9._/-]+$/.test(branch) ||
-    !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(remote) ||
-    remote.includes('..')
-  ) {
+  if (!isValidRemoteName(remote) || !isValidBranchName(branch)) {
     return undefined;
   }
   return { remote, branch };
@@ -191,23 +228,28 @@ function buildShallowFetchCommand(
   baseRefToken: string,
   headRefName: string | undefined,
   hasPartialCloneFilter: boolean,
+  baseRemoteName?: string,
 ): { fetchCommand: string; mergeBaseRef: string } {
-  const mergeBaseRef = shellSafeRefToken(baseRefToken) ?? '<base-ref>';
-  const parsed = parseRemoteBranch(baseRefToken);
+  const rawMergeRef = shellSafeRefToken(baseRefToken);
+  const mergeBaseRef =
+    rawMergeRef && isValidRefToken(rawMergeRef) ? rawMergeRef : '<base-ref>';
+  const parsed = parseRemoteBranch(baseRefToken, baseRemoteName);
   const headToken = headRefName ? shellSafeRefToken(headRefName) : undefined;
   const flags = hasPartialCloneFilter
     ? '--no-filter --deepen=1000'
     : '--deepen=1000';
   if (parsed) {
-    const headArg = headToken ? ` ${headToken}` : '';
+    const baseFetch = `git fetch ${flags} ${parsed.remote} ${parsed.branch}`;
     return {
-      fetchCommand: `git fetch ${flags} ${parsed.remote} ${parsed.branch}${headArg}`,
+      fetchCommand: headToken
+        ? `${baseFetch} && git fetch ${flags}`
+        : baseFetch,
       mergeBaseRef,
     };
   }
   const headArg = headToken ?? '<head-branch>';
   return {
-    fetchCommand: `git fetch ${flags} <remote> <base-branch> ${headArg}`,
+    fetchCommand: `git fetch ${flags} <remote> <base-branch> && git fetch ${flags} <head-remote> ${headArg}`,
     mergeBaseRef,
   };
 }
@@ -1153,6 +1195,9 @@ function formatConflictGuidance(
   const baseRef = details?.baseRefName
     ? sanitizeToken(details.baseRefName, 120) || undefined
     : undefined;
+  const baseRemoteName = details?.baseRemoteName
+    ? sanitizeToken(details.baseRemoteName, 80) || undefined
+    : undefined;
   const behindCount =
     typeof details?.behindCount === 'number' &&
     Number.isSafeInteger(details.behindCount) &&
@@ -1216,6 +1261,7 @@ function formatConflictGuidance(
       baseRefToken,
       displayHeadRef,
       Boolean(partialCloneFilter),
+      baseRemoteName,
     );
     lines.push(
       text.conflict.shallowRecovery({

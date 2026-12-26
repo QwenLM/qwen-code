@@ -45,6 +45,7 @@ export interface GitConflictPreflightOptions {
 
 export interface GitConflictPreflightBase {
   baseRef?: string;
+  baseRefRemoteName?: string;
   baseSha?: string;
   headRef?: string;
   headSha?: string;
@@ -971,10 +972,11 @@ export async function preflightMergeConflicts(
     return unavailable('base_ref_not_found', baseMeta);
   }
 
-  const { baseRef, baseSha } = baseResolved;
+  const { baseRef, baseSha, remoteName } = baseResolved;
   const resolvedMeta: GitConflictPreflightBase = {
     ...baseMeta,
     baseRef,
+    ...(remoteName ? { baseRefRemoteName: remoteName } : {}),
     baseSha,
   };
 

@@ -91,6 +91,7 @@ export interface PrPromptEditDialogProps {
   readonly value: string;
   readonly disabled: boolean;
   readonly saving: boolean;
+  readonly filling?: boolean;
   readonly canSaveTemplate: boolean;
   readonly saveError?: string;
   readonly modeSwitchConfirm?: boolean;
@@ -110,6 +111,7 @@ export function PrPromptEditDialog({
   value,
   disabled,
   saving,
+  filling = false,
   canSaveTemplate,
   saveError,
   modeSwitchConfirm = false,
@@ -140,7 +142,7 @@ export function PrPromptEditDialog({
             aria-label={text.bar.previewAndEdit}
             data-web-shell-pr-suggestion-edit-input=""
             className="max-h-[40dvh] min-h-32 resize-none overflow-y-auto"
-            readOnly={disabled || saving}
+            readOnly={disabled || saving || filling}
             value={value}
             onChange={(event) => onChange(event.target.value)}
           />
@@ -174,7 +176,7 @@ export function PrPromptEditDialog({
                   type="button"
                   variant="outline"
                   className="pointer-coarse:min-h-[44px]"
-                  disabled={disabled || saving}
+                  disabled={disabled || saving || filling}
                   data-web-shell-pr-suggestion-mode-confirm-cancel=""
                   onClick={onCancelModeSwitch}
                 >
@@ -183,7 +185,7 @@ export function PrPromptEditDialog({
                 <Button
                   type="button"
                   className="pointer-coarse:min-h-[44px]"
-                  disabled={disabled || saving}
+                  disabled={disabled || saving || filling}
                   data-web-shell-pr-suggestion-mode-confirm-save=""
                   onClick={onConfirmModeSwitch}
                 >
@@ -199,7 +201,7 @@ export function PrPromptEditDialog({
                   variant="outline"
                   className="pointer-coarse:min-h-[44px]"
                   data-web-shell-pr-suggestion-save-template=""
-                  disabled={disabled || saving || !value.trim()}
+                  disabled={disabled || saving || filling || !value.trim()}
                   onClick={onSaveTemplateAndFill}
                 >
                   {saving
@@ -211,7 +213,7 @@ export function PrPromptEditDialog({
                 type="button"
                 className="pointer-coarse:min-h-[44px]"
                 data-web-shell-pr-suggestion-fill-once=""
-                disabled={disabled || saving || !value.trim()}
+                disabled={disabled || saving || filling || !value.trim()}
                 onClick={onFillOnce}
               >
                 {text.bar.fillInputOnce}

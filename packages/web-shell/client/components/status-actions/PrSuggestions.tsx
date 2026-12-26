@@ -104,6 +104,7 @@ export interface PrConflictPreflightData {
   readonly status: 'clean' | 'conflicting' | 'unavailable';
   readonly reason?: string;
   readonly baseRef?: string;
+  readonly baseRefRemoteName?: string;
   readonly headRef?: string;
   readonly headSha?: string;
   readonly behindCount?: number;
@@ -183,9 +184,12 @@ function isValidConflictPreflightData(
       status === 'conflicting' ||
       status === 'unavailable') &&
     (!headSha || matchesHexShaPrefix(value.headSha, headSha)) &&
-    [value.headRef, value.baseRef, value.partialCloneFilter].every(
-      (field) => field === undefined || typeof field === 'string',
-    ) &&
+    [
+      value.headRef,
+      value.baseRef,
+      value.baseRefRemoteName,
+      value.partialCloneFilter,
+    ].every((field) => field === undefined || typeof field === 'string') &&
     (conflictedFiles === undefined ||
       (Array.isArray(conflictedFiles) &&
         conflictedFiles.every((file) => typeof file === 'string')))
@@ -244,6 +248,9 @@ export function buildConflictPromptDetails(
   const headRefName = pr.headRefName?.trim() || preflight?.headRef?.trim();
   const preflightBaseRef = preflight?.baseRef?.trim() || undefined;
   const baseRefName = preflightBaseRef || pr.baseRefName?.trim() || undefined;
+  const baseRemoteName = preflightBaseRef
+    ? preflight?.baseRefRemoteName?.trim() || undefined
+    : undefined;
   const behindCount =
     typeof preflight?.behindCount === 'number' &&
     Number.isSafeInteger(preflight.behindCount) &&
@@ -272,6 +279,7 @@ export function buildConflictPromptDetails(
   return {
     ...(headRefName ? { headRefName } : {}),
     ...(baseRefName ? { baseRefName } : {}),
+    ...(baseRemoteName ? { baseRemoteName } : {}),
     ...(preflightBaseRef ? { baseRefResolved: true } : {}),
     ...(behindCount !== undefined ? { behindCount } : {}),
     ...(conflictedFiles

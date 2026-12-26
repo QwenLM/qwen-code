@@ -555,6 +555,71 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
           .click(),
       );
+      const fillOnceButton = stage.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-fill-once]',
+      )!;
+      act(() => {
+        fillOnceButton.click();
+        fillOnceButton.click();
+      });
+      expect(onFill).toHaveBeenCalledOnce();
+      const input = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      );
+      expect(input).not.toBeNull();
+      expect(input?.readOnly).toBe(true);
+      expect(fillOnceButton.disabled).toBe(true);
+
+      await act(async () => {
+        resolveFill(false);
+        await Promise.resolve();
+      });
+      const reopenedInput = stage.portalRoot.querySelector<HTMLTextAreaElement>(
+        '[data-web-shell-pr-suggestion-edit-input]',
+      );
+      expect(reopenedInput).not.toBeNull();
+      expect(reopenedInput?.readOnly).toBe(false);
+      expect(
+        stage.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-fill-once]',
+        )?.disabled,
+      ).toBe(false);
+      expect(
+        stage.portalRoot.querySelector(
+          '[data-web-shell-pr-suggestion-save-error]',
+        )?.textContent,
+      ).toBe(text.bar.fillBlocked);
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('keeps a reopened editor open when a late async fill resolves', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default prompt' }}
+          onFill={onFill}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
       act(() =>
         stage.portalRoot
           .querySelector<HTMLButtonElement>(
@@ -563,14 +628,31 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           .click(),
       );
       expect(onFill).toHaveBeenCalledOnce();
+      act(() => {
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')!
+          .click();
+      });
       expect(
         stage.portalRoot.querySelector(
           '[data-web-shell-pr-suggestion-edit-input]',
         ),
-      ).not.toBeNull();
+      ).toBeNull();
+
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      expect(
+        stage.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        )?.readOnly,
+      ).toBe(true);
 
       await act(async () => {
-        resolveFill(false);
+        resolveFill(true);
         await Promise.resolve();
       });
       expect(
@@ -578,11 +660,78 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
           '[data-web-shell-pr-suggestion-edit-input]',
         ),
       ).not.toBeNull();
+      expect(onFill).toHaveBeenCalledOnce();
+    } finally {
+      stage.cleanup();
+    }
+  });
+
+  it('keeps save-and-fill locked while its async fill is pending', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse(NOW_ISO));
+    const stage = mountStage();
+    let resolveFill!: (filled: boolean) => void;
+    const onSaveTemplate = vi.fn(async () => {});
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      stage.render(
+        <TailHarness
+          pr={makePr({ checks: 'failing', failingChecks: ['Lint'] })}
+          portalRoot={stage.portalRoot}
+          templates={{ default: 'Default prompt' }}
+          onFill={onFill}
+          onSaveTemplate={onSaveTemplate}
+        />,
+      );
+      openDropdown(stage.host);
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .click(),
+      );
+      act(() =>
+        stage.portalRoot
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-save-template]',
+          )!
+          .click(),
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onSaveTemplate).toHaveBeenCalledOnce();
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(
+        stage.portalRoot.querySelector<HTMLTextAreaElement>(
+          '[data-web-shell-pr-suggestion-edit-input]',
+        )?.readOnly,
+      ).toBe(true);
+      expect(
+        stage.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-save-template]',
+        )?.disabled,
+      ).toBe(true);
+      expect(
+        stage.portalRoot.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-fill-once]',
+        )?.disabled,
+      ).toBe(true);
+
+      await act(async () => {
+        resolveFill(true);
+        await Promise.resolve();
+      });
       expect(
         stage.portalRoot.querySelector(
-          '[data-web-shell-pr-suggestion-save-error]',
-        )?.textContent,
-      ).toBe(text.bar.fillBlocked);
+          '[data-web-shell-pr-suggestion-edit-input]',
+        ),
+      ).toBeNull();
     } finally {
       stage.cleanup();
     }

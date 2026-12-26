@@ -278,6 +278,7 @@ export function PrSuggestionBar({
   const [directFeedback, setDirectFeedback] =
     useState<PrBarDirectActionResult | null>(null);
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [fillPending, setFillPending] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
   const [modeSwitchConfirm, setModeSwitchConfirm] = useState(false);
   const [edit, setEdit] = useState<
@@ -291,10 +292,15 @@ export function PrSuggestionBar({
 
   const actionGate = useBarActionGate();
   const fillAliveRef = useRef(true);
+  const fillInFlightRef = useRef(false);
+  const fillSeqRef = useRef(0);
+  const activeEditRef = useRef<typeof edit>(undefined);
   useEffect(() => {
     fillAliveRef.current = true;
     return () => {
       fillAliveRef.current = false;
+      fillInFlightRef.current = false;
+      fillSeqRef.current += 1;
     };
   }, []);
   const stateKeyRef = useRef(effectiveStateKey);
@@ -370,6 +376,9 @@ export function PrSuggestionBar({
     setRerunningCi(false);
     setConfirmUpdateOpen(false);
     setSavingTemplate(false);
+    fillSeqRef.current += 1;
+    fillInFlightRef.current = false;
+    setFillPending(false);
     setSaveError(undefined);
     setModeSwitchConfirm(false);
     closeFocusRef.current = 'trigger';
@@ -403,13 +412,17 @@ export function PrSuggestionBar({
 
   const activeEdit =
     edit && edit.stateKey === effectiveStateKey ? edit : undefined;
+  activeEditRef.current = activeEdit;
   const resolvingPrimary = resolvingConflict && Boolean(primaryAction);
   const isWatchBusy = watchBusy || startingWatch;
   const watchDisabled = disabled || isWatchBusy || isWatchUnavailable;
   const openWatchDisabled = disabled || openingWatch;
   const refreshDisabled = disabled || refreshing;
   const primaryDisabled =
-    disabled || resolvingPrimary || (isDirectBehindPrimary && updatingBranch);
+    disabled ||
+    resolvingPrimary ||
+    fillPending ||
+    (isDirectBehindPrimary && updatingBranch);
   const displayedWatchError =
     watchError !== undefined ? watchError : localWatchError;
   const effectiveWatchLabel = watchLabel ?? text.bar.watch;
@@ -423,6 +436,7 @@ export function PrSuggestionBar({
     action: PrSuggestionBarAction,
   ): boolean | Promise<boolean> => {
     if (resolvingConflict && action.kind !== 'analyze') return false;
+    if (fillInFlightRef.current) return false;
     let result: boolean | Promise<boolean>;
     try {
       result = onFill(action);
@@ -438,21 +452,34 @@ export function PrSuggestionBar({
       }
       return result;
     }
+    fillInFlightRef.current = true;
+    setFillPending(true);
     setFillBlocked(false);
+    const seq = ++fillSeqRef.current;
     return Promise.resolve(result).then(
       (filled) => {
-        if (fillAliveRef.current) {
-          setFillBlocked(!filled);
-          if (filled) {
-            setDirectFeedback(null);
-            setRefreshError(null);
-            setLocalWatchError(null);
+        if (seq === fillSeqRef.current) {
+          fillInFlightRef.current = false;
+          if (fillAliveRef.current) {
+            setFillPending(false);
+            setFillBlocked(!filled);
+            if (filled) {
+              setDirectFeedback(null);
+              setRefreshError(null);
+              setLocalWatchError(null);
+            }
           }
         }
         return filled;
       },
       () => {
-        if (fillAliveRef.current) setFillBlocked(true);
+        if (seq === fillSeqRef.current) {
+          fillInFlightRef.current = false;
+          if (fillAliveRef.current) {
+            setFillPending(false);
+            setFillBlocked(true);
+          }
+        }
         return false;
       },
     );
@@ -621,13 +648,18 @@ export function PrSuggestionBar({
   };
 
   const handleFillOnce = () => {
-    if (!activeEdit || disabled || savingTemplate) return;
+    if (!activeEdit || disabled || savingTemplate || fillInFlightRef.current) {
+      return;
+    }
     if (!activeEdit.text.trim()) return;
+    const clickedEdit = activeEdit;
     const rendered = activeEdit.action.renderDraft
       ? activeEdit.action.renderDraft(activeEdit.text)
       : activeEdit.text;
     const applyResult = (filled: boolean) => {
-      if (!fillAliveRef.current) return;
+      if (!fillAliveRef.current || activeEditRef.current !== clickedEdit) {
+        return;
+      }
       if (filled) {
         closeFocusRef.current = 'composer';
         setModeSwitchConfirm(false);
@@ -647,7 +679,14 @@ export function PrSuggestionBar({
 
   const saveTemplateAndFill = (modeSwitchConfirmed = false) => {
     const templateKey = activeEdit?.action.templateKey;
-    if (!activeEdit || !onSaveTemplate || !templateKey || disabled) {
+    if (
+      !activeEdit ||
+      !onSaveTemplate ||
+      !templateKey ||
+      disabled ||
+      savingTemplate ||
+      fillInFlightRef.current
+    ) {
       return;
     }
     const trimmed = activeEdit.text.trim();
@@ -664,6 +703,7 @@ export function PrSuggestionBar({
     const guard = actionGate.begin('saveTemplate');
     if (!guard) return;
     const { action } = activeEdit;
+    const editAtClick = activeEdit;
     const targetStateKey = effectiveStateKey;
     setSavingTemplate(true);
     setSaveError(undefined);
@@ -674,7 +714,7 @@ export function PrSuggestionBar({
       pending = Promise.reject(error);
     }
     void pending
-      .then(() => {
+      .then(async () => {
         if (!guard.isCurrent() || stateKeyRef.current !== targetStateKey) {
           return;
         }
@@ -682,7 +722,11 @@ export function PrSuggestionBar({
           ? action.renderDraft(trimmed)
           : trimmed;
         const applyResult = (filled: boolean) => {
-          if (!fillAliveRef.current || stateKeyRef.current !== targetStateKey) {
+          if (
+            !fillAliveRef.current ||
+            stateKeyRef.current !== targetStateKey ||
+            activeEditRef.current !== editAtClick
+          ) {
             return;
           }
           if (filled) {
@@ -699,7 +743,7 @@ export function PrSuggestionBar({
         if (typeof fillResult === 'boolean') {
           applyResult(fillResult);
         } else {
-          void fillResult.then(applyResult);
+          applyResult(await fillResult);
         }
       })
       .catch((error: unknown) => {
@@ -1385,6 +1429,7 @@ export function PrSuggestionBar({
         value={activeEdit?.text ?? ''}
         disabled={disabled}
         saving={savingTemplate}
+        filling={fillPending}
         canSaveTemplate={Boolean(
           onSaveTemplate && activeEdit?.action.templateKey,
         )}

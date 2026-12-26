@@ -1025,4 +1025,41 @@ describe('preflightMergeConflicts (real git repositories)', () => {
       });
     },
   );
+
+  it('reports the resolved remote name for slash-named remote branches but not local branches', async () => {
+    const repo = initRepo('main');
+    writeAndCommit(repo, { 'a.txt': 'base\n' }, 'base');
+    git(repo, 'checkout', '-qb', 'release/2.0');
+    writeAndCommit(repo, { 'a.txt': 'release\n' }, 'release');
+    git(repo, 'checkout', '-q', 'main');
+    writeAndCommit(repo, { 'a.txt': 'main\n' }, 'main2');
+    git(
+      repo,
+      'update-ref',
+      'refs/remotes/origin/release/2.0',
+      git(repo, 'rev-parse', 'release/2.0'),
+    );
+    git(repo, 'checkout', '-qb', 'feature');
+    writeAndCommit(repo, { 'a.txt': 'feature\n' }, 'feature');
+
+    const remoteResult = await preflightMergeConflicts(repo, {
+      baseRef: 'refs/remotes/origin/release/2.0',
+    });
+    expect(remoteResult).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'origin/release/2.0',
+      baseRefRemoteName: 'origin',
+      conflictedFiles: ['a.txt'],
+    });
+
+    const localResult = await preflightMergeConflicts(repo, {
+      baseRef: 'refs/heads/release/2.0',
+    });
+    expect(localResult).toMatchObject({
+      status: 'conflicting',
+      baseRef: 'release/2.0',
+      conflictedFiles: ['a.txt'],
+    });
+    expect(localResult).not.toHaveProperty('baseRefRemoteName');
+  });
 });

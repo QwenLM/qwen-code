@@ -107,6 +107,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
       { conflictedFiles: [null] },
       { conflictedFiles: 'not-an-array' },
       { headRef: 7 },
+      { baseRefRemoteName: {} },
       { partialCloneFilter: {} },
     ]) {
       expect(await probe({ ...snapshot, ...change })).toBeNull();
@@ -139,12 +140,14 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
         {
           status: 'conflicting',
           baseRef: 'upstream/main',
+          baseRefRemoteName: 'upstream',
           behindCount: 2,
           conflictedFiles: ['a.ts'],
         },
       ),
     ).toMatchObject({
       baseRefName: 'upstream/main',
+      baseRemoteName: 'upstream',
       baseRefResolved: true,
       behindCount: 2,
     });
@@ -294,6 +297,39 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
       expect(shallowPrompt).toContain('--no-filter --deepen=1000');
       expect(shallowPrompt).toContain('git merge --allow-unrelated-histories');
       expect(shallowPrompt).toContain('git diff --name-only --diff-filter=U');
+
+      fill.mockClear();
+      act(() => {
+        root.render(
+          <Probe
+            options={{
+              watch: null,
+              fill,
+              submit: vi.fn(() => true),
+              clear: vi.fn(),
+              conflictPreflight: {
+                status: 'unavailable',
+                reason: 'shallow_unrelated_histories',
+                headSha: 'a'.repeat(40),
+                baseRef: 'origin/release/2.0',
+                baseRefRemoteName: 'origin',
+                isShallow: true,
+                partialCloneFilter: 'blob:none',
+              },
+            }}
+          />,
+        );
+      });
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click(),
+      );
+      expect(fill.mock.calls[0]![0]).toContain(
+        'git fetch --no-filter --deepen=1000 origin release/2.0 && git fetch --no-filter --deepen=1000',
+      );
 
       // Fail-open when async probe rejects: bar still works with branch refs + guardrails.
       fill.mockClear();

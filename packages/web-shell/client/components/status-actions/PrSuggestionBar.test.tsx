@@ -119,14 +119,15 @@ describe('PrSuggestionBar', () => {
           />,
         );
       });
+      const fillButton = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
       act(() => {
-        host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="conflict"]',
-          )!
-          .click();
+        fillButton.click();
+        fillButton.click();
       });
       expect(onFill).toHaveBeenCalledOnce();
+      expect(fillButton.disabled).toBe(true);
       expect(host.textContent).not.toContain(text.bar.fillBlocked);
 
       await act(async () => {
@@ -134,8 +135,95 @@ describe('PrSuggestionBar', () => {
         await Promise.resolve();
       });
       expect(host.textContent).toContain(text.bar.fillBlocked);
+      expect(fillButton.disabled).toBe(false);
     } finally {
       act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('clears in-flight state and shows the blocked message when an async fill rejects', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let rejectFill!: (error: Error) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((_resolve, reject) => {
+          rejectFill = reject;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      const fillButton = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      act(() => fillButton.click());
+      expect(fillButton.disabled).toBe(true);
+
+      await act(async () => {
+        rejectFill(new Error('offline'));
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain(text.bar.fillBlocked);
+      expect(fillButton.disabled).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('ignores a late async fill resolution after unmount', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click(),
+      );
+      act(() => root.unmount());
+      await act(async () => {
+        resolveFill(true);
+        await Promise.resolve();
+      });
+      expect(onFill).toHaveBeenCalledOnce();
+    } finally {
       host.remove();
     }
   });

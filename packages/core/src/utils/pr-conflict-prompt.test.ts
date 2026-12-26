@@ -106,6 +106,7 @@ describe('buildPrConflictResolutionPrompt', () => {
     const shallowFork = buildPrConflictResolutionPrompt({
       number: 12,
       baseRefName: 'upstream/main',
+      baseRemoteName: 'upstream',
       baseRefResolved: true,
       shallowUnrelatedHistories: true,
       partialCloneFilter: 'blob:none',
@@ -169,8 +170,57 @@ describe('buildPrConflictResolutionPrompt', () => {
       shallowUnrelatedHistories: true,
     });
     expect(shallowResolvedSlashBranch).toContain(
-      'git fetch --deepen=1000 origin release/2.0 feat/x',
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000',
     );
+    expect(shallowResolvedSlashBranch).not.toContain(
+      'origin release/2.0 feat/x',
+    );
+
+    const shallowPreflightSlashLabel = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'origin/release/2.0',
+      baseRemoteName: 'origin',
+      baseRefResolved: true,
+      headRefName: 'feat/x',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowPreflightSlashLabel).toContain(
+      'git fetch --deepen=1000 origin release/2.0 && git fetch --deepen=1000',
+    );
+    expect(shallowPreflightSlashLabel).toContain(
+      'git merge-base origin/release/2.0 HEAD',
+    );
+
+    const shallowLocalSlashBranch = buildPrConflictResolutionPrompt({
+      number: 12,
+      baseRefName: 'release/2.0',
+      baseRefResolved: true,
+      headRefName: 'feat/x',
+      shallowUnrelatedHistories: true,
+    });
+    expect(shallowLocalSlashBranch).not.toContain(
+      'git fetch --deepen=1000 release 2.0',
+    );
+    expect(shallowLocalSlashBranch).toContain('<remote> <base-branch>');
+
+    for (const malformed of [
+      'refs/remotes/origin/a//b',
+      'refs/remotes/origin/foo/',
+      'refs/remotes/origin/.',
+      'refs/remotes/origin/foo.lock',
+      'refs/remotes/origin/./x',
+      'refs/remotes/origin/a/../b',
+    ]) {
+      const malformedPrompt = buildPrConflictResolutionPrompt({
+        number: 12,
+        baseRefName: malformed,
+        baseRefResolved: true,
+        headRefName: 'feat/x',
+        shallowUnrelatedHistories: true,
+      });
+      expect(malformedPrompt).toContain('<remote> <base-branch>');
+      expect(malformedPrompt).toContain('git merge-base <base-ref> HEAD');
+    }
   });
 
   it('caps conflictedFiles at 30, deduplicates, and reports omitted counts', () => {

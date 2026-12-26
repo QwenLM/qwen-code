@@ -1035,6 +1035,15 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         await Promise.resolve();
       });
       expect(parkedFill).not.toHaveBeenCalled();
+      const parkedDetailAction = Array.from(
+        screen
+          .getByTestId('details')
+          .querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) =>
+        btn.textContent?.includes('PR #21894: Resolve conflicts & push'),
+      );
+      expect(parkedDetailAction).toBeTruthy();
+      expect(parkedDetailAction!.disabled).toBe(true);
 
       composerBlocked = true;
       for (let index = 0; index < 4; index += 1) {
