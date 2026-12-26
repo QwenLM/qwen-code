@@ -432,6 +432,22 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     }
   });
 
+  const actPump = async (fn: () => void, n = 6) => {
+    await act(async () => {
+      fn();
+      for (let i = 0; i < n; i += 1) await Promise.resolve();
+    });
+  };
+  const send = (r: UseQueuedPromptsResult, cb: () => void) =>
+    r.enqueuePrompt(
+      'fix PR CI',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      cb,
+    );
+
   it.each([
     ['modern mid-turn', true],
     ['legacy mid-turn', false],
@@ -457,27 +473,12 @@ describe('useQueuedPrompts prompt-link attribution', () => {
           sessionHasActivePrompt: true,
           canQueryMidTurn,
         });
-        await act(async () => {
-          harness
-            .result()
-            .enqueuePrompt(
-              'fix PR CI',
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              onAdmitted,
-            );
-          for (let i = 0; i < 5; i += 1) await Promise.resolve();
-        });
+        await actPump(() => send(harness.result(), onAdmitted));
         expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(1);
         expect(release).toBeDefined();
         expect(onAdmitted).not.toHaveBeenCalled();
         sdkMock.ownerVersion += 1;
-        await act(async () => {
-          release?.({ accepted: true, messageId: 'm-1' });
-          for (let i = 0; i < 5; i += 1) await Promise.resolve();
-        });
+        await actPump(() => release?.({ accepted: true, messageId: 'm-1' }));
         expect(onAdmitted).toHaveBeenCalledTimes(1);
       } finally {
         await harness.dispose();
@@ -485,7 +486,7 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     },
   );
 
-  it('fires onAdmitted once for native queued submit when owner changes in flight', async () => {
+  it('fires onAdmitted once for native admission across session switch and abort cleanup', async () => {
     let release: ((v: { promptId: string }) => void) | undefined;
     const pending = new Promise<{ promptId: string }>((r) => {
       release = r;
@@ -498,27 +499,26 @@ describe('useQueuedPrompts prompt-link attribution', () => {
         streamingState: 'idle',
         sessionHasActivePrompt: false,
       });
-      await act(async () => {
-        harness
-          .result()
-          .enqueuePrompt(
-            'fix PR CI',
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            onAdmitted,
-          );
-        await Promise.resolve();
-      });
+      await actPump(() => send(harness.result(), onAdmitted), 1);
       expect(sdkMock.actions.submitPrompt).toHaveBeenCalledTimes(1);
       expect(onAdmitted).not.toHaveBeenCalled();
       sdkMock.ownerVersion += 1;
-      await act(async () => {
-        release?.({ promptId: 'prompt-1' });
-        for (let i = 0; i < 6; i += 1) await Promise.resolve();
-      });
+      await actPump(() => release?.({ promptId: 'prompt-1' }));
       expect(onAdmitted).toHaveBeenCalledTimes(1);
+
+      const keptAbort = Object.assign(
+        new DOMException('Aborted', 'AbortError'),
+        { admittedPromptId: 'prompt-2' },
+      );
+      sdkMock.actions.submitPrompt.mockRejectedValueOnce(keptAbort);
+      await actPump(() => send(harness.result(), onAdmitted), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(2);
+
+      sdkMock.actions.submitPrompt.mockRejectedValueOnce(
+        new DOMException('Aborted', 'AbortError'),
+      );
+      await actPump(() => send(harness.result(), onAdmitted), 8);
+      expect(onAdmitted).toHaveBeenCalledTimes(2);
     } finally {
       await harness.dispose();
     }

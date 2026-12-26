@@ -3022,6 +3022,14 @@ export function useQueuedPrompts({
             submitAbortControllersRef.current.delete(localId);
           }
           if (
+            typeof error === 'object' &&
+            error !== null &&
+            typeof (error as { admittedPromptId?: unknown })
+              .admittedPromptId === 'string'
+          ) {
+            runAdmitted?.();
+          }
+          if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
             latestSessionIdRef.current !== targetSessionId
           ) {
