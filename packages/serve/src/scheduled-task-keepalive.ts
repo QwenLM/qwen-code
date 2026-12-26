@@ -43,6 +43,10 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { SystemOverloadedError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { scheduledTaskSessionName } from './routes/scheduled-tasks.js';
+import {
+  SCHEDULED_TASK_WEBHOOKS_FILE_NAME,
+  SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME,
+} from './scheduled-task-webhooks.js';
 
 const log = createDebugLogger('SCHED_KEEPALIVE');
 
@@ -301,7 +305,7 @@ export interface StartScheduledTaskKeepaliveOptions {
   reviveTimeoutMs?: number;
   /** Per-task spawn timeout; defaults to KEEPALIVE_SPAWN_TIMEOUT_MS. */
   spawnTimeoutMs?: number;
-  onTasksRead?: (tasks: readonly DurableCronTask[]) => void;
+  onTasksRead?: (tasks: readonly DurableCronTask[]) => void | Promise<void>;
 }
 
 export function startScheduledTaskKeepalive(
@@ -358,7 +362,7 @@ export function startScheduledTaskKeepalive(
       return;
     }
     try {
-      opts.onTasksRead?.(tasks);
+      await opts.onTasksRead?.(tasks);
     } catch (err) {
       log.debug('keepalive: onTasksRead failed', err);
     }
@@ -514,7 +518,13 @@ export function startScheduledTaskKeepalive(
       (_event, filename) => {
         // On Linux fs.watch delivers null as filename — treat it as a match
         // (could be our file); non-matching filenames are skipped.
-        if (filename !== null && filename !== cronFileName) return;
+        if (
+          filename !== null &&
+          filename !== cronFileName &&
+          filename !== SCHEDULED_TASK_WEBHOOKS_FILE_NAME &&
+          filename !== SCHEDULED_TASK_WEBHOOK_DELIVERIES_FILE_NAME
+        )
+          return;
         if (bindDebounce) clearTimeout(bindDebounce);
         bindDebounce = setTimeout(() => {
           if (running) return;
@@ -590,7 +600,7 @@ export async function rehydrateScheduledTaskSessions(deps: {
   onError?: (sessionId: string, err: unknown) => void;
   /** Values above the JS timer limit disable the caller-side watchdog. */
   loadTimeoutMs?: number;
-  onTasksRead?: (tasks: readonly DurableCronTask[]) => void;
+  onTasksRead?: (tasks: readonly DurableCronTask[]) => void | Promise<void>;
 }): Promise<RehydrateResult> {
   const { bridge, boundWorkspace } = deps;
   const restoreSession: RehydrateBridge['resumeSession'] =
@@ -604,7 +614,7 @@ export async function rehydrateScheduledTaskSessions(deps: {
     return { loaded: [], failed: [] };
   }
   try {
-    deps.onTasksRead?.(tasks);
+    await deps.onTasksRead?.(tasks);
   } catch (err) {
     log.debug('rehydrate: onTasksRead failed', err);
   }

@@ -58,6 +58,8 @@ export function ManagedSessionActions({
   onConfirm,
   onRename,
   onHooks,
+  onBindPr,
+  onRefreshPrs,
 }: {
   session: ManagedAgentSessionSummary;
   sidebar?: boolean;
@@ -72,6 +74,8 @@ export function ManagedSessionActions({
   onConfirm: (sessionId: string) => void;
   onRename?: () => void;
   onHooks?: () => void;
+  onBindPr?: () => void;
+  onRefreshPrs?: () => void;
 }) {
   const { t } = useI18n();
   const actions = lifecycle ? managedSessionActions(session) : [];
@@ -79,7 +83,15 @@ export function ManagedSessionActions({
     ([key, value]) => key.startsWith('session') && value === true,
   );
   const sheet = useContext(ManagedSheetContext);
-  if (!actions.length && !onExport && !state && !onRename && !onHooks)
+  if (
+    !actions.length &&
+    !onExport &&
+    !state &&
+    !onRename &&
+    !onHooks &&
+    !onBindPr &&
+    !onRefreshPrs
+  )
     return null;
   const disabled = Boolean(state?.canConfirm || state?.busy);
   const confirm =
@@ -108,6 +120,21 @@ export function ManagedSessionActions({
         label: t('workspaceHooks.title'),
         opensDialog: true,
         onSelect: onHooks,
+      });
+    if (onBindPr)
+      items.push({
+        id: 'bind-pr',
+        icon: null,
+        label: t('sessionsOverview.bindPr'),
+        opensDialog: true,
+        onSelect: onBindPr,
+      });
+    if (onRefreshPrs)
+      items.push({
+        id: 'refresh-prs',
+        icon: null,
+        label: t('githubPrs.refresh'),
+        onSelect: onRefreshPrs,
       });
     if (confirm)
       items.push({
@@ -179,6 +206,16 @@ export function ManagedSessionActions({
         {onHooks && (
           <DropdownMenuItem onSelect={onHooks}>
             {t('workspaceHooks.title')}
+          </DropdownMenuItem>
+        )}
+        {onBindPr && (
+          <DropdownMenuItem onSelect={onBindPr}>
+            {t('sessionsOverview.bindPr')}
+          </DropdownMenuItem>
+        )}
+        {onRefreshPrs && (
+          <DropdownMenuItem onSelect={onRefreshPrs}>
+            {t('githubPrs.refresh')}
           </DropdownMenuItem>
         )}
         {exporting && (

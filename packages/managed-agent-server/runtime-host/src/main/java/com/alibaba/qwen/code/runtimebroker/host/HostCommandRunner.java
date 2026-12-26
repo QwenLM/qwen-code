@@ -15,14 +15,18 @@ public final class HostCommandRunner {
     }
 
     public static Result run(List<String> command, byte[] input, Duration timeout) {
-        return run(command, input, timeout, input.length > 0);
+        return run(command, input, timeout, input.length > 0, RECORD_LIMIT);
+    }
+
+    public static Result run(List<String> command, byte[] input, Duration timeout, int maxOutputBytes) {
+        return run(command, input, timeout, input.length > 0, Math.max(RECORD_LIMIT, maxOutputBytes));
     }
 
     static Result probe(List<String> command, Duration timeout) {
-        return run(command, new byte[0], timeout, true);
+        return run(command, new byte[0], timeout, true, RECORD_LIMIT);
     }
 
-    private static Result run(List<String> command, byte[] input, Duration timeout, boolean captureOutput) {
+    private static Result run(List<String> command, byte[] input, Duration timeout, boolean captureOutput, int maxOutputBytes) {
         Process process = null;
         try {
             ProcessBuilder builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -34,7 +38,7 @@ public final class HostCommandRunner {
             CompletableFuture<byte[]> output = !captureOutput ? CompletableFuture.completedFuture(new byte[0])
                     : CompletableFuture.supplyAsync(() -> {
                         try {
-                            return started.getInputStream().readNBytes(RECORD_LIMIT + 1);
+                            return started.getInputStream().readNBytes(maxOutputBytes + 1);
                         } catch (IOException failure) {
                             throw unavailable(failure);
                         }
