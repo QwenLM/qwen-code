@@ -165,6 +165,8 @@ export async function executeSidebarSingleMove(params: {
       ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
     });
     setMoveCandidate(null);
+    const current = moveFollowStateRef.current;
+    if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
     if (result.preservedWorktreePath) {
       const root = sidebarRef.current?.closest('[data-web-shell-root]');
       requestToast(
@@ -178,8 +180,6 @@ export async function executeSidebarSingleMove(params: {
         root,
       );
     }
-    const current = moveFollowStateRef.current;
-    if (current.client !== client || getDaemonBaseUrl() !== daemon) return;
     const movedIds = result.movedSessionIds ?? [sessionId];
     const source = workspaces.find((entry) => entry.cwd === sourceCwd);
     const target = workspaces.find(

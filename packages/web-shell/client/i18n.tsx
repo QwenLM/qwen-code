@@ -3422,7 +3422,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
         'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
           `Moved ${v?.moved ?? 0} session(s); ${v?.failed ?? 0} could not be moved.`,
         'sidebar.moveToWorkspacePreservedWorktree': (v) =>
-          `Moved conversation only; source worktree with local changes was kept at ${v?.path ?? ''}.`,
+          `Source worktree was kept at ${v?.path ?? ''}.`,
         'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
           `Moved branch and local changes into the new worktree; source worktree was kept at ${v?.path ?? ''}.`,
         'sidebar.bulkMove': 'Move',

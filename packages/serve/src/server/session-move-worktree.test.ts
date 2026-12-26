@@ -125,6 +125,15 @@ describe('session-move-worktree', () => {
     expect(normalizeGitRemoteUrl('/tmp/bare.git')).toBe(
       normalizeGitRemoteUrl('file:///tmp/bare.git'),
     );
+    expect(normalizeGitRemoteUrl('/tmp/a.git')).not.toBe(
+      normalizeGitRemoteUrl('/tmp/a'),
+    );
+    expect(normalizeGitRemoteUrl('/tmp/a#b/repo')).not.toBe(
+      normalizeGitRemoteUrl('/tmp/a'),
+    );
+    expect(normalizeGitRemoteUrl('/tmp/a b')).toBe(
+      normalizeGitRemoteUrl('file:///tmp/a%20b'),
+    );
 
     git(repoA, ['commit', '--allow-empty', '-qm', 'second commit']);
     const bare = path.join(root, 'local-origin.git');

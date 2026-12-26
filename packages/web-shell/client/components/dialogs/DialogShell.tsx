@@ -163,11 +163,16 @@ export function DialogShell({
         // caller can retarget focus when its original control becomes
         // disabled or unmounted while the dialog was open.
         const latestRestoreTarget = readLatestRestoreTarget();
+        const usableFallback =
+          previouslyFocused?.isConnected &&
+          !previouslyFocused.hasAttribute('disabled')
+            ? previouslyFocused
+            : null;
         const target =
           latestRestoreTarget?.isConnected &&
           !latestRestoreTarget.hasAttribute('disabled')
             ? latestRestoreTarget
-            : previouslyFocused;
+            : usableFallback;
         target?.focus?.();
         return;
       }

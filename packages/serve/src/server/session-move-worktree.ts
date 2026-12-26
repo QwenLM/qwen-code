@@ -266,6 +266,7 @@ async function hasActiveTrackedFilter(
   sourceWorktreeReal: string,
   targetRepoTopLevel: string,
   headCommit: string,
+  checkTargetAttributes = false,
 ): Promise<boolean> {
   const env = workspaceGitEnvironment();
   try {
@@ -292,7 +293,15 @@ async function hasActiveTrackedFilter(
       new Promise<boolean>((resolve, reject) => {
         const child = spawn(
           'git',
-          [...GIT_NO_EXEC_CONFIG, 'check-attr', '-z', '--stdin', 'filter'],
+          [
+            ...GIT_NO_EXEC_CONFIG,
+            'check-attr',
+            '-z',
+            '--stdin',
+            '--source',
+            headCommit,
+            'filter',
+          ],
           { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] },
         );
         let stdout = '';
@@ -326,14 +335,28 @@ async function hasActiveTrackedFilter(
           }
           resolve(false);
         });
+        child.stdin.on('error', () => undefined);
         child.stdin.end(input);
       });
-    return (
-      (await check(sourceWorktreeReal)) || (await check(targetRepoTopLevel))
-    );
+    if (await check(sourceWorktreeReal)) return true;
+    return checkTargetAttributes ? check(targetRepoTopLevel) : false;
   } catch {
     return true;
   }
+}
+
+async function getCheckoutConversionConfig(cwd: string): Promise<string> {
+  const read = async (key: string, fallback: string) => {
+    const raw = await runGitText(cwd, ['config', '--get', key]).catch(() => '');
+    const value = raw.trim().toLowerCase();
+    return value || fallback;
+  };
+  return Promise.all([
+    read('core.autocrlf', 'false'),
+    read('core.eol', 'native'),
+    read('core.safecrlf', 'false'),
+    read('core.symlinks', 'true'),
+  ]).then((values) => values.join('\0'));
 }
 
 async function resolveGitCommonDirReal(dir: string): Promise<string | null> {
@@ -383,7 +406,33 @@ function isLocalPathLike(value: string): boolean {
   return /^([A-Za-z]:[\\/]|[./\\]|\/)/.test(value);
 }
 
+function normalizeLocalPathKey(rawLocal: string): string | null {
+  let localPath = rawLocal.replace(/\\/g, '/');
+  let host = '';
+  if (localPath.startsWith('//')) {
+    const rest = localPath.slice(2);
+    const slash = rest.indexOf('/');
+    host = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase();
+    localPath = slash === -1 ? '' : rest.slice(slash);
+    if (!localPath) return null;
+  }
+  if (!localPath.startsWith('/')) {
+    if (/^[A-Za-z]:\//.test(localPath)) {
+      localPath = `/${localPath}`;
+    } else {
+      return null;
+    }
+  }
+  const normalized = path.posix.normalize(localPath);
+  if (!normalized.startsWith('/')) return null;
+  return `file://${host}${normalized}`;
+}
+
 export function normalizeGitRemoteUrl(raw: string): string | null {
+  if (!raw) return null;
+  if (isLocalPathLike(raw) && !raw.includes('://')) {
+    return normalizeLocalPathKey(raw);
+  }
   const trimmed = raw.trim();
   if (!trimmed) return null;
   let protocol: string;
@@ -392,23 +441,7 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
   let port: string;
   let pathname: string;
   const scpMatch = /^(?:([^@/\s]+)@)?(\[[^\]]+\]|[^:/\s]+):(.+)$/.exec(trimmed);
-  if (isLocalPathLike(trimmed) && !trimmed.includes('://')) {
-    const localPath = trimmed.replace(/\\/g, '/');
-    try {
-      const parsed = new URL(
-        /^[A-Za-z]:\//.test(localPath)
-          ? `file:///${localPath}`
-          : `file://${localPath}`,
-      );
-      protocol = 'file:';
-      username = '';
-      host = '';
-      port = '';
-      pathname = parsed.pathname;
-    } catch {
-      return null;
-    }
-  } else if (scpMatch && !trimmed.includes('://')) {
+  if (scpMatch && !trimmed.includes('://')) {
     protocol = 'ssh:';
     username = scpMatch[1] ?? '';
     host = scpMatch[2]!.toLowerCase();
@@ -419,15 +452,20 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
     try {
       const parsed = new URL(trimmed);
       protocol = parsed.protocol.toLowerCase();
+      if (protocol === 'file:') {
+        let filePath: string;
+        try {
+          filePath = decodeURIComponent(parsed.pathname);
+        } catch {
+          return null;
+        }
+        if (!filePath.startsWith('/')) filePath = `/${filePath}`;
+        return `file://${parsed.host.toLowerCase()}${path.posix.normalize(filePath)}`;
+      }
       username = parsed.username;
       host = parsed.hostname.toLowerCase();
-      port =
-        parsed.port ||
-        (protocol === 'file:'
-          ? ''
-          : (DEFAULT_GIT_PROTOCOL_PORTS[protocol] ?? ''));
+      port = parsed.port || (DEFAULT_GIT_PROTOCOL_PORTS[protocol] ?? '');
       pathname = parsed.pathname;
-      if (protocol === 'file:') host = '';
     } catch {
       return null;
     }
@@ -440,14 +478,17 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
 
 async function getNormalizedOriginUrl(dir: string): Promise<string | null> {
   try {
-    const raw = (await runGitText(dir, ['remote', 'get-url', 'origin'])).trim();
+    const raw = (
+      await runGitText(dir, ['remote', 'get-url', 'origin'])
+    ).replace(/\r?\n$/, '');
+    const trimmed = raw.trim();
     if (
-      isLocalPathLike(raw) &&
-      !raw.includes('://') &&
-      !raw.startsWith('/') &&
-      !/^[A-Za-z]:[\\/]/.test(raw)
+      isLocalPathLike(trimmed) &&
+      !trimmed.includes('://') &&
+      !trimmed.startsWith('/') &&
+      !/^[A-Za-z]:[\\/]/.test(trimmed)
     ) {
-      return normalizeGitRemoteUrl(path.resolve(dir, raw));
+      return normalizeGitRemoteUrl(path.resolve(dir, trimmed));
     }
     return normalizeGitRemoteUrl(raw);
   } catch {
@@ -662,7 +703,7 @@ async function hasUnmergedWorktreeCommitsAtPath(
       await runGitText(worktreePath, ['rev-parse', '--verify', 'HEAD'])
     ).trim();
     if (!head || head !== expectedHead) return true;
-    if (baseCommit) {
+    if (!branchToDelete && baseCommit) {
       if (head === baseCommit) return false;
       const count = (
         await runGitText(worktreePath, [
@@ -811,22 +852,42 @@ async function isLockedOrContainsWorktrees(
       containerRelPaths.add(normalized);
     }
   }
-  for (const relDir of containerRelPaths) {
+  let scanned = 0;
+  const scanContainer = async (
+    dir: string,
+    depth: number,
+  ): Promise<boolean> => {
+    if (depth > 8) return true;
     const entries = await fs.promises
-      .readdir(path.join(worktreePath, relDir), { withFileTypes: true })
+      .readdir(dir, { withFileTypes: true })
       .catch((error: NodeJS.ErrnoException) => {
         if (error?.code === 'ENOENT') return [];
         throw error;
       });
     for (const entry of entries) {
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const childPath = path.join(worktreePath, relDir, entry.name);
-      if (
-        fs.existsSync(path.join(childPath, '.git')) ||
-        fs.existsSync(path.join(childPath, WORKTREE_SESSION_FILE))
-      ) {
+      scanned += 1;
+      if (scanned > 2000) return true;
+      if (entry.name === '.git' || entry.name === WORKTREE_SESSION_FILE) {
         return true;
       }
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const childPath = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (
+          fs.existsSync(path.join(childPath, '.git')) ||
+          fs.existsSync(path.join(childPath, WORKTREE_SESSION_FILE))
+        ) {
+          return true;
+        }
+        continue;
+      }
+      if (await scanContainer(childPath, depth + 1)) return true;
+    }
+    return false;
+  };
+  for (const relDir of containerRelPaths) {
+    if (await scanContainer(path.join(worktreePath, relDir), 0)) {
+      return true;
     }
   }
   return false;
@@ -1009,6 +1070,7 @@ async function hasWorkspaceGitIgnoredEntries(
       '--porcelain',
       '--untracked-files=normal',
       '--ignored=matching',
+      '-z',
     ],
     {
       cwd: worktreePath,
@@ -1018,10 +1080,14 @@ async function hasWorkspaceGitIgnoredEntries(
     },
   );
   if (stderr.trim().length > 0) return true;
-  for (const line of stdout.split('\n')) {
-    if (line.trim().length === 0) continue;
-    if (line.slice(0, 2) !== '!!') continue;
-    const entry = line.slice(3);
+  const records = stdout.split('\0');
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i]!;
+    if (record.length === 0) continue;
+    const status = record.slice(0, 2);
+    if (status.startsWith('R') || status.startsWith('C')) i++;
+    if (status !== '!!') continue;
+    const entry = record.slice(3);
     if (
       entry === WORKTREE_SESSION_FILE ||
       WORKTREE_SESSION_TMP_PATTERN.test(entry)
@@ -1183,7 +1249,9 @@ function allocateAvailableSlug(
   targetWtService: GitWorktreeService,
 ): string {
   const baseSlug =
-    GitWorktreeService.validateUserWorktreeSlug(preferredSlug) === null
+    GitWorktreeService.validateUserWorktreeSlug(preferredSlug, {
+      allowPrBackedShape: true,
+    }) === null
       ? preferredSlug
       : GitWorktreeService.generateAutoSlug();
   if (!fs.existsSync(targetWtService.getUserWorktreePath(baseSlug))) {
@@ -1426,6 +1494,12 @@ async function preflightWorktreeSessionMoveUnchecked(
   ) {
     throw new SessionMoveError(sessionId, 'worktree_conflict');
   }
+  if (
+    (await getCheckoutConversionConfig(sourceWorktreeReal)) !==
+    (await getCheckoutConversionConfig(targetWorkspaceReal))
+  ) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
+  }
 
   return {
     kind: 'migrate_same_repo',
@@ -1545,8 +1619,23 @@ export async function stageWorktreeSessionMoves(params: {
         );
         if (!mapping) continue;
         const relative = path.relative(mapping.source, cwd);
+        let targetCwd = relative
+          ? path.join(mapping.target, relative)
+          : mapping.target;
+        try {
+          const stat = await fs.promises.stat(targetCwd).catch(() => null);
+          if (!stat?.isDirectory()) {
+            if (stat) {
+              targetCwd = mapping.target;
+            } else {
+              await fs.promises.mkdir(targetCwd, { recursive: true });
+            }
+          }
+        } catch {
+          targetCwd = mapping.target;
+        }
         relocations.set(entry.persistedSessionId, {
-          cwd: relative ? path.join(mapping.target, relative) : mapping.target,
+          cwd: targetCwd,
           worktreeSession: null,
         });
       }
@@ -1671,15 +1760,6 @@ async function stageWorktreeSessionMoveUnchecked(
     ) {
       throw new SessionMoveError(sessionId, 'worktree_conflict');
     }
-    if (
-      await hasActiveTrackedFilter(
-        plan.sourceWorktreeReal,
-        plan.targetRepoTopLevel,
-        plan.headCommit,
-      )
-    ) {
-      throw new SessionMoveError(sessionId, 'worktree_conflict');
-    }
     if (plan.relation === 'separate_clone') {
       await runGitText(plan.targetRepoTopLevel, [
         'fetch',
@@ -1687,6 +1767,16 @@ async function stageWorktreeSessionMoveUnchecked(
         plan.sourceWorktreeReal,
         'HEAD',
       ]);
+    }
+    if (
+      await hasActiveTrackedFilter(
+        plan.sourceWorktreeReal,
+        plan.targetRepoTopLevel,
+        plan.headCommit,
+        true,
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'worktree_conflict');
     }
 
     const createResult = await plan.targetWtService.createUserWorktree(
@@ -1696,6 +1786,7 @@ async function stageWorktreeSessionMoveUnchecked(
         detached: true,
         carryDirtyState: false,
         safeGitExecution: true,
+        prBacked: /^pr-[1-9]\d{0,8}$/.test(targetSlug),
       },
     );
     if (!createResult.success || !createResult.worktree) {

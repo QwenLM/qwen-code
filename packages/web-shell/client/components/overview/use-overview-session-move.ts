@@ -110,6 +110,14 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
   const moveStateRef = useRef({ moveSubmitting, batchBusy: options.batchBusy });
   moveStateRef.current = { moveSubmitting, batchBusy: options.batchBusy };
   const inFlightRef = useRef(false);
+  const pendingFollowRef = useRef<{
+    sessionId: string;
+    identity: string;
+    cwd: string;
+    navigationRevision?: number;
+    historyRevision?: number;
+    replaceHistory: boolean;
+  } | null>(null);
 
   const isMoveCardRunning = useCallback((card: SessionCard) => {
     const latest = latestRef.current;
@@ -359,6 +367,16 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
           );
         }
         if (failed.size > 0) {
+          if (movedCurrentCwd && startingId && startingIdentity) {
+            pendingFollowRef.current = {
+              sessionId: startingId,
+              identity: startingIdentity,
+              cwd: movedCurrentCwd,
+              navigationRevision,
+              historyRevision,
+              replaceHistory: Boolean(releaseSource),
+            };
+          }
           const remainingCards = target.cards.filter(
             (card) => !movedIdentities.has(getSessionIdentity(card)),
           );
@@ -378,10 +396,15 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
           return;
         }
         const restoreRef = latestRef.current.moveRestoreFocusRef;
+        const restoreTarget = restoreRef?.current;
         if (
-          restoreRef?.current?.matches(
+          restoreRef &&
+          (restoreTarget?.matches(
             '[data-web-shell-overview-mobile-batch-more]',
-          )
+          ) ||
+            !restoreTarget ||
+            !restoreTarget.isConnected ||
+            restoreTarget.hasAttribute('disabled'))
         ) {
           const root = panelRef.current ?? document;
           const fallback =
@@ -390,31 +413,49 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             ) ??
             root.querySelector<HTMLElement>(
               '[data-web-shell-overview-mobile-select-toggle]',
-            );
+            ) ??
+            root.querySelector<HTMLElement>(
+              '[data-web-shell-overview-row-actions]',
+            ) ??
+            root.querySelector<HTMLElement>('button:not([disabled])');
           if (fallback) restoreRef.current = fallback;
         }
         setMoveTarget(null);
         setMoveError(undefined);
+        const savedFollow = pendingFollowRef.current;
+        pendingFollowRef.current = null;
+        const followId = savedFollow?.sessionId ?? startingId;
+        const followIdentity = savedFollow?.identity ?? startingIdentity;
+        const followCwd = savedFollow?.cwd ?? movedCurrentCwd;
+        const followNavigationRevision = savedFollow
+          ? savedFollow.navigationRevision
+          : navigationRevision;
+        const followHistoryRevision = savedFollow
+          ? savedFollow.historyRevision
+          : historyRevision;
+        const followReplace = savedFollow
+          ? savedFollow.replaceHistory
+          : Boolean(releaseSource);
         const current = latestRef.current;
         if (
-          movedCurrentCwd &&
-          openInSource &&
-          startingId &&
-          startingIdentity &&
+          followCwd &&
+          (savedFollow || openInSource) &&
+          followId &&
+          followIdentity &&
           !current.lockedWorkspaceCwd &&
           (!navigation ||
-            current.navigation?.revision === navigationRevision) &&
-          current.navigation?.historyRevision === historyRevision &&
-          (current.currentSessionIdentity === startingIdentity ||
+            current.navigation?.revision === followNavigationRevision) &&
+          current.navigation?.historyRevision === followHistoryRevision &&
+          (current.currentSessionIdentity === followIdentity ||
             !current.currentSessionId) &&
           (!releaseSource || releaseSource(true))
         ) {
-          if (releaseSource) {
-            onOpenSession(startingId, movedCurrentCwd, undefined, undefined, {
+          if (followReplace) {
+            onOpenSession(followId, followCwd, undefined, undefined, {
               historyMode: 'replace',
             });
           } else {
-            onOpenSession(startingId, movedCurrentCwd);
+            onOpenSession(followId, followCwd);
           }
         }
       } finally {
@@ -444,6 +485,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
 
   const closeMoveDialog = useCallback(() => {
     if (!moveSubmitting) {
+      pendingFollowRef.current = null;
       setMoveTarget(null);
       setMoveError(undefined);
     }

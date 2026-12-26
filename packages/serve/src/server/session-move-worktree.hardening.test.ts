@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GitWorktreeService,
   createWorktreeSessionMarkerExclusive,
+  worktreeHasWork,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
@@ -792,6 +793,213 @@ describe('session-move-worktree hardening', () => {
     const result = await runMove(source, target);
 
     expect(result.worktreeOutcome).toBe('detached_cleaned_source');
+    expect(existsSync(worktree.path)).toBe(false);
+  });
+
+  it('keeps a cross-repo worktree when its branch is the only ref to HEAD', async () => {
+    const repoA = path.join(root, 'only-ref-repo');
+    const baseCommit = initRepo(repoA, 'only-ref-seed');
+    const worktree = await createWorktree(repoA, 'only-ref-wt', baseCommit);
+    writeFileSync(path.join(repoA, 'amended.txt'), 'amended\n');
+    git(repoA, ['add', 'amended.txt']);
+    git(repoA, ['commit', '--amend', '-qm', 'amended main']);
+    const repoB = path.join(root, 'only-ref-target');
+    initRepo(repoB, 'only-ref-target-seed');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'only-ref-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_kept_source');
+    expect(result.preservedWorktreePath).toBe(worktree.path);
+    expect(existsSync(worktree.path)).toBe(true);
+    expect(git(repoA, ['rev-parse', `refs/heads/${worktree.branch}`])).toBe(
+      baseCommit,
+    );
+  });
+
+  it('keeps a cross-repo worktree containing a deeply nested ignored Git repo', async () => {
+    const repoA = path.join(root, 'deep-nested-repo');
+    initRepo(repoA, 'deep-nested-seed');
+    writeFileSync(path.join(repoA, '.gitignore'), '.qwen/\n');
+    git(repoA, ['add', '.gitignore']);
+    git(repoA, ['commit', '-qm', 'ignore qwen dir']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const worktree = await createWorktree(repoA, 'deep-nested-wt', baseCommit);
+    const nested = path.join(worktree.path, '.qwen', 'worktrees', 'foo', 'bar');
+    mkdirSync(nested, { recursive: true });
+    git(nested, ['init', '-q', '-b', 'main']);
+    git(nested, ['config', 'user.email', 'test@example.com']);
+    git(nested, ['config', 'user.name', 'Test User']);
+    writeFileSync(path.join(nested, 'secret.txt'), 'secret\n');
+    git(nested, ['add', 'secret.txt']);
+    git(nested, ['commit', '-qm', 'nested commit']);
+    writeFileSync(path.join(nested, 'wip.txt'), 'wip\n');
+    const repoB = path.join(root, 'deep-nested-target');
+    initRepo(repoB, 'deep-nested-target-seed');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'deep-nested-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_kept_source');
+    expect(result.preservedWorktreePath).toBe(worktree.path);
+    expect(existsSync(path.join(nested, 'wip.txt'))).toBe(true);
+  });
+
+  it('preserves a PR-backed pr-<N> worktree slug when it is free', async () => {
+    const repoA = path.join(root, 'pr-slug-repo');
+    const baseCommit = initRepo(repoA, 'pr-slug-seed');
+    const sibling = path.join(root, 'pr-slug-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const service = new GitWorktreeService(repoA);
+    const created = await service.createUserWorktree('pr-123', baseCommit, {
+      detached: true,
+      prBacked: true,
+    });
+    expect(created.success).toBe(true);
+    const worktree = created.worktree!;
+    await createWorktreeSessionMarkerExclusive(worktree.path, SESSION_ID);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      '',
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'pr-123' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(result.worktree?.slug).toBe('pr-123');
+    expect(result.worktree?.path).toContain(`${path.sep}pr-123`);
+  });
+
+  it('honours waiveSymlinks:false for a collapsed ignored directory', async () => {
+    const repoA = path.join(root, 'waive-symlink-repo');
+    initRepo(repoA, 'waive-symlink-seed');
+    writeFileSync(path.join(repoA, '.gitignore'), '.qwen/\n');
+    git(repoA, ['add', '.gitignore']);
+    git(repoA, ['commit', '-qm', 'ignore qwen dir']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const worktree = await createWorktree(
+      repoA,
+      'waive-symlink-wt',
+      baseCommit,
+    );
+    mkdirSync(path.join(worktree.path, '.qwen', 'tmp'), { recursive: true });
+    writeFileSync(path.join(worktree.path, '.qwen', 'tmp', 'scratch'), 'x');
+    symlinkSync('../README.md', path.join(worktree.path, '.qwen', 'link'));
+
+    await expect(
+      worktreeHasWork(worktree.path, undefined, { waiveSymlinks: false }),
+    ).resolves.toBe(true);
+  });
+
+  it('refuses separate-clone migration when checkout conversion config differs', async () => {
+    const repoA = path.join(root, 'conv-repo');
+    const baseCommit = initRepo(repoA, 'conv-seed');
+    const repoB = path.join(root, 'conv-clone');
+    git(root, ['clone', repoA, repoB]);
+    git(repoA, ['config', 'core.autocrlf', 'true']);
+    git(repoB, ['config', 'core.autocrlf', 'false']);
+    const worktree = await createWorktree(repoA, 'conv-wt', baseCommit);
+    expect(
+      readFileSync(path.join(worktree.path, 'README.md'), 'utf8'),
+    ).toContain('\r\n');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'conv-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
+    expect(existsSync(worktree.path)).toBe(true);
+  });
+
+  it('ignores target working-tree attributes for filters absent from the moved tree', async () => {
+    const repoA = path.join(root, 'target-attr-repo');
+    const baseCommit = initRepo(repoA, 'target-attr-seed');
+    const worktree = await createWorktree(repoA, 'target-attr-wt', baseCommit);
+    writeFileSync(path.join(repoA, '.gitattributes'), '*.md filter=evil\n');
+    git(repoA, ['add', '.gitattributes']);
+    git(repoA, ['commit', '-qm', 'add filter attributes later']);
+    const sibling = path.join(root, 'target-attr-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const cleanSentinel = path.join(root, 'target-attr-clean-ran');
+    const cleanScript = path.join(root, 'target-attr-clean.sh');
+    writeFileSync(cleanScript, `#!/bin/sh\ntouch '${cleanSentinel}'\ncat\n`);
+    chmodSync(cleanScript, 0o755);
+    git(repoA, ['config', 'filter.evil.clean', cleanScript]);
+    git(repoA, ['config', 'filter.evil.smudge', cleanScript]);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'target-attr-wt' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(existsSync(cleanSentinel)).toBe(false);
+  });
+
+  it('migrates a worktree with a non-ASCII disposable ignored directory', async () => {
+    const repoA = path.join(root, 'cjk-repo');
+    initRepo(repoA, 'cjk-seed');
+    writeFileSync(path.join(repoA, '.gitignore'), 'node_modules/\n');
+    git(repoA, ['add', '.gitignore']);
+    git(repoA, ['commit', '-qm', 'ignore node_modules']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const sibling = path.join(root, 'cjk-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(repoA, 'cjk-wt', baseCommit);
+    mkdirSync(path.join(worktree.path, '日本', 'node_modules', 'x'), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(worktree.path, '日本', 'node_modules', 'x', 'a.js'),
+      'a\n',
+    );
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'cjk-wt' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
     expect(existsSync(worktree.path)).toBe(false);
   });
 });

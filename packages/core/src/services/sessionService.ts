@@ -5973,7 +5973,23 @@ export class SessionService {
         );
         if (relocation !== undefined) {
           assertCleanupOwned();
-          this.removeFileIfExists(this.getWorktreeSessionPath(sessionId));
+          try {
+            this.removeFileIfExists(this.getWorktreeSessionPath(sessionId));
+          } catch (sidecarError) {
+            this.warn(
+              `moveSessions: failed to remove moved worktree sidecar for ${sessionId}: ${sidecarError}`,
+            );
+          }
+        }
+        if (!relocation?.worktreeSession) {
+          try {
+            assertCleanupOwned();
+            this.removeFileIfExists(target.getWorktreeSessionPath(sessionId));
+          } catch (sidecarError) {
+            this.warn(
+              `moveSessions: failed to remove stale target worktree sidecar for ${sessionId}: ${sidecarError}`,
+            );
+          }
         }
         // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
         // (see getSubagentSessionDir); session ids are hex, so no sanitizing.

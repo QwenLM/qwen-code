@@ -96,6 +96,13 @@ describe('useOverviewSessionMove', () => {
     expect(latest.moveError).toBe('1/2 sidebar.moveRunningDisabled');
     expect(latest.moveTarget?.cards).toEqual([child, parent]);
     expect(onOpenSession).not.toHaveBeenCalled();
+
+    moveSession.mockResolvedValue({
+      sessionId: 'parent',
+      workspaceCwd: '/repo/b',
+    });
+    await act(() => latest.submitMove('/repo/b'));
+    expect(onOpenSession).toHaveBeenCalledWith('session-a', '/repo/b');
   });
 
   it('moves the parent group even when the child card comes first', async () => {

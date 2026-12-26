@@ -4775,9 +4775,10 @@ export class DaemonClient {
    * `detached_missing_source`), and `preservedWorktreePath` when a dirty,
    * locked, or protected source checkout was kept. Refuses a busy session
    * (`session_busy`), archived/managed/channel/scheduled-task sessions, and
-   * worktree-bound sessions on daemons without `session_move_worktree_v1` or
-   * with an unreadable/unmigratable worktree binding
-   * (`session_move_unsupported`, including reason `worktree`), plus worktree
+   * worktree-bound sessions on daemons without `session_move_worktree_v1`,
+   * with an unreadable worktree binding, a missing registered branch, or a
+   * target worktree creation failure (`session_move_unsupported`, including
+   * reason `worktree`), plus worktree
    * conflicts or occupied checkouts (`session_move_conflict` with reason
    * `worktree_conflict` or `worktree_occupied`).
    */

@@ -2955,20 +2955,20 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.moveToWorkspaceSearchPlaceholder': 'تصفية مساحات العمل…',
   'sidebar.moveToWorkspaceNoMatches': 'لا توجد مساحات عمل مطابقة',
   'sidebar.moveToWorkspaceBulkTitle': (v) =>
-    `نقل ${v?.['count'] ?? 0} جلسات إلى مساحة عمل…`,
+    `نقل ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة', 'جلستين', `${v?.['count']} جلسات`, `${v?.['count']} جلسة`, `${v?.['count']} جلسة`)} إلى مساحة عمل…`,
   'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
-    `سيتم تخطي ${v?.['count'] ?? 0} جلسات محددة لأنها قيد التشغيل أو لا يمكن نقلها.`,
+    `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} لأنها قيد التشغيل أو لا يمكن نقلها.`,
   'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
     `تم نقل ${v?.['moved'] ?? 0}؛ تعذّر نقل ${v?.['failed'] ?? 0}.`,
   'sidebar.moveToWorkspacePreservedWorktree': (v) =>
-    `تم نقل المحادثة فقط؛ تم الاحتفاظ بـ worktree المصدر الذي يحتوي على تغييرات محلية في ${v?.['path'] ?? ''}.`,
+    `تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
   'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
     `تم نقل الفرع والتغييرات المحلية إلى worktree الجديد؛ تم الاحتفاظ بـ worktree المصدر في ${v?.['path'] ?? ''}.`,
   'sidebar.bulkMove': 'نقل',
   'sidebar.moveToWorkspaceFailed': 'تعذّر نقل الجلسة',
   'sidebar.moveRunningDisabled': 'انتظر حتى تنتهي الجلسة قبل نقلها',
   'sessionsOverview.bulkMoveHint': (v) =>
-    `نقل ${v?.['count'] ?? 0} جلسات محددة إلى مساحة عمل أخرى`,
+    `نقل ${arPlural(v?.['count'], '0 جلسات محددة', 'جلسة واحدة محددة', 'جلستين محددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} إلى مساحة عمل أخرى`,
   'sidebar.groupFilter': 'مجموعة الجلسات',
   'sidebar.groupAll': 'الكل',
   'sidebar.groupPinned': 'المثبتة',

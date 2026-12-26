@@ -1657,7 +1657,7 @@ export interface DaemonSessionMoveResult {
   worktree?: DaemonWorktreeInfo;
   /** Present when the requested session had a worktree binding. */
   worktreeOutcome?: DaemonSessionMoveWorktreeOutcome;
-  /** Source worktree directory kept on disk because it held uncommitted changes or exclusive commits. */
+  /** Source worktree directory kept on disk because it was dirty, ahead, locked, protected, or changed after capture. */
   preservedWorktreePath?: string;
 }
 

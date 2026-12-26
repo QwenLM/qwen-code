@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { gitEnv, runGitCapture } from '../utils/git-branches.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { gitEnv } from '../utils/git-branches.js';
 import {
   NO_EXEC_CONFIG,
   getFilterDisabledConfigArgs,
@@ -12,6 +14,14 @@ import {
 } from '../utils/gitUtils.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import type { SimpleGit } from 'simple-git';
+
+const execFileAsync = promisify(execFile);
+
+export interface WorktreeHasWorkOptions {
+  worktreeRoot?: string;
+  uncarriedOnly?: boolean;
+  waiveSymlinks?: boolean;
+}
 
 function safeWorktreeGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...gitEnv(), GIT_ALLOW_PROTOCOL: 'file' };
@@ -84,18 +94,17 @@ export function removeWorktreeNoExec(
  * Run a repository status probe with repository-configured filters disabled so
  * clean/smudge commands cannot run during index refresh.
  */
-export function runWorktreeStatusNoExec(
+export async function runWorktreeStatusNoExec(
   cwd: string,
   args: readonly string[],
   maxBuffer = 64 * 1024 * 1024,
 ): Promise<{ stdout: string; stderr: string }> {
   const env = safeWorktreeGitEnv();
-  return getFilterDisabledConfigArgs(cwd, env).then((filterConfig) =>
-    runGitCapture(
-      cwd,
-      [...NO_EXEC_CONFIG, ...filterConfig, ...args],
-      env,
-      maxBuffer,
-    ),
+  const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
+  const result = await execFileAsync(
+    'git',
+    [...NO_EXEC_CONFIG, ...filterConfig, ...args],
+    { cwd, env, encoding: 'utf8', maxBuffer },
   );
+  return { stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
