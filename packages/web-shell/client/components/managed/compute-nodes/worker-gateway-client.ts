@@ -846,11 +846,25 @@ export function createWorkerGatewayClient(
       }
       const directories = result['directories']
         .filter(isRecord)
-        .filter(
-          (item) =>
-            typeof item['name'] === 'string' &&
-            typeof item['canonicalPath'] === 'string',
-        )
+        .filter((item) => {
+          const name = item['name'];
+          const canonicalPath = item['canonicalPath'];
+          return (
+            typeof name === 'string' &&
+            name.length > 0 &&
+            name.length <= 255 &&
+            name !== '.' &&
+            name !== '..' &&
+            !name.includes('/') &&
+            !name.includes('\\') &&
+            !Array.from(name).some((ch) => {
+              const code = ch.charCodeAt(0);
+              return code <= 0x1f || (code >= 0x7f && code <= 0x9f);
+            }) &&
+            typeof canonicalPath === 'string' &&
+            canonicalPath.length > 0
+          );
+        })
         .map((item) => ({
           name: item['name'] as string,
           canonicalPath: item['canonicalPath'] as string,

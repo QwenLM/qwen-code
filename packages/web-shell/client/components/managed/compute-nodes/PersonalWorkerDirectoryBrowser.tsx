@@ -50,7 +50,7 @@ interface BreadcrumbEntry {
   readonly path: string;
 }
 
-function pathBasename(rawPath: string): string {
+export function pathBasename(rawPath: string): string {
   const trimmed = rawPath.replace(/[\\/]+$/, '');
   if (!trimmed) return rawPath;
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
@@ -147,8 +147,8 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
       nextTrail: readonly BreadcrumbEntry[],
       syncSelection: boolean,
     ) => {
-      const cleanPath = targetPath.trim();
-      if (!cleanPath || !node.online || node.status !== 'ACTIVE') return;
+      const cleanPath = targetPath;
+      if (!cleanPath.trim() || !node.online || node.status !== 'ACTIVE') return;
       const requestNodeId = node.nodeId;
       const seq = (browseSeqRef.current += 1);
       const selectionSeq = selectionSeqRef.current;
@@ -272,7 +272,7 @@ export const PersonalWorkerDirectoryBrowser = React.forwardRef<
     selectionSeqRef.current += 1;
     cancelProbe();
     onPathChange(root);
-    if (!browseUnsupported && node.online && node.status === 'ACTIVE') {
+    if (supportsList && node.online && node.status === 'ACTIVE') {
       void loadDirectory(root, [{ label: root, path: root }], true);
     }
   };

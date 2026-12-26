@@ -48,15 +48,13 @@ describe('createJavaManagedAgentProvider workspaceBinding.personalWorker', () =>
           idempotencyKey: 'idem-1',
         });
         return jsonResponse({
-          workspace: {
-            workspaceId: 'pw_1',
-            nodeId: 'pwn_1',
-            canonicalRoot: '/Users/alice/Work',
-            virtualMountRoot: '/personal/pw_1',
-            aliasPath: '/personal/pw_1',
-            displayName: 'Work',
-            isolationClass: 'session',
-          },
+          workspaceId: 'pw_1',
+          nodeId: 'pwn_1',
+          canonicalRoot: '/Users/alice/Work',
+          virtualMountRoot: '/personal/pw_1',
+          aliasPath: '/personal/pw_1',
+          displayName: 'Work',
+          isolationClass: 'session',
         });
       }
       return jsonResponse({}, 404);
@@ -77,7 +75,7 @@ describe('createJavaManagedAgentProvider workspaceBinding.personalWorker', () =>
     await personalWorker.probeDirectory('pwn_1', '/Users/alice/Work', {
       clientId: 'client-1',
     });
-    await personalWorker.createWorkspace(
+    const created = await personalWorker.createWorkspace(
       {
         nodeId: 'pwn_1',
         path: '/Users/alice/Work',
@@ -86,6 +84,8 @@ describe('createJavaManagedAgentProvider workspaceBinding.personalWorker', () =>
       },
       { clientId: 'client-1', idempotencyKey: 'idem-1' },
     );
+    expect(created.workspaceId).toBe('pw_1');
+    expect(created.canonicalRoot).toBe('/Users/alice/Work');
 
     expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
       'https://product.example/managed/v1/personal-workers/nodes',

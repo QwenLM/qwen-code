@@ -963,7 +963,7 @@ export class WorkerService {
         'Personal worker does not support directory listing.',
       );
     }
-    const cleanPath = requireFilesystemPath(targetPath);
+    const cleanPath = requireListDirectoryPath(targetPath);
     const reply = await this.#relay.send(tenantId, node.nodeId, {
       kind: 'LIST_DIR',
       method: 'POST',
@@ -998,9 +998,7 @@ export class WorkerService {
       );
     }
     const canonicalPath =
-      typeof body['canonicalPath'] === 'string'
-        ? body['canonicalPath'].trim()
-        : '';
+      typeof body['canonicalPath'] === 'string' ? body['canonicalPath'] : '';
     if (
       (body['allowed'] || canonicalPath.length > 0) &&
       !isValidCanonicalHostPath(canonicalPath)
@@ -1420,6 +1418,22 @@ function sanitizeStringList(
     }
   }
   return out;
+}
+
+function requireListDirectoryPath(rawPath: string): string {
+  if (
+    typeof rawPath !== 'string' ||
+    rawPath.trim().length === 0 ||
+    rawPath.length > 1024 ||
+    hasControlChars(rawPath)
+  ) {
+    throw new GatewayError(
+      400,
+      'invalid_request',
+      'path must be a non-empty bounded filesystem path.',
+    );
+  }
+  return rawPath;
 }
 
 function requireFilesystemPath(rawPath: string): string {

@@ -240,7 +240,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
       personalWorker: {
         listNodes: vi.fn().mockResolvedValue({ supported: false, nodes: [] }),
         listDirectory: vi.fn(),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: vi.fn(),
       },
     };
@@ -291,7 +296,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           .fn()
           .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
         listDirectory,
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: createPersonalWorkspace,
       },
     };
@@ -350,7 +360,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           .fn()
           .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
         listDirectory,
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: vi.fn(),
       },
     };
@@ -500,7 +515,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           directories: [],
           truncated: false,
         }),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: createPersonalWorkspace,
       },
     };
@@ -542,7 +562,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           nodes: [makeNode({ online: false, onlineState: 'OFFLINE' })],
         }),
         listDirectory: vi.fn(),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: vi.fn(),
       },
     };
@@ -634,7 +659,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
             .fn()
             .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
           listDirectory,
-          probeDirectory: vi.fn(),
+          probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+            exists: true,
+            isDirectory: true,
+            allowed: true,
+            canonicalPath: path,
+          })),
           createWorkspace: vi.fn(),
         },
       };
@@ -672,7 +702,9 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
       expect(document.querySelector('[role="alert"]')?.textContent).toContain(
         'Personal worker device was not found.',
       );
-      expect(document.body.textContent).not.toContain('first 256');
+      expect(document.body.textContent).not.toContain(
+        'part of the subdirectories',
+      );
     } finally {
       consoleError.mockRestore();
     }
@@ -687,7 +719,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           nodes: [makeNode({ allowedRoots: [] })],
         }),
         listDirectory: vi.fn(),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: vi.fn(),
       },
     };
@@ -746,7 +783,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           directories: [],
           truncated: false,
         }),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: createPersonalWorkspace,
       },
     };
@@ -800,7 +842,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
       personalWorker: {
         listNodes: vi.fn().mockRejectedValue(new Error('gateway down')),
         listDirectory: vi.fn(),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: createPersonalWorkspace,
       },
     };
@@ -862,7 +909,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
           directories: [],
           truncated: false,
         }),
-        probeDirectory: vi.fn(),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
         createWorkspace: createPersonalWorkspace,
       },
     };
@@ -984,5 +1036,140 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
     await clickButton('Retry the same request');
     expect(hostCreate).toHaveBeenCalledTimes(2);
     expect(hostCreate.mock.calls[1]![1].idempotencyKey).toBe(hostKey);
+  });
+
+  it('surfaces listNodes failure with a working Retry button and keeps discovery retryable when host creation is disabled', async () => {
+    const listNodes = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new WorkerGatewayClientError(
+          503,
+          'gateway_unavailable',
+          'Gateway unavailable',
+        ),
+      )
+      .mockRejectedValueOnce(
+        new WorkerGatewayClientError(
+          503,
+          'gateway_unavailable',
+          'Gateway unavailable',
+        ),
+      )
+      .mockResolvedValueOnce({ supported: true, nodes: [makeNode()] });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      list: vi.fn().mockResolvedValue({
+        data: [
+          {
+            workspaceId: 'ws-local',
+            displayName: 'Local',
+            state: 'active',
+            canCreateSession: true,
+          },
+        ],
+        defaultWorkspace: {
+          workspaceId: 'ws-local',
+          displayName: 'Local',
+          state: 'active',
+          canCreateSession: true,
+        },
+        supported: true,
+        canCreateWorkspace: false,
+        canSelectDirectory: false,
+        canImportLocalDirectory: false,
+      }),
+      personalWorker: {
+        listNodes,
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory: vi.fn(async (_nodeId: string, path: string) => ({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: path,
+        })),
+        createWorkspace: vi.fn(),
+      },
+    };
+
+    await renderDialog();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Gateway unavailable',
+    );
+    const retryButton = [...document.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === 'Retry' && !item.disabled,
+    );
+    expect(retryButton).toBeDefined();
+    await clickButton('Retry');
+    expect(listNodes).toHaveBeenCalledTimes(3);
+    expect(
+      document.querySelector(
+        '[data-testid="managed-workspace-location-select"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('probes an unprobed alias path before creating and submits the canonical remote path without freezing on denial', async () => {
+    const probeDirectory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        exists: true,
+        isDirectory: true,
+        allowed: true,
+        canonicalPath: '/private/var/root/actual',
+      })
+      .mockResolvedValueOnce({
+        exists: false,
+        isDirectory: false,
+        allowed: false,
+        reason: 'outside_allowed_roots',
+      });
+    const createPersonalWorkspace = vi.fn().mockResolvedValue({
+      workspaceId: 'pw_remote_1',
+      nodeId: 'pwn_mac_1',
+      canonicalRoot: '/private/var/root/actual',
+      virtualMountRoot: '/personal/pw_remote_1',
+      aliasPath: '/personal/pw_remote_1',
+      displayName: 'actual',
+      isolationClass: 'session',
+    });
+    provider.workspaceBinding = {
+      ...provider.workspaceBinding!,
+      personalWorker: {
+        listNodes: vi
+          .fn()
+          .mockResolvedValue({ supported: true, nodes: [makeNode()] }),
+        listDirectory: vi.fn().mockResolvedValue({
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+          canonicalPath: '/Users/alice/Work',
+          directories: [],
+          truncated: false,
+        }),
+        probeDirectory,
+        createWorkspace: createPersonalWorkspace,
+      },
+    };
+
+    await renderDialog();
+    await selectLocation('mac-office');
+    await setInputValue('managed-personal-worker-path', '/var/root/alias');
+    await clickButton('Create workspace');
+
+    expect(createPersonalWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/private/var/root/actual',
+        displayName: 'actual',
+      }),
+      expect.any(Object),
+    );
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_remote_1');
   });
 });

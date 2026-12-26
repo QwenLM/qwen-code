@@ -525,6 +525,7 @@ describe('PersonalWorkerAgent real loopback worker-gateway integration', () => {
     await fs.mkdir(inside);
     await fs.mkdir(path.join(inside, 'grandchild'));
     await fs.writeFile(path.join(root, 'README.md'), 'ignore me');
+    await fs.mkdir(path.join(root, 'repo '));
     if (process.platform !== 'win32') {
       await fs.symlink(outside, path.join(root, 'escape'));
       await fs.mkdir(path.join(root, 'bad\\name'));

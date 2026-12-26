@@ -64,6 +64,7 @@ const FORWARD_HTTP_TIMEOUT_MS = 60_000;
 const MAX_FORWARD_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ROUTE_PATH_LENGTH = 4096;
 const MAX_LISTED_DIRECTORIES = 256;
+const MAX_LISTED_DIRECTORIES_BYTES = 512 * 1024;
 const MAX_LISTED_DIRECTORY_NAME_LENGTH = 255;
 const ABSOLUTE_HOST_PATH_PATTERN = /^(\/|[A-Za-z]:[\\/])/;
 const EXTERNAL_STORAGE_IDENTIFIER = /^[A-Za-z0-9._-]{1,128}$/;
@@ -666,13 +667,19 @@ export class PersonalWorkerAgent {
       targetPath,
       this.#config.allowedRoots,
     );
-    if (!access.allowed || !access.canonicalPath) {
+    if (
+      !access.allowed ||
+      !access.canonicalPath ||
+      access.canonicalPath.length > 1024 ||
+      !isValidListedCanonicalPath(access.canonicalPath)
+    ) {
       return this.#jsonReply(200, {
-        ...access,
-        ...(access.canonicalPath &&
-        !isValidListedCanonicalPath(access.canonicalPath)
-          ? { canonicalPath: undefined }
-          : {}),
+        exists: false,
+        isDirectory: false,
+        allowed: false,
+        reason: access.allowed
+          ? 'path_unsupported'
+          : (access.reason ?? 'outside_allowed_roots'),
         directories: [],
         truncated: false,
       });
@@ -716,6 +723,7 @@ export class PersonalWorkerAgent {
     }
 
     const directories: Array<{ name: string; canonicalPath: string }> = [];
+    let listedBytes = 0;
     let truncated = false;
     entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
@@ -734,6 +742,8 @@ export class PersonalWorkerAgent {
         continue;
       }
       if (
+        canonicalPath.length > 1024 ||
+        canonicalPath !== canonicalPath.trim() ||
         !isValidListedCanonicalPath(canonicalPath) ||
         !isPathWithinRoots(canonicalPath, canonicalRoots)
       ) {
@@ -748,14 +758,17 @@ export class PersonalWorkerAgent {
       } catch {
         continue;
       }
-      if (directories.length >= MAX_LISTED_DIRECTORIES) {
+      const item = { name: entry.name, canonicalPath };
+      const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + 1;
+      if (
+        directories.length >= MAX_LISTED_DIRECTORIES ||
+        listedBytes + itemBytes > MAX_LISTED_DIRECTORIES_BYTES
+      ) {
         truncated = true;
         break;
       }
-      directories.push({
-        name: entry.name,
-        canonicalPath,
-      });
+      directories.push(item);
+      listedBytes += itemBytes;
     }
 
     return this.#jsonReply(200, {
