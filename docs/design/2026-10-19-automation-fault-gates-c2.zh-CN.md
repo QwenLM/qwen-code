@@ -78,6 +78,9 @@ prompt。
 | s3   | 随早期延期移除；`parked-tool-harness-kill` 现由第 1 片见证 `c4`（`settleCrashedWakeTurnAftermath` 跳过挂起 Runtime 停止分支）覆盖 | `parked-tool-crash`：挂起的 Runtime shell 进程保持存活                                      |
 | s4   | `JdbcAutomationLedgerStore.recordOccurrence` 去掉 `AND s.lease_owner = ? AND s.fence = ?`                                         | `stale-lease-takeover`：`stale scanner A inserted no occurrence`（放行 scanner B 前即变红） |
 
+本片实际运行的每个见证（`s1`、`s2`、`s4`）都单独对自己的用例运行，并在上表所列处
+变红；`s3` 记录的是第 1 片的 `c4`，本片未重跑。
+
 ## 预算
 
 本片落地时的记录；当前数值见下一段。该类当时跑五个测试——夹具烟测、fire
