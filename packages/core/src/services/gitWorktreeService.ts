@@ -896,6 +896,10 @@ export async function worktreeHasWork(
         waived = 'session-marker';
       } else if (
         status === '!!' &&
+        !(
+          options?.waiveSymlinks === false &&
+          (await isSymlinkEntry(worktreePath, entry))
+        ) &&
         (isDisposableIgnoredEntry(entry, worktreeRoot) ||
           (await isCollapsedIgnoredDirOnlyDisposable(
             worktreePath,
@@ -3131,6 +3135,8 @@ export class GitWorktreeService {
 
     // Keep cancellation outside the catch that falls back to fs.rm.
     signal?.throwIfAborted();
+    const allowFilesystemFallback =
+      options?.allowFilesystemFallback !== false && options?.force !== false;
     try {
       // Remove the worktree from git
       await safeGit.removeWorktreeNoExec(
@@ -3140,10 +3146,7 @@ export class GitWorktreeService {
       );
       return { success: true };
     } catch (error) {
-      if (
-        options?.allowFilesystemFallback === false ||
-        options?.force === false
-      ) {
+      if (!allowFilesystemFallback) {
         return { success: false, error: String(error) };
       }
       // Try to remove the directory manually if git worktree remove fails

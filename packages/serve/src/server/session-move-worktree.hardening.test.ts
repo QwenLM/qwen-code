@@ -1002,4 +1002,124 @@ describe('session-move-worktree hardening', () => {
     expect(result.worktreeOutcome).toBe('migrated');
     expect(existsSync(worktree.path)).toBe(false);
   });
+
+  it('keeps a detached cross-repo worktree when HEAD loses all refs to it', async () => {
+    const repoA = path.join(root, 'detached-only-repo');
+    const baseCommit = initRepo(repoA, 'detached-only-seed');
+    const worktree = await createWorktree(
+      repoA,
+      'detached-only-wt',
+      baseCommit,
+      true,
+    );
+    writeFileSync(path.join(repoA, 'amended.txt'), 'amended\n');
+    git(repoA, ['add', 'amended.txt']);
+    git(repoA, ['commit', '--amend', '-qm', 'amended main']);
+    const repoB = path.join(root, 'detached-only-target');
+    initRepo(repoB, 'detached-only-target-seed');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      '',
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'detached-only-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_kept_source');
+    expect(result.preservedWorktreePath).toBe(worktree.path);
+    expect(existsSync(worktree.path)).toBe(true);
+  });
+
+  it('preserves an ignored symlink named like a disposable entry', async () => {
+    const repoA = path.join(root, 'disposable-symlink-repo');
+    initRepo(repoA, 'disposable-symlink-seed');
+    writeFileSync(path.join(repoA, '.gitignore'), 'node_modules\n');
+    git(repoA, ['add', '.gitignore']);
+    git(repoA, ['commit', '-qm', 'ignore node_modules']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const sibling = path.join(root, 'disposable-symlink-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(
+      repoA,
+      'disposable-symlink-wt',
+      baseCommit,
+    );
+    const external = path.join(root, 'external-node-modules');
+    mkdirSync(external, { recursive: true });
+    symlinkSync(external, path.join(worktree.path, 'node_modules'));
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'disposable-symlink-wt' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    await expect(
+      worktreeHasWork(worktree.path, undefined, { waiveSymlinks: false }),
+    ).resolves.toBe(true);
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
+    expect(existsSync(path.join(worktree.path, 'node_modules'))).toBe(true);
+  });
+
+  it('treats equivalent boolean conversion configs as equal', async () => {
+    const repoA = path.join(root, 'conv-bool-repo');
+    const baseCommit = initRepo(repoA, 'conv-bool-seed');
+    const repoB = path.join(root, 'conv-bool-clone');
+    git(root, ['clone', repoA, repoB]);
+    git(repoA, ['config', 'core.autocrlf', 'true']);
+    git(repoB, ['config', 'core.autocrlf', 'yes']);
+    const worktree = await createWorktree(repoA, 'conv-bool-wt', baseCommit);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'conv-bool-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(
+      readFileSync(path.join(result.worktree!.path, 'README.md'), 'utf8'),
+    ).toContain('\r\n');
+  });
+
+  it('refuses migration when repo-local eol attributes differ', async () => {
+    const repoA = path.join(root, 'conv-attr-repo');
+    const baseCommit = initRepo(repoA, 'conv-attr-seed');
+    const repoB = path.join(root, 'conv-attr-clone');
+    git(root, ['clone', repoA, repoB]);
+    mkdirSync(path.join(repoA, '.git', 'info'), { recursive: true });
+    writeFileSync(
+      path.join(repoA, '.git', 'info', 'attributes'),
+      '*.md text eol=crlf\n',
+    );
+    const worktree = await createWorktree(repoA, 'conv-attr-wt', baseCommit);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'conv-attr-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
+    expect(existsSync(worktree.path)).toBe(true);
+  });
 });

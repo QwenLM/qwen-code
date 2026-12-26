@@ -104,7 +104,7 @@ export async function runWorktreeStatusNoExec(
   const result = await execFileAsync(
     'git',
     [...NO_EXEC_CONFIG, ...filterConfig, ...args],
-    { cwd, env, encoding: 'utf8', maxBuffer },
+    { cwd, env, encoding: 'utf8', maxBuffer, timeout: 30_000 },
   );
   return { stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }

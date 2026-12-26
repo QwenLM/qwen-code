@@ -346,17 +346,55 @@ async function hasActiveTrackedFilter(
 }
 
 async function getCheckoutConversionConfig(cwd: string): Promise<string> {
-  const read = async (key: string, fallback: string) => {
-    const raw = await runGitText(cwd, ['config', '--get', key]).catch(() => '');
-    const value = raw.trim().toLowerCase();
-    return value || fallback;
+  const readRaw = async (key: string) =>
+    (await runGitText(cwd, ['config', '--get', key]).catch(() => '')).trim();
+  const normalizeBool = (raw: string, fallback: 'true' | 'false') => {
+    const value = raw.toLowerCase();
+    if (!value) return fallback;
+    if (['true', 'yes', 'on', '1'].includes(value)) return 'true';
+    if (['false', 'no', 'off', '0'].includes(value)) return 'false';
+    return value;
   };
-  return Promise.all([
-    read('core.autocrlf', 'false'),
-    read('core.eol', 'native'),
-    read('core.safecrlf', 'false'),
-    read('core.symlinks', 'true'),
-  ]).then((values) => values.join('\0'));
+  const [autocrlfRaw, eolRaw, safecrlfRaw, symlinksRaw, attributesFileRaw] =
+    await Promise.all([
+      readRaw('core.autocrlf'),
+      readRaw('core.eol'),
+      readRaw('core.safecrlf'),
+      readRaw('core.symlinks'),
+      readRaw('core.attributesFile'),
+    ]);
+  const autocrlf =
+    autocrlfRaw.toLowerCase() === 'input'
+      ? 'input'
+      : normalizeBool(autocrlfRaw, 'false');
+  const safecrlf =
+    safecrlfRaw.toLowerCase() === 'warn'
+      ? 'warn'
+      : normalizeBool(safecrlfRaw, 'false');
+  const eol = eolRaw.toLowerCase() || 'native';
+  const symlinks = normalizeBool(symlinksRaw, 'true');
+  let infoAttributes = '';
+  try {
+    const infoPathRaw = (
+      await runGitText(cwd, ['rev-parse', '--git-path', 'info/attributes'])
+    ).replace(/\r?\n$/, '');
+    const infoPath = path.isAbsolute(infoPathRaw)
+      ? infoPathRaw
+      : path.resolve(cwd, infoPathRaw);
+    infoAttributes = (
+      await fs.promises.readFile(infoPath).catch(() => Buffer.alloc(0))
+    ).toString('base64');
+  } catch {
+    infoAttributes = 'unreadable';
+  }
+  return [
+    autocrlf,
+    eol,
+    safecrlf,
+    symlinks,
+    attributesFileRaw,
+    infoAttributes,
+  ].join('\0');
 }
 
 async function resolveGitCommonDirReal(dir: string): Promise<string | null> {
@@ -696,24 +734,12 @@ async function hasUnmergedWorktreeCommitsAtPath(
   worktreePath: string,
   expectedHead: string,
   branchToDelete?: string,
-  baseCommit?: string,
 ): Promise<boolean> {
   try {
     const head = (
       await runGitText(worktreePath, ['rev-parse', '--verify', 'HEAD'])
     ).trim();
     if (!head || head !== expectedHead) return true;
-    if (!branchToDelete && baseCommit) {
-      if (head === baseCommit) return false;
-      const count = (
-        await runGitText(worktreePath, [
-          'rev-list',
-          '--count',
-          `${baseCommit}..HEAD`,
-        ]).catch(() => '')
-      ).trim();
-      if (count === '0') return false;
-    }
     let excludedRef: string | undefined;
     if (branchToDelete) {
       const branchTip = (
@@ -1025,6 +1051,7 @@ async function hasUncarriedIgnoredEntriesUnderDeletedDirectories(
     ) {
       continue;
     }
+    if (await isSymlinkEntryAt(worktreePath, entry)) return true;
     if (isDisposableIgnoredEntry(entry, worktreeRoot)) continue;
     const segments = entry.split('/');
     let disposableAncestor = false;
@@ -1094,6 +1121,7 @@ async function hasWorkspaceGitIgnoredEntries(
     ) {
       continue;
     }
+    if (await isSymlinkEntryAt(worktreePath, entry)) return true;
     if (isDisposableIgnoredEntry(entry, worktreeRoot)) continue;
     if (
       await isCollapsedIgnoredDirOnlyDisposable(
@@ -2014,9 +2042,6 @@ export async function finalizeWorktreeSessionMove(params: {
           plan.sourceWorktreeReal,
           plan.headCommit,
           branchToDelete,
-          plan.sidecar.worktreeBase ||
-            plan.sidecar.originalHeadCommit ||
-            undefined,
         ),
         isLockedOrContainsWorktrees(plan.sourceWorktreeReal, plan.worktreeRoot),
         hasNestedTrackedDirGitEntry(plan.sourceWorktreeReal),
