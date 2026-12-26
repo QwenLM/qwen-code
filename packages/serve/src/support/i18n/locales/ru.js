@@ -18,6 +18,12 @@ function counted(one, few, many) {
 }
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Не удалось загрузить медиафайл. Запрос на генерацию видео не отправлен.',
+  'Video submission timed out.':
+    'Истекло время ожидания отправки запроса на генерацию видео.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Недопустимый ответ JSON. Проверьте базовый URL и протокол видео.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Исчерпана квота или баланс видеосервиса. Проверьте остаток и счета.',
   'Reopen this session to resume tracking.':
@@ -2521,6 +2527,8 @@ export default {
     'MCP-серверы, предоставленные расширением, нельзя добавить в избранное.',
   'User level': 'Уровень пользователя',
   'Project level': 'Уровень проекта',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Текст в буфере обмена превышает лимит в {{limit}} МиБ. Попробуйте вставить меньше текста.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'Вставка изображения из буфера обмена недоступна: не удалось загрузить нативный модуль буфера. Переустановите Qwen Code или используйте установку через npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

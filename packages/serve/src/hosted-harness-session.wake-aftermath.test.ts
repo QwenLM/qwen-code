@@ -117,6 +117,62 @@ describe('Hosted Harness no-tool session', () => {
     }
   });
 
+  it('keeps an owner that the Hooks of this load use again', async () => {
+    const inputId = await prewriteAutomationParkedWakeSession();
+    const key = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: SESSION_ID,
+    };
+    const managed = await openManagedSession({
+      runtimeBaseDir: state.root,
+      transcriptPath: '',
+      sessionId: SESSION_ID,
+      sessionKey: key,
+      cwd: state.root,
+      version: 'hosted-harness/1',
+      workerId: BOOT_ID,
+      activationLeaseDurationMs: 60_000,
+      journalStore: new LocalJsonlManagedSessionJournalStore({
+        runtimeBaseDir: state.root,
+        sessionId: SESSION_ID,
+        transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+      }),
+      resourceStore: LocalManagedSessionResourceStore.create({
+        runtimeBaseDir: state.root,
+        sessionKey: key,
+      }),
+    });
+    try {
+      const repair = mockRepairBroker();
+      const release = vi
+        .spyOn(HostedWorkspaceBroker.prototype, 'release')
+        .mockResolvedValue();
+      const id = `extensions-components-${'a'.repeat(64)}`;
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'runtimeSessionId',
+        'get',
+      ).mockReturnValue(id);
+      repair.unlatch();
+      const aftermath = await settleCrashedWakeTurnAftermath({
+        session: {
+          managed,
+          hooks: { broker: { runtimeSessionId: id } },
+          heldRuntimeTurns: new Set<string>(),
+        } as never,
+        sessionId: SESSION_ID,
+        cwd: state.root,
+        brokerOptions: { token: '', baseUrl: 'http://127.0.0.1:8080' } as never,
+        turnId: inputId,
+      });
+      expect(aftermath).toBe('settled');
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      await managed.close().catch(() => undefined);
+    }
+  });
+
   // H4e-b1: a wake Turn that died after a team call committed and before
   // its tool_result landed: the aftermath answers it from its record before
   // the Turn settles, so the next Turn's model is never told to retry it.
@@ -223,6 +279,10 @@ describe('Hosted Harness no-tool session', () => {
     // reads the decline deterministically, so the session must not wedge
     // in a permanent retry loop — the journal side settles anyway (lane
     // B audit round 1).
+    vi.spyOn(
+      HostedWorkspaceBroker.prototype,
+      'executionOwner',
+    ).mockResolvedValue(undefined);
     const inputId =
       await prewriteAutomationParkedWakeSession('run_shell_command');
     const key = {
@@ -265,7 +325,7 @@ describe('Hosted Harness no-tool session', () => {
         session,
         sessionId: SESSION_ID,
         cwd: state.root,
-        brokerOptions: { token: '', baseUrl: 'http://broker' } as never,
+        brokerOptions: { token: '', baseUrl: 'http://127.0.0.1:8080' } as never,
         turnId: inputId,
       });
       expect(aftermath).toBe('settled');

@@ -509,7 +509,7 @@ describe('extractCommentExcerpt rendered semantics', () => {
     ).toBe('VISIBLEMARK after');
   });
 
-  it('does not let details tags inside a leading summary affect block depth', () => {
+  it('matches the HTML parser for details tags inside a leading summary', () => {
     expect(
       extractCommentExcerpt(
         '<details>\n<summary>Fix `<details>` here</summary>\nSECRETHIDDEN\n</details>\n\nVISIBLEMARK request',
@@ -519,7 +519,12 @@ describe('extractCommentExcerpt rendered semantics', () => {
       extractCommentExcerpt(
         '<details>\n<summary>Fix `</details>` here</summary>\nSECRETHIDDEN\n</details>\n\nVISIBLEMARK request',
       ),
-    ).toBe('VISIBLEMARK request');
+    ).toBe('` here SECRETHIDDEN');
+    expect(
+      extractCommentExcerpt(
+        '<details><summary>A </details> B</summary>Hidden</details>',
+      ),
+    ).toBe('BHidden');
   });
 
   it('handles CRLF line endings like LF in HTML blocks and blank lines', () => {

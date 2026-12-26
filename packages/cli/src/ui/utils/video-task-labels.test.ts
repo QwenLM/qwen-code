@@ -7,7 +7,11 @@
 import { afterEach, expect, it } from 'vitest';
 import type { VideoTaskSnapshot } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import { setLanguageAsync, SUPPORTED_LANGUAGES, t } from '../../i18n/index.js';
-import { videoDiagnostic, videoTaskNotice } from './video-task-labels.js';
+import {
+  videoDiagnostic,
+  videoOperationLabel,
+  videoTaskNotice,
+} from './video-task-labels.js';
 
 const task: VideoTaskSnapshot = {
   taskId: 'vid_123',
@@ -41,8 +45,43 @@ it.each(SUPPORTED_LANGUAGES.filter(({ code }) => code !== 'en'))(
     expect(notice).toContain('/artifacts');
     expect(notice).not.toMatch(/Video task|Video file|Browse files|\{\{/);
     expect(t('Loading artifacts…')).not.toBe('Loading artifacts…');
+    const hint =
+      'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.';
+    expect(
+      videoDiagnostic(
+        'Media upload failed. No video generation request was sent.',
+      ),
+    ).not.toContain('Media upload failed');
+    for (const reason of [
+      'Video submission timed out.',
+      'Invalid JSON response. Check the Base URL and video protocol.',
+    ]) {
+      expect(videoDiagnostic(reason + ' ' + hint)).toBe(
+        t(reason) + ' ' + t(hint),
+      );
+      expect(t(reason)).not.toBe(reason);
+    }
+    expect(videoDiagnostic('provider text ' + hint)).toBe(
+      'provider text ' + t(hint),
+    );
   },
 );
+
+it('labels known video operations and preserves unknown operations', async () => {
+  await setLanguageAsync('zh');
+  expect(
+    ['text', 'frames', 'reference', 'edit', 'extend', 'other'].map(
+      videoOperationLabel,
+    ),
+  ).toEqual([
+    '文生视频',
+    '首尾帧生视频',
+    '参考生视频',
+    '视频编辑',
+    '视频续写',
+    'other',
+  ]);
+});
 
 it('keeps unregistered paths private and translates partial delivery details', async () => {
   await setLanguageAsync('zh');

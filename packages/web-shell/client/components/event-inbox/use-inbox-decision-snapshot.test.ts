@@ -182,6 +182,30 @@ describe('useInboxDecisionSnapshot', () => {
     expect(original.result.current.cases).toEqual([item('a')]);
   });
 
+  it('reports a failed initial load and retries when a subscriber joins', async () => {
+    const { client, listInboxCases } = setup();
+    listInboxCases
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [item('a'), item('b')] });
+    const useSnapshot = () => useInboxDecisionSnapshot(client, 'scope');
+    const sidebar = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(sidebar.result.current).toMatchObject({
+      ...unavailable,
+      reason: 'failed',
+    });
+
+    const panel = renderHook(useSnapshot);
+    await act(async () => {});
+    expect(listInboxCases).toHaveBeenCalledTimes(2);
+    expect(sidebar.result.current).toMatchObject({
+      available: true,
+      cases: [item('a'), item('b')],
+    });
+    expect(sidebar.result.current.reason).toBeUndefined();
+    expect(panel.result.current).toBe(sidebar.result.current);
+  });
+
   it('ignores superseded pages even when the transport ignores cancellation', async () => {
     const { client, listInboxCases } = setup();
     const stale = Promise.withResolvers<DaemonInboxCasePage>();

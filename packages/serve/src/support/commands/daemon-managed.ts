@@ -36,6 +36,7 @@ import {
 } from '../../managed-local-storage-doctor.js';
 import { readManagedLocalStateFile } from '../../managed-local-state.js';
 import {
+  assertWorkerGatewaySpawnPortsAvailable,
   MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS,
   resolveManagedLocalWorkerGatewayConfig,
   validateManagedLocalWorkerGatewayUrl,
@@ -458,6 +459,13 @@ export async function prepareManagedStartChildEnv(
   });
 }
 
+/** `qwen serve --managed` refuses Bun, too, but only after it has started. */
+function managedRuntimeError(): string | undefined {
+  return 'bun' in process.versions
+    ? '--managed requires Node.js; it is not supported on Bun or in the single-file executable.'
+    : undefined;
+}
+
 export function validateManagedStartOptions(
   argv: ManagedStartOptionInput,
   env: Readonly<NodeJS.ProcessEnv> = process.env,
@@ -490,6 +498,8 @@ export function validateManagedStartOptions(
     }
     return { managed: false };
   }
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if ('error' in dbCheck) {
     return dbCheck;
   }
@@ -814,6 +824,8 @@ export function buildManagedLocalRestartPlan(
   baseEnv: NodeJS.ProcessEnv,
   cwd: string = process.cwd(),
 ): ManagedRestartPlanResult {
+  const runtimeError = managedRuntimeError();
+  if (runtimeError) return { error: runtimeError };
   if (options.web === false) {
     return {
       error:
@@ -933,17 +945,10 @@ export function buildManagedLocalRestartPlan(
       workerGatewayCwd,
     );
     if (workerGatewayConfig.mode === 'spawn') {
-      for (const [label, port] of [
-        ['publicPort', workerGatewayConfig.publicPort],
-        ['providerPort', workerGatewayConfig.providerPort],
-        ['proxyPort', workerGatewayConfig.proxyPort],
-      ] as const) {
-        if (port === record.port) {
-          return {
-            error: `Worker gateway ${label} (${port}) conflicts with daemon port ${record.port}.`,
-          };
-        }
-      }
+      assertWorkerGatewaySpawnPortsAvailable(
+        workerGatewayConfig,
+        new Map([[record.port, 'daemon port']]),
+      );
     }
   } catch (error) {
     return {
@@ -1090,18 +1095,10 @@ export async function validateManagedLocalRestartDatabase(
           [record.port, 'daemon port'],
           [persistedState.javaPort, 'Java control plane port'],
         ]);
-        for (const [label, port] of [
-          ['publicPort', workerGatewayConfig.publicPort],
-          ['providerPort', workerGatewayConfig.providerPort],
-          ['proxyPort', workerGatewayConfig.proxyPort],
-        ] as const) {
-          const conflict = reservedPorts.get(port);
-          if (conflict) {
-            throw new Error(
-              `Worker gateway ${label} (${port}) conflicts with ${conflict} ${port}.`,
-            );
-          }
-        }
+        assertWorkerGatewaySpawnPortsAvailable(
+          workerGatewayConfig,
+          reservedPorts,
+        );
       }
     }
   }

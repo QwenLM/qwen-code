@@ -220,6 +220,8 @@ daemon 自身。页面的防嵌入策略可能要求使用外部打开。远程�
 卡片动作会标为 Preview，因为宿主可能自行渲染其内容；未提供回调时，这类产物
 在默认面板只有元信息，卡片保持 Open。
 
+`getSessionSourceOpener({ parentSessionId, locator })` 用于「来源」面板中的外部会话和超出锁定工作区的本地会话。Web Shell 在渲染和点击时都会调用它。宿主根据当前用户权限同步返回打开函数，无权限或尚未确认权限时返回 `undefined`。请将实际导航放在返回的函数里。未提供打开函数时，面板只展示会话信息。普通本地会话沿用 Web Shell 的会话导航。远程会话通过浏览器已连接的 daemon 打开，在锁定工作区或未提供远程连接能力时仅展示。
+
 `filterArtifact(artifact, { turnId, sourceSessionId })` 返回是否展示消息末尾的
 产物卡片。过滤先于折叠数量计算，并应用于主会话、分屏和嵌套会话。
 它不删除产物记录、不改变会话产物同步结果，也不隐藏文件变更卡片。
@@ -1323,8 +1325,9 @@ const modelPicker: WebShellModelPickerOptions = {
 
 将上面的 `modelPicker` 传给 `WebShell` 或 `WebShellWithProviders`。示例模型和
 `0.5×` 为虚构展示数据。打开选择器时直接展示模型列表。列表去重后超过 8 行
-（含不可用模型）时在顶部显示搜索框。搜索框（及移动端的底部思考强度滑块）保持固定，
-宿主头部位于滚动列表最前面。`currentModelId` 始终来自所属输入框实际选中的模型。
+（含不可用模型）时在顶部显示搜索框。桌面浮层将宿主头部固定在最顶部（搜索框上方），
+底部面板将搜索框（及底部思考强度滑块）保持固定，宿主头部放在滚动列表最前面。
+`currentModelId` 始终来自所属输入框实际选中的模型。
 
 桌面端若同时配置了 `mountItemDetails`，行级上下文 `WebShellModelPickerItemContext` 会携带
 `hoverCardManaged: true`，宿主可在 `displayContentByModelId` 中跳过旧版自建桌面 hover 卡片，
