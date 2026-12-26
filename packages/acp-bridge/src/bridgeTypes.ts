@@ -3820,6 +3820,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    */
   getWorkspaceRuntimeLifecycleSnapshot?(): BridgeWorkspaceRuntimeLifecycleSnapshot;
 
+  /** Live OS PID of the workspace-control ACP child, when running. */
+  getWorkspaceControlPid?(): number | undefined;
+
   getRuntimeStopSnapshot?(): BridgeRuntimeStopSnapshot;
   /** Captured cleanup completion; may outlive a failed stop response. */
   getRuntimeStopCompletion?(): Promise<BridgeRuntimeStopResult> | undefined;

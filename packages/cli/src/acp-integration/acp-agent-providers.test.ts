@@ -38,6 +38,8 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
+import { SettingsWatcher } from '../config/settingsWatcher.js';
+import { ndJsonStream } from '@qwen-code/acp-bridge/ndJsonStream';
 import { AcpWorkspaceSessionCache } from './workspace/workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -1675,5 +1677,70 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('standbyOnlyLightweightBootstrap: lenientToolWarmup, deferred watchers, lazy SkillManager', async () => {
+    const spy = vi.spyOn(SettingsWatcher.prototype, 'startWatching');
+    spy.mockImplementation(() => {});
+    const fns: Array<() => unknown> = [];
+    const w = {
+      addChangeListener: (f: () => unknown) => (fns.push(f), () => {}),
+      stopWatching: vi.fn(),
+    } as unknown as SettingsWatcher;
+    const onPostInit = vi.fn(() => w);
+    let mgr: unknown = null;
+    const ensure = vi.fn(
+      async () => (mgr = { parseSkillContent: vi.fn(), refreshCache: vi.fn() }),
+    );
+    const cfg = {
+      ...mockConfig,
+      getSkillManager: () => mgr,
+      ensureSkillManagerInitialized: ensure,
+    };
+    setMockConfig(cfg as unknown as Config);
+    const done = runAcpAgent(mockConfig, makeSessionSettings(), mockArgv, {
+      standbyOnlyLightweightBootstrap: true,
+      onPostInitialize: onPostInit,
+    });
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const conn = { closed: mockConnectionState.promise };
+      const agent = capturedAgentFactory!(conn) as AgentLike & {
+        applyHooksReloadToKnownConfigs: () => Promise<void>;
+      };
+      expect(spy).not.toHaveBeenCalled();
+      expect(onPostInit).not.toHaveBeenCalled();
+      const opts = { skipSkillManager: true, lenientToolWarmup: true };
+      expect(mockConfig.initialize).toHaveBeenCalledWith(
+        expect.objectContaining(opts),
+      );
+      const reload = vi.spyOn(agent, 'applyHooksReloadToKnownConfigs');
+      reload.mockResolvedValue(undefined);
+      const obs = vi
+        .mocked(ndJsonStream)
+        .mock.calls.at(-1)?.[2]?.onMessageObserved;
+      const rx = { jsonrpc: '2.0' as const, id: 1, method: 'initialize' };
+      const tx = { jsonrpc: '2.0' as const, id: 1, result: {} };
+      obs?.({ direction: 'received', bytes: 1, message: rx });
+      obs?.({ direction: 'sent', bytes: 1, message: tx });
+      await fns[0]!();
+      const ops = [
+        ['setEnabled', { slug: 'm', enabled: false }],
+        ['install', { id: 'x', slug: 'x', name: 'X', sourceUrl: 'http://b' }],
+        ['delete', { slug: 'm' }],
+      ] as const;
+      for (const [m, skill] of ops) {
+        mgr = null;
+        const call = agent.extMethod(`qwen/skills/${m}`, { skill });
+        await expect(call).rejects.not.toThrow(/not initialized/i);
+      }
+      expect(onPostInit).toHaveBeenCalledTimes(1);
+      expect(reload.mock.calls).toEqual([[true]]);
+      expect(ensure).toHaveBeenCalledTimes(3);
+    } finally {
+      spy.mockRestore();
+      mockConnectionState.resolve();
+      await done;
+    }
   });
 });

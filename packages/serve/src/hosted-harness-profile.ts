@@ -152,6 +152,15 @@ export function validateHostedHarnessProfile(
     );
   }
   if (
+    opts.standbyOnly === true ||
+    opts.standbyPoolSize !== undefined ||
+    opts.standbyReplenish !== undefined
+  ) {
+    throw new Error(
+      '--profile hosted-harness does not support standby mode options.',
+    );
+  }
+  if (
     opts.managedRuntimeBrokerUrl !== undefined ||
     opts.managedRuntimeBrokerToken !== undefined
   ) {

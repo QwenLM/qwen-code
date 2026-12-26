@@ -378,3 +378,54 @@ describe('execution environment ownership', () => {
     });
   });
 });
+
+describe('Config lightweight skill bootstrap and lazy ensureSkillManagerInitialized', () => {
+  it('requires lenientToolWarmup when skipSkillManager is set, guards executionEnvironment, and deduplicates lazy init', async () => {
+    const baseInit = {
+      skipLlmInitialization: true,
+      skipFileWatching: true,
+      skipMcpDiscovery: true,
+      disableBundledGeneratedUi: true,
+      skipSkillManager: true,
+    };
+    const strict = new Config({ ...params, interactive: false });
+    await expect(strict.initialize(baseInit)).rejects.toThrow(
+      'SkillManager not available',
+    );
+    await strict.shutdown(shutdownOptions);
+
+    const execEnv = { dispose: vi.fn().mockResolvedValue(undefined) };
+    const remote = new Config({
+      ...params,
+      executionEnvironment: execEnv as unknown as ExecutionEnvironment,
+    });
+    expect(await remote.ensureSkillManagerInitialized()).toBeNull();
+    expect(remote.getSkillManager()).toBeNull();
+    await remote.shutdown(shutdownOptions);
+
+    const acquireSkillWatcher = vi.fn(() => undefined);
+    const cache = {
+      acquireSkillWatcher,
+      getExtensionSnapshot: () => undefined,
+      setExtensionSnapshot: () => {},
+    } as unknown as NonNullable<
+      Parameters<Config['initialize']>[0]
+    >['workspaceSessionCache'];
+    const local = new Config({ ...params, interactive: false });
+    await local.initialize({
+      ...baseInit,
+      lenientToolWarmup: true,
+      workspaceSessionCache: cache,
+    });
+    expect(local.getSkillManager()).toBeNull();
+    const [m1, m2] = await Promise.all([
+      local.ensureSkillManagerInitialized(),
+      local.ensureSkillManagerInitialized(),
+    ]);
+    expect(m1).not.toBeNull();
+    expect(m1).toBe(m2);
+    expect(local.getSkillManager()).toBe(m1);
+    expect(acquireSkillWatcher).toHaveBeenCalled();
+    await local.shutdown(shutdownOptions);
+  });
+});

@@ -75,6 +75,9 @@ async function runServe(argv: readonly string[]): Promise<void> {
           ...args,
           openaiLoggingDir: args['openai-logging-dir'],
           experimentalPairedEngines: args['experimental-paired-engines'],
+          standbyOnly: args['standby-only'],
+          standbyPoolSize: args['standby-pool-size'],
+          standbyReplenish: args['standby-replenish'],
         }),
       );
       return serveCommand.handler(args);

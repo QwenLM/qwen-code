@@ -5,7 +5,10 @@
  */
 
 import { timingSafeEqual } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
+import stripJsonComments from 'strip-json-comments';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -15,11 +18,20 @@ import {
   ACP_STANDBY_BOUND_MARKER,
   ACP_STANDBY_MAX_CONTROL_LINE_BYTES,
   ACP_STANDBY_READY_MARKER,
+  isProtectedStandbyEnvKey,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
+import {
+  getGlobalQwenDirLite,
+  getSystemDefaultsPath,
+  getSystemSettingsPath,
+} from '@qwen-code/settings/config/storage-paths-lite.js';
 import { resetAcpStartupProfilerForStandbyClaim } from '../utils/acp-startup-profiler.js';
 
+const STANDBY_PRECONNECT_STALE_MS = 55_000;
+
 export interface AcpStandbyBindResult {
+  readonly standbyOnlyLightweightBootstrap?: true;
   readonly privateParentCapability?: string;
   readonly conversationsRuntime: boolean;
   readonly externalToolGuard?: typeof EXTERNAL_TOOL_GUARD_REQUIRED_VALUE;
@@ -34,6 +46,11 @@ export interface AcpStandbyHandoffDeps {
   readonly stderr?: Writable;
   readonly pid?: number;
   readonly preloadModules?: () => Promise<void>;
+  readonly preconnectOrigin?: (
+    baseUrl: string,
+    proxyUrl?: string,
+  ) => Promise<boolean>;
+  readonly now?: () => number;
   readonly chdir?: (cwd: string) => void;
   readonly exit?: (code: number) => never;
   readonly onSignal?: (
@@ -52,11 +69,260 @@ function tokensMatchConstantTime(expected: string, actual: string): boolean {
   return timingSafeEqual(expectedBuf, actualBuf);
 }
 
-function defaultPreloadModules(): Promise<void> {
-  return Promise.all([
+async function defaultPreloadModules(): Promise<void> {
+  await Promise.all([
     import('../core/initializer.js'),
     import('./acpAgent.js'),
-  ]).then(() => undefined);
+    import('@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js').then(
+      (mod) => mod.preloadRuntimeFetchModule(),
+    ),
+    import('@qwen-code/qwen-code-core/core/openaiContentGenerator/index.js'),
+    import('@qwen-code/qwen-code-core/core/loggingContentGenerator/index.js'),
+    import('../ui/themes/theme-manager.js'),
+    import('@qwen-code/qwen-code-core/utils/ripgrepUtils.js')
+      .then((mod) => mod.canUseRipgrep(true))
+      .catch(() => undefined),
+  ]);
+}
+
+async function defaultPreconnectOrigin(
+  baseUrl: string,
+  proxyUrl?: string,
+): Promise<boolean> {
+  try {
+    const [fetchMod, proxyMod] = await Promise.all([
+      import('@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js'),
+      import('@qwen-code/qwen-code-core/utils/proxyUtils.js'),
+    ]);
+    let normalizedProxy: string | undefined;
+    if (proxyUrl) {
+      try {
+        normalizedProxy = proxyMod.normalizeProxyUrl(proxyUrl);
+      } catch {
+        // Unsupported/SOCKS proxy syntax — skip preconnect rather than failing bind.
+        return false;
+      }
+    }
+    return await fetchMod.preconnectRuntimeOrigin(baseUrl, normalizedProxy);
+  } catch {
+    return false;
+  }
+}
+
+function parseProxyFromArgv(argv: readonly string[]): string | undefined {
+  let proxy: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') break;
+    if (arg.startsWith('--proxy=')) {
+      const value = arg.slice('--proxy='.length).trim();
+      proxy = value.length > 0 ? value : undefined;
+    } else if (arg === '--proxy') {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        const value = next.trim();
+        proxy = value.length > 0 ? value : undefined;
+        i++;
+      }
+    }
+  }
+  return proxy;
+}
+
+type ProxySettingLookup =
+  | { readonly found: false }
+  | {
+      readonly found: true;
+      readonly value: string | undefined;
+      readonly invalid?: true;
+    };
+
+function expandProxyEnvVars(
+  raw: string,
+  env: Readonly<NodeJS.ProcessEnv>,
+): { readonly value: string; readonly unresolved: boolean } {
+  let unresolved = false;
+  const value = raw.replace(
+    /\$(?:(\w+)|\{([^}]+)\})/g,
+    (match, varName1: string | undefined, varName2: string | undefined) => {
+      const varName = varName1 || varName2;
+      if (!varName) {
+        unresolved = true;
+        return match;
+      }
+      const resolved = env[varName];
+      if (typeof resolved === 'string') {
+        return resolved;
+      }
+      unresolved = true;
+      return match;
+    },
+  );
+  return { value, unresolved };
+}
+
+function isValidPreconnectProxy(proxy: string): boolean {
+  if (/^socks[a-z0-9]*:\/\//i.test(proxy)) return false;
+  const candidate = /^https?:\/\//i.test(proxy) ? proxy : `http://${proxy}`;
+  try {
+    const parsed = new URL(candidate);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readProxySettingFromFile(
+  filePath: string,
+  env: Readonly<NodeJS.ProcessEnv>,
+): ProxySettingLookup {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed: unknown = JSON.parse(
+      stripJsonComments(raw.replace(/^\uFEFF/, '')),
+    );
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.prototype.hasOwnProperty.call(parsed, 'proxy')
+    ) {
+      const proxy = (parsed as Record<string, unknown>)['proxy'];
+      if (typeof proxy === 'string') {
+        const expanded = expandProxyEnvVars(proxy, env);
+        if (expanded.unresolved) {
+          return { found: true, value: undefined, invalid: true };
+        }
+        const trimmed = expanded.value.trim();
+        if (trimmed.length === 0) {
+          return { found: true, value: undefined };
+        }
+        if (!isValidPreconnectProxy(trimmed)) {
+          return { found: true, value: undefined, invalid: true };
+        }
+        return { found: true, value: trimmed };
+      }
+      if (proxy === null) {
+        return { found: true, value: undefined };
+      }
+      return { found: true, value: undefined, invalid: true };
+    }
+  } catch {
+    // Missing, unreadable, or malformed settings file — ignore for best-effort preconnect.
+  }
+  return { found: false };
+}
+
+function readProxyFromSettings(env: Readonly<NodeJS.ProcessEnv>): {
+  readonly value: string | undefined;
+  readonly invalid?: true;
+} {
+  // Only operator-controlled scopes in loadSettings precedence order
+  // (System > User > SystemDefaults). Never read <workspaceCwd>/.qwen/settings.json
+  // before folder-trust evaluation.
+  const candidates: string[] = [];
+  try {
+    candidates.push(getSystemSettingsPath(env));
+  } catch {
+    // Ignore malformed environment values.
+  }
+  try {
+    candidates.push(path.join(getGlobalQwenDirLite(env), 'settings.json'));
+  } catch {
+    // Ignore malformed environment values.
+  }
+  try {
+    candidates.push(getSystemDefaultsPath(env));
+  } catch {
+    // Ignore malformed environment values.
+  }
+  for (const filePath of candidates) {
+    const lookup = readProxySettingFromFile(filePath, env);
+    if (lookup.found) {
+      return lookup.invalid
+        ? { value: undefined, invalid: true }
+        : { value: lookup.value };
+    }
+  }
+  return { value: undefined };
+}
+
+function resolveStandbyPreconnectTarget(
+  env: Readonly<NodeJS.ProcessEnv>,
+  argv: readonly string[],
+): { baseUrl: string; proxyUrl?: string } | undefined {
+  if (env['QWEN_CODE_DISABLE_PRECONNECT'] === '1') {
+    return undefined;
+  }
+  const baseUrl =
+    env['OPENAI_BASE_URL']?.trim() || env['DASHSCOPE_BASE_URL']?.trim();
+  if (!baseUrl) return undefined;
+  try {
+    const { protocol } = new URL(baseUrl);
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  const cliProxy = parseProxyFromArgv(argv);
+  let proxyUrl: string | undefined;
+  if (cliProxy) {
+    proxyUrl = cliProxy;
+  } else {
+    const settingsProxy = readProxyFromSettings(env);
+    if (settingsProxy.invalid) {
+      return undefined;
+    }
+    proxyUrl =
+      settingsProxy.value ||
+      env['HTTPS_PROXY']?.trim() ||
+      env['https_proxy']?.trim() ||
+      env['HTTP_PROXY']?.trim() ||
+      env['http_proxy']?.trim() ||
+      undefined;
+  }
+  if (proxyUrl && !isValidPreconnectProxy(proxyUrl)) {
+    return undefined;
+  }
+  return { baseUrl, ...(proxyUrl ? { proxyUrl } : {}) };
+}
+
+function getPreconnectKey(
+  target: { baseUrl: string; proxyUrl?: string },
+  env: Readonly<NodeJS.ProcessEnv>,
+): string {
+  const qwenTlsInsecure = env['QWEN_TLS_INSECURE']?.trim() ?? '';
+  const tlsInsecure =
+    /^(1|true|yes|on)$/i.test(qwenTlsInsecure) ||
+    env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0'
+      ? '1'
+      : '0';
+  return `${target.baseUrl}\0${target.proxyUrl ?? ''}\0${tlsInsecure}`;
+}
+
+function applyStandbyEnvOverrides(
+  env: NodeJS.ProcessEnv,
+  rawOverrides: unknown,
+): void {
+  if (
+    typeof rawOverrides !== 'object' ||
+    rawOverrides === null ||
+    Array.isArray(rawOverrides)
+  ) {
+    return;
+  }
+  for (const [key, value] of Object.entries(rawOverrides)) {
+    if (isProtectedStandbyEnvKey(key)) continue;
+    if (value === null) {
+      delete env[key];
+    } else if (typeof value === 'string') {
+      env[key] = value;
+    }
+  }
 }
 
 function defaultRegisterSignal(
@@ -183,6 +449,8 @@ export async function maybeAwaitAcpStandbyBind(
   const stdout = deps.stdout ?? process.stdout;
   const pid = deps.pid ?? process.pid;
   const preloadModules = deps.preloadModules ?? defaultPreloadModules;
+  const preconnectOrigin = deps.preconnectOrigin ?? defaultPreconnectOrigin;
+  const now = deps.now ?? Date.now;
   const chdir = deps.chdir ?? ((cwd: string) => process.chdir(cwd));
   const exit = deps.exit ?? ((code: number) => process.exit(code));
   const onSignal = deps.onSignal ?? defaultRegisterSignal;
@@ -213,6 +481,18 @@ export async function maybeAwaitAcpStandbyBind(
   }
 
   writeLine(stdout, { [ACP_STANDBY_READY_MARKER]: 1, pid });
+
+  let lastPreconnectAt: number | undefined;
+  let lastPreconnectKey: string | undefined;
+  const parkPreconnectTarget = resolveStandbyPreconnectTarget(env, argv);
+  if (parkPreconnectTarget) {
+    lastPreconnectAt = now();
+    lastPreconnectKey = getPreconnectKey(parkPreconnectTarget, env);
+    void preconnectOrigin(
+      parkPreconnectTarget.baseUrl,
+      parkPreconnectTarget.proxyUrl,
+    ).catch(() => false);
+  }
 
   const frame = await readStandbyBindLine(
     stdin,
@@ -281,6 +561,22 @@ export async function maybeAwaitAcpStandbyBind(
     return exit(1);
   }
 
+  applyStandbyEnvOverrides(env, record['envOverrides']);
+  const bindPreconnectTarget = resolveStandbyPreconnectTarget(env, argv);
+  if (bindPreconnectTarget) {
+    const bindPreconnectKey = getPreconnectKey(bindPreconnectTarget, env);
+    const stale =
+      lastPreconnectAt === undefined ||
+      now() - lastPreconnectAt > STANDBY_PRECONNECT_STALE_MS ||
+      bindPreconnectKey !== lastPreconnectKey;
+    if (stale) {
+      void preconnectOrigin(
+        bindPreconnectTarget.baseUrl,
+        bindPreconnectTarget.proxyUrl,
+      ).catch(() => false);
+    }
+  }
+
   detachSignals();
   resetProfiler();
   writeLine(stdout, { [ACP_STANDBY_BOUND_MARKER]: 1 });
@@ -300,8 +596,13 @@ export async function maybeAwaitAcpStandbyBind(
     EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
+  const standbyOnlyLightweightBootstrap =
+    record['standbyOnlyLightweightBootstrap'] === true;
 
   return {
+    ...(standbyOnlyLightweightBootstrap
+      ? { standbyOnlyLightweightBootstrap: true as const }
+      : {}),
     ...(privateParentCapability !== undefined
       ? { privateParentCapability }
       : {}),

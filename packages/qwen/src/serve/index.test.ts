@@ -129,6 +129,9 @@ describe('qwen serve', () => {
     ['--experimental-lsp', []],
     ['--restore-ask-user-question', []],
     ['--openai-logging-dir', ['logs']],
+    ['--standby-only', []],
+    ['--standby-pool-size', ['1']],
+    ['--standby-replenish', ['idle']],
   ])('refuses %s on both paths', async (flag, value) => {
     await expect(serve(flag, ...value)).rejects.toMatchObject({ code: 1 });
     expect(mocks.tryRunServeFastPath).not.toHaveBeenCalled();

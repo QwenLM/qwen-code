@@ -97,6 +97,9 @@ describe('Hosted Harness profile', () => {
       experimentalPairedEngines: true,
       error: 'does not pair execution engines',
     },
+    { standbyOnly: true, error: 'standby mode options' },
+    { standbyPoolSize: 1, error: 'standby mode options' },
+    { standbyReplenish: 'idle' as const, error: 'standby mode options' },
     {
       managedRuntimeBrokerUrl: 'http://127.0.0.1:8080',
       error: 'both URL and token',

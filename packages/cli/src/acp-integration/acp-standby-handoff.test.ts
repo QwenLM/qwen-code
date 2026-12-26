@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -126,6 +129,80 @@ describe('maybeAwaitAcpStandbyBind', () => {
     // Leftover bytes after the bind newline must remain intact on stdin.
     const remaining = stdin.read() as Buffer | null;
     expect(remaining?.toString('utf8')).toBe(trailingRpc);
+  });
+
+  const bindWithPreconnect = (
+    env: NodeJS.ProcessEnv,
+    stdin: PassThrough,
+    argv = ['node', 'cli', '--acp'],
+    now = () => 1_000,
+  ) => {
+    const calls: Array<{ baseUrl: string; proxyUrl?: string }> = [];
+    const done = maybeAwaitAcpStandbyBind({
+      env,
+      argv,
+      stdin,
+      stdout: new PassThrough(),
+      pid: 5151,
+      preloadModules: async () => {},
+      preconnectOrigin: async (baseUrl, proxyUrl) => (
+        calls.push({ baseUrl, proxyUrl }),
+        true
+      ),
+      now,
+      chdir: () => {},
+      resetProfiler: () => {},
+      onSignal: () => () => {},
+      exit: (code) => {
+        throw new ExitSent(code);
+      },
+    });
+    return { done, calls };
+  };
+
+  it('applies non-protected envOverrides (including deletions), blocks LD_/DYLD_ prefixes, and refreshes TLS preconnect on flag flip', async () => {
+    const [token, url, stdin] = [
+      'e'.repeat(64),
+      'https://api.example.invalid/v1',
+      new PassThrough(),
+    ];
+    const proxy = 'http://proxy.example.invalid:8080';
+    const env: NodeJS.ProcessEnv = {
+      [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+      OPENAI_BASE_URL: url,
+      HTTPS_PROXY: proxy,
+      STALE_VAR_TO_DELETE: 'old-value',
+    };
+    const { done, calls } = bindWithPreconnect(env, stdin);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(calls).toEqual([{ baseUrl: url, proxyUrl: proxy }]);
+    const blocked = [
+      ...'QWEN_SERVER_TOKEN QWEN_DAEMON_TOKEN NODE_OPTIONS LD_PRELOAD LD_AUDIT DYLD_FORCE_FLAT_NAMESPACE NODE_EXTRA_CA_CERTS PRIVATE_SECRET'.split(
+        ' ',
+      ),
+      PRIVATE_ACP_STANDBY_TOKEN_ENV,
+    ];
+    const frame = {
+      [ACP_STANDBY_BIND_MARKER]: 1,
+      token,
+      cwd: '/workspace/bound',
+      standbyOnlyLightweightBootstrap: true,
+      envOverrides: {
+        CUSTOM_WORKSPACE_VAR: 'hello',
+        STALE_VAR_TO_DELETE: null,
+        QWEN_TLS_INSECURE: '1',
+        ...Object.fromEntries(blocked.map((k) => [k, 'blocked'])),
+      },
+    };
+    stdin.write(`${JSON.stringify(frame)}\n`);
+    expect(await done).toEqual({
+      standbyOnlyLightweightBootstrap: true,
+      conversationsRuntime: false,
+    });
+    expect(env['CUSTOM_WORKSPACE_VAR']).toBe('hello');
+    expect(env['STALE_VAR_TO_DELETE']).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    for (const k of blocked) expect(env[k]).toBeUndefined();
   });
 
   it('exits 0 cleanly on stdin EOF or SIGTERM while parked', async () => {
@@ -323,5 +400,56 @@ describe('maybeAwaitAcpStandbyBind', () => {
       }),
     ).rejects.toMatchObject({ code: 1 });
     expect(chunks.join('')).toContain('cannot import acpAgent');
+  });
+
+  it('ignores untrusted workspace proxy, honors empty system override, expands ${VAR}, and skips unresolved proxy', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sb-proxy-'));
+    try {
+      const j = (...p: string[]) => path.join(tmp, ...p);
+      const [home, wsDir, sys] = [j('home'), j('ws'), j('s.json')];
+      fs.mkdirSync(home, { recursive: true });
+      fs.mkdirSync(j('ws', '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        j('home', 'settings.json'),
+        '{"proxy":"http://user.invalid:8080"}',
+      );
+      fs.writeFileSync(
+        j('ws', '.qwen', 'settings.json'),
+        '{"proxy":"http://ws.invalid:8080"}',
+      );
+      const url = 'https://api.example.invalid/v1';
+      const base = ['node', 'cli', '--acp'];
+      const run = async (extra: NodeJS.ProcessEnv, argv = base) => {
+        const [token, stdin] = ['h'.repeat(64), new PassThrough()];
+        const f = { [ACP_STANDBY_BIND_MARKER]: 1, token, cwd: wsDir };
+        stdin.write(`${JSON.stringify(f)}\n`);
+        const env: NodeJS.ProcessEnv = {
+          [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+          OPENAI_BASE_URL: url,
+          HTTPS_PROXY: 'http://env.invalid:8080',
+          QWEN_HOME: home,
+          QWEN_CODE_SYSTEM_SETTINGS_PATH: sys,
+          QWEN_CODE_SYSTEM_DEFAULTS_PATH: j('d.json'),
+          ...extra,
+        };
+        const { done, calls } = bindWithPreconnect(env, stdin, argv);
+        return (await done, calls);
+      };
+      const p = (proxyUrl?: string) => [{ baseUrl: url, proxyUrl }];
+      expect(await run({ QWEN_CODE_DISABLE_PRECONNECT: '1' })).toEqual([]);
+      const cli = await run({}, [...base, '--proxy=http://cli.invalid:3128']);
+      expect(cli).toEqual(p('http://cli.invalid:3128'));
+      expect(await run({})).toEqual(p('http://user.invalid:8080'));
+      fs.writeFileSync(sys, '{"proxy":""}');
+      expect(await run({ HTTPS_PROXY: '' })).toEqual(p(undefined));
+      fs.writeFileSync(sys, '{"proxy":"${MY_PROXY}"}');
+      const exp = await run({ MY_PROXY: 'http://exp.invalid:8080' });
+      expect(exp).toEqual(p('http://exp.invalid:8080'));
+      expect(await run({})).toEqual([]);
+      fs.writeFileSync(sys, '{"proxy":123}');
+      expect(await run({})).toEqual([]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -495,6 +495,8 @@ export async function main() {
   const updateCompleteExitCode = resolveUpdateCompleteExitCode();
 
   const standbyBind = await maybeAwaitAcpStandbyBind();
+  const lightweightStandbyBootstrap =
+    standbyBind?.standbyOnlyLightweightBootstrap === true;
   if (standbyBind) {
     privateAcpParentCapability = standbyBind.privateParentCapability;
     conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
@@ -629,7 +631,12 @@ export async function main() {
     process.env[ENV_CORRUPTED_PATH] = settings.corruptedPath;
     process.env[ENV_WAS_RECOVERED] = settings.wasRecovered ? '1' : '0';
   }
-  if (!executionSandboxSettings) await cleanupCheckpoints();
+  if (
+    !executionSandboxSettings &&
+    !(isAcpMode && lightweightStandbyBootstrap)
+  ) {
+    await cleanupCheckpoints();
+  }
   // Performance checkpoint
   profileCheckpoint('after_load_settings');
 
@@ -1148,10 +1155,11 @@ export async function main() {
   }
 
   {
-    // Start settings file watcher (skip in bare mode)
-    const settingsWatcher = isBareMode(argv.bare)
-      ? undefined
-      : new SettingsWatcher(settings);
+    // Start settings file watcher (skip in bare mode and standby-only lightweight ACP boot)
+    const settingsWatcher =
+      isBareMode(argv.bare) || (isAcpMode && lightweightStandbyBootstrap)
+        ? undefined
+        : new SettingsWatcher(settings);
     settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
@@ -1221,17 +1229,21 @@ export async function main() {
 
     // Subscribe the running Config to settings changes so MCP servers
     // reconnect / disconnect / restart without a session restart (#3696,
-    // sub-task 3). Skipped in bare mode (no watcher).
-    if (settingsWatcher && !config.getShellExecutionSandbox?.()) {
+    // sub-task 3). Skipped in bare mode (no watcher) and deferred until after
+    // ACP `initialize` in standby-only lightweight ACP boot.
+    const attachSettingsWatcherHotReload = (watcher: SettingsWatcher) => {
+      if (config.getShellExecutionSandbox?.()) {
+        return;
+      }
       registerCleanup(
-        settingsWatcher.addChangeListener(() => {
+        watcher.addChangeListener(() => {
           config.setWorkflowKeywordTriggerEnabled(
             settings.merged.ui?.disableWorkflowKeywordTrigger !== true,
           );
         }),
       );
       const disposeMcpHotReload = registerMcpHotReload(
-        settingsWatcher,
+        watcher,
         settings,
         config,
         config.getTopTierMcpServers(),
@@ -1242,7 +1254,7 @@ export async function main() {
       // registry in place so `/model` picks up new providers without a
       // session restart.
       const disposeModelProvidersHotReload = registerModelProvidersHotReload(
-        settingsWatcher,
+        watcher,
         settings,
         config,
       );
@@ -1254,9 +1266,12 @@ export async function main() {
       // so live sessions reconcile before the bootstrap config flips.
       if (!config.getExperimentalZedIntegration()) {
         const disposeDisableAllHooksHotReload =
-          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+          registerDisableAllHooksHotReload(watcher, settings, config);
         registerCleanup(disposeDisableAllHooksHotReload);
       }
+    };
+    if (settingsWatcher) {
+      attachSettingsWatcherHotReload(settingsWatcher);
     }
 
     registerLspHotReload(config, registerCleanup);
@@ -1463,6 +1478,25 @@ export async function main() {
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
           settingsWatcher,
+          ...(lightweightStandbyBootstrap
+            ? {
+                standbyOnlyLightweightBootstrap: true,
+                onPostInitialize: () => {
+                  if (
+                    isBareMode(argv.bare) ||
+                    config.getShellExecutionSandbox?.()
+                  ) {
+                    return undefined;
+                  }
+                  const deferredWatcher = new SettingsWatcher(settings);
+                  deferredWatcher.startWatching();
+                  config.setSettingsWatcher(deferredWatcher);
+                  registerCleanup(() => deferredWatcher.stopWatching());
+                  attachSettingsWatcherHotReload(deferredWatcher);
+                  return deferredWatcher;
+                },
+              }
+            : {}),
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.

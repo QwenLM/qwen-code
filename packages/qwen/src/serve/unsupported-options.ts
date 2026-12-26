@@ -13,6 +13,9 @@ export function describeUnsupportedServeOption(options: {
   openaiLoggingDir?: string | string[];
   experimentalPairedEngines?: boolean;
   channel?: unknown;
+  standbyOnly?: boolean;
+  standbyPoolSize?: number;
+  standbyReplenish?: unknown;
 }): string | undefined {
   const flag = options.experimentalLsp
     ? '--experimental-lsp'
@@ -24,7 +27,13 @@ export function describeUnsupportedServeOption(options: {
           ? '--experimental-paired-engines'
           : options.channel !== undefined
             ? '--channel'
-            : undefined;
+            : options.standbyOnly
+              ? '--standby-only'
+              : options.standbyPoolSize !== undefined
+                ? '--standby-pool-size'
+                : options.standbyReplenish !== undefined
+                  ? '--standby-replenish'
+                  : undefined;
   return flag
     ? `qwen serve: ${flag} is not supported in this version yet. To keep using it, install the 0.x release: ${FALLBACK_INSTALL}`
     : undefined;

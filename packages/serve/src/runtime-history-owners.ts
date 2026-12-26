@@ -105,7 +105,7 @@ export function createRuntimeHistoryOwners(options: {
 
 export async function stopUnpublishedBridge(
   bridge: AcpSessionBridge,
-  reason?: 'trust_reconfigured',
+  reason?: 'trust_reconfigured' | 'workspace_removed',
 ): Promise<boolean> {
   try {
     if (reason) await bridge.shutdown({ reason });

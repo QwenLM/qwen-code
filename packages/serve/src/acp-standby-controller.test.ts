@@ -94,20 +94,25 @@ describe('createServeAcpStandbyPool', () => {
   it('returns undefined when disabled without touching disk', () => {
     const registry = new ProcessRegistry();
     registries.push(registry);
-    expect(
-      createServeAcpStandbyPool({
-        enabled: false,
-        env: {},
-        processRegistry: registry,
-      }),
-    ).toBeUndefined();
-    expect(
+    const mk = (o: Partial<Parameters<typeof createServeAcpStandbyPool>[0]>) =>
       createServeAcpStandbyPool({
         enabled: true,
-        env: { [SERVE_ACP_STANDBY_ENV]: '0' },
+        env: {},
         processRegistry: registry,
-      }),
-    ).toBeUndefined();
+        ...o,
+      });
+    const offEnv = { [SERVE_ACP_STANDBY_ENV]: '0' };
+    expect(mk({ enabled: false })).toBeUndefined();
+    expect(mk({ enabled: false, standbyOnly: true })).toBeUndefined();
+    expect(() => mk({ standbyPoolSize: 0 })).toThrow(RangeError);
+    expect(mk({ env: offEnv })).toBeUndefined();
+    expect(mk({ standbyOnly: true, env: offEnv })).toBeUndefined();
+    const standbyPool = mk({
+      standbyOnly: true,
+      configuredRuntimeOutputDir: '.relative-runtime',
+    });
+    expect(standbyPool).toBeDefined();
+    pools.push(standbyPool!);
   });
 
   it('skips pre-warming for a workspace-relative runtime dir instead of parking an unclaimable child', () => {

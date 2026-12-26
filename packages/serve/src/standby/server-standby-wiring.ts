@@ -1,0 +1,239 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Application } from 'express';
+import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
+import type { DaemonLogger } from '../daemon-logger.js';
+import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
+import {
+  registerStandbyControlRoutes,
+  type PendingDirectBindRequest,
+  type StandbyBindStateReader,
+} from '../routes/standby-control.js';
+import type { WorkspaceManagementHandle } from '../routes/workspace-management.js';
+import type { StandbyPrimaryReadinessProvider } from '../routes/workspace-runtime.js';
+import type { ServeAppLifecycleController } from '../serve-app-lifecycle.js';
+import { safeBody } from '../server/request-helpers.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+
+export interface ServeAppStandbyDeps {
+  disposeUnpublishedWorkspaceRuntime?: (
+    runtime: WorkspaceRuntime,
+  ) => Promise<void>;
+  standbyPool?: StandbyChannelPool;
+  registerPendingDirectBind?: (
+    canonicalWorkspaceCwd: string,
+    request: PendingDirectBindRequest,
+  ) => () => void;
+  onStandbyBindStateReady?: (reader: StandbyBindStateReader) => void;
+}
+
+export interface ServerStandbyWiring {
+  readonly isBoundWorkspace: (workspaceCwd: string) => boolean;
+  readonly isPinnedWorkspace: (workspaceCwd: string) => boolean;
+  readonly capabilitiesRouteOptions: {
+    standbyOnly: boolean;
+    isStandbyBoundWorkspace: (workspaceCwd: string) => boolean;
+  };
+  readonly runtimeRouteOptions: {
+    standbyPrimaryReadiness?: StandbyPrimaryReadinessProvider;
+  };
+  readonly lifecycleRouteOptions: {
+    beforePrimaryChildReload?: (runtime: WorkspaceRuntime) => Promise<void>;
+  };
+  mountControl(
+    app: Application,
+    workspaceManagementHandle: WorkspaceManagementHandle,
+    serveAppLifecycle: ServeAppLifecycleController,
+  ): void;
+  shouldSkipScheduledKeepalive(runtime: WorkspaceRuntime): boolean;
+  sealAndWait(): Promise<void>;
+}
+
+export function createServerStandbyWiring(params: {
+  enabled: boolean;
+  deps: ServeAppStandbyDeps & {
+    liveConversationWorkspace?: { readonly rootPath: string };
+    createWorkspaceRuntime?: (
+      cwd: string,
+      options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
+    ) => Promise<WorkspaceRuntime>;
+  };
+  workspaceRegistry: WorkspaceRegistry;
+  isClosing: () => boolean;
+  daemonLog?: DaemonLogger;
+}): ServerStandbyWiring {
+  const { enabled, deps, workspaceRegistry, isClosing, daemonLog } = params;
+  const standbyBindStateRef: { current?: StandbyBindStateReader } = {};
+  let mountedStandbyBindState: StandbyBindStateReader | undefined;
+
+  const isBoundWorkspace = (workspaceCwd: string): boolean =>
+    standbyBindStateRef.current?.isBoundWorkspaceCwd(workspaceCwd) === true;
+  const isPinnedWorkspace = (workspaceCwd: string): boolean =>
+    standbyBindStateRef.current?.isPinnedWorkspaceCwd(workspaceCwd) === true;
+
+  const isStandbyPrimaryReady = (): boolean =>
+    standbyBindStateRef.current?.isBound() === true ||
+    deps.standbyPool?.snapshot().state === 'ready' ||
+    standbyBindStateRef.current?.isBindingFromReadyPool() === true;
+
+  const primaryReadiness: StandbyPrimaryReadinessProvider | undefined = enabled
+    ? {
+        isReady: isStandbyPrimaryReady,
+        waitForReady: async (timeoutMs: number) => {
+          if (isStandbyPrimaryReady()) return true;
+          const ac = new AbortController();
+          let bindTimer: NodeJS.Timeout | undefined;
+          const waiters: Array<Promise<boolean>> = [];
+          if (deps.standbyPool) {
+            waiters.push(deps.standbyPool.waitForReady(timeoutMs, ac.signal));
+          }
+          if (standbyBindStateRef.current?.isBinding() === true) {
+            waiters.push(
+              new Promise<boolean>((resolve) => {
+                const onAbort = () => {
+                  clearTimeout(bindTimer);
+                  resolve(false);
+                };
+                ac.signal.addEventListener('abort', onAbort, { once: true });
+                bindTimer = setTimeout(() => {
+                  ac.signal.removeEventListener('abort', onAbort);
+                  resolve(false);
+                }, timeoutMs);
+                bindTimer.unref();
+                void standbyBindStateRef.current?.waitForInFlightBind().then(
+                  (bound) => {
+                    clearTimeout(bindTimer);
+                    ac.signal.removeEventListener('abort', onAbort);
+                    resolve(bound);
+                  },
+                  () => {
+                    clearTimeout(bindTimer);
+                    ac.signal.removeEventListener('abort', onAbort);
+                    resolve(false);
+                  },
+                );
+              }),
+            );
+          }
+          if (waiters.length === 0) return isStandbyPrimaryReady();
+          try {
+            if (waiters.length === 1) {
+              const ready = await waiters[0]!;
+              return ready || isStandbyPrimaryReady();
+            }
+            const ready = await new Promise<boolean>((resolve) => {
+              let remaining = waiters.length;
+              let settled = false;
+              for (const waiter of waiters) {
+                void waiter.then(
+                  (ok) => {
+                    if (settled) return;
+                    if (ok || isStandbyPrimaryReady()) {
+                      settled = true;
+                      resolve(true);
+                      return;
+                    }
+                    remaining -= 1;
+                    if (remaining === 0) {
+                      settled = true;
+                      resolve(isStandbyPrimaryReady());
+                    }
+                  },
+                  () => {
+                    if (settled) return;
+                    remaining -= 1;
+                    if (remaining === 0) {
+                      settled = true;
+                      resolve(isStandbyPrimaryReady());
+                    }
+                  },
+                );
+              }
+            });
+            return ready || isStandbyPrimaryReady();
+          } finally {
+            ac.abort();
+            clearTimeout(bindTimer);
+          }
+        },
+      }
+    : undefined;
+
+  const beforePrimaryChildReload = enabled
+    ? async (runtime: WorkspaceRuntime) => {
+        if (
+          !runtime.primary ||
+          (runtime.bridge.isWorkspaceControlLive?.() ??
+            runtime.bridge.isChannelLive?.()) === true
+        ) {
+          return;
+        }
+        await standbyBindStateRef.current?.bindPrimaryWorkspaceLazily(runtime);
+      }
+    : undefined;
+
+  return {
+    isBoundWorkspace,
+    isPinnedWorkspace,
+    capabilitiesRouteOptions: {
+      standbyOnly: enabled,
+      isStandbyBoundWorkspace: isPinnedWorkspace,
+    },
+    runtimeRouteOptions: primaryReadiness
+      ? { standbyPrimaryReadiness: primaryReadiness }
+      : {},
+    lifecycleRouteOptions: beforePrimaryChildReload
+      ? { beforePrimaryChildReload }
+      : {},
+    mountControl(app, workspaceManagementHandle, serveAppLifecycle) {
+      if (!enabled) return;
+      const standbyBindState = registerStandbyControlRoutes(app, {
+        workspaceRegistry,
+        safeBody,
+        ...(deps.liveConversationWorkspace
+          ? {
+              reservedWorkspaceRoots: [deps.liveConversationWorkspace.rootPath],
+            }
+          : {}),
+        isClosing,
+        isStandbyPoolReady: () =>
+          deps.standbyPool?.snapshot().state === 'ready',
+        onDiagnosticLine: (line) => {
+          if (daemonLog) {
+            daemonLog.error(line);
+          } else {
+            writeStderrLine(line);
+          }
+        },
+        createWorkspaceRuntime: deps.createWorkspaceRuntime,
+        disposeUnpublishedRuntime: deps.disposeUnpublishedWorkspaceRuntime,
+        publishStandbyBoundRuntime:
+          workspaceManagementHandle.publishStandbyBoundRuntime,
+        registerPendingDirectBind: deps.registerPendingDirectBind,
+      });
+      mountedStandbyBindState = standbyBindState;
+      standbyBindStateRef.current = standbyBindState;
+      serveAppLifecycle.addAppDrain(() => standbyBindState.sealAndWait());
+      (
+        app.locals as { standbyBindHandle?: StandbyBindStateReader }
+      ).standbyBindHandle = standbyBindState;
+      deps.onStandbyBindStateReady?.(standbyBindState);
+    },
+    shouldSkipScheduledKeepalive(runtime) {
+      return (
+        enabled && runtime.primary && !isBoundWorkspace(runtime.workspaceCwd)
+      );
+    },
+    sealAndWait() {
+      return mountedStandbyBindState?.sealAndWait() ?? Promise.resolve();
+    },
+  };
+}

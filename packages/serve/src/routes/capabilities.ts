@@ -31,6 +31,10 @@ import {
   advertisedMaxSessions,
 } from '../server/serve-features.js';
 import {
+  formatStandbyCapabilitiesFeatures,
+  PR1_STANDBY_CAPABILITY_FLAGS,
+} from '../standby-capabilities.js';
+import {
   CAPABILITIES_SCHEMA_VERSION,
   type CapabilitiesEnvelope,
   type HostedHarnessCapabilities,
@@ -69,6 +73,8 @@ interface RegisterCapabilitiesRoutesDeps {
   };
   hostedHarness?: HostedHarnessCapabilities;
   executionSandboxEnabled?: boolean;
+  standbyOnly?: boolean;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -199,6 +205,9 @@ export function registerCapabilitiesRoutes(
           deps.daemonEnv,
         ),
         kind,
+        removable:
+          entry.removable &&
+          deps.isStandbyBoundWorkspace?.(entry.workspaceCwd) !== true,
       };
     });
 
@@ -224,10 +233,12 @@ export function registerCapabilitiesRoutes(
       checkFirstTask = firstTaskAvailable;
     }
 
+    const standbyOnly = deps.standbyOnly === true;
     const cacheKey = JSON.stringify([
       firstTaskAvailable,
       deps.workspaceRegistry.revision ?? null,
       features,
+      standbyOnly,
       permissionPolicy ?? null,
       shell,
       workspaceSnapshots.map((snapshot) => [
@@ -245,7 +256,7 @@ export function registerCapabilitiesRoutes(
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
-        runtimeRemoval ? snapshot.entry.removable : null,
+        runtimeRemoval ? snapshot.removable : null,
         snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
@@ -262,7 +273,12 @@ export function registerCapabilitiesRoutes(
           : {}),
         shell,
         mode: deps.mode,
-        features,
+        features: standbyOnly
+          ? formatStandbyCapabilitiesFeatures(
+              features,
+              PR1_STANDBY_CAPABILITY_FLAGS,
+            )
+          : features,
         sessionLiveStatePollIntervalMs,
         sessionCloseRequireIdle: true,
         modelServices: [],
@@ -344,7 +360,7 @@ export function registerCapabilitiesRoutes(
             : {}),
           ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
-          ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(runtimeRemoval ? { removable: snapshot.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),

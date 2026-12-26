@@ -433,6 +433,17 @@ export interface SpawnChannelFactoryOptions {
    * before falling back to spawning on demand.
    */
   standbyPool?: StandbyChannelPool;
+  /**
+   * Optional hook returning a one-shot direct-bind request for `workspaceCwd`
+   * (used by `POST /qwen/control/standby/bind`). When present, claims the
+   * ready standby child directly (awaiting an in-progress warmup if needed)
+   * and forwards the workspace env delta.
+   */
+  consumeDirectBindRequest?: (workspaceCwd: string) =>
+    | {
+        standbyOnlyLightweightBootstrap?: boolean;
+      }
+    | undefined;
 }
 
 export interface PreparedAcpChildLaunch {
@@ -656,7 +667,18 @@ export function createSpawnChannelFactory(
       extraArgs: options.extraArgs,
     });
 
+    const directBind = options.consumeDirectBindRequest?.(workspaceCwd);
+
     if (options.standbyPool) {
+      if (directBind && options.standbyPool.snapshot().state !== 'ready') {
+        const ready = await options.standbyPool.waitForReady(undefined, signal);
+        if (!ready && !signal?.aborted) {
+          options.onDiagnosticLine?.(
+            `ACP standby directBind wait timed out or did not become ready for ${workspaceCwd}; falling back to cold spawn`,
+            'warn',
+          );
+        }
+      }
       const fingerprint = computeStandbyFingerprint({
         execPath: process.execPath,
         cliEntry: launch.cliEntry,
@@ -670,6 +692,15 @@ export function createSpawnChannelFactory(
         workspaceCwd,
         capabilities: extractStandbyClaimCapabilities(childEnvOverrides),
         signal,
+        ...(directBind
+          ? {
+              directBind: true,
+              targetChildEnv: launch.childEnv,
+              ...(directBind.standbyOnlyLightweightBootstrap
+                ? { standbyOnlyLightweightBootstrap: true }
+                : {}),
+            }
+          : {}),
       });
       if (claimed) {
         attachAbortSignalToTrackedChild(claimed.trackedChild, signal);
@@ -702,10 +733,11 @@ export function createSpawnChannelFactory(
       let decision = options.childHeapPolicy?.decide(
         processRegistry.committedProcessCount,
       );
+      const canEvictStandby = options.standbyPool?.hasActiveStandby() === true;
       if (
         decision?.refuse &&
         admissionEnforced &&
-        (options.standbyPool?.hasActiveStandby() || options.reclaimIdleChild)
+        (canEvictStandby || options.reclaimIdleChild)
       ) {
         reservation.cancel();
         if (startup) {
@@ -716,8 +748,8 @@ export function createSpawnChannelFactory(
             );
         }
         try {
-          if (options.standbyPool?.hasActiveStandby()) {
-            await options.standbyPool.evict({ suppressReplenish: true });
+          if (canEvictStandby) {
+            await options.standbyPool!.evict({ suppressReplenish: true });
           }
           const limit =
             options.childHeapPolicy!.snapshot().maxConcurrentChildren!;

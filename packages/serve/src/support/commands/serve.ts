@@ -19,6 +19,7 @@ import {
   resolveServeRateLimitOptions,
   validateServeMaxPendingPromptsPerSession,
   validateServeMcpOptions,
+  validateServeStandbyOptions,
 } from '../../serve-option-validation.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
@@ -882,6 +883,27 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Rate limit window duration in ms (default 60000). ' +
           'Requires --rate-limit.',
+      })
+      .option('standby-only', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Start in tenantless single-slot standby mode: pre-warm one unbound ' +
+          'ACP child immediately without eager primary preheat, emit object ' +
+          'feature flags on GET /capabilities, and accept one-way workspace ' +
+          'binding via POST /qwen/control/standby/bind.',
+      })
+      .option('standby-pool-size', {
+        type: 'number',
+        description:
+          'Number of pre-warmed standby ACP children to maintain (currently supports only 1).',
+      })
+      .option('standby-replenish', {
+        type: 'string',
+        choices: ['idle', 'always', 'never'] as const,
+        description:
+          'Standby ACP replenishment policy after a child is claimed: ' +
+          '"idle" (replenish only when no bound child is live), "always", or "never".',
       }) as unknown as Argv<ServeArgs>,
   handler: async (argv) => {
     if (
@@ -1088,6 +1110,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const maxPendingPromptsPerSession = argv['max-pending-prompts-per-session'];
     try {
       validateServeMaxPendingPromptsPerSession(maxPendingPromptsPerSession);
+      validateServeStandbyOptions(
+        argv['standby-pool-size'],
+        argv['standby-replenish'],
+      );
     } catch (err) {
       writeStderrLine(
         `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
@@ -1358,6 +1384,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           ? { restoreAskUserQuestion: true }
           : {}),
         ...(channelSelection !== undefined ? { channelSelection } : {}),
+        ...(argv['standby-only'] === true ? { standbyOnly: true } : {}),
+        ...(argv['standby-pool-size'] !== undefined
+          ? { standbyPoolSize: argv['standby-pool-size'] }
+          : {}),
+        ...(argv['standby-replenish'] !== undefined
+          ? { standbyReplenish: argv['standby-replenish'] }
+          : {}),
       } satisfies Parameters<typeof runQwenServe>[0];
       if (openWithAuth) {
         const { applyOpenWithAuth } = await import('../../open-with-auth.js');

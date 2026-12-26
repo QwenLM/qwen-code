@@ -267,6 +267,13 @@ const CONFLICTING_FLAG_HINTS: Readonly<Record<string, string>> = {
     'bind the primary front door directly with --hostname and --tls-cert/--tls-key.',
   '--local-control-address':
     'bind the primary front door directly with --hostname and --tls-cert/--tls-key.',
+  '--standby-only':
+    'standby-only tenantless pool mode is not supported with --managed.',
+  '--no-standby-only':
+    'standby-only tenantless pool mode is not supported with --managed.',
+  '--standby-pool-size': 'standby pool sizing is not supported with --managed.',
+  '--standby-replenish':
+    'standby replenishment tuning is not supported with --managed.',
 };
 
 function unsupportedFlagMessage(flag: string): string {
@@ -545,11 +552,16 @@ function assertNoLegacyDaemonArgvForManagedOnly(
     ['rate-limit-mutation', '--rate-limit-mutation'],
     ['rate-limit-read', '--rate-limit-read'],
     ['rate-limit-window-ms', '--rate-limit-window-ms'],
+    ['standby-pool-size', '--standby-pool-size'],
+    ['standby-replenish', '--standby-replenish'],
   ];
   for (const [key, flag] of optionalLegacyArgvFlags) {
     if (argv[key] !== undefined) {
       throw new Error(unsupportedManagedOnlyFlagMessage(flag));
     }
+  }
+  if (argv['standby-only']) {
+    throw new Error(unsupportedManagedOnlyFlagMessage('--standby-only'));
   }
   if (argv['rate-limit'] !== undefined) {
     throw new Error(
@@ -764,6 +776,16 @@ export function buildManagedLocalServeOptionsFromArgv(
         ? { dataDirectory: validated.dataDirectory }
         : {}),
     };
+  }
+
+  if (argv['standby-only']) {
+    throw new Error(unsupportedFlagMessage('--standby-only'));
+  }
+  if (argv['standby-pool-size'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--standby-pool-size'));
+  }
+  if (argv['standby-replenish'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--standby-replenish'));
   }
 
   const rawOpenAILoggingDir = argv['openai-logging-dir'];
