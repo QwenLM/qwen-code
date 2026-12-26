@@ -120,6 +120,7 @@ export const inboxEpisodeSchema = z.strictObject({
   policyIds: z.array(opaqueId),
   humanAction: inboxEpisodeHumanActionSchema,
   hasHumanDecision: z.literal(true).optional(),
+  verifiedDeveloperRedirect: z.literal(true).optional(),
   selectedTargetKind: inboxEpisodeTargetKindSchema.optional(),
   outcome: inboxEpisodeOutcomeSchema,
   caseId: opaqueId.optional(),
@@ -341,6 +342,14 @@ function normalizeEpisode(input: InboxEpisodeInput): InboxEpisode {
   }
   if (input.selectedTargetKind !== undefined) {
     candidate['selectedTargetKind'] = input.selectedTargetKind;
+  }
+  // Older ledgers labelled every live redirect as a developer session.
+  if (
+    input.source === 'live' &&
+    input.humanAction === 'redirect' &&
+    input.selectedTargetKind === 'existing_developer'
+  ) {
+    candidate['verifiedDeveloperRedirect'] = true;
   }
   if (input.caseId !== undefined) {
     candidate['caseId'] = input.caseId;
