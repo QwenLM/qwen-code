@@ -16,7 +16,10 @@ import {
   type Span,
 } from '@opentelemetry/api';
 import type { Config } from '../config/config.js';
+import type { HookEventName } from '../hooks/types.js';
 import {
+  MODEL_FAILURE_REASON_ATTRIBUTE,
+  MODEL_FAILURE_REASON_CANCELLED,
   SERVICE_NAME,
   SPAN_HOOK,
   SPAN_INTERACTION,
@@ -27,11 +30,17 @@ import {
   SPAN_TOOL_EXECUTION,
   TOOL_FAILURE_KIND_ATTRIBUTE,
   TOOL_FAILURE_KIND_CANCELLED,
+  sanitizeModelFailureReason,
+  type ModelFailureReason,
   type ToolFailureKind,
 } from './constants.js';
-export type { ToolFailureKind };
+export type { ModelFailureReason, ToolFailureKind };
 import { ApiRequestPhase, recordApiRequestBreakdown } from './metrics.js';
 import { isTelemetrySdkInitialized } from './sdk.js';
+import {
+  mergeLocalLlmSpanIdentity,
+  registerLocalLlmSpanIdentity,
+} from './local-span-identity.js';
 import {
   getCurrentSessionId,
   getSessionIdFromContext,
@@ -85,11 +94,17 @@ export interface StartLLMRequestSpanOptions {
   sessionId?: string;
   userId?: string;
   contextUsage?: ContextUsageV1;
+  executionId?: string;
+  source?: string;
 }
 
 export interface LLMRequestMetadata {
   inputTokens?: number;
   outputTokens?: number;
+  /** Raw provider candidates token count before reasoning normalization. */
+  candidatesTokenCount?: number;
+  /** True when auxiliary request timing excludes this span from speed metrics. */
+  timingExcluded?: boolean;
   /**
    * Tokens served from the provider's prompt cache (Anthropic
    * cache_read_input_tokens, OpenAI prompt_tokens_details.cached_tokens, etc).
@@ -101,23 +116,28 @@ export interface LLMRequestMetadata {
   cachedInputTokensReported?: boolean;
   success: boolean;
   cancelled?: boolean;
+  interrupted?: boolean;
   durationMs?: number;
   error?: string;
   /**
-   * Internal time from the provider's first request dispatch (the streaming
+   * Internal time from the provider's latest request dispatch (the streaming
    * wrapper's wall-clock start when the provider reports none) to the first
    * chunk containing user-visible content (text / functionCall /
    * inlineData / executableCode / thought). Undefined for non-streaming
    * requests, requests aborted before the first user-visible chunk, and any
    * path that does not pass through LoggingContentGenerator's stream wrapper.
    *
-   * This is intentionally distinct from
-   * `gen_ai.response.time_to_first_chunk`, which uses a monotonic request
-   * issuance timer and records the first normalized chunk regardless of
-   * content.
+   * Both `ttftMs` and `gen_ai.response.time_to_first_chunk` trigger on the
+   * first normalized output chunk, differing in clock and unit: `ttftMs` is
+   * wall-clock milliseconds used by internal metrics, whereas
+   * `gen_ai.response.time_to_first_chunk` uses a monotonic timer in seconds.
    * See docs/design/telemetry-llm-request-timing-design.md (D1).
    */
   ttftMs?: number;
+  generationMs?: number;
+  firstVisibleOffsetMs?: number;
+  executionId?: string;
+  source?: string;
   /**
    * Time from the streaming wrapper's wall-clock start to the request
    * dispatch that `ttftMs` starts from. `durationMs` covers it, so sampling
@@ -168,6 +188,8 @@ export interface LLMRequestMetadata {
   errorType?: string;
   /** HTTP status code from the provider error response. */
   errorStatusCode?: number;
+  /** Documented, display-safe failure reason code for non-successful attempts. */
+  failureReason?: ModelFailureReason;
   /** Config reference for Phase 4c metric recording (recordApiRequestBreakdown). */
   config?: Config;
 }
@@ -866,6 +888,8 @@ export function startLLMRequestSpanWithContext(
     ...(options?.outputType
       ? { 'gen_ai.output.type': options.outputType }
       : {}),
+    ...(options?.executionId ? { execution_id: options.executionId } : {}),
+    ...(options?.source ? { 'llm_request.source': options.source } : {}),
     ...(serializedContextUsage
       ? { [CONTEXT_USAGE_ATTRIBUTE]: serializedContextUsage }
       : {}),
@@ -877,6 +901,13 @@ export function startLLMRequestSpanWithContext(
     { kind: SpanKind.INTERNAL, attributes },
     sessionContext,
   );
+  registerLocalLlmSpanIdentity(span, {
+    ...(sessionId ? { sessionId } : {}),
+    ...(options?.executionId ? { executionId: options.executionId } : {}),
+    ...(options?.source ? { source: options.source } : {}),
+    promptId,
+    model,
+  });
 
   const spanId = getSpanId(span);
   const spanContextObj: SpanContext = {
@@ -908,6 +939,28 @@ export function endLLMRequestSpan(
       `endLLMRequestSpan: span ${spanId} already ended (possible TTL sweep race)`,
     );
     return;
+  }
+  if (metadata) {
+    const interrupted = metadata.interrupted === true && !metadata.cancelled;
+    const failureReason = metadata.cancelled
+      ? MODEL_FAILURE_REASON_CANCELLED
+      : !metadata.success && !interrupted
+        ? sanitizeModelFailureReason(metadata.failureReason)
+        : undefined;
+    const errorType =
+      metadata.cancelled || interrupted
+        ? undefined
+        : metadata.errorType || (!metadata.success ? 'llm_error' : undefined);
+    mergeLocalLlmSpanIdentity(spanCtx.span, {
+      responseModel: metadata.responseModel,
+      interrupted,
+      ...(metadata.executionId ? { executionId: metadata.executionId } : {}),
+      ...(metadata.subagentName ? { subagentName: metadata.subagentName } : {}),
+      ...(metadata.source ? { source: metadata.source } : {}),
+      cancelled: metadata.cancelled === true,
+      ...(failureReason ? { failureReason } : {}),
+      ...(errorType ? { errorType } : {}),
+    });
   }
 
   spanCtx.ended = true;
@@ -944,6 +997,13 @@ export function endLLMRequestSpan(
         metadata.outputTokens >= 0
       ) {
         endAttributes['gen_ai.usage.output_tokens'] = metadata.outputTokens;
+      }
+      if (
+        metadata.candidatesTokenCount !== undefined &&
+        Number.isSafeInteger(metadata.candidatesTokenCount) &&
+        metadata.candidatesTokenCount >= 0
+      ) {
+        endAttributes['candidates_token_count'] = metadata.candidatesTokenCount;
       }
       if (
         metadata.cachedInputTokensReported &&
@@ -1002,6 +1062,28 @@ export function endLLMRequestSpan(
             100;
         }
       }
+      if (metadata.executionId) {
+        endAttributes['execution_id'] = metadata.executionId;
+      }
+      if (metadata.source) {
+        endAttributes['llm_request.source'] = metadata.source;
+      }
+      if (
+        metadata.generationMs !== undefined &&
+        Number.isFinite(metadata.generationMs) &&
+        metadata.generationMs >= 0
+      ) {
+        endAttributes['generation_ms'] = Math.round(metadata.generationMs);
+      }
+      if (
+        metadata.firstVisibleOffsetMs !== undefined &&
+        Number.isFinite(metadata.firstVisibleOffsetMs) &&
+        metadata.firstVisibleOffsetMs >= 0
+      ) {
+        endAttributes['first_visible_offset_ms'] = Math.round(
+          metadata.firstVisibleOffsetMs,
+        );
+      }
       endAttributes['success'] = metadata.success;
       if (metadata.error !== undefined)
         endAttributes['error'] = truncateSpanError(metadata.error);
@@ -1023,22 +1105,35 @@ export function endLLMRequestSpan(
       if (metadata.thoughtsTokenCount !== undefined) {
         endAttributes['thoughts_token_count'] = metadata.thoughtsTokenCount;
       }
+      if (metadata.timingExcluded === true) {
+        endAttributes['timing_excluded'] = true;
+      }
+      if (metadata.interrupted) endAttributes['stream.interrupted'] = true;
       if (metadata.subagentName !== undefined) {
         endAttributes['subagent_name'] = metadata.subagentName;
       }
-      if (metadata.errorType && !metadata.cancelled) {
+      const interrupted = metadata.interrupted === true && !metadata.cancelled;
+      if (metadata.errorType && !metadata.cancelled && !interrupted) {
         endAttributes['error_type'] = metadata.errorType;
         endAttributes['error.type'] = metadata.errorType;
       }
       if (
         !metadata.success &&
         !metadata.cancelled &&
+        !interrupted &&
         endAttributes['error.type'] === undefined
       ) {
         endAttributes['error.type'] = 'llm_error';
       }
-      if (metadata.errorStatusCode !== undefined) {
+      if (metadata.errorStatusCode !== undefined && !interrupted) {
         endAttributes['error_status_code'] = metadata.errorStatusCode;
+      }
+      if (metadata.cancelled) {
+        endAttributes[MODEL_FAILURE_REASON_ATTRIBUTE] =
+          MODEL_FAILURE_REASON_CANCELLED;
+      } else if (!metadata.success && !interrupted) {
+        endAttributes[MODEL_FAILURE_REASON_ATTRIBUTE] =
+          sanitizeModelFailureReason(metadata.failureReason);
       }
     }
 
@@ -1081,7 +1176,12 @@ export function endLLMRequestSpan(
       );
     }
 
-    if (metadata !== undefined && !metadata.success && !metadata.cancelled) {
+    if (
+      metadata !== undefined &&
+      !metadata.success &&
+      !metadata.cancelled &&
+      !metadata.interrupted
+    ) {
       spanCtx.span.setStatus({
         code: SpanStatusCode.ERROR,
         message: metadata.error
@@ -1515,6 +1615,8 @@ export type ToolBlockedDecision =
   | 'proceed_always'
   | 'cancel'
   | 'aborted'
+  // The wait ran out before anyone answered.
+  | 'expired'
   | 'auto_approved'
   // The wait left this process undecided; a later resume answers it.
   | 'parked'
@@ -1650,15 +1752,11 @@ export function endToolBlockedOnUserSpan(
 
 // --- Hook Spans ---
 
-export type HookEvent =
-  | 'PreToolUse'
-  | 'PostToolUse'
-  | 'PostToolUseFailure'
-  | 'PostToolBatch';
+export type HookEvent = `${HookEventName}`;
 
 export interface StartHookSpanOptions {
   hookEvent: HookEvent;
-  toolName: string;
+  toolName?: string;
   toolUseId?: string;
   /** PostToolUseFailure only: true when the failure is a user interrupt. */
   isInterrupt?: boolean;
@@ -1710,7 +1808,7 @@ export function startHookSpan(opts: StartHookSpanOptions): Span {
   const attributes: Attributes = {
     ...(sessionId ? { 'session.id': sessionId } : {}),
     hook_event: opts.hookEvent,
-    'tool.name': opts.toolName,
+    ...(opts.toolName !== undefined ? { 'tool.name': opts.toolName } : {}),
   };
   if (opts.toolUseId !== undefined) attributes['tool.use_id'] = opts.toolUseId;
   if (opts.isInterrupt !== undefined)

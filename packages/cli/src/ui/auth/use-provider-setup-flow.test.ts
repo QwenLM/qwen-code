@@ -7,11 +7,9 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  AuthType,
-  buildInstallPlan,
-  customProvider,
-} from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { customProvider } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { buildInstallPlan } from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import type { ProviderConfig } from '@qwen-code/qwen-code-core';
 import { useProviderSetupFlow } from './useProviderSetupFlow.js';
 import { maskApiKey } from './useAuth.js';

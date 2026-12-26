@@ -134,6 +134,9 @@ function renderSidebar(
     >['sessionActions'];
     portalRoot?: HTMLElement | null;
     archivedSessionsTarget?: HTMLElement | null;
+    managedSidebarSnapshot?: React.ComponentProps<
+      typeof WebShellSidebar
+    >['managedSidebarSnapshot'];
   } = {},
 ): void {
   const onError = props.onError ?? (() => {});
@@ -154,6 +157,7 @@ function renderSidebar(
             onLoadSession={loadSession}
             onError={onError}
             archivedSessionsTarget={props.archivedSessionsTarget}
+            managedSidebarSnapshot={props.managedSidebarSnapshot}
             sessionActions={props.sessionActions ?? { inlineItems: ['pin'] }}
           />
         </I18nProvider>
@@ -2417,5 +2421,24 @@ describe('WebShellSidebar session tree', () => {
     await flushSidebar();
 
     expect(container.textContent).toContain('Derived session');
+  });
+
+  it('hides local pinned sessions when filtering to a managed workspace', async () => {
+    const pinnedSession = makeSession('pinned-local', {
+      displayName: 'Pinned Local',
+      isPinned: true,
+    });
+    pinned.sessions = [pinnedSession];
+    pinned.data = pinned.sessions;
+    renderSidebar({
+      managedSidebarSnapshot: {
+        workspaces: [{ workspaceId: 'ws-1', label: 'Cloud Workspace' }],
+        searchCandidates: [],
+      },
+    });
+    await flushSidebar();
+    expect(sessionTitleCount('Pinned Local')).toBe(1);
+    await selectWorkspaceFilter('Cloud Workspace');
+    expect(sessionTitleCount('Pinned Local')).toBe(0);
   });
 });

@@ -350,7 +350,6 @@ public class ManagedAgentPropertiesTest {
     private static final java.util.Set<String> MILLIS_BINDINGS =
             java.util.Set.of(
                     "Auth.allowedDrift",
-                    "Events.batchInterval",
                     "Events.materializeInterval",
                     "RuntimeBroker.childWorkspaceGitTimeout",
                     "Retention.scanDelay",
@@ -428,8 +427,7 @@ public class ManagedAgentPropertiesTest {
                         "qwen.managed-agent.dispatch.lease-duration=120",
                         "qwen.managed-agent.runtime-broker.v3-result-window=1800000",
                         "qwen.managed-agent.auth.allowed-drift=120000",
-                        "qwen.managed-agent.events.materialize-interval=250",
-                        "qwen.managed-agent.events.batch-interval=150")
+                        "qwen.managed-agent.events.materialize-interval=250")
                 .withUserConfiguration(PropertiesConfiguration.class)
                 .run(started -> {
                     assertThat(started).hasNotFailed();
@@ -445,9 +443,6 @@ public class ManagedAgentPropertiesTest {
                     assertThat(started.getBean(ManagedAgentProperties.class)
                             .getEvents().getMaterializeInterval())
                             .isEqualTo(java.time.Duration.ofMillis(250));
-                    assertThat(started.getBean(ManagedAgentProperties.class)
-                            .getEvents().getBatchInterval())
-                            .isEqualTo(java.time.Duration.ofMillis(150));
                 });
     }
 
@@ -639,8 +634,8 @@ public class ManagedAgentPropertiesTest {
     @Test
     public void materializeIntervalDrivesTheScheduledCadence() throws java.io.IOException {
         // The typed field is the cadence's only driving source:
-        // ManagedArtifactConfiguration.messageMaterializerTask schedules
-        // the pass with it on the dedicated single-thread scheduler, and a
+        // ManagedArtifactConfiguration.messageMaterializerTrigger spaces
+        // passes by it on the dedicated single-thread scheduler, and a
         // property-less boot keeps the shipped 100 ms default.
         assertThat(new ManagedAgentProperties().getEvents()
                 .getMaterializeInterval())
@@ -1541,5 +1536,48 @@ public class ManagedAgentPropertiesTest {
         assertThat(ManagedAgentProperties.childWorkspacesSupportedOn("Windows Server 2022")).isFalse();
         assertThat(ManagedAgentProperties.utf8FileNames("UTF-8")).isTrue();
         assertThat(ManagedAgentProperties.utf8FileNames("ANSI_X3.4-1968")).isFalse();
+    }
+
+    @Test
+    public void localGithubAuthFallbackRequiresLocalProcessWithoutSsh() {
+        ManagedAgentProperties valid = new ManagedAgentProperties();
+        valid.getRuntimeBroker().setEnabled(true);
+        valid.getRuntimeBroker().setProvisioner("local-process");
+        valid.getRuntimeBroker().setCredentialKeyId("k1");
+        valid.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        valid.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        valid.validateWorkspaceFiles();
+
+        ManagedAgentProperties nonLocal = new ManagedAgentProperties();
+        nonLocal.getRuntimeBroker().setEnabled(true);
+        nonLocal.getRuntimeBroker().setProvisioner("static");
+        nonLocal.getRuntimeBroker().setCredentialKeyId("k1");
+        nonLocal.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        nonLocal.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        assertThatThrownBy(nonLocal::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+
+        ManagedAgentProperties brokerOff = new ManagedAgentProperties();
+        brokerOff.getRuntimeBroker().setEnabled(false);
+        brokerOff.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        assertThatThrownBy(brokerOff::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
+    }
+
+    @Test
+    void validatesLocalWarmPoolSizeDefaultAndRange() {
+        ManagedAgentProperties defaults = new ManagedAgentProperties();
+        assertThat(defaults.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
+
+        for (int invalid : List.of(-1,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE + 1)) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(properties::validateWorkspaceFiles)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
     }
 }

@@ -32,9 +32,14 @@ import {
   statSync,
 } from 'node:fs';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import {
   sessionIdContext,
+  sessionProjectDirContext,
+  sessionModelContext,
   getSessionProjectDir,
   getSessionModel,
   getSessionModelIdentity,
@@ -133,6 +138,7 @@ export function getShellContextEnvVars(): Record<string, string> {
   // slot holds whichever session booted first, and in daemon mode every later one
   // would hand its subprocesses another session's directory.
   const projectDir =
+    sessionProjectDirContext.getStore() ??
     (sessionId ? getSessionProjectDir(sessionId) : undefined) ??
     process.env['QWEN_CODE_PROJECT_DIR'];
   if (projectDir) {
@@ -187,7 +193,9 @@ export function getShellContextEnvVars(): Record<string, string> {
   // single-session CLI. Omitted (not blanked) when absent, for the session ID's
   // reason — no value in this process means the spawn-site spread has nothing
   // stale to leak.
+  const modelBinding = sessionModelContext.getStore();
   const model =
+    modelBinding?.model ??
     (sessionId ? getSessionModel(sessionId) : undefined) ??
     process.env['QWEN_CODE_MODEL'];
   if (model) {
@@ -214,11 +222,12 @@ export function getShellContextEnvVars(): Record<string, string> {
   // THIS session's model qualifies the wrong one, so it is dropped rather
   // than passed down.
   const globalIdentity = process.env['QWEN_CODE_MODEL_IDENTITY'];
-  const modelIdentity =
-    (sessionId ? getSessionModelIdentity(sessionId) : undefined) ??
-    (globalIdentity && model && identityDescribes(globalIdentity, model)
-      ? globalIdentity
-      : undefined);
+  const modelIdentity = modelBinding
+    ? modelBinding.identity
+    : ((sessionId ? getSessionModelIdentity(sessionId) : undefined) ??
+      (globalIdentity && model && identityDescribes(globalIdentity, model)
+        ? globalIdentity
+        : undefined));
   env['QWEN_CODE_MODEL_IDENTITY'] = modelIdentity ?? '';
 
   // For agent/prompt IDs: explicitly set empty string when no ALS context
@@ -229,6 +238,16 @@ export function getShellContextEnvVars(): Record<string, string> {
 
   const promptId = promptIdContext.getStore();
   env['QWEN_CODE_PROMPT_ID'] = promptId ?? '';
+
+  // Omit when no tool call is active and nothing stale sits in process.env;
+  // blank when absent but inherited so `{ ...process.env, ...env }` cannot leak
+  // a parent tool call ID into nested subprocesses.
+  const toolCallId = toolCallIdContext.getStore();
+  if (toolCallId) {
+    env['QWEN_CODE_TOOL_CALL_ID'] = toolCallId;
+  } else if (process.env['QWEN_CODE_TOOL_CALL_ID']) {
+    env['QWEN_CODE_TOOL_CALL_ID'] = '';
+  }
 
   if (isShellTracePropagationEnabled()) {
     const ctx = getTraceContext();

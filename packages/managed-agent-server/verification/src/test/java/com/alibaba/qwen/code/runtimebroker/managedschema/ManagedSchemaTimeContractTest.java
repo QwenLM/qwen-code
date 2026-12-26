@@ -59,11 +59,19 @@ class ManagedSchemaTimeContractTest {
             "ma_terminal_ticket=expires_at,gmt_create",
             "ma_harness_request=deadline,delivered_at,gmt_create,gmt_modified",
             "ma_harness_contract=lease_until,gmt_create,gmt_modified",
+            "ma_harness_boot=lease_until,gmt_create,gmt_modified",
             "ma_acp_connection=control_lease_until,closed_at,expires_at,gmt_create,gmt_modified",
             "ma_acp_session_binding=stream_lease_until,stream_closed_at,prompt_admitted_at,gmt_create,gmt_modified",
-            "ma_acp_control_request=gmt_create,gmt_modified",
+            "ma_acp_control_request=deadline_at,gmt_create,gmt_modified",
+            "ma_acp_ticket=expires_at,gmt_create",
             "ma_hosted_cleanup_retry=claim_lease_until,gmt_create,gmt_modified",
-            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified");
+            "ma_wake_recovery_proof=deferred_until,gmt_create,gmt_modified",
+            "ma_recovery_image=gmt_create",
+            "ma_tenant_quota=gmt_create,gmt_modified",
+            "ma_usage_rollup_hourly=bucket_hour_ms,gmt_create,gmt_modified",
+            "ma_ops_audit_log=gmt_create",
+            "ma_ops_harness_drain=gmt_create,gmt_modified",
+            "ma_ops_tenant_throttle=expires_at,gmt_create,gmt_modified");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -89,7 +97,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(118, count);
+        assertEquals(136, count);
         assertAll(checks);
     }
 
@@ -146,13 +154,15 @@ class ManagedSchemaTimeContractTest {
 
     private static Map<String, String> declarations() {
         Map<String, String> declarations = new LinkedHashMap<>();
-        var tables = Pattern.compile("CREATE TABLE (ma_[a-z_]+) \\((.*?)\\) ENGINE=InnoDB",
-                Pattern.DOTALL).matcher(ManagedSchema.ddl());
-        while (tables.find()) {
-            var columns = Pattern.compile("(?m)^    ([a-z0-9_]+) ([^\\n]+)")
-                    .matcher(tables.group(2));
-            while (columns.find()) {
-                declarations.put(tables.group(1) + "." + columns.group(1), columns.group(2));
+        for (ManagedSchema.MigrationScript script : ManagedSchema.migrations()) {
+            var tables = Pattern.compile("CREATE TABLE (ma_[a-z_]+) \\((.*?)\\) ENGINE=InnoDB",
+                    Pattern.DOTALL).matcher(script.sql());
+            while (tables.find()) {
+                var columns = Pattern.compile("(?m)^    ([a-z0-9_]+) ([^\\n]+)")
+                        .matcher(tables.group(2));
+                while (columns.find()) {
+                    declarations.put(tables.group(1) + "." + columns.group(1), columns.group(2));
+                }
             }
         }
         return declarations;

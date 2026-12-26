@@ -182,7 +182,24 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/session\/([^/]+)\/?$/,
     mapping: {
       method: 'session/close',
-      extractParams: (segs) => ({ sessionId: segs[0] }),
+      extractParams: (segs, _body, _httpMethod, query) => {
+        const values = query?.getAll('requireIdle') ?? [];
+        const requireIdle =
+          values.length === 1
+            ? values[0] === 'true'
+              ? true
+              : values[0] === 'false'
+                ? false
+                : values[0]
+            : values.length > 1
+              ? values
+              : undefined;
+        return {
+          sessionId: segs[0],
+          ...(requireIdle !== undefined ? { requireIdle } : {}),
+        };
+      },
+      responseStatus: 204,
     },
   },
   // POST /session/:id/load → session/load
@@ -489,6 +506,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       method: '_qwen/session/tasks',
       extractParams: (segs, _body, _method, query) => ({
         sessionId: segs[0],
+        ...boolParam(query, 'includeMonitorEvents'),
         ...boolParam(query, 'includeWorkflows'),
       }),
     },
@@ -504,6 +522,14 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
         sessionId: segs[0],
         taskId: segs[1],
       }),
+    },
+  },
+  {
+    httpMethod: 'POST',
+    pattern: /^\/session\/([^/]+)\/tasks\/([^/]+)\/retry-download$/,
+    mapping: {
+      method: '_qwen/session/tasks/retry_download',
+      extractParams: (segs) => ({ sessionId: segs[0], taskId: segs[1] }),
     },
   },
   // POST /session/:id/tasks/:taskId/workflow-action → _qwen/session/tasks/workflow_action
@@ -666,7 +692,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/workspace\/voice\/?$/,
     mapping: {
       method: '_qwen/workspace/voice',
-      extractParams: () => ({}),
+      extractParams: (_s, _b, _m, q) => boolParam(q, 'includeModels'),
     },
   },
   // POST /workspace/voice → _qwen/workspace/voice/set

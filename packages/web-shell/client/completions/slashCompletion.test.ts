@@ -453,6 +453,170 @@ describe('getSlashCommandArgumentHint progressive skill hints', () => {
 });
 
 describe('getSlashCommandCompletionResult', () => {
+  it('ranks equal-scoring query matches by name so re-sourcing cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const ids = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/d', 2, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // Same Skill set, two source orders: the session catalog sends daemon
+    // order, the workspace snapshot that replaces it mid-menu sends name order.
+    const sessionOrder = [
+      skill('docs-update-from-diff'),
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+    ];
+    const workspaceOrder = [
+      skill('deflake'),
+      skill('docs-audit-and-refresh'),
+      skill('docs-update-from-diff'),
+    ];
+    expect(ids(sessionOrder)).toEqual([
+      'deflake',
+      'docs-audit-and-refresh',
+      'docs-update-from-diff',
+    ]);
+    expect(ids(workspaceOrder)).toEqual(ids(sessionOrder));
+  });
+
+  it('keeps curated order for tied non-Skill matches, which decides what Enter runs', () => {
+    // Row 0 is pre-selected, so a tie-break that reordered these would change
+    // which command Enter accepts — `/c` would pre-select the destructive
+    // `clear` instead of `copy`. Only Skills are re-sourced mid-menu.
+    const commands: CommandInfo[] = [
+      { name: 'copy', description: 'Copy', source: 'builtin-command' },
+      { name: 'clear', description: 'Clear', source: 'builtin-command' },
+      { name: 'cleanup', description: 'Clean up', source: 'skill' },
+    ];
+    expect(
+      getSlashCommandCompletionResult('/c', 2, commands, [])?.items.map(
+        (item) => item.id,
+      ),
+    ).toEqual(['copy', 'clear', 'cleanup']);
+  });
+
+  it('orders mixed-category ties by curated non-Skills then Skills by name', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const builtin = (name: string): CommandInfo => ({
+      name,
+      description: 'Builtin',
+      source: 'builtin-command',
+    });
+    const ids = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/c', 2, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // All four match `/c` at the same fzf score (32). Only the Skills are
+    // re-sourced mid-menu; whichever rows they occupy in the source, the tied
+    // bucket resolves to the same order with non-Skills in curated order ahead
+    // of Skills sorted by name.
+    const sessionOrder = [
+      skill('codegraph'),
+      builtin('context'),
+      skill('cleanup'),
+      builtin('copy'),
+    ];
+    const workspaceOrder = [
+      builtin('context'),
+      builtin('copy'),
+      skill('cleanup'),
+      skill('codegraph'),
+    ];
+    expect(ids(sessionOrder)).toEqual([
+      'context',
+      'copy',
+      'cleanup',
+      'codegraph',
+    ]);
+    expect(ids(workspaceOrder)).toEqual(ids(sessionOrder));
+  });
+
+  it('orders matches by descending fuzzy score before breaking ties', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'approval-mode',
+        description: 'Approval',
+        source: 'builtin-command',
+      },
+      { name: 'model', description: 'Model', source: 'builtin-command' },
+      { name: 'rewind', description: 'Rewind', source: 'builtin-command' },
+      { name: 'schedule', description: 'Schedule', source: 'builtin-command' },
+      { name: 'deflake', description: 'Deflake', source: 'skill' },
+      {
+        name: 'docs-audit-and-refresh',
+        description: 'Audit',
+        source: 'skill',
+      },
+      {
+        name: 'docs-update-from-diff',
+        description: 'Update',
+        source: 'skill',
+      },
+    ];
+    // `/d` scores the Skills 32 and the builtins 16: the higher score must win
+    // regardless of source order, which the equal-score fixtures cannot see.
+    expect(
+      getSlashCommandCompletionResult('/d', 2, commands, [])?.items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([
+      'deflake',
+      'docs-audit-and-refresh',
+      'docs-update-from-diff',
+      'approval-mode',
+      'model',
+      'rewind',
+      'schedule',
+    ]);
+  });
+
+  it('ranks browsing Skills by name so re-sourcing the catalog cannot move rows', () => {
+    const skill = (name: string): CommandInfo => ({
+      name,
+      description: 'Published Skill',
+      source: 'skill',
+    });
+    const browse = (commands: CommandInfo[]) =>
+      getSlashCommandCompletionResult('/', 1, commands, [])?.items.map(
+        (item) => item.id,
+      );
+    // The session catalog lists Skills in daemon order; the workspace snapshot
+    // that replaces it while the menu is open sorts by name. Both must place
+    // the same row at the same offset, or the row under the pointer silently
+    // becomes a different command.
+    const sessionOrder = [
+      skill('dataanalysis'),
+      skill('standalone'),
+      skill('analysis:report'),
+    ];
+    const workspaceOrder = [
+      skill('analysis:report'),
+      skill('dataanalysis'),
+      skill('standalone'),
+    ];
+    expect(browse(sessionOrder)).toEqual([
+      'analysis:report',
+      'dataanalysis',
+      'standalone',
+    ]);
+    expect(browse(workspaceOrder)).toEqual(browse(sessionOrder));
+    // Other categories keep the order their publisher curated.
+    expect(
+      browse([
+        { name: 'help', description: 'Help', source: 'builtin-command' },
+        { name: 'agents', description: 'Agents', source: 'builtin-command' },
+      ]),
+    ).toEqual(['help', 'agents']);
+  });
+
   it.each(['en', 'zh-CN', 'ar'] as const)(
     'keeps Skill names separate from built-in syntax in %s',
     (language) => {
@@ -502,6 +666,45 @@ describe('getSlashCommandCompletionResult', () => {
       }
     },
   );
+
+  it('localizes /language and /export subcommand trees in Japanese', () => {
+    const commands: CommandInfo[] = [
+      {
+        name: 'language',
+        description: 'UI 言語を変更',
+        source: 'builtin-command',
+      },
+      {
+        name: 'export',
+        description: 'セッション履歴をエクスポート',
+        source: 'builtin-command',
+      },
+    ];
+    const langTree = getSlashCommandCompletionResult(
+      '/language ',
+      10,
+      commands,
+      [],
+      'ja',
+      getTranslator('ja'),
+    );
+    expect(langTree?.items.map((item) => item.label)).toEqual(['ui', 'output']);
+    expect(langTree?.items[0]?.detail).toBe('UI 言語を設定');
+    expect(
+      getSlashCommandArgumentHint('/language output', commands, 'ja'),
+    ).toBe('<言語>');
+
+    const uiLangTree = getSlashCommandCompletionResult(
+      '/language ui ',
+      13,
+      commands,
+      [],
+      'ja',
+      getTranslator('ja'),
+    );
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ja');
+    expect(uiLangTree?.items.map((item) => item.label)).toContain('ar');
+  });
 
   it('localizes /language and /export subcommand trees in Arabic', () => {
     const commands: CommandInfo[] = [
@@ -710,6 +913,31 @@ describe('getSlashCommandCompletionResult', () => {
         autoSubmit: true,
       },
     ]);
+  });
+
+  it('promotes an exact command name without reordering fuzzy matches', () => {
+    const commands: CommandInfo[] = [
+      { name: 'workflow-authoring', description: 'Workflow', source: 'skill' },
+      { name: 'author', description: 'Author' },
+      { name: 'auth', description: 'Authentication' },
+    ];
+    const completions = (text: string) =>
+      getSlashCommandCompletionResult(text, text.length, commands)?.items.map(
+        (item) => item.apply,
+      );
+    // The exact name still moves to the front; the other tied matches keep the
+    // mixed-category order (curated non-Skills first, then Skills by name).
+    expect(completions('/aut')).toEqual([
+      '/author ',
+      '/auth ',
+      '/workflow-authoring ',
+    ]);
+    expect(completions('/auth')).toEqual([
+      '/auth ',
+      '/author ',
+      '/workflow-authoring ',
+    ]);
+    expect(completions('/AUTH')).toEqual(completions('/auth'));
   });
 
   it('fuzzy-ranks top-level commands for an abbreviated query', () => {

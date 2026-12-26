@@ -2,10 +2,14 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionSet;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions.Pinned;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,20 +36,22 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class JdbcManagedSessionInstructionsTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private ManagedSchemaJdbcTemplate jdbc;
     private ManagedInstructionStore store;
     private WorkspaceFileStore files;
     private JdbcManagedSessionInstructions sessions;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
         store = new ManagedInstructionStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);
@@ -65,8 +71,8 @@ class JdbcManagedSessionInstructionsTest {
         store.setWorkspace("tenant", "alice", "ws", null, "rules");
         store.setUser("tenant", "alice", null, "brief");
         store.setDefaultUser("tenant", null, "house");
-        session("root", "ws", "alice", null);
-        session("child", "ws", "alice", "root");
+        session("root", "ws", "alice", null, ".");
+        session("child", "ws", "alice", "root", "packages/payments");
 
         var pinned = sessions.pin("tenant", "root", "ws");
         assertThat(text("root", pinned.workspace())).isEqualTo("rules");
@@ -79,8 +85,8 @@ class JdbcManagedSessionInstructionsTest {
         assertThat(text("child", child.user())).isEqualTo("brief");
 
         // A parent that never pinned is only read: the child publishes its own.
-        session("unpinned", "ws", "alice", null);
-        session("early-child", "ws", "alice", "unpinned");
+        session("unpinned", "ws", "alice", null, ".");
+        session("early-child", "ws", "alice", "unpinned", ".");
         var early = sessions.pin("tenant", "early-child", "ws");
         assertThat(text("early-child", early.user())).isEqualTo("changed");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = 'unpinned'", Integer.class))
@@ -89,11 +95,61 @@ class JdbcManagedSessionInstructionsTest {
     }
 
     @Test
+    void pinsHierarchicalChainForNestedCwdAndSessionWorktrees() throws Exception {
+        store.syncWorkspace("tenant", "ws", null, List.of(
+                new InstructionFile("QWEN.md", "root qwen"),
+                new InstructionFile("AGENTS.md", "root agents"),
+                new InstructionFile("repo/QWEN.md", "repo qwen"),
+                new InstructionFile("repo/packages/payments/QWEN.md", "pay qwen"),
+                new InstructionFile("repo/packages/payments/AGENTS.md", "pay agents"),
+                new InstructionFile("repo/packages/web/QWEN.md", "web qwen")));
+        session("at-root", "ws", "alice", null, ".");
+        session("at-payments", "ws", "alice", null, "repo/packages/payments");
+        session("child-at-web", "ws", "alice", "at-payments", "repo/packages/web");
+
+        String worktreeId = "a".repeat(32);
+        String worktreeRoot = ".qwen-managed-worktrees/" + worktreeId;
+        String worktreeCwd = worktreeRoot + "/packages/payments";
+        session("at-worktree", "ws", "alice", null, worktreeCwd);
+        var plan = new SessionWorktreeStore.Plan("tenant", "ws", 1, "storage",
+                "repo/packages/payments", "context", 1, "/tmp/ws", "1:2",
+                "repo", "packages/payments", "/tmp/ws/repo/.git", "1:3",
+                "HEAD", "b".repeat(40), worktreeId, worktreeRoot, worktreeCwd, "branch");
+        jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
+                + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'at-worktree', 'ws', 'storage', ?, ?, 'alice', 'READY', 1, ?, 'op-1', 1, 1)",
+                ManagedSchemaKeys.identity("local:/tmp/ws"), worktreeId, JSON.writeValueAsString(plan));
+
+        var rootPinned = sessions.pin("tenant", "at-root", "ws");
+        assertThat(text("at-root", rootPinned.workspace()))
+                .isEqualTo("--- Context from: QWEN.md ---\nroot qwen\n--- End of Context from: QWEN.md ---\n\n"
+                        + "--- Context from: AGENTS.md ---\nroot agents\n--- End of Context from: AGENTS.md ---");
+
+        String expectedPayments = "--- Context from: QWEN.md ---\nroot qwen\n--- End of Context from: QWEN.md ---\n\n"
+                + "--- Context from: repo/QWEN.md ---\nrepo qwen\n--- End of Context from: repo/QWEN.md ---\n\n"
+                + "--- Context from: repo/packages/payments/QWEN.md ---\npay qwen\n"
+                + "--- End of Context from: repo/packages/payments/QWEN.md ---\n\n"
+                + "--- Context from: AGENTS.md ---\nroot agents\n--- End of Context from: AGENTS.md ---\n\n"
+                + "--- Context from: repo/packages/payments/AGENTS.md ---\npay agents\n"
+                + "--- End of Context from: repo/packages/payments/AGENTS.md ---";
+        var paymentsPinned = sessions.pin("tenant", "at-payments", "ws");
+        assertThat(text("at-payments", paymentsPinned.workspace())).isEqualTo(expectedPayments);
+
+        // Worktree Session maps .qwen-managed-worktrees/<id>/packages/payments back to repo/packages/payments.
+        var worktreePinned = sessions.pin("tenant", "at-worktree", "ws");
+        assertThat(text("at-worktree", worktreePinned.workspace())).isEqualTo(expectedPayments);
+
+        // Child Session inherits its parent's texts regardless of its own cwd_relative.
+        var childPinned = sessions.pin("tenant", "child-at-web", "ws");
+        assertThat(text("child-at-web", childPinned.workspace())).isEqualTo(expectedPayments);
+    }
+
+    @Test
     void sessionsWithoutOwnTextGetTheDefaultAndEmptyLayersPublishNothing() {
         store.setDefaultUser("tenant", null, "house");
         store.setUser("tenant", "bob", null, "");
-        session("carol-session", "ws", "carol", null);
-        session("bob-session", null, "bob", null);
+        session("carol-session", "ws", "carol", null, ".");
+        session("bob-session", null, "bob", null, null);
         when(files.instructionFiles("tenant", "ws")).thenReturn(null);
 
         var carol = sessions.pin("tenant", "carol-session", "ws");
@@ -109,13 +165,13 @@ class JdbcManagedSessionInstructionsTest {
     @Test
     void concurrentPinsOfOneSessionPublishEachLayerOnce() throws Exception {
         store.setUser("tenant", "alice", null, "brief");
-        session("root", "ws", "alice", null);
+        session("root", "ws", "alice", null, ".");
         int pins = 3;
         var resolving = new CountDownLatch(pins);
         when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
             resolving.countDown();
             assertThat(resolving.await(10, TimeUnit.SECONDS)).isTrue();
-            return List.of(new InstructionFile("QWEN.md", "q"));
+            return new InstructionSet(List.of(new InstructionFile("QWEN.md", "q")), false);
         });
         List<Callable<Pinned>> pin = Collections.nCopies(pins, () -> sessions.pin("tenant", "root", "ws"));
         var pool = Executors.newFixedThreadPool(pins);
@@ -135,7 +191,7 @@ class JdbcManagedSessionInstructionsTest {
                 .isEqualTo(2);
     }
 
-    private void session(String id, String workspace, String owner, String parent) {
+    private void session(String id, String workspace, String owner, String parent, String cwdRelative) {
         if (workspace == null) {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified,"
                     + " creator_actor_key, owner_actor_key, parent_session_id) VALUES ('tenant', ?, 'agent', 0, 0, ?, ?, ?)",
@@ -145,8 +201,8 @@ class JdbcManagedSessionInstructionsTest {
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, creator_actor_key, owner_actor_key, parent_session_id)"
-                + " VALUES ('tenant', ?, 'agent', 0, 0, ?, 1, 'storage', '.', 'context', 1, 'config', 'policy', ?, ?, ?)",
-                id, workspace, owner, owner, parent);
+                + " VALUES ('tenant', ?, 'agent', 0, 0, ?, 1, 'storage', ?, 'context', 1, 'config', 'policy', ?, ?, ?)",
+                id, workspace, cwdRelative, owner, owner, parent);
     }
 
     private ToolResultResourceRef publish(String tenant, String workspace, String session, String kind, String text) {

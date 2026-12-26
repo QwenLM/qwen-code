@@ -28,6 +28,17 @@ import {
   initializeShellParsers,
 } from '../utils/shell-utils.js';
 
+const permissionsWithBashCommandClamp = new WeakSet<SessionPermissionManager>();
+
+/** Whether this permission scope enforces a local or inherited Bash clamp. */
+export function hasAgentBashCommandClamp(
+  permission: SessionPermissionManager | undefined,
+): boolean {
+  return (
+    permission !== undefined && permissionsWithBashCommandClamp.has(permission)
+  );
+}
+
 /** A narrowing wrapper: the parent still decides every call that passes it. */
 export function constrainAgentPermissions(
   parent: SessionPermissionManager,
@@ -134,5 +145,8 @@ export function constrainAgentPermissions(
       return typeof value === 'function' ? value.bind(target) : value;
     },
   });
+  if (bashCommandClamp?.length || hasAgentBashCommandClamp(parent)) {
+    permissionsWithBashCommandClamp.add(constrained);
+  }
   return constrained;
 }

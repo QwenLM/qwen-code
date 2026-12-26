@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 
@@ -38,7 +40,13 @@ final class RuntimeExecutionRecovery {
     private final RuntimeTransport transport;
     private final RuntimeExecutionReconciler executionReconciler;
     private final AtomicBoolean closed;
+    private final RuntimeProvisionTracing tracing;
     private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
+
+    private Executor asyncExecutor() {
+        Executor inCaller = tracing.tracer().inCurrentContext();
+        return task -> ForkJoinPool.commonPool().execute(() -> inCaller.execute(task));
+    }
 
     RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
             RuntimeExecutionState executionState,
@@ -47,6 +55,18 @@ final class RuntimeExecutionRecovery {
             RuntimeTransport transport,
             RuntimeExecutionReconciler executionReconciler,
             AtomicBoolean closed) {
+        this(bindingRegistry, executionState, executionRepository, sessionRepository, transport,
+                executionReconciler, closed, new RuntimeProvisionTracing());
+    }
+
+    RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
+            RuntimeExecutionState executionState,
+            ToolExecutionRepository executionRepository,
+            RuntimeSessionRepository sessionRepository,
+            RuntimeTransport transport,
+            RuntimeExecutionReconciler executionReconciler,
+            AtomicBoolean closed,
+            RuntimeProvisionTracing tracing) {
         this.bindingRegistry = bindingRegistry;
         this.executionState = executionState;
         this.executionRepository = executionRepository;
@@ -54,6 +74,7 @@ final class RuntimeExecutionRecovery {
         this.transport = transport;
         this.executionReconciler = executionReconciler;
         this.closed = closed;
+        this.tracing = tracing;
         this.adoptedSessions = bindingRegistry::requireReadySession;
     }
 
@@ -192,6 +213,7 @@ final class RuntimeExecutionRecovery {
         List<ToolExecutionRecord> batch = executionRepository.findUnsettled(
                 session, afterExecutionCallId, 100);
         CompletionStage<Void> scanned = CompletableFuture.completedFuture(null);
+        Executor async = asyncExecutor();
         for (ToolExecutionRecord candidate : batch) {
             // A timed-out lookup completes on the JVM's timeout thread;
             // the next repository read must not block that thread.
@@ -201,7 +223,7 @@ final class RuntimeExecutionRecovery {
                 return current.needsReconciliation()
                         ? executionReconciler.reconcileInContext(context, current, true).thenApply(result -> null)
                         : CompletableFuture.completedFuture(null);
-            });
+            }, async);
         }
         // Yield between pages even when every status completes synchronously.
         return scanned.thenComposeAsync(ignored -> {
@@ -211,7 +233,7 @@ final class RuntimeExecutionRecovery {
             }
             return scanExecutions(context, session,
                     batch.get(batch.size() - 1).getExecutionCallId());
-        });
+        }, async);
     }
 
     /**
@@ -247,7 +269,7 @@ final class RuntimeExecutionRecovery {
             ToolExecutionRecord parent = invocation;
             CompletableFuture.completedFuture(null)
                     .thenComposeAsync(ignored -> observeScannedProcessRow(
-                            context, parent, row))
+                            context, parent, row), asyncExecutor())
                     .exceptionally(failure -> null);
         }
     }
@@ -360,6 +382,10 @@ final class RuntimeExecutionRecovery {
      */
     CompletionStage<Void> settleUnprovenBackgroundRows(
             SessionContext context, boolean drain) {
+        return settleUnprovenBackgroundRows(context, drain, () -> {});
+    }
+
+    CompletionStage<Void> settleUnprovenBackgroundRows(SessionContext context, boolean drain, Runnable verify) {
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         List<String> processIds;
         List<ToolExecutionRecord> durable = durableBackgroundProcessRows(
@@ -373,6 +399,8 @@ final class RuntimeExecutionRecovery {
         } finally {
             context.unlock();
         }
+        // A delayed Broker may only stop this fixed snapshot, even if another Broker takes over.
+        verify.run();
         for (String processId : processIds) {
             ToolExecutionRecord row = executionRepository
                     .findByExecutionCallId(processId);
@@ -399,10 +427,13 @@ final class RuntimeExecutionRecovery {
             // as it needs it, and the release answers held instead.
             chain = chain.thenCompose(ignored -> observeProcessRow(
                     context, invocation, row)
-                    .thenCompose(current -> !drain || current.isTerminal()
-                            ? CompletableFuture.completedFuture(current)
-                            : controlProcessRow(context, invocation, current,
-                                    stopKind(current)))
+                    .thenCompose(current -> {
+                        if (!drain || current.isTerminal()) {
+                            return CompletableFuture.completedFuture(current);
+                        }
+                        verify.run();
+                        return controlProcessRow(context, invocation, current, stopKind(current));
+                    })
                     .thenCompose(current -> !drain || current.isTerminal()
                             ? CompletableFuture.completedFuture(current)
                             : observeProcessRow(context, invocation, current))
@@ -424,22 +455,20 @@ final class RuntimeExecutionRecovery {
 
     /**
      * The mount handback's guarded second half, after the observe-only sweep:
-     * re-check the claim under the lock, refuse while any operation is active
+     * refuse while any operation is active
      * (the swept background rows excluded), then re-read WITHOUT the exclusion
      * so a background row the sweep could not prove stopped keeps the mount
      * instead of being handed back over a running writer (#13800
      * observe-and-hold). A settled execution whose capture never proved its
      * writer stopped keeps the mount for good. Kept beside the sweep so the
-     * broker facade stays under its size ratchet.
+     * broker facade stays under its size ratchet. The storage transaction
+     * verifies the mount operation before handing the mount back.
      */
     CompletionStage<Boolean> releaseMountAfterSweep(SessionContext context,
-            String claimId, String runtimeId) {
+            String operation) {
+        String runtimeId = context.session().getRuntimeSessionId();
         context.lock();
         try {
-            if (!claimId.equals(context.mountClaim())) {
-                throw conflict("runtime_session_conflict",
-                        "Mount claim was superseded by a later acquire");
-            }
             if (context.hasActiveControl()
                     || executionRepository.hasActiveByRuntimeSession(
                             context.binding().getBindingId(),
@@ -465,7 +494,7 @@ final class RuntimeExecutionRecovery {
                         "A settled execution never proved its writer stopped");
             }
             return safeStage(() -> transport.releaseMount(context.lease(),
-                    context.session())).toCompletableFuture();
+                    context.session().withMountOperation(operation))).toCompletableFuture();
         } finally {
             context.unlock();
         }

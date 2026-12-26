@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.RetiredWorkspace;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
@@ -91,8 +92,7 @@ final class AgentLifecycleOperations {
                         // against the creator-keyed facts alone.
                         AgentStoreRows.hasColumn(result, "actor_id")
                                 ? actorBytes(result.getString("actor_id")) : null,
-                        AgentStoreRows.additiveString(result, "task_id"),
-                        AgentStoreRows.readTraceContext(result));
+                        AgentStoreRows.additiveString(result, "task_id"), AgentStoreRows.readTraceContext(result));
         this.operationTargetMapper = (result, row) -> new OperationTarget(
                         result.getString("tenant_id"),
                         result.getString("session_id"),
@@ -353,6 +353,13 @@ final class AgentLifecycleOperations {
     OperationAdmission beginLifecycle(String tenantId, String sessionId, OperationKind kind,
             String actorDigest, String idempotencyKey, String requestDigest, String actorId, boolean supported, int protocolVersion,
             boolean publicLifecycle, boolean trustedChildClose) {
+        return beginLifecycle(tenantId, sessionId, kind, actorDigest, idempotencyKey, requestDigest,
+                actorId, supported, protocolVersion, publicLifecycle, trustedChildClose, null);
+    }
+
+    OperationAdmission beginLifecycle(String tenantId, String sessionId, OperationKind kind, String actorDigest,
+            String idempotencyKey, String requestDigest, String actorId, boolean supported, int protocolVersion,
+            boolean publicLifecycle, boolean trustedChildClose, RetiredWorkspace retired) {
         WorkspaceMigrationAdmission.lockTenant(jdbc, tenantId);
         // A resumed admission pins the new operation to the failed one's
         // protocol (below), so the tenant lock keys on the prospect of
@@ -417,7 +424,12 @@ final class AgentLifecycleOperations {
                                 || !sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId)))) {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
-        if (session.workspace() != null) {
+        if (retired != null) {
+            if (lifecycle == null || kind != OperationKind.DELETE) {
+                throw AgentSessionPolicies.workspaceExecutionUnavailable();
+            }
+            lifecycle.requireRetiredWorkspace(session, retired);
+        } else if (session.workspace() != null) {
             WorkspaceMigrationAdmission.requireOpenForAdmission(jdbc, tenantId, session.workspace().getStorageId());
         }
         if (kind == OperationKind.DELETE && List.of("CLOSED", "ARCHIVED").contains(session.status())) {
@@ -511,8 +523,7 @@ final class AgentLifecycleOperations {
                 now,
                 now,
                 archive ? now : null,
-                protocolVersion,
-                storeRows.traceparent(), storeRows.tracestate());
+                protocolVersion, storeRows.traceparent(), storeRows.tracestate());
         if (resumed && WorkspaceToolProfiles.lifecycleProtocol(protocolVersion)) {
             // failOperation kept the fence row and released the dead
             // operation's claim on it, so the re-admitted operation rebinds
@@ -563,7 +574,7 @@ final class AgentLifecycleOperations {
                                 + ManagedSchemaTime.SQL_NOW + ") + ?), gmt_modified = " + ManagedSchemaTime.SQL_NOW
                                 + " WHERE tenant_id = ? AND harness_session_id = ?"
                                 + " AND head_kind = 'MANAGED_SESSION' AND phase = 'LIFECYCLE_ONLY' AND operation_id = ? AND state = 'ACTIVE'"
-                                + " AND writer_lease_until > (" + ManagedSchemaTime.SQL_NOW + ")",
+                                + " AND " + HeadLiveness.writerLive("ma_session_head"),
                         lifecycleHandoffMillis, tenantId, sessionId, operationId);
             }
         }
@@ -588,8 +599,7 @@ final class AgentLifecycleOperations {
                         operationId));
     }
 
-    List<OperationTarget> findDeliverableOperations(long now, int limit) {
-        now = storeRows.lifecycleDatabaseTime();
+    List<OperationTarget> findDeliverableOperations(int limit) {
         List<OperationTarget> targets =
                 new ArrayList<>(
                         jdbc.query(
@@ -605,9 +615,9 @@ final class AgentLifecycleOperations {
                                     + " operation_kind IN ('CLOSE', 'ARCHIVE', 'DELETE',"
                                     + " 'CWD_CHANGE') AND state IN ('PENDING', 'RUNNING',"
                                     + " 'RECOVERY_BLOCKED') AND delivery_state IN ('PENDING',"
-                                    + " 'BLOCKED') AND available_at <= ? ORDER BY available_at LIMIT ?",
+                                    + " 'BLOCKED') AND available_at <= " + ManagedSchemaTime.SQL_NOW
+                                    + " ORDER BY available_at LIMIT ?",
                                 operationTargetMapper,
-                                now,
                                 limit));
         if (targets.size() < limit) {
             targets.addAll(
@@ -622,7 +632,7 @@ final class AgentLifecycleOperations {
     Optional<OperationRecord> claimOperation(String tenantId,
             String sessionId, String operationId, String owner,
             Duration leaseDuration) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         int updated =
                 jdbc.update(
@@ -741,7 +751,7 @@ final class AgentLifecycleOperations {
     boolean failOperation(String tenantId, String sessionId,
             String operationId, String owner, long claimGeneration,
             String failureCode) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         // The same fencing as completeOperation, and deliberately no
         // Session effect beyond the claim-mirror release below: the Session
@@ -792,7 +802,7 @@ final class AgentLifecycleOperations {
     }
 
     boolean renewLifecycleOperation(String tenantId, String sessionId, String operationId, String owner, long generation, Duration duration) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         int updated =
                 jdbc.update(
@@ -843,7 +853,7 @@ final class AgentLifecycleOperations {
     void blockLifecycleOperation(String tenantId, String sessionId, String operationId,
             String owner, long generation, String failureCode, long availableAt,
             boolean budgetExempt) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         // The exempt count increments from itself, never from
         // attempt_count: a wait refunds no already-charged attempt, so
@@ -885,7 +895,7 @@ final class AgentLifecycleOperations {
     void retryOperation(String tenantId, String sessionId,
             String operationId, String owner, long claimGeneration,
             long availableAt, boolean budgetExempt) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockSession(tenantId, sessionId);
         long delay = Math.max(0, availableAt - clock.millis());
         long now = storeRows.lifecycleDatabaseTime();
         availableAt = Math.addExact(now, delay);
@@ -921,13 +931,6 @@ final class AgentLifecycleOperations {
                     operationId,
                     claimGeneration);
         }
-    }
-
-    private void lockOperationSession(String tenantId, String sessionId) {
-        // Match lifecycle admission's Session -> operation -> head order without
-        // creating a root when a stale caller names a missing Session.
-        jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ?"
-                        + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
     void markOperationAnswered(String tenantId, String sessionId, String operationId, String owner, long claimGeneration) {
@@ -986,33 +989,22 @@ final class AgentLifecycleOperations {
             case CLOSE -> AgentSessionPolicies.requireSessionStatus(status, "ACTIVE");
             case ARCHIVE -> AgentSessionPolicies.requireSessionStatus(status, "CLOSED");
             case DELETE -> {
-                if (!List.of("ACTIVE", "CLOSED", "ARCHIVED")
-                        .contains(status)) {
+                if (!List.of("ACTIVE", "CLOSED", "ARCHIVED").contains(status)) {
                     throw AgentSessionPolicies.sessionStateConflict(status);
                 }
             }
         }
-        if ("ACTIVE".equals(status)
-                && (hasLiveTurn(session.tenantId(), session.sessionId())
-                        || session.workspace() != null && sessionPolicies.hasDecidableAction(session))) {
-            throw new ManagedAgentException(409, "turn_active",
-                    "The Session has an active Turn.");
+        if ("ACTIVE".equals(status) && (hasLiveTurn(session.tenantId(), session.sessionId())
+                || session.workspace() != null && sessionPolicies.hasDecidableAction(session))) {
+            throw new ManagedAgentException(409, "turn_active", "The Session has an active Turn.");
         }
     }
 
-    /**
-     * Only a permanently refused workflow leaves this lifecycle gate.
-     * Runtime and Harness parks still await authoritative settlement;
-     * closing them could discard a later result. Cancellation also waits.
-     */
+    /** Only permanently refused workflows leave this gate; parks and cancellations still wait. */
     boolean hasLiveTurn(String tenantId, String sessionId) {
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM"
-                        + " ma_turn WHERE tenant_id = ? AND"
-                        + " session_id = ? AND status IN"
-                        + " ('ACCEPTED', 'RUNNING', 'CANCELLING')"
-                        + " AND (status = 'CANCELLING' OR error_code IS NULL"
-                        + " OR error_code <> '"
-                        + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "')",
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                        + " AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING') AND (status = 'CANCELLING'"
+                        + " OR error_code IS NULL OR error_code <> '" + AgentStateStore.WORKFLOW_RECOVERY_BLOCKED + "')",
                 Integer.class, tenantId, sessionId);
         return count != null && count > 0;
     }

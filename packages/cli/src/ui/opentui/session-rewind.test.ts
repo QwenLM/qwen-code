@@ -13,10 +13,11 @@
 
 import { describe, it, expect } from 'vitest';
 import type { Content, Part } from '@google/genai';
+import { setLanguageAsync } from '../../i18n/index.js';
 import {
   SYSTEM_REMINDER_OPEN,
   SYSTEM_REMINDER_CLOSE,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import {
   isRewindableTurn,
   rewindableTurns,
@@ -110,6 +111,17 @@ describe('session-rewind scroll window (RewindSelector parity)', () => {
 });
 
 describe('session-rewind restore options (getRestoreOptions parity)', () => {
+  it('defaults to cancel if the selected files cannot be safely restored', () => {
+    expect(
+      buildRestoreOptions({
+        filesChanged: [],
+        insertions: 0,
+        deletions: 0,
+        conflicts: ['a.ts'],
+      }).map((o) => o.key),
+    ).toEqual(['cancel', 'conversation']);
+  });
+
   it('offers only conversation + cancel without captured changes', () => {
     expect(buildRestoreOptions(undefined).map((o) => o.key)).toEqual([
       'conversation',
@@ -122,6 +134,37 @@ describe('session-rewind restore options (getRestoreOptions parity)', () => {
         deletions: 1,
       }).map((o) => o.key),
     ).toEqual(['conversation', 'cancel']);
+  });
+
+  it.each(['de', 'fr', 'ja', 'pt'] as const)(
+    'translates file counts without line counts in %s',
+    async (language) => {
+      await setLanguageAsync(language);
+      try {
+        for (const filesChanged of [['a'], ['a', 'b']]) {
+          const detail = buildRestoreOptions({
+            filesChanged,
+            insertions: 0,
+            deletions: 0,
+            lineCountsUnavailable: true,
+          })[0]?.detail;
+          expect(detail).toContain(String(filesChanged.length));
+          expect(detail).not.toMatch(/files? changed/);
+        }
+      } finally {
+        await setLanguageAsync('en');
+      }
+    },
+  );
+
+  it('shows only the file count when preview line counting timed out', () => {
+    const options = buildRestoreOptions({
+      filesChanged: ['big.txt'],
+      insertions: 0,
+      deletions: 0,
+      lineCountsUnavailable: true,
+    });
+    expect(options[0]?.detail).toBe('1 file changed');
   });
 
   it('offers both/conversation/code with the diff detail line', () => {

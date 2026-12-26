@@ -6,20 +6,28 @@
 
 import type { Dispatch, SetStateAction } from 'react';
 import {
+  recordChannelSample,
+  validChannelKey,
+} from '../../utils/model-channel.js';
+import {
   getSessionUpdatePayload,
   parseDaemonBackgroundTurn,
 } from '@qwen-code/sdk/daemon';
 import type {
   DaemonAvailableCommand,
+  DaemonClient,
   DaemonEvent,
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
   GoalSnapshotV2,
   ReasoningSelection,
 } from '@qwen-code/sdk/daemon';
+import { peekKnownSessionDisplayName } from '../../session-catalog/session-catalog-store.js';
+import { parseDaemonRetryStatusEvent } from './retry-status.js';
 import type {
   DaemonCommandInfo,
   DaemonConnectionState,
@@ -48,13 +56,15 @@ export function mapProviderStatus(
   status:
     | Pick<
         DaemonWorkspaceProvidersStatus,
-        'current' | 'approvalMode' | 'providers'
+        'current' | 'approvalMode' | 'providers' | 'newSessionPolicy'
       >
     | undefined,
   preferredCurrentModel?: string,
 ): {
   models: DaemonModelInfo[];
   currentModel?: string;
+  policyModel?: string;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   currentMode?: string;
   contextWindow?: number;
 } {
@@ -83,10 +93,16 @@ export function mapProviderStatus(
       if (seen.has(modelKey)) continue;
       seen.add(modelKey);
       const reasoningPreview = mapReasoningControls(model.configOptions);
+      const description =
+        typeof model.description === 'string' && model.description.trim()
+          ? model.description.trim()
+          : undefined;
       models.push({
         id: model.modelId,
+        channelKey: validChannelKey(model.channelKey),
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
+        ...(description ? { description } : {}),
         authType: provider.authType,
         ...(model.contextLimit !== undefined
           ? { contextWindow: model.contextLimit }
@@ -96,13 +112,37 @@ export function mapProviderStatus(
           : {}),
         ...(model.baseUrl !== undefined ? { baseUrl: model.baseUrl } : {}),
         ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+        ...(model.preferenceKey !== undefined
+          ? { preferenceKey: model.preferenceKey }
+          : {}),
+        ...(model.registryRouteKey !== undefined
+          ? { registryRouteKey: model.registryRouteKey }
+          : {}),
+        ...(model.endpointHost !== undefined
+          ? { endpointHost: model.endpointHost }
+          : {}),
         ...(model.isRuntime ? { isRuntime: true } : {}),
         ...(reasoningPreview ? { reasoningPreview } : {}),
       });
     }
   }
 
-  return { models, currentModel, currentMode, contextWindow };
+  const newSessionPolicy = status.newSessionPolicy;
+  const policyModel =
+    newSessionPolicy?.modelMode === 'pinned' &&
+    newSessionPolicy.modelId &&
+    models.some((model) => model.id === newSessionPolicy.modelId)
+      ? newSessionPolicy.modelId
+      : undefined;
+
+  return {
+    models,
+    currentModel,
+    currentMode,
+    contextWindow,
+    ...(policyModel !== undefined ? { policyModel } : {}),
+    ...(newSessionPolicy !== undefined ? { newSessionPolicy } : {}),
+  };
 }
 
 export function mapSessionContextModels(
@@ -156,13 +196,19 @@ export function mapSessionContextModels(
       ) {
         contextWindow = modelContextWindow;
       }
+      const description = getString(model, 'description')?.trim();
+      const reasoningPreview = mapReasoningControls(
+        meta?.['configOptions'] ?? model?.['configOptions'],
+      );
       models.push({
         id: modelId,
+        channelKey: validChannelKey(meta?.['channelKey']),
         baseModelId:
           getString(meta, 'baseModelId') ??
           getString(model, 'baseModelId') ??
           stripAcpAuthSuffix(modelId),
         label: getString(model, 'name') ?? getString(model, 'label') ?? modelId,
+        ...(description ? { description } : {}),
         ...(getString(meta, 'authType') !== undefined
           ? { authType: getString(meta, 'authType') }
           : {}),
@@ -179,6 +225,7 @@ export function mapSessionContextModels(
         ...(typeof meta?.['isRuntime'] === 'boolean'
           ? { isRuntime: meta['isRuntime'] }
           : {}),
+        ...(reasoningPreview ? { reasoningPreview } : {}),
       });
     }
   }
@@ -324,20 +371,118 @@ export function applyConfigOptions(
   };
 }
 
+export function mergeModelMetadata(
+  models: DaemonModelInfo[],
+  fallbackModels: readonly DaemonModelInfo[] | undefined,
+): DaemonModelInfo[] {
+  if (models.length === 0 || !fallbackModels || fallbackModels.length === 0) {
+    return models;
+  }
+  const byId = new Map<string, DaemonModelInfo>();
+  for (const candidate of fallbackModels) {
+    if (
+      !candidate.reasoningPreview &&
+      !candidate.description &&
+      !candidate.preferenceKey &&
+      !candidate.registryRouteKey &&
+      !candidate.endpointHost
+    ) {
+      continue;
+    }
+    const existing = byId.get(candidate.id);
+    if (!existing) {
+      byId.set(candidate.id, candidate);
+      continue;
+    }
+    const nextReasoningPreview =
+      existing.reasoningPreview ?? candidate.reasoningPreview;
+    const nextDescription = existing.description ?? candidate.description;
+    const nextPreferenceKey = existing.preferenceKey ?? candidate.preferenceKey;
+    const nextRegistryRouteKey =
+      existing.registryRouteKey ?? candidate.registryRouteKey;
+    const nextEndpointHost = existing.endpointHost ?? candidate.endpointHost;
+    if (
+      nextReasoningPreview === existing.reasoningPreview &&
+      nextDescription === existing.description &&
+      nextPreferenceKey === existing.preferenceKey &&
+      nextRegistryRouteKey === existing.registryRouteKey &&
+      nextEndpointHost === existing.endpointHost
+    ) {
+      continue;
+    }
+    byId.set(candidate.id, {
+      ...existing,
+      ...(nextReasoningPreview
+        ? { reasoningPreview: nextReasoningPreview }
+        : {}),
+      ...(nextDescription ? { description: nextDescription } : {}),
+      ...(nextPreferenceKey ? { preferenceKey: nextPreferenceKey } : {}),
+      ...(nextRegistryRouteKey
+        ? { registryRouteKey: nextRegistryRouteKey }
+        : {}),
+      ...(nextEndpointHost ? { endpointHost: nextEndpointHost } : {}),
+    });
+  }
+  if (byId.size === 0) return models;
+  return models.map((model) => {
+    const fallback = byId.get(model.id);
+    if (!fallback) return model;
+    const description = model.description ?? fallback.description;
+    const reasoningPreview =
+      model.reasoningPreview ?? fallback.reasoningPreview;
+    const preferenceKey = model.preferenceKey ?? fallback.preferenceKey;
+    const registryRouteKey =
+      model.registryRouteKey ?? fallback.registryRouteKey;
+    const endpointHost = model.endpointHost ?? fallback.endpointHost;
+    if (
+      description === model.description &&
+      reasoningPreview === model.reasoningPreview &&
+      preferenceKey === model.preferenceKey &&
+      registryRouteKey === model.registryRouteKey &&
+      endpointHost === model.endpointHost
+    ) {
+      return model;
+    }
+    return {
+      ...model,
+      ...(description ? { description } : {}),
+      ...(reasoningPreview ? { reasoningPreview } : {}),
+      ...(preferenceKey ? { preferenceKey } : {}),
+      ...(registryRouteKey ? { registryRouteKey } : {}),
+      ...(endpointHost ? { endpointHost } : {}),
+    };
+  });
+}
+
 export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
 ): DaemonConnectionState {
-  const models = mapSessionContextModels(context);
+  const models =
+    current.models === modelsAtReadStart
+      ? mapSessionContextModels(context)
+      : undefined;
+  const fallbackModels =
+    models && models.models.length > 0
+      ? [
+          ...(current.providers
+            ? mapProviderStatus(current.providers).models
+            : []),
+          ...(current.models ?? []),
+        ]
+      : undefined;
+  const mergedModels =
+    models &&
+    (models.models.length > 0 ||
+      Array.isArray(getRecord(context.state.models)?.['availableModels']))
+      ? mergeModelMetadata(models.models, fallbackModels)
+      : undefined;
   const mode = getCurrentMode(context);
   return applyConfigOptions(
     {
       ...current,
-      ...(models &&
-      (models.models.length > 0 ||
-        Array.isArray(getRecord(context.state.models)?.['availableModels']))
-        ? { models: models.models }
-        : {}),
+      ...(mergedModels ? { models: mergedModels } : {}),
       currentModel: models?.currentModel ?? current.currentModel,
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
@@ -473,13 +618,45 @@ export function mergeCommands(
   return [...byName.values()];
 }
 
+function clearConnectionRetryStatus(
+  setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
+): void {
+  setConnection((current) =>
+    current.retryStatus === undefined
+      ? current
+      : { ...current, retryStatus: null },
+  );
+}
+
 export function updateConnectionFromDaemonEvent(
   event: DaemonEvent,
   setConnection: Dispatch<SetStateAction<DaemonConnectionState>>,
 ): void {
   if (event.type === 'session_update') {
     const update = getRecord(getRecord(event.data)?.['update']);
+    const sessionUpdateType = getString(update, 'sessionUpdate');
+    if (
+      sessionUpdateType === 'agent_message_chunk' ||
+      sessionUpdateType === 'agent_thought_chunk' ||
+      sessionUpdateType === 'tool_call' ||
+      sessionUpdateType === 'tool_call_update'
+    ) {
+      clearConnectionRetryStatus(setConnection);
+    }
     const meta = getRecord(update?.['_meta']);
+    if (
+      update?.['sessionUpdate'] === 'session_info_update' &&
+      meta?.['parentToolCallId'] === undefined
+    ) {
+      recordChannelSample(getRecord(meta?.['modelChannel']));
+      const count = getNumber(meta, 'contextSummaryCount');
+      if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
+        setConnection((current) => ({
+          ...current,
+          contextSummaryCount: count,
+        }));
+      }
+    }
     const backgroundTurn = parseDaemonBackgroundTurn(meta?.['backgroundTurn']);
     if (
       backgroundTurn &&
@@ -522,7 +699,7 @@ export function updateConnectionFromDaemonEvent(
         goalState: selectGoalState(current.goalState, goalState),
       }));
     }
-    if (getString(update, 'sessionUpdate') === 'available_commands_update') {
+    if (sessionUpdateType === 'available_commands_update') {
       const { commands, skills } = mapAvailableCommandsUpdate(update);
       // An available_commands_update is the daemon's authoritative snapshot of
       // the current slash commands, so assign it directly (matching `skills`)
@@ -539,6 +716,31 @@ export function updateConnectionFromDaemonEvent(
   }
 
   switch (event.type) {
+    case 'retry_status': {
+      const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
+      setConnection((current) => {
+        if (
+          eventSessionId &&
+          current.sessionId &&
+          eventSessionId !== current.sessionId
+        ) {
+          return current;
+        }
+        const parsed = parseDaemonRetryStatusEvent(data);
+        if (!parsed) return current;
+        if (!parsed.active) {
+          return current.retryStatus === null
+            ? current
+            : { ...current, retryStatus: null };
+        }
+        return { ...current, retryStatus: parsed.status };
+      });
+      break;
+    }
+    case 'prompt_cancelled':
+      clearConnectionRetryStatus(setConnection);
+      break;
     case 'turn_complete':
     case 'turn_error': {
       const data = getRecord(event.data);
@@ -549,9 +751,11 @@ export function updateConnectionFromDaemonEvent(
           : undefined;
       setConnection((current) => {
         const clearBackground = current.backgroundTurn?.turnId === promptId;
-        if (!clearBackground && !usageUpdate) return current;
+        const clearRetry = current.retryStatus !== undefined;
+        if (!clearBackground && !usageUpdate && !clearRetry) return current;
         return {
           ...current,
+          ...(clearRetry ? { retryStatus: null } : {}),
           ...(clearBackground
             ? {
                 backgroundTurn: undefined,
@@ -605,6 +809,12 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           displayName,
+          ...(displayName
+            ? {
+                displayNameHint: undefined,
+                displayNameHintSessionId: undefined,
+              }
+            : {}),
           titleSource:
             displayName && (titleSource === 'manual' || titleSource === 'auto')
               ? titleSource
@@ -953,9 +1163,75 @@ function getGoalState(
 
 export function getSessionDisplayName(
   state: Record<string, unknown> | undefined,
+  session?: { displayName?: string },
 ): string | undefined {
-  const displayName = getString(state, 'displayName');
-  return displayName?.trim() ? displayName : undefined;
+  const stateName = getString(state, 'displayName');
+  if (stateName?.trim()) return stateName;
+  const sessionName =
+    typeof session?.displayName === 'string' ? session.displayName : undefined;
+  return sessionName?.trim() ? sessionName : undefined;
+}
+
+export function getActiveSessionDisplayName(activeSession: {
+  state?: Record<string, unknown>;
+  session?: { displayName?: string };
+}): string | undefined {
+  return getSessionDisplayName(activeSession.state, activeSession.session);
+}
+
+export function resolveSwitchDisplayNameHint(
+  client: DaemonClient | undefined,
+  sessionId: string,
+  targetWorkspaceCwd: string | undefined,
+  explicitHint?: string,
+  restoredDisplayName?: string,
+): Pick<DaemonConnectionState, 'displayNameHint' | 'displayNameHintSessionId'> {
+  const displayNameHint = explicitHint?.trim()
+    ? explicitHint
+    : restoredDisplayName?.trim()
+      ? restoredDisplayName
+      : client
+        ? peekKnownSessionDisplayName(client, sessionId, targetWorkspaceCwd)
+        : undefined;
+  return {
+    displayNameHint,
+    displayNameHintSessionId:
+      displayNameHint !== undefined ? sessionId : undefined,
+  };
+}
+
+export function getConnectedDisplayNameFields(
+  current: DaemonConnectionState,
+  activeSession: {
+    sessionId: string;
+    state?: Record<string, unknown>;
+    session?: { displayName?: string };
+  },
+): Pick<
+  DaemonConnectionState,
+  'displayName' | 'displayNameHint' | 'displayNameHintSessionId'
+> {
+  const displayName =
+    getSessionDisplayName(activeSession.state, activeSession.session) ??
+    (current.sessionId === activeSession.sessionId
+      ? current.displayName
+      : undefined);
+  if (
+    displayName ||
+    current.displayNameHintSessionId !== activeSession.sessionId ||
+    !current.displayNameHint
+  ) {
+    return {
+      displayName,
+      displayNameHint: undefined,
+      displayNameHintSessionId: undefined,
+    };
+  }
+  return {
+    displayName,
+    displayNameHint: current.displayNameHint,
+    displayNameHintSessionId: current.displayNameHintSessionId,
+  };
 }
 
 export function getCurrentMode(

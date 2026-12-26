@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
+  SESSION_CATALOG_RETENTION_MS,
   SessionCatalogStore,
   type SessionCatalogQuery,
 } from './session-catalog-store';
@@ -95,5 +96,379 @@ describe('SessionCatalogStore.peekSessionSummary', () => {
     const peeked = store.peekSessionSummary('parent-cwdless', '/ws-b');
     expect(peeked?.displayName).toBe('Cwd-less Parent');
     expect(peeked?.workspaceCwd).toBe('/ws-a');
+  });
+});
+
+describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
+  function clientServing(
+    pages: Map<string, DaemonSessionSummary[]>,
+  ): DaemonClient {
+    return {
+      listWorkspaceSessionsPage: vi.fn(async (cwd: string) => ({
+        sessions: pages.get(cwd) ?? [],
+        hasMore: false,
+        total: 1,
+      })),
+    } as unknown as DaemonClient;
+  }
+
+  function named(
+    sessionId: string,
+    workspaceCwd: string,
+    displayName = sessionId,
+  ): DaemonSessionSummary {
+    return {
+      sessionId,
+      workspaceCwd,
+      displayName,
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    };
+  }
+
+  it('serves repeated peeks without rescanning cached pages and stays fresh after a snapshot replacement', async () => {
+    // Every read of a cached row's sessionId is counted, so a peek that walks
+    // the pages again shows up as a nonzero delta.
+    let sessionIdReads = 0;
+    function counted(
+      sessionId: string,
+      workspaceCwd: string,
+      displayName = sessionId,
+    ): DaemonSessionSummary {
+      return {
+        get sessionId() {
+          sessionIdReads += 1;
+          return sessionId;
+        },
+        workspaceCwd,
+        displayName,
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      } as DaemonSessionSummary;
+    }
+    const filler = (prefix: string, workspaceCwd: string) =>
+      Array.from({ length: 40 }, (_, index) =>
+        counted(`${prefix}-${index}`, workspaceCwd),
+      );
+    const pages = new Map<string, DaemonSessionSummary[]>([
+      [
+        '/ws-a',
+        [counted('parent-a', '/ws-a', 'Parent A v1'), ...filler('a', '/ws-a')],
+      ],
+      ['/ws-b', [counted('child-b', '/ws-b'), ...filler('b', '/ws-b')]],
+      ['/ws-c', [counted('child-c', '/ws-c'), ...filler('c', '/ws-c')]],
+    ]);
+    const client = clientServing(pages);
+    const store = new SessionCatalogStore(client);
+    for (const cwd of ['/ws-a', '/ws-b', '/ws-c']) {
+      await store.loadOnce(query(cwd), { fresh: true });
+    }
+    expect(store.peekSessionSummary('parent-a', '/ws-b')?.displayName).toBe(
+      'Parent A v1',
+    );
+
+    const warmStart = sessionIdReads;
+    for (let round = 0; round < 5; round += 1) {
+      expect(store.peekSessionSummary('parent-a', '/ws-b')?.displayName).toBe(
+        'Parent A v1',
+      );
+      expect(store.peekSessionSummary('b-7', '/ws-c')?.displayName).toBe('b-7');
+      expect(store.peekSessionSummary('missing', '/ws-a')).toBeUndefined();
+    }
+    expect(sessionIdReads).toBe(warmStart);
+
+    // Replacing one workspace's page must not leave the other lookups stale.
+    pages.set('/ws-a', [
+      counted('parent-a', '/ws-a', 'Parent A v2'),
+      ...filler('a', '/ws-a'),
+    ]);
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(store.peekSessionSummary('parent-a', '/ws-b')?.displayName).toBe(
+      'Parent A v2',
+    );
+    const rebuiltStart = sessionIdReads;
+    store.peekSessionSummary('parent-a', '/ws-b');
+    const other = store.peekSessionSummary('b-7', '/ws-c');
+    expect(other?.displayName).toBe('b-7');
+    expect(other?.workspaceCwd).toBe('/ws-b');
+    expect(sessionIdReads).toBe(rebuiltStart);
+  });
+
+  it('breaks equal updatedAt by entry insertion order, ignores foreign-cwd rows, and keeps the first row of a repeated id', async () => {
+    vi.useFakeTimers();
+    try {
+      // A frozen clock plus snapshots with no local commit sequence makes
+      // the insertion-order fallback, rather than freshness, decisive.
+      vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+      const client = clientServing(
+        new Map([
+          ['/ws-a', [named('shared', '/ws-a', 'Loaded first')]],
+          ['/ws-b', [named('shared', '/ws-b', 'Loaded second')]],
+          // A row cached under another workspace's page is not a match for
+          // that page.
+          ['/ws-c', [named('foreign', '/ws-a', 'Foreign row')]],
+          // A repeated id inside one page resolves to its first row.
+          [
+            '/ws-d',
+            [
+              named('dup', '/ws-d', 'First occurrence'),
+              named('dup', '/ws-d', 'Second occurrence'),
+            ],
+          ],
+        ]),
+      );
+      const store = new SessionCatalogStore(client);
+      await store.loadOnce(query('/ws-a'), { fresh: true });
+      await store.loadOnce(query('/ws-b'), { fresh: true });
+      await store.loadOnce(query('/ws-c'), { fresh: true });
+      await store.loadOnce(query('/ws-d'), { fresh: true });
+      // Test the fallback with optional sequence metadata absent, rather than
+      // relying on the distinct values produced by these fresh page loads.
+      const entries = Reflect.get(store, 'entries') as Map<
+        string,
+        { lastCommittedSeq?: number }
+      >;
+      for (const entry of entries.values()) {
+        entry.lastCommittedSeq = undefined;
+      }
+
+      expect(store.peekSessionSummary('shared', '/ws-c')?.displayName).toBe(
+        'Loaded second',
+      );
+      expect(store.peekSessionSummary('shared', '/ws-a')?.displayName).toBe(
+        'Loaded first',
+      );
+      expect(store.peekSessionSummary('foreign', '/ws-c')).toBeUndefined();
+      expect(store.peekSessionSummary('foreign', '/ws-a')).toBeUndefined();
+      expect(store.peekSessionSummary('dup', '/ws-d')?.displayName).toBe(
+        'First occurrence',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops serving rows of an entry evicted by the retention cleanup', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = clientServing(
+        new Map([['/ws-a', [named('parent-a', '/ws-a')]]]),
+      );
+      const store = new SessionCatalogStore(client);
+      await store.loadOnce(query('/ws-a'), { fresh: true });
+      expect(store.peekSessionSummary('parent-a', '/ws-a')).toBeDefined();
+      expect(Reflect.get(store, 'peekIndex')).not.toBeNull();
+
+      await vi.advanceTimersByTimeAsync(SESSION_CATALOG_RETENTION_MS);
+      // Inspect before peeking: the next unanswered peek builds an empty index.
+      expect(Reflect.get(store, 'peekIndex')).toBeNull();
+      expect(store.peekSessionSummary('parent-a', '/ws-a')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases the index on dispose', async () => {
+    const store = new SessionCatalogStore(
+      clientServing(new Map([['/ws-a', [named('parent-a', '/ws-a')]]])),
+    );
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(store.peekSessionSummary('parent-a', '/ws-a')).toBeDefined();
+    expect(Reflect.get(store, 'peekIndex')).not.toBeNull();
+
+    store.dispose();
+
+    expect(Reflect.get(store, 'peekIndex')).toBeNull();
+  });
+
+  it('rebuilds the index when a workspace is cached after the first peek', async () => {
+    const client = clientServing(
+      new Map([
+        ['/ws-a', [named('child-of-b', '/ws-a', 'Child of B')]],
+        ['/ws-b', [named('parent-b', '/ws-b', 'Parent B')]],
+      ]),
+    );
+    const store = new SessionCatalogStore(client);
+    // Only workspace A is cached when the first index is built; its parent's
+    // workspace has not loaded yet.
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(store.peekSessionSummary('parent-b', '/ws-b')).toBeUndefined();
+
+    await store.loadOnce(query('/ws-b'), { fresh: true });
+    // The entry-count guard is what notices the newer workspace: removing it
+    // from `peekIndexFor` leaves this assertion red.
+    expect(store.peekSessionSummary('parent-b', '/ws-b')?.displayName).toBe(
+      'Parent B',
+    );
+    expect(store.peekSessionSummary('parent-b', '/ws-a')?.displayName).toBe(
+      'Parent B',
+    );
+  });
+});
+
+describe('SessionCatalogStore.peekWorkspaceSessions', () => {
+  const row = (
+    sessionId: string,
+    updatedAt = '2026-01-01T00:00:00.000Z',
+  ): DaemonSessionSummary => ({
+    sessionId,
+    workspaceCwd: '/ws',
+    displayName: sessionId,
+    updatedAt,
+  });
+
+  /**
+   * One client whose page depends on the query shape, so a second query for the
+   * same cwd genuinely commits a different page.
+   */
+  function storeWithPages() {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(
+        async (
+          _cwd: string,
+          options?: { pageSize?: number; archiveState?: string },
+        ) => ({
+          sessions:
+            options?.archiveState === 'archived'
+              ? [row('sess-old')]
+              : options?.pageSize === 1
+                ? [row('sess-open')]
+                : [row('sess-open'), row('sess-up')],
+          hasMore: false,
+          total: 2,
+        }),
+      ),
+    } as unknown as DaemonClient;
+    return { client, store: new SessionCatalogStore(client) };
+  }
+
+  const activePage: SessionCatalogQuery = {
+    routeKind: 'legacy',
+    workspaceCwd: '/ws',
+    options: { pageSize: 200, archiveState: 'active' },
+  };
+
+  it('keeps the listing page when an archived page commits later', async () => {
+    const { store } = storeWithPages();
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 200, archiveState: 'archived' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+
+  it('keeps the fuller listing when a pageSize:1 reuse lookup commits later', async () => {
+    const { store } = storeWithPages();
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 1, archiveState: 'active' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+
+  it('returns nothing when no cached page lists the session', async () => {
+    const { store } = storeWithPages();
+    await store.loadOnce(activePage, { fresh: true });
+
+    expect(store.peekWorkspaceSessions('/ws', 'not-on-any-page')).toEqual([]);
+  });
+
+  it('prefers the listing head over an equal-length cursored slice', async () => {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(
+        async (_cwd: string, options?: { cursor?: string }) => ({
+          sessions: options?.cursor
+            ? [row('sess-open'), row('sess-other')]
+            : [row('sess-open'), row('sess-up')],
+          hasMore: false,
+          total: 2,
+        }),
+      ),
+    } as unknown as DaemonClient;
+    const store = new SessionCatalogStore(client);
+    await store.loadOnce(activePage, { fresh: true });
+    await store.loadOnce(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/ws',
+        options: { pageSize: 200, archiveState: 'active', cursor: 'next' },
+      },
+      { fresh: true },
+    );
+
+    expect(
+      store
+        .peekWorkspaceSessions('/ws', 'sess-open')
+        .map((session) => session.sessionId),
+    ).toEqual(['sess-open', 'sess-up']);
+  });
+});
+
+describe('SessionCatalogStore.subscribeCatalog', () => {
+  function clientServing(getDisplayName: () => string): DaemonClient {
+    return {
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: [
+          {
+            sessionId: 's1',
+            workspaceCwd: '/ws-a',
+            displayName: getDisplayName(),
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        ],
+        hasMore: false,
+        total: 1,
+      })),
+    } as unknown as DaemonClient;
+  }
+
+  it('notifies page subscribers and stops after unsubscribe', async () => {
+    let displayName = 'first';
+    const client = clientServing(() => displayName);
+    const store = new SessionCatalogStore(client);
+    const listener = vi.fn();
+    const unsubscribe = store.subscribeCatalog(listener);
+
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    const afterUnsubscribe = vi.fn();
+    store.subscribeCatalog(afterUnsubscribe);
+    displayName = 'second';
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(afterUnsubscribe).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears page subscribers on dispose', async () => {
+    const store = new SessionCatalogStore(clientServing(() => 'first'));
+    const listener = vi.fn();
+    store.subscribeCatalog(listener);
+    store.dispose();
+
+    const afterDispose = vi.fn();
+    store.subscribeCatalog(afterDispose);
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(afterDispose).toHaveBeenCalledTimes(1);
+    expect(listener).not.toHaveBeenCalled();
   });
 });

@@ -100,6 +100,36 @@ describe('Chat layout relayout boundary CSS contracts', () => {
     );
   });
 
+  it('scopes the visualViewport inset to the outer .chatPane and clears nested .chatPane padding', () => {
+    const outer = findRules(appCss, '.app[data-compact-sidebar] .chatPane');
+    expect(
+      outer.some((decls) =>
+        decls
+          .get('padding-bottom')
+          ?.includes('--web-shell-visual-viewport-inset-bottom'),
+      ),
+    ).toBe(true);
+    const outerOccluded = findRules(
+      appCss,
+      '.app[data-visual-viewport-occluded] .chatPane',
+    );
+    expect(outerOccluded.length).toBeGreaterThan(0);
+    const nested = findRules(
+      appCss,
+      '.app[data-compact-sidebar] .chatPane .chatPane',
+    );
+    expect(nested.some((decls) => decls.get('padding-bottom') === '0')).toBe(
+      true,
+    );
+    const nestedOccluded = findRules(
+      appCss,
+      '.app[data-visual-viewport-occluded] .chatPane .chatPane',
+    );
+    expect(
+      nestedOccluded.some((decls) => decls.get('padding-bottom') === '0'),
+    ).toBe(true);
+  });
+
   it('keeps .chatPane relative with inline-size containment and .content with inline-size containment', () => {
     const chatPaneRules = findRules(appCss, '.chatPane');
     expect(chatPaneRules).toHaveLength(1);
@@ -114,11 +144,23 @@ describe('Chat layout relayout boundary CSS contracts', () => {
 
   it('makes non-empty .chatViewWrap an isolated Blink relayout boundary', () => {
     const wrapRules = findRules(appCss, '.chatViewWrap');
-    expect(wrapRules).toHaveLength(1);
+    expect(wrapRules).toHaveLength(2);
+    expect([...wrapRules[1]!.keys()].sort()).toEqual([
+      '--chat-gutter',
+      '--chat-regular-shell-width',
+      '--chat-shell-width',
+    ]);
     expect(wrapRules[0]?.get('position')).toBe('absolute');
     expect(wrapRules[0]?.get('inset')).toBe('0');
     expect(wrapRules[0]?.get('contain')).toBe('layout size style');
     expect(wrapRules[0]?.get('container-type')).toBe('inline-size');
+  });
+
+  it('reserves space below an approval only when the slot has content', () => {
+    const [slot] = findRules(appCss, '.approvalOverlay');
+    const [active] = findRules(appCss, '.approvalOverlay:not(:empty)');
+    expect(slot?.has('margin-bottom')).toBe(false);
+    expect(active?.get('margin-bottom')).toBe('8px');
   });
 
   it('resets .chatViewWrap containment/positioning in empty state and scopes approval positioning there', () => {
@@ -232,6 +274,13 @@ describe('Collapsed composer FAB contract', () => {
     );
   });
 
+  it('optically sizes the collapsed expand icon to 15px', () => {
+    const iconRules = findRules(appCss, '.collapsedComposerIcon');
+    expect(iconRules).toHaveLength(1);
+    expect(iconRules[0]?.get('width')).toBe('15px');
+    expect(iconRules[0]?.get('height')).toBe('15px');
+  });
+
   it('styles the multi-slot collapsed voice/live capsule without clipping overlays and stacks scroll-to-bottom + /btw up to 560px', () => {
     const capsule = findRules(appCss, '.collapsedComposerBarCapsule');
     expect(capsule.length).toBeGreaterThan(0);
@@ -280,5 +329,108 @@ describe('Collapsed composer FAB contract', () => {
     expect(stackedBtwRule!.get('padding-bottom')).toContain(
       '--web-shell-collapsed-scroll-clearance',
     );
+  });
+
+  it('anchors collapsed empty welcome chrome and scopes group clearance to compact shells and rendered floating toggles', () => {
+    const collapsedEmptyWrap = findRules(
+      appCss,
+      '.appChatEmpty[data-compact-sidebar] .chatViewWithMobileComposerBottom.chatViewWithWelcomeMiddle.chatViewWithCustomFooter.chatViewCollapsedEmpty',
+    );
+    expect(collapsedEmptyWrap).toHaveLength(1);
+    expect(collapsedEmptyWrap[0]!.get('position')).toBe('static');
+
+    const collapsedEmptyFooter = findRules(
+      appCss,
+      '.appChatEmpty .footerCollapsedEmpty',
+    );
+    expect(collapsedEmptyFooter).toHaveLength(1);
+    expect(collapsedEmptyFooter[0]!.get('position')).toBe('absolute');
+    expect(collapsedEmptyFooter[0]!.get('bottom')).toBe('0');
+
+    const customFooterBlock = findRules(
+      appCss,
+      '.appChatEmpty[data-compact-sidebar] .chatViewWithWelcomeMiddle .footerWithCustomFooter.footerCollapsedEmpty',
+    );
+    expect(customFooterBlock).toHaveLength(1);
+    expect(customFooterBlock[0]!.get('display')).toBe('block');
+
+    // .mobileWelcomeGroup stays display: contents outside [data-compact-sidebar]
+    // and only becomes a flex box inside [data-compact-sidebar], so bottom
+    // padding must be scoped to [data-compact-sidebar] (non-compact touch
+    // shells keep --web-shell-bottom-panel-inset on MessageList instead).
+    const defaultWelcomeGroup = findRules(appCss, '.mobileWelcomeGroup');
+    expect(defaultWelcomeGroup).toHaveLength(1);
+    expect(defaultWelcomeGroup[0]!.get('display')).toBe('contents');
+    const compactWelcomeGroup = findRules(
+      appCss,
+      '.appChatEmpty[data-compact-sidebar] .mobileWelcomeGroup',
+    );
+    expect(compactWelcomeGroup).toHaveLength(1);
+    expect(compactWelcomeGroup[0]!.get('display')).toBe('flex');
+
+    expect(
+      findRules(appCss, '.appChatEmpty .mobileWelcomeGroupCollapsed'),
+    ).toEqual([]);
+    const compactWelcomeCollapsed = findRules(
+      appCss,
+      '.appChatEmpty[data-compact-sidebar] .mobileWelcomeGroupCollapsed',
+    );
+    expect(compactWelcomeCollapsed).toHaveLength(1);
+    expect(compactWelcomeCollapsed[0]!.get('padding-bottom')).toContain(
+      '--web-shell-bottom-panel-inset',
+    );
+
+    // 56px top clearance is scoped to the explicit floating-toggle modifier,
+    // never unconditionally applied whenever a sidebar exists.
+    expect(
+      findRules(
+        appCss,
+        '.appChatEmpty.appWithSidebar[data-compact-sidebar] .mobileWelcomeGroupCollapsed',
+      ),
+    ).toEqual([]);
+    const floatingToggleTop = findRules(
+      appCss,
+      '.appChatEmpty[data-compact-sidebar] .mobileWelcomeGroupCollapsedWithFloatingToggle',
+    );
+    expect(floatingToggleTop).toHaveLength(1);
+    expect(floatingToggleTop[0]!.get('padding-top')).toBe('56px');
+
+    // Keep the welcome composer's editing actions row visible when unfocused
+    // if the slot-6 collapse trigger is rendered (defaultMobileComposerCollapsed="always"),
+    // while still hiding it on ordinary idle welcome views.
+    expect(
+      findRules(
+        chatEditorCss,
+        ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']",
+      ),
+    ).toEqual([]);
+    const welcomeHideIdleActions: Array<Map<string, string>> = [];
+    chatEditorCss.walkRules((rule) => {
+      const normalized = rule.selectors.map((sel) =>
+        tidy(sel).replace(/\(\s+/g, '(').replace(/\s+\)/g, ')'),
+      );
+      if (
+        normalized.includes(
+          ".welcome .content:not(:focus-within) .mobileEditingActions[data-mobile-layout='narrow']:not([data-has-collapse-composer='true'])",
+        )
+      ) {
+        welcomeHideIdleActions.push(declarations(rule));
+      }
+    });
+    expect(welcomeHideIdleActions).toHaveLength(1);
+    expect(welcomeHideIdleActions[0]!.get('display')).toBe('none');
+  });
+});
+
+describe('Scoped root font-scale contract', () => {
+  it('binds .app root font-size to the scale token so inherited shell text scales', () => {
+    const rules = findRules(appCss, '.app');
+    expect(rules.length).toBeGreaterThan(0);
+    expect(
+      rules.some(
+        (decls) =>
+          decls.get('font-size') === 'var(--web-shell-text-base, 14px)',
+      ),
+    ).toBe(true);
   });
 });

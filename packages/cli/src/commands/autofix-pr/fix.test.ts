@@ -288,6 +288,35 @@ describe('fix-start and fix-end', () => {
       events: [{ kind: 'fixStarted' }, { kind: 'lostSnapshot' }],
       lastFix: { kind: 'lostSnapshot' },
     });
+    // An intervening event (e.g. gate recording `abandoned`) must not let a
+    // subsequent `fix-end` for the same attempt duplicate `lostSnapshot` or
+    // overwrite the newer `lastFix`.
+    const afterLost = readState(paths.statePath)!;
+    const abandonedAt = '2026-12-12T02:03:04.000Z';
+    writeState(paths.statePath, {
+      ...afterLost,
+      activity: {
+        events: [
+          ...(afterLost.activity?.events ?? []),
+          { kind: 'abandoned', at: abandonedAt },
+        ],
+        lastFix: { kind: 'abandoned', at: abandonedAt },
+      },
+    });
+    expect(
+      runFixEnd({ pr: 7, attempt: ATTEMPT, outcome: 'completed' }),
+    ).toEqual({
+      attempt: ATTEMPT,
+      lostSnapshot: true,
+    });
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [
+        { kind: 'fixStarted' },
+        { kind: 'lostSnapshot' },
+        { kind: 'abandoned', at: abandonedAt },
+      ],
+      lastFix: { kind: 'abandoned', at: abandonedAt },
+    });
     // Abandoned, it needs none.
     expect(runFixEnd({ pr: 7, attempt: ATTEMPT, abandon: true }).attempt).toBe(
       ATTEMPT,
@@ -296,10 +325,41 @@ describe('fix-start and fix-end', () => {
       events: [
         { kind: 'fixStarted' },
         { kind: 'lostSnapshot' },
+        { kind: 'abandoned', at: abandonedAt },
         { kind: 'unclaimed' },
       ],
       lastFix: { kind: 'unclaimed' },
     });
+    expect(
+      readState(paths.statePath)?.reportedLostSnapshotAttempt,
+    ).toBeUndefined();
+
+    // A later attempt that also loses its snapshot still records once, and a
+    // malformed cursor on disk is ignored without invalidating the watch.
+    writeFileSync(
+      paths.statePath,
+      JSON.stringify({
+        ...readState(paths.statePath)!,
+        reportedLostSnapshotAttempt: 'not-a-valid-attempt',
+      }),
+    );
+    expect(
+      readState(paths.statePath)?.reportedLostSnapshotAttempt,
+    ).toBeUndefined();
+    writeFileSync(paths.snapshotPath, JSON.stringify(ROUND));
+    const nextAttempt = 'fedcba987654';
+    runFixStart({ pr: 7, attempt: nextAttempt });
+    rmSync(paths.snapshotPath);
+    expect(runFixEnd({ pr: 7, attempt: nextAttempt })).toEqual({
+      attempt: nextAttempt,
+      lostSnapshot: true,
+    });
+    expect(readState(paths.statePath)?.activity?.lastFix?.kind).toBe(
+      'lostSnapshot',
+    );
+    expect(readState(paths.statePath)?.reportedLostSnapshotAttempt).toBe(
+      nextAttempt,
+    );
   });
 
   it('forwards --outcome through the fix-end CLI handler', async () => {
@@ -490,7 +550,7 @@ describe('fix-start and fix-end', () => {
     expect(existsSync(paths.fixPath)).toBe(false);
   });
 
-  it('keeps every helper that acts on the worktree or the PR off while it is fresh', () => {
+  it('keeps every helper that acts on the worktree or the PR off while it is fresh', async () => {
     runFixStart({ pr: 7, attempt: ATTEMPT });
     const plan = join(dirname(paths.statePath), 'autofix-pr-7-plan.json');
     writeFileSync(
@@ -517,14 +577,15 @@ describe('fix-start and fix-end', () => {
       ['cleanup --force', () => runCleanup(7, true)],
       ['prepare', () => runPrepare({ pr: 7, repo: 'o/r' })],
     ];
-    const refusals = helpers.map(([name, run]) => {
+    const refusals: string[] = [];
+    for (const [name, run] of helpers) {
       try {
-        run();
-        return `${name}: ran`;
+        await run();
+        refusals.push(`${name}: ran`);
       } catch (err) {
-        return `${name}: ${(err as Error).message.split(' (')[0]}`;
+        refusals.push(`${name}: ${(err as Error).message.split(' (')[0]}`);
       }
-    });
+    }
     expect(refusals).toEqual(
       helpers.map(
         ([name]) => `${name}: a fix agent is working in PR #7's worktree`,

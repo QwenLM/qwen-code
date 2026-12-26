@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { webcrypto } from 'node:crypto';
+import type { SessionAdapter } from './daemon/session/session-adapter';
 import {
   TurnNotificationContext,
   type TurnNotificationObserver,
@@ -170,6 +171,36 @@ it('forwards initialCapabilities through the public provider wrapper', async () 
   );
 });
 
+function mockSessionAdapter(supportsWorkspace: boolean): SessionAdapter {
+  return {
+    supportsWorkspace,
+    createClient: vi.fn(),
+    create: vi.fn(),
+    load: vi.fn(),
+    submitPrompt: vi.fn(),
+  };
+}
+
+it.each([true, false])(
+  'keeps a locked cwd and only enables opted-in workspace adapters (%s)',
+  (supportsWorkspace) => {
+    const adapter = mockSessionAdapter(supportsWorkspace);
+    render(
+      <WebShellWithProviders
+        lockWorkspaceCwd="/workspace"
+        sessionAdapter={adapter}
+      />,
+    );
+    const expected = supportsWorkspace ? adapter : undefined;
+    expect(workspaceProviderProps.at(-1)?.sessionAdapter).toBe(expected);
+    expect(sessionProviderProps.at(-1)?.sessionAdapter).toBe(expected);
+    expect(sessionProviderProps.at(-1)?.sessionContext).toEqual({
+      kind: 'workspace',
+      cwd: '/workspace',
+    });
+  },
+);
+
 it('re-exports the published setting item ids from the public entry', async () => {
   const { WEB_SHELL_SETTING_ITEM_IDS: direct } = await import('./settings');
   expect(WEB_SHELL_SETTING_ITEM_IDS).toBe(direct);
@@ -223,6 +254,7 @@ describe('WebShellWithProviders top-level boundary', () => {
     vi.stubGlobal('isSecureContext', true);
     vi.stubGlobal('crypto', webcrypto);
     const notification = vi.fn();
+    const onDiagnostic = vi.fn();
     vi.stubGlobal(
       'Notification',
       Object.assign(notification, { permission: 'granted' }),
@@ -232,6 +264,7 @@ describe('WebShellWithProviders top-level boundary', () => {
         browserNotifications={{
           defaultEnabled: true,
           appName: 'DataAgent',
+          onDiagnostic,
           iconUrl: 'https://cdn.example.com/icon.png',
         }}
       />,
@@ -261,6 +294,9 @@ describe('WebShellWithProviders top-level boundary', () => {
         icon: 'https://cdn.example.com/icon.png',
         body: 'This turn has completed.\nPrompt: Request\nReply: Done',
       }),
+    );
+    expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ kind: 'delivery', result: 'created' }),
     );
     act(() =>
       mounted
@@ -366,6 +402,19 @@ describe('WebShellWithProviders top-level boundary', () => {
     expect(addWorkspace).not.toHaveBeenCalled();
     expect(sessionProviderProps).toHaveLength(0);
     expect(container.textContent).toContain('Workspace not found');
+  });
+
+  it('retries a missing adapter workspace without opening the primary workspace', () => {
+    refreshCapabilities.mockResolvedValue(undefined);
+    const container = render(
+      <WebShellWithProviders
+        workspaceId="missing"
+        sessionAdapter={mockSessionAdapter(true)}
+      />,
+    );
+    act(() => container.querySelector('button')!.click());
+    expect(refreshCapabilities).toHaveBeenCalledOnce();
+    expect(sessionProviderProps).toHaveLength(0);
   });
 
   it('locks directly to an already registered workspace path', () => {

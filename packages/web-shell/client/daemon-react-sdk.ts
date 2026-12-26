@@ -124,6 +124,10 @@ export type { DaemonStatusReportOptions as StatusReportOptions } from './daemon/
 export { useDaemonUsageDashboard as useUsageDashboard } from './daemon/index.js';
 /** Options for `useUsageDashboard` (heatmap window + resource load flags). */
 export type { DaemonUsageDashboardOptions as UsageDashboardOptions } from './daemon/index.js';
+export type {
+  DaemonUsageDashboardProgress as UsageDashboardProgress,
+  DaemonUsageDashboardProgressStage as UsageDashboardProgressStage,
+} from './daemon/index.js';
 
 /** Registered tools and their configuration. */
 export { useDaemonTools as useTools } from './daemon/index.js';
@@ -192,6 +196,9 @@ export { DAEMON_APPROVAL_MODES } from './daemon/index.js';
 /** HTTP statuses that mean the requested daemon session no longer exists. */
 export { isMissingSessionHttpStatus } from './daemon/index.js';
 
+/** Merge a live SSE retry status with its `/status` snapshot fallback. */
+export { resolveSessionRetryStatus } from './daemon/index.js';
+
 /** Canonical Agent (sub-agent) tool name + predicate for permission UIs. */
 export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 
@@ -200,6 +207,8 @@ export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 export type {
   /** Full connection state: status, session id, models, context, capabilities. */
   DaemonConnectionState,
+  DaemonConnectionRetryStatus,
+  DaemonSessionRetryStatus,
   /** Connection lifecycle: `'idle' | 'connecting' | 'connected' | 'disconnected' | 'error'`. */
   DaemonConnectionStatus,
   /** Latest main-conversation token usage reported by the daemon. */
@@ -345,6 +354,10 @@ export type {
   DaemonAutofixPrWatchBatchEntry,
   /** The `GET /autofix-pr/watches` payload. */
   DaemonAutofixPrWatchList,
+  /** One PR's engine-level watch diagnostics. */
+  DaemonPrWatchDiagnosticEntry,
+  /** The `GET /autofix-pr/watch-diagnostics` payload. */
+  DaemonPrWatchDiagnosticsSnapshot,
   /** A durable scheduled task (cron) as returned by the daemon. */
   DaemonScheduledTask,
   /** Summary of a gated task's recent gate runs. */
@@ -368,7 +381,9 @@ export type {
   DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
-  /** Status report detail level: `'summary' | 'full'`. */
+  /** Compact health envelope returned by `GET /daemon/status?detail=health`. */
+  DaemonStatusHealthReport,
+  /** Status report detail level: `'health' | 'summary' | 'full'`. */
   DaemonStatusReportDetail,
   /** Request options for `GET /daemon/status`. */
   DaemonStatusRequestOptions,
@@ -384,12 +399,48 @@ export type {
   DaemonMetricsSeriesBucket,
   /** One recent slow normalized HTTP route summary for overload diagnostics. */
   DaemonSlowRouteSummary,
+  /** Compact worst-mount disk headroom summary on `runtime.diskSpace.headroom`. */
+  DaemonDiskHeadroomSummary,
   /** Disk-space severity level reported by the daemon disk monitor. */
   DaemonDiskSpaceLevel,
   /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
   DaemonDiskSpaceMountSnapshot,
   /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
   DaemonDiskSpaceSnapshot,
+  /** Cleanup category accepted by the daemon cleanup controller. */
+  DaemonCleanupCategory,
+  /** Per-category result within a cleanup report. */
+  DaemonCleanupCategoryReport,
+  /** Last automatic or manual cleanup result summary. */
+  DaemonCleanupLastRunSummary,
+  /** Trigger reason for a daemon cleanup pass. */
+  DaemonCleanupReason,
+  /** Full result of a daemon cleanup or dry-run pass. */
+  DaemonCleanupReport,
+  /** Request body for `POST /daemon/cleanup`. */
+  DaemonCleanupRunRequest,
+  /** Response body of `POST /daemon/cleanup`. */
+  DaemonCleanupRunResponse,
+  /** Cached daemon cleanup controller snapshot on `runtime.cleanup`. */
+  DaemonCleanupSnapshot,
+  /** Response body of `GET /daemon/cleanup`. */
+  DaemonCleanupStatusResponse,
+  /** Severity level reported by the daemon host/cgroup memory monitor. */
+  DaemonHostMemoryLevel,
+  /** Memory measurement scope (`cgroup`, `host`, or `daemon_tree`). */
+  DaemonHostMemoryScope,
+  /** Cached daemon host/cgroup memory snapshot on `runtime.hostMemory`. */
+  DaemonHostMemorySnapshot,
+  /** Underlying memory probe source (`cgroup_v2`, `cgroup_v1`, `meminfo`, `daemon_tree`). */
+  DaemonHostMemorySource,
+  /** Available-memory denominator source (`constrained` cgroup limit vs bare-metal `host`). */
+  DaemonAvailableMemorySource,
+  /** Daemon memory pressure severity (`normal`, `soft`, `hard`, `critical`). */
+  DaemonMemoryPressureLevel,
+  /** Which ratio side produced a pressure reading (`rss`, `heap`, or `unknown`). */
+  DaemonMemoryPressureSource,
+  /** Additive process-tree memory pressure snapshot on `runtime.memory.treePressure`. */
+  DaemonTreeMemoryPressure,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */
@@ -404,6 +455,22 @@ export type {
   DaemonUsageDailyPoint,
   /** One heatmap cell: tokens (intensity) + cache-read rate. */
   DaemonUsageHeatmapDay,
+  /** Structured model failure category for usage error breakdown. */
+  DaemonUsageFailureReason,
+  /** One failure-reason bucket over the range. */
+  DaemonUsageErrorReason,
+  /** One day's failure count and failure rate. */
+  DaemonUsageErrorDay,
+  /** Per-model failure breakdown over the range. */
+  DaemonUsageErrorModel,
+  /** Aggregated model failure breakdown for the range. */
+  DaemonUsageErrors,
+  /** Severity status of a quota/rate-limit window. */
+  DaemonUsageQuotaWindowStatus,
+  /** Provenance of an observed quota/rate-limit window. */
+  DaemonUsageQuotaWindowSource,
+  /** Active observed rate-limit or quota window. */
+  DaemonUsageQuotaWindow,
   /** Full agent detail including system prompt, tools, and run config. */
   DaemonWorkspaceAgentDetail,
   /** Agent list entry: name, description, level, model, builtin flag. */

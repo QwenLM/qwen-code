@@ -16,6 +16,7 @@ import { describe, it, expect, vi } from 'vitest';
 // theme.ts builds SyntaxStyles at module scope; the real implementation
 // needs the OpenTUI native FFI. Capture the registered token maps instead.
 vi.mock('@opentui/core', () => ({
+  RGBA: { defaultForeground: (snapshot: string) => ({ snapshot }) },
   SyntaxStyle: {
     fromStyles: (styles: Record<string, unknown>) => ({ styles }),
   },
@@ -92,9 +93,25 @@ describe('markdownMarkupTokens', () => {
         expect(tokens[key], `${mode}:${key}`).toBeDefined();
       }
       expect(tokens['markup.heading.1']).toMatchObject({ bold: true });
-      expect(tokens['markup.italic']).toMatchObject({ italic: true });
+      const expectedFg = mode === 'light' ? '#1f2328' : '#e6edf3';
+      expect(tokens['markup.italic']).toMatchObject({
+        fg: expectedFg,
+        italic: true,
+      });
+      expect(tokens['markup.strong']).toMatchObject({
+        fg: expectedFg,
+        bold: true,
+      });
       expect(tokens['markup.link.url']).toMatchObject({ underline: true });
     }
+    expect(markdownMarkupTokens('light', '#34343c')['markup.strong']).toEqual({
+      fg: '#34343c',
+      bold: true,
+    });
+    expect(markdownMarkupTokens('light', '#34343c')['markup.italic']).toEqual({
+      fg: '#34343c',
+      italic: true,
+    });
   });
 });
 
@@ -103,11 +120,27 @@ describe('applyThemeMode', () => {
     applyThemeMode('light');
     expect(C.bg).toBe('#FAFAFA');
     expect(syntaxTokens()['default']).toMatchObject({ fg: '#1f2328' });
+    expect(syntaxTokens()['markup.strong']).toMatchObject({
+      fg: '#1f2328',
+      bold: true,
+    });
+    expect(syntaxTokens()['markup.italic']).toMatchObject({
+      fg: '#1f2328',
+      italic: true,
+    });
     expect(syntaxTokens()['markup.heading.1']).toBeDefined();
 
     applyThemeMode('dark');
     expect(C.bg).toBeUndefined();
     expect(syntaxTokens()['default']).toMatchObject({ fg: '#e6edf3' });
+    expect(syntaxTokens()['markup.strong']).toMatchObject({
+      fg: '#e6edf3',
+      bold: true,
+    });
+    expect(syntaxTokens()['markup.italic']).toMatchObject({
+      fg: '#e6edf3',
+      italic: true,
+    });
     expect(syntaxTokens()['markup.raw']).toBeDefined();
   });
 
@@ -133,6 +166,14 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
     expect(C.bg).toBeUndefined();
     const tokens = syntaxTokens();
     expect(tokens['default']).toMatchObject({ fg: '#112233' });
+    expect(tokens['markup.strong']).toMatchObject({
+      fg: '#112233',
+      bold: true,
+    });
+    expect(tokens['markup.italic']).toMatchObject({
+      fg: '#112233',
+      italic: true,
+    });
     expect(tokens['keyword']).toMatchObject({ fg: '#abcdef' });
     // Markdown structure tokens survive the named-theme swap.
     expect(tokens['markup.heading.1']).toBeDefined();
@@ -148,7 +189,28 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
     } satisfies OpenTuiThemeDefinition);
     expect(C.bg).toBe('#FAFAFA');
     expect(syntaxTokens()['markup.raw']).toBeDefined();
+    expect(syntaxTokens()['markup.strong']).toMatchObject({
+      fg: '#112233',
+      bold: true,
+    });
+    expect(syntaxTokens()['markup.italic']).toMatchObject({
+      fg: '#112233',
+      italic: true,
+    });
     // Restore the dark default for other suites.
+    applyThemeMode('dark');
+  });
+
+  it('keeps a terminal default for table text when the foreground is native', () => {
+    applyOpenTuiTheme({
+      name: 'Qwen Light',
+      type: 'light',
+      palette: { ...PALETTE, text: '' },
+      syntaxStyles: {},
+      gradient: [],
+    });
+    expect(syntaxTokens()['default']).toEqual({ fg: { snapshot: C.text } });
+    expect(C.markdownFg).toEqual({ snapshot: C.text });
     applyThemeMode('dark');
   });
 
@@ -168,6 +230,7 @@ describe('applyOpenTuiTheme (settings ui.theme face)', () => {
     expect(C.errorDim).toBe('#8B3A4A');
     expect(C.bg).toBeUndefined();
     expect(syntaxTokens()['default']).toBeUndefined();
+    expect(C.markdownFg).toBeUndefined();
     // Restore the dark default for other suites.
     applyThemeMode('dark');
   });
@@ -269,6 +332,14 @@ describe('SYNTAX_DIM (thought body)', () => {
     } satisfies OpenTuiThemeDefinition);
     // ink's ThinkBody paints the whole body with theme.text.secondary.
     expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#445566' });
+    expect(dimSyntaxTokens()['markup.strong']).toMatchObject({
+      fg: '#445566',
+      bold: true,
+    });
+    expect(dimSyntaxTokens()['markup.italic']).toMatchObject({
+      fg: '#445566',
+      italic: true,
+    });
     expect(dimSyntaxTokens()['markup.heading.1']).toMatchObject({
       fg: '#445566',
       bold: true,
@@ -289,8 +360,24 @@ describe('SYNTAX_DIM (thought body)', () => {
   it('follows the palette across a mode switch', () => {
     applyThemeMode('light');
     expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#97a0b0' });
+    expect(dimSyntaxTokens()['markup.strong']).toMatchObject({
+      fg: '#97a0b0',
+      bold: true,
+    });
+    expect(dimSyntaxTokens()['markup.italic']).toMatchObject({
+      fg: '#97a0b0',
+      italic: true,
+    });
     applyThemeMode('dark');
     expect(dimSyntaxTokens()['default']).toMatchObject({ fg: '#6C7086' });
+    expect(dimSyntaxTokens()['markup.strong']).toMatchObject({
+      fg: '#6C7086',
+      bold: true,
+    });
+    expect(dimSyntaxTokens()['markup.italic']).toMatchObject({
+      fg: '#6C7086',
+      italic: true,
+    });
   });
 
   it('omits default when the theme does (NoColor)', () => {

@@ -13,6 +13,7 @@ import { DaemonTargetProvider } from '../config/daemon-target';
 import { rememberRemoteConnection } from '../config/remote-connections';
 import { I18nProvider } from '../i18n';
 import { cleanupReact, mountReact } from '../test/reactHarness';
+import { sessionSourceNavigation } from '../components/sources/session-source-navigation';
 import {
   TOAST_REQUEST_EVENT,
   type ToastRequestDetail,
@@ -20,6 +21,7 @@ import {
 import {
   findRemoteSessionTarget,
   useOpenRemoteSession,
+  useOpenSubSessionInPanel,
 } from './use-open-remote-session';
 import {
   openRemoteSession,
@@ -237,6 +239,48 @@ describe('session links to a linked daemon', () => {
     return { open, unavailable };
   }
 
+  it.each([true, false])(
+    'opens a source only in its originating shell while the parent is current (%s)',
+    async (stillCurrent) => {
+      workspacesByOrigin.set(window.location.origin, [
+        { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+      ]);
+      const sibling = mountListener();
+      const open = vi.fn();
+      let current = true;
+      function Source() {
+        const navigate = sessionSourceNavigation(
+          'parent',
+          {
+            owner: { isCurrent: () => current },
+            connectionRef: { current: {} },
+            workspaceCapabilitiesRef: { current: undefined },
+          },
+          vi.fn(),
+          useOpenRemoteSession(open, closedPanel),
+        );
+        return createElement('button', {
+          onClick: navigate({
+            type: 'session',
+            scope: 'remote',
+            daemonLink: 'devbox',
+            sessionId: 'child',
+            ...binding,
+          }),
+        });
+      }
+      const container = mountReact(
+        createElement(DaemonTargetProvider, null, createElement(Source)),
+      );
+      await act(async () => {
+        container.querySelector('button')!.click();
+        current = stillCurrent;
+      });
+      expect(open).toHaveBeenCalledTimes(stillCurrent ? 1 : 0);
+      expect(sibling.open).not.toHaveBeenCalled();
+    },
+  );
+
   it('looks up the daemon of a link and opens the session there', async () => {
     window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);
     rememberRemoteConnection(B);
@@ -343,5 +387,121 @@ describe('session links to a linked daemon', () => {
       ),
     );
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('invokes beforeOpen only when a link resolves', async () => {
+    window.history.replaceState(null, '', `/?fanout=${encodeURIComponent(B)}`);
+    rememberRemoteConnection(B);
+    workspacesByOrigin.set(B, [
+      { id: 'ws-b', cwd: '/srv/b', workspaceGeneration: 'generation-b' },
+    ]);
+    const unavailable = listenForNotices();
+    const events: string[] = [];
+    const open = vi.fn(() => {
+      events.push('open');
+    });
+    let openRemote!: ReturnType<typeof useOpenRemoteSession>;
+    function Capture() {
+      openRemote = useOpenRemoteSession(open, closedPanel);
+      return null;
+    }
+    mountReact(
+      createElement(
+        I18nProvider,
+        { language: 'en' },
+        createElement(DaemonTargetProvider, null, createElement(Capture)),
+      ),
+    );
+    await act(async () =>
+      openRemote({ daemonLink: 'devbox', sessionId: 'child-1' }, false, {
+        beforeOpen: () => {
+          events.push('beforeOpen');
+        },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(unavailable).toHaveBeenCalledWith(
+        expect.stringContaining('"devbox"'),
+      ),
+    );
+    expect(events).toEqual([]);
+
+    await act(async () =>
+      openRemote(
+        {
+          daemonLink: 'devbox',
+          sessionId: 'child-1',
+          workspaceId: 'ws-b',
+          workspaceGeneration: 'generation-b',
+        },
+        false,
+        {
+          beforeOpen: () => {
+            events.push('beforeOpen');
+          },
+        },
+      ),
+    );
+    await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    expect(events).toEqual(['beforeOpen', 'open']);
+  });
+});
+
+describe('useOpenSubSessionInPanel', () => {
+  afterEach(() => {
+    cleanupReact();
+  });
+
+  it('routes local targets to openLocal and linked targets to openRemote', () => {
+    const openRemote = vi.fn();
+    const openLocal = vi.fn();
+    let openSubSession!: ReturnType<typeof useOpenSubSessionInPanel>;
+    function Capture() {
+      openSubSession = useOpenSubSessionInPanel(openRemote, openLocal);
+      return null;
+    }
+    mountReact(createElement(Capture));
+
+    openSubSession({
+      sessionId: 'local-1',
+      workspaceCwd: '/ws/a',
+      label: 'Local child',
+    });
+    expect(openLocal).toHaveBeenCalledWith({
+      sessionId: 'local-1',
+      workspaceCwd: '/ws/a',
+      label: 'Local child',
+    });
+    expect(openRemote).not.toHaveBeenCalled();
+
+    openSubSession({
+      sessionId: 'remote-1',
+      workspaceCwd: '/srv/b',
+      label: 'Remote child',
+      daemonLink: 'devbox',
+      workspaceId: 'ws-b',
+      workspaceGeneration: 'gen-b',
+    });
+    expect(openRemote).toHaveBeenCalledWith({
+      daemonLink: 'devbox',
+      sessionId: 'remote-1',
+      workspaceCwd: '/srv/b',
+      workspaceId: 'ws-b',
+      workspaceGeneration: 'gen-b',
+      label: 'Remote child',
+    });
+
+    openSubSession({
+      sessionId: 'remote-2',
+      workspaceCwd: '/srv/c',
+      label: 'Remote minimal',
+      daemonLink: 'devbox',
+    });
+    expect(openRemote).toHaveBeenLastCalledWith({
+      daemonLink: 'devbox',
+      sessionId: 'remote-2',
+      workspaceCwd: '/srv/c',
+      label: 'Remote minimal',
+    });
   });
 });

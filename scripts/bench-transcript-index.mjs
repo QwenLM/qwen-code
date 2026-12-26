@@ -740,6 +740,10 @@ try {
   // Disable the cross-process persisted disk index cache so the JS and Rust
   // benchmark arms each perform an independent cold scanner run.
   process.env.QWEN_DISABLE_PERSISTED_TRANSCRIPT_INDEX_CACHE = '1';
+  // This benchmark compares index construction. Native record selection would
+  // serve restore/page reads without building an index, and only in the arm
+  // that leaves the transcript-index kill switch unset, so pin it off in both.
+  process.env.QWEN_DISABLE_RUST_TRANSCRIPT_SELECT = '1';
 
   if (opts.file) {
     sessionId = path.basename(opts.file, '.jsonl');

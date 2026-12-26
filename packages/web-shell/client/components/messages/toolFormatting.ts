@@ -1,9 +1,9 @@
 import type { ACPToolCall } from '../../adapters/types.js';
+import { isActiveToolStatus } from '../../adapters/toolClassification.js';
 import { isAskUserQuestionToolName } from '../../constants/toolNames.js';
 
 export { isAskUserQuestionToolName } from '../../constants/toolNames.js';
-
-export { isActiveToolStatus } from '../../adapters/toolClassification.js';
+export { isActiveToolStatus };
 
 /**
  * Internal-tool-name → display-name lookup. This is a standalone copy of
@@ -41,12 +41,16 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   list_directory: 'ListFiles',
   lsp: 'Lsp',
   ask_user_question: 'AskUserQuestion',
+  ask_user_question_async: 'AskUserQuestionAsync',
+  wait_for_user_input: 'WaitForUserInput',
   cron_create: 'CronCreate',
   cron_list: 'CronList',
   cron_delete: 'CronDelete',
   autofix_pr: 'AutofixPr',
   loop_wakeup: 'LoopWakeup',
   create_sub_session: 'CreateSubSession',
+  list_sub_sessions: 'ListSubSessions',
+  wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
   send_message: 'SendMessage',
@@ -56,6 +60,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   tool_search: 'ToolSearch',
   tool_call: 'ToolCall',
   read_mcp_resource: 'ReadMcpResource',
+  mcp_events: 'McpEvents',
+  subscribe_mcp_event: 'SubscribeMcpEvent',
   enter_worktree: 'EnterWorktree',
   exit_worktree: 'ExitWorktree',
   enter_plan_mode: 'EnterPlanMode',
@@ -72,6 +78,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   record_source: 'RecordSource',
   report_findings: 'ReportFindings',
   web_search: 'WebSearch',
+  video_gen: 'VideoGen',
   image_gen: 'ImageGen',
   omni_downsample_image: 'DownsampleImage',
   omni_downscale_video: 'DownscaleVideo',
@@ -89,6 +96,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   omni_understand_video_segments: 'UnderstandVideoSegments',
   omni_recall_media_memory: 'RecallMediaMemory',
   display_image: 'DisplayImage',
+  prune_tool_result: 'PruneToolResult',
   bash: 'Shell',
   shell: 'Shell Command',
   read: 'ReadFile',
@@ -202,8 +210,9 @@ export function getQuestionAnswerResult(tool: ACPToolCall): {
 }
 
 export function truncateText(text: string, max: number): string {
-  if (text.length <= max) return text;
-  return text.slice(0, max) + '...';
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return chars.slice(0, max).join('') + '...';
 }
 
 /**
@@ -217,7 +226,7 @@ export function capEscapedText(text: string, limit: number): string {
   const escaped = sanitizeControlChars(truncateText(text, limit));
   if (escaped.length <= limit) return escaped;
   const head = escaped.slice(0, limit);
-  const partial = /\\u[0-9a-f]{0,3}$|\\$/.exec(head);
+  const partial = /\\u[0-9a-f]{0,3}$|\\$|[\uD800-\uDBFF]$/.exec(head);
   return `${partial ? head.slice(0, partial.index) : head}...`;
 }
 
@@ -330,6 +339,195 @@ function exceedsJsonDepth(root: unknown, maxDepth: number): boolean {
 const MAX_DESCRIPTION_LENGTH = 2000;
 
 const GENERATED_UI_TOOL_NAME = 'mcp__generated-ui__generated_ui_show';
+
+export type McpToolPhase = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface McpToolSummary {
+  text: string;
+  phase: McpToolPhase;
+}
+
+const MCP_SERVER_TITLE_PATTERN =
+  /^([^()]+) \(([^()]+) MCP Server\)(?::\s*(?:\{[\s\S]*\}|\[[\s\S]*\])?)?$/;
+
+function matchesMcpIdentity(toolName: string, match: RegExpExecArray): boolean {
+  const rawName = `mcp__${match[2]}__${match[1]}`;
+  return (
+    toolName === rawName || toolName === normalizeToolNameForProvider(rawName)
+  );
+}
+
+const BROWSER_SERVER = /^(browser|chrome-devtools)$/i;
+
+const BROWSER_OPEN_ACTIONS = new Set([
+  'new_page',
+  'navigate_page',
+  'open_page',
+  'goto',
+]);
+
+const BROWSER_ACTION_KEYS: Record<string, string> = {
+  evaluate_script: 'toolSummary.browser.script',
+  execute_script: 'toolSummary.browser.script',
+  run_script: 'toolSummary.browser.script',
+  click: 'toolSummary.browser.click',
+  click_element: 'toolSummary.browser.click',
+  fill: 'toolSummary.browser.fill',
+  fill_form: 'toolSummary.browser.fill',
+  type_text: 'toolSummary.browser.fill',
+  take_screenshot: 'toolSummary.browser.screenshot',
+  screenshot: 'toolSummary.browser.screenshot',
+  take_snapshot: 'toolSummary.browser.snapshot',
+  snapshot: 'toolSummary.browser.snapshot',
+  wait_for: 'toolSummary.browser.wait',
+  close_page: 'toolSummary.browser.close',
+  list_pages: 'toolSummary.browser.listPages',
+  select_page: 'toolSummary.browser.selectPage',
+};
+
+export function parseMcpToolName(
+  toolName: string,
+): { server: string; tool: string } | null {
+  if (!toolName.startsWith('mcp__')) return null;
+  const rest = toolName.slice('mcp__'.length);
+  const sep = rest.indexOf('__');
+  if (sep <= 0) return null;
+  const server = rest.slice(0, sep);
+  const tool = rest.slice(sep + 2);
+  if (!tool) return null;
+  return { server, tool };
+}
+
+export function isBrowserMcpTool(toolName: string): boolean {
+  const parsed = parseMcpToolName(toolName);
+  return parsed !== null && BROWSER_SERVER.test(parsed.server);
+}
+
+export function isAutoGeneratedMcpTitle(
+  toolName: string,
+  title: string | undefined,
+): boolean {
+  if (toolName === GENERATED_UI_TOOL_NAME || !toolName.startsWith('mcp__')) {
+    return false;
+  }
+  const trimmed = title?.trim() ?? '';
+  if (!trimmed) return true;
+  if (trimmed === toolName) return true;
+  if (/^[[{]/.test(trimmed)) return true;
+  const match = MCP_SERVER_TITLE_PATTERN.exec(trimmed);
+  if (match) return matchesMcpIdentity(toolName, match);
+  if (trimmed.startsWith(toolName)) {
+    const suffix = trimmed.slice(toolName.length).replace(/^:\s*|\s+/, '');
+    if (!suffix || /^[[{]/.test(suffix)) return true;
+  }
+  return false;
+}
+
+function normalizeSingleLine(text: string): string {
+  const limit = 120;
+  const prefix = sanitizeControlChars(text.trimStart().slice(0, limit * 4));
+  return capEscapedText(prefix.replace(/\s+/g, ' ').trimEnd(), limit);
+}
+
+function extractUrlHostname(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+function extractStructuredPageTitle(tool: ACPToolCall): string {
+  const output = tool.rawOutput;
+  if (!output || typeof output !== 'object' || Array.isArray(output)) {
+    return '';
+  }
+  const record = output as Record<string, unknown>;
+  for (const key of ['pageTitle', 'title'] as const) {
+    const value = record[key];
+    if (typeof value === 'string') {
+      const normalized = normalizeSingleLine(value);
+      if (normalized) return normalized;
+    }
+  }
+  return '';
+}
+
+function extractServerAndToolLabel(
+  tool: ACPToolCall,
+  parsed: { server: string; tool: string },
+): string {
+  const match = MCP_SERVER_TITLE_PATTERN.exec(tool.title?.trim() ?? '');
+  if (match) {
+    return `${normalizeSingleLine(match[2])}.${normalizeSingleLine(match[1])}`;
+  }
+  return `${normalizeSingleLine(parsed.server)}.${normalizeSingleLine(parsed.tool)}`;
+}
+
+function getMcpToolPhase(tool: ACPToolCall): McpToolPhase {
+  if (tool.wasCancelled === true) return 'cancelled';
+  if (tool.status === 'failed') return 'failed';
+  if (isActiveToolStatus(tool.status)) return 'running';
+  return 'completed';
+}
+
+export function formatMcpToolSummary(
+  tool: ACPToolCall,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): McpToolSummary | null {
+  if (tool.toolName === GENERATED_UI_TOOL_NAME) return null;
+  const parsed = parseMcpToolName(tool.toolName);
+  if (!parsed) return null;
+  const phase = getMcpToolPhase(tool);
+
+  const { title, description } = tool.args ?? {};
+  const explicit =
+    (typeof title === 'string' && normalizeSingleLine(title)) ||
+    (typeof description === 'string' && normalizeSingleLine(description));
+  if (explicit) {
+    if (phase === 'failed') {
+      return {
+        text: t('toolSummary.explicitFailed', { action: explicit }),
+        phase,
+      };
+    }
+    if (phase === 'cancelled') {
+      return {
+        text: t('toolSummary.explicitCancelled', { action: explicit }),
+        phase,
+      };
+    }
+    return { text: explicit, phase };
+  }
+
+  if (BROWSER_SERVER.test(parsed.server)) {
+    const action = parsed.tool.toLowerCase();
+    if (BROWSER_OPEN_ACTIONS.has(action)) {
+      const target =
+        extractStructuredPageTitle(tool) ||
+        extractUrlHostname(getStringArg(tool.args, 'url'));
+      return {
+        text: t(
+          `toolSummary.browser.open.${phase}`,
+          target ? { target } : undefined,
+        ),
+        phase,
+      };
+    }
+    const browserKey = BROWSER_ACTION_KEYS[action];
+    if (Object.hasOwn(BROWSER_ACTION_KEYS, action)) {
+      return { text: t(`${browserKey}.${phase}`), phase };
+    }
+  }
+
+  if (!isAutoGeneratedMcpTitle(tool.toolName, tool.title)) return null;
+  const label = extractServerAndToolLabel(tool, parsed);
+  return { text: t(`toolSummary.mcp.${phase}`, { tool: label }), phase };
+}
 
 export function getToolDescription(
   tool: ACPToolCall,
@@ -689,12 +887,7 @@ export function getEmptyMcpToolTitleDescription(
   const match = /^(.+) \((.+) MCP Server\): \{\}$/.exec(trimmed);
   // Preserve prose or aliased names when the prefix cannot be confirmed.
   if (match === null) return undefined;
-  const rawName = `mcp__${match[2]}__${match[1]}`;
-  if (
-    toolName !== rawName &&
-    toolName !== normalizeToolNameForProvider(rawName)
-  )
-    return undefined;
+  if (!matchesMcpIdentity(toolName, match)) return undefined;
   return `${match[1]} (${match[2]} MCP Server)`;
 }
 

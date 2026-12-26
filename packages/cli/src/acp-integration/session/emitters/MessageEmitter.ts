@@ -5,7 +5,11 @@
  */
 
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
-import { hasFullSessionContext, type SubagentMeta } from '../types.js';
+import {
+  hasFullSessionContext,
+  type SessionEmitterContext,
+  type SubagentMeta,
+} from '../types.js';
 import {
   createTranscriptMessageUpdate,
   createTranscriptUsageUpdate,
@@ -19,9 +23,24 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import { apiActivityTracker } from '@qwen-code/qwen-code-core/telemetry/api-activity-tracker.js';
 import { projectGoalCard } from '@qwen-code/qwen-code-core/goals/goal-card.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { BaseEmitter } from './base-emitter.js';
+import { StreamDeltaCoalescer } from './stream-delta-coalescer.js';
+import { backgroundTurnContext } from '@qwen-code/qwen-code-core/utils/background-turn-context.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { HistoryItemGoalStatus } from '../../../ui/types.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+
+const debugLogger = createDebugLogger('ACP_MESSAGE_EMITTER');
+
+export interface MessageEmitterOptions {
+  /**
+   * Enables bounded micro-batch coalescing for streamed `agent_message_chunk`
+   * and `agent_thought_chunk` frames. Enabled by default; pass `false` to send
+   * every chunk immediately.
+   */
+  coalesce?: boolean;
+}
 
 /**
  * Build the `goalStatus` card without sending it.
@@ -74,6 +93,118 @@ export function buildGoalStateUpdate(
  * normal flow, history replay, or other sources.
  */
 export class MessageEmitter extends BaseEmitter {
+  private readonly coalescer: StreamDeltaCoalescer | null;
+  private readonly hasCustomDeliver: boolean;
+
+  /**
+   * `deliver` is the low-level wire callback invoked by the coalescer. Callers
+   * like `Session.sendUpdate` that flush `MessageEmitter` on entry pass a
+   * direct sender here to avoid re-entrancy. Defaults to `ctx.sendUpdate`.
+   */
+  constructor(
+    ctx: SessionEmitterContext,
+    deliver?: (update: SessionUpdate) => Promise<void>,
+    options?: MessageEmitterOptions,
+  ) {
+    super(ctx);
+    this.hasCustomDeliver = deliver !== undefined;
+    if (options?.coalesce === false) {
+      this.coalescer = null;
+    } else {
+      this.coalescer = new StreamDeltaCoalescer(
+        deliver ?? ((update) => this.sendUpdate(update)),
+      );
+    }
+  }
+
+  /**
+   * Executes a non-coalesced delivery strictly after any buffered or in-flight
+   * chunks, keeping later chunks queued behind it until it settles.
+   */
+  runNonCoalesced(fn: () => Promise<void>): Promise<void> {
+    return this.coalescer ? this.coalescer.runAfterFlush(fn) : fn();
+  }
+
+  /**
+   * Propagating flush: drains buffered chunks, waits for in-flight deliveries,
+   * resets the stream boundary so the next chunk emits at 0ms TTFT, and rethrows
+   * any delivery failure. Callers that can surface the error use this; lifecycle
+   * boundaries that must not abort turn cleanup use {@link flushBestEffort}.
+   */
+  flush(): Promise<void> {
+    return this.coalescer ? this.coalescer.flush() : Promise.resolve();
+  }
+
+  /**
+   * Best-effort flush for lifecycle boundaries (`finally`, cancel, close) where
+   * a transport error must not abort turn cleanup. The failure is logged at
+   * `warn` so a lost merged frame is still observable.
+   */
+  async flushBestEffort(): Promise<void> {
+    if (!this.coalescer) return;
+    try {
+      await this.coalescer.flush();
+    } catch (error) {
+      debugLogger.warn('Failed to flush buffered message chunks:', error);
+    }
+  }
+
+  dispose(): void {
+    // dispose() delivers the batch it drains even with a delivery in flight;
+    // chunks queued before disposal stay suppressed.
+    const flushed = this.coalescer?.dispose();
+    if (flushed) {
+      void flushed.catch((error) => {
+        debugLogger.warn(
+          'Failed to flush buffered message chunks on dispose:',
+          error,
+        );
+      });
+    }
+    // A background timer flush may have latched a failure that no lifecycle
+    // flush surfaced before teardown; log it instead of dropping it silently.
+    const latched = this.coalescer?.consumeDeferredError();
+    if (latched) {
+      debugLogger.warn(
+        'Failed to flush buffered message chunks (latched before dispose):',
+        latched.error,
+      );
+    }
+  }
+
+  private sendNonCoalescedUpdate(update: SessionUpdate): Promise<void> {
+    return this.hasCustomDeliver || !this.coalescer
+      ? this.sendUpdate(update)
+      : this.coalescer.runAfterFlush(() => this.sendUpdate(update));
+  }
+
+  private emitCoalescedChunk(
+    thought: boolean,
+    text: string,
+    timestamp?: string | number,
+    subagentMeta?: SubagentMeta,
+  ): Promise<void> {
+    const execution = this.coalescer && backgroundTurnContext.getStore();
+    const contextMeta =
+      execution?.sessionId === this.sessionId && execution.active
+        ? { backgroundTurn: { ...execution.turn } }
+        : undefined;
+    const extra =
+      contextMeta || subagentMeta
+        ? { ...contextMeta, ...subagentMeta }
+        : undefined;
+    const update = createTranscriptMessageUpdate({
+      role: 'assistant',
+      ...(thought ? { thought: true } : {}),
+      text,
+      timestamp,
+      ...(extra ? { extra } : {}),
+    });
+    return this.coalescer
+      ? this.coalescer.enqueue(update)
+      : this.sendUpdate(update);
+  }
+
   /**
    * Emits a StopHookLoop event when Stop hooks create a loop.
    * This informs the client that Stop hooks have been executed multiple times.
@@ -87,7 +218,7 @@ export class MessageEmitter extends BaseEmitter {
     reasons: string[],
     stopHookCount: number,
   ): Promise<void> {
-    await this.sendUpdate({
+    await this.sendNonCoalescedUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: '' },
       _meta: {
@@ -102,12 +233,12 @@ export class MessageEmitter extends BaseEmitter {
 
   async emitStopHookNotice(stopReason: string): Promise<void> {
     // ACP clients concatenate agent content into the model's answer.
-    await this.sendUpdate({
+    await this.sendNonCoalescedUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text: '' },
       _meta: {
         source: 'stop_hook_notice',
-        qwenDiscreteMessage: true,
+        [META_KEYS.discreteMessage]: true,
         stopReason,
       },
     });
@@ -121,7 +252,7 @@ export class MessageEmitter extends BaseEmitter {
     if (goalState) {
       update._meta = { ...update._meta, goalState };
     }
-    await this.sendUpdate(update);
+    await this.sendNonCoalescedUpdate(update);
   }
 
   async emitGoalState(
@@ -129,7 +260,9 @@ export class MessageEmitter extends BaseEmitter {
     cause?: GoalStateCause,
     previousGoal: GoalRecord | null = null,
   ): Promise<void> {
-    await this.sendUpdate(buildGoalStateUpdate(snapshot, cause, previousGoal));
+    await this.sendNonCoalescedUpdate(
+      buildGoalStateUpdate(snapshot, cause, previousGoal),
+    );
   }
 
   /**
@@ -143,7 +276,7 @@ export class MessageEmitter extends BaseEmitter {
     timestamp?: string | number,
     options: { source?: string } = {},
   ): Promise<void> {
-    await this.sendUpdate(
+    await this.sendNonCoalescedUpdate(
       createTranscriptMessageUpdate({
         role: 'user',
         text,
@@ -159,20 +292,12 @@ export class MessageEmitter extends BaseEmitter {
    * @param text - The thought text content
    * @param timestamp - Optional server-side timestamp (ISO string or ms) for message ordering
    */
-  async emitAgentThought(
+  emitAgentThought(
     text: string,
     timestamp?: string | number,
     subagentMeta?: SubagentMeta,
   ): Promise<void> {
-    await this.sendUpdate(
-      createTranscriptMessageUpdate({
-        role: 'assistant',
-        thought: true,
-        text,
-        timestamp,
-        ...(subagentMeta ? { extra: { ...subagentMeta } } : {}),
-      }),
-    );
+    return this.emitCoalescedChunk(true, text, timestamp, subagentMeta);
   }
 
   /**
@@ -181,18 +306,17 @@ export class MessageEmitter extends BaseEmitter {
    * @param text - The agent message text content
    * @param timestamp - Optional server-side timestamp (ISO string or ms) for message ordering
    */
-  async emitAgentMessage(
+  emitAgentMessage(
     text: string,
     timestamp?: string | number,
     subagentMeta?: SubagentMeta,
   ): Promise<void> {
-    await this.sendUpdate(
-      createTranscriptMessageUpdate({
-        role: 'assistant',
-        text,
-        timestamp,
-        ...(subagentMeta ? { extra: { ...subagentMeta } } : {}),
-      }),
+    return this.emitCoalescedChunk(false, text, timestamp, subagentMeta);
+  }
+
+  emitNotice(text: string): Promise<void> {
+    return this.sendNonCoalescedUpdate(
+      createTranscriptMessageUpdate({ role: 'assistant', text }),
     );
   }
 
@@ -200,13 +324,13 @@ export class MessageEmitter extends BaseEmitter {
     text: string,
     result: VisionBridgeResult,
   ): Promise<void> {
-    await this.sendUpdate(
+    await this.sendNonCoalescedUpdate(
       createTranscriptMessageUpdate({
         role: 'assistant',
         text,
         extra: {
           source: 'vision_bridge_notice',
-          qwenDiscreteMessage: true,
+          [META_KEYS.discreteMessage]: true,
           visionBridgeNotice: {
             status: result.status,
             convertedCount: result.convertedCount,
@@ -237,7 +361,7 @@ export class MessageEmitter extends BaseEmitter {
     extra?: Record<string, unknown>,
   ): Promise<void> {
     const epochMs = BaseEmitter.toEpochMs(timestamp);
-    await this.sendUpdate({
+    await this.sendNonCoalescedUpdate({
       sessionUpdate: 'agent_message_chunk',
       content: { type: 'text', text },
       _meta: {
@@ -312,7 +436,7 @@ export class MessageEmitter extends BaseEmitter {
       };
     }
 
-    await this.sendUpdate(
+    await this.sendNonCoalescedUpdate(
       createTranscriptUsageUpdate(usageMetadata, {
         text,
         extra: {
@@ -350,7 +474,7 @@ export class MessageEmitter extends BaseEmitter {
       return;
     }
 
-    await this.sendUpdate({
+    await this.sendNonCoalescedUpdate({
       sessionUpdate: 'usage_update',
       used,
       size,
@@ -366,7 +490,7 @@ export class MessageEmitter extends BaseEmitter {
    * @param isThought - Whether this is an assistant thought (only applies to assistant role)
    * @param timestamp - Optional server-side timestamp (ISO string or ms) for message ordering
    */
-  async emitMessage(
+  emitMessage(
     text: string,
     role: 'user' | 'assistant',
     isThought: boolean = false,

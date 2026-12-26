@@ -21,6 +21,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type SetStateAction,
@@ -35,9 +36,11 @@ import {
   DaemonStandaloneCreationOutcomeUnknownError,
   STANDALONE_SESSION_OPTIONS_CAPABILITY,
   UNRECOGNIZED_DIAGNOSTICS_LIMIT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   createDaemonTranscriptStore,
   estimateDaemonTranscriptBlockBytes,
   extractServerTimestamp,
+  isDaemonEventType,
   isTaskExecutionMode,
   isTrimmedPermissionBlockId,
   isTrimmedToolBlockId,
@@ -60,9 +63,22 @@ import {
   type DaemonTurnCompleteData,
   type DaemonUiEvent,
   type DaemonUnrecognizedDiagnostic,
-  type RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import {
+  prefetchHistoryPage,
+  readHistoryPage,
+  type TranscriptHistory,
+} from './transcript-history.js';
+import {
+  AdapterSessionMismatch,
+  loadDetachedSession,
+  requireWorkspaceSession,
+} from './session-adapter.js';
+import {
+  buildDetachedSessionCreateRequest,
+  type DetachedCreateSessionOverrides,
+} from './session-create-requests.js';
 import {
   bindSessionEventStream,
   clearSessionEventStream,
@@ -99,8 +115,8 @@ import {
 } from './session-config-sync.js';
 import {
   eventPromptId,
+  findLiveJournalRepairPlan,
   findLiveJournalRepairSuffix,
-  findLiveJournalRepairTarget,
   type LiveJournalRepairSuffix,
   type LiveJournalRepairTarget,
 } from './live-journal-repair.js';
@@ -108,6 +124,7 @@ import { getStableClientId, persistStableClientId } from './clientLifecycle.js';
 import {
   extractHttpStatus,
   getRestoreInProgressRetryDelayMs,
+  getWorktreeRestoreIntegrityError,
   isAcpChildCapacityError,
   isClosingSessionLoadError,
   isRecord,
@@ -116,6 +133,10 @@ import {
   isSessionArchivedHttpError,
   isWorkspaceChangedHttpError,
 } from './httpErrors.js';
+import {
+  parseTranscriptTooLargeError,
+  retainTranscriptTooLarge,
+} from './transcript-too-large.js';
 import {
   McpAppToolsContext,
   McpAppGeneratedUiContext,
@@ -158,13 +179,14 @@ import {
   getCurrentMode,
   getPlanExecutionMode,
   getReplayUsageSummary,
-  getSessionDisplayName,
+  getActiveSessionDisplayName,
+  getConnectedDisplayNameFields,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
   mapSupportedCommands,
   mapWorkspaceSkills,
-  selectGoalStateFromRead,
+  mergeModelMetadata,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
 import {
@@ -181,7 +203,13 @@ import {
   type TimerRef,
 } from '../timing.js';
 import {
+  clearSidechannelFollowupSuggestion,
+  followupGroup,
+  followupOwner,
+  getRestoredFollowupSuggestion,
+  invalidateFollowupOnPrompt,
   parseSidechannelFollowupSuggestion,
+  publishRestoredFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
 } from '../followupSidechannel.js';
 import {
@@ -198,6 +226,7 @@ import {
   isMissingSessionHttpStatus,
   resolveConnectionErrorStatus,
 } from './status.js';
+import * as freshState from './fresh-session-state.js';
 import type {
   ActivePrompt,
   AddDaemonSessionNotice,
@@ -222,7 +251,10 @@ import {
   useTurnNotificationBinding,
 } from './turn-notification-context.js';
 import { SESSION_TURN_NAVIGATION_FEATURE } from '../../constants/sessions.js';
-import { isGeneratedUiPolicyEvent } from './generated-ui-policy.js';
+import {
+  isGeneratedUiCurrent,
+  isGeneratedUiPolicyEvent,
+} from './generated-ui-policy.js';
 import { resolveStandaloneApprovalMode } from './standalone-approval-mode.js';
 import {
   createDaemonTurnNavigationStore,
@@ -230,6 +262,8 @@ import {
   type DaemonTurnNavigationStore,
   type DaemonHistoryNavigationStore,
 } from './turn-navigation-store.js';
+import { createTurnNavigationClient } from './turn-navigation-client.js';
+import * as openScheduler from './session-open-scheduler.js';
 
 export type {
   DaemonCommandInfo,
@@ -261,10 +295,14 @@ export type { DaemonTurnNavigationSnapshot } from './turn-navigation-store.js';
 
 export interface DaemonTranscriptHistory {
   hasMore: boolean;
+  boundary?: string;
   loading: boolean;
   capacityReached: boolean;
   paginationError: boolean;
-  loadMore(options?: { force?: boolean }): Promise<void>;
+  loadMore(options?: {
+    force?: boolean;
+    restorePosition?: boolean;
+  }): Promise<void>;
 }
 
 interface LiveJournalRepairEpisode {
@@ -593,17 +631,28 @@ function mergeTranscriptHistoryBlocks(
     if (block.kind !== 'prompt_cancelled' || !block.promptId) return block;
     displayedCancelledPromptIds.add(block.promptId);
     const persisted = cancellations.get(block.promptId);
+    if (persisted?.kind !== 'prompt_cancelled') {
+      return block;
+    }
+    const nextElapsedMs = persisted.elapsedMs ?? block.elapsedMs;
+    const nextReason = persisted.reason ?? block.reason;
     if (
-      persisted?.kind !== 'prompt_cancelled' ||
+      nextElapsedMs === block.elapsedMs &&
+      nextReason === block.reason &&
       persisted.elapsedMs === undefined
     ) {
       return block;
     }
     return {
       ...block,
-      elapsedMs: persisted.elapsedMs,
-      serverTimestamp: persisted.serverTimestamp,
-      sourceRecordIds: persisted.sourceRecordIds,
+      ...(nextElapsedMs !== undefined ? { elapsedMs: nextElapsedMs } : {}),
+      ...(nextReason ? { reason: nextReason } : {}),
+      ...(persisted.serverTimestamp !== undefined
+        ? { serverTimestamp: persisted.serverTimestamp }
+        : {}),
+      ...(persisted.sourceRecordIds
+        ? { sourceRecordIds: persisted.sourceRecordIds }
+        : {}),
     };
   });
   return [
@@ -701,6 +750,7 @@ function boundedString(value: unknown, maxLength: number): string | undefined {
 function projectSubagentToolUpdate(
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): DaemonUiEvent {
+  if (event.nameOnly) return event;
   const rawInput = isRecord(event.rawInput) ? event.rawInput : undefined;
   const rawOutput = isRecord(event.rawOutput) ? event.rawOutput : undefined;
   const name = event.toolName?.toLowerCase();
@@ -817,6 +867,9 @@ function projectMainTranscriptEvents(events: DaemonUiEvent[]): DaemonUiEvent[] {
   const projected: DaemonUiEvent[] = [];
   for (const event of events) {
     if ('parentToolCallId' in event && event.parentToolCallId) {
+      continue;
+    }
+    if (event.type === 'tool.update' && event.nameOnly && event.subagentId) {
       continue;
     }
     projected.push(
@@ -957,6 +1010,7 @@ const INITIAL_WORKSPACE_EVENT_SIGNALS: DaemonWorkspaceEventSignals = {
   agentsVersion: 0,
   toolsVersion: 0,
   settingsVersion: 0,
+  voiceSettingsVersion: 0,
   skillsVersion: 0,
   mcpVersion: 0,
   extensionsVersion: 0,
@@ -968,13 +1022,33 @@ const INITIAL_WORKSPACE_EVENT_SIGNALS: DaemonWorkspaceEventSignals = {
 
 const UNHANDLED_SESSION = Symbol('unhandled session');
 
+function applyConnectionUpdate(
+  current: DaemonConnectionState,
+  update: SetStateAction<DaemonConnectionState>,
+): DaemonConnectionState {
+  const next = typeof update === 'function' ? update(current) : update;
+  if (next.contextSummaryCount === undefined) return next;
+  const sameSession =
+    next.sessionId === current.sessionId &&
+    (next.sessionContext === current.sessionContext ||
+      sessionContextKey(next.sessionContext) ===
+        sessionContextKey(current.sessionContext));
+  return sameSession ? next : { ...next, contextSummaryCount: undefined };
+}
+
 function clearNonWorkspaceSessionState(
   current: DaemonConnectionState,
 ): DaemonConnectionState {
-  return current.sessionContext !== undefined &&
+  if (
+    current.sessionContext !== undefined &&
     current.sessionContext.kind !== 'workspace'
-    ? getConnectionAfterSessionClear(current, current.sessionId)
-    : current;
+  ) {
+    return {
+      ...getConnectionAfterSessionClear(current, current.sessionId),
+      newSessionPolicy: undefined,
+    };
+  }
+  return current;
 }
 
 function useStableProductSessionContext(
@@ -1052,20 +1126,47 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const resolvedBaseUrl = baseUrl ?? workspace?.baseUrl;
   const resolvedToken = token ?? workspace?.token;
   const resolveSessionClient = useCallback(() => {
+    if (workspaceClientRef.current) return workspaceClientRef.current;
     const adapter = sessionAdapterRef.current;
-    return (
-      workspaceClientRef.current ??
-      (adapter
-        ? adapter.createClient(
-            { baseUrl: resolvedBaseUrl!, token: resolvedToken },
-            DaemonClient,
-          )
-        : createDaemonClient({
-            baseUrl: resolvedBaseUrl!,
-            token: resolvedToken,
-          }))
-    );
+    const options = {
+      baseUrl: resolvedBaseUrl!,
+      token: resolvedToken,
+      clientType: 'unknown' as const,
+    };
+    return adapter
+      ? adapter.createClient(options, DaemonClient)
+      : createDaemonClient(options);
   }, [resolvedBaseUrl, resolvedToken]);
+  const createWorkspaceSession = useCallback(
+    async (
+      client: DaemonClient,
+      request: CreateSessionRequest,
+      requestClientId?: string,
+    ) => {
+      const adapter = sessionAdapterRef.current;
+      if (!adapter?.supportsWorkspace) {
+        return DaemonSessionClient.createOrAttach(
+          client,
+          request,
+          requestClientId,
+        );
+      }
+      const { workspaceCwd } = request;
+      if (!workspaceCwd) {
+        throw new AdapterSessionMismatch('Missing adapter workspace');
+      }
+      const owner = await adapter.create(
+        client,
+        { ...request, workspaceCwd },
+        DaemonSessionClient,
+        requestClientId,
+      );
+      requireWorkspaceSession(owner, workspaceCwd, request.sessionId);
+      adapterOwnedSessionsRef.current.add(owner);
+      return owner;
+    },
+    [],
+  );
   const sessionContextResolution = useMemo(() => {
     try {
       return {
@@ -1094,6 +1195,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const workspaceClientRef = useRef(workspace?.client);
   workspaceClientRef.current = workspace?.client;
+  const refreshCapabilitiesRef = useRef(workspace?.refreshCapabilities);
+  refreshCapabilitiesRef.current = workspace?.refreshCapabilities;
   const workspaceCapabilitiesRef = useRef(workspace?.capabilities);
   workspaceCapabilitiesRef.current = workspace?.capabilities;
   const workspaceGetCapabilitiesRef = useRef(workspace?.getCapabilities);
@@ -1134,24 +1237,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const sessionRecoveryGenerationRef = useRef(
     new WeakMap<DaemonSessionClient, number>(),
   );
-  const transcriptHistoryRef = useRef<{
-    sessionId?: string;
-    beforeRecordId?: string;
-    cursor?: string;
-    initialPage?: 'pending' | 'attempted';
-    hasMore: boolean;
-    persistedReachable?: boolean;
-    loading: boolean;
-    capacityReached: boolean;
-    paginationError: boolean;
-    /**
-     * Footprint of the last page rejected by admission. The eviction
-     * re-open of the capacity latch consults it so the affordance only
-     * reappears once enough capacity has been freed for that page to be
-     * admitted; undefined when the latch came from replay saturation.
-     */
-    rejectedPage?: { blocks: number; bytes: number };
-  }>({
+  const transcriptHistoryRef = useRef<TranscriptHistory>({
     hasMore: false,
     loading: false,
     capacityReached: false,
@@ -1286,6 +1372,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // valid and must not be dropped.
           if (detail.evictedOldest !== false) {
             paginationGenerationRef.current += 1;
+            history.prefetched = undefined;
           }
           if (history.capacityReached) {
             // Eviction freed retention capacity, so the page rejected at the
@@ -1376,6 +1463,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         },
       }),
     [maxBlocks, maxRetainedBytes, subagentTranscriptMode],
+  );
+  const sessionOpenScheduler = useMemo(
+    () => openScheduler.createSessionOpenScheduler(),
+    [],
   );
   const turnNavigationStore = useMemo(
     () =>
@@ -1503,6 +1594,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const settledRestoredActivePromptSessionsRef = useRef<
     WeakSet<DaemonSessionClient>
   >(new WeakSet());
+  const publishedRestoredFollowupSessionsRef = useRef<
+    WeakSet<DaemonSessionClient>
+  >(new WeakSet());
   const eventOptionsRef = useRef({ suppressOwnUserEcho, includeRawEvent });
   const reconnectConfigRef = useRef({ reconnectDelayMs, maxReconnectDelayMs });
   // Aborts the reconnect backoff wait so a caller can force an immediate SSE
@@ -1514,7 +1608,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     reconnectAbortRef,
     pendingSessionLoadRef,
     adapterOwnedSessions: adapterOwnedSessionsRef.current,
-    endpoint: { baseUrl: resolvedBaseUrl, token: resolvedToken },
+    endpoint: {
+      baseUrl: resolvedBaseUrl,
+      token: resolvedToken,
+      fetch: workspace?.restFetch,
+    },
   });
   const loadWarningsRef = useRef(loadWarnings);
   const historyPageSizeRef = useRef(historyPageSize);
@@ -1543,7 +1641,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const [restoreSessionNonce, setRestoreSessionNonce] = useState(0);
   const [attachSessionNonce, setAttachSessionNonce] = useState(0);
   const [newSessionNonce, setNewSessionNonce] = useState(0);
-  const [connection, setConnection] = useState<DaemonConnectionState>({
+  const [connection, setConnection] = useReducer(applyConnectionUpdate, {
     capabilities: workspace?.capabilities,
     status: sessionContextResolutionError
       ? 'error'
@@ -1565,6 +1663,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   );
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
+  const freshSession = freshState.useFreshEmptySessionTracker(setConnection);
   const inheritedGeneratedUi = useContext(GeneratedUiScopeContext);
   const ownGeneratedUiLifecycle = useMemo<GeneratedUiLifecycle>(() => {
     const listeners = new Set<(event: McpAppGeneratedUiInvalidation) => void>();
@@ -1728,9 +1827,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   }
   const setConnectionSynchronous = useCallback(
     (update: SetStateAction<DaemonConnectionState>) => {
-      const next =
-        typeof update === 'function' ? update(connectionRef.current) : update;
-      connectionRef.current = next;
+      connectionRef.current = applyConnectionUpdate(
+        connectionRef.current,
+        update,
+      );
       setConnection(update);
     },
     [],
@@ -1885,6 +1985,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const navigationSession = {
       sessionId: connection.sessionId,
       supported: turnNavigationSupported,
+      skipInitialRefresh: connection.freshEmptySession === true,
     };
     const activeSession = sessionRef.current;
     const connectedSession =
@@ -1906,19 +2007,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       if (sessionRef.current !== connectedSession) return;
       turnNavigationStore.configure({
         ...navigationSession,
-        client: {
-          owner: connectedSession,
-          getTurnIndexPage: (options) =>
-            connectedSession.getTurnIndexPage(options),
-          getTranscriptPage: (options) =>
-            connectedSession.getTranscriptPage({
-              ...options,
-              ...(subagentTranscriptModeRef.current === 'summary'
-                ? { compactedReplayMode: 'summary' as const }
-                : {}),
-            }),
-          materializeTranscriptEvents: materializeNavigationTranscriptEvents,
-        },
+        client: createTurnNavigationClient(
+          connectedSession,
+          () => subagentTranscriptModeRef.current === 'summary',
+          materializeNavigationTranscriptEvents,
+        ),
       });
     };
     if (typeof requestAnimationFrame !== 'function') {
@@ -1932,6 +2025,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     return () => cancelAnimationFrame(frame);
   }, [
     awaitingInitialHistory,
+    connection.freshEmptySession,
     connection.loadingTranscript,
     connection.sessionId,
     connection.status,
@@ -2000,6 +2094,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ...current,
         status: 'error',
         error: sessionContextResolutionError,
+        transcriptTooLarge: undefined,
       }));
       return undefined;
     }
@@ -2028,7 +2123,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const inFlight = createInFlightSessionGuard(
       teardown,
       adapterOwnedSessions,
-      { baseUrl: resolvedBaseUrl, token: resolvedToken },
+      {
+        baseUrl: resolvedBaseUrl,
+        token: resolvedToken,
+        fetch: teardown.fetch,
+      },
     );
     let runnerSession = sessionRef.current;
     let generatedUiSubscriptionOwner: DaemonSessionClient | undefined;
@@ -2159,31 +2258,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         if (disposed) return;
       }
       const client = resolveSessionClient();
-      const restoreStandaloneSession = async (
-        id: string,
-        request: RestoreStandaloneSessionRequest,
-        requestClientId: string | undefined,
-        resume = false,
-      ) => {
-        const adapter = sessionAdapterRef.current;
-        if (!adapter) {
-          const restore = resume
-            ? DaemonSessionClient.resumeStandalone
-            : DaemonSessionClient.loadStandalone;
-          return restore(client, id, request, requestClientId);
-        }
-        const loaded = await adapter.load(
-          client,
-          id,
-          request,
-          requestClientId,
-          DaemonSessionClient,
-        );
-        adapterOwnedSessions.add(loaded);
-        inFlight.set(loaded);
-        await loaded.hydrateReplaySnapshot(abort.signal);
-        return loaded;
-      };
       let session: DaemonSessionClient | undefined;
       let capabilities:
         | Awaited<ReturnType<DaemonClient['capabilities']>>
@@ -2196,6 +2270,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       let reconnectAttempt = 0;
       let retryablePayloadTooLargeAttempts = 0;
       let nextSseConnectReason: DaemonSseConnectReason | undefined;
+      let nextMinStreamActivityAt: number | undefined;
       let resyncSnapshotPending = false;
       let skipMetadataRefresh = false;
       let standaloneCreateAttempted = false;
@@ -2278,6 +2353,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         const availabilityGeneration = availabilityRef.current?.getGeneration();
         const skipMetadataRefreshThisIteration = skipMetadataRefresh;
         skipMetadataRefresh = false;
+        let metadataApplied = false;
         let loadingRequestedSession = false;
         let generatedUiRestoreTarget:
           | { scopeId: string; sessionId: string }
@@ -2363,6 +2439,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               setConnection((current) => ({
                 ...current,
                 status: 'connecting',
+                worktreeRestoreCode: undefined,
                 error: undefined,
                 errorStatus: resolveConnectionErrorStatus(
                   undefined,
@@ -2487,6 +2564,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         currentMode: providerModelStatus.currentMode,
                         contextWindow: providerModelStatus.contextWindow,
                         providers: undefined,
+                        newSessionPolicy: undefined,
                         capabilities: caps,
                         error: undefined,
                         errorStatus: undefined,
@@ -2545,6 +2623,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   ? providerResult.value
                   : undefined;
               const providerModelStatus = mapProviderStatus(providers);
+              const welcomeCurrentModel =
+                providerModelStatus.policyModel ??
+                providerModelStatus.currentModel;
+              const welcomeContextWindow =
+                providerModelStatus.policyModel !== undefined
+                  ? (providerModelStatus.models.find(
+                      (model) => model.id === providerModelStatus.policyModel,
+                    )?.contextWindow ?? providerModelStatus.contextWindow)
+                  : providerModelStatus.contextWindow;
               const {
                 commands: deferredSkillCommands,
                 skills: deferredSkills,
@@ -2572,9 +2659,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       ? (gitResult.value?.branch ?? undefined)
                       : undefined,
                 models: providerModelStatus.models,
-                currentModel: providerModelStatus.currentModel,
+                currentModel: welcomeCurrentModel,
+                newSessionPolicy: providerModelStatus.newSessionPolicy,
                 currentMode: providerModelStatus.currentMode,
-                contextWindow: providerModelStatus.contextWindow,
+                contextWindow: welcomeContextWindow,
                 providers,
                 capabilities: caps,
                 commands: preserveClearedSessionCommands
@@ -2680,10 +2768,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               setConnection((current) => ({
                 ...current,
                 sessionId: targetSessionId,
+                retryStatus: undefined,
                 error: undefined,
                 errorStatus: undefined,
                 missingSession: false,
                 sessionArchived: undefined,
+                transcriptTooLarge: retainTranscriptTooLarge(
+                  current.transcriptTooLarge,
+                  targetSessionId,
+                ),
                 loadingTranscript: true,
               }));
             }
@@ -2740,54 +2833,69 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 };
               }
             }
-            if (restoreSessionId) {
-              if (effectSessionContext?.kind === 'standalone') {
-                nextSession = await restoreStandaloneSession(
-                  restoreSessionId,
+            const workspaceAdapter =
+              effectSessionContext?.kind === 'workspace' &&
+              sessionAdapterRef.current?.supportsWorkspace
+                ? sessionAdapterRef.current
+                : undefined;
+            if (suppliedSession) {
+              nextSession = suppliedSession;
+            } else if (targetSessionId) {
+              const standalone = effectSessionContext?.kind === 'standalone';
+              const standaloneAdapter = standalone
+                ? sessionAdapterRef.current
+                : undefined;
+              if (workspaceAdapter && effectWorkspaceCwd) {
+                nextSession = await workspaceAdapter.load(
+                  client,
+                  targetSessionId,
+                  {
+                    ...restoreRequest,
+                    workspaceCwd: effectWorkspaceCwd,
+                    signal: abort.signal,
+                    ...(shouldResumeRequestedSession ? { resume: true } : {}),
+                  },
+                  requestClientId,
+                  DaemonSessionClient,
+                );
+                requireWorkspaceSession(
+                  nextSession,
+                  effectWorkspaceCwd,
+                  targetSessionId,
+                );
+              } else if (standaloneAdapter) {
+                nextSession = await standaloneAdapter.load(
+                  client,
+                  targetSessionId,
                   restoreRequest,
                   requestClientId,
-                  shouldResumeRequestedSession,
+                  DaemonSessionClient,
                 );
-              } else if (shouldResumeRequestedSession) {
-                nextSession = await DaemonSessionClient.resume(
-                  client,
-                  restoreSessionId,
-                  {
-                    ...restoreRequest,
-                    workspaceCwd: effectWorkspaceCwd,
-                  },
-                  requestClientId,
-                );
-              } else if (suppliedSession) {
-                nextSession = suppliedSession;
               } else {
-                nextSession = await DaemonSessionClient.load(
+                const method = standalone
+                  ? shouldResumeRequestedSession
+                    ? 'resumeStandalone'
+                    : 'loadStandalone'
+                  : shouldResumeRequestedSession
+                    ? 'resume'
+                    : 'load';
+                nextSession = await DaemonSessionClient[method](
                   client,
-                  restoreSessionId,
-                  {
-                    ...restoreRequest,
-                    workspaceCwd: effectWorkspaceCwd,
-                  },
+                  targetSessionId,
+                  standalone
+                    ? restoreRequest
+                    : { ...restoreRequest, workspaceCwd: effectWorkspaceCwd },
                   requestClientId,
                 );
               }
-            } else if (reconnectSessionId) {
-              nextSession =
-                effectSessionContext?.kind === 'standalone'
-                  ? await restoreStandaloneSession(
-                      reconnectSessionId,
-                      restoreRequest,
-                      requestClientId,
-                    )
-                  : await DaemonSessionClient.load(
-                      client,
-                      reconnectSessionId,
-                      {
-                        ...restoreRequest,
-                        workspaceCwd: effectWorkspaceCwd,
-                      },
-                      requestClientId,
-                    );
+              if (
+                standaloneAdapter ||
+                (workspaceAdapter && effectWorkspaceCwd)
+              ) {
+                adapterOwnedSessions.add(nextSession);
+                inFlight.set(nextSession);
+                await nextSession.hydrateReplaySnapshot(abort.signal);
+              }
             } else if (effectSessionContext?.kind === 'standalone') {
               standaloneCreateAttempted = true;
               const createOptions: CreateStandaloneSessionOptions = {
@@ -2813,14 +2921,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   );
               if (adapter) adapterOwnedSessions.add(nextSession);
               standaloneCreateAttempted = false;
+              freshSession.markIfFresh(nextSession);
             } else {
               if (effectSessionContext?.kind === 'live') {
                 productContextFailure = true;
                 throw new Error('Live session context does not support create');
               }
-              nextSession = await DaemonSessionClient.createOrAttach(
+              // Reconnecting must not repeat an adapter write whose outcome is unknown.
+              productContextFailure = Boolean(workspaceAdapter);
+              nextSession = await createWorkspaceSession(
                 client,
                 {
+                  ...(workspaceAdapter
+                    ? createSessionRequestRef.current
+                    : undefined),
                   ...(modelServiceId !== undefined ? { modelServiceId } : {}),
                   ...(shouldCreateFreshSession
                     ? { sessionScope: 'thread' as const }
@@ -2831,6 +2945,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 },
                 requestClientId,
               );
+              productContextFailure = false;
+              freshSession.markIfFresh(nextSession);
             }
             loadingRequestedSession = false;
             inFlight.set(nextSession);
@@ -3062,6 +3178,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             activeProductSessionContext,
           );
           turnNotifications.activate(activeSession);
+          const followupScope = followupOwner(
+            resolvedBaseUrl,
+            resolvedToken,
+            sessionContextKey(activeProductSessionContext),
+            activeSession.sessionId,
+          );
           const activeWorkspaceScoped =
             activeProductSessionContext.kind === 'workspace';
           if (activeWorkspaceScoped) {
@@ -3145,6 +3267,28 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           let restoredActivePrompt =
             activeSession.hasActivePrompt === true &&
             !restoredActivePromptSettled;
+          if (restoredActivePrompt && !activeSession.backgroundTurn) {
+            if (
+              followupGroup(followupScope) ||
+              getRestoredFollowupSuggestion(followupScope)
+            ) {
+              clearSidechannelFollowupSuggestion(followupScope);
+            }
+          } else if (
+            !restoredActivePrompt &&
+            !publishedRestoredFollowupSessionsRef.current.has(activeSession)
+          ) {
+            publishedRestoredFollowupSessionsRef.current.add(activeSession);
+            if (
+              activeSession.restoredFollowupSuggestion?.sessionId ===
+              activeSession.sessionId
+            ) {
+              publishRestoredFollowupSuggestion(
+                activeSession.restoredFollowupSuggestion,
+                followupScope,
+              );
+            }
+          }
           const settleRestoredActivePrompt = () => {
             // `hasActivePrompt` is a load/resume snapshot on this session client.
             // Once a terminal event consumes it, keep it consumed across SSE
@@ -3315,6 +3459,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             transcriptHistoryRef.current.beforeRecordId =
               firstPersistedRecordId;
             transcriptHistoryRef.current.cursor = undefined;
+            transcriptHistoryRef.current.prefetched = undefined;
           }
           if (needsStoreReset && !replayInjected) {
             // Reset needed but no replay data (e.g. fresh session) — reset
@@ -3331,15 +3476,14 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               repairingEpisode && repairSuffix && markerStillVisible
                 ? repairSuffix.events
                 : replayEvents;
-            const replayTarget = findLiveJournalRepairTarget(
-              activeSession.sessionId,
-              liveJournal,
-              activeSession.lastEventId,
-              activeSession.replayDegraded,
-            );
-            const markerIndex = replayTarget
-              ? sourceEvents.indexOf(replayTarget.marker)
-              : -1;
+            const { target: replayTarget, checkpointIndex } =
+              findLiveJournalRepairPlan(
+                activeSession.sessionId,
+                sourceEvents,
+                liveJournal,
+                activeSession.lastEventId,
+                activeSession.replayDegraded,
+              );
             const notificationReplayEvents: DaemonEvent[] = [];
             const eventGroups: Array<{
               transcript: DaemonUiEvent[];
@@ -3410,10 +3554,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 if (isNewRepairEvent) {
                   const followupSuggestion =
                     parseSidechannelFollowupSuggestion(replayEvent);
-                  if (followupSuggestion) {
+                  if (
+                    followupSuggestion?.sessionId === activeSession.sessionId
+                  ) {
                     publishSidechannelFollowupSuggestion(
                       followupSuggestion,
                       true,
+                      followupScope,
                     );
                   }
                   const midTurnInjected =
@@ -3506,13 +3653,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     },
               );
               let nextCheckpoint: DaemonTranscriptState | undefined;
-              if (markerIndex < 0 && repairingEpisode === undefined) {
+              if (checkpointIndex < 0 && repairingEpisode === undefined) {
                 // Ordinary replay needs no intermediate checkpoint. Dispatch
                 // once so rebuilding a long transcript stays O(B), not O(E×B).
                 replayStore.dispatch(allUiEvents);
               } else {
                 for (const [index, group] of eventGroups.entries()) {
-                  if (index === markerIndex) {
+                  if (index === checkpointIndex) {
                     nextCheckpoint = replayStore.getSnapshot();
                   }
                   replayStore.dispatch(group.transcript);
@@ -3688,7 +3835,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   getTurnNotificationContent(
                     event,
                     store.getSnapshot().blocks,
-                    getSessionDisplayName(activeSession.state),
+                    getActiveSessionDisplayName(activeSession),
                   ),
                 );
               }
@@ -3712,13 +3859,28 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const reuseWorkflowMode =
             workflowModeSessionRef.current === activeSession;
           workflowModeSessionRef.current = activeSession;
-          setConnection((current) => ({
+          const isFreshEmptySession = freshSession.resolveOnConnect({
+            activeSession,
+            isSameSessionReconnect,
+            resyncSnapshotPending,
+            skipMetadataRefreshThisIteration,
+            replayInjected,
+            reconnectAttempt,
+          });
+          sessionOpenScheduler.beginOpen(activeSession, {
+            waitForCoreTranscript:
+              transcriptHistoryRef.current.initialPage === 'pending',
+          });
+          setConnectionSynchronous((current) => ({
             ...current,
+            capabilities: capabilities ?? current.capabilities,
             workflowMode: reuseWorkflowMode ? current.workflowMode : undefined,
             workflowModeStatus: 'syncing',
             workflowModePending: false,
             status: 'connected',
             sessionId: activeSession.sessionId,
+            freshEmptySession: isFreshEmptySession ? true : undefined,
+            followupScope,
             sessionContext: activeProductSessionContext,
             ...(activeSession.clientId
               ? { clientId: activeSession.clientId }
@@ -3735,11 +3897,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeProductSessionContext.kind === 'standalone'
                 ? getStandaloneConnectionState(activeSession.session)
                 : undefined,
-            displayName:
-              getSessionDisplayName(activeSession.state) ??
-              (current.sessionId === activeSession.sessionId
-                ? current.displayName
-                : undefined),
+            ...getConnectedDisplayNameFields(current, activeSession),
             tokenUsage:
               replayUsage.tokenUsage ??
               (current.sessionId === activeSession.sessionId
@@ -3755,14 +3913,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               (current.sessionId === activeSession.sessionId
                 ? current.contextWindow
                 : undefined),
-            goalState:
-              current.sessionId === activeSession.sessionId
-                ? current.goalState
-                : undefined,
+            goalState: freshState.resolveFreshConnectedGoalState(
+              isFreshEmptySession,
+              current,
+              activeSession.sessionId,
+            ),
             restoredArtifacts: activeSession.restoredArtifacts,
             restoredArtifactsSessionId: activeSession.sessionId,
             artifactCountHint: undefined,
             artifactCountHintSessionId: undefined,
+            // The session is open here; the metadata refresh below may lag.
+            transcriptTooLarge: undefined,
             loadingTranscript: undefined,
             catchingUp: replayInjected
               ? current.catchingUp
@@ -3770,12 +3931,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession.lastEventId != null ||
                 undefined,
           }));
-          // The config-sync domain belongs to the attachment, so establish it
-          // here rather than at SSE setup below: resolving the pending load
-          // lets first-prompt config writes start immediately, while the
-          // metadata await can still be outstanding. Recreating the domain
-          // after that await invalidated their ownership tokens mid-write and
-          // silently dropped daemon-confirmed values (#16065).
+          // First-prompt configuration writes and the stream share the
+          // attachment's ownership even while metadata is pending (#16065).
           resetSessionConfigSync(
             sessionConfigGenerationRef.current,
             activeSession,
@@ -3805,326 +3962,292 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             sessionConfigGenerationRef.current,
             activeSession,
           );
-          const goalStateAtLoadStart =
-            connectionRef.current.sessionId === activeSession.sessionId
-              ? connectionRef.current.goalState
-              : undefined;
-          const gitPromise = skipMetadataRefreshThisIteration
-            ? Promise.resolve({ branch: connectionRef.current.gitBranch })
-            : activeWorkspaceScoped && prefetchGitBranch
-              ? activeSession.workspaceCwd
-                ? client
-                    .workspaceByCwd(activeSession.workspaceCwd)
-                    .workspaceGit()
-                : client.workspaceGit()
-              : Promise.resolve(undefined);
+          const configState = getSessionConfigSync(
+            sessionConfigGenerationRef.current,
+            activeSession,
+          );
+          const isConfigOwner = () =>
+            !disposed &&
+            !abort.signal.aborted &&
+            sessionRef.current === activeSession &&
+            sessionConfigGenerationRef.current.get(activeSession) ===
+              configState &&
+            (!eventStream ||
+              (!eventStream.controller.signal.aborted &&
+                eventStreamRef.current === eventStream));
+          const atLoad = connectionRef.current;
+          const goalStateAtLoadStart = atLoad.goalState;
           const readRecovery =
-            !canReuseSessionMetadata ||
-            !!connectionRef.current.context?.recovery;
+            !canReuseSessionMetadata || !!atLoad.context?.recovery;
           const recoveryGeneration = readRecovery
             ? advanceSessionRecoveryGeneration(
                 sessionRecoveryGenerationRef.current,
                 activeSession,
               )
             : undefined;
-          const metadataPromise = Promise.allSettled([
-            canReuseSessionMetadata || !activeWorkspaceScoped
-              ? Promise.resolve(undefined)
-              : client.workspaceProviders(),
-            canReuseSessionMetadata
-              ? Promise.resolve(undefined)
-              : activeSession.supportedCommands(),
-            readRecovery ? activeSession.context() : Promise.resolve(undefined),
-            gitPromise,
-          ]);
-          // Hydrate Goal ownership independently so unrelated metadata cannot
-          // leave Slash commands blocked. Reconcile against any Goal frame
-          // that landed while the read was in flight.
-          const goalPromise = activeSession
-            .goal()
-            .then(
-              (response) => response.snapshot,
-              () => undefined,
-            )
-            .then((goalState) => {
-              if (
-                disposed ||
-                abort.signal.aborted ||
-                sessionRef.current !== activeSession
-              ) {
-                return goalState;
-              }
-              setConnection((current) => {
-                if (
-                  sessionRef.current !== activeSession ||
-                  current.sessionId !== activeSession.sessionId
-                ) {
-                  return current;
-                }
-                if (!goalState && goalStateAtLoadStart !== undefined) {
-                  return current;
-                }
-                return {
-                  ...current,
-                  goalState: goalState
-                    ? selectGoalStateFromRead(
-                        current.goalState,
-                        goalState,
-                        goalStateAtLoadStart?.goal?.goalId,
-                      )
-                    : (current.goalState ?? {
-                        v: 2,
-                        goal: null,
-                        activity: 'idle',
-                      }),
-                };
-              });
-              return goalState;
-            });
-          const [
-            [providerResult, commandResult, contextResult, gitResult],
-            goalState,
-          ] = await Promise.all([metadataPromise, goalPromise]);
-          if (
-            disposed ||
-            abort.signal.aborted ||
-            sessionRef.current !== activeSession
-          ) {
-            return;
-          }
-          const providers =
-            providerResult?.status === 'fulfilled'
-              ? providerResult.value
-              : undefined;
-          const supportedCommands =
-            commandResult?.status === 'fulfilled'
-              ? commandResult.value
-              : undefined;
-          const context =
-            contextResult?.status === 'fulfilled'
-              ? contextResult.value
-              : undefined;
-          const gitBranch =
-            gitResult?.status === 'fulfilled'
-              ? (gitResult.value?.branch ?? undefined)
-              : undefined;
-          const goalStateFallback =
-            goalState === undefined && goalStateAtLoadStart === undefined
-              ? ({ v: 2, goal: null, activity: 'idle' } as const)
-              : undefined;
-          const loadWarningTexts = [
-            providerResult?.status === 'rejected'
-              ? loadWarningsRef.current?.models
-              : undefined,
-            commandResult?.status === 'rejected'
-              ? loadWarningsRef.current?.commands
-              : undefined,
-            contextResult?.status === 'rejected'
-              ? loadWarningsRef.current?.context
-              : undefined,
-          ].filter((warning): warning is string => Boolean(warning));
-          const providerModelStatus = mapProviderStatus(providers);
-          const contextModelStatus = mapSessionContextModels(context);
-          const contextModelState = context?.state.models;
-          const hasContextModelCatalog =
-            isRecord(contextModelState) &&
-            Array.isArray(contextModelState['availableModels']);
-          const sessionModels =
-            contextModelStatus &&
-            (contextModelStatus.models.length > 0 || hasContextModelCatalog)
-              ? contextModelStatus.models
-              : providerModelStatus.models;
-          const sessionCurrentModel =
-            contextModelStatus?.currentModel ??
-            providerModelStatus.currentModel;
-          const providerContextWindow =
-            sessionCurrentModel === providerModelStatus.currentModel
-              ? providerModelStatus.contextWindow
-              : providerModelStatus.models.find(
-                  (model) => model.id === sessionCurrentModel,
-                )?.contextWindow;
-          const sessionContextWindow =
-            contextModelStatus?.contextWindow ??
-            sessionModels.find((model) => model.id === sessionCurrentModel)
-              ?.contextWindow ??
-            providerContextWindow;
-          const { commands, skills } = mapSupportedCommands(supportedCommands);
-          const currentMode = getCurrentMode(context);
-          const configSnapshotCurrent = configCurrent();
+          const metadataPromise = openScheduler.scheduleInitialMetadata(
+            sessionOpenScheduler,
+            activeSession,
+            {
+              readRecovery,
+              canReuseSessionMetadata,
+              isFreshEmptySession,
+              activeWorkspaceScoped,
+              prefetchGitBranch,
+              skipMetadataRefreshThisIteration,
+              activeProductSessionContext,
+              atLoad,
+              client,
+              goalStateAtLoadStart,
+              isConfigOwner,
+              setConnection,
+            },
+          );
 
-          setConnection((current) => {
-            if (
-              abort.signal.aborted ||
-              (sessionRef.current !== undefined &&
-                sessionRef.current !== activeSession) ||
-              current.sessionId !== activeSession.sessionId
-            ) {
-              return current;
-            }
-            const recoverySnapshotCurrent =
-              context?.sessionId === activeSession.sessionId &&
-              recoveryGeneration !== undefined &&
-              sessionRecoveryGenerationRef.current.get(activeSession) ===
-                recoveryGeneration;
-            const nextContext =
-              configSnapshotCurrent && context
-                ? context
-                : (current.context ??
-                  (context?.recovery
-                    ? {
-                        v: context.v,
-                        sessionId: context.sessionId,
-                        workspaceCwd: context.workspaceCwd,
-                        state: {},
-                      }
-                    : undefined));
-            return {
-              ...current,
-              status: 'connected',
-              sessionId: activeSession.sessionId,
-              // Surface the bound client id for consumers of legacy
-              // originator-stamped frames.
-              ...(activeSession.clientId
-                ? { clientId: activeSession.clientId }
-                : {}),
-              sessionContext: activeProductSessionContext,
-              workspaceCwd: activeWorkspaceScoped
-                ? activeProductSessionContext.cwd
+          const liveUpdates = new Set<DaemonEvent['type']>();
+          // Until context arrives, a live turn may already invalidate
+          // interrupted-prompt recovery in that snapshot.
+          let recoverySupported = readRecovery;
+          let freshInitialContextApplied = false;
+          const applyMetadata = async () => {
+            const results = await metadataPromise;
+            if (!results || !isConfigOwner()) return;
+            const [providerResult, commandResult, contextResult, gitResult] =
+              results;
+            const providers =
+              providerResult?.status === 'fulfilled'
+                ? providerResult.value
+                : undefined;
+            const supportedCommands =
+              commandResult?.status === 'fulfilled'
+                ? commandResult.value
+                : undefined;
+            const context =
+              contextResult?.status === 'fulfilled'
+                ? contextResult.value
+                : undefined;
+            const gitBranch =
+              gitResult?.status === 'fulfilled'
+                ? (gitResult.value?.branch ?? undefined)
+                : undefined;
+            recoverySupported = !!context?.recovery;
+            const loadWarningTexts = [
+              providerResult?.status === 'rejected'
+                ? loadWarningsRef.current?.models
                 : undefined,
-              standaloneSession:
-                activeProductSessionContext.kind === 'standalone'
-                  ? getStandaloneConnectionState(activeSession.session)
-                  : undefined,
-              // A fulfilled supported-commands fetch is authoritative even when
-              // it returns an empty list: fall back to the preserved
-              // `current.commands` only when the fetch was skipped or failed
-              // (supportedCommands === undefined). Keying on length instead
-              // would let a genuinely-empty snapshot leave a stale command list
-              // in place (see getConnectionAfterSessionClear, which now
-              // preserves commands across a clear).
-              commands:
-                supportedCommands !== undefined ? commands : current.commands,
-              skills: supportedCommands !== undefined ? skills : current.skills,
-              models:
+              commandResult?.status === 'rejected'
+                ? loadWarningsRef.current?.commands
+                : undefined,
+              contextResult?.status === 'rejected'
+                ? loadWarningsRef.current?.context
+                : undefined,
+            ].filter((warning): warning is string => Boolean(warning));
+            const providerModelStatus = mapProviderStatus(providers);
+            const contextModelStatus = mapSessionContextModels(context);
+            const contextModelState = context?.state.models;
+            const hasContextModelCatalog =
+              isRecord(contextModelState) &&
+              Array.isArray(contextModelState['availableModels']);
+            const sessionModels =
+              contextModelStatus &&
+              (contextModelStatus.models.length > 0 || hasContextModelCatalog)
+                ? mergeModelMetadata(
+                    contextModelStatus.models,
+                    providerModelStatus.models,
+                  )
+                : providerModelStatus.models;
+            const sessionCurrentModel =
+              contextModelStatus?.currentModel ??
+              providerModelStatus.currentModel;
+            const providerContextWindow =
+              sessionCurrentModel === providerModelStatus.currentModel
+                ? providerModelStatus.contextWindow
+                : providerModelStatus.models.find(
+                    (model) => model.id === sessionCurrentModel,
+                  )?.contextWindow;
+            const sessionContextWindow =
+              contextModelStatus?.contextWindow ??
+              sessionModels.find((model) => model.id === sessionCurrentModel)
+                ?.contextWindow ??
+              providerContextWindow;
+            const { commands, skills } =
+              mapSupportedCommands(supportedCommands);
+            const currentMode = getCurrentMode(context);
+            const configSnapshotCurrent = configCurrent();
+            if (
+              isFreshEmptySession &&
+              configSnapshotCurrent &&
+              context !== undefined
+            )
+              freshInitialContextApplied = true;
+
+            setConnectionSynchronous((current) => {
+              if (current.sessionId !== activeSession.sessionId) {
+                return current;
+              }
+              const catalogCurrent =
+                current.models === atLoad.models &&
+                current.providers === atLoad.providers;
+              const modelCurrent =
+                catalogCurrent &&
                 configSnapshotCurrent &&
-                (sessionModels.length > 0 || hasContextModelCatalog)
-                  ? sessionModels
-                  : current.models,
-              currentModel: configSnapshotCurrent
-                ? (sessionCurrentModel ?? current.currentModel)
-                : current.currentModel,
-              currentMode: configSnapshotCurrent
-                ? (currentMode ??
-                  current.currentMode ??
-                  providerModelStatus.currentMode)
-                : current.currentMode,
-              planExecutionMode:
-                configSnapshotCurrent && currentMode !== undefined
-                  ? getPlanExecutionMode(context)
-                  : current.planExecutionMode,
-              ...(configSnapshotCurrent && context !== undefined
-                ? {
-                    ...mapWorkflowMode(context.state.configOptions ?? []),
-                    workflowModeStatus: 'syncing' as const,
-                  }
-                : {}),
-              reasoning:
-                configSnapshotCurrent && context !== undefined
-                  ? mapSessionContextReasoning(context)
-                  : current.reasoning,
-              displayName:
-                getSessionDisplayName(activeSession.state) ??
-                current.displayName,
-              contextWindow: configSnapshotCurrent
-                ? (sessionContextWindow ?? current.contextWindow)
-                : current.contextWindow,
-              providers: activeWorkspaceScoped
-                ? configSnapshotCurrent
+                !liveUpdates.has('model_switched') &&
+                current.currentModel === atLoad.currentModel;
+              const modeCurrent =
+                configSnapshotCurrent &&
+                !liveUpdates.has('session_snapshot') &&
+                !liveUpdates.has('approval_mode_changed') &&
+                current.currentMode === atLoad.currentMode &&
+                current.planExecutionMode === atLoad.planExecutionMode;
+              const commandsCurrent =
+                current.commands === atLoad.commands &&
+                current.skills === atLoad.skills;
+              const recoverySnapshotCurrent =
+                context?.sessionId === activeSession.sessionId &&
+                recoveryGeneration !== undefined &&
+                sessionRecoveryGenerationRef.current.get(activeSession) ===
+                  recoveryGeneration;
+              const nextContext =
+                configSnapshotCurrent && context
+                  ? context
+                  : (current.context ??
+                    (context?.recovery
+                      ? {
+                          v: context.v,
+                          sessionId: context.sessionId,
+                          workspaceCwd: context.workspaceCwd,
+                          state: {},
+                        }
+                      : undefined));
+              const nextProviders = activeWorkspaceScoped
+                ? catalogCurrent
                   ? (providers ?? current.providers)
                   : current.providers
-                : undefined,
-              supportedCommands: supportedCommands ?? current.supportedCommands,
-              context: nextContext
-                ? {
-                    ...nextContext,
-                    recovery: recoverySnapshotCurrent
-                      ? context?.recovery
-                      : ((current.context?.sessionId === activeSession.sessionId
-                          ? current.context.recovery
-                          : undefined) ??
-                        (context?.recovery
-                          ? { ...context.recovery, canContinue: false }
-                          : undefined)),
-                  }
-                : undefined,
-              // Reconcile rather than reference-compare: the load response and
-              // any frame that arrived during the load window share a revision
-              // domain, and routing through `selectGoalState` is what registers
-              // the cleared-goal tombstone that keeps a later stale frame from
-              // resurrecting a cleared goal. The read is stamped with the goal
-              // observed when it was issued (`goalStateAtLoadStart`) — a create
-              // that lands inside the load window must not be wiped, and
-              // tombstoned, by a bare-null answer that predates it.
-              goalState: goalState
-                ? selectGoalStateFromRead(
-                    current.goalState,
-                    goalState,
-                    goalStateAtLoadStart?.goal?.goalId,
+                : undefined;
+              return {
+                ...current,
+                // Empty snapshots are authoritative too, unless a newer
+                // command list has already arrived on the stream.
+                commands:
+                  commandsCurrent && supportedCommands !== undefined
+                    ? commands
+                    : current.commands,
+                skills:
+                  commandsCurrent && supportedCommands !== undefined
+                    ? skills
+                    : current.skills,
+                models:
+                  catalogCurrent &&
+                  (sessionModels.length > 0 || hasContextModelCatalog)
+                    ? sessionModels
+                    : current.models,
+                currentModel: modelCurrent
+                  ? (sessionCurrentModel ?? current.currentModel)
+                  : current.currentModel,
+                currentMode: modeCurrent
+                  ? (currentMode ??
+                    current.currentMode ??
+                    providerModelStatus.currentMode)
+                  : current.currentMode,
+                planExecutionMode:
+                  modeCurrent && currentMode !== undefined
+                    ? getPlanExecutionMode(context)
+                    : current.planExecutionMode,
+                ...(configSnapshotCurrent && context !== undefined
+                  ? isFreshEmptySession
+                    ? mapWorkflowMode(context.state.configOptions ?? [])
+                    : {
+                        ...mapWorkflowMode(context.state.configOptions ?? []),
+                        workflowModeStatus: 'syncing' as const,
+                      }
+                  : {}),
+                reasoning:
+                  modelCurrent && context !== undefined
+                    ? mapSessionContextReasoning(context)
+                    : current.reasoning,
+                contextSummaryCount:
+                  context?.sessionId === activeSession.sessionId &&
+                  current.contextSummaryCount === atLoad.contextSummaryCount &&
+                  typeof context.state._meta?.['contextSummaryCount'] ===
+                    'number'
+                    ? context.state._meta['contextSummaryCount']
+                    : current.contextSummaryCount,
+                contextWindow:
+                  modelCurrent && current.contextWindow === atLoad.contextWindow
+                    ? (sessionContextWindow ?? current.contextWindow)
+                    : current.contextWindow,
+                providers: nextProviders,
+                newSessionPolicy: nextProviders?.newSessionPolicy,
+                supportedCommands:
+                  current.supportedCommands === atLoad.supportedCommands
+                    ? (supportedCommands ?? current.supportedCommands)
+                    : current.supportedCommands,
+                context: nextContext
+                  ? {
+                      ...nextContext,
+                      recovery: recoverySnapshotCurrent
+                        ? context?.recovery
+                        : ((current.context?.sessionId ===
+                          activeSession.sessionId
+                            ? current.context.recovery
+                            : undefined) ??
+                          (context?.recovery
+                            ? { ...context.recovery, canContinue: false }
+                            : undefined)),
+                    }
+                  : undefined,
+                gitBranch:
+                  activeWorkspaceScoped &&
+                  prefetchGitBranch &&
+                  !liveUpdates.has('git_branch_changed') &&
+                  current.gitBranch === atLoad.gitBranch &&
+                  gitResult.status === 'fulfilled'
+                    ? gitBranch
+                    : activeWorkspaceScoped
+                      ? current.gitBranch
+                      : undefined,
+                gitStatus: activeWorkspaceScoped
+                  ? current.gitStatus
+                  : undefined,
+              };
+            });
+            if (loadWarningTexts.length > 0) {
+              const existingWarningTexts = repairingEpisode
+                ? new Set(
+                    store
+                      .getSnapshot()
+                      .blocks.flatMap((block) =>
+                        block.kind === 'status' ? [block.text] : [],
+                      ),
                   )
-                : (current.goalState ?? goalStateFallback),
-              gitBranch:
-                activeWorkspaceScoped &&
-                prefetchGitBranch &&
-                gitResult.status === 'fulfilled'
-                  ? gitBranch
-                  : activeWorkspaceScoped
-                    ? current.gitBranch
-                    : undefined,
-              gitStatus: activeWorkspaceScoped ? current.gitStatus : undefined,
-              capabilities: capabilities ?? current.capabilities,
-              loadingTranscript: undefined,
-              catchingUp:
-                // Replay already injected above — keep the cleared flag rather
-                // than re-arming it (nothing before SSE would clear it again).
-                replayInjected
-                  ? current.catchingUp
-                  : isSameSessionReconnect ||
-                    activeSession.lastEventId != null ||
-                    undefined,
-            };
+                : undefined;
+              const warningEvents = loadWarningTexts
+                .filter((text) => !existingWarningTexts?.has(text))
+                .map((text) => ({
+                  type: 'status' as const,
+                  text,
+                }));
+              if (warningEvents.length > 0) {
+                store.dispatch(warningEvents);
+              }
+              const repair = liveJournalRepairRef.current;
+              if (
+                warningEvents.length > 0 &&
+                repair?.sessionId === activeSession.sessionId
+              ) {
+                const checkpointStore = createDaemonTranscriptStore({
+                  ...repair.checkpoint,
+                  maxBlocks: repair.checkpoint.maxBlocks,
+                });
+                checkpointStore.dispatch(warningEvents);
+                repair.checkpoint = checkpointStore.getSnapshot();
+              }
+            }
+            metadataApplied = true;
+          };
+          const metadataReady = applyMetadata().catch((error: unknown) => {
+            console.warn('Failed to apply session metadata', error);
           });
-          if (loadWarningTexts.length > 0) {
-            const existingWarningTexts = repairingEpisode
-              ? new Set(
-                  store
-                    .getSnapshot()
-                    .blocks.flatMap((block) =>
-                      block.kind === 'status' ? [block.text] : [],
-                    ),
-                )
-              : undefined;
-            const warningEvents = loadWarningTexts
-              .filter((text) => !existingWarningTexts?.has(text))
-              .map((text) => ({
-                type: 'status' as const,
-                text,
-              }));
-            if (warningEvents.length > 0) {
-              store.dispatch(warningEvents);
-            }
-            const repair = liveJournalRepairRef.current;
-            if (
-              warningEvents.length > 0 &&
-              repair?.sessionId === activeSession.sessionId
-            ) {
-              const checkpointStore = createDaemonTranscriptStore({
-                ...repair.checkpoint,
-                maxBlocks: repair.checkpoint.maxBlocks,
-              });
-              checkpointStore.dispatch(warningEvents);
-              repair.checkpoint = checkpointStore.getSnapshot();
-            }
-          }
           let sawEvent = false;
           let resyncRequested = false;
           const requestEpochResetReload = () => {
@@ -4192,18 +4315,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const eventStreamController = eventStream.controller;
           removeProviderAbortListener = boundStream.removeProviderAbortListener;
           configStreamOwner = activeSession;
-          const configState = getSessionConfigSync(
-            sessionConfigGenerationRef.current,
-            activeSession,
-          );
-          const isConfigOwner = () =>
-            !disposed &&
-            !abort.signal.aborted &&
-            !eventStreamController.signal.aborted &&
-            sessionRef.current === activeSession &&
-            eventStreamRef.current === eventStream &&
-            sessionConfigGenerationRef.current.get(activeSession) ===
-              configState;
           let replayingEvents = activeSession.lastEventId !== undefined;
           let initialConfigReadRequested = false;
           const refreshConfig = () => {
@@ -4217,6 +4328,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   sessionConfigGenerationRef.current,
                   activeSession,
                 );
+                const { models } = connectionRef.current;
                 void withActionTimeout(
                   activeSession.context(),
                   'Refresh session configuration timed out',
@@ -4227,7 +4339,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       readCurrent() &&
                       current.sessionId === activeSession.sessionId
                         ? updated.sessionId === activeSession.sessionId
-                          ? applySessionConfigContext(current, updated)
+                          ? applySessionConfigContext(current, updated, models)
                           : { ...current, workflowModeStatus: 'unknown' }
                         : current,
                     );
@@ -4250,23 +4362,45 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             )
               return;
             initialConfigReadRequested = true;
-            refreshConfig();
+            // A second configuration read supersedes the first. Keep it
+            // behind the snapshot without delaying event consumption. For a
+            // freshly created empty session, the initial read is already
+            // authoritative unless it failed.
+            void metadataReady.then(() => {
+              if (isFreshEmptySession && freshInitialContextApplied) return;
+              refreshConfig();
+            });
           };
+          const startedReplayingEvents = replayingEvents;
           const sseConnectReason = nextSseConnectReason;
           nextSseConnectReason = undefined;
+          const minStreamActivityAt = nextMinStreamActivityAt;
+          nextMinStreamActivityAt = undefined;
           const recoveryEventCursor = activeSession.lastEventId ?? 0;
           trajectoryLiveStore.reconnect(
             activeSession,
             activeSession.lastEventId === undefined,
           );
+          const touchActivity = () => {
+            boundStream.eventStream.lastActivityAt = Date.now();
+          };
           for await (const event of activeSession.events({
             signal: eventStreamController.signal,
             maxQueued,
             onEpoch: () => requestInitialConfigRead(),
+            onEventStreamReady: touchActivity,
+            onActivity: touchActivity,
             ...(sseConnectReason ? { sseConnectReason } : {}),
+            ...(minStreamActivityAt !== undefined
+              ? { minStreamActivityAt }
+              : {}),
           })) {
+            touchActivity();
             if (sessionRef.current !== activeSession) {
               break;
+            }
+            if (!freshState.isFreshEmptyPassiveEvent(event.type)) {
+              freshSession.clear(activeSession);
             }
             if (event.type === 'replay_complete') replayingEvents = false;
             requestInitialConfigRead();
@@ -4323,8 +4457,44 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 event.id,
               );
             }
+            if (event.type === WORKSPACE_REGISTRATION_CHANGED_EVENT) {
+              const currentPromptId = activePromptsRef.current.get(
+                activeSession.sessionId,
+              )?.promptId;
+              if (
+                !replayingEvents &&
+                isConfigOwner() &&
+                workspaceClientRef.current === activeSession.client &&
+                isDaemonEventType(event, event.type) &&
+                event.data.sessionId === activeSession.sessionId &&
+                event.originatorClientId === activeSession.clientId &&
+                (!currentPromptId || currentPromptId === event.promptId) &&
+                // The SDK advances this cursor after yielding each event.
+                event.id > (activeSession.lastEventId ?? 0)
+              ) {
+                void refreshCapabilitiesRef
+                  .current?.()
+                  .catch((error: unknown) => {
+                    console.warn(
+                      'Could not refresh registered projects',
+                      error,
+                    );
+                  });
+              }
+              continue;
+            }
             try {
-              turnNavigationStore.handleSessionEvent(event.type);
+              if (
+                freshState.shouldForwardTurnNavigationEvent(
+                  event.type,
+                  startedReplayingEvents,
+                )
+              )
+                turnNavigationStore.handleSessionEvent(
+                  event.type,
+                  activeSession,
+                  { replaying: replayingEvents },
+                );
               acceptedPermissions.observeEvent(activeSession.sessionId, event);
               if (event.type === 'session_messages_deleted') {
                 invalidateGeneratedUi(activeSession, 'deleted');
@@ -4363,15 +4533,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               }
               if (event.type === 'session_rewound') {
                 invalidateGeneratedUi(activeSession, 'rewound');
+                clearSidechannelFollowupSuggestion(followupScope);
               }
 
               const followupSuggestion =
                 parseSidechannelFollowupSuggestion(event);
               if (followupSuggestion) {
-                publishSidechannelFollowupSuggestion(
-                  followupSuggestion,
-                  replayingEvents,
-                );
+                if (followupSuggestion.sessionId === activeSession.sessionId)
+                  publishSidechannelFollowupSuggestion(
+                    followupSuggestion,
+                    replayingEvents,
+                    followupScope,
+                  );
                 continue;
               }
               const midTurnInjected = parseSidechannelMidTurnInjected(event);
@@ -4427,7 +4600,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 eventOptionsRef.current,
                 (update) => {
                   if (sessionRef.current !== activeSession) return;
+                  const before = connectionRef.current;
                   setConnectionSynchronous(update);
+                  // An accepted event can explicitly clear an already empty
+                  // field, so comparing values alone misses a newer update.
+                  if (!metadataApplied && connectionRef.current !== before) {
+                    liveUpdates.add(event.type);
+                  }
                 },
               );
               const uiEvents = filterDaemonUiEventsForTranscript(
@@ -4439,6 +4618,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               // A `/send` message is recorded here without a turn here, so it
               // never says this session is working.
               const turnEvents = uiEvents.filter((e) => !isSentMessageEvent(e));
+              if (!replayingEvents)
+                invalidateFollowupOnPrompt(followupScope, turnEvents);
               if (
                 event.originatorClientId !== activeSession.clientId &&
                 uiEvents.some((item) => item.type === 'user.text.delta')
@@ -4465,7 +4646,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   );
               }
               const recoveryEventCurrent =
-                (context?.recovery ||
+                (recoverySupported ||
                   connectionRef.current.context?.recovery) &&
                 (event.id === undefined || event.id > recoveryEventCursor);
               if (
@@ -4549,14 +4730,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                               }
                             : current
                         : current;
-                    return next.context &&
-                      updated?.sessionId === activeSession.sessionId &&
+                    return updated?.sessionId === activeSession.sessionId &&
                       generation ===
                         sessionRecoveryGenerationRef.current.get(activeSession)
                       ? {
                           ...next,
                           context: {
-                            ...next.context,
+                            ...(next.context?.sessionId === updated.sessionId
+                              ? next.context
+                              : { ...updated, state: {} }),
                             recovery: updated.recovery,
                           },
                         }
@@ -4821,7 +5003,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     store.getSnapshot().blocks,
                     connectionRef.current.sessionId === activeSession.sessionId
                       ? connectionRef.current.displayName
-                      : getSessionDisplayName(activeSession.state),
+                      : getActiveSessionDisplayName(activeSession),
                   );
                 });
               }
@@ -4976,7 +5158,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (disposed || abort.signal.aborted) return;
             nextSseConnectReason = 'resume';
             reconnectAttempt = 0;
-            skipMetadataRefresh = true;
+            skipMetadataRefresh = metadataApplied;
             continue;
           }
           if (workspaceRuntimeStopped) {
@@ -4998,15 +5180,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               catchingUp: false,
               backgroundTurn: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: undefined,
               errorStatus: undefined,
             }));
             return;
           }
           if (restartRequested) {
-            nextSseConnectReason = 'prompt_restart';
+            nextSseConnectReason =
+              eventStream.restartConnectReason ?? 'prompt_restart';
+            nextMinStreamActivityAt = eventStream.restartMinStreamActivityAt;
             reconnectAttempt = 0;
-            skipMetadataRefresh = true;
+            skipMetadataRefresh = metadataApplied;
             continue;
           }
           if (userDeletedSession) {
@@ -5036,10 +5221,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               finishedBackgroundTurnId: undefined,
               backgroundTurnObservedAt: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: undefined,
               errorStatus: undefined,
               missingSession: false,
               sessionArchived: undefined,
+              transcriptTooLarge: undefined,
             }));
             return;
           }
@@ -5092,6 +5279,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (runnerSession)
             trajectoryLiveStore.invalidate(runnerSession, 'stream_error');
           const restartRequested = eventStream?.restartRequested === true;
+          const restartConnectReason = eventStream?.restartConnectReason;
+          const restartMinStreamActivityAt =
+            eventStream?.restartMinStreamActivityAt;
           const streamSuspended = eventStream?.suspended === true;
           clearEventStream();
           if (session && sessionRef.current !== session) {
@@ -5106,14 +5296,15 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (disposed || abort.signal.aborted) return;
             nextSseConnectReason = 'resume';
             reconnectAttempt = 0;
-            skipMetadataRefresh = true;
+            skipMetadataRefresh = metadataApplied;
             continue;
           }
           if (restartRequested && !disposed && !abort.signal.aborted) {
             flushTranscriptSync();
-            nextSseConnectReason = 'prompt_restart';
+            nextSseConnectReason = restartConnectReason ?? 'prompt_restart';
+            nextMinStreamActivityAt = restartMinStreamActivityAt;
             reconnectAttempt = 0;
-            skipMetadataRefresh = true;
+            skipMetadataRefresh = metadataApplied;
             continue;
           }
           if (disposed || abort.signal.aborted) return;
@@ -5235,11 +5426,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             session?.sessionId ??
             reconnectSessionId ??
             epochResetSessionIdRef.current;
+          const recoverySessionId = restoreSessionId ?? reconnectSessionId;
           const isAuthFailure = isAuthFailureHttpError(error);
           const isRetryable413 = isRetryablePayloadTooLargeHttpError(error);
           if (isRetryable413) {
             retryablePayloadTooLargeAttempts += 1;
           }
+          const worktreeRestore = getWorktreeRestoreIntegrityError(error);
           const isTerminal =
             isTerminalSessionHttpError(error) ||
             (isRetryable413 &&
@@ -5289,13 +5482,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               activeSessionContextRef.current?.kind === 'standalone' &&
               isSessionWriterBlockedCode(getDaemonErrorCode(error))) ||
             productContextFailure ||
+            error instanceof AdapterSessionMismatch ||
             error instanceof DaemonCapabilityMissingError ||
             (session === undefined &&
               activeSessionContextRef.current?.kind !== 'workspace' &&
               activeSessionContextRef.current !== undefined &&
               isDaemonErrorExplicitlyNonRetryable(error))
           ) {
-            const recoverySessionId = restoreSessionId ?? reconnectSessionId;
             setConnection((current) => ({
               ...current,
               status: 'error',
@@ -5313,6 +5506,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               standaloneSession:
                 activeSessionContextRef.current?.kind === 'standalone'
                   ? {
@@ -5366,11 +5560,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 finishedBackgroundTurnId: undefined,
                 backgroundTurnObservedAt: undefined,
                 goalState: undefined,
+                retryStatus: undefined,
                 error: message,
                 errorStatus: resolveConnectionErrorStatus(
                   errorStatus,
                   current.errorStatus,
                 ),
+                transcriptTooLarge: undefined,
                 missingSession: false,
                 capabilities: capabilities ?? current.capabilities,
                 loadingTranscript: undefined,
@@ -5390,6 +5586,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             setConnection((current) => ({
               ...clearNonWorkspaceSessionState(current),
               status: 'disconnected',
+              worktreeRestoreCode: worktreeRestore?.code,
               sessionId: undefined,
               context: undefined,
               workflowMode: undefined,
@@ -5401,6 +5598,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               finishedBackgroundTurnId: undefined,
               backgroundTurnObservedAt: undefined,
               goalState: undefined,
+              retryStatus: undefined,
               error: message,
               errorStatus: resolveConnectionErrorStatus(
                 errorStatus,
@@ -5411,6 +5609,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               missingSession:
                 missingLoadedSession || current.missingSession === true,
               sessionArchived: isSessionArchivedHttpError(error) || undefined,
+              transcriptTooLarge: parseTranscriptTooLargeError(error),
               capabilities: capabilities ?? current.capabilities,
               loadingTranscript: undefined,
               catchingUp: undefined,
@@ -5438,6 +5637,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: resolveConnectionErrorStatus(
                 errorStatus,
                 current.errorStatus,
+              ),
+              transcriptTooLarge: retainTranscriptTooLarge(
+                current.transcriptTooLarge,
+                recoverySessionId,
               ),
               missingSession: false,
               loadingTranscript: undefined,
@@ -5474,6 +5677,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus,
                 current.errorStatus,
               ),
+              transcriptTooLarge:
+                parseTranscriptTooLargeError(error) ??
+                retainTranscriptTooLarge(
+                  current.transcriptTooLarge,
+                  recoverySessionId,
+                ),
               missingSession: false,
             }));
             return;
@@ -5487,6 +5696,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ),
             missingSession: false,
             sessionArchived: undefined,
+            transcriptTooLarge: retainTranscriptTooLarge(
+              current.transcriptTooLarge,
+              recoverySessionId,
+            ),
             loadingTranscript: undefined,
           }));
         }
@@ -5544,6 +5757,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ownsCurrentSession &&
         (session === skipNextCleanupDetachSessionRef.current ||
           sessionContextResolutionErrorRef.current !== undefined);
+      if (isUnmounting) sessionOpenScheduler.cancelAll();
+      else if (!keepSessionForNextEffect)
+        sessionOpenScheduler.cancelOwner(session);
       if (
         ownsCurrentSession &&
         sessionContextResolutionErrorRef.current !== undefined
@@ -5605,6 +5821,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           adapterOwnedSessions,
           baseUrl: resolvedBaseUrl,
           token: resolvedToken,
+          fetch: teardown.fetch,
           warnOnFailure: true,
         });
         sessionRef.current = undefined;
@@ -5622,6 +5839,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     resolvedBaseUrl,
     resolvedToken,
     resolveSessionClient,
+    createWorkspaceSession,
     resolveGeneratedUiScope,
     sessionEffectContext,
     hasSessionAdapter,
@@ -5632,9 +5850,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     maxBlocks,
     maxRetainedBytes,
     store,
+    sessionOpenScheduler,
     turnNavigationStore,
     trajectoryLiveStore,
     acceptedPermissions,
+    freshSession,
     restoreSessionId,
     restoreSessionContext,
     restoreMode,
@@ -5785,6 +6005,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     errorStatus,
                     current.errorStatus,
                   ),
+                  transcriptTooLarge: undefined,
                   missingSession,
                   ...(authFailure || missingSession
                     ? {
@@ -5799,6 +6020,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                         finishedBackgroundTurnId: undefined,
                         backgroundTurnObservedAt: undefined,
                         goalState: undefined,
+                        retryStatus: undefined,
                         loadingTranscript: undefined,
                         catchingUp: undefined,
                       }
@@ -5845,7 +6067,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     [store, turnNotifications],
   );
 
-  const actions = useMemo<DaemonSessionActions>(
+  const baseActions = useMemo<DaemonSessionActions>(
     () =>
       createDaemonSessionActions({
         getSessionAdapter: () => sessionAdapterRef.current,
@@ -5893,57 +6115,27 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         }),
         createDetachedSession: (
           workspaceCwd?: string,
-          overrides?: Pick<
-            CreateSessionRequest,
-            | 'approvalMode'
-            | 'sourceType'
-            | 'worktree'
-            | 'branch'
-            | 'startupConfig'
-          >,
+          overrides?: DetachedCreateSessionOverrides,
         ) => {
-          const client =
-            workspaceClientRef.current ??
-            createDaemonClient({
-              baseUrl: resolvedBaseUrl!,
-              token: resolvedToken,
-            });
-          const request = {
-            ...createSessionRequestRef.current,
-            sessionScope: 'thread' as const,
-            workspaceCwd:
-              workspaceCwd ??
+          const client = resolveSessionClient();
+          const request = buildDetachedSessionCreateRequest(
+            createSessionRequestRef.current,
+            workspaceCwd ??
               activeWorkspaceCwdRef.current ??
               sessionRef.current?.workspaceCwd,
-            ...(overrides?.approvalMode !== undefined
-              ? { approvalMode: overrides.approvalMode }
-              : {}),
-            ...(overrides?.sourceType !== undefined
-              ? { sourceType: overrides.sourceType }
-              : {}),
-            ...(overrides?.worktree !== undefined
-              ? { worktree: overrides.worktree }
-              : {}),
-            ...(overrides?.branch !== undefined
-              ? { branch: overrides.branch }
-              : {}),
-            ...(overrides?.startupConfig
-              ? { startupConfig: overrides.startupConfig }
-              : {}),
-          };
+            overrides,
+          );
           const requestClientId = clientId
             ? clientIdRef.current
             : getStableClientId(undefined);
-          return DaemonSessionClient.createOrAttach(
-            client,
-            request,
-            requestClientId,
-          ).then((owner) => {
-            const ownerContext = daemonClientSessionContext(owner);
-            return ownerContext
-              ? turnNotifications.remember(owner, ownerContext)
-              : owner;
-          });
+          return createWorkspaceSession(client, request, requestClientId).then(
+            (owner) => {
+              const ownerContext = daemonClientSessionContext(owner);
+              return ownerContext
+                ? turnNotifications.remember(owner, ownerContext)
+                : owner;
+            },
+          );
         },
         createDetachedStandaloneSession: (overrides) => {
           const adapter = sessionAdapterRef.current;
@@ -5972,12 +6164,40 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             return turnNotifications.remember(owner, { kind: 'standalone' });
           });
         },
+        loadDetachedSession: (sessionId, context) => {
+          const caps =
+            sessionCapabilitiesRef.current ??
+            connectionRef.current.capabilities;
+          const isWorkspace = context.kind === 'workspace';
+          return loadDetachedSession({
+            client: resolveSessionClient(),
+            sessionId,
+            clientId: getStableClientId(legacyClientIdDependency),
+            workspaceCwd: isWorkspace
+              ? context.cwd
+              : resolveLiveSessionWorkspaceCwd(caps),
+            adapter: isWorkspace ? sessionAdapterRef.current : undefined,
+            adapterOwnedSessions: adapterOwnedSessionsRef.current,
+            request: {
+              timeoutMs: resolveSessionRestoreTimeouts(caps).requestTimeoutMs,
+              workspaceGeneration: workspaceGenerationRef.current,
+              sourceType: sessionSourceTypeRef.current,
+              historyPageSize: caps?.features.includes(
+                SESSION_TRANSCRIPT_PAGINATION_FEATURE,
+              )
+                ? historyPageSizeRef.current
+                : undefined,
+            },
+            summaryReplay: subagentTranscriptModeRef.current === 'summary',
+          });
+        },
         restoreDetachedWorktreeSession: (sessionId, workspaceCwd) => {
           const client =
             workspaceClientRef.current ??
             createDaemonClient({
               baseUrl: resolvedBaseUrl!,
               token: resolvedToken,
+              clientType: 'unknown',
             });
           const capabilities = connectionRef.current.capabilities;
           const requestClientId = legacyClientIdDependency
@@ -6035,6 +6255,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           liveJournalRepairRef.current?.controller?.abort();
           liveJournalRepairRef.current = undefined;
         },
+        markFreshEmptySession: freshSession.mark,
+        clearFreshEmptySession: freshSession.clear,
         onGeneratedUiInvalidated: invalidateGeneratedUi,
         onPromptSettled: publishPromptSettlement,
         onPromptAdmitted: (owner, admission) => {
@@ -6100,22 +6322,56 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       publishPromptSettlement,
       resolvedToken,
       resolveSessionClient,
+      createWorkspaceSession,
       restartEventStreamOnPrompt,
       settleAdmittedPrompt,
       turnNotifications,
       store,
       turnNavigationStore,
       acceptedPermissions,
+      freshSession,
     ],
+  );
+  const actions = useMemo(
+    () =>
+      openScheduler.bindSessionActions(
+        baseActions,
+        sessionOpenScheduler,
+        sessionRef,
+        hasCurrentSessionActivePromptRef,
+      ),
+    [baseActions, sessionOpenScheduler],
   );
   repairReloadRef.current = actions.reloadSession;
   refreshModelsRef.current = actions.refreshModels;
   useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || session.sessionId !== connection.sessionId) {
+      transcriptHistoryRef.current.prefetched = undefined;
+      return;
+    }
+    if (connection.status !== 'connected' || !transcriptHistoryState.hasMore)
+      return;
+    prefetchHistoryPage(
+      session,
+      transcriptHistoryRef.current,
+      paginationGenerationRef.current,
+      historyPageSize,
+      subagentTranscriptMode,
+    );
+  }, [
+    connection.sessionId,
+    connection.status,
+    historyPageSize,
+    subagentTranscriptMode,
+    transcriptHistoryState.hasMore,
+  ]);
+  useEffect(() => {
     if (promptStatus !== 'idle') return;
     queueMicrotask(() => tryLiveJournalRepairRef.current?.());
   }, [promptStatus]);
-  const loadMoreTranscript = useCallback(
-    async (options?: { force?: boolean }) => {
+  const loadMoreTranscript = useCallback<DaemonTranscriptHistory['loadMore']>(
+    async (options) => {
       const history = transcriptHistoryRef.current;
       const activeSession = sessionRef.current;
       if (
@@ -6158,21 +6414,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       });
       const fetchPaginationGeneration = paginationGenerationRef.current;
       let terminalFailure = false;
+      sessionOpenScheduler.beginCoreTranscript(activeSession);
       try {
-        const page = await activeSession.getTranscriptPage({
-          ...(subagentTranscriptModeRef.current === 'summary'
-            ? { compactedReplayMode: 'summary' as const }
-            : {}),
-          ...(history.cursor !== undefined
-            ? { cursor: history.cursor }
-            : history.beforeRecordId !== undefined
-              ? { beforeRecordId: history.beforeRecordId }
-              : history.initialPage
-                ? { direction: 'backward' as const }
-                : {}),
-          limit: historyPageSizeRef.current ?? 100,
-          clientId: activeSession.clientId,
-        });
+        const page = await readHistoryPage(
+          activeSession,
+          history,
+          fetchPaginationGeneration,
+          historyPageSizeRef.current,
+          subagentTranscriptModeRef.current,
+          options?.restorePosition,
+        );
         if (
           sessionRef.current !== activeSession ||
           transcriptHistoryRef.current !== history
@@ -6380,10 +6631,28 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         }
         throw error;
       } finally {
+        sessionOpenScheduler.endCoreTranscript(activeSession);
         tryLiveJournalRepairRef.current?.();
       }
+      // Overlap the next raw request with rendering the page just accepted.
+      // The effect above handles initial load, reconnect and capacity recovery.
+      if (
+        sessionRef.current === activeSession &&
+        transcriptHistoryRef.current === history &&
+        paginationGenerationRef.current === fetchPaginationGeneration &&
+        connectionRef.current.status === 'connected' &&
+        connectionRef.current.sessionId === activeSession.sessionId
+      ) {
+        prefetchHistoryPage(
+          activeSession,
+          history,
+          fetchPaginationGeneration,
+          historyPageSizeRef.current,
+          subagentTranscriptModeRef.current,
+        );
+      }
     },
-    [addNotice, dismissNotice, maxBlocks, store],
+    [addNotice, dismissNotice, maxBlocks, sessionOpenScheduler, store],
   );
   useEffect(() => {
     if (connection.status === 'connected' && awaitingInitialHistory) {
@@ -6396,11 +6665,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     loadMoreTranscript,
   ]);
   const transcriptHistoryValue = useMemo<DaemonTranscriptHistory>(() => {
+    const history = transcriptHistoryRef.current;
     const active =
-      connection.sessionId === transcriptHistoryRef.current.sessionId &&
-      sessionRef.current?.sessionId === transcriptHistoryRef.current.sessionId;
+      connection.sessionId === history.sessionId &&
+      sessionRef.current?.sessionId === history.sessionId;
     return {
       hasMore: active && transcriptHistoryState.hasMore,
+      boundary: active ? (history.beforeRecordId ?? history.cursor) : undefined,
       loading: active && transcriptHistoryState.loading,
       capacityReached: active && transcriptHistoryState.capacityReached,
       paginationError: active && transcriptHistoryState.paginationError,
@@ -6415,7 +6686,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   >(undefined);
   const lastHandledClientIdRef = useRef<string | undefined>(undefined);
 
-  useEffect(() => {
+  // Commit the controlled session change before the transcript reset notifies
+  // subscribers. In React 18 a passive effect can otherwise render an empty
+  // outgoing list before unmount, losing its reading position and preview.
+  useLayoutEffect(() => {
     if (sessionContextResolutionError) return;
     const targetSessionContext =
       resolvedSessionContext ??
@@ -6528,6 +6802,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ? connection.sessionContext.cwd
         : undefined;
     return {
+      workspaceCwd: workspace,
       sessionId: session.sessionId,
       navigation: turnNavigationStore,
       async readPage(promptId, options) {
@@ -6585,12 +6860,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       eventEpoch: generatedUiEventEpoch,
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });
+        const rev = generatedUiRevocations.current.get(appSession);
         return {
           isCurrent: () =>
-            // owner.isCurrent() already rejects a recovery that started after
-            // this capture. Comparing with the generation seen at render as
-            // well rejected every attach during a turn: sending a prompt
-            // advances the generation without changing the capability receipt.
+            // Owner rejects later recovery; rev rejects ABA policy flips.
             owner.isCurrent() &&
             !manualSessionClearRef.current &&
             generatedUiScopeRef.current === generatedUiScope &&
@@ -6599,9 +6872,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             appSession.eventEpoch === generatedUiEventEpoch &&
             connectionRef.current.status === 'connected' &&
             connectionRef.current.sessionId === appSession.sessionId &&
-            appSession.session.generatedUi === generatedUi &&
-            generatedUi?.version === 1 &&
-            generatedUi.enabled === true,
+            generatedUiRevocations.current.get(appSession) === rev &&
+            isGeneratedUiCurrent(generatedUi, appSession.session.generatedUi),
         };
       },
     };
@@ -7328,6 +7600,7 @@ function hasActiveGenerationSignal(
       event.type === 'assistant.text.delta' ||
       event.type === 'thought.text.delta' ||
       (event.type === 'tool.update' &&
+        !event.nameOnly &&
         !event.toolCallId.startsWith('mcp-app-')),
   );
 }
@@ -7445,6 +7718,18 @@ function getNumber(
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
 }
 
+function affectsDictation(key: string): boolean {
+  // A full reload diffs the child's last read, not the active microphone's grant.
+  return (
+    !key ||
+    key === 'settings_reloaded' ||
+    key === 'general' ||
+    key === 'general.voice' ||
+    key.startsWith('general.voice.') ||
+    key === 'voiceModel'
+  );
+}
+
 function bumpSessionEventSignals(
   events: readonly DaemonUiEvent[],
   setSignals: Dispatch<SetStateAction<DaemonWorkspaceEventSignals>>,
@@ -7455,6 +7740,7 @@ function bumpSessionEventSignals(
   let agents = 0;
   let tools = 0;
   let settings = 0;
+  let voiceSettings = 0;
   const skillMutations: Array<
     NonNullable<DaemonWorkspaceEventSignals['lastSkillMutation']>
   > = [];
@@ -7505,6 +7791,7 @@ function bumpSessionEventSignals(
           }
         } else {
           settings += 1;
+          if (affectsDictation(event.key)) voiceSettings += 1;
         }
         break;
       case 'workspace.mcp.budget_warning':
@@ -7593,6 +7880,7 @@ function bumpSessionEventSignals(
       agentsVersion: current.agentsVersion + agents,
       toolsVersion: current.toolsVersion + tools,
       settingsVersion: current.settingsVersion + settings,
+      voiceSettingsVersion: (current.voiceSettingsVersion ?? 0) + voiceSettings,
       skillsVersion: current.skillsVersion + newSkillMutations.length,
       mcpVersion: current.mcpVersion + mcp,
       extensionsVersion: current.extensionsVersion + extensions,
@@ -7624,7 +7912,11 @@ function bumpSessionEventSignals(
 }
 
 function isTerminalSessionHttpError(error: unknown): boolean {
-  if (isSessionArchivedHttpError(error) || isWorkspaceChangedHttpError(error)) {
+  if (
+    isSessionArchivedHttpError(error) ||
+    isWorkspaceChangedHttpError(error) ||
+    getWorktreeRestoreIntegrityError(error)
+  ) {
     return true;
   }
   if (isRetryablePayloadTooLargeHttpError(error)) return false;

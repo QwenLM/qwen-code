@@ -18,18 +18,25 @@ export interface WelcomeHeaderProps {
   hideTips?: boolean;
 }
 
-export function WelcomeHeader(props: WelcomeHeaderProps) {
-  void props;
+export function WelcomeHeader({
+  brandOnly,
+}: WelcomeHeaderProps & { brandOnly?: boolean }) {
   const { t } = useI18n();
   const brandName = useBrandName();
 
   return (
-    <div className={styles.header} data-welcome-header="">
+    <div
+      className={styles.header}
+      data-welcome-header=""
+      data-brand-only={brandOnly || undefined}
+    >
       <div className={styles.titleRow}>
-        <span>{t('welcome.titlePrefix')}</span>
+        {!brandOnly && <span>{t('welcome.titlePrefix')}</span>}
         <span className={styles.title}>{brandName}</span>
       </div>
-      <div className={styles.subtitle}>{t('welcome.prompt')}</div>
+      {!brandOnly && (
+        <div className={styles.subtitle}>{t('welcome.prompt')}</div>
+      )}
     </div>
   );
 }

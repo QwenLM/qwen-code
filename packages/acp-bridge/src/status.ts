@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { VideoTaskSnapshot } from '@qwen-code/qwen-code-core/services/video-task-manager.js';
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
-import { SkillError } from '@qwen-code/qwen-code-core';
-import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
+import { SkillError } from '@qwen-code/qwen-code-core/skills/types.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -127,52 +127,17 @@ export class MissingCliEntryError extends Error {
   }
 }
 
-export const SERVE_STATUS_EXT_METHODS = {
-  channelPing: 'qwen/status/channel/ping',
-  workspaceMcp: 'qwen/status/workspace/mcp',
-  workspaceMcpTools: 'qwen/status/workspace/mcp/tools',
-  workspaceMcpResources: 'qwen/status/workspace/mcp/resources',
-  workspaceSkills: 'qwen/status/workspace/skills',
-  workspaceTools: 'qwen/status/workspace/tools',
-  workspaceProviders: 'qwen/status/workspace/providers',
-  workspaceMemory: 'qwen/status/workspace/memory',
-  workspaceAgents: 'qwen/status/workspace/agents',
-  workspacePreflight: 'qwen/status/workspace/preflight',
-  sessionContext: 'qwen/status/session/context',
-  sessionContextUsage: 'qwen/status/session/context_usage',
-  sessionSupportedCommands: 'qwen/status/session/supported_commands',
-  sessionTasks: 'qwen/status/session/tasks',
-  sessionTaskRuntime: 'qwen/status/session/task_runtime',
-  sessionAgents: 'qwen/status/session/agents',
-  sessionAgentTrace: 'qwen/status/session/agent_trace',
-  sessionStats: 'qwen/status/session/stats',
-  sessionLspStatus: 'qwen/status/session/lsp',
-  sessionResources: 'qwen/status/session/resources',
-  /**
-   * Read one saved workflow definition (script + parsed `meta`). Params:
-   * `{ sessionId, name }`; result: `ServeSessionSavedWorkflowStatus`, whose
-   * `workflow` is null when the name is unknown or Workflow controls are
-   * unavailable.
-   */
-  sessionSavedWorkflow: 'qwen/status/session/saved_workflow',
-  sessionTranscript: 'qwen/status/session/transcript',
-  sessionTurnIndex: 'qwen/status/session/turn_index',
-  sessionMessageGroups: 'qwen/status/session/message_groups',
-  sessionRewindSnapshots: 'qwen/status/session/rewind_snapshots',
-  workspaceHooks: 'qwen/status/workspace/hooks',
-  sessionHooks: 'qwen/status/session/hooks',
-  workspaceExtensions: 'qwen/status/workspace/extensions',
-  // Process-wide rss/cpu of this ACP child, self-reported to the daemon for
-  // the Daemon Status resource charts (workspace-scoped; no sessionId).
-  workspaceResource: 'qwen/status/workspace/resource',
-} as const;
+export {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
+export { MOD_ROWS_CLIENT_CAPABILITY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
-/**
- * The client capability (`clientCapabilities._meta`) naming the Mod row
- * sites a client draws. The child then runs each session's Mods on the
- * `desktop` surface and answers `sessionModRow` for those sites.
- */
-export const MOD_ROWS_CLIENT_CAPABILITY = 'qwen.modRows';
+export {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+} from './session/model-route-health-notification.js';
 
 /** The Mod row sites the Web Shell draws, which the bridge declares. */
 export const WEB_SHELL_MOD_ROW_SITES: readonly string[] = [
@@ -192,179 +157,19 @@ export type BridgeModRowAnswer =
   | { status: 'answered'; props?: Record<string, unknown> };
 
 /**
- * Control-plane (mutation) ACP extMethods introduced in Mutation control.
- * Distinct from `SERVE_STATUS_EXT_METHODS` so reviewers can grep mutation
- * surface independently from read-only diagnostics. Each route in
- * `server.ts` forwards through the matching extMethod into `acpAgent.ts`
- * which then mutates Config / ToolRegistry / McpClientManager state.
+ * Which of a scheduled run's two messages a delivery is. A run whose work
+ * settles within its first turn sends one message and names no stage.
  */
-export const SERVE_CONTROL_EXT_METHODS = {
-  sessionClose: 'qwen/control/session/close',
-  sessionApprovalMode: 'qwen/control/session/approval_mode',
-  sessionBranch: 'qwen/control/session/branch',
-  sessionSideTask: 'qwen/control/session/side_task',
-  sessionForkAgent: 'qwen/control/session/fork_agent',
-  sessionRecap: 'qwen/control/session/recap',
-  /**
-   * Ask a session's Mods for a transcript row the client draws. Params:
-   * `{ sessionId, component, props }`; result: `BridgeModRowAnswer`.
-   */
-  sessionModRow: 'qwen/control/session/mod_row',
-  sessionGenerationStart: 'qwen/control/session/generation/start',
-  sessionGenerationCancel: 'qwen/control/session/generation/cancel',
-  sessionBtw: 'qwen/control/session/btw',
-  sessionShellHistory: 'qwen/control/session/shell_history',
-  sessionLanguage: 'qwen/control/session/language',
-  sessionMessagesDelete: 'qwen/control/session/messages_delete',
-  sessionRewind: 'qwen/control/session/rewind',
-  sessionContinue: 'qwen/control/session/continue',
-  sessionTitle: 'qwen/control/session/title',
-  sessionTitleSuggest: 'qwen/control/session/title/suggest',
-  sessionTitleSuggestCancel: 'qwen/control/session/title/suggest/cancel',
-  sessionParent: 'qwen/control/session/parent',
-  sessionSource: 'qwen/control/session/source',
-  sessionLiveConversation: 'qwen/control/session/live-conversation',
-  sessionLiveTranscript: 'qwen/control/session/live-transcript',
-  /** Record a daemon-side model call (Live, voice) as session API usage. */
-  sessionModelUsage: 'qwen/control/session/model-usage',
-  sessionBackgroundNotification: 'qwen/control/session/background_notification',
-  /**
-   * Session multi-agent: write an `agent_mention` / `agent_message` record
-   * into the chat session (durable record + main-model history, no turn).
-   * Params/result: `SessionExternalRecordRequest` / `SessionExternalRecordResponse`
-   * (core `agents/session-agents/contract.ts`).
-   */
-  sessionExternalRecord: 'qwen/control/session/external_record',
-  sessionArtifactsPersist: 'qwen/control/session/artifacts/persist',
-  workspaceMcpRestart: 'qwen/control/workspace/mcp/restart',
-  workspaceMcpManage: 'qwen/control/workspace/mcp/manage',
-  workspaceMcpInitialize: 'qwen/control/workspace/mcp/initialize',
-  workspaceMcpReload: 'qwen/control/workspace/mcp/reload',
-  /**
-   * Record the user's decision on the workspace's pending project hooks.
-   * A dedicated control route, not session/request_permission: permission
-   * prompts are auto-answered by automation clients, while this decision
-   * persists a hash-bound approval and must be an explicit user act.
-   * Params: `{ decision: 'approve' | 'reject' }`; result:
-   * `{ decision, reloaded }`.
-   */
-  projectHooksApprove: 'qwen/control/workspace/hooks/approve',
-  workspaceAgentGenerate: 'qwen/control/workspace/agents/generate',
-  workspaceGenerationStart: 'qwen/control/workspace/generation/start',
-  workspaceGenerationCancel: 'qwen/control/workspace/generation/cancel',
-  workspaceSessionWorkflow: 'qwen/control/workspace/session-workflow',
-  /**
-   * Add or remove one extra directory in the workspace context. Applies to
-   * every live session of the runtime and persists the resulting list to the
-   * workspace setting `context.includeDirectories`. Params:
-   * `{ action: 'add' | 'remove', path }`; result:
-   * `{ primaryDirectory, directories, changed, warnings }`.
-   */
-  workspaceDirectories: 'qwen/control/workspace/directories',
-  workspaceMemoryRememberAvailability:
-    'qwen/control/workspace/memory/remember/availability',
-  workspaceMemoryRemember: 'qwen/control/workspace/memory/remember',
-  workspaceMemoryImportPlan: 'qwen/control/workspace/memory/import/plan',
-  workspaceMemoryForget: 'qwen/control/workspace/memory/forget',
-  workspaceMemoryDream: 'qwen/control/workspace/memory/dream',
-  /**
-   * Sessionless user-level language sync: the runtime switches its process
-   * UI language, reloads the user-scope settings the daemon already
-   * persisted, and, when `syncOutputLanguage` is true, refreshes every local
-   * session's system instruction.
-   * Params: `{ language, syncOutputLanguage }`; result:
-   * `{ language, sessions, failed }`.
-   */
-  userLanguage: 'qwen/control/user/language',
-  // Runtime MCP server mutation ext-methods
-  sessionTaskCancel: 'qwen/control/session/task/cancel',
-  /**
-   * Control a workflow run, delete its history, or start a new run from a
-   * saved definition or a caller-supplied script. Params:
-   * `{ sessionId, taskId, action }` plus the optional start input
-   * ({@link ServeWorkflowActionInput}) the two start actions read.
-   */
-  sessionWorkflowTaskAction: 'qwen/control/session/task/workflow-action',
-  sessionGoalControl: 'qwen/control/session/goal/control',
-  sessionGoalClear: 'qwen/control/session/goal/clear',
-  /**
-   * Read a live session's `/goal` state from the child's Goal runtime. Params:
-   * `{ sessionId }`; result: `BridgeSessionGoal` — the runtime's
-   * `GoalSnapshotV2` plus `active`, a projection of it for clients that still
-   * read the older shape.
-   */
-  sessionGoalGet: 'qwen/control/session/goal/get',
-  sessionMcpRuntimeAdd: 'qwen/control/session/mcp/runtime-add',
-  sessionMcpRuntimeRemove: 'qwen/control/session/mcp/runtime-remove',
-  /** Read a bounded settled `turn_result` from the active transcript. */
-  sessionTurnStatus: 'qwen/control/session/turn_status',
-  /**
-   * Record a per-turn satisfied/not-satisfied mark into the session's
-   * telemetry pipeline. Params: `{ sessionId, promptId, rating: 'up' |
-   * 'down' }`; result: `{ recorded }` — false when the session workspace's
-   * `ui.enableUserFeedback` setting suppresses collection. The child maps
-   * the rating onto `UserFeedbackRating` and calls `logUserFeedback` with
-   * its own session Config.
-   */
-  sessionFeedback: 'qwen/control/session/feedback',
-  workspaceMcpRuntimeAdd: 'qwen/control/workspace/mcp/runtime-add',
-  workspaceMcpRuntimeRemove: 'qwen/control/workspace/mcp/runtime-remove',
-  workspaceModelProvidersReload:
-    'qwen/control/workspace/model-providers/reload',
-  workspaceReload: 'qwen/control/workspace/reload',
-  workspaceSkillsRefresh: 'qwen/control/workspace/skills/refresh',
-  workspaceExtensionsRefresh: 'qwen/control/workspace/extensions/refresh',
-  /**
-   * A paired Bridge sends a session-affecting workspace change, already
-   * persisted by the workspace-control engine or the daemon, to every other
-   * live engine. Params: `{ v: 1, revision, kind, tightening, cwd }` plus
-   * `enabled` for `sessionWorkflow` and `reason` for `skills`. The engine
-   * re-reads that setting, applies it to every live session before the
-   * session's next prompt, model request or tool dispatch, cancels a turn it
-   * cannot revalidate, and only then answers `{ v: 1, revision,
-   * acknowledged: true }`. Any other answer is not an acknowledgement.
-   */
-  workspaceChange: 'qwen/control/workspace/change',
-  /**
-   * Reverse tool channel (issue #5626, Phase 2). Unlike every other entry
-   * here — which the PARENT serve process calls DOWN into the `qwen --acp`
-   * child — this one is called by the CHILD UP into the parent: a
-   * client-hosted (extension) MCP server's `sendSdkMcpMessage` round-trips a
-   * JSON-RPC `mcp_message` from the child's `McpClientManager` back to the
-   * parent's `ClientMcpRegistrar`, which pushes it down the daemon WS to the
-   * client and returns the correlated response. Params: `{ server, payload }`;
-   * result: `{ payload }`.
-   */
-  clientMcpMessage: 'qwen/control/client_mcp/message',
-  /**
-   * Called by a private ACP CHILD immediately before a tool executor. The
-   * parent validates the runtime-owned session/prompt identity, invokes its
-   * configured external provider once, and returns allow/deny. Unavailable
-   * unless the daemon explicitly enabled required external guarding.
-   */
-  externalToolGuardPrepare: 'qwen/control/external_tool_guard/prepare',
-  sessionCd: 'qwen/control/session/cd',
-  sessionManagedConversationBindingCommit:
-    'qwen/control/session/managed-conversation-binding/commit',
-  sessionManagedConversationBindingRelease:
-    'qwen/control/session/managed-conversation-binding/release',
-  resolveSubSessionWorkspace: 'qwen/control/resolve-sub-session-workspace',
-  /**
-   * Also called by the CHILD UP into the parent (like `clientMcpMessage`): the
-   * `create_sub_session` tool, running inside a child's agent turn, asks the
-   * daemon to spawn a fresh top-level sub-session and run a prompt in it. Params:
-   * `{ prompt, completion:'sent'|'first-turn', model?, name?, callerSessionId? }`;
-   * result: `{ sessionId, result?, stopReason? }` (result present only for the
-   * `first-turn` mode, which waits for the sub-session's first turn to finish).
-   */
-  createSubSession: 'qwen/control/create-sub-session',
-  createCurrentSessionScheduledTask:
-    'qwen/control/scheduled-task/create-current',
-  liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
-  liveTaskTool: 'qwen/control/live/task-tool',
-  liveSpeakToUser: 'qwen/control/live/speak-to-user',
-  channelDelivery: 'qwen/control/channel-delivery',
-} as const;
+export type ScheduledDeliveryStage = 'interim' | 'final';
+
+export function scheduledDeliveryId(
+  taskId: string,
+  firedAt: number,
+  stage?: ScheduledDeliveryStage,
+): string {
+  const fireId = `${taskId}:${firedAt}`;
+  return stage === 'final' ? `${fireId}:final` : fireId;
+}
 
 export type ServeStatus =
   | 'ok'
@@ -400,10 +205,19 @@ export type ServeMcpTransport =
   | 'sdk'
   | 'unknown';
 
+export type ServeMcpTransportState = 'live' | 'standby';
+
 export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
   kind: 'mcp_server';
   name: string;
   mcpStatus?: ServeMcpServerRuntimeStatus;
+  /**
+   * Whether a connected server currently holds a live backing transport
+   * (`'live'`) or is a lazily registered bundled declaration with no running
+   * subprocess (`'standby'`). Present on new daemons whenever `mcpStatus` is
+   * `'connected'`; absent on older daemons or when not connected.
+   */
+  transportState?: ServeMcpTransportState;
   transport: ServeMcpTransport;
   disabled: boolean;
   hasOAuthTokens?: boolean;
@@ -418,7 +232,8 @@ export interface ServeWorkspaceMcpServerStatus extends ServeStatusCell {
     | 'project_mcp_json'
     | 'system_settings'
     | 'extension'
-    | 'runtime';
+    | 'runtime'
+    | 'bundled';
   removable?: boolean;
   config?: {
     command?: string;
@@ -678,7 +493,16 @@ export interface ServeWorkspaceProviderCurrent {
 }
 
 export interface ServeWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
+  /** Registry-effective purpose of this route (first registration wins). */
+  purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime';
+  /** Key of this route in the workspace model-preferences catalog. */
+  preferenceKey?: string;
+  /** Model route identity using the registered endpoint. */
+  registryRouteKey?: string;
+  /** Effective endpoint host, including any inherited endpoint setting. */
+  endpointHost?: string;
   modelId: string;
   baseModelId: string;
   name: string;
@@ -704,12 +528,56 @@ export interface ServeWorkspaceProviderStatus extends ServeStatusCell {
   models: ServeWorkspaceProviderModel[];
 }
 
+export type ServeWorkspaceNewSessionModelMode =
+  | 'default'
+  | 'pinned'
+  | 'last-used'
+  | 'inherit'
+  | 'unavailable';
+
+export type ServeWorkspaceNewSessionEffortMode =
+  | 'default'
+  | 'last-used'
+  | 'inherit'
+  | 'lowest'
+  | 'balanced'
+  | 'highest'
+  | 'none'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
+export type ServeWorkspaceNewSessionPolicyScope = 'user' | 'workspace';
+
+export interface ServeWorkspaceNewSessionPolicyPreview {
+  modelMode: ServeWorkspaceNewSessionModelMode;
+  /** Resolved ACP modelId when modelMode === 'pinned' and channel is available. */
+  modelId?: string;
+  /** Scope supplying the non-default model policy (absent when 'default'). */
+  modelScope?: ServeWorkspaceNewSessionPolicyScope;
+  effortMode: ServeWorkspaceNewSessionEffortMode;
+  /** Resolved reasoning selection for the preview target model when determinable server-side. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
+  /** Scope supplying the non-default effort policy (absent when 'default'). */
+  effortScope?: ServeWorkspaceNewSessionPolicyScope;
+}
+
 export interface ServeWorkspaceProvidersStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   workspaceCwd: string;
   initialized: boolean;
   acpChannelLive?: boolean;
   current?: ServeWorkspaceProviderCurrent;
+  newSessionPolicy?: ServeWorkspaceNewSessionPolicyPreview;
   approvalMode?: string;
   providers: ServeWorkspaceProviderStatus[];
   errors?: ServeStatusCell[];
@@ -717,6 +585,8 @@ export interface ServeWorkspaceProvidersStatus {
 
 export interface ServeSessionContextStatus {
   v: typeof STATUS_SCHEMA_VERSION;
+  /** Bridge-owned live workspace and catalog snapshot, not the agent's target directory. */
+  modelSwitchGuard?: { workspaceCwd: string; token: string };
   sessionId: string;
   workspaceCwd: string;
   /** Whether the session can durably accept a daemon completion notification. */
@@ -980,6 +850,11 @@ export interface ServeSessionShellTaskStatus {
   toolUseId?: string;
 }
 
+export interface ServeSessionMonitorRecentEvent {
+  at: number;
+  line: string;
+}
+
 export interface ServeSessionMonitorTaskStatus {
   kind: 'monitor';
   id: string;
@@ -990,14 +865,19 @@ export interface ServeSessionMonitorTaskStatus {
   endTime?: number;
   runtimeMs: number;
   command: string;
+  cwd?: string;
   pid?: number;
   eventCount: number;
   lastEventTime: number;
+  maxEvents?: number;
+  idleTimeoutMs?: number;
   droppedLines: number;
+  recentEvents?: ServeSessionMonitorRecentEvent[];
   exitCode?: number;
   error?: string;
   ownerAgentId?: string;
-  toolUseId?: string;
+  toolUseId?: string /** Set when the task is an MCP event subscription, not a shell command. */;
+  source?: { type: 'mcp_events'; server: string; event: string };
 }
 
 export interface ServeWorkflowPhaseVisit {
@@ -1262,9 +1142,18 @@ export interface ServeSessionTasksStatus {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   now: number;
+  videoTasks?: VideoTaskSnapshot[];
+  /** Background workflow run ids still reserving before registration. */
+  startingWorkflowRunIds?: string[];
   tasks: ServeSessionTaskStatus[];
   /** Active in-memory session-scoped cron jobs and pending loop wakeups. */
   scheduledTasks?: ServeSessionScheduledTaskStatus[];
+}
+
+export interface ServeSessionShellChildProcess {
+  pid: number;
+  command: string;
+  state?: string;
 }
 
 /**
@@ -1282,10 +1171,27 @@ export interface ServeSessionShellTaskRuntime {
    * "how much this task holds".
    */
   memoryBytes?: number;
+  /** Normalized active state code (`R`, `S`, `D`, `T`, `Z`) for the process tree. */
+  processState?: string;
+  /** Cumulative process-tree CPU time in milliseconds. */
+  cpuTimeMs?: number;
+  /** Bounded summary of descendant processes under the shell pid. */
+  childProcesses?: ServeSessionShellChildProcess[];
+  /** Total descendant process count (may exceed `childProcesses.length`). */
+  childProcessCount?: number;
+  /**
+   * Epoch ms when the process health sample was collected; reused on 2s cache
+   * hits so clients can distinguish fresh CPU readings from cached ones.
+   */
+  processSampledAt?: number;
+  /** Statically detected stdout redirection target hint from the command string. */
+  outputRedirectedTarget?: string;
   /** Size of the captured stdout/stderr file, in bytes. */
   outputBytes?: number;
   /** Epoch ms of the output file's last write. */
   outputModifiedAt?: number;
+  /** Age of the captured output at sample time, in milliseconds. */
+  outputAgeMs?: number;
   /**
    * Tail of the captured stdout/stderr, sanitized for display. Absent when
    * the file is missing or empty.
@@ -1319,6 +1225,8 @@ export interface ServeSessionAgentsStatus {
   now: number;
   tasks: ServeSessionAgentTaskStatus[];
 }
+
+export type * from './session-team-status.js';
 
 export interface ServeAgentTraceNode {
   agentId: string;
@@ -1466,7 +1374,12 @@ export interface SessionModelUsage {
   durationMs: number;
 }
 
-export interface ServeSessionStatsStatus {
+export interface ServeSessionStatsStatus
+  extends Partial<
+    ReturnType<
+      import('@qwen-code/qwen-code-core/telemetry/usage-history.js').UsageHistory['snapshot']
+    >
+  > {
   v: typeof STATUS_SCHEMA_VERSION;
   sessionId: string;
   workspaceCwd: string;
@@ -1637,7 +1550,7 @@ export interface ServeCommandHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  env?: Record<string, string>;
+  hasCustomPath?: boolean;
   async?: boolean;
   shell?: 'bash' | 'powershell';
   statusMessage?: string;
@@ -1649,7 +1562,6 @@ export interface ServeHttpHookConfig {
   name?: string;
   description?: string;
   timeout?: number;
-  headers?: Record<string, string>;
   allowedEnvVars?: string[];
   if?: string;
   statusMessage?: string;
@@ -1698,6 +1610,23 @@ export type ServeHookSource =
   | 'extensions'
   | 'session';
 
+/**
+ * Read-only static health of a hook config, computed by the serve layer
+ * under the contract shared with the hooks-core PR (PR 1). Never executes
+ * the hook.
+ */
+export interface ServeHookHealthStatus {
+  status: 'ok' | 'warning' | 'broken';
+  code?:
+    | 'missing_executable'
+    | 'missing_script'
+    | 'platform_path_mismatch'
+    | 'legacy_ms_timeout';
+  message?: string;
+}
+
+export const HOOK_PUBLIC_PROJECTION = 'redacted-v1' as const;
+
 export interface ServeHookEntry {
   kind: 'hook';
   eventName: string;
@@ -1708,8 +1637,14 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  /** Child-to-daemon marker for already-redacted data; not a management field. */
+  publicProjection?: typeof HOOK_PUBLIC_PROJECTION;
+  /** Stable management key (v1 contract shared with hooks-core). */
   hookKey?: string;
-  health?: HookHealthStatus;
+  disabledScopes?: Array<'user' | 'workspace' | 'system' | 'systemDefaults'>;
+  ambiguous?: boolean;
+  /** Static health; absent when not requested or unavailable. */
+  health?: ServeHookHealthStatus;
   muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
@@ -1738,6 +1673,20 @@ export interface ServeWorkspaceHooksStatus {
    */
   pendingApprovalHash?: string;
   errors?: ServeStatusCell[];
+  /** Effective top-level `disableAllHooks` across settings scopes. */
+  allHooksDisabled?: boolean;
+  /** Scope supplying the effective boolean, including an explicit false. */
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system' | 'systemDefaults';
+  /**
+   * Union of `hooks.disabled` keys across settings scopes (dedup, ordered).
+   * Internal write/provenance state only: the raw keys may embed an expanded
+   * matcher, so HTTP responses always withhold the list.
+   */
+  disabledHookKeys?: string[];
+  /** Entries whose static health is `broken`. */
+  brokenCount?: number;
+  /** False when the daemon omitted the hooks write routes (e.g. paired engines). */
+  writable?: boolean;
 }
 
 export interface ServeSessionHooksStatus {
@@ -2011,7 +1960,7 @@ export function createIdleWorkspaceProvidersStatus(
  * tests, embedded callers that don't need daemon-host cells). Single
  * construction site so future optional-field additions to
  * `ServeWorkspaceEnvStatus` only need updating in one place — the
- * production builder in `cli/src/serve/env-snapshot.ts buildEnvStatusFromProcess`
+ * production builder in `serve/src/env-snapshot.ts buildEnvStatusFromProcess`
  * and this helper would otherwise diverge silently (TS won't flag a
  * missing optional field).
  *

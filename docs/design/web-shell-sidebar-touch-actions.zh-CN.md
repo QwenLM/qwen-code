@@ -158,10 +158,10 @@ Web Shell 左侧栏目前大量依赖鼠标悬停（`:hover`、`onPointerEnter`�
 
 ### 3.5 补齐其余纯 Hover 死角
 
-1. **工作区头部操作（`WorkspaceSection.tsx` + `WebShellSidebar.tsx` + `WorkspaceMenu.tsx`）：**
-   - **触控与移动抽屉移除内联可见性锁定，同时保留桌面原有行为：** 在触控或移动端抽屉态（`isTouchActions === true`）下，移除 `WebShellSidebar.tsx` 的内联 `style={{ visibility }}` 锁并以 `data-workspace-actions=""` 标记容器，通过 CSS（`@media (pointer: coarse)` 与 `.sidebar.mobileOpen`）保持 `.workspaceHeaderActions[data-workspace-actions]` 在布局流中常显（`position: static; transform: none; visibility: visible; background: transparent;`），呈现单个放大至 `36px × 36px` 的 `⋮`（`WorkspaceMenu`）按钮，原本独立的「新建任务」按钮收进 `WorkspaceMenu`（菜单内已有 `actions.newSession`）。桌面端（`!isTouchActions`）保留现有的 `actionsVisible` / `openWorkspaceMenuId` 内联 `visibility` 切换，确保桌面 Hover 与既有工作区移除测试合约零回退。
+1. **工作区头部操作（`WorkspaceSection.tsx` + `WebShellSidebar.tsx` + `WorkspaceMenu.tsx` + `WorkspaceMenuSheet.tsx`）：**
+   - **触控与移动抽屉移除内联可见性锁定，并保留行内「新建任务」直达入口：** 在触控或移动端抽屉态（`isTouchActions === true`）下，移除 `WebShellSidebar.tsx` 的内联 `style={{ visibility }}` 锁并以 `data-workspace-actions=""` 标记容器，通过 CSS（`@media (pointer: coarse)` 与 `.sidebar.mobileOpen`）保持 `.workspaceHeaderActions[data-workspace-actions]` 在布局流中常显（`position: static; transform: none; visibility: visible; background: transparent; gap: 2px;`）并将按钮统一设为 `36px × 40px`（`width: 36px; height: var(--sidebar-touch-target)`）。随着手机端抽屉升级为 `85vw` 且 `<= 480px` 启用 `phoneNav` 收起 56px 左侧 Rail，常规手机/平板宽度下的已信任工作区直接并排露出「新建任务」（`SquarePenIcon`）与 `⋮`（`WorkspaceMenu`），仅在极窄宿主（`<= 280px`，`isUltraNarrowHost`）下收敛为单个 `⋮` 按钮；同时将 `WorkspaceMenu` / `WorkspaceMenuSheet` 中的「新建任务」与「新建 Worktree 任务」提前到主分组首位，避免移动端建 Worktree 会话或极窄宿主兜底时越过低频管理项翻找。桌面端（`!isTouchActions`）保留现有的 `actionsVisible` / `openWorkspaceMenuId` 内联 `visibility` 切换，确保桌面 Hover 与既有工作区移除测试合约零回退。
    - **在 `WorkspaceMenu` 内展示工作区摘要：** 当 `isTouchActions` 为 `true` 时，在 `WorkspaceMenu` 顶部增加紧凑的只读摘要头（完整工作区路径、当前 Git 分支与状态摘要），补足 `WorkspaceDetailsTooltip` 在触屏端不可见的缺口（`WorkspaceMenu` 本身已展示 MCP / Skills / Extensions / Channels 计数）。
-   - **对齐 `ManagedWorkspaceNavigation.tsx`：** 将其中的 `[@media(hover:none)]:visible` 调整为 `[@media(pointer:coarse)]:visible`，覆盖支持 Apple Pencil 悬停的 iPad，同时避免在细指针无头 Linux Chromium 上误显示。
+   - **对齐 `ManagedWorkspaceNavigation.tsx`：** 将其中的 `[@media(hover:none)]:visible` 调整为 `[@media(pointer:coarse)]:visible` 并在操作容器上补齐 `data-workspace-actions=""`，使托管模式工作区行在 `@media (pointer: coarse)` 与 `.sidebar.mobileOpen` 下共享同一套静态流显隐与 `36px × 40px` 触控热区。
 
 2. **会话分组头操作（`SessionGroupSection.tsx` + `WebShellSidebar.module.css`）：**
    - 当前 `.sessionGroupHeaderActions` 并排渲染「重命名分组」和「删除分组」两个图标按钮，且默认 `opacity: 0` 仅靠 hover 显示。
@@ -214,7 +214,7 @@ Web Shell 左侧栏目前大量依赖鼠标悬停（`:hover`、`onPointerEnter`�
 1. 新增 `useTouchSidebarActions` hook（`packages/web-shell/client/components/sidebar/use-touch-sidebar-actions.ts`）。
 2. 将 `WebShellSidebar.module.css`（及 `ManagedWorkspaceNavigation.tsx`）的触控媒体查询调整为 `@media (pointer: coarse)` 并覆盖 `.sidebar.mobileOpen`；在非 `[data-narrow]` 的触控/抽屉模式下将 `.sessionRow:not(.archivedRow)` 设为 `min-height: 40px`、`.sessionActionButton` 设为 `36px × 36px`；将 `.sessionBackgroundRunning:hover` 规则收紧在 `@media (hover: hover) and (pointer: fine)` 中。
 3. 在 `isTouchActions` 模式下，将普通、归档、独立、最近四类会话行统一收敛为单个 `⋮` 按钮（非当前行降低透明度），把被收敛的 `Pin` / `Export` / `Restore` / `Archive` 统一并入菜单。
-4. 修复 `WorkspaceSection.tsx` + `WebShellSidebar.tsx` 工作区头部操作：在 `isTouchActions` 为 `true` 时移除内联 JS `visibility` 锁并通过 `.workspaceHeaderActions[data-workspace-actions]` 常显 `36px × 36px` 的单个 `⋮`（桌面保持既有 `actionsVisible` 显隐不变），并在触控下于 `WorkspaceMenu` 顶部呈现工作区路径与分支摘要。
+4. 修复 `WorkspaceSection.tsx` + `WebShellSidebar.tsx` + `WorkspaceMenu.tsx` + `WorkspaceMenuSheet.tsx` 工作区头部操作：在 `isTouchActions` 为 `true` 时移除内联 JS `visibility` 锁，在常规宽度下通过 `.workspaceHeaderActions[data-workspace-actions]` 在布局流中常显两个 `36px × 40px`（`width: 36px; height: var(--sidebar-touch-target)`、`gap: 2px`）按钮（行内「新建任务」+ `⋮`），仅在有菜单新建入口的极窄宿主（`<= 280px`）下收起行内「新建任务」按钮（桌面保持既有 `actionsVisible` 显隐不变）；同时在触控下于 `WorkspaceMenu` 顶部呈现工作区路径与分支摘要，并将「新建任务」「新建 Worktree 任务」置于主操作分组首位。
 5. 修复 `SessionGroupSection.tsx`：在 `isTouchActions` 模式下提供常显的分组 `⋮` 菜单以触发重命名/删除分组，并在组件卸载与 `isTouchActions` 切换时均上报菜单关闭。
 6. 更新 `SessionDetailsTooltip.tsx` 与 `WorkspaceDetailsTooltip.tsx`，仅忽略 `pointerType === 'touch'` 的悬停/触摸聚焦触发（保留鼠标与手写笔悬停）。
 
@@ -278,7 +278,7 @@ Web Shell 左侧栏目前大量依赖鼠标悬停（`:hover`、`onPointerEnter`�
 
 ---
 
-## 8. 后续规划（不在本次范围 / P2）
+## 8. 后续规划（P2 进展）
 
-- **对话页顶栏标题点击看详情与快捷操作（`ChatPane.tsx`）：** 在触控端为 `ChatPane` 标题栏的 `SessionDetailsTooltip` 开启现成的 `openOnClick`（并可选提供当前会话的重命名/置顶/归档快捷入口），避免用户为管理当前会话反复划开左侧栏。
-- **托管模式会话 Action Sheet 对齐：** 如后续需要，`ManagedSessionActions` 也可在移动端从 `DropdownMenu` 升级为同一套底部 Action Sheet 形态（超出本次 P0 的触发器/热区改进）。
+- **对话页顶栏标题触控点击看详情（`ChatPane.tsx`）——已实现：** 在触控端（`useTouchSidebarActions()`），`ChatPane` 顶栏的 `SessionDetailsTooltip` 开启 `openOnClick` 并渲染无障碍 `<button type="button">` 触发器（`min-height: 36px`），让触控用户点击窗格标题即可查看会话元信息、PR 链接/刷新及复制 Session ID，同时保持桌面端悬停行为不变。可选的顶栏当前会话快捷操作（重命名/置顶/归档）按需延后。
+- **托管模式会话 Action Sheet 对齐（`ManagedSessionActions.tsx`）——已实现（#20227）：** `ManagedStandaloneSidebar` 通过 `useTouchSidebarActions(mobileOpen)` 提供 `ManagedSheetContext`，`ManagedSessionActions` 在触控/移动端切换为共享底部 `SidebarActionSheet`（`ManagedTouchActions`）。

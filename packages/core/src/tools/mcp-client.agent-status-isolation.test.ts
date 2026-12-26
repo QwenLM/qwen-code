@@ -164,4 +164,40 @@ describe('agent-scoped MCP status isolation', () => {
 
     removeMCPServerStatus(name);
   });
+
+  it('keeps an onerror failure of an agent-scoped client out of the shared registry', async () => {
+    const name = 'agent-scoped-onerror';
+    updateMCPServerStatus(name, MCPServerStatus.CONNECTED);
+    mockStdioClient(
+      {
+        connect: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn(),
+        getInstructions: vi.fn(),
+      },
+      { close: vi.fn().mockResolvedValue(undefined) },
+    );
+    const client = newClient(
+      name,
+      undefined,
+      agentScopedReg(),
+      undefined,
+      workspaceNoWatch(),
+    );
+    const clientInstance = vi.mocked(ClientLib.Client).mock.results.at(-1)
+      ?.value as unknown as {
+      onerror?: (error: unknown) => void;
+    };
+
+    await client.connect();
+    expect(clientInstance.onerror).toBeTypeOf('function');
+    clientInstance.onerror?.(new Error('stream dropped'));
+
+    // Local status flips, but neither the shared status nor the cause entry
+    // is written for an agent-scoped client.
+    expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+    expect(getMCPServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+    expect(getMCPServerLastError(name)).toBeUndefined();
+
+    removeMCPServerStatus(name);
+  });
 });

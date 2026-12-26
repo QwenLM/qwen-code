@@ -5,7 +5,8 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-const TURNS = 40;
+// At 90% of the transcript, the compact marks should still overflow the rail.
+const TURNS = 56;
 
 function recordEvent(record: number, text: string) {
   return {

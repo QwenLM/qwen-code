@@ -86,6 +86,22 @@ it('keeps done hits complete when the helper hangs on exit, and still arms coold
   vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
   vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
   vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+  const realSetTimeout = globalThis.setTimeout;
+  const waitUntil = async <T>(
+    check: () => T | undefined,
+    label: string,
+    timeoutMs = 10_000,
+  ): Promise<T> => {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const value = check();
+      if (value !== undefined) return value;
+      if (performance.now() >= deadline) {
+        throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+      }
+      await new Promise<void>((resolve) => realSetTimeout(resolve, 10));
+    }
+  };
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   try {
     setSearchTotalTimeoutForTesting(5_000);
@@ -153,9 +169,10 @@ it('keeps done hits complete when the helper hangs on exit, and still arms coold
       });
       await confirmed;
       lastStdout.write('{"type":"done"}\n');
-      for (let i = 0; i < 4; i++) {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
+      await waitUntil(
+        () => (vi.getTimerCount() === 1 ? true : undefined),
+        'done to clear total scan budget',
+      );
       // Total budget (5s) was cleared on `done`; inactivity watchdog kills at 30s.
       await vi.advanceTimersByTimeAsync(5_000);
       return { promise };
@@ -202,13 +219,11 @@ it('keeps done hits complete when the helper hangs on exit, and still arms coold
       binaryPath: fakeBin,
     });
     expect(recovered.hits).toEqual([{ sessionId, snippet: 'done-needle' }]);
-    for (let i = 0; i < 6; i++) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    const postRecovery = admitSessionScan(
-      resolvedBin,
-      'search-sessions',
-      chatsDir,
+    // The detached probe can still be waiting for real file I/O; poll on the
+    // real clock so fake timers are not advanced while waiting.
+    const postRecovery = await waitUntil(
+      () => admitSessionScan(resolvedBin, 'search-sessions', chatsDir),
+      'detached recovery probe to settle',
     );
     expect(postRecovery?.background).toBe(false);
     postRecovery?.release();

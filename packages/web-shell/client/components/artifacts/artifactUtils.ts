@@ -3,6 +3,11 @@ import type {
   DaemonWorkspaceFileBytes,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellArtifactsProvider,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract.js';
 import { escapeAttribute } from '../preview/web-preview.js';
 import {
   AUDIO_EXTENSIONS,
@@ -63,6 +68,8 @@ export function artifactKindLabel(
       return 'PowerPoint';
     case '.csv':
       return 'CSV';
+    case '.tsv':
+      return 'TSV';
     default:
       break;
   }
@@ -133,6 +140,48 @@ export function isDocxFile(workspacePath?: string, mimeType?: string): boolean {
     : normalizeArtifactMimeType(mimeType) === DOCX_MIME_TYPE;
 }
 
+export function isDelimitedTableFile(
+  workspacePath?: string,
+  mimeType?: string,
+): boolean {
+  const extension = workspaceFileExtension(workspacePath);
+  if (extension) {
+    return extension === '.csv' || extension === '.tsv';
+  }
+  const normalized = normalizeArtifactMimeType(mimeType);
+  return (
+    normalized === 'text/csv' || normalized === 'text/tab-separated-values'
+  );
+}
+
+export function delimitedPreviewKind(
+  workspacePath?: string,
+  mimeType?: string,
+): 'delimited' | 'source' {
+  return isDelimitedTableFile(workspacePath, mimeType) ? 'delimited' : 'source';
+}
+
+export function isHtmlArtifact(artifact: DaemonSessionArtifact) {
+  const path = artifact.workspacePath?.toLowerCase() ?? '';
+  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
+  return (
+    artifact.kind === 'html' ||
+    path.endsWith('.html') ||
+    path.endsWith('.htm') ||
+    mimeType === 'text/html'
+  );
+}
+
+export function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
+  const path = artifact.workspacePath?.toLowerCase() ?? '';
+  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
+  return (
+    path.endsWith('.md') ||
+    path.endsWith('.markdown') ||
+    mimeType === 'text/markdown'
+  );
+}
+
 export function isPdfArtifact(artifact: {
   kind?: string;
   workspacePath?: string;
@@ -157,6 +206,9 @@ export function isDownloadOnlyWorkspaceArtifact(artifact: {
     return true;
   }
   if (isDocxFile(artifact.workspacePath, artifact.mimeType)) return false;
+  if (isDelimitedTableFile(artifact.workspacePath, artifact.mimeType)) {
+    return false;
+  }
   if (DOWNLOAD_ONLY_EXTENSIONS.has(extension)) return true;
   if (
     isPdfArtifact(artifact) ||
@@ -356,6 +408,21 @@ export async function downloadWorkspaceFile(
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+}
+
+export function downloadBlobFile(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  // Prevent embedding hosts from replacing the native download with navigation.
+  link.addEventListener('click', (event) => event.stopPropagation());
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function getArtifactLocation(artifact: DaemonSessionArtifact): string {
@@ -848,4 +915,89 @@ export async function runArtifactLibrarySessionJump(
     }
     reportError(error, 'Failed to open session');
   }
+}
+
+export function fileExtensionLabel(value: string): string {
+  const name = normalizePath(value).split('/').filter(Boolean).at(-1) ?? value;
+  const extension = name.includes('.')
+    ? name.split('.').pop()?.toLowerCase()
+    : '';
+  if (!extension) return 'FILE';
+  const labels: Record<string, string> = {
+    css: 'CSS',
+    html: 'HTML',
+    js: 'JS',
+    json: 'JSON',
+    jsx: 'JSX',
+    md: 'MD',
+    ts: 'TS',
+    tsx: 'TSX',
+  };
+  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
+}
+
+export function createProviderArtifactDownloader(
+  provider: WebShellArtifactsProvider | undefined,
+  fallbackSessionId?: string,
+):
+  | ((artifact: WebShellSessionArtifact, signal?: AbortSignal) => Promise<void>)
+  | undefined {
+  const readContent = provider?.readArtifactContent;
+  if (!provider || !readContent) return undefined;
+  return async (artifact: WebShellSessionArtifact, signal?: AbortSignal) => {
+    if (isArtifactContentReadBlocked(artifact)) return;
+    // Keep the receiver: a host may implement the provider as a class whose
+    // `readArtifactContent` reads `this`, which a detached method loses.
+    const blob = await readContent.call(provider, artifact, {
+      sessionId: artifact.sessionId ?? fallbackSessionId,
+      signal,
+    });
+    if (signal?.aborted) return;
+    downloadBlobFile(blob, artifactDisplayName(artifact));
+  };
+}
+
+// The docked fullscreen surface contains Tab itself instead of going through
+// Radix FocusScope: FocusScope registers every mounted scope in a
+// module-global stack and pauses the current head even with trapped={false},
+// so a docked panel mounting under an open DialogShell would pause the
+// modal's trap. The surface covers the viewport, so the keyboard is the only
+// escape route; wrap it at the tabbable edges like FocusScope's loop does.
+export function getArtifactPanelTabStops(
+  container: HTMLElement | ShadowRoot,
+): HTMLElement[] {
+  const candidates: HTMLElement[] = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const element = node as HTMLElement;
+      if (element.hidden || element.inert) return NodeFilter.FILTER_REJECT;
+      if (element instanceof HTMLInputElement && element.type === 'hidden') {
+        return NodeFilter.FILTER_SKIP;
+      }
+      if (
+        (element instanceof HTMLButtonElement ||
+          element instanceof HTMLInputElement ||
+          element instanceof HTMLSelectElement ||
+          element instanceof HTMLTextAreaElement) &&
+        element.disabled
+      ) {
+        return NodeFilter.FILTER_SKIP;
+      }
+      return element.tabIndex >= 0 || element.shadowRoot
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    },
+  });
+  while (walker.nextNode()) {
+    const element = walker.currentNode as HTMLElement;
+    if (element.tabIndex >= 0) candidates.push(element);
+    if (element.shadowRoot) {
+      candidates.push(...getArtifactPanelTabStops(element.shadowRoot));
+    }
+  }
+  return candidates.filter((element) =>
+    typeof element.checkVisibility === 'function'
+      ? element.checkVisibility({ checkVisibilityCSS: true })
+      : true,
+  );
 }

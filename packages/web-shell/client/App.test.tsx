@@ -5217,10 +5217,12 @@ describe('task activity key', () => {
           (tab) => tab.id === 'old-review',
         );
         if (mode === 'missing-persisted-edit') {
-          expect(tab?.kind).toBe('pending');
-          expect(tab?.kind === 'pending' && tab.loadError).toContain(
-            'Saved panel content is unavailable',
-          );
+          expect(tab?.kind).toBe('review');
+          expect(tab?.kind === 'review' && tab.changes).toEqual([]);
+          expect(tab?.kind === 'review' && tab.sourceToolCallIds).toEqual([
+            'write-old',
+            'write-missing',
+          ]);
           return;
         }
         expect(tab?.kind).toBe('review');
@@ -6225,12 +6227,13 @@ describe('task activity key', () => {
     await flush();
     await flush();
 
+    expect(container.querySelector('button[title="Changes"]')).toBeNull();
     expect(
       container.querySelector('button[title="Change overview"]'),
     ).toBeNull();
   });
 
-  it('round-trips a persisted change overview tab when the host lists it', async () => {
+  it('migrates a persisted change overview tab into the unified Changes tab when the host lists it', async () => {
     window.localStorage.setItem(
       'qwen-code-web-shell-right-panel-state',
       JSON.stringify({
@@ -6256,19 +6259,15 @@ describe('task activity key', () => {
     await flush();
     await flush();
 
+    expect(container.querySelector('button[title="Changes"]')).not.toBeNull();
     expect(
       container.querySelector('button[title="Change overview"]'),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
-  it('stamps the live session onto a change overview tab opened on the new-task page', async () => {
+  it('stamps the live session onto a Changes tab opened on the new-task page', async () => {
     // A tab opened before the first prompt has no session; the reconciliation
     // effect is the only writer that adopts the materialized session id.
-    // Without it the tab runs useChangeOverview(cwd, undefined) forever: no
-    // bound PRs, no base branch, no worktree scoping.
-    // Align the session-less workspace cwd with the session fixture's and
-    // arm the real first-prompt path (createSession materializes the session)
-    // so the draft panel state carries over to the session key.
     mockConnection.sessionId = undefined;
     testState.messages = [];
     mockWorkspace.capabilities = {
@@ -6296,21 +6295,16 @@ describe('task activity key', () => {
     );
     expect(actions).not.toBeNull();
     const openButton = Array.from(actions!.querySelectorAll('button')).find(
-      (button) => button.textContent?.includes('Change overview'),
+      (button) => button.textContent?.includes('Changes'),
     );
     expect(openButton).toBeDefined();
     await act(async () => {
       openButton!.click();
     });
     await flush();
-    expect(
-      container.querySelector('button[title="Change overview"]'),
-    ).not.toBeNull();
+    expect(container.querySelector('button[title="Changes"]')).not.toBeNull();
     expect(mockWorkspace.client.sessionStatus).not.toHaveBeenCalled();
 
-    // Materialize the session through the real first-prompt submission, the
-    // way the new-task panel regression harness does: createSession arms the
-    // draft carry-over and reports the session live.
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit(
         'hello',
@@ -6321,12 +6315,6 @@ describe('task activity key', () => {
       await Promise.resolve();
     });
     await flush();
-    // The draft carry-over persists panel state in a layout effect before the
-    // passive reconciliation effect stamps the session id, so settle through
-    // re-renders rather than asserting on the first flush. Assert on the
-    // persisted tab itself: sessionStatus is a shared mock that sibling
-    // consumers also call once a session is live, so it cannot discriminate
-    // whether THIS tab adopted the session.
     await vi.waitFor(async () => {
       await flush();
       const raw = window.localStorage.getItem(
@@ -6334,19 +6322,27 @@ describe('task activity key', () => {
       );
       const state = JSON.parse(raw ?? '{}') as Record<
         string,
-        { tabs?: Array<{ kind?: string; sessionId?: string }> }
+        {
+          tabs?: Array<{
+            kind?: string;
+            sourceSessionId?: string;
+            initialScope?: string;
+          }>;
+        }
       >;
       const entry = state['/tmp/project\0session-1'];
       expect(
         entry?.tabs?.some(
           (tab) =>
-            tab.kind === 'change_overview' && tab.sessionId === 'session-1',
+            tab.kind === 'review' &&
+            tab.sourceSessionId === 'session-1' &&
+            tab.initialScope === 'uncommitted',
         ),
       ).toBe(true);
     });
   });
 
-  it('does not duplicate the change overview tab when opened twice', async () => {
+  it('does not duplicate the Changes tab when opened twice', async () => {
     mockConnection.sessionId = undefined;
     const { container } = renderApp();
     await flush();
@@ -6362,7 +6358,7 @@ describe('task activity key', () => {
       '[data-testid="right-panel-empty-actions"]',
     );
     const openButton = Array.from(actions!.querySelectorAll('button')).find(
-      (button) => button.textContent?.includes('Change overview'),
+      (button) => button.textContent?.includes('Changes'),
     );
     expect(openButton).toBeDefined();
     await act(async () => {
@@ -6370,9 +6366,9 @@ describe('task activity key', () => {
       openButton!.click();
     });
     await flush();
-    expect(
-      container.querySelectorAll('button[title="Change overview"]'),
-    ).toHaveLength(1);
+    expect(container.querySelectorAll('button[title="Changes"]')).toHaveLength(
+      1,
+    );
   });
 
   it('opens one trajectory tab from the panel and reuses it', async () => {
@@ -7656,10 +7652,30 @@ describe('task activity key', () => {
     if (restored?.kind !== 'shell')
       throw new Error('Shell tab was not restored');
     expect(restored.title).toBe('npm');
+    await restored.sessionActions!.getTasks({
+      silent: true,
+      includeMonitorEvents: true,
+    });
+    expect(mockWorkspace.client.sessionTasks).toHaveBeenLastCalledWith(
+      'nested-session',
+      undefined,
+      { includeMonitorEvents: true },
+    );
     await restored.sessionActions!.getTaskRuntime('shell-1');
     expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
       'nested-session',
       'shell-1',
+    );
+    await restored.sessionActions!.getTaskRuntime('shell-1', {
+      tailBytes: 65536,
+    });
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenLastCalledWith(
+      'nested-session',
+      'shell-1',
+      undefined,
+      {
+        tailBytes: 65536,
+      },
     );
     expect(mockSessionActions.getTaskRuntime).not.toHaveBeenCalled();
   });

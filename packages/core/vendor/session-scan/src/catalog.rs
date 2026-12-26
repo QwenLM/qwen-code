@@ -1,17 +1,19 @@
 // Copyright 2026 Qwen Team
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::thread;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::json::{trim_ascii, write_json_str, write_opt_json_str, JsonParser};
 use crate::platform::{
     file_stamp, is_session_file_name, open_regular_nofollow, read_exact_at, system_time_to_ms,
     SafeOpen,
 };
+use crate::thread_pool::parallel_workers;
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
@@ -19,8 +21,75 @@ const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 pub(crate) const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
-const MAX_ANNOTATED_PROMPT_BYTES: usize = LITE_READ_BUF_SIZE;
+// The dual-track catalog contract caps serialized output independently of read buffering.
+const MAX_ANNOTATED_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TOTAL_ANNOTATED_BYTES: usize = 16 * 1024 * 1024;
+
+const SIDECAR_BIT_PR: u8 = 1 << 0;
+const SIDECAR_BIT_WORKTREE: u8 = 1 << 1;
+const SIDECAR_BIT_ARTIFACTS: u8 = 1 << 2;
+const SIDECAR_BIT_GOAL: u8 = 1 << 3;
+const SIDECAR_BIT_LEDGER: u8 = 1 << 4;
+
+fn insert_sidecar_bit(masks: &mut HashMap<String, u8>, stem: &str, bit: u8) {
+    if stem.is_empty() {
+        return;
+    }
+    let key = stem.to_ascii_lowercase();
+    *masks.entry(key).or_insert(0) |= bit;
+}
+
+fn strip_trailing_ts_pid(prefix: &str) -> Option<&str> {
+    let (rest, pid) = prefix.rsplit_once('.')?;
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (stem, ts) = rest.rsplit_once('.')?;
+    if stem.is_empty() || ts.is_empty() || !ts.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(stem)
+}
+
+/// Records row-sidecar presence from an already-enumerated `chats/` filename.
+/// Returns `true` when `name` is one of the 5 tracked sidecar classes so the
+/// caller can skip transcript-filename checks.
+fn record_sidecar_filename(name: &str, masks: &mut HashMap<String, u8>) -> bool {
+    if let Some(stem) = name.strip_suffix(".pr.json") {
+        insert_sidecar_bit(masks, stem, SIDECAR_BIT_PR);
+        return true;
+    }
+    if let Some(stem) = name.strip_suffix(".worktree.json") {
+        insert_sidecar_bit(masks, stem, SIDECAR_BIT_WORKTREE);
+        return true;
+    }
+    if let Some(pos) = name.find(".worktree-snapshot.") {
+        let prefix = &name[..pos];
+        if !prefix.is_empty() {
+            insert_sidecar_bit(masks, prefix, SIDECAR_BIT_WORKTREE);
+            if let Some(stripped) = strip_trailing_ts_pid(prefix) {
+                insert_sidecar_bit(masks, stripped, SIDECAR_BIT_WORKTREE);
+            }
+            if let Some(dot) = prefix.find('.') {
+                insert_sidecar_bit(masks, &prefix[..dot], SIDECAR_BIT_WORKTREE);
+            }
+        }
+        return true;
+    }
+    if let Some(stem) = name.strip_suffix(".artifacts.json") {
+        insert_sidecar_bit(masks, stem, SIDECAR_BIT_ARTIFACTS);
+        return true;
+    }
+    if let Some(stem) = name.strip_suffix(".goal.json") {
+        insert_sidecar_bit(masks, stem, SIDECAR_BIT_GOAL);
+        return true;
+    }
+    if let Some(stem) = name.strip_suffix(".ledger.jsonl") {
+        insert_sidecar_bit(masks, stem, SIDECAR_BIT_LEDGER);
+        return true;
+    }
+    false
+}
 
 struct CarriageBudget {
     limit: usize,
@@ -812,6 +881,7 @@ struct CatalogEntry {
     title_source: Option<String>,
     sidecar_display_name: Option<String>,
     sidecar_source: Option<String>,
+    sidecar_mask: Option<u8>,
 }
 
 impl CatalogEntry {
@@ -834,6 +904,7 @@ impl CatalogEntry {
             title_source: None,
             sidecar_display_name: None,
             sidecar_source: None,
+            sidecar_mask: None,
         }
     }
 }
@@ -956,6 +1027,7 @@ fn scan_one_catalog_entry(
     mtime_ms: f64,
     title_sidecars: &HashSet<String>,
     recency_sidecars: &HashSet<String>,
+    sidecar_masks: &HashMap<String, u8>,
     buf: &mut Vec<u8>,
 ) -> CatalogEntry {
     let file_path = chats_dir.join(&name);
@@ -1179,8 +1251,21 @@ fn scan_one_catalog_entry(
         _ => (None, None),
     };
 
-    let safe_sidecar_id =
-        !session_id.contains('/') && !session_id.contains('\\') && !session_id.contains("..");
+    let safe_sidecar_id = !session_id.is_empty()
+        && !session_id.contains('/')
+        && !session_id.contains('\\')
+        && !session_id.contains("..")
+        && !session_id.contains('\0');
+    let sidecar_mask = if safe_sidecar_id {
+        Some(
+            sidecar_masks
+                .get(&session_id.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
     let recency_at = if safe_sidecar_id {
         let sidecar_name = format!("{}.recency.json", session_id);
         if recency_sidecars.contains(&sidecar_name) {
@@ -1227,6 +1312,7 @@ fn scan_one_catalog_entry(
         title_source,
         sidecar_display_name,
         sidecar_source,
+        sidecar_mask,
     }
 }
 
@@ -1245,40 +1331,48 @@ fn scan_catalog_entries(
     threads: usize,
     title_sidecars: &HashSet<String>,
     recency_sidecars: &HashSet<String>,
+    sidecar_masks: &HashMap<String, u8>,
 ) -> Vec<CatalogEntry> {
     let total = candidates.len();
     let worker_count = threads.max(1).min(total.max(1));
     let chunk_size = (total + worker_count - 1) / worker_count;
 
-    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in candidates.chunks(chunk_size.max(1)) {
-            let dir_ref = chats_dir;
-            let sidecars_ref = title_sidecars;
-            let recency_ref = recency_sidecars;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
-                for (name, mtime_ms) in chunk {
-                    local.push(scan_one_catalog_entry(
-                        dir_ref,
-                        name.clone(),
-                        *mtime_ms,
-                        sidecars_ref,
-                        recency_ref,
-                        &mut buf,
-                    ));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
+    let chunks: Vec<&[(String, f64)]> = candidates.chunks(chunk_size.max(1)).collect();
+    let num_chunks = chunks.len();
+    let results: Vec<Mutex<Option<Vec<CatalogEntry>>>> =
+        (0..num_chunks).map(|_| Mutex::new(None)).collect();
+    let next_chunk = AtomicUsize::new(0);
+
+    parallel_workers(worker_count, || {
+        let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
+        loop {
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
             }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for (name, mtime_ms) in chunk {
+                local.push(scan_one_catalog_entry(
+                    chats_dir,
+                    name.clone(),
+                    *mtime_ms,
+                    title_sidecars,
+                    recency_sidecars,
+                    sidecar_masks,
+                    &mut buf,
+                ));
+            }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         }
     });
+
+    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
+    for slot in results {
+        if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            entries.extend(local);
+        }
+    }
     entries
 }
 
@@ -1295,6 +1389,7 @@ fn scan_catalog_ordered(
     threads: usize,
     title_sidecars: &HashSet<String>,
     recency_sidecars: &HashSet<String>,
+    sidecar_masks: &HashMap<String, u8>,
     carriage_budget: &mut CarriageBudget,
 ) -> Vec<CatalogEntry> {
     let total = candidates.len();
@@ -1306,6 +1401,7 @@ fn scan_catalog_ordered(
             threads,
             title_sidecars,
             recency_sidecars,
+            sidecar_masks,
         );
         for entry in &mut chunk_entries {
             charge_carriage_budget(entry, carriage_budget);
@@ -1315,22 +1411,24 @@ fn scan_catalog_ordered(
     entries
 }
 
-pub(crate) fn cmd_scan_catalog(
+fn scan_catalog_to_writer<W: Write>(
     dir: &str,
     threads: usize,
     max_files: usize,
     cursor_mtime: Option<f64>,
     has_cursor_name: bool,
+    out: &mut W,
 ) -> io::Result<()> {
     let chats_dir = PathBuf::from(dir);
     let mut title_sidecars: HashSet<String> = HashSet::new();
     let mut recency_sidecars: HashSet<String> = HashSet::new();
+    let mut sidecar_masks: HashMap<String, u8> = HashMap::new();
     let mut candidates: Vec<(String, f64)> = Vec::new();
 
     let read_dir = match fs::read_dir(&chats_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            println!("{{\"version\":1,\"truncated\":false,\"entries\":[]}}");
+            writeln!(out, "{{\"version\":1,\"truncated\":false,\"entries\":[]}}")?;
             return Ok(());
         }
         Err(e) => return Err(e),
@@ -1347,6 +1445,9 @@ pub(crate) fn cmd_scan_catalog(
         }
         if name.ends_with(".recency.json") {
             recency_sidecars.insert(name);
+            continue;
+        }
+        if record_sidecar_filename(&name, &mut sidecar_masks) {
             continue;
         }
         if !is_session_file_name(&name) {
@@ -1392,11 +1493,10 @@ pub(crate) fn cmd_scan_catalog(
         threads,
         &title_sidecars,
         &recency_sidecars,
+        &sidecar_masks,
         &mut CarriageBudget::default(),
     );
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
     write!(
         out,
         "{{\"version\":1,\"truncated\":{},\"entries\":[",
@@ -1407,22 +1507,22 @@ pub(crate) fn cmd_scan_catalog(
             out.write_all(b",")?;
         }
         out.write_all(b"{\"name\":")?;
-        write_json_str(&mut out, &e.name)?;
+        write_json_str(out, &e.name)?;
         write!(out, ",\"mtimeMs\":{},\"status\":\"{}\"", e.mtime_ms, e.status)?;
         if e.status == "ok" {
             out.write_all(b",\"sessionId\":")?;
-            write_opt_json_str(&mut out, e.session_id.as_deref())?;
+            write_opt_json_str(out, e.session_id.as_deref())?;
             out.write_all(b",\"cwd\":")?;
-            write_opt_json_str(&mut out, e.cwd.as_deref())?;
+            write_opt_json_str(out, e.cwd.as_deref())?;
             out.write_all(b",\"startTime\":")?;
-            write_opt_json_str(&mut out, e.start_time.as_deref())?;
+            write_opt_json_str(out, e.start_time.as_deref())?;
             if let Some(ref gb) = e.git_branch {
                 out.write_all(b",\"gitBranch\":")?;
-                write_json_str(&mut out, gb)?;
+                write_json_str(out, gb)?;
             }
             if let Some(ref pt) = e.prompt_text {
                 out.write_all(b",\"promptText\":")?;
-                write_json_str(&mut out, pt)?;
+                write_json_str(out, pt)?;
             }
             if let Some(ref annotations) = e.prompt_input_annotations {
                 out.write_all(b",\"promptInputAnnotations\":")?;
@@ -1430,39 +1530,81 @@ pub(crate) fn cmd_scan_catalog(
             }
             if let Some(ref recency_at) = e.recency_at {
                 out.write_all(b",\"recencyAt\":")?;
-                write_json_str(&mut out, recency_at)?;
+                write_json_str(out, recency_at)?;
             }
             if let Some(ref pid) = e.parent_session_id {
                 out.write_all(b",\"parentSessionId\":")?;
-                write_json_str(&mut out, pid)?;
+                write_json_str(out, pid)?;
             }
             if let Some(ref st) = e.source_type {
                 out.write_all(b",\"sourceType\":")?;
-                write_json_str(&mut out, st)?;
+                write_json_str(out, st)?;
             }
             if let Some(ref sid) = e.source_id {
                 out.write_all(b",\"sourceId\":")?;
-                write_json_str(&mut out, sid)?;
+                write_json_str(out, sid)?;
             }
             if let Some(ref ct) = e.custom_title {
                 out.write_all(b",\"customTitle\":")?;
-                write_json_str(&mut out, ct)?;
+                write_json_str(out, ct)?;
             }
             if let Some(ref ts) = e.title_source {
                 out.write_all(b",\"titleSource\":")?;
-                write_json_str(&mut out, ts)?;
+                write_json_str(out, ts)?;
             }
             if let (Some(ref dn), Some(ref sc)) = (&e.sidecar_display_name, &e.sidecar_source) {
                 out.write_all(b",\"titleSidecar\":{\"displayName\":")?;
-                write_json_str(&mut out, dn)?;
+                write_json_str(out, dn)?;
                 out.write_all(b",\"source\":")?;
-                write_json_str(&mut out, sc)?;
+                write_json_str(out, sc)?;
                 out.write_all(b"}")?;
+            }
+            if let Some(mask) = e.sidecar_mask {
+                write!(out, ",\"sidecarMask\":{}", mask)?;
             }
         }
         out.write_all(b"}")?;
     }
-    out.write_all(b"]}\n")?;
+    out.write_all(b"]}\n")
+}
+
+pub(crate) fn cmd_scan_catalog_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    cursor_mtime: Option<f64>,
+    has_cursor_name: bool,
+    sink: W,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(256 * 1024, sink);
+    scan_catalog_to_writer(
+        dir,
+        threads,
+        max_files,
+        cursor_mtime,
+        has_cursor_name,
+        &mut out,
+    )?;
+    out.flush()
+}
+
+pub(crate) fn cmd_scan_catalog(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    cursor_mtime: Option<f64>,
+    has_cursor_name: bool,
+) -> io::Result<()> {
+    let stdout = io::stdout();
+    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
+    scan_catalog_to_writer(
+        dir,
+        threads,
+        max_files,
+        cursor_mtime,
+        has_cursor_name,
+        &mut out,
+    )?;
     out.flush()
 }
 
@@ -1578,12 +1720,23 @@ fn scan_one_project_id(chats_dir: &Path, name: String, buf: &mut Vec<u8>) -> Pro
 }
 
 pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) -> io::Result<()> {
+    let stdout = io::stdout();
+    cmd_scan_project_ids_to(dir, threads, max_files, stdout.lock())
+}
+
+pub(crate) fn cmd_scan_project_ids_to<W: Write>(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    sink: W,
+) -> io::Result<()> {
     let chats_dir = PathBuf::from(dir);
     let read_dir = match fs::read_dir(&chats_dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            println!("{{\"version\":1,\"entries\":[]}}");
-            return Ok(());
+            let mut out = sink;
+            out.write_all(b"{\"version\":1,\"entries\":[]}\n")?;
+            return out.flush();
         }
         Err(e) => return Err(e),
     };
@@ -1607,29 +1760,36 @@ pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) 
     let worker_count = threads.max(1).min(total.max(1));
     let chunk_size = (total + worker_count - 1) / worker_count;
 
-    let mut entries: Vec<ProjectIdEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in names.chunks(chunk_size.max(1)) {
-            let dir_ref = &chats_dir;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE);
-                for name in chunk {
-                    local.push(scan_one_project_id(dir_ref, name.clone(), &mut buf));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
+    let chunks: Vec<&[String]> = names.chunks(chunk_size.max(1)).collect();
+    let num_chunks = chunks.len();
+    let results: Vec<Mutex<Option<Vec<ProjectIdEntry>>>> =
+        (0..num_chunks).map(|_| Mutex::new(None)).collect();
+    let next_chunk = AtomicUsize::new(0);
+
+    parallel_workers(worker_count, || {
+        let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE);
+        loop {
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
             }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for name in chunk {
+                local.push(scan_one_project_id(&chats_dir, name.clone(), &mut buf));
+            }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         }
     });
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::with_capacity(128 * 1024, stdout.lock());
+    let mut entries: Vec<ProjectIdEntry> = Vec::with_capacity(total);
+    for slot in results {
+        if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            entries.extend(local);
+        }
+    }
+
+    let mut out = BufWriter::with_capacity(128 * 1024, sink);
     out.write_all(b"{\"version\":1,\"entries\":[")?;
     for (idx, e) in entries.iter().enumerate() {
         if idx > 0 {
@@ -1728,7 +1888,16 @@ mod tests {
         .unwrap();
         let titles = HashSet::new();
         let recencies = HashSet::from([format!("{session_id}.recency.json")]);
-        let entry = scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
+        let masks = HashMap::new();
+        let entry = scan_one_catalog_entry(
+            &dir.0,
+            name,
+            1.0,
+            &titles,
+            &recencies,
+            &masks,
+            &mut Vec::new(),
+        );
         assert_eq!(entry.status, "ok");
         assert_eq!(entry.prompt_text.as_deref(), Some("raw prompt"));
         assert_eq!(
@@ -1867,6 +2036,7 @@ mod tests {
             .collect();
         let titles = HashSet::new();
         let recencies = HashSet::new();
+        let masks = HashMap::new();
         for threads in [1, 2, 4, 4, 2, 1] {
             let entries = scan_catalog_ordered(
                 &dir.0,
@@ -1874,6 +2044,7 @@ mod tests {
                 threads,
                 &titles,
                 &recencies,
+                &masks,
                 &mut CarriageBudget::with_limit(entry_bytes * 3),
             );
             let names: Vec<String> = entries
@@ -1896,6 +2067,7 @@ mod tests {
             2,
             &titles,
             &recencies,
+            &masks,
             &mut CarriageBudget::default(),
         );
         assert_eq!(entries.iter().filter(|e| e.status == "ok").count(), 4);
@@ -1912,6 +2084,7 @@ mod tests {
         fs::write(dir.join(&name), line).unwrap();
         let titles = HashSet::new();
         let recencies = HashSet::new();
+        let masks = HashMap::new();
         let mut fresh = CarriageBudget::default();
         let mut entry = scan_one_catalog_entry(
             &dir.0,
@@ -1919,16 +2092,50 @@ mod tests {
             1.0,
             &titles,
             &recencies,
+            &masks,
             &mut Vec::new(),
         );
         charge_carriage_budget(&mut entry, &mut fresh);
         assert_eq!(entry.status, "ok");
         let mut exhausted = CarriageBudget::default();
         assert!(exhausted.reserve(MAX_TOTAL_ANNOTATED_BYTES));
-        let mut entry =
-            scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
+        let mut entry = scan_one_catalog_entry(
+            &dir.0,
+            name,
+            1.0,
+            &titles,
+            &recencies,
+            &masks,
+            &mut Vec::new(),
+        );
         charge_carriage_budget(&mut entry, &mut exhausted);
         assert_eq!(entry.status, "fallback");
+
+        // Both unannotated shapes must stay native once the budget is spent.
+        for (id_suffix, text, annotations) in [
+            ("113", "plain prompt", ""),
+            ("114", "empty annotations", r#","inputAnnotations":[]"#),
+        ] {
+            let plain_id = format!("11111111-1111-4111-8111-111111111{id_suffix}");
+            let plain_name = format!("{plain_id}.jsonl");
+            let plain_line = format!(
+                r#"{{"sessionId":"{plain_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"{text}"{annotations}}}}}"#,
+            );
+            fs::write(dir.join(&plain_name), plain_line).unwrap();
+            let mut plain = scan_one_catalog_entry(
+                &dir.0,
+                plain_name,
+                1.0,
+                &titles,
+                &recencies,
+                &masks,
+                &mut Vec::new(),
+            );
+            assert!(plain.prompt_input_annotations.is_none());
+            charge_carriage_budget(&mut plain, &mut exhausted);
+            assert_eq!(plain.status, "ok");
+            assert_eq!(plain.prompt_text.as_deref(), Some(text));
+        }
     }
 
     #[test]
@@ -1997,6 +2204,125 @@ mod tests {
         assert_eq!(
             read_recency_sidecar(&dir.join("session.recency.json")),
             None,
+        );
+    }
+
+    #[test]
+    fn sidecar_mask_maps_all_five_bits_snapshots_and_case_folding() {
+        let dir = TestDir::new("sidecar-mask");
+        let write_session = |file_stem: &str, declared_id: &str| {
+            let line = format!(
+                r#"{{"sessionId":"{declared_id}","cwd":"/work","timestamp":"2026-12-12T00:00:00.000Z","type":"user","message":{{"role":"user","parts":[{{"text":"hi"}}]}}}}"#
+            );
+            fs::write(dir.join(format!("{file_stem}.jsonl")), line + "\n").unwrap();
+        };
+
+        let s_none = "11111111-1111-4111-8111-111111111100";
+        let s_pr = "11111111-1111-4111-8111-111111111101";
+        let s_wt = "11111111-1111-4111-8111-111111111102";
+        let s_wt_snap_plain = "11111111-1111-4111-8111-111111111103";
+        let s_wt_snap_ts = "11111111-1111-4111-8111-111111111104";
+        let s_art = "11111111-1111-4111-8111-111111111105";
+        let s_goal = "11111111-1111-4111-8111-111111111106";
+        let s_ledger = "11111111-1111-4111-8111-111111111107";
+        let s_all = "11111111-1111-4111-8111-111111111108";
+        let s_case = "11111111-1111-4111-8111-11111111110a";
+        let s_unsafe_file = "11111111-1111-4111-8111-111111111109";
+
+        for sid in [
+            s_none,
+            s_pr,
+            s_wt,
+            s_wt_snap_plain,
+            s_wt_snap_ts,
+            s_art,
+            s_goal,
+            s_ledger,
+            s_all,
+            s_case,
+        ] {
+            write_session(sid, sid);
+        }
+        write_session(s_unsafe_file, "../escape");
+
+        // Unrelated sidecars should not set any of the 5 bits on s_none
+        fs::write(dir.join(format!("{s_none}.title.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_none}.recency.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_none}.prompt-time.json")), "{}").unwrap();
+
+        fs::write(dir.join(format!("{s_pr}.pr.json")), "[]").unwrap();
+        fs::write(dir.join(format!("{s_wt}.worktree.json")), "{}").unwrap();
+        fs::write(
+            dir.join(format!("{s_wt_snap_plain}.worktree-snapshot.json")),
+            "{}",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(format!("{s_wt_snap_ts}.1700000000000.42.worktree-snapshot.tar.gz")),
+            "",
+        )
+        .unwrap();
+        fs::write(dir.join(format!("{s_art}.artifacts.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_goal}.goal.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_ledger}.ledger.jsonl")), "{}\n").unwrap();
+
+        // All 5 classes
+        fs::write(dir.join(format!("{s_all}.pr.json")), "[]").unwrap();
+        fs::write(dir.join(format!("{s_all}.worktree.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_all}.artifacts.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_all}.goal.json")), "{}").unwrap();
+        fs::write(dir.join(format!("{s_all}.ledger.jsonl")), "{}\n").unwrap();
+
+        // Case-folded match: uppercase sidecar matches lowercase sessionId
+        fs::write(
+            dir.join(format!("{}.pr.json", s_case.to_ascii_uppercase())),
+            "[]",
+        )
+        .unwrap();
+
+        let mut buf = Vec::new();
+        scan_catalog_to_writer(dir.0.to_str().unwrap(), 2, 100, None, false, &mut buf).unwrap();
+        let json = String::from_utf8(buf).unwrap();
+
+        let assert_mask = |file_stem: &str, expected: Option<u8>| {
+            let needle = format!("\"name\":\"{file_stem}.jsonl\"");
+            let start = json.find(&needle).unwrap_or_else(|| panic!("missing {file_stem}"));
+            let rest = &json[start..];
+            let end = rest.find("},{").unwrap_or(rest.len());
+            let entry_slice = &rest[..end];
+            match expected {
+                Some(mask) => assert!(
+                    entry_slice.contains(&format!("\"sidecarMask\":{mask}")),
+                    "expected sidecarMask={mask} for {file_stem}, got {entry_slice}"
+                ),
+                None => assert!(
+                    !entry_slice.contains("\"sidecarMask\""),
+                    "expected omitted sidecarMask for {file_stem}, got {entry_slice}"
+                ),
+            }
+        };
+
+        assert_mask(s_none, Some(0));
+        assert_mask(s_pr, Some(SIDECAR_BIT_PR));
+        assert_mask(s_wt, Some(SIDECAR_BIT_WORKTREE));
+        assert_mask(s_wt_snap_plain, Some(SIDECAR_BIT_WORKTREE));
+        assert_mask(s_wt_snap_ts, Some(SIDECAR_BIT_WORKTREE));
+        assert_mask(s_art, Some(SIDECAR_BIT_ARTIFACTS));
+        assert_mask(s_goal, Some(SIDECAR_BIT_GOAL));
+        assert_mask(s_ledger, Some(SIDECAR_BIT_LEDGER));
+        assert_mask(s_all, Some(31));
+        assert_mask(s_case, Some(SIDECAR_BIT_PR));
+        assert_mask(s_unsafe_file, None);
+
+        // Dotted sessionId with timestamped snapshot archive
+        let mut dotted_masks = HashMap::new();
+        assert!(record_sidecar_filename(
+            "my.dotted.session.1700000000000.42.worktree-snapshot.tar.gz",
+            &mut dotted_masks,
+        ));
+        assert_eq!(
+            dotted_masks.get("my.dotted.session").copied(),
+            Some(SIDECAR_BIT_WORKTREE)
         );
     }
 }

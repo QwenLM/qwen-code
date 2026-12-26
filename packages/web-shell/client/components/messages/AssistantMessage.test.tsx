@@ -7,6 +7,7 @@ import { WebShellCustomizationProvider } from '../../customization';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { getSelectedReplyContent } from '../../utils/selectionClipboard';
 import { getSelectedReplyText as getTranscriptSelectedReplyText } from '../../utils/selectionClipboard.transcript-stub';
+import { OpenTrajectory } from '../../trajectory/TrajectoryLink';
 import type { SessionContentGenerator } from './AssistantMessage';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import styles from './AssistantMessage.module.css';
@@ -1903,6 +1904,36 @@ describe('rendered code selection semantics', () => {
       container.querySelector(
         '[data-selection-code-language="typescript"] pre',
       ),
+    ).not.toBeNull();
+  });
+  it('only offers a trajectory jump when the reply has persisted records', () => {
+    // Live-only text has no stable occurrence to select, so its jump would
+    // inevitably report no unique match.
+    for (const sourceRecordIds of [undefined, []] as const) {
+      const live = render(
+        <OpenTrajectory.Provider value={() => {}}>
+          <AssistantMessage
+            content="Live"
+            showFooterActions
+            sourceRecordIds={sourceRecordIds}
+          />
+        </OpenTrajectory.Provider>,
+      );
+      expect(
+        live.querySelector('[aria-label="Show in trajectory"]'),
+      ).toBeNull();
+    }
+    const replay = render(
+      <OpenTrajectory.Provider value={() => {}}>
+        <AssistantMessage
+          content="Replay"
+          showFooterActions
+          sourceRecordIds={['record-1']}
+        />
+      </OpenTrajectory.Provider>,
+    );
+    expect(
+      replay.querySelector('[aria-label="Show in trajectory"]'),
     ).not.toBeNull();
   });
   it('omits the actual Mermaid loading placeholder from copied prose', () => {

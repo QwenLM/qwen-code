@@ -33,6 +33,11 @@ const workflows = [
     titlePrefix: 'Chrome extension release failed for ',
     publishCondition: "needs.build.outputs.should_publish == 'true'",
   },
+  {
+    path: '.github/workflows/desktop-release.yml',
+    titlePrefix: 'Desktop Release Failed for ',
+    publishCondition: "github.event_name != 'workflow_call'",
+  },
 ];
 
 describe.each(workflows)('$path failure reporting', ({ path, ...meta }) => {
@@ -433,4 +438,24 @@ describe('reconcile-failure title matching', () => {
       }
     },
   );
+});
+
+describe('release-vscode-companion credential scoping (Batch 0)', () => {
+  const yml = parse(
+    readFileSync('.github/workflows/release-vscode-companion.yml', 'utf8'),
+  );
+
+  it('does not inject model credentials into any job', () => {
+    const jobsText = JSON.stringify(yml.jobs);
+    expect(jobsText).not.toContain('OPENAI_API_KEY');
+    expect(jobsText).not.toContain('OPENAI_BASE_URL');
+    expect(jobsText).not.toContain('OPENAI_MODEL');
+  });
+
+  it('does not inject model credentials through workflow-level env', () => {
+    const workflowEnvText = JSON.stringify(yml.env ?? {});
+    expect(workflowEnvText).not.toContain('OPENAI_API_KEY');
+    expect(workflowEnvText).not.toContain('OPENAI_BASE_URL');
+    expect(workflowEnvText).not.toContain('OPENAI_MODEL');
+  });
 });

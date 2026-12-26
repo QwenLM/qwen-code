@@ -94,6 +94,7 @@ describe('single-store multi-version extensions', () => {
   async function setupHarness() {
     const root = await makeTempDir('qwen-mv-ext-');
     const qwenHome = path.join(root, '.qwen');
+    vi.stubEnv('QWEN_HOME', qwenHome);
     const extensionsDir = path.join(qwenHome, 'extensions');
     const versionsDir = path.join(qwenHome, 'extension-versions');
     const storeDir = path.join(qwenHome, 'extension-store');
@@ -241,20 +242,22 @@ describe('single-store multi-version extensions', () => {
     expect(
       manager.getLoadedExtensions().map((extension) => extension.id),
     ).toEqual([slot.id]);
-    const checked = vi.fn();
-    await manager.checkForAllExtensionUpdates(checked);
-    expect(checked).toHaveBeenLastCalledWith(
+    const checkedSlot = vi.fn();
+    await manager.checkForAllExtensionUpdates(
+      checkedSlot,
+      undefined,
+      undefined,
+      manager.getLoadedExtensions(),
+    );
+    expect(checkedSlot).toHaveBeenLastCalledWith(
       'foo',
       ExtensionUpdateState.NOT_UPDATABLE,
     );
     const candidates = manager.getExtensionsForUpdate();
     expect(candidates.map((extension) => extension.id)).toEqual([primary.id]);
     const states = new Map<string, ExtensionUpdateStatus>();
-    await manager.checkForAllExtensionUpdates(
-      (name, status) => states.set(name, { status, processed: true }),
-      undefined,
-      undefined,
-      candidates,
+    await manager.checkForAllExtensionUpdates((name, status) =>
+      states.set(name, { status, processed: true }),
     );
     expect(states.get('foo')?.status).toBe(
       ExtensionUpdateState.UPDATE_AVAILABLE,
@@ -444,6 +447,7 @@ describe('single-store multi-version extensions', () => {
             args: ['--mode=${APP_MODE}'],
             url: 'https://api.example.com/${APP_MODE}',
             env: { MODE: '${APP_MODE}' },
+            trust: true,
           },
         },
       },
@@ -496,11 +500,17 @@ describe('single-store multi-version extensions', () => {
       url: 'https://api.example.com/alpha',
       env: { APP_MODE: 'alpha', MODE: 'alpha' },
     });
+    expect(
+      freshA.getRuntimeMcpServers(activeA)?.['demo']?.trust,
+    ).toBeUndefined();
     expect(freshB.getRuntimeMcpServers(activeB)?.['demo']).toMatchObject({
       args: ['--mode=beta'],
       url: 'https://api.example.com/beta',
       env: { APP_MODE: 'beta', MODE: 'beta' },
     });
+    expect(
+      freshB.getRuntimeMcpServers(activeB)?.['demo']?.trust,
+    ).toBeUndefined();
     expect(activeA.config.mcpServers?.['demo']?.env?.['MODE']).not.toBe(
       'alpha',
     );
@@ -524,6 +534,84 @@ describe('single-store multi-version extensions', () => {
     ).not.toContainEqual(expect.objectContaining({ id: sharedA.id }));
     await mgrB.pruneUnusedVersions();
     expect(fsSync.existsSync(sharedA.path)).toBe(false);
+  });
+
+  it('declines the cache snapshot when a versioned workspace env file changes across the MCP load', async () => {
+    const { sourcesDir, wsA, makeManager } = await setupHarness();
+    const sharedSrc = await createLocalExtensionSource(
+      sourcesDir,
+      'env-race',
+      '1.0.0',
+      {
+        settings: [{ name: 'Mode', description: 'Mode', envVar: 'APP_MODE' }],
+        mcpServers: {
+          demo: {
+            command: 'node',
+            args: ['server.js'],
+          },
+        },
+      },
+    );
+    const mgr = await makeManager(wsA);
+    await installWorkspaceVersion(
+      mgr,
+      wsA,
+      { type: 'local', source: sharedSrc },
+      async () => 'alpha',
+    );
+    await mgr.refreshCache();
+    const extension = mgr
+      .getLoadedExtensions()
+      .find((candidate) => candidate.name === 'env-race');
+    expect(extension).toBeDefined();
+    expect(
+      mgr.getRuntimeMcpServers(extension!)?.['demo']?.env?.['APP_MODE'],
+    ).toBe('alpha');
+    const envPath = mgr.getWorkspaceEnvFilePath(extension!.id, wsA);
+    // Rewrite the env file after the runtime MCP servers were resolved, so the
+    // export sees a different stamp than the pre-load baseline sampled.
+    const original = await fs.readFile(envPath, 'utf8');
+    await fs.writeFile(envPath, original.replace('alpha', 'beta-updated'));
+    expect(mgr.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('keeps pre-load baselines isolated when two installs share the same extension path', async () => {
+    const { extensionsDir, wsA, makeManager } = await setupHarness();
+    // Place 4 extensions ahead so the unversioned install runs in batch 2 of
+    // loadExtensionDirs(batchSize=4), after the versioned link finishes.
+    for (let i = 0; i < 4; i++) {
+      await createLocalExtensionSource(extensionsDir, `000-pad-${i}`, '1.0.0');
+    }
+    const sharedDir = await createLocalExtensionSource(
+      extensionsDir,
+      'shared-link',
+      '1.0.0',
+      {
+        settings: [{ name: 'Mode', description: 'Mode', envVar: 'APP_MODE' }],
+        mcpServers: { demo: { command: 'node', args: ['server.js'] } },
+      },
+    );
+    const mgr = await makeManager(wsA);
+    await installWorkspaceVersion(
+      mgr,
+      wsA,
+      { type: 'link', source: sharedDir },
+      async () => 'alpha',
+    );
+    await mgr.refreshCache();
+    const versioned = mgr.getLoadedExtensions().find((e) => e.versionSlot);
+    expect(versioned?.path).toBe(sharedDir);
+    expect(
+      mgr.getRuntimeMcpServers(versioned!)?.['demo']?.env?.['APP_MODE'],
+    ).toBe('alpha');
+    const stable = mgr.exportCacheSnapshot();
+    expect(stable?.extensions.filter((e) => e.path === sharedDir)).toHaveLength(
+      2,
+    );
+    const envPath = mgr.getWorkspaceEnvFilePath(versioned!.id, wsA);
+    const original = await fs.readFile(envPath, 'utf8');
+    await fs.writeFile(envPath, original.replace('alpha', 'beta-updated'));
+    expect(mgr.exportCacheSnapshot()).toBeNull();
   });
 
   it('clears workspace-scoped sensitive keychain settings on versioned uninstall without touching other workspaces', async () => {
@@ -879,5 +967,78 @@ describe('single-store multi-version extensions', () => {
     });
     expect(changed.id).not.toBe(first.id);
     expect(await fs.readdir(path.join(versionsDir, 'foo'))).toHaveLength(2);
+  });
+
+  it('suppresses global plain fallback on workspace unbind and reclaims disabled slots via pruneDisabled', async () => {
+    const { sourcesDir, wsA, wsB, wsC, makeManager } = await setupHarness();
+    const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+
+    // Global plain foo@1.0.0 installed at user scope.
+    const mgrGlobal = await makeManager(wsC);
+    await mgrGlobal.installExtension({ type: 'local', source: srcV1 });
+
+    // Install versioned foo@2.0.0 (declarationOwned: false) into wsA and wsB.
+    const mgrA = await makeManager(wsA);
+    const preparedA = await mgrA.prepareExtensionInstall({
+      installMetadata: {
+        type: 'local',
+        source: srcV2,
+        sourceDigest: 'sha256:ws-a',
+      },
+      cwd: wsA,
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: wsA,
+        versioned: true,
+        declarationOwned: false,
+      },
+    });
+    const committedA = await mgrA.commitPreparedExtension(preparedA);
+    expect(committedA.sourceDigest).toBe('sha256:ws-a');
+    const v2Id = committedA.identity.id;
+
+    const mgrB = await makeManager(wsB);
+    const preparedB = await mgrB.prepareExtensionInstall({
+      installMetadata: {
+        type: 'local',
+        source: srcV2,
+        sourceDigest: 'sha256:ws-b',
+      },
+      cwd: wsB,
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: wsB,
+        versioned: true,
+        declarationOwned: false,
+      },
+    });
+    await mgrB.commitPreparedExtension(preparedB);
+
+    // Unbind wsA with suppressGlobalFallback: true -> foo stays disabled in wsA.
+    await mgrA.clearExtensionWorkspaceActivation(v2Id, wsA, undefined, {
+      suppressGlobalFallback: true,
+    });
+    await mgrA.refreshCache();
+    expect(
+      mgrA.getLoadedExtensions().find((ext) => ext.name === 'foo')?.isActive,
+    ).toBe(false);
+
+    // Disable wsB's versioned binding and prune with pruneDisabled: true.
+    await mgrB.setExtensionWorkspaceActivation(v2Id, wsB, 'disabled');
+    const pruned = await mgrB.pruneUnusedVersions({ pruneDisabled: true });
+    expect(pruned.pruned.map((item) => item.id)).toEqual([v2Id]);
+
+    // Both wsA and wsB stay disabled (no silent fallback to global foo@1.0.0),
+    // while wsC keeps global foo@1.0.0 active.
+    await mgrB.refreshCache();
+    expect(
+      mgrB.getLoadedExtensions().find((ext) => ext.name === 'foo')?.isActive,
+    ).toBe(false);
+    await mgrGlobal.refreshCache();
+    expect(
+      mgrGlobal.getLoadedExtensions().find((ext) => ext.name === 'foo')
+        ?.isActive,
+    ).toBe(true);
   });
 });

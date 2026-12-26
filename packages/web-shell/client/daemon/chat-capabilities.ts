@@ -11,6 +11,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
 > = {
   health: [],
   daemon_status: [],
+  daemon_status_lightweight: [],
   daemon_update: [],
   capabilities: [],
   session_create: [],
@@ -25,17 +26,21 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_list: [],
   session_last_user_prompt_sort: [],
   session_recency_sort: [],
+  session_parent_activity_sort: [],
+  session_created_at_sort: [],
+  session_archived_at_sort: [],
   session_catalog_batch: [],
   session_info: [],
   session_source_metadata: [],
   session_side_task: ['tasks'],
   session_sub_session_send: [],
+  session_sub_session_send_daemon: [],
   session_prompt: [],
   session_references: [],
-  turn_skill_file_snapshot: [],
-  turn_skill_session_effects_check: [],
+  turn_extension_lease_only: [],
   turn_extension_store_lease: [],
   session_retire_if_idle: [],
+  session_transcript_compact: [],
   session_turn_status: [],
   // The marks gate on the capability directly in the app wiring; they are
   // not a chat region, so no region flips with this tag.
@@ -46,6 +51,8 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_mid_turn_message_mutation: [],
   session_mid_turn_message_query: [],
   session_mid_turn_send_now: [],
+  session_mid_turn_reorder: [],
+  session_async_user_questions: [],
   session_cancel: [],
   session_events: [],
   session_events_multiplex: [],
@@ -55,6 +62,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_artifact_library: ['artifacts'],
   workspace_artifact_library_stream: ['artifacts'],
   session_sources: [],
+  session_source_sessions: [],
   generated_ui_state: [],
   slow_client_warning: [],
   typed_event_schema: [],
@@ -103,6 +111,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_archive: ['sessionOps'],
   session_archive_idle_guard: [],
   session_delete_idle_guard: [],
+  session_delete_include_children: [],
   session_storage_conflict_repair: [],
   session_metadata: ['sessionOps'],
   session_organization: ['sessionOps'],
@@ -148,8 +157,16 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_init: [],
   workspace_github_setup: [],
   workspace_github_prs: [],
+  workspace_github_prs_refresh: [],
   workspace_github_pr_files: [],
   workspace_github_pr_resolve: [],
+  workspace_github_pr_decision: [],
+  workspace_github_pr_actions: [],
+  workspace_github_pr_discussion: [],
+  workspace_github_pr_discussion_actions: [],
+  workspace_github_pr_file_diff: [],
+  workspace_github_pr_viewed_files: [],
+  workspace_github_pr_review_guide: [],
   workspace_git_log_exclude_refs: [],
   workspace_git_worktrees: [],
   workspace_git_check_ignore: [],
@@ -157,6 +174,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_input_history_metadata: [],
   workspace_mcp_restart: [],
   session_recap: [],
+  session_recap_cached: [],
   session_title_suggestion: [],
   session_mod_rows: [],
   session_generation: [],
@@ -208,6 +226,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_runtime_stop: [],
   workspace_directories: [],
   workspace_local_open: [],
+  workspace_local_file_open: [],
   workspace_local_terminal: [],
   workspace_qualified_rest_core: [],
   workspace_qualified_voice: [],
@@ -218,20 +237,30 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   extension_git_credentials: [],
   extension_local_path_install: [],
   local_extension_atomic_update_v1: [],
+  versioned_workspace_extensions: [],
   workspace_persisted_transcript: [],
   workspace_session_export: ['sessionOps'],
   workspace_archived_session_export: ['sessionOps'],
   workspace_session_live_state: [],
   workspace_session_live_state_batch: [],
   restart_recovery: [],
+  restart_recovery_dismiss: [],
   workspace_session_metadata: ['sessionOps'],
   session_pr_refresh: [],
+  session_pr_actions: [],
+  session_pr_merge: [],
+  session_pr_unbind: [],
   session_worktree_persistence_v1: [],
   session_worktree_reset_v1: [],
   session_worktree_restore_v1: [],
   session_worktree_branch_v1: [],
   session_worktree_handoff_v1: [],
   session_move_v1: [],
+  session_move_worktree_v1: [],
+  workspace_session_bundle_export_v1: [],
+  workspace_session_bundle_export_files_v1: [],
+  workspace_session_import_v1: [],
+  workspace_session_import_files_v1: [],
   workspace_qualified_acp: [],
   client_mcp_over_ws: [],
   cdp_tunnel_over_ws: [],
@@ -241,4 +270,25 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   realtime_voice_web: [],
   web_terminal: ['terminal'],
   session_search_stream: [],
+  session_automatic_memory_opt_out: [],
+  session_external_records: [],
+  scheduled_task_webhooks: [],
 };
+
+/**
+ * Lossless transcript compaction for sessions whose history exceeds the
+ * daemon's indexing ceiling (`413 transcript_too_large`). Forward-declared here
+ * because the tag is not yet in the SDK `SERVE_CAPABILITY_REGISTRY` at this
+ * baseline; the exhaustive map above gains its `[]` entry when the backend
+ * registry lands. It gates an action, not a chat region, so no region flips.
+ */
+export const SESSION_TRANSCRIPT_COMPACT_FEATURE = 'session_transcript_compact';
+
+export function supportsSessionTranscriptCompact(
+  capabilities: { features?: readonly string[] } | undefined,
+): boolean {
+  return (
+    capabilities?.features?.includes(SESSION_TRANSCRIPT_COMPACT_FEATURE) ===
+    true
+  );
+}
