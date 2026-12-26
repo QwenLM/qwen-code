@@ -277,6 +277,36 @@ export function restoreManagedDraftTags(
   }
 }
 
+function fileTagNames(tag: WebShellComposerTag): string[] {
+  const names = new Set<string>();
+  const metadata = tag.metadata;
+  if (metadata && typeof metadata === 'object') {
+    const managed = (metadata as Record<string, unknown>)['managedFile'];
+    if (managed && typeof managed === 'object') {
+      const name = (managed as Record<string, unknown>)['name'];
+      if (typeof name === 'string' && name) names.add(name);
+    }
+  }
+  for (const raw of [tag.value, tag.serialized]) {
+    if (!raw) continue;
+    const path = raw.startsWith('@') ? raw.slice(1) : raw;
+    const base = path.split(/[\\/]/).pop();
+    if (base) names.add(base);
+  }
+  return [...names];
+}
+
+function isTagSnapshotName(
+  name: string,
+  candidates: readonly string[],
+): boolean {
+  return candidates.some(
+    (base) =>
+      name === base ||
+      (name.startsWith('reference-') && name.endsWith(base.slice(-100))),
+  );
+}
+
 export function restoreManagedAttachments(
   editor: EditorHandle | null,
   input?: readonly ManagedInputBlock[],
@@ -303,19 +333,30 @@ export function restoreManagedAttachments(
           block.type === 'input_file',
       )
     : [];
-  const hasFileTag =
-    directFileCount === undefined &&
-    Boolean(
-      editor &&
-        [
-          ...(editor.getTags?.() ?? []),
-          ...(editor.getInlineTags?.() ?? []),
-        ].some((tag) => tag.kind === 'file'),
-    );
-  const directFiles = hasFileTag
-    ? []
-    : directFileCount === undefined
-      ? fileBlocks
+  const fileTags = new Map<string, WebShellComposerTag>();
+  if (directFileCount === undefined && editor) {
+    for (const tag of [
+      ...(editor.getTags?.() ?? []),
+      ...(editor.getInlineTags?.() ?? []),
+    ]) {
+      if (tag.kind === 'file') fileTags.set(tag.id, tag);
+    }
+  }
+  const tagFileIndices = new Set<number>();
+  for (const tag of fileTags.values()) {
+    const names = fileTagNames(tag);
+    if (names.length === 0) continue;
+    for (let index = fileBlocks.length - 1; index >= 0; index--) {
+      if (tagFileIndices.has(index)) continue;
+      if (isTagSnapshotName(fileBlocks[index]!.name, names)) {
+        tagFileIndices.add(index);
+        break;
+      }
+    }
+  }
+  const directFiles =
+    directFileCount === undefined
+      ? fileBlocks.filter((_, index) => !tagFileIndices.has(index))
       : fileBlocks.slice(0, Math.max(0, directFileCount));
   const files = directFiles.map((block) => ({
     name: block.name,

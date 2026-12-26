@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRef, forwardRef, useImperativeHandle } from 'react';
 import { useReplyQuoteMessageListBridge } from '../components/reply-quote-bridge.js';
@@ -104,7 +103,6 @@ describe('ChatSurface reply-quote wiring', () => {
     captured.scrollToBottom.mockReset();
     captured.addReplyQuote.mockReset();
   });
-
   afterEach(() => {
     cleanupReact();
   });
@@ -119,7 +117,6 @@ describe('ChatSurface reply-quote wiring', () => {
       suffix: ' here',
       recordId: 'rec-5',
     })!;
-
     mountReact(
       <ChatSurface
         controller={fakeController()}
@@ -128,17 +125,14 @@ describe('ChatSurface reply-quote wiring', () => {
         composerProps={{ onImageIngestionNotice: onNotice }}
       />,
     );
-
     expect(transcriptRef.current?.scrollToMessage).toBe(
       captured.scrollToMessage,
     );
     expect(composerRef.current?.addReplyQuote).toBe(captured.addReplyQuote);
-
     const onQuoteReply = transcriptQuote();
     expect(onQuoteReply).toBeTypeOf('function');
     onQuoteReply!(quote);
     expect(captured.addReplyQuote).toHaveBeenCalledWith(quote);
-
     const onLocateFromEditor = editorLocate();
     expect(onLocateFromEditor).toBeTypeOf('function');
     onLocateFromEditor!(quote);
@@ -149,7 +143,6 @@ describe('ChatSurface reply-quote wiring', () => {
       ['rec-5'],
     );
     expect(onNotice).not.toHaveBeenCalled();
-
     // Missing source message degrades gracefully with warning notice and no throw.
     captured.scrollToMessage.mockReturnValueOnce(false);
     const onLocateFromTranscript = transcriptLocate();
@@ -169,9 +162,7 @@ describe('ChatSurface reply-quote wiring', () => {
       />,
     );
     expect(captured.transcript?.onQuoteReply).toBeUndefined();
-
     cleanupReact();
-
     mountReact(<ChatSurface controller={fakeController()} onError={onError} />);
     const noticeHandler = captured.editor?.onImageIngestionNotice as
       | ((tone: 'warning' | 'error', message: string) => void)
@@ -184,7 +175,6 @@ describe('ChatSurface reply-quote wiring', () => {
     const customScroll = vi.fn(() => true);
     let bridgedQuoteFn: ((q: ReplyQuote) => void) | undefined;
     const quote = replyQuote('assistant-custom', 'Bridged excerpt');
-
     function CustomMessageListConsumer() {
       const { effectiveOnQuoteReply } = useReplyQuoteMessageListBridge(
         undefined,
@@ -194,18 +184,15 @@ describe('ChatSurface reply-quote wiring', () => {
       bridgedQuoteFn = effectiveOnQuoteReply;
       return <div data-testid="custom-transcript" />;
     }
-
     mountReact(
       <ChatSurface
         controller={fakeController()}
         transcriptContent={<CustomMessageListConsumer />}
       />,
     );
-
     expect(bridgedQuoteFn).toBeTypeOf('function');
     bridgedQuoteFn!(quote);
     expect(captured.addReplyQuote).toHaveBeenCalledWith(quote);
-
     const onLocateFromEditor = editorLocate();
     expect(onLocateFromEditor).toBeTypeOf('function');
     onLocateFromEditor!(quote);
@@ -215,7 +202,6 @@ describe('ChatSurface reply-quote wiring', () => {
       buildReplyQuoteSearchMatch(quote),
       undefined,
     );
-
     const outerScroll = vi.fn(() => true);
     cleanupReact();
     mountReact(

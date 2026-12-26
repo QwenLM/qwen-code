@@ -41,6 +41,14 @@ it('does not guess between duplicate legacy inline tag candidates', () => {
 it('rejects legacy inline tags embedded in a longer token', () => {
   const longer = { ...tag, id: 'f', serialized: '@src/app.ts' };
   expect(
-    planInlineTagRestore('@src/app.tsx explain', [], [longer], serialize),
-  ).toEqual([]);
+    [
+      '@src/app.tsx explain',
+      'see@src/app.ts',
+      '@src/app.ts文件',
+      '文件@src/app.ts',
+      '@src/app.ts%20',
+      '@src/app.ts~',
+      '@src/app.ts+',
+    ].map((text) => planInlineTagRestore(text, [], [longer], serialize)),
+  ).toEqual(Array(7).fill([]));
 });

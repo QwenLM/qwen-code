@@ -168,15 +168,21 @@ describe('Managed composer input snapshots', () => {
   });
   it('skips legacy tag-derived files while file tags exist', () => {
     const editor = createEditor({
-      getTags: vi.fn(() => [{ id: 'f', kind: 'file' as const }]),
-      getInlineTags: vi.fn(() => []),
+      getTags: vi.fn(() => [{ id: 'f', kind: 'file' as const, value: 'a' }]),
+      getInlineTags: vi.fn(() => [
+        { id: 'i', kind: 'file' as const, value: 'c' },
+      ]),
       getFiles: vi.fn(() => []),
       getImages: vi.fn(() => []),
     });
     restoreManagedAttachments(editor, [
+      { type: 'input_file', name: 'd', mime_type: 'text/plain', text: 'd' },
       { type: 'input_file', name: 'a', mime_type: 'text/plain', text: 'a' },
+      { type: 'input_file', name: 'c', mime_type: 'text/plain', text: 'c' },
     ]);
-    expect(editor.restoreFiles).not.toHaveBeenCalled();
+    expect(editor.restoreFiles).toHaveBeenCalledWith([
+      { name: 'd', media_type: 'text/plain', text: 'd' },
+    ]);
   });
   it('restores missing quote chips without replacing an intact managed draft', () => {
     const quote = replyQuote(

@@ -57,7 +57,7 @@ export function planInlineTagRestore(
     const second = text.indexOf(serialized, from + serialized.length);
     if (second >= 0) continue;
     const to = from + serialized.length;
-    const boundary = /[A-Za-z0-9_.\-/@#]/u;
+    const boundary = /[\p{L}\p{N}\p{M}_.\-/@#%~+:\\]/u;
     if (
       (from > 0 && boundary.test(text[from - 1]!)) ||
       (to < text.length && boundary.test(text[to]!))
