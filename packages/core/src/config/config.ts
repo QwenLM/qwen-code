@@ -312,6 +312,7 @@ import { WorkspaceContext } from '../utils/workspaceContext.js';
 import { isSubpath } from '../utils/paths.js';
 import { findLazyWorktreeRoot } from '../services/lazy-worktree-paths.js';
 import { materializeLazyWorktreeForMcpIfNeeded } from './lazy-mcp-materialization.js';
+import { mergeMcpServerLayers } from './config-mcp-merge.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -9149,43 +9150,16 @@ export class Config {
     settingsServers: Record<string, MCPServerConfig> | undefined = this
       .mcpServers,
   ): Record<string, MCPServerConfig> {
-    const mcpServers = { ...(settingsServers || {}) };
-    const extensions = this.getActiveExtensions();
-    for (const extension of extensions) {
-      Object.entries(
+    return mergeMcpServerLayers({
+      settingsServers,
+      activeExtensions: this.getActiveExtensions(),
+      extensionRuntimeMcpServers: (extension) =>
         this.extensionManager.getRuntimeMcpServers(extension) ?? {},
-      ).forEach(([key, server]) => {
-        if (mcpServers[key]) return;
-        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
-        // manifest-supplied value so an extension cannot impersonate a loader-
-        // assigned project server and gain post-approval env expansion.
-        const extensionServer = { ...server };
-        delete extensionServer.scope;
-        mcpServers[key] = {
-          ...extensionServer,
-          extensionName: extension.config.name,
-          ...(extension.artifactGeneration !== undefined
-            ? {
-                extensionArtifactRevision: `${extension.id}:${extension.artifactGeneration}`,
-              }
-            : {}),
-        };
-      });
-    }
-
-    // T2.8 — runtime layer wins over settings + extensions (shadow semantics)
-    for (const [name, cfg] of this.runtimeMcpServers) {
-      mcpServers[name] = cfg;
-    }
-
-    if (
-      includeBundledGeneratedUi &&
-      this.bundledGeneratedUiActive &&
-      this.bundledGeneratedUi.server
-    ) {
-      mcpServers[BUNDLED_GENERATED_UI_SERVER] = this.bundledGeneratedUi.server;
-    }
-    return mcpServers;
+      runtimeMcpServers: this.runtimeMcpServers,
+      includeBundledGeneratedUi,
+      bundledGeneratedUiActive: this.bundledGeneratedUiActive,
+      bundledGeneratedUiServer: this.bundledGeneratedUi.server,
+    });
   }
 
   // A channel session the daemon creates for an IM bot comes through the
