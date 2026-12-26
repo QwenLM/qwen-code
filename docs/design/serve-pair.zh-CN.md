@@ -26,7 +26,7 @@ node scripts/startup-benchmark/serve-pair.mjs
 
 运行 `node scripts/startup-benchmark/serve-pair.mjs --post-cds`，仅为 Managed 样本追加 `cds`。就绪计时和 5 秒快照不变。延长冷启动观察可能改变暖启动继承的磁盘状态，两种测法不可混合统计。
 
-- 冷启动：额外等待最多 60 秒，检查服务缓存中与解包目录 `app/` 同级的非空 `application.jsa`。在全新状态下，启动器只在训练成功退出后发布它。确认进程树中已无训练进程后，记录 `training: completed`、`afterReadyMs`、`rssMiB` 和 `processes`，再探活。这是第二张快照，不是稳态。`timeout` 或 `unknown` 时不提供第二次测量值。
+- 冷启动：额外等待最多 60 秒，检查服务缓存中与解包目录 `app/` 同级的非空 `application.jsa`。在全新状态下，启动器只在训练成功退出后发布它。确认进程树中已无训练进程后，记录 `archivePresent: true`、`training: completed`、`afterReadyMs`、`rssMiB` 和 `processes`，再探活。这是第二张快照，不是稳态。`timeout` 返回 `training: timeout` 与观测到的 `archivePresent`（`true` 或 `false`）；`unknown` 返回 `archivePresent: null`。两者都不提供第二次测量值。
 - 暖启动：分开报告观测时的 `archivePresent` 和 `hit`。只有服务 JVM 的 `/proc/<pid>/smaps` 中该归档精确路径的 `archiveRssKiB` 为正才算命中。零表示未观察到驻留，不说明原因。启动参数和缓存元数据均不能证明命中。证据缺失（包括无法唯一识别服务或无法读取映射）时，未知值为 `null`。不等待暖启动重新训练。
 
 ## 隔离与验收
