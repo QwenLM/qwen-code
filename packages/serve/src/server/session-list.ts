@@ -2611,7 +2611,7 @@ async function listAllPersistedSummaries(
     workspaceCwd,
     archiveState,
   };
-  const { harnessStamp } = await prepareHarnessListLookup(
+  const harnessStamp = await prepareHarnessListLookup(
     persistedSessionListCache,
     scope,
     sessionService.getHarnessProjectDir(),

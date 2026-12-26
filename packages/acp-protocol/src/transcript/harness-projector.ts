@@ -692,9 +692,11 @@ export function projectHarnessTranscript(
               ...(typeof compactMeta?.['postTokens'] === 'number'
                 ? { newTokenCount: compactMeta['postTokens'] }
                 : {}),
-              compressionStatus: 'compressed',
+              compressionStatus: 1,
               triggerReason:
-                compactMeta?.['trigger'] === 'manual' ? 'manual' : 'auto',
+                compactMeta?.['trigger'] === 'manual'
+                  ? 'manual'
+                  : 'token_limit',
             },
             compressedHistory,
           },

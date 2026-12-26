@@ -860,8 +860,8 @@ describe('projectHarnessTranscript', () => {
       info: {
         originalTokenCount: 4000,
         newTokenCount: 600,
-        compressionStatus: 'compressed',
-        triggerReason: 'auto',
+        compressionStatus: 1,
+        triggerReason: 'token_limit',
       },
       compressedHistory: [
         {

@@ -142,24 +142,19 @@ export async function prepareHarnessListLookup(
   scope: PersistedSessionListScope,
   harnessDir: string,
   signal?: AbortSignal,
-): Promise<{
-  readonly hasHarnessSessions: boolean;
-  readonly harnessStamp: string | undefined;
-}> {
+): Promise<string | undefined> {
   if (scope.archiveState !== 'active') {
-    return { hasHarnessSessions: false, harnessStamp: undefined };
+    return undefined;
   }
   const scopeKey = harnessStampScopeKey(scope);
   const harnessStamp = await readHarnessProjectDirStamp(harnessDir, signal);
   signal?.throwIfAborted();
-  const hasHarnessSessions =
-    harnessStamp !== 'missing' && harnessStamp !== 'empty';
   const prevStamp = harnessDirStampByScope.get(scopeKey);
   if (prevStamp !== undefined && prevStamp !== harnessStamp) {
     harnessDirStampByScope.delete(scopeKey);
     cache.invalidate(scope);
   }
-  return { hasHarnessSessions, harnessStamp };
+  return harnessStamp;
 }
 
 export function commitHarnessSnapshotStamp(
