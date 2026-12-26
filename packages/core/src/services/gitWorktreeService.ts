@@ -23,6 +23,7 @@ import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
+import { runGitWithFilterNeutralization } from '../utils/git-safe-exec.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
@@ -859,14 +860,16 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runGitCapture(worktreePath, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '--untracked-files=normal',
-      '--ignored=matching',
-    ]);
+    const { stdout, stderr } = await runGitWithFilterNeutralization(
+      worktreePath,
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--ignored=matching',
+      ],
+    );
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -1011,10 +1014,9 @@ async function hasNonCarriedWork(
     // predicate's ignored geometry, so nested ignored disposable output
     // (`packages/app/node_modules/`) is waived here exactly as capture
     // excludes it.
-    const { stdout, stderr } = await runGitCapture(
+    const { stdout, stderr } = await runGitWithFilterNeutralization(
       worktreePath,
       [
-        ...NO_EXEC_CONFIG,
         '--no-optional-locks',
         'status',
         '--porcelain',
@@ -1022,8 +1024,7 @@ async function hasNonCarriedWork(
         '--ignored=matching',
         '-z',
       ],
-      undefined,
-      64 * 1024 * 1024,
+      { maxBuffer: 64 * 1024 * 1024 },
     );
     if (stderr.trim().length > 0) {
       debugLogger.debug(

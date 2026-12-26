@@ -23,6 +23,10 @@ describe('lazy materialization path trust', () => {
     );
     expect(isLazyMaterializationPathTrusted(config, '/trusted')).toBe(true);
     expect(isLazyMaterializationPathTrusted(config, '/untrusted')).toBe(false);
+
+    const derived = Object.create(config) as Config;
+    expect(isLazyMaterializationPathTrusted(derived, '/trusted')).toBe(true);
+    expect(isLazyMaterializationPathTrusted(derived, '/untrusted')).toBe(false);
   });
 
   it('installs the checker only when folder trust is enabled', () => {

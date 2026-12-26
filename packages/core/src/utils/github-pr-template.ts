@@ -142,19 +142,23 @@ export async function readGitHubPullRequestTemplate(
         if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) {
           continue;
         }
-        const blob = await runGit(
-          realRoot,
-          [...NO_EXEC_CONFIG, 'show', `HEAD:${candidate}`],
-          undefined,
-          GITHUB_PR_TEMPLATE_MAX_BYTES * 1024,
-        );
+        let blob: string;
+        try {
+          blob = await runGit(
+            realRoot,
+            [...NO_EXEC_CONFIG, 'show', `HEAD:${candidate}`],
+            undefined,
+            GITHUB_PR_TEMPLATE_MAX_BYTES,
+          );
+        } catch (error) {
+          const partial = (error as { stdout?: unknown }).stdout;
+          if (typeof partial !== 'string') throw error;
+          blob = partial;
+        }
         const raw = Buffer.from(blob, 'utf8');
-        const slice =
-          raw.length > GITHUB_PR_TEMPLATE_MAX_BYTES
-            ? trimIncompleteUtf8Tail(
-                raw.subarray(0, GITHUB_PR_TEMPLATE_MAX_BYTES),
-              )
-            : raw;
+        const slice = trimIncompleteUtf8Tail(
+          raw.subarray(0, GITHUB_PR_TEMPLATE_MAX_BYTES),
+        );
         const text = slice.toString('utf8');
         if (text.trim().length > 0) return text.trimEnd();
       } catch {

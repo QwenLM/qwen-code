@@ -21,6 +21,11 @@ import {
   readFirstLineNoFollow,
 } from '../utils/gitUtils.js';
 import {
+  getFilterNeutralizationEnv,
+  noHooksConfig,
+  runGitWithFilterNeutralization,
+} from '../utils/git-safe-exec.js';
+import {
   DEFAULT_CONTEXT_FILENAME,
   AGENT_CONTEXT_FILENAME,
   LOCAL_CONTEXT_FILENAME,
@@ -49,54 +54,24 @@ function startupFile(name: string) {
   );
 }
 
-async function noFilterConfig(cwd: string): Promise<string[]> {
-  let listing = '';
-  try {
-    listing = await rawRunGit(cwd, [
-      'config',
-      '--null',
-      '--name-only',
-      '--get-regexp',
-      '^filter\\.',
-    ]);
-  } catch {
-    return [];
-  }
-  const drivers = new Set<string>();
-  for (const key of listing.split('\0')) {
-    const match = /^filter\.(.+)\.(?:smudge|clean|process|required)$/i.exec(
-      key,
-    );
-    if (match) drivers.add(match[1]!);
-  }
-  return [...drivers].flatMap((driver) => [
-    '-c',
-    `filter.${driver}.smudge=`,
-    '-c',
-    `filter.${driver}.clean=`,
-    '-c',
-    `filter.${driver}.process=`,
-    '-c',
-    `filter.${driver}.required=false`,
-  ]);
-}
-
 async function runGit(
   cwd: string,
   args: string[],
   env?: Readonly<Record<string, string | undefined>>,
   maxBuffer?: number,
 ): Promise<string> {
-  const filterConfig =
-    args[0] === 'checkout-index' || args[0] === 'diff' || args[0] === 'status'
-      ? await noFilterConfig(cwd)
-      : [];
-  return rawRunGit(
-    cwd,
-    [...NO_EXEC_CONFIG, ...filterConfig, ...args],
-    env,
-    maxBuffer,
-  );
+  if (
+    args[0] === 'checkout-index' ||
+    args[0] === 'diff' ||
+    args[0] === 'status'
+  ) {
+    const { stdout } = await runGitWithFilterNeutralization(cwd, args, {
+      env,
+      maxBuffer,
+    });
+    return stdout;
+  }
+  return rawRunGit(cwd, [...NO_EXEC_CONFIG, ...args], env, maxBuffer);
 }
 
 function ordinaryAttributes(text: string) {
@@ -310,13 +285,13 @@ export async function planLazyCheckout(
 }
 
 async function gitPaths(cwd: string, args: string[], files: string[]) {
-  const filterConfig = await noFilterConfig(cwd);
+  const filterEnv = await getFilterNeutralizationEnv(cwd);
   const command = promisify(execFile)(
     'git',
-    [...NO_EXEC_CONFIG, ...filterConfig, ...args, '-z', '--stdin'],
+    [...NO_EXEC_CONFIG, ...noHooksConfig(cwd), ...args, '-z', '--stdin'],
     {
       cwd,
-      env: gitEnv(),
+      env: { ...gitEnv(), ...filterEnv },
       timeout: 120000,
     },
   );

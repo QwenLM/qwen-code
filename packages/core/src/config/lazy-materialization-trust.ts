@@ -29,10 +29,22 @@ export function configureLazyMaterializationPathTrust(
   );
 }
 
+function findPathTrustCheck(
+  config: Config,
+): ((candidate: string) => boolean) | undefined {
+  let current: object | null = config;
+  while (current) {
+    const check = pathTrustChecks.get(current as Config);
+    if (check) return check;
+    current = Object.getPrototypeOf(current);
+  }
+  return undefined;
+}
+
 export function isLazyMaterializationPathTrusted(
   config: Config,
   candidate: string,
 ): boolean {
-  const check = pathTrustChecks.get(config);
+  const check = findPathTrustCheck(config);
   return check ? check(candidate) === true : true;
 }
