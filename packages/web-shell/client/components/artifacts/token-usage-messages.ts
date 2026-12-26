@@ -391,9 +391,9 @@ export const TOKEN_USAGE_MESSAGES_JA: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.tokenUnit': 'tok',
   'tokenUsage.bar.cacheHit': (v) => `キャッシュ ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
-    `合計 ${v?.total ?? 0} · 入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}） · 出力 ${v?.output ?? 0}`,
+    `合計 ${v?.total ?? 0} · 入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}) · 出力 ${v?.output ?? 0}`,
   'tokenUsage.bar.detailBreakdown': (v) =>
-    `入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}） · 出力 ${v?.output ?? 0}`,
+    `入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}) · 出力 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'メインリクエスト' : 'メインリクエスト'} (TTFT を含む): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>

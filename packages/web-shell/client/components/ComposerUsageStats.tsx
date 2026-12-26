@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
+  formatOutputSpeedHeadline,
   formatOutputSpeedSource,
   formatOutputSpeedTooltip,
   formatSpeed,
@@ -223,13 +224,9 @@ export function ComposerUsageStats({
 
   const speedLabel =
     formatOutputSpeedTooltip(speedReading, formatSpeed, t) ??
-    (speedText &&
-      t(
-        speedReading?.legacy
-          ? 'tokenUsage.bar.speedSessionAvgGeneration'
-          : 'tokenUsage.bar.speedSessionAvg',
-        { speed: speedText },
-      ));
+    (speedText
+      ? formatOutputSpeedHeadline(speedReading, speedText, t)
+      : undefined);
   const reading = [turnsText, tokensText, cacheText, speedText]
     .filter(Boolean)
     .join(' · ');
