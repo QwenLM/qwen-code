@@ -110,6 +110,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'التفضيلات غير متاحة أو قديمة. أعد التحميل والمعاينة.',
       '利用できないか期限切れです。再読み込みして再度プレビューしてください。',
     ],
+    knowledgeUnsupported: [
+      'This daemon cannot save preferences. Update the daemon and reload.',
+      '当前 Daemon 不支持保存偏好，请升级后重新加载。',
+      '目前 Daemon 不支援儲存偏好，請升級後重新載入。',
+      'Эта версия Daemon не поддерживает сохранение предпочтений. Обновите Daemon и перезагрузите.',
+      'إصدار Daemon هذا لا يدعم حفظ التفضيلات. حدّث Daemon وأعد التحميل.',
+      'この Daemon は希望の保存に対応していません。Daemon を更新して再読み込みしてください。',
+    ],
     knowledgeReload: [
       'Reload preferences',
       '重新加载偏好',

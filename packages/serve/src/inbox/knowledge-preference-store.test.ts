@@ -67,6 +67,7 @@ it('persists only scoped choices, checks access before IO and survives revoke an
     expect(store.listForWorkspace('a')).toEqual([]);
     allowed = true;
     expect(() => open().list('a')).toThrow();
+    expect(() => store.listForWorkspace('a')).toThrow();
     expect(() => open().save('a', [item], revision)).toThrow();
     expect(readFileSync(file, 'utf8')).toBe(broken);
     allowed = false;

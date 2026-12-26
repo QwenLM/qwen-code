@@ -21,9 +21,6 @@ const signals = [
   'failingCi',
   'changesRequested',
   'unresolvedThreads',
-  'behind',
-  'mergeReady',
-  'merged',
 ] as const;
 const row = 'flex min-w-0 flex-wrap items-center gap-2';
 
@@ -50,6 +47,11 @@ export function InboxKnowledgePanel({
     'busy' | 'ready' | 'previewing' | 'error'
   >('busy');
   const controller = useRef<AbortController | null>(null);
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (revoke) confirmRef.current?.focus();
+  }, [revoke]);
 
   function reset() {
     controller.current?.abort();
@@ -63,6 +65,7 @@ export function InboxKnowledgePanel({
       action?:
         | DaemonInboxKnowledgePreviewRequest
         | ((signal: AbortSignal) => Promise<unknown>),
+      clearDraft = false,
     ) => {
       reset();
       const request = new AbortController();
@@ -78,7 +81,7 @@ export function InboxKnowledgePanel({
           if (action) {
             await action(signal);
             if (signal.aborted) return;
-            setText('');
+            if (clearDraft) setText('');
           }
           const result = await learning.listInboxKnowledge(
             { workspaceId },
@@ -90,7 +93,6 @@ export function InboxKnowledgePanel({
       } catch {
         if (signal.aborted) return;
         setList(undefined);
-        setText('');
         setStatus('error');
       }
     },
@@ -190,40 +192,44 @@ export function InboxKnowledgePanel({
       </div>
       {busy && <p role="status">{label('knowledgeBusy')}</p>}
       {preview && (
-        <div role="status" className="space-y-2 rounded-md bg-muted p-2">
+        <div className="space-y-2 rounded-md bg-muted p-2">
           {blocked ? (
-            label('knowledgeReview')
+            <p role="status">{label('knowledgeReview')}</p>
           ) : (
             <>
-              <p>
-                {workspaceId} · {signalLabel(prSignal)}
-              </p>
-              {preview.drafts.map(
-                (draft) =>
-                  draft.routine &&
-                  draft.preference && (
-                    <p key={draft.routine}>
-                      {describe(draft.routine, draft.preference)}
-                    </p>
-                  ),
-              )}
+              <div role="status">
+                <p>
+                  {workspaceId} · {signalLabel(prSignal)}
+                </p>
+                {preview.drafts.map(
+                  (draft) =>
+                    draft.routine &&
+                    draft.preference && (
+                      <p key={draft.routine}>
+                        {describe(draft.routine, draft.preference)}
+                      </p>
+                    ),
+                )}
+              </div>
               {token ? (
                 <Button
                   type="button"
                   size="sm"
                   onClick={() =>
-                    void run((signal) =>
-                      learning.saveInboxKnowledge(
-                        { preview: input, token, confirmed: true },
-                        signal,
-                      ),
+                    void run(
+                      (signal) =>
+                        learning.saveInboxKnowledge(
+                          { preview: input, token, confirmed: true },
+                          signal,
+                        ),
+                      true,
                     )
                   }
                 >
                   {label('knowledgeSave')}
                 </Button>
               ) : (
-                label('knowledgeUnavailable')
+                <p role="status">{label('knowledgeUnsupported')}</p>
               )}
             </>
           )}
@@ -245,6 +251,8 @@ export function InboxKnowledgePanel({
                 type="button"
                 size="sm"
                 variant="destructive"
+                ref={confirmRef}
+                aria-label={`${label('knowledgeConfirm')}: ${signalLabel(item.prSignal)} · ${describe(item.routine, item.preference)}`}
                 onClick={() =>
                   void run((signal) =>
                     learning.revokeInboxKnowledge(
@@ -256,7 +264,13 @@ export function InboxKnowledgePanel({
               >
                 {label('knowledgeConfirm')}
               </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={reset}>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label={`${label('cancelEdit')}: ${signalLabel(item.prSignal)} · ${describe(item.routine, item.preference)}`}
+                onClick={reset}
+              >
                 {label('cancelEdit')}
               </Button>
             </>
@@ -265,6 +279,7 @@ export function InboxKnowledgePanel({
               type="button"
               size="sm"
               variant="outline"
+              aria-label={`${label('knowledgeRevoke')}: ${signalLabel(item.prSignal)} · ${describe(item.routine, item.preference)}`}
               disabled={busy}
               onClick={() => {
                 reset();

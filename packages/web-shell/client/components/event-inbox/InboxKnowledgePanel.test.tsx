@@ -107,7 +107,7 @@ it('isolates an older daemon and does not expose errors or fall back to manageme
 });
 
 it.each([
-  ['no token', { drafts: [draft] }, 'Preferences unavailable'],
+  ['no token', { drafts: [draft] }, 'cannot save preferences'],
   [
     'ambiguous',
     {
@@ -148,6 +148,63 @@ it.each([
   await screen.findByText(new RegExp(message));
   expect(screen.queryByText('Confirm save')).toBeNull();
   expect(learning.saveInboxKnowledge).not.toHaveBeenCalled();
+});
+
+it('keeps drafts through failures and reload, clearing them only after save', async () => {
+  const { learning } = await setup();
+  learning.previewInboxKnowledge.mockRejectedValueOnce(new Error('offline'));
+  choose('alpha');
+  await input();
+  change('维护用 Flash');
+  preview();
+  await screen.findByText('Reload preferences');
+  fireEvent.click(screen.getByText('Reload preferences'));
+  expect(((await input()) as HTMLInputElement).value).toBe('维护用 Flash');
+  learning.saveInboxKnowledge.mockResolvedValueOnce({ saved: true });
+  preview();
+  await screen.findByText('Confirm save');
+  fireEvent.click(screen.getByText('Confirm save'));
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText('PR model preferences') as HTMLInputElement).value,
+    ).toBe(''),
+  );
+  expect(learning.saveInboxKnowledge).toHaveBeenCalledWith(
+    {
+      preview: {
+        workspaceId: 'alpha',
+        eventKind: 'pr_attention',
+        source: 'user_preference',
+        text: '维护用 Flash',
+      },
+      token,
+      confirmed: true,
+    },
+    expect.anything(),
+  );
+});
+
+it('keeps an unsaved draft while revoking, distinguishes items and focuses confirmation', async () => {
+  const { learning } = await setup();
+  learning.listInboxKnowledge.mockResolvedValueOnce({
+    revision: 'r1',
+    items: [item, { ...item, prSignal: 'conflict' }],
+  });
+  choose('alpha');
+  await input();
+  change('draft text');
+  const revokes = await screen.findAllByRole('button', { name: /^Revoke:/ });
+  expect(revokes).toHaveLength(2);
+  expect(
+    new Set(revokes.map((button) => button.getAttribute('aria-label'))).size,
+  ).toBe(2);
+  fireEvent.click(revokes[0]!);
+  const confirm = await screen.findByRole('button', {
+    name: /^Confirm revocation:/,
+  });
+  expect(document.activeElement).toBe(confirm);
+  fireEvent.click(screen.getByText('Cancel'));
+  expect(((await input()) as HTMLInputElement).value).toBe('draft text');
 });
 
 it('discards late replies even after reverting the text and invalidates on signal changes', async () => {
