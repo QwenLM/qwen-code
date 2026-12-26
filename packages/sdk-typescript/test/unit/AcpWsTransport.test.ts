@@ -281,6 +281,39 @@ describe('AcpWsTransport', () => {
       else Reflect.deleteProperty(globalThis, 'WebSocket');
     });
 
+    it.each(['null', '42', 'true', '"text"', '[]'])(
+      'ignores %s and delivers the next notification on the same socket',
+      async (frame) => {
+        let ready!: () => void;
+        const streamReady = new Promise<void>((resolve) => {
+          ready = resolve;
+        });
+        const events = transport.subscribeEvents('s-1', {
+          onEventStreamReady: ready,
+        });
+        const next = events.next();
+        await streamReady;
+        try {
+          expect.soft(() => emitMessage!(frame)).not.toThrow();
+          emitMessage!(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              method: 'session/update',
+              params: {
+                sessionId: 's-1',
+                update: { sessionUpdate: 'agent_message_chunk' },
+              },
+            }),
+          );
+          await expect(next).resolves.toMatchObject({
+            value: { type: 'agent_message_chunk' },
+          });
+        } finally {
+          await events.return(undefined);
+        }
+      },
+    );
+
     it('unblocks prompt submission on an idle ACP WebSocket subscription', async () => {
       const client = new DaemonClient({ baseUrl: 'http://daemon', transport });
       const session = new DaemonSessionClient({
