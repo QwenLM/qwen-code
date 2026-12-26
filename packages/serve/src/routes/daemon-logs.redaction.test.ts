@@ -1351,6 +1351,24 @@ describe('daemon log redaction escape boundaries', () => {
     );
   });
 
+  it('redacts escaped-colon cookie pre-pass and same-line second-header guards', () => {
+    expect(
+      redactDaemonLogText(
+        String.raw`headers="Cookie\u003a a=\"v\"; session=escapedColonPrePassSecret" status=200`,
+      ),
+    ).toBe(String.raw`headers="Cookie\u003a [REDACTED]" status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`Cookie: a=1 cookie\u003a session=\"secondHeaderEscapedQuoteSecret\" status=200`,
+      ),
+    ).toBe(String.raw`Cookie: [REDACTED] cookie\u003a [REDACTED] status=200`);
+    expect(
+      redactDaemonLogText(
+        String.raw`headers="Cookie: [REDACTED]xcookie\u003asession=quotedSecondHeaderSecret" status=200`,
+      ),
+    ).toBe('headers="Cookie: [REDACTED]" status=200');
+  });
+
   it('preserves diagnostic values in util.inspect object dumps', () => {
     const output = redactDaemonLogText(
       `aborted { authorization: 'Bearer abc123', reason: 'timeout' }`,
