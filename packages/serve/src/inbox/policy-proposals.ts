@@ -26,7 +26,6 @@ import {
 } from './agent-settings.js';
 import {
   InboxEpisodeError,
-  MAX_INBOX_EPISODE_PAGE_LIMIT,
   inboxEpisodeHumanActionSchema,
   type InboxEpisode,
   type InboxEpisodeHumanAction,
@@ -100,13 +99,13 @@ export {
   type InboxProposalKind,
 } from './policy-proposal-rules.js';
 import {
+  collapseInboxOutcomeEpisodes,
   MAX_INBOX_REPLAY_SAMPLES,
   replayInboxPolicies,
   type InboxReplayReport,
 } from './policy-replay.js';
 const DAY_MS = 86_400_000;
 const MAX_PROPOSAL_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_EPISODE_PAGES = 200;
 const CORRECTION_ACTIONS = new Set<InboxEpisodeHumanAction>([
   'reject',
   'redirect',
@@ -393,7 +392,8 @@ function collectWorkspaceCandidates(
   narrowedHistory: readonly NarrowedPolicyHistoryEntry[] = [],
   lockedTightenIds: ReadonlySet<string> = new Set(),
 ) {
-  const groups = groupEpisodes(episodes);
+  const learningEpisodes = collapseInboxOutcomeEpisodes(episodes);
+  const groups = groupEpisodes(learningEpisodes);
   const enabledPolicies = settings.policies
     .filter((p) => p.enabled && p.workspaceIds.includes(ws))
     .sort((a, b) => cmp(a.id, b.id));
@@ -459,7 +459,7 @@ function collectWorkspaceCandidates(
             settings,
             plannedSettings,
             isWorkspaceVisible,
-            episodes,
+            learningEpisodes,
           );
           const pushed = push(tightenDraft);
           if (
@@ -510,7 +510,7 @@ function collectWorkspaceCandidates(
         passExistingIds,
         plannedSettings,
         narrowedHistory,
-        episodes,
+        learningEpisodes,
         tightenLocked,
         excludedFps,
       );
@@ -571,7 +571,7 @@ function collectWorkspaceCandidates(
           draft.draftPolicy,
           target,
           undefined,
-          episodes,
+          learningEpisodes,
           { evidenceEpisodeIds: draft.evidenceEpisodeIds },
         )
       ) {
@@ -908,24 +908,11 @@ export function createInboxPolicyProposalService(
     }
   }
   function loadEpisodes(workspaceId: string): InboxEpisode[] {
-    const episodes: InboxEpisode[] = [];
-    let cursor: string | undefined;
-    for (let i = 0; i < MAX_EPISODE_PAGES; i++) {
-      let page: ReturnType<Pick<InboxEpisodeStore, 'list'>['list']>;
-      try {
-        page = deps.episodeStore.list({
-          workspaceId,
-          limit: MAX_INBOX_EPISODE_PAGE_LIMIT,
-          ...(cursor !== undefined ? { cursor } : {}),
-        });
-      } catch (error) {
-        mapDependencyError(error);
-      }
-      episodes.push(...page.items);
-      if (!page.nextCursor) break;
-      cursor = page.nextCursor;
+    try {
+      return deps.episodeStore.list({ workspaceId, limit: 'all' }).items;
+    } catch (error) {
+      mapDependencyError(error);
     }
-    return episodes;
   }
   async function resolveRationale(
     draft: CandidateDraft,
@@ -954,6 +941,7 @@ export function createInboxPolicyProposalService(
     }
   }
   return {
+    hasEntries: () => rows.size > 0,
     policyEvidence,
     reconcile: () => reconcileWithView(readSettings(true)).counts,
     list(filter: unknown = {}, mode?: 'preview'): InboxProposalListResult {
