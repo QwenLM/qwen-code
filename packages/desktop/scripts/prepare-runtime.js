@@ -565,13 +565,16 @@ async function installNodeRuntime(destination, desktopTarget) {
   // Node distributions are immutable, so a cached checksum list stays
   // authoritative. Without the flag the network fetch sequence and results
   // are unchanged: the checksum list is re-fetched and the archive downloads
-  // on miss. Three deliberate, documented differences: a networked run keeps
+  // on miss. Five deliberate, documented differences: a networked run keeps
   // the cached checksum list until the fresh fetch has succeeded (a failed
   // fetch must not cost the offline build its list), it persists the freshly
   // fetched list into the cache — on a cache hit too, replacing a stale
-  // list — to prepare the machine for later offline builds, and a checksum
+  // list — to prepare the machine for later offline builds, a checksum
   // list that does not name this archive aborts before the download instead
-  // of failing afterwards and deleting the cached archive.
+  // of failing afterwards and deleting the cached archive, and a cached
+  // archive that cannot be copied into the staging directory, or read there
+  // for its validation, aborts with its own cause instead of being deleted
+  // and downloaded again — neither failure is a verdict on the archive.
   const offlineMode = process.env.QWEN_DESKTOP_OFFLINE === '1';
   const temporaryRoot = fs.mkdtempSync(
     path.join(os.tmpdir(), 'qwen-desktop-node-'),

@@ -22,6 +22,8 @@ import {
   verifyExtractedRuntime,
 } from './smoke-linux-installers.js';
 import { testOfflineRuntimePreparation } from './test-release-offline.js';
+import { testOfflinePtyTarballs } from './test-release-offline-pty-tarballs.js';
+import { testOfflineSwitch } from './test-release-offline-switch.js';
 
 const packageDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -2640,9 +2642,10 @@ if (stagedReadError || cacheRace) {
   fs.copyFileSync(archivePath, cachedArchivePath);
   fs.writeFileSync(checksumsPath, freshList);
 
-  // The sandboxed-build contract lives in its sibling file; it continues on
-  // this fixture and hands back what the remaining arms need.
-  const { offlineNoCacheDir } = testOfflineRuntimePreparation({
+  // The sandboxed-build contract lives in its sibling files; they continue on
+  // this fixture, hand each other their helpers, and hand back what the
+  // remaining arms need.
+  const offlineFixture = {
     env,
     directory,
     nodePtyPins,
@@ -2658,7 +2661,16 @@ if (stagedReadError || cacheRace) {
     nodeVersion,
     archiveName,
     sourceRoot,
-  });
+  };
+  const { offlineNoCacheDir, helpers: offlineHelpers } =
+    testOfflineRuntimePreparation(offlineFixture);
+  testOfflinePtyTarballs(offlineFixture, offlineHelpers);
+  testOfflineSwitch(offlineFixture, offlineHelpers);
+  assert.deepEqual(
+    offlineHelpers.started,
+    ['pty-tarballs', 'switch'],
+    'both halves of the sandboxed-build contract must run',
+  );
   // The sibling leaves the fixture as it arrived: the remaining arms rely on
   // the pins they were built with, not on a manifest a missing-pin arm wrote.
   assert.deepEqual(
