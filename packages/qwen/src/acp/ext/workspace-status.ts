@@ -9,6 +9,7 @@ import { SERVE_STATUS_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.
 import type { Config } from '@qwen-code/core';
 import { handleWorkspaceExtensionsStatus } from './workspace-extensions-status.js';
 import { handleWorkspaceHooksStatus } from './workspace-hooks-status.js';
+import type { WorkspaceMcpDiscoveryOverride } from './workspace-mcp-control.js';
 import {
   handleWorkspaceMcpResourcesStatus,
   handleWorkspaceMcpStatus,
@@ -28,11 +29,17 @@ export type WorkspaceStatusExtHandler = (
 export interface WorkspaceStatusHost {
   getActiveSessionIds(): readonly string[];
   getSessionConfig(sessionId: string): Config | undefined;
-  listDaemonMcpServers?: () => Promise<DaemonMcpListLike>;
+  listDaemonMcpServers?: (options?: {
+    readonly cwds?: readonly string[];
+  }) => Promise<DaemonMcpListLike>;
   getDaemonMcpServer?: (serverId: string) => Promise<DaemonMcpDetailLike>;
   listDaemonMcpResources?: (
     serverId: string,
   ) => Promise<DaemonMcpResourcesResultLike>;
+  getMcpDiscoveryOverride?: (
+    workspaceCwd: string,
+  ) => WorkspaceMcpDiscoveryOverride | undefined;
+  getExcludedMcpServers?: (workspaceCwd: string) => readonly string[];
   defaultCwd?: () => string;
 }
 
@@ -107,6 +114,8 @@ export function createWorkspaceStatusHandlers(
     listDaemonMcpServers: host.listDaemonMcpServers,
     getDaemonMcpServer: host.getDaemonMcpServer,
     listDaemonMcpResources: host.listDaemonMcpResources,
+    getDiscoveryOverride: host.getMcpDiscoveryOverride,
+    getExcludedServerNames: host.getExcludedMcpServers,
   };
 
   return [
