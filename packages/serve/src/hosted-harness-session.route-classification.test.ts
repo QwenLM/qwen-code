@@ -5,9 +5,11 @@
  */
 
 import {
+  BOOT_ID,
   SESSION_ID,
   app,
   headers,
+  hookPin,
   settleTimeoutMs,
   state,
   store,
@@ -15,18 +17,28 @@ import {
 } from './hosted-harness-session.test-helper.js';
 import {
   fireBody,
+  mockBrokerBroker,
   prewriteAutomationSession,
 } from './hosted-harness-session-wake.test-helper.js';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import type { LocalJsonlManagedSessionJournalHandle } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import {
+  type LocalJsonlManagedSessionJournalHandle,
+  LocalJsonlManagedSessionJournalStore,
+} from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   ManagedSessionAppendUnsettledError,
   ManagedSessionJournalFencedError,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import { sessionCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-command-operations.js';
 import { HostedAutomationSession } from './hosted-automation-session.js';
 import { HostedChannelSession } from './hosted-channel-session.js';
+import { HostedChildAgentSession } from './hosted-child-agent-session.js';
+import { HostedSessionCommandSession } from './hosted-session-command-session.js';
 
 /**
  * Arms a two-step lost-ack journal fault: the first append throws unsettled
@@ -95,6 +107,77 @@ function channelSubmitBody(
       dispatchMode: 'followup',
     },
   };
+}
+
+const CHILD_SESSION_ID = '550e8400-e29b-41d4-a716-446655440001';
+const PARENT_SESSION_ID = '550e8400-e29b-41d4-a716-446655440002';
+
+async function prewriteShellSession(
+  build: (sides: {
+    children: HostedChildAgentSession;
+    commands: HostedSessionCommandSession;
+  }) => Promise<void>,
+): Promise<void> {
+  state.approvalSelections.set(SESSION_ID, { mode: 'yolo', revision: 0 });
+  const key = {
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    sessionId: SESSION_ID,
+  };
+  const resources = LocalManagedSessionResourceStore.create({
+    runtimeBaseDir: state.root,
+    sessionKey: key,
+  });
+  const managed = await openManagedSession({
+    runtimeBaseDir: state.root,
+    transcriptPath: '',
+    sessionId: SESSION_ID,
+    sessionKey: key,
+    cwd: state.root,
+    version: 'hosted-harness/1',
+    workerId: BOOT_ID,
+    activationLeaseDurationMs: 60_000,
+    journalStore: new LocalJsonlManagedSessionJournalStore({
+      runtimeBaseDir: state.root,
+      sessionId: SESSION_ID,
+      transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+    }),
+    resourceStore: resources,
+    create: {
+      definitionRef: await resources.publish(
+        'managed-definition',
+        Buffer.from(
+          JSON.stringify({
+            engine: 'managed',
+            sessionId: SESSION_ID,
+            toolProfile: 'hosted-workspace-shell/1',
+            hookCatalog: hookPin,
+          }),
+        ),
+      ),
+      rootSnapshotRef: await resources.publish(
+        'managed-root',
+        Buffer.from(JSON.stringify({ cwd: state.root })),
+      ),
+      createdBy: 'hosted-harness',
+    },
+  });
+  try {
+    const childStore = {
+      authority: managed.authority,
+      resources: managed.resources,
+    };
+    const children = new HostedChildAgentSession(childStore, key);
+    const commands = new HostedSessionCommandSession(
+      childStore,
+      key,
+      children,
+      { parentSessionId: PARENT_SESSION_ID, parentChildRunId: 'run-1' },
+    );
+    await build({ children, commands });
+  } finally {
+    await managed.close().catch(() => undefined);
+  }
 }
 
 describe('Hosted Harness route store-fault classification', () => {
@@ -227,5 +310,172 @@ describe('Hosted Harness route store-fault classification', () => {
       },
       { timeout: settleTimeoutMs() },
     );
+  });
+
+  it('answers an unsettled or fenced child append with 503 instead of 409', async () => {
+    await prewriteShellSession(async ({ children }) => {
+      await children.admit({
+        childRunId: 'run-1',
+        ownerScopeId: SESSION_ID,
+        rootSessionId: SESSION_ID,
+        completion: 'sent',
+        description: 'audit the diff',
+        prompt: 'review the change',
+        definition: {
+          definitionId: 'hosted-agent/hosted-workspace-shell/1',
+          definitionRevision: 1,
+          definitionDigest: 'a'.repeat(64),
+        },
+        workingDirectory: '.',
+        workspaceMode: 'shared',
+        executionCallId: 'run-1',
+      });
+      await children.dispatchStarted('run-1', {
+        dispatchId: 'dispatch-1',
+        runtime: { runtimeBindingId: 'binding-1', generation: '1' },
+      });
+    });
+    mockBrokerBroker();
+    const server = await app(true);
+    const loaded = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({ managedSessionStore: store() });
+    expect(loaded.status).toBe(200);
+    const clientId = loaded.body.clientId as string;
+    const postChild = (body: Record<string, unknown>) =>
+      headers(
+        supertest(server).post(`/session/${SESSION_ID}/children/operations`),
+      )
+        .set('X-Qwen-Client-Id', clientId)
+        .send({ operationId: randomUUID(), childRunId: 'run-1', ...body });
+
+    const fault = armUnsettledAppendFault();
+    const unsettled = await postChild({
+      kind: 'attach',
+      childSessionId: CHILD_SESSION_ID,
+    });
+    expect(fault.attempts()).toBe(2);
+    expect(unsettled.status).toBe(503);
+    expect(unsettled.body).toMatchObject({ code: 'child_operation_failed' });
+
+    const recovered = await postChild({
+      kind: 'attach',
+      childSessionId: CHILD_SESSION_ID,
+    });
+    expect(recovered.status).toBe(202);
+    expect(fault.settleChecks()).toBe(2);
+
+    const fencedSpy = vi
+      .spyOn(HostedChildAgentSession.prototype, 'settleCompleted')
+      .mockRejectedValueOnce(
+        new ManagedSessionJournalFencedError('journal fenced'),
+      );
+    const fenced = await postChild({
+      kind: 'commit_result',
+      result: 'done',
+      receipt: '{}',
+    });
+    expect(fenced.status).toBe(503);
+    expect(fenced.body).toMatchObject({ code: 'child_operation_failed' });
+    fencedSpy.mockRestore();
+
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`))
+      .set('X-Qwen-Client-Id', clientId)
+      .expect(204);
+  });
+
+  it('answers an unsettled or fenced command append with 503 instead of 400 or 409', async () => {
+    const commandId = sessionCommandId({
+      senderSessionId: SESSION_ID,
+      promptKey: 'prompt-1',
+      callId: 'call-r1-6',
+    });
+    await prewriteShellSession(async ({ commands }) => {
+      await commands.runCommand({
+        commandId,
+        kind: 'board_write',
+        args: {
+          subject: 'pin command route classification',
+          description: 'verify unsettled and fenced answers stay 503',
+        },
+        executionCallId: 'prompt-1:call-r1-6',
+        closing: false,
+      });
+    });
+    mockBrokerBroker();
+    const server = await app(true);
+    const loaded = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/load`),
+    ).send({ managedSessionStore: store() });
+    expect(loaded.status).toBe(200);
+    const clientId = loaded.body.clientId as string;
+    const postCommand = (body: Record<string, unknown>) =>
+      headers(
+        supertest(server).post(`/session/${SESSION_ID}/messages/operations`),
+      )
+        .set('X-Qwen-Client-Id', clientId)
+        .send({ operationId: randomUUID(), commandId, ...body });
+
+    const handoverFault = armUnsettledAppendFault();
+    const unsettledHandover = await postCommand({
+      kind: 'handover',
+      targetSessionId: PARENT_SESSION_ID,
+    });
+    expect(handoverFault.attempts()).toBe(2);
+    expect(unsettledHandover.status).toBe(503);
+    expect(unsettledHandover.body).toMatchObject({
+      code: 'session_command_failed',
+    });
+
+    const recoveredHandover = await postCommand({
+      kind: 'handover',
+      targetSessionId: PARENT_SESSION_ID,
+    });
+    expect(recoveredHandover.status).toBe(202);
+    expect(handoverFault.settleChecks()).toBe(2);
+
+    const fencedHandoverSpy = vi
+      .spyOn(HostedSessionCommandSession.prototype, 'handover')
+      .mockRejectedValueOnce(
+        new ManagedSessionJournalFencedError('journal fenced'),
+      );
+    const fencedHandover = await postCommand({
+      kind: 'handover',
+      targetSessionId: PARENT_SESSION_ID,
+    });
+    expect(fencedHandover.status).toBe(503);
+    expect(fencedHandover.body).toMatchObject({
+      code: 'session_command_failed',
+    });
+    fencedHandoverSpy.mockRestore();
+
+    const reply = { outcome: 'answered', text: 'Task #1 created.' };
+    const answeredFault = armUnsettledAppendFault();
+    const unsettledAnswered = await postCommand({ kind: 'answered', reply });
+    expect(answeredFault.attempts()).toBe(2);
+    expect(unsettledAnswered.status).toBe(503);
+    expect(unsettledAnswered.body).toMatchObject({
+      code: 'session_command_failed',
+    });
+
+    const recoveredAnswered = await postCommand({ kind: 'answered', reply });
+    expect(recoveredAnswered.status).toBe(202);
+    expect(answeredFault.settleChecks()).toBe(2);
+
+    const fencedAnsweredSpy = vi
+      .spyOn(HostedSessionCommandSession.prototype, 'answered')
+      .mockRejectedValueOnce(
+        new ManagedSessionJournalFencedError('journal fenced'),
+      );
+    const fencedAnswered = await postCommand({ kind: 'answered', reply });
+    expect(fencedAnswered.status).toBe(503);
+    expect(fencedAnswered.body).toMatchObject({
+      code: 'session_command_failed',
+    });
+    fencedAnsweredSpy.mockRestore();
+
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`))
+      .set('X-Qwen-Client-Id', clientId)
+      .expect(204);
   });
 });
