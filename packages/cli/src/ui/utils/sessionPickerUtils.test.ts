@@ -35,6 +35,9 @@ describe('sessionPickerUtils', () => {
     it('truncates without ellipsis when maxWidth <= 3', () => {
       expect(truncateText('hello', 3)).toBe('hel');
       expect(truncateText('hello', 2)).toBe('he');
+      expect(truncateText('a👩‍💻b', 3)).toBe('a👩‍💻');
+      expect(truncateText('a👩‍💻', 2)).toBe('a');
+      expect(truncateText('👩‍💻abc', 1)).toBe('');
     });
 
     it('breaks at newline and returns only the first line', () => {
