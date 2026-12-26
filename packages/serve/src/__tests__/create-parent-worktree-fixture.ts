@@ -51,15 +51,20 @@ async function writeTranscript(
   sessionId: string,
   cwd: string,
   format: 'legacy' | 'harness' = 'legacy',
+  creationMetadata?: {
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+  },
 ): Promise<void> {
   await mkdir(path.dirname(transcriptPath), { recursive: true });
-  await writeFile(
-    transcriptPath,
-    `${JSON.stringify({
+  const now = new Date().toISOString();
+  const records: Array<Record<string, unknown>> = [
+    {
       uuid: 'u-1',
       parentUuid: null,
       sessionId,
-      timestamp: new Date().toISOString(),
+      timestamp: now,
       type: 'user',
       cwd,
       version: format === 'harness' ? 'harness' : '1.0.0',
@@ -67,7 +72,38 @@ async function writeTranscript(
         format === 'harness'
           ? { role: 'user', content: 'parent turn' }
           : { role: 'user', parts: [{ text: 'parent turn' }] },
-    })}\n`,
+    },
+  ];
+  if (creationMetadata?.parentSessionId !== undefined) {
+    records.push({
+      uuid: 'sys-parent-session',
+      parentUuid: null,
+      sessionId,
+      timestamp: now,
+      type: 'system',
+      subtype: 'parent_session',
+      systemPayload: { parentSessionId: creationMetadata.parentSessionId },
+    });
+  }
+  if (creationMetadata?.sourceType !== undefined) {
+    records.push({
+      uuid: 'sys-session-source',
+      parentUuid: null,
+      sessionId,
+      timestamp: now,
+      type: 'system',
+      subtype: 'session_source',
+      systemPayload: {
+        sourceType: creationMetadata.sourceType,
+        ...(creationMetadata.sourceId !== undefined
+          ? { sourceId: creationMetadata.sourceId }
+          : {}),
+      },
+    });
+  }
+  await writeFile(
+    transcriptPath,
+    `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
     'utf8',
   );
 }
@@ -80,6 +116,11 @@ export interface ParentWorktreeFixtureOptions {
   worktreeRemoved?: WorktreeSession['worktreeRemoved'];
   cwdSidecarInWorktree?: boolean;
   transcriptCwdInWorktree?: boolean;
+  creationMetadata?: {
+    parentSessionId?: string;
+    sourceType?: string;
+    sourceId?: string;
+  };
   storage?: 'chats' | 'harness' | 'none';
   customWorktreeRoot?: boolean;
   marker?: 'valid' | 'missing' | 'foreign';
@@ -90,9 +131,7 @@ export interface ParentWorktreeFixtureOptions {
   reapedParentHasActivePrompt?: boolean;
   reapedParentCurrentCwd?: string | 'workspaceCwd' | 'worktreePath';
   reapedParentResumedAs?: string | 'parentSessionId';
-  resumeSessionRejects?: string;
   createSidecarDuringResume?: boolean;
-  beforeResumeSession?: () => Promise<void>;
   notificationAcks?: boolean[];
   beforeNotificationAck?: (state: {
     execution: BridgeSessionExecutionSnapshot;
@@ -100,8 +139,6 @@ export interface ParentWorktreeFixtureOptions {
   deferRestorerAppLocals?: boolean;
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
   restoreColdWorktreeSession?: RestoreColdWorktreeSession;
-  isRecoveryReady?: () => boolean;
-  notifySentCompletion?: boolean;
 }
 
 export async function createParentWorktreeFixture(
@@ -122,6 +159,15 @@ export async function createParentWorktreeFixture(
     ? path.join(workspaceCwd, customWorktreeRoot, 'parent')
     : path.join(workspaceCwd, '.qwen', 'worktrees', 'parent');
   await mkdir(workspaceCwd, { recursive: true });
+  if (customWorktreeRoot) {
+    const qwenHome = path.join(root, 'qwen-home');
+    await mkdir(qwenHome, { recursive: true });
+    await writeFile(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({ worktree: { root: customWorktreeRoot } }),
+      'utf8',
+    );
+  }
   if (withWorktree) {
     await mkdir(worktreePath, { recursive: true });
   }
@@ -133,6 +179,7 @@ export async function createParentWorktreeFixture(
       parentSessionId,
       options.transcriptCwdInWorktree ? worktreePath : workspaceCwd,
       'harness',
+      options?.creationMetadata,
     );
   } else if (options?.storage !== 'none') {
     await writeTranscript(
@@ -141,6 +188,8 @@ export async function createParentWorktreeFixture(
       withWorktree && options?.transcriptCwdInWorktree
         ? worktreePath
         : workspaceCwd,
+      'legacy',
+      options?.creationMetadata,
     );
   }
   if (options?.cwdSidecarInWorktree) {
@@ -214,7 +263,6 @@ export async function createParentWorktreeFixture(
       options?.reapedParentResumedAs === 'parentSessionId'
         ? parentSessionId
         : options?.reapedParentResumedAs,
-    resumeSessionRejects: options?.resumeSessionRejects,
     notificationAcks: options?.notificationAcks,
     beforeNotificationAck: options?.beforeNotificationAck
       ? async () => {
@@ -225,7 +273,6 @@ export async function createParentWorktreeFixture(
     sessionExecution: { [parentSessionId]: execution },
     events: (pid) => [chunkFor(pid, 'child done'), turnComplete(pid)],
     beforeResumeSession: async () => {
-      await options?.beforeResumeSession?.();
       if (options?.mutateSidecarDuringResume && withWorktree) {
         await writeFile(
           sidecarPath,
@@ -317,7 +364,7 @@ export async function createParentWorktreeFixture(
     boundWorkspace: workspaceCwd,
     workspaceId: 'ws-parent-wt',
     runtimeBaseDir,
-    notifySentCompletion: options?.notifySentCompletion ?? true,
+    notifySentCompletion: true,
     isTrusted: options?.isTrusted ?? (() => true),
     ...(resolveWorktreeRoot ? { getWorktreeRoot: resolveWorktreeRoot } : {}),
     ...(options?.restoreColdWorktreeSession
@@ -325,9 +372,6 @@ export async function createParentWorktreeFixture(
       : wireRestorer
         ? { restoreColdWorktreeSession: restorer }
         : {}),
-    ...(options?.isRecoveryReady
-      ? { isRecoveryReady: options.isRecoveryReady }
-      : {}),
   });
   await new Promise((resolve) => setTimeout(resolve, 0));
 

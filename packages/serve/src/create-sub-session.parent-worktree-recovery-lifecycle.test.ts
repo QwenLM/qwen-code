@@ -6,6 +6,7 @@
 
 import { realpathSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 
 const { stderrLines } = vi.hoisted(() => ({
   stderrLines: [] as string[],
@@ -58,9 +59,17 @@ describe('cold worktree parent recovery lifecycle', () => {
         getWorktreeRoot: async () => {
           rootEntered();
           await rootGate;
-          return undefined;
+          return '.qwen/worktrees';
         },
       },
+    );
+    const chatsDirSpy = vi.spyOn(
+      SessionService.prototype,
+      'getChatsDirForArchiveState',
+    );
+    const harnessDirSpy = vi.spyOn(
+      SessionService.prototype,
+      'getHarnessProjectDir',
     );
     try {
       await fixture.launcher.launch({
@@ -80,6 +89,8 @@ describe('cold worktree parent recovery lifecycle', () => {
       expect(fixture.fake.relocations).toEqual([]);
       expect(fixture.fake.notifications).toEqual([]);
       expect(fixture.fake.kills).toEqual([]);
+      expect(chatsDirSpy).not.toHaveBeenCalled();
+      expect(harnessDirSpy).not.toHaveBeenCalled();
       const registry = createFileSubSessionTaskRegistry({
         runtimeBaseDir: fixture.runtimeBaseDir,
         workspaceCwd: fixture.workspaceCwd,
@@ -151,7 +162,7 @@ describe('cold worktree parent recovery lifecycle', () => {
     }
   });
 
-  it('aborts cross-workspace cold restore when the caller loses trust after restore begins', async () => {
+  it('aborts cross-workspace cold restore when the caller loses trust before restore starts', async () => {
     let rootEntered!: () => void;
     const entered = new Promise<void>((resolve) => {
       rootEntered = resolve;
@@ -164,6 +175,14 @@ describe('cold worktree parent recovery lifecycle', () => {
     const fixtureA = await createParentWorktreeFixture(
       createSubSessionLauncher,
       { isTrusted: () => trusted },
+    );
+    const chatsDirSpy = vi.spyOn(
+      SessionService.prototype,
+      'getChatsDirForArchiveState',
+    );
+    const harnessDirSpy = vi.spyOn(
+      SessionService.prototype,
+      'getHarnessProjectDir',
     );
     try {
       await fixtureA.launcher.stop();
@@ -187,7 +206,88 @@ describe('cold worktree parent recovery lifecycle', () => {
         getWorktreeRoot: async () => {
           rootEntered();
           await rootGate;
-          return undefined;
+          return '.qwen/worktrees';
+        },
+        resolveWorkspace: () => ({
+          kind: 'found',
+          launcher: launcherB,
+          workspaceId: 'ws-b',
+          workspaceCwd: '/srv/workspace-b',
+          workspaceGeneration: 'gen-b',
+          assertCurrent: () => {},
+        }),
+      });
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await launcherA.launch({
+          prompt: 'cross-workspace work',
+          completion: 'sent',
+          callerSessionId: fixtureA.parentSessionId,
+          workspace: '/srv/workspace-b',
+          workspaceGeneration: 'gen-b',
+        });
+        await entered;
+        chatsDirSpy.mockClear();
+        harnessDirSpy.mockClear();
+        trusted = false;
+        releaseRoot();
+        await vi.waitFor(() => {
+          expect(stderrLines.join('\n')).toMatch(
+            /This workspace is not trusted or is no longer active/i,
+          );
+        });
+        expect(fixtureA.resumeSpy).not.toHaveBeenCalled();
+        expect(fixtureA.fake.relocations).toEqual([]);
+        expect(fixtureA.fake.notifications).toEqual([]);
+        expect(chatsDirSpy).not.toHaveBeenCalled();
+        expect(harnessDirSpy).not.toHaveBeenCalled();
+      } finally {
+        await launcherA.stop();
+        await launcherB.stop();
+      }
+    } finally {
+      await fixtureA.cleanup();
+    }
+  });
+
+  it('aborts cross-workspace cold restore when the caller loses trust while restore is in flight', async () => {
+    let restoreEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      restoreEntered = resolve;
+    });
+    let releaseRestore!: () => void;
+    const restoreGate = new Promise<void>((resolve) => {
+      releaseRestore = resolve;
+    });
+    let trusted = true;
+    let restoreWasEntered = false;
+    const fixtureA = await createParentWorktreeFixture(
+      createSubSessionLauncher,
+      { isTrusted: () => trusted },
+    );
+    try {
+      await fixtureA.launcher.stop();
+      const fakeB = makeFakeBridge({
+        defaultMode: 'default',
+        events: (pid) => [chunkFor(pid, 'remote done'), turnComplete(pid)],
+      });
+      const launcherB = createSubSessionLauncher({
+        getBridge: () => fakeB.bridge,
+        boundWorkspace: '/srv/workspace-b',
+        isTrusted: () => true,
+      });
+      const launcherA = createSubSessionLauncher({
+        getBridge: () => fixtureA.fake.bridge,
+        getArchiveCoordinator: () => fixtureA.archiveCoordinator,
+        boundWorkspace: fixtureA.workspaceCwd,
+        workspaceId: 'ws-parent-wt',
+        runtimeBaseDir: fixtureA.runtimeBaseDir,
+        isTrusted: () => trusted,
+        restoreColdWorktreeSession: async (input) => {
+          restoreWasEntered = true;
+          restoreEntered();
+          await restoreGate;
+          return fixtureA.restorer(input);
         },
         resolveWorkspace: () => ({
           kind: 'found',
@@ -209,15 +309,16 @@ describe('cold worktree parent recovery lifecycle', () => {
         });
         await entered;
         trusted = false;
-        releaseRoot();
+        releaseRestore();
         await vi.waitFor(() => {
           expect(stderrLines.join('\n')).toMatch(
             /This workspace is not trusted or is no longer active/i,
           );
         });
-        expect(fixtureA.resumeSpy).not.toHaveBeenCalled();
-        expect(fixtureA.fake.relocations).toEqual([]);
+        expect(restoreWasEntered).toBe(true);
+        expect(fixtureA.resumeSpy).toHaveBeenCalled();
         expect(fixtureA.fake.notifications).toEqual([]);
+        expect(fixtureA.fake.kills).toContain(fixtureA.parentSessionId);
       } finally {
         await launcherA.stop();
         await launcherB.stop();
@@ -228,7 +329,27 @@ describe('cold worktree parent recovery lifecycle', () => {
   });
 
   it('restores a cold worktree parent into its worktree for a linked-daemon sent completion', async () => {
-    const fixture = await createParentWorktreeFixture(createSubSessionLauncher);
+    const fixtureRef: {
+      current?: Awaited<ReturnType<typeof createParentWorktreeFixture>>;
+    } = {};
+    let pendingAtAck = -1;
+    const fixture = await createParentWorktreeFixture(
+      createSubSessionLauncher,
+      {
+        beforeNotificationAck: () => {
+          const current = fixtureRef.current;
+          if (!current) throw new Error('fixture not initialized');
+          const registry = createFileSubSessionTaskRegistry({
+            runtimeBaseDir: current.runtimeBaseDir,
+            workspaceCwd: current.workspaceCwd,
+            workspaceId: 'ws-parent-wt',
+          });
+          pendingAtAck = registry.loadParent(current.parentSessionId)
+            .pendingNotifications.length;
+        },
+      },
+    );
+    fixtureRef.current = fixture;
     let launcher: ReturnType<typeof createSubSessionLauncher> | undefined;
     try {
       await fixture.launcher.stop();
@@ -302,6 +423,17 @@ describe('cold worktree parent recovery lifecycle', () => {
       expect(fixture.fake.notifications[0]?.sessionId).toBe(
         fixture.parentSessionId,
       );
+      expect(pendingAtAck).toBe(1);
+      await vi.waitFor(() => {
+        const registry = createFileSubSessionTaskRegistry({
+          runtimeBaseDir: fixture.runtimeBaseDir,
+          workspaceCwd: fixture.workspaceCwd,
+          workspaceId: 'ws-parent-wt',
+        });
+        expect(
+          registry.loadParent(fixture.parentSessionId).pendingNotifications,
+        ).toEqual([]);
+      });
     } finally {
       await launcher?.stop();
       await fixture.cleanup();

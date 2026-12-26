@@ -45,6 +45,20 @@ import { createFileSubSessionTaskRegistry } from './sub-session-task-registry.js
 const chunkFor = (promptId: string, text: string): FakeEvent =>
   ({ ...chunk(text), promptId }) as FakeEvent;
 
+async function expectPendingRetained(
+  fixture: Awaited<ReturnType<typeof createParentWorktreeFixture>>,
+): Promise<void> {
+  const pending = () =>
+    createFileSubSessionTaskRegistry({
+      runtimeBaseDir: fixture.runtimeBaseDir,
+      workspaceCwd: fixture.workspaceCwd,
+      workspaceId: 'ws-parent-wt',
+    }).loadParent(fixture.parentSessionId).pendingNotifications;
+  await vi.waitFor(() => {
+    expect(pending()).toHaveLength(1);
+  });
+}
+
 describe('cold worktree parent completion delivery', () => {
   beforeEach(() => {
     stderrLines.length = 0;
@@ -299,7 +313,9 @@ describe('cold worktree parent completion delivery', () => {
       await vi.waitFor(() => {
         expect(
           stderrLines.some((line) =>
-            /Completion was not delivered to the main workspace/i.test(line),
+            /parent worktree checkout is missing or inaccessible.*Completion was not delivered to the main workspace/i.test(
+              line,
+            ),
           ),
         ).toBe(true);
       });
@@ -311,14 +327,7 @@ describe('cold worktree parent completion delivery', () => {
       expect(await readFile(fixture.sidecarPath, 'utf8')).toBe(
         fixture.sidecarJson,
       );
-      const registry = createFileSubSessionTaskRegistry({
-        runtimeBaseDir: fixture.runtimeBaseDir,
-        workspaceCwd: fixture.workspaceCwd,
-        workspaceId: 'ws-parent-wt',
-      });
-      expect(
-        registry.loadParent(fixture.parentSessionId).pendingNotifications,
-      ).toHaveLength(1);
+      await expectPendingRetained(fixture);
     } finally {
       await fixture.cleanup();
     }
@@ -349,6 +358,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(fixture.resumeSpy).not.toHaveBeenCalled();
       expect(fixture.fake.notifications).toEqual([]);
+      await expectPendingRetained(fixture);
     } finally {
       await fixture.cleanup();
     }
@@ -376,6 +386,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(fixture.resumeSpy).not.toHaveBeenCalled();
       expect(fixture.fake.notifications).toEqual([]);
+      await expectPendingRetained(fixture);
     } finally {
       await fixture.cleanup();
     }
@@ -397,7 +408,7 @@ describe('cold worktree parent completion delivery', () => {
       await vi.waitFor(() => {
         expect(
           stderrLines.some((line) =>
-            /superseded by a worktree reset.*Completion was not delivered to the main workspace/i.test(
+            /superseded by a worktree reset.*cannot be delivered to the superseded parent and was not delivered to the main workspace/i.test(
               line,
             ),
           ),
@@ -405,6 +416,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(superseded.resumeSpy).not.toHaveBeenCalled();
       expect(superseded.fake.notifications).toEqual([]);
+      await expectPendingRetained(superseded);
     } finally {
       await superseded.cleanup();
     }
@@ -433,6 +445,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(retained.resumeSpy).not.toHaveBeenCalled();
       expect(retained.fake.notifications).toEqual([]);
+      await expectPendingRetained(retained);
     } finally {
       await retained.cleanup();
     }
@@ -462,6 +475,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(untrusted.resumeSpy).not.toHaveBeenCalled();
       expect(untrusted.fake.notifications).toEqual([]);
+      await expectPendingRetained(untrusted);
     } finally {
       await untrusted.cleanup();
     }
@@ -490,6 +504,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(unwired.resumeSpy).not.toHaveBeenCalled();
       expect(unwired.fake.notifications).toEqual([]);
+      await expectPendingRetained(unwired);
     } finally {
       await unwired.cleanup();
     }
@@ -517,6 +532,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(mutated.fake.notifications).toEqual([]);
       expect(mutated.fake.kills).toContain(mutated.parentSessionId);
+      await expectPendingRetained(mutated);
     } finally {
       await mutated.cleanup();
     }
@@ -545,6 +561,7 @@ describe('cold worktree parent completion delivery', () => {
       });
       expect(outside.fake.notifications).toEqual([]);
       expect(outside.fake.kills).toContain(outside.parentSessionId);
+      await expectPendingRetained(outside);
     } finally {
       await outside.cleanup();
     }
@@ -582,6 +599,7 @@ describe('cold worktree parent completion delivery', () => {
         clientId: 'recovery-client',
       });
       expect(fixture.fake.kills).toEqual([]);
+      await expectPendingRetained(fixture);
     } finally {
       await fixture.cleanup();
     }

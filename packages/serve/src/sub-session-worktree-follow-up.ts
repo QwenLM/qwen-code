@@ -42,6 +42,12 @@ export function isSessionRestoreUnavailableError(error: unknown): boolean {
   );
 }
 
+function namedError(name: string): Error {
+  const error = new Error(name);
+  error.name = name;
+  return error;
+}
+
 function formatWorktreeSupersededRefusal(
   sessionId: string,
   replacementSessionId?: string,
@@ -51,7 +57,7 @@ function formatWorktreeSupersededRefusal(
     return (
       `Parent session ${sessionId} was superseded by a worktree reset` +
       `${replacementSessionId ? ` (replacement ${replacementSessionId})` : ''}. ` +
-      PARENT_NOT_DELIVERED
+      'Completion cannot be delivered to the superseded parent and was not delivered to the main workspace.'
     );
   }
   return (
@@ -108,9 +114,13 @@ function describeColdWorktreeRestoreFailure(
     : `Retry ${retry}.`;
   switch (name) {
     case 'SessionArchivedError':
-      return `Session ${sessionId} is archived. Unarchive it before ${action}.`;
+      return `Session ${sessionId} is archived. Unarchive it before ${action}.${
+        isParent ? ` ${PARENT_NOT_DELIVERED}` : ''
+      }`;
     case 'SessionConflictError':
-      return `Session ${sessionId} exists in both active and archived storage. Resolve the conflict before ${action}.`;
+      return `Session ${sessionId} exists in both active and archived storage. Resolve the conflict before ${action}.${
+        isParent ? ` ${PARENT_NOT_DELIVERED}` : ''
+      }`;
     case 'SessionArchivingError':
       return `Session ${sessionId} is being archived or unarchived. Retry ${retry} once that completes.`;
     case 'SessionNotFoundError':
@@ -423,13 +433,29 @@ export async function restoreColdParentSessionForCompletion(input: {
 
   let validWorktrees: WorktreeSession[] = [];
   let sidecarsUnchanged: () => boolean;
+  let storedId: string | undefined;
   if (hasPersistedSessions) {
-    const storedId = await resolveSessionIdForRestore(
-      service,
-      input.parentSessionId,
-    );
+    storedId = await resolveSessionIdForRestore(service, input.parentSessionId);
     if (input.stopSignal.aborted) throw input.stopSignal.reason;
     input.assertCallerCurrent?.();
+    if (storedId !== undefined) {
+      const location = await service.getSessionLocation(storedId);
+      if (input.stopSignal.aborted) throw input.stopSignal.reason;
+      input.assertCallerCurrent?.();
+      if (location === 'archived' || location === 'conflict') {
+        throw new Error(
+          describeColdWorktreeRestoreFailure(
+            namedError(
+              location === 'archived'
+                ? 'SessionArchivedError'
+                : 'SessionConflictError',
+            ),
+            input.parentSessionId,
+            'parent-completion',
+          ),
+        );
+      }
+    }
 
     const inspected = await inspectWorktreeSidecars({
       service,
@@ -478,7 +504,7 @@ export async function restoreColdParentSessionForCompletion(input: {
           .catch(() => {});
       }
       throw new Error(
-        `Parent worktree session ${input.parentSessionId} was restored under an unexpected identity. Completion was not delivered to the main workspace.`,
+        `Parent worktree session ${input.parentSessionId} was restored under an unexpected identity. ${PARENT_NOT_DELIVERED}`,
       );
     }
     const persistedPaths = validWorktrees.map(
@@ -500,9 +526,16 @@ export async function restoreColdParentSessionForCompletion(input: {
     return { session, assertParentReady };
   }
 
+  const metadata =
+    storedId !== undefined
+      ? await service.readCreationMetadataIfReadable(storedId, 'active')
+      : undefined;
+  if (input.stopSignal.aborted) throw input.stopSignal.reason;
+  input.assertCallerCurrent?.();
   const session = await input.bridge.resumeSession({
     sessionId: input.parentSessionId,
     workspaceCwd: input.boundWorkspace,
+    ...(metadata ?? {}),
   });
   return {
     session,
