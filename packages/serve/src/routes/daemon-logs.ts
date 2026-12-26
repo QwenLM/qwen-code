@@ -1,0 +1,2834 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as nodeFs from 'node:fs';
+import type {
+  DaemonLogEntry,
+  DaemonLogLevelFilter,
+  DaemonLogsResponse,
+} from '@qwen-code/sdk/daemon';
+import type { Application, Request, RequestHandler } from 'express';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+
+export const DEFAULT_DAEMON_LOG_TAIL_LINES = 200;
+export const MAX_DAEMON_LOG_TAIL_LINES = 500;
+export const MAX_DAEMON_LOG_SEARCH_LENGTH = 200;
+export const MAX_DAEMON_LOG_READ_BYTES = 512 * 1024;
+
+export interface DaemonLogsRouteDeps {
+  daemonLog?: DaemonLogger;
+  runtimeToken?: string;
+}
+
+type ParsedLogsQuery =
+  | {
+      ok: true;
+      tailLines: number;
+      level?: DaemonLogLevelFilter;
+      search?: string;
+    }
+  | {
+      ok: false;
+      code: 'invalid_tail_lines' | 'invalid_log_level' | 'invalid_log_search';
+      error: string;
+    };
+
+const VALID_LEVELS = new Set<DaemonLogLevelFilter>(['INFO', 'WARN', 'ERROR']);
+const DAEMON_LOG_HEADER_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) \[(INFO|WARN|ERROR)\] \[DAEMON\] (.*)$/;
+// Rejects ASCII C0 controls and DEL so user input cannot inject line breaks or
+// terminal escapes into query handling.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+// Linear-time redaction patterns (no nested quantifiers or catastrophic
+// backtracking). Applied BEFORE search filtering so callers cannot probe
+// secret values via `?search=`. Closing quotes are optional at end-of-line so
+// truncated log lines with unclosed quotes still redact through the line end.
+const ESCAPED_QUOTED_VALUE =
+  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
+const BEARER_OR_BASIC_RE =
+  /\b(Bearer|Basic)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9._~+/=:-]*:[A-Za-z0-9._~+/=:-]+)/gi;
+// Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
+// linear. The username charset excludes ':' while the greedy password charset
+// allows '@', so both userinfo fields stay linear and an embedded '@' in the
+// password closes at the last '@' before the host path/whitespace, not the first.
+const URL_USERINFO_RE =
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*)(?::([^/\s]*))?@/gi;
+const AUTH_HEADER_QUOTED_PREFIX_RE =
+  /["']?(?:proxy-)?authorization["']?\s*(?:[:=]|\\+u003a)\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
+
+function escapedQuotedValueEnd(line: string, quoteIndex: number): number {
+  const quote = line[quoteIndex]!;
+  let i = quoteIndex + 1;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      if (i + 1 >= line.length) return line.length;
+      const next = line[i + 1]!;
+      if (next === '\r' || next === '\n') return -1;
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return i + 1;
+    if (ch === '\r' || ch === '\n') return -1;
+    i += 1;
+  }
+  return line.length;
+}
+
+function firstPositionAtOrAfter(positions: number[], target: number): number {
+  let lo = 0;
+  let hi = positions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (positions[mid]! < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < positions.length ? positions[lo]! : -1;
+}
+
+// Linear-time replacement for the former nested-quantifier auth-quoted rule:
+// jump straight to the next quote with O(1) boundary checks instead of
+// re-scanning unquoted tokens to end-of-line for every authorization mention.
+function redactAuthorizationHeaderQuotedValue(line: string): string {
+  let quotes: number[] | null = null;
+  let foreignWhitespace: number[] | null = null;
+  let out = '';
+  let lastCopied = 0;
+  let cursor = 0;
+  let changed = false;
+  while (cursor < line.length) {
+    AUTH_HEADER_QUOTED_PREFIX_RE.lastIndex = cursor;
+    const match = AUTH_HEADER_QUOTED_PREFIX_RE.exec(line);
+    if (!match) break;
+    const prefixEnd = match.index + match[0].length;
+    if (quotes === null || foreignWhitespace === null) {
+      quotes = [];
+      foreignWhitespace = [];
+      for (let index = 0; index < line.length; index += 1) {
+        const ch = line[index]!;
+        if (ch === '"' || ch === "'") quotes.push(index);
+        else if (ch !== ' ' && ch !== '\t' && /\s/.test(ch)) {
+          foreignWhitespace.push(index);
+        }
+      }
+    }
+    const quoteIndex = firstPositionAtOrAfter(quotes, prefixEnd);
+    if (quoteIndex < 0) break;
+    const foreignIndex = firstPositionAtOrAfter(foreignWhitespace, prefixEnd);
+    const clean = foreignIndex < 0 || foreignIndex >= quoteIndex;
+    const boundary =
+      quoteIndex === prefixEnd ||
+      line[quoteIndex - 1] === ' ' ||
+      line[quoteIndex - 1] === '\t';
+    if (clean && boundary) {
+      const valueEnd = escapedQuotedValueEnd(line, quoteIndex);
+      if (valueEnd > quoteIndex) {
+        out += line.slice(lastCopied, quoteIndex) + '"[REDACTED]"';
+        lastCopied = valueEnd;
+        cursor = valueEnd;
+        changed = true;
+        continue;
+      }
+    }
+    cursor = match.index + 1;
+  }
+  if (!changed) return line;
+  out += line.slice(lastCopied);
+  return out;
+}
+// Prefix-aware header names (`x_authorization`, `http_authorization`,
+// `proxy-authorization`): the literal `authorization` starts the match (fast
+// literal scan), and `_`/`-` before it is accepted as a prefixed-name
+// boundary; any prefix text stays outside the replaced span.
+const AUTH_HEADER_PREFIX_SRC =
+  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization\\s*(?:[:=]|\\\\+u003a)\\s*)';
+const DIGEST_AUTH_RE = new RegExp(
+  `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
+  'gi',
+);
+const AUTH_HEADER_UNQUOTED_RE = new RegExp(
+  `${AUTH_HEADER_PREFIX_SRC}(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]|(?:Bearer|Basic|Token|Digest)\\s+(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\\s+)?(?=\\S)`,
+  'gi',
+);
+// Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
+// `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
+// scheme branch above stops at whitespace, so consume through end of line.
+const AUTH_HEADER_UNKNOWN_SCHEME_RE = new RegExp(
+  `${AUTH_HEADER_PREFIX_SRC}(?!(?:Bearer|Basic|Token|Digest)\\b)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])([A-Za-z0-9!#$%&'*+.^_\`|~-]+[ \\t]+)([^\\r\\n]+?)`,
+  'gi',
+);
+// Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
+// without crossing into subsequent space-separated log fields. Space-containing
+// cookie pair names (`api key`, multi-word keys of any length) are handled
+// fail-closed by the Cookie pre-pass before this pattern runs.
+const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=(?:[^\\s,;"']|,(?=[^\\s]))*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
+const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
+  `((?:(?<![A-Za-z0-9])|(?<=\\\\u002[27]))(?:set-)?cookie\\s*(?::|\\\\+u003a)\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
+  'gi',
+);
+const SENSITIVE_KEY_ALT =
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie(?!\\s*:)|set-cookie(?!\\s*:)|x-api-key|x-auth-token)';
+// Keys separate their words with spaces as well as `_` or `-` (`api key`,
+// `x api key`), so both passes accept the same spellings.
+const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
+  /\[_-\]\?|-/g,
+  '[\\s_-]*',
+);
+// No left boundary guard: composite keys (`dbPassword`, `webhookSecret`,
+// `jwtSecretKey`) must match from their sensitive suffix, keeping the prefix in
+// the key name. Over-redacting a word that merely ends in a sensitive token is
+// the fail-safe direction; leaking the value is not.
+// A JSON-encoded log field keeps the key bare while the value's quotes are
+// escaped (`error: 'upstream password="v" refused'` serialized as
+// `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
+// where a sensitive bare key ends right before an escaped quote token.
+const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?\\s*(?:[:=]|\\\\+u003a)\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
+  'gi',
+);
+const SENSITIVE_KV_QUOTED_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
+  'gi',
+);
+// Quoted keys (`"token":674829135`) reach the unquoted pass when their value is
+// not a string; the lookahead keeps an escaped-quoted value from being split
+// into its leading backslash.
+const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27])(?=\\S)`,
+  'gi',
+);
+// JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
+// hide the colon behind escapes, so the plain patterns never reach them.
+// Escaped keys are free-form text (`auth/api_key`, `api key`, `用户password`).
+const ESCAPED_KEY_SUFFIX_RE = new RegExp(
+  `(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)$`,
+  'i',
+);
+const ESCAPED_COLON_RE = /\s*(?:[:=]|\\+u003a)\s*/iy;
+const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
+const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g;
+const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
+const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const JWT_TOKEN_RE =
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+const GLUED_AFTER_REDACTED_QUOTE_RE =
+  /(["']\[REDACTED\]\\*["'])(?![A-Za-z_][A-Za-z0-9_.-]*=|[A-Za-z][A-Za-z0-9+.-]*:\/\/)([A-Za-z0-9_]+(?:[._/-][A-Za-z0-9_]+)*)/g;
+// RFC 4716 SSH2 armor uses four dashes and a space; only private-key armor is
+// secret, so `---- BEGIN SSH2 PUBLIC KEY ----` must stay untouched.
+const PEM_PRIVATE_KEY_BEGIN_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/i;
+const PEM_PRIVATE_KEY_BEGIN_SCAN_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/gi;
+const PEM_PRIVATE_KEY_END_SCAN_RE =
+  /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- END SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/gi;
+
+function findFrom(
+  re: RegExp,
+  text: string,
+  from: number,
+): RegExpExecArray | null {
+  re.lastIndex = from;
+  const match = re.exec(text);
+  re.lastIndex = 0;
+  return match;
+}
+
+type EscapedQuoteToken = {
+  start: number;
+  end: number;
+  run: number;
+  unicode: boolean;
+  char: string;
+};
+
+// Each extra JSON.stringify doubles every backslash, so a structural quote at
+// the opener's depth carries `run` backslashes while a quote one level deeper
+// carries `2 * (run + 1) - 1` (`\u0022` spells it `2 * run`). Comparing runs
+// modulo that doubling closes a value at its own depth even when the value ends
+// in literal backslashes, and keeps deeper inner quotes inside the span.
+function closesEscapedValue(
+  open: EscapedQuoteToken,
+  token: EscapedQuoteToken,
+): boolean {
+  if (token.unicode !== open.unicode || token.char !== open.char) {
+    return false;
+  }
+  const period = 2 * (open.unicode ? open.run : open.run + 1);
+  return token.run % period === open.run;
+}
+
+// A deeper-run token is ambiguous: it is either the value's close after
+// trailing literal backslashes (`abc\\\"`) or a literal backslash immediately
+// before an inner quote (`prefix\\\\\"tail`). Only line end / closing
+// punctuation or the validated `; status=<3 digits>` trailer may close it
+// safely; arbitrary `key=value` text could be the truncated tail of an
+// unclosed secret and fails closed. A comma plus a sensitive same-depth
+// sibling key also decides it.
+function isBenignTrailingTail(line: string, from: number): boolean {
+  let cursor = from;
+  while (
+    cursor < line.length &&
+    (line[cursor] === '}' ||
+      line[cursor] === ']' ||
+      line[cursor] === ')' ||
+      line[cursor] === '"' ||
+      line[cursor] === "'")
+  ) {
+    cursor += 1;
+  }
+  const rest = line.slice(cursor);
+  return rest.length === 0 || /^[ \t]*status=[0-9]{3}[ \t\r]*$/.test(rest);
+}
+
+function classifyStructuralTail(
+  line: string,
+  end: number,
+): 'none' | 'safe' | 'ambiguous' {
+  let cursor = end;
+  while (
+    cursor < line.length &&
+    (line[cursor] === ' ' || line[cursor] === '\t' || line[cursor] === '\r')
+  ) {
+    cursor += 1;
+  }
+  if (cursor >= line.length) return 'safe';
+  if (!/[}\])"';]/.test(line[cursor]!)) return 'none';
+  return isBenignTrailingTail(line, cursor + 1) ? 'safe' : 'ambiguous';
+}
+
+function valueEndBefore(
+  open: EscapedQuoteToken,
+  closingToken: EscapedQuoteToken,
+): number {
+  // Keep the closing escape itself; backslashes ahead of it belong to the
+  // value and must not survive redaction.
+  return Math.max(
+    closingToken.start,
+    closingToken.end - (open.run + (open.unicode ? 5 : 1)),
+  );
+}
+
+function isDeeperToken(
+  open: EscapedQuoteToken,
+  token: EscapedQuoteToken,
+): boolean {
+  return token.run > open.run;
+}
+
+function isGluedToDeeperToken(
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  const prev = index > 0 ? tokens[index - 1]! : undefined;
+  return (
+    !!prev && prev.end === tokens[index]!.start && isDeeperToken(open, prev)
+  );
+}
+
+// Log writers that escape quotes without doubling backslashes spell a
+// backslash-terminated value's close one level deeper (`abc\\\"`), followed by
+// a comma and a fresh quote at the opener's depth. An inner quote followed by
+// more value text must stay inside.
+function siblingFieldKey(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): string | null {
+  let cursor = tokens[index]!.end;
+  while (cursor < line.length && /\s/.test(line[cursor]!)) {
+    cursor += 1;
+  }
+  if (line[cursor] !== ',') {
+    return null;
+  }
+  cursor += 1;
+  while (cursor < line.length && /\s/.test(line[cursor]!)) {
+    cursor += 1;
+  }
+  const next = tokens[index + 1];
+  const nextClose = tokens[index + 2];
+  if (
+    !next ||
+    next.start !== cursor ||
+    next.run !== open.run ||
+    next.unicode !== open.unicode ||
+    !nextClose ||
+    !closesEscapedValue(next, nextClose)
+  ) {
+    return null;
+  }
+  ESCAPED_COLON_RE.lastIndex = nextClose.end;
+  if (ESCAPED_COLON_RE.exec(line) === null) {
+    return null;
+  }
+  return line.slice(next.end, nextClose.start).replace(/\\+$/, '');
+}
+
+function closesBeforeSiblingField(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  return siblingFieldKey(line, tokens, index, open) !== null;
+}
+
+function closesBeforeSensitiveSiblingField(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  const key = siblingFieldKey(line, tokens, index, open);
+  return (
+    key !== null &&
+    key.length > 0 &&
+    !key.includes(':') &&
+    ESCAPED_KEY_SUFFIX_RE.test(key)
+  );
+}
+
+// One left-to-right pass: a backslash run is consumed whole, so a long run
+// without a trailing quote costs its own length instead of being re-tested from
+// every offset (which is quadratic and stalls the daemon event loop).
+function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
+  const tokens: EscapedQuoteToken[] = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '\\') {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index < line.length && line[index] === '\\') {
+      index += 1;
+    }
+    const run = index - start;
+    const quote = line[index];
+    if (quote === '"' || quote === "'") {
+      tokens.push({ start, end: index + 1, run, unicode: false, char: quote });
+      index += 1;
+      continue;
+    }
+    const escape = line.slice(index, index + 5).toLowerCase();
+    if (escape === 'u0022' || escape === 'u0027') {
+      tokens.push({
+        start,
+        end: index + 5,
+        run,
+        unicode: true,
+        char: escape === 'u0022' ? '"' : "'",
+      });
+      index += 5;
+    }
+  }
+  return tokens;
+}
+
+function findEscapedValueEnd(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  openIndex: number,
+  open: EscapedQuoteToken,
+): { valueEnd: number; next: number } {
+  let closing = openIndex + 1;
+  while (closing < tokens.length) {
+    const token = tokens[closing]!;
+    const deeper = isDeeperToken(open, token);
+    if (!closesEscapedValue(open, token) && !deeper) {
+      if (closesBeforeSiblingField(line, tokens, closing, open)) break;
+      closing += 1;
+      continue;
+    }
+    if (token.run === open.run) {
+      if (isGluedToDeeperToken(tokens, closing, open)) {
+        closing += 1;
+        continue;
+      }
+      break;
+    }
+    const boundary = classifyStructuralTail(line, token.end);
+    const sibling =
+      boundary === 'none' &&
+      closesBeforeSiblingField(line, tokens, closing, open);
+    if (boundary === 'none' && !sibling) {
+      closing += 1;
+      continue;
+    }
+    if (boundary === 'safe') {
+      break;
+    }
+    if (boundary === 'none') {
+      if (closesBeforeSensitiveSiblingField(line, tokens, closing, open)) {
+        break;
+      }
+    }
+    return { valueEnd: line.length, next: tokens.length };
+  }
+  const closingToken = tokens[closing];
+  return {
+    valueEnd: closingToken ? valueEndBefore(open, closingToken) : line.length,
+    next: closing + 1,
+  };
+}
+
+function findEscapedContainerEnd(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  start: number,
+): number {
+  const stack: string[] = [];
+  let i = start;
+  let tokenIndex = firstEscapedTokenAtOrAfter(tokens, start);
+  let openQuote: EscapedQuoteToken | null = null;
+  while (i < line.length) {
+    const token = tokens[tokenIndex];
+    if (token && token.start === i) {
+      if (openQuote === null) {
+        openQuote = token;
+      } else if (
+        token.char === openQuote.char &&
+        token.run === openQuote.run &&
+        token.unicode === openQuote.unicode
+      ) {
+        openQuote = null;
+      }
+      i = token.end;
+      tokenIndex += 1;
+      continue;
+    }
+    if (openQuote !== null) {
+      i = token && token.start > i ? token.start : i + 1;
+      continue;
+    }
+    const ch = line[i]!;
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      let closed = false;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === ch) {
+          j += 1;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return -1;
+      i = j;
+      while (tokenIndex < tokens.length && tokens[tokenIndex]!.start < i) {
+        tokenIndex += 1;
+      }
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      stack.push(ch === '{' ? '}' : ']');
+      i += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      if (stack.pop() !== ch) return -1;
+      i += 1;
+      if (stack.length === 0) return i;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+// Redacts sensitive values between matching escaped quote tokens, so escape
+// depth, inner escaped quotes and sibling fields are handled without a greedy
+// regex that could swallow the rest of the line.
+function redactEscapedJsonPairs(line: string): string {
+  const tokens = collectEscapedQuoteTokens(line);
+  const closingTokenStarts = new Set<number>();
+  {
+    const openKinds = new Set<string>();
+    for (const token of tokens) {
+      const kind = `${token.run}|${token.unicode ? 'u' : 's'}|${token.char}`;
+      if (openKinds.has(kind)) {
+        openKinds.delete(kind);
+        closingTokenStarts.add(token.start);
+      } else {
+        openKinds.add(kind);
+      }
+    }
+  }
+  const bareKeyOpeners = new Set<number>();
+  BARE_KEY_BEFORE_ESCAPED_VALUE_RE.lastIndex = 0;
+  for (
+    let match = BARE_KEY_BEFORE_ESCAPED_VALUE_RE.exec(line);
+    match;
+    match = BARE_KEY_BEFORE_ESCAPED_VALUE_RE.exec(line)
+  ) {
+    const opener = match.index + match[0].length;
+    if (!closingTokenStarts.has(opener)) {
+      bareKeyOpeners.add(opener);
+      continue;
+    }
+    const token = tokens[firstEscapedTokenAtOrAfter(tokens, opener)];
+    const after = token && token.start === opener ? line[token.end] : undefined;
+    if (after !== undefined && !/[\s,;}\])]/.test(after)) {
+      bareKeyOpeners.add(opener);
+    }
+  }
+
+  let out = '';
+  let cursor = 0;
+  let index = 0;
+  while (index < tokens.length) {
+    const keyOpen = tokens[index]!;
+    if (bareKeyOpeners.has(keyOpen.start)) {
+      // A bare `password=` key introduced an escaped-quoted value: reuse the
+      // depth and boundary rules, and redact through end of line when the
+      // closing quote is missing (a record truncated at the write cap).
+      const { valueEnd, next } = findEscapedValueEnd(
+        line,
+        tokens,
+        index,
+        keyOpen,
+      );
+      const valueStart = keyOpen.end;
+      if (valueEnd > valueStart) {
+        out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+        cursor = valueEnd;
+      }
+      index = next;
+      continue;
+    }
+    if (index >= tokens.length - 1) break;
+    const keyClose = tokens[index + 1]!;
+    ESCAPED_COLON_RE.lastIndex = keyClose.end;
+    const colon = ESCAPED_COLON_RE.exec(line);
+    if (!colon) {
+      index += 1;
+      continue;
+    }
+    // A writer that escapes quotes without doubling backslashes spells a
+    // backslash-terminated key's close one level deeper; the separator right
+    // after it proves it closes the key rather than being an inner quote.
+    const closesKey =
+      closesEscapedValue(keyOpen, keyClose) || keyClose.run >= keyOpen.run;
+    if (!closesKey) {
+      index += 1;
+      continue;
+    }
+    // A key may itself end in escaped backslashes; they are not part of its name.
+    const key = line.slice(keyOpen.end, keyClose.start).replace(/\\+$/, '');
+    if (!key || key.includes(':') || !ESCAPED_KEY_SUFFIX_RE.test(key)) {
+      index += 1;
+      continue;
+    }
+    let valueStart = ESCAPED_COLON_RE.lastIndex;
+    const valueOpen = tokens[index + 2];
+    let valueEnd: number;
+    let next: number;
+    if (valueOpen && valueOpen.start === valueStart) {
+      valueStart = valueOpen.end;
+      const found = findEscapedValueEnd(line, tokens, index + 2, valueOpen);
+      valueEnd = found.valueEnd;
+      next = found.next;
+    } else if (line[valueStart] === '{' || line[valueStart] === '[') {
+      const containerEnd = findEscapedContainerEnd(line, tokens, valueStart);
+      if (containerEnd < 0) {
+        valueEnd = line.length;
+        next = tokens.length;
+      } else {
+        valueEnd = containerEnd;
+        next = firstEscapedTokenAtOrAfter(tokens, valueEnd);
+      }
+    } else {
+      valueEnd = valueStart;
+      // Backslashes stay inside the value (a password may be a Windows path);
+      // only a quote, comma, brace or whitespace ends an unquoted value.
+      while (valueEnd < line.length && !/[,}\s"']/.test(line[valueEnd]!)) {
+        valueEnd += 1;
+      }
+      next = index + 2;
+    }
+    if (valueEnd <= valueStart) {
+      index += 1;
+      continue;
+    }
+    out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+    cursor = valueEnd;
+    index = next;
+  }
+  return out ? out + line.slice(cursor) : line;
+}
+
+const COOKIE_ESCAPED_QUOTE_TOKEN_RE = /\\["']|\\u002[27]/i;
+
+function countPrecedingBackslashes(line: string, index: number): number {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && line[i] === '\\'; i -= 1) {
+    count += 1;
+  }
+  return count;
+}
+
+function isUnescapedQuote(line: string, index: number, quote: string): boolean {
+  return (
+    line[index] === quote && countPrecedingBackslashes(line, index) % 2 === 0
+  );
+}
+
+function collectUnescapedQuotes(line: string): number[] {
+  const positions: number[] = [];
+  for (let i = 0; i < line.length; i += 1) {
+    if (
+      (line[i] === '"' || line[i] === "'") &&
+      countPrecedingBackslashes(line, i) % 2 === 0
+    ) {
+      positions.push(i);
+    }
+  }
+  return positions;
+}
+
+interface FieldQuoteSpan {
+  open: number;
+  close: number;
+}
+
+function closesValueAtFieldBoundary(line: string, index: number): boolean {
+  if (line[index - 1] !== '=') return false;
+  const next = line[index + 1];
+  return (
+    next === undefined ||
+    next === ' ' ||
+    next === '\t' ||
+    next === ',' ||
+    next === '}' ||
+    next === ']'
+  );
+}
+
+function collectFieldQuoteSpans(
+  line: string,
+  unescapedQuotes: number[],
+): FieldQuoteSpan[] {
+  const spans: FieldQuoteSpan[] = [];
+  let open = -1;
+  let kind = '';
+  for (const index of unescapedQuotes) {
+    const ch = line[index]!;
+    const fieldOpener = isFieldQuoteOpener(line, index);
+    if (open >= 0) {
+      if (
+        ch === kind &&
+        fieldOpener &&
+        closesValueAtFieldBoundary(line, index)
+      ) {
+        spans.push({ open, close: index });
+        open = -1;
+        kind = '';
+      } else if (fieldOpener) {
+        open = index;
+        kind = ch;
+      } else if (ch === kind) {
+        spans.push({ open, close: index });
+        open = -1;
+        kind = '';
+      }
+    } else if (fieldOpener) {
+      open = index;
+      kind = ch;
+    } else if (!(index > 0 && /[A-Za-z0-9]/.test(line[index - 1]!))) {
+      open = index;
+      kind = ch;
+    }
+  }
+  return spans;
+}
+
+function findQuotedFieldEnd(spans: FieldQuoteSpan[], position: number): number {
+  let lo = 0;
+  let hi = spans.length - 1;
+  let candidate: FieldQuoteSpan | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid]!.open < position) {
+      candidate = spans[mid]!;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return candidate && position < candidate.close ? candidate.close : -1;
+}
+
+function firstEscapedTokenAtOrAfter(
+  tokens: EscapedQuoteToken[],
+  position: number,
+): number {
+  let lo = 0;
+  let hi = tokens.length - 1;
+  let result = tokens.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (tokens[mid]!.start >= position) {
+      result = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return result;
+}
+
+// For a direct (non-field) Cookie header, find where its `;`-separated pairs
+// stop before a following space-separated `key=` log field. Escaped quote
+// token spans and plain-quoted values stay inside the header value. Also
+// reports whether any pair name before `=` contains inner whitespace.
+function findUnquotedCookieHeaderEnd(
+  line: string,
+  start: number,
+  escapedTokens: EscapedQuoteToken[],
+  lastSemicolon: number,
+  enclosingEscaped: { run: number; unicode: boolean; char: string } | null,
+): { end: number; spacedKey: boolean } {
+  let inPlainQuote: string | null = null;
+  let openEscaped: EscapedQuoteToken | null = null;
+  let segmentHasEquals = false;
+  let afterEquals = false;
+  let inKey = true;
+  let keyChars = 0;
+  let keyPendingSpace = false;
+  let spacedKey = false;
+  const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  const spacedPairAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/y;
+  const nextCookieHeader = /(?:set-)?cookie\s*(?::|\\+u003a)/iy;
+  let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
+  let i = start;
+  while (i < line.length) {
+    const token = escapedTokens[tokenIndex];
+    if (token && token.start === i) {
+      if (openEscaped === null) {
+        if (
+          enclosingEscaped !== null &&
+          token.run === enclosingEscaped.run &&
+          token.unicode === enclosingEscaped.unicode &&
+          token.char === enclosingEscaped.char &&
+          (line[token.end] === undefined || ',}])'.includes(line[token.end]!))
+        ) {
+          return { end: token.start, spacedKey: true };
+        }
+        openEscaped = token;
+      } else if (
+        token.run === openEscaped.run &&
+        token.unicode === openEscaped.unicode &&
+        token.char === openEscaped.char
+      ) {
+        openEscaped = null;
+      }
+      i = token.end;
+      tokenIndex += 1;
+      continue;
+    }
+    if (openEscaped !== null) {
+      i = token && token.start > i ? token.start : i + 1;
+      continue;
+    }
+    const ch = line[i]!;
+    if (inPlainQuote !== null) {
+      if (isUnescapedQuote(line, i, inPlainQuote)) inPlainQuote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (isUnescapedQuote(line, i, ch) && isFieldQuoteOpener(line, i)) {
+        inPlainQuote = ch;
+        inKey = false;
+        afterEquals = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (
+      i > start &&
+      (ch === 'c' || ch === 'C' || ch === 's' || ch === 'S') &&
+      !/[A-Za-z0-9]/.test(line[i - 1]!)
+    ) {
+      nextCookieHeader.lastIndex = i;
+      if (nextCookieHeader.test(line)) {
+        return { end: line[i - 1] === ',' ? i : i - 1, spacedKey: true };
+      }
+    }
+    if (ch === '=') {
+      if (inKey) {
+        if (keyChars > 0 && keyPendingSpace) spacedKey = true;
+        inKey = false;
+      }
+      segmentHasEquals = true;
+      afterEquals = true;
+      i += 1;
+      continue;
+    }
+    if (ch === ';') {
+      segmentHasEquals = false;
+      afterEquals = false;
+      inKey = true;
+      keyChars = 0;
+      keyPendingSpace = false;
+      i += 1;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (segmentHasEquals) {
+        fieldAfter.lastIndex = i;
+        if (fieldAfter.test(line)) {
+          if (i < lastSemicolon) {
+            spacedKey = true;
+            while (
+              i + 1 < line.length &&
+              (line[i + 1] === ' ' || line[i + 1] === '\t')
+            ) {
+              i += 1;
+            }
+            i += 1;
+            continue;
+          }
+          const afterFieldEquals = line[fieldAfter.lastIndex];
+          if (afterFieldEquals === undefined || !/\s/.test(afterFieldEquals)) {
+            return { end: i, spacedKey };
+          }
+          spacedKey = true;
+          i = fieldAfter.lastIndex;
+          afterEquals = true;
+          segmentHasEquals = true;
+          inKey = false;
+          continue;
+        }
+        spacedPairAfter.lastIndex = i;
+        if (spacedPairAfter.test(line)) {
+          spacedKey = true;
+          i = spacedPairAfter.lastIndex;
+          afterEquals = true;
+          segmentHasEquals = true;
+          inKey = false;
+          continue;
+        }
+        if (afterEquals) {
+          spacedKey = true;
+        }
+      } else if (inKey && keyChars > 0) {
+        keyPendingSpace = true;
+      }
+      while (
+        i + 1 < line.length &&
+        (line[i + 1] === ' ' || line[i + 1] === '\t')
+      ) {
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    afterEquals = false;
+    if (inKey) {
+      if (keyPendingSpace && keyChars > 0) spacedKey = true;
+      keyChars += 1;
+      keyPendingSpace = false;
+    }
+    i += 1;
+  }
+  return { end: line.length, spacedKey };
+}
+
+function hasCookieEscapedQuote(
+  line: string,
+  start: number,
+  end: number,
+): boolean {
+  return COOKIE_ESCAPED_QUOTE_TOKEN_RE.test(line.slice(start, end));
+}
+
+function hasSpacedCookieHeaderPair(
+  line: string,
+  start: number,
+  end: number,
+): boolean {
+  if (end <= start) return false;
+  const header = line.slice(start, end);
+  return (
+    /(?:^|;|[ \t])[ \t]*(?:[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+[ \t]*=|[^\s,;="'&}\]]+[ \t]+=|[^\s,;="'&}\]]+=[ \t]+(?=\S))/.test(
+      header,
+    ) || /[ \t][^\s,;="'&}\]]+=/.test(header)
+  );
+}
+
+// A later `;` only means the unquoted Cookie value continues when it lies
+// outside plain/escaped quote spans and is followed by another `name=` pair
+// (e.g. `Cookie: a=foo bar=baz; session=…`); semicolons inside quoted message
+// fields or plain trailing text must not swallow later log fields.
+function findLastCookieContinuationSemicolon(
+  line: string,
+  escapedTokens: EscapedQuoteToken[],
+): number {
+  let inPlainQuote: string | null = null;
+  let openEscaped: EscapedQuoteToken | null = null;
+  let last = -1;
+  let tokenIndex = 0;
+  const pairAfter = /[ \t]*[!#$%&'*+\-.^_`|~0-9A-Za-z]+=/y;
+  for (let i = 0; i < line.length; i += 1) {
+    const token = escapedTokens[tokenIndex];
+    if (token && token.start === i) {
+      if (openEscaped === null) {
+        openEscaped = token;
+      } else if (
+        token.run === openEscaped.run &&
+        token.unicode === openEscaped.unicode &&
+        token.char === openEscaped.char
+      ) {
+        openEscaped = null;
+      }
+      i = token.end - 1;
+      tokenIndex += 1;
+      continue;
+    }
+    if (openEscaped !== null) continue;
+    const ch = line[i];
+    if (inPlainQuote !== null) {
+      if (isUnescapedQuote(line, i, inPlainQuote)) inPlainQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (isUnescapedQuote(line, i, ch) && isFieldQuoteOpener(line, i)) {
+        inPlainQuote = ch;
+      }
+      continue;
+    }
+    if (ch === ';') {
+      pairAfter.lastIndex = i + 1;
+      if (pairAfter.test(line)) last = i;
+    }
+  }
+  return last;
+}
+
+// A Cookie/Set-Cookie header value written through JSON.stringify spells its
+// inner quotes as escaped tokens; the plain pair pattern would replace only
+// the leading backslash and leave the value visible. Space-containing pair
+// names of any word count also redact the whole header here. A quoted writer
+// field bounds redaction to that field, and a direct header is bounded to its
+// `;`-separated pairs so later note/status fields and the message survive;
+// any unknown boundary conservatively redacts through end of line.
+const COOKIE_HEADER_PREFIX_RE =
+  /((?:(?<![A-Za-z0-9])|(?<=\\u002[27]))(?:set-)?cookie\s*(?::|\\+u003a)\s*)/gi;
+
+function redactEscapedCookieHeaders(line: string): string {
+  let out = '';
+  let cursor = 0;
+  let unescapedQuotes: number[] | null = null;
+  let fieldQuoteSpans: FieldQuoteSpan[] | null = null;
+  let escapedTokens: EscapedQuoteToken[] | null = null;
+  let escapedOpenSpans: EscapedOpenSpan[] | null = null;
+  let hasBackslash: boolean | null = null;
+  let hasQuote: boolean | null = null;
+  let lastSemicolon: number | null = null;
+  COOKIE_HEADER_PREFIX_RE.lastIndex = 0;
+  for (
+    let match = COOKIE_HEADER_PREFIX_RE.exec(line);
+    match;
+    match = COOKIE_HEADER_PREFIX_RE.exec(line)
+  ) {
+    if (match.index < cursor) continue;
+    const end = match.index + match[0].length;
+    hasQuote ??= line.includes('"') || line.includes("'");
+    unescapedQuotes ??= hasQuote ? collectUnescapedQuotes(line) : [];
+    fieldQuoteSpans ??= hasQuote
+      ? collectFieldQuoteSpans(line, unescapedQuotes)
+      : [];
+    const quotedEnd = findQuotedFieldEnd(fieldQuoteSpans, match.index);
+    let headerEnd: number;
+    let spacedKey: boolean;
+    let hasRawQuote = false;
+    let secondHeaderInSpan = false;
+    if (quotedEnd >= 0) {
+      headerEnd = quotedEnd;
+      spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
+      secondHeaderInSpan = /(?:set-)?cookie\s*(?::|\\+u003a)/i.test(
+        line.slice(end, headerEnd),
+      );
+    } else {
+      hasBackslash ??= line.includes('\\');
+      escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
+      escapedOpenSpans ??= hasBackslash
+        ? collectEscapedOpenSpans(escapedTokens)
+        : [];
+      lastSemicolon ??= findLastCookieContinuationSemicolon(
+        line,
+        escapedTokens,
+      );
+      const enclosingEscaped =
+        escapedOpenSpans.length > 0
+          ? enclosingEscapedQuoteInSpans(escapedOpenSpans, match.index)
+          : null;
+      const direct = findUnquotedCookieHeaderEnd(
+        line,
+        end,
+        escapedTokens,
+        lastSemicolon,
+        enclosingEscaped,
+      );
+      headerEnd = direct.end;
+      spacedKey = direct.spacedKey;
+      const rawValue = line.slice(end, headerEnd);
+      hasRawQuote = rawValue.includes('"') || rawValue.includes("'");
+    }
+    hasBackslash ??= line.includes('\\');
+    const endsWithEquals = quotedEnd >= 0 && line[headerEnd - 1] === '=';
+    const shouldRedact =
+      secondHeaderInSpan ||
+      spacedKey ||
+      hasRawQuote ||
+      endsWithEquals ||
+      (hasBackslash && hasCookieEscapedQuote(line, end, headerEnd));
+    if (!shouldRedact) {
+      if (quotedEnd >= 0) {
+        const gluedEnd = gluedChunkEnd(line, quotedEnd + 1);
+        if (gluedEnd >= 0) {
+          out += line.slice(cursor, quotedEnd + 1) + '[REDACTED]';
+          cursor = gluedEnd;
+          COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
+          continue;
+        }
+      }
+      COOKIE_HEADER_PREFIX_RE.lastIndex = headerEnd;
+      continue;
+    }
+    out += line.slice(cursor, end) + '[REDACTED]';
+    cursor = headerEnd;
+    if (quotedEnd >= 0) {
+      const gluedEnd = gluedChunkEnd(line, quotedEnd + 1);
+      if (gluedEnd >= 0) {
+        out += line.slice(cursor, quotedEnd + 1) + '[REDACTED]';
+        cursor = gluedEnd;
+      }
+    }
+    COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
+  }
+  return out ? out + line.slice(cursor) : line;
+}
+
+// A non-delimiter chunk glued right after an enclosing quoted field's closing
+// quote is ambiguous: the closing quote may be data inside the credential and
+// the glued chunk its continuation. Return the chunk's end to fail closed.
+function gluedChunkEnd(line: string, start: number): number {
+  if (start >= line.length || /[\s,;}\])]/.test(line[start]!)) return -1;
+  let end = start;
+  while (end < line.length && !/\s/.test(line[end]!)) end += 1;
+  return end;
+}
+
+const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
+  /(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*(?:[:=]|\\+u003a)\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
+
+// Diagnostic fields stay readable on a log line that also carries an
+// authorization header; only credential-looking quoted values redact.
+const PRESERVED_QUOTED_FIELD_KEY_RE =
+  /^(?:message|msg|note|error|errorMessage|error_message|reason|detail|details|status|statusCode|code|host|path|method|url|stack|user|username|userName|userId|user_id|sessionId|requestId|route|operation|component|action|result|level|event|tag|kind|name|file|line|duration|durationMs|count)$/i;
+
+// A JSON diagnostic field key (`"note":`, `\"note\":`) is structural text, not
+// a credential; keep the key (and, for plain JSON objects, its preserved
+// plain-quoted sibling value) readable after an authorization mention.
+function jsonFieldKeyEnd(
+  line: string,
+  index: number,
+  scanStart: number,
+): number {
+  if (index < scanStart) return -1;
+  let k = index - 1;
+  while (k >= 0 && (line[k] === ' ' || line[k] === '\t')) k -= 1;
+  if (k < 0 || !'{[,'.includes(line[k]!)) return -1;
+  const ch = line[index]!;
+  let j = index + 1;
+  while (j < line.length && /[A-Za-z0-9_.-]/.test(line[j]!)) j += 1;
+  if (j === index + 1 || line[j] !== ch) return -1;
+  let c = j + 1;
+  while (c < line.length && (line[c] === ' ' || line[c] === '\t')) c += 1;
+  if (line[c] !== ':') return -1;
+  return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(index + 1, j))
+    ? j + 1
+    : -1;
+}
+
+function jsonPreservedValueEnd(
+  line: string,
+  index: number,
+  scanStart: number,
+): number {
+  if (index < scanStart) return -1;
+  let c = index - 1;
+  while (c >= 0 && (line[c] === ' ' || line[c] === '\t')) c -= 1;
+  if (c < 0 || line[c] !== ':') return -1;
+  let q = c - 1;
+  while (q >= 0 && (line[q] === ' ' || line[q] === '\t')) q -= 1;
+  if (q < scanStart) return -1;
+  const kq = line[q]!;
+  if (kq !== '"' && kq !== "'") return -1;
+  let open = q - 1;
+  while (open >= scanStart && line[open] !== kq) open -= 1;
+  if (open < scanStart || open + 1 >= q) return -1;
+  let k = open - 1;
+  while (k >= 0 && (line[k] === ' ' || line[k] === '\t')) k -= 1;
+  if (k < 0 || line[k] !== ',') return -1;
+  if (!PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(open + 1, q))) return -1;
+  const ch = line[index]!;
+  let j = index + 1;
+  while (j < line.length) {
+    if (line[j] === '\\') {
+      j += 2;
+      continue;
+    }
+    if (line[j] === ch) return j + 1;
+    j += 1;
+  }
+  return -1;
+}
+
+function isPreservedDiagnosticField(
+  line: string,
+  quoteIndex: number,
+  scanStart: number,
+): boolean {
+  let sep = quoteIndex - 1;
+  while (sep >= 0 && (line[sep] === ' ' || line[sep] === '\t')) sep -= 1;
+  if (sep < 0 || (line[sep] !== '=' && line[sep] !== ':')) return false;
+  let keyEnd = sep - 1;
+  while (keyEnd >= 0 && (line[keyEnd] === ' ' || line[keyEnd] === '\t')) {
+    keyEnd -= 1;
+  }
+  let k = keyEnd;
+  while (k >= 0 && /[A-Za-z0-9_.-]/.test(line[k]!)) k -= 1;
+  const keyStart = k + 1;
+  // A field name sitting in the credential slot right after the auth scheme
+  // (`authorization: Basic message="…"`) is not a trailing diagnostic field.
+  if (keyStart <= scanStart || keyEnd < keyStart) return false;
+  return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(keyStart, keyEnd + 1));
+}
+
+// Only punctuation that precedes a quoted field value starts a field quote;
+// prose apostrophes (`don't`, `it's`) must not flip quote parity.
+function isFieldQuoteOpener(line: string, index: number): boolean {
+  let i = index - 1;
+  while (i >= 0 && (line[i] === ' ' || line[i] === '\t')) i -= 1;
+  return i < 0 || '=:([{,'.includes(line[i]!);
+}
+
+// The unescaped plain-quote char enclosing `position`, or null when outside.
+// A log message that merely mentions `authorization:` inside a quoted field
+// must not have its closing quote treated as a credential opener, or the
+// field's tail and trailing log fields get swallowed.
+function enclosingPlainQuote(line: string, position: number): string | null {
+  let inQuote: string | null = null;
+  let i = 0;
+  while (i < position) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (inQuote !== null) {
+      if (ch === inQuote) inQuote = null;
+    } else if ((ch === '"' || ch === "'") && isFieldQuoteOpener(line, i)) {
+      inQuote = ch;
+    }
+    i += 1;
+  }
+  return inQuote;
+}
+
+function enclosingEscapedQuoteFromTokens(
+  tokens: EscapedQuoteToken[],
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  let open: EscapedQuoteToken | null = null;
+  for (const token of tokens) {
+    if (token.start >= position) break;
+    if (open === null) {
+      open = token;
+    } else if (
+      open.run === token.run &&
+      open.unicode === token.unicode &&
+      open.char === token.char
+    ) {
+      open = null;
+    }
+  }
+  return open
+    ? { run: open.run, unicode: open.unicode, char: open.char }
+    : null;
+}
+
+interface EscapedOpenSpan {
+  start: number;
+  end: number;
+  run: number;
+  unicode: boolean;
+  char: string;
+}
+
+function collectEscapedOpenSpans(
+  tokens: EscapedQuoteToken[],
+): EscapedOpenSpan[] {
+  const spans: EscapedOpenSpan[] = [];
+  let open: EscapedQuoteToken | null = null;
+  for (const token of tokens) {
+    if (open === null) {
+      open = token;
+    } else if (
+      open.run === token.run &&
+      open.unicode === token.unicode &&
+      open.char === token.char
+    ) {
+      spans.push({
+        start: open.start,
+        end: token.start,
+        run: open.run,
+        unicode: open.unicode,
+        char: open.char,
+      });
+      open = null;
+    }
+  }
+  if (open !== null) {
+    spans.push({
+      start: open.start,
+      end: Number.POSITIVE_INFINITY,
+      run: open.run,
+      unicode: open.unicode,
+      char: open.char,
+    });
+  }
+  return spans;
+}
+
+function enclosingEscapedSpanInSpans(
+  spans: EscapedOpenSpan[],
+  position: number,
+): EscapedOpenSpan | null {
+  let lo = 0;
+  let hi = spans.length - 1;
+  let candidate: EscapedOpenSpan | null = null;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid]!.start < position) {
+      candidate = spans[mid]!;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return candidate !== null && position <= candidate.end ? candidate : null;
+}
+
+function enclosingEscapedQuoteInSpans(
+  spans: EscapedOpenSpan[],
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  const span = enclosingEscapedSpanInSpans(spans, position);
+  return span
+    ? { run: span.run, unicode: span.unicode, char: span.char }
+    : null;
+}
+
+function enclosingEscapedQuote(
+  line: string,
+  position: number,
+): { run: number; unicode: boolean; char: string } | null {
+  return enclosingEscapedQuoteFromTokens(
+    collectEscapedQuoteTokens(line),
+    position,
+  );
+}
+
+function isEscapedCredentialSlot(
+  line: string,
+  segmentStart: number,
+  tokenStart: number,
+): boolean {
+  let i = tokenStart - 1;
+  let trailingSpace = false;
+  while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) {
+    i -= 1;
+    trailingSpace = true;
+  }
+  for (;;) {
+    if (i < segmentStart + 1 || !'tnrf'.includes(line[i]!)) break;
+    let backslashes = 0;
+    let j = i - 1;
+    while (j >= segmentStart && line[j] === '\\') {
+      j -= 1;
+      backslashes += 1;
+    }
+    if (!(backslashes === 1 || (backslashes > 1 && !trailingSpace))) break;
+    i = j;
+    while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) {
+      i -= 1;
+    }
+  }
+  let tokenEnd = i + 1;
+  for (;;) {
+    while (i >= segmentStart && line[i] !== ' ' && line[i] !== '\t') i -= 1;
+    const start = i + 1;
+    if (start >= tokenEnd) return false;
+    const token = line.slice(start, tokenEnd);
+    if (/(?:Bearer|Basic|Token|Digest)$/i.test(token)) return true;
+    if (i < segmentStart) return false;
+    let spaces = 0;
+    while (i >= segmentStart && (line[i] === ' ' || line[i] === '\t')) {
+      i -= 1;
+      spaces += 1;
+    }
+    if (spaces === 0 || i < segmentStart) return false;
+    tokenEnd = i + 1;
+  }
+}
+
+function redactAuthorizationQuotedValues(line: string): string {
+  const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
+  if (!prefix || prefix.index === undefined) return line;
+  const scanStart = prefix.index + prefix[0].length;
+  // A quoted JSON key (`"authorization":`, `\"authorization\":`) ends at the
+  // matched quote; the enclosing plain field (if any) is recomputed from the
+  // value start, and an escaped key has already closed its key string, so
+  // sibling pairing starts on the key's escaped-quoted value.
+  const quotedKey = prefix[1] ?? '';
+  let i = scanStart;
+  // When the prefix sits inside a quoted log field, the next unescaped quote
+  // of that kind closes the field rather than opening a credential; copy it
+  // (and any literal inner quotes) verbatim, then resume normal redaction so
+  // a real header later on the same line is still processed.
+  let pendingClose = enclosingPlainQuote(line, scanStart);
+  let pendingCloseEscaped = quotedKey
+    ? null
+    : enclosingEscapedQuote(line, prefix.index);
+  let escapedFieldClosed = quotedKey.includes('\\');
+  let siblingString: {
+    run: number;
+    unicode: boolean;
+    char: string;
+  } | null = null;
+  let lastEscapedTokenEnd = scanStart;
+  const pendingTailMemo = new Map<number, boolean>();
+  const pendingContainerEnds = new Map<number, number>();
+  // Output is assembled from chunks: closing an escaped span truncates the
+  // chunk array instead of rebuilding the accumulated string, so a line with
+  // many escaped credentials stays linear rather than quadratic.
+  const chunks: string[] = [line.slice(0, i)];
+  let changed = false;
+  let openEscaped: {
+    run: number;
+    unicode: boolean;
+    char: string;
+  } | null = null;
+  let escapedStart = -1;
+  let escapedRawStart = -1;
+  let escapedOpener = '';
+  let preserveEscaped = false;
+  while (i < line.length) {
+    if (openEscaped !== null) {
+      while (i < line.length && line[i] !== '\\') i += 1;
+      if (i >= line.length) break;
+    }
+    const ch = line[i]!;
+    if (ch === '\\') {
+      let j = i;
+      while (j < line.length && line[j] === '\\') j += 1;
+      const run = j - i;
+      let unicode = false;
+      let quoteChar = '';
+      if (j < line.length && (line[j] === '"' || line[j] === "'")) {
+        quoteChar = line[j]!;
+        j += 1;
+      } else {
+        const escapeMatch = /^u002[27]/i.exec(line.slice(j, j + 5));
+        if (escapeMatch) {
+          unicode = true;
+          quoteChar = escapeMatch[0].slice(4) === '2' ? '"' : "'";
+          j += 5;
+        }
+      }
+      const syn = line.slice(i, j);
+      if (!quoteChar) {
+        chunks.push(syn);
+        i = j;
+        continue;
+      }
+      const previousTokenEnd = lastEscapedTokenEnd;
+      lastEscapedTokenEnd = j;
+      if (escapedFieldClosed && openEscaped === null) {
+        if (siblingString === null) {
+          if (!isEscapedCredentialSlot(line, previousTokenEnd, i)) {
+            siblingString = { run, unicode, char: quoteChar };
+            chunks.push(syn);
+            i = j;
+            continue;
+          }
+        }
+        if (siblingString !== null) {
+          const sameKind =
+            siblingString.run === run &&
+            siblingString.unicode === unicode &&
+            siblingString.char === quoteChar;
+          if (sameKind) {
+            const next = line[j];
+            const structural =
+              next === undefined ||
+              next === '}' ||
+              next === ']' ||
+              next === ',' ||
+              next === ':' ||
+              next === ' ' ||
+              next === '\t';
+            if (structural) {
+              siblingString = null;
+              chunks.push(syn);
+              i = j;
+              continue;
+            }
+          }
+        }
+      }
+      if (
+        escapedFieldClosed &&
+        openEscaped === null &&
+        !isEscapedCredentialSlot(line, previousTokenEnd, i)
+      ) {
+        chunks.push(syn);
+        i = j;
+        continue;
+      }
+      if (
+        pendingCloseEscaped !== null &&
+        openEscaped === null &&
+        pendingCloseEscaped.run === run &&
+        pendingCloseEscaped.unicode === unicode &&
+        pendingCloseEscaped.char === quoteChar
+      ) {
+        pendingCloseEscaped = null;
+        escapedFieldClosed = true;
+        chunks.push(syn);
+        i = j;
+        const gluedEnd = gluedChunkEnd(line, i);
+        if (gluedEnd >= 0) {
+          chunks.push('[REDACTED]');
+          i = gluedEnd;
+          changed = true;
+        }
+        continue;
+      }
+      if (openEscaped === null) {
+        escapedStart = chunks.length;
+        escapedRawStart = i;
+        escapedOpener = syn;
+        preserveEscaped = isPreservedDiagnosticField(line, i, scanStart);
+        chunks.push(syn);
+        openEscaped = { run, unicode, char: quoteChar };
+      } else if (
+        openEscaped.run === run &&
+        openEscaped.unicode === unicode &&
+        openEscaped.char === quoteChar
+      ) {
+        chunks.length = escapedStart;
+        if (preserveEscaped) {
+          chunks.push(line.slice(escapedRawStart, j));
+        } else {
+          chunks.push(escapedOpener, '[REDACTED]', syn);
+          changed = true;
+        }
+        openEscaped = null;
+      } else {
+        chunks.push(syn);
+      }
+      i = j;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (pendingClose !== null && ch === pendingClose) {
+        if (
+          !isSafeStructuredTail(
+            line,
+            i + 1,
+            pendingTailMemo,
+            pendingContainerEnds,
+          )
+        ) {
+          let ambiguousClose = -1;
+          if (i + 1 < line.length && !/\s/.test(line[i + 1]!)) {
+            for (let p = i + 1; p < line.length; p += 1) {
+              if (line[p] === '\\') {
+                p += 1;
+                continue;
+              }
+              if (
+                line[p] === pendingClose &&
+                isSafeStructuredTail(
+                  line,
+                  p + 1,
+                  pendingTailMemo,
+                  pendingContainerEnds,
+                )
+              ) {
+                ambiguousClose = p;
+                break;
+              }
+            }
+          }
+          if (ambiguousClose >= 0) {
+            chunks.length = 1;
+            chunks.push('[REDACTED]');
+            changed = true;
+            chunks.push(pendingClose);
+            i = ambiguousClose + 1;
+            pendingClose = null;
+            continue;
+          }
+        }
+        pendingClose = null;
+        chunks.push(ch);
+        i += 1;
+        // A chunk glued right after the enclosing field's closing quote (no
+        // delimiter) is ambiguous: under a nested-quote parse the glued chunk
+        // is quoted data. Fail closed over the glued chunk.
+        const gluedEnd = gluedChunkEnd(line, i);
+        if (gluedEnd >= 0) {
+          chunks.push('[REDACTED]');
+          i = gluedEnd;
+          changed = true;
+        }
+        continue;
+      }
+      const jsonKeyEnd = jsonFieldKeyEnd(line, i, scanStart);
+      if (jsonKeyEnd >= 0) {
+        chunks.push(line.slice(i, jsonKeyEnd));
+        i = jsonKeyEnd;
+        continue;
+      }
+      const jsonValueEnd = jsonPreservedValueEnd(line, i, scanStart);
+      if (jsonValueEnd >= 0) {
+        chunks.push(line.slice(i, jsonValueEnd));
+        i = jsonValueEnd;
+        continue;
+      }
+      if (isPreservedDiagnosticField(line, i, scanStart)) {
+        let j = i + 1;
+        let closed = false;
+        while (j < line.length) {
+          if (line[j] === '\\') {
+            j += 2;
+            continue;
+          }
+          if (line[j] === ch) {
+            j += 1;
+            closed = true;
+            break;
+          }
+          j += 1;
+        }
+        if (closed) {
+          chunks.push(line.slice(i, j));
+          i = j;
+          continue;
+        }
+      }
+      let j = i + 1;
+      let closedOpposite = false;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === ch) {
+          j += 1;
+          closedOpposite = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closedOpposite && pendingClose !== null) {
+        // An unpaired opposite-kind quote inside the enclosing field (e.g. an
+        // apostrophe in prose) redacts only to that field's closing quote so
+        // trailing log fields survive; with no closing quote it fails closed
+        // through end of line.
+        let k = i + 1;
+        while (k < line.length) {
+          if (line[k] === '\\') {
+            k += 2;
+            continue;
+          }
+          if (line[k] === pendingClose) {
+            j = k;
+            break;
+          }
+          k += 1;
+        }
+      }
+      chunks.push('"[REDACTED]"');
+      i = j;
+      changed = true;
+      continue;
+    }
+    const tokStart = i;
+    while (
+      i < line.length &&
+      line[i] !== '"' &&
+      line[i] !== "'" &&
+      line[i] !== '\\'
+    ) {
+      i += 1;
+    }
+    chunks.push(line.slice(tokStart, i));
+  }
+  if (openEscaped !== null) {
+    chunks.length = escapedStart;
+    chunks.push(escapedOpener, '[REDACTED]');
+    changed = true;
+  }
+  return changed ? chunks.join('') : line;
+}
+
+interface PlainQuoteSpan {
+  open: number;
+  close: number;
+}
+
+function isSafeFieldTail(
+  line: string,
+  index: number,
+  memo?: Map<number, boolean>,
+): boolean {
+  let i = index;
+  const visited: number[] = [];
+  let result = true;
+  for (;;) {
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (memo && memo.has(i)) {
+      result = memo.get(i)!;
+      break;
+    }
+    if (i >= line.length) {
+      result = true;
+      visited.push(i);
+      break;
+    }
+    visited.push(i);
+    if (!/[A-Za-z_]/.test(line[i]!)) {
+      result = false;
+      break;
+    }
+    i += 1;
+    while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
+    if (line[i] !== '=') {
+      result = false;
+      break;
+    }
+    i += 1;
+    if (i < line.length && (line[i] === '"' || line[i] === "'")) {
+      const quote = line[i]!;
+      i += 1;
+      let closed = false;
+      while (i < line.length) {
+        if (line[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (line[i] === quote) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) {
+        result = false;
+        break;
+      }
+    } else {
+      const valueStart = i;
+      while (i < line.length && !/\s/.test(line[i]!)) i += 1;
+      if (i === valueStart) {
+        result = false;
+        break;
+      }
+    }
+  }
+  if (memo) {
+    for (const position of visited) memo.set(position, result);
+  }
+  return result;
+}
+
+function skipStructuredValue(
+  line: string,
+  index: number,
+  containerEnds?: Map<number, number>,
+): number {
+  if (index >= line.length) return -1;
+  const ch = line[index]!;
+  if (ch === '"' || ch === "'") {
+    let i = index + 1;
+    while (i < line.length) {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line[i] === ch) return i + 1;
+      i += 1;
+    }
+    return -1;
+  }
+  if (ch === '{' || ch === '[') {
+    const cached = containerEnds?.get(index);
+    if (cached !== undefined) return cached;
+    const stack: Array<{ expected: string; start: number }> = [];
+    let i = index;
+    while (i < line.length) {
+      const c = line[i]!;
+      if (c === '"' || c === "'") {
+        const quote = c;
+        i += 1;
+        let closed = false;
+        while (i < line.length) {
+          if (line[i] === '\\') {
+            i += 2;
+            continue;
+          }
+          if (line[i] === quote) {
+            i += 1;
+            closed = true;
+            break;
+          }
+          i += 1;
+        }
+        if (!closed) {
+          if (containerEnds) {
+            for (const entry of stack) containerEnds.set(entry.start, -1);
+          }
+          return -1;
+        }
+        continue;
+      }
+      if (c === '{' || c === '[') {
+        stack.push({ expected: c === '{' ? '}' : ']', start: i });
+        i += 1;
+        continue;
+      }
+      if (c === '}' || c === ']') {
+        const top = stack.pop();
+        if (!top || top.expected !== c) {
+          if (containerEnds) {
+            if (top) containerEnds.set(top.start, -1);
+            for (const entry of stack) containerEnds.set(entry.start, -1);
+          }
+          return -1;
+        }
+        i += 1;
+        containerEnds?.set(top.start, i);
+        if (stack.length === 0) return i;
+        continue;
+      }
+      i += 1;
+    }
+    if (containerEnds) {
+      for (const entry of stack) containerEnds.set(entry.start, -1);
+    }
+    return -1;
+  }
+  let i = index;
+  while (
+    i < line.length &&
+    !/\s/.test(line[i]!) &&
+    line[i] !== ',' &&
+    line[i] !== '}' &&
+    line[i] !== ']' &&
+    line[i] !== ')'
+  ) {
+    if (line[i] === '"' || line[i] === "'") return -1;
+    i += 1;
+  }
+  return i > index ? i : -1;
+}
+
+function parseStructuredField(
+  line: string,
+  index: number,
+  containerEnds?: Map<number, number>,
+): number {
+  let i = index;
+  const ch = line[i];
+  if (ch === '"' || ch === "'") {
+    const quote = ch;
+    let j = i + 1;
+    while (j < line.length) {
+      if (line[j] === '\\') {
+        j += 2;
+        continue;
+      }
+      if (line[j] === quote) break;
+      j += 1;
+    }
+    if (j >= line.length) return -1;
+    const key = line.slice(i + 1, j);
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) return -1;
+    i = j + 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (line[i] !== ':' && line[i] !== '=') return -1;
+    i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    return skipStructuredValue(line, i, containerEnds);
+  }
+  if (!/[A-Za-z_]/.test(ch ?? '')) return -1;
+  i += 1;
+  while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (line[i] !== '=' && line[i] !== ':') return -1;
+  i += 1;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  return skipStructuredValue(line, i, containerEnds);
+}
+
+function isStructuredJsonScalarEnd(line: string, index: number): boolean {
+  const ch = line[index];
+  if (ch === undefined) return false;
+  let i = index;
+  if (ch === '"' || ch === "'") {
+    i += 1;
+    let closed = false;
+    while (i < line.length) {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line[i] === ch) {
+        i += 1;
+        closed = true;
+        break;
+      }
+      i += 1;
+    }
+    if (!closed) return false;
+  } else if (ch === '-' || (ch >= '0' && ch <= '9')) {
+    if (ch === '-') i += 1;
+    const intStart = i;
+    while (i < line.length && line[i]! >= '0' && line[i]! <= '9') i += 1;
+    if (i === intStart) return false;
+    if (line[i] === '.') {
+      i += 1;
+      const fracStart = i;
+      while (i < line.length && line[i]! >= '0' && line[i]! <= '9') i += 1;
+      if (i === fracStart) return false;
+    }
+    if (line[i] === 'e' || line[i] === 'E') {
+      i += 1;
+      if (line[i] === '+' || line[i] === '-') i += 1;
+      const expStart = i;
+      while (i < line.length && line[i]! >= '0' && line[i]! <= '9') i += 1;
+      if (i === expStart) return false;
+    }
+  } else if (line.startsWith('true', index) || line.startsWith('null', index)) {
+    i = index + 4;
+  } else if (line.startsWith('false', index)) {
+    i = index + 5;
+  } else {
+    return false;
+  }
+  const next = line[i];
+  return (
+    next === undefined ||
+    next === ' ' ||
+    next === '\t' ||
+    next === ',' ||
+    next === '}' ||
+    next === ']' ||
+    next === ')' ||
+    next === ';'
+  );
+}
+
+// A structured tail after an unquoted sensitive value begins with a well-formed
+// JSON `"key": value` or bare `key=value` field (optionally after closing
+// braces/brackets/parens). Anything else (bare prose such as `SECRET`) stays
+// inside the redaction, so symbols like `, ; & } ] " '` cannot cut a secret
+// mid-value while JSON siblings such as `"code":401` stay readable.
+function isSafeStructuredTail(
+  line: string,
+  index: number,
+  memo: Map<number, boolean>,
+  containerEnds?: Map<number, number>,
+): boolean {
+  const cached = memo.get(index);
+  if (cached !== undefined) return cached;
+  let i = index;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (line[i] === ',') {
+    i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  }
+  let sawCloserComma = false;
+  if (line[i] === '}' || line[i] === ']' || line[i] === ')') {
+    while (i < line.length && '}])'.includes(line[i]!)) i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    if (line[i] === ',') {
+      sawCloserComma = true;
+      i += 1;
+      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+    }
+  }
+  let result: boolean;
+  if (i >= line.length) {
+    result = true;
+  } else if (line[i] === '{' || line[i] === '[') {
+    let j = i;
+    while (j < line.length) {
+      const ch = line[j]!;
+      if (ch === '{' || ch === '[' || ch === ' ' || ch === '\t') {
+        j += 1;
+        continue;
+      }
+      break;
+    }
+    result =
+      j < line.length &&
+      ('}])'.includes(line[j]!) ||
+        parseStructuredField(line, j, containerEnds) >= 0 ||
+        isStructuredJsonScalarEnd(line, j));
+  } else if (sawCloserComma && isStructuredJsonScalarEnd(line, i)) {
+    result = true;
+  } else {
+    result = parseStructuredField(line, i, containerEnds) >= 0;
+  }
+  memo.set(index, result);
+  return result;
+}
+
+function isSafeTailBoundary(
+  line: string,
+  index: number,
+  memo: Map<number, boolean>,
+  containerEnds?: Map<number, number>,
+): boolean {
+  const ch = line[index];
+  if (ch === undefined) return true;
+  if (ch === '"' || ch === "'" || ch === ',' || ch === ';') {
+    return isSafeStructuredTail(line, index + 1, memo, containerEnds);
+  }
+  if (ch === '}' || ch === ']' || ch === ')') {
+    return isSafeStructuredTail(line, index, memo, containerEnds);
+  }
+  return false;
+}
+
+const SENSITIVE_SCHEME_VALUE_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)([ \\t]+)(?=\\S)`,
+  'gi',
+);
+const AUTH_SCHEME_NAME_RE =
+  /^(?:Bearer|Basic|Token|Digest|OAuth|Negotiate|AWS4-HMAC-SHA256|SCRAM-SHA-256)$/i;
+
+function redactSensitiveSchemeValues(line: string): string {
+  let out = '';
+  let cursor = 0;
+  SENSITIVE_SCHEME_VALUE_RE.lastIndex = 0;
+  while (cursor < line.length) {
+    SENSITIVE_SCHEME_VALUE_RE.lastIndex = cursor;
+    const match = SENSITIVE_SCHEME_VALUE_RE.exec(line);
+    if (!match) break;
+    const scheme = match[2]!;
+    const credentialStart = match.index + match[0].length;
+    let tokenEnd = credentialStart;
+    while (tokenEnd < line.length && !/\s/.test(line[tokenEnd]!)) {
+      tokenEnd += 1;
+    }
+    const nextToken = line.slice(credentialStart, tokenEnd);
+    const knownScheme = AUTH_SCHEME_NAME_RE.test(scheme);
+    const looksLikeField =
+      /^[A-Za-z_][A-Za-z0-9_.-]*=/.test(nextToken) ||
+      nextToken === '[REDACTED]';
+    if (
+      nextToken === '[REDACTED]' ||
+      (!knownScheme && (!/[A-Z]/.test(scheme) || looksLikeField))
+    ) {
+      out += line.slice(cursor, credentialStart);
+      cursor = credentialStart;
+      continue;
+    }
+    out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
+    return out;
+  }
+  return out + line.slice(cursor);
+}
+
+function redactUnquotedTailAware(line: string, regex: RegExp): string {
+  const memo = new Map<number, boolean>();
+  const containerEnds = new Map<number, number>();
+  let out = '';
+  let cursor = 0;
+  regex.lastIndex = 0;
+  while (cursor < line.length) {
+    regex.lastIndex = cursor;
+    const match = regex.exec(line);
+    if (!match) break;
+    const prefix = match[1]!;
+    const valueStart = match.index + match[0].length;
+    let valueEnd = valueStart;
+    let stoppedAtBoundary = false;
+    if (line[valueStart] === '{' || line[valueStart] === '[') {
+      const containerEnd = skipStructuredValue(line, valueStart, containerEnds);
+      if (containerEnd < 0) {
+        out += line.slice(cursor, match.index) + prefix + '[REDACTED]';
+        cursor = line.length;
+        continue;
+      }
+      valueEnd = containerEnd;
+    }
+    while (valueEnd < line.length && !/\s/.test(line[valueEnd]!)) {
+      const ch = line[valueEnd]!;
+      if (
+        ch !== '&' &&
+        (ch === '"' ||
+          ch === "'" ||
+          ch === ',' ||
+          ch === ';' ||
+          ch === '}' ||
+          ch === ']' ||
+          ch === ')') &&
+        isSafeTailBoundary(line, valueEnd, memo, containerEnds)
+      ) {
+        stoppedAtBoundary = true;
+        break;
+      }
+      valueEnd += 1;
+    }
+    const replacement =
+      stoppedAtBoundary && line[valueEnd] === ']' ? '[REDACTED' : '[REDACTED]';
+    out += line.slice(cursor, match.index) + prefix + replacement;
+    cursor = valueEnd;
+  }
+  regex.lastIndex = 0;
+  return out + line.slice(cursor);
+}
+
+function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
+  const spans: PlainQuoteSpan[] = [];
+  const safeTailMemo = new Map<number, boolean>();
+  let inQuote: string | null = null;
+  let proseQuote: string | null = null;
+  let inEscaped: { char: string; open: number } | null = null;
+  let open = -1;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      const next = line[i + 1];
+      if (next === '"' || next === "'") {
+        if (inEscaped === null) {
+          inEscaped = { char: next, open: i };
+        } else if (inEscaped.char === next) {
+          spans.push({ open: inEscaped.open, close: i });
+          inEscaped = null;
+        }
+      }
+      i += 2;
+      continue;
+    }
+    if (inQuote !== null) {
+      if (ch === inQuote) {
+        spans.push({ open, close: i });
+        inQuote = null;
+        inEscaped = null;
+      }
+    } else if (proseQuote !== null) {
+      if (ch === proseQuote) {
+        proseQuote = null;
+      } else if ((ch === '"' || ch === "'") && isFieldQuoteOpener(line, i)) {
+        let close = i + 1;
+        while (close < line.length) {
+          if (line[close] === '\\') {
+            close += 2;
+            continue;
+          }
+          if (line[close] === ch) break;
+          close += 1;
+        }
+        if (
+          close < line.length &&
+          isSafeFieldTail(line, close + 1, safeTailMemo)
+        ) {
+          proseQuote = null;
+          inQuote = ch;
+          inEscaped = null;
+          open = i;
+        }
+      }
+    } else if (ch === '"' || ch === "'") {
+      if (isFieldQuoteOpener(line, i)) {
+        inQuote = ch;
+        open = i;
+      } else if (!(ch === "'" && i > 0 && /[A-Za-z0-9]/.test(line[i - 1]!))) {
+        proseQuote = ch;
+      }
+    }
+    i += 1;
+  }
+  if (inQuote !== null) spans.push({ open, close: line.length });
+  return spans;
+}
+
+function redactUnknownSchemeAuthHeaders(line: string): string {
+  let out = '';
+  let cursor = 0;
+  let spans: PlainQuoteSpan[] | null = null;
+  let spanIndex = 0;
+  let escapedSpans: EscapedOpenSpan[] | null = null;
+  let safeClosers: { '"': number[]; "'": number[] } | null = null;
+  const tailMemo = new Map<number, boolean>();
+  const containerEnds = new Map<number, number>();
+  const getSafeClosers = (): { '"': number[]; "'": number[] } => {
+    if (safeClosers === null) {
+      safeClosers = { '"': [], "'": [] };
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch !== '"' && ch !== "'") continue;
+        if (countPrecedingBackslashes(line, i) % 2 !== 0) continue;
+        if (isSafeStructuredTail(line, i + 1, tailMemo, containerEnds)) {
+          safeClosers[ch].push(i);
+        }
+      }
+    }
+    return safeClosers;
+  };
+  AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = 0;
+  for (
+    let match = AUTH_HEADER_UNKNOWN_SCHEME_RE.exec(line);
+    match;
+    match = AUTH_HEADER_UNKNOWN_SCHEME_RE.exec(line)
+  ) {
+    if (match.index < cursor) continue;
+    const prefixEnd = match.index + match[1]!.length;
+    if (spans === null) spans = collectPlainQuoteSpans(line);
+    while (spanIndex < spans.length && spans[spanIndex]!.close < match.index) {
+      spanIndex += 1;
+    }
+    let end = line.length;
+    let enclosingSpan: PlainQuoteSpan | null = null;
+    for (let index = spanIndex; index < spans.length; index += 1) {
+      const candidate = spans[index]!;
+      if (candidate.close < match.index) continue;
+      if (match.index > candidate.open && match.index < candidate.close) {
+        enclosingSpan = candidate;
+        break;
+      }
+    }
+    if (enclosingSpan !== null) {
+      const openChar = line[enclosingSpan.open];
+      const chosen =
+        openChar === '"' || openChar === "'"
+          ? firstPositionAtOrAfter(getSafeClosers()[openChar], match.index + 1)
+          : -1;
+      end = chosen >= 0 ? chosen : enclosingSpan.close;
+    }
+    if (escapedSpans === null) {
+      escapedSpans = collectEscapedOpenSpans(collectEscapedQuoteTokens(line));
+    }
+    const enclosingEscaped = enclosingEscapedSpanInSpans(
+      escapedSpans,
+      match.index,
+    );
+    if (enclosingEscaped !== null) {
+      const escapedEnd = Number.isFinite(enclosingEscaped.end)
+        ? enclosingEscaped.end
+        : line.length;
+      if (escapedEnd > end) end = escapedEnd;
+    }
+    if (end <= prefixEnd) end = prefixEnd;
+    out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
+    cursor = end;
+    AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = end;
+  }
+  AUTH_HEADER_UNKNOWN_SCHEME_RE.lastIndex = 0;
+  return out ? out + line.slice(cursor) : line;
+}
+
+function redactSingleLogLine(line: string): string {
+  const withAuth = redactAuthorizationQuotedValues(
+    redactAuthorizationHeaderQuotedValue(
+      redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
+        .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
+        .replace(
+          URL_USERINFO_RE,
+          (_match: string, scheme: string, _user: string, password?: string) =>
+            password === undefined
+              ? `${scheme}[REDACTED]@`
+              : `${scheme}[REDACTED]:[REDACTED]@`,
+        ),
+    ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
+  );
+  let redacted = redactUnquotedTailAware(
+    redactUnknownSchemeAuthHeaders(withAuth),
+    AUTH_HEADER_UNQUOTED_RE,
+  )
+    .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
+    .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"');
+  redacted = redactUnquotedTailAware(
+    redactSensitiveSchemeValues(redacted),
+    SENSITIVE_KV_UNQUOTED_RE,
+  );
+  return redacted
+    .replace(SK_TOKEN_RE, '[REDACTED]')
+    .replace(GITHUB_TOKEN_RE, '[REDACTED]')
+    .replace(GITHUB_PAT_RE, '[REDACTED]')
+    .replace(AWS_KEY_RE, '[REDACTED]')
+    .replace(JWT_TOKEN_RE, '[REDACTED]')
+    .replace(GLUED_AFTER_REDACTED_QUOTE_RE, '$1[REDACTED]');
+}
+
+function redactPemAwareLine(
+  line: string,
+  inPemPrivateKey: boolean,
+): { redacted: string; inPemPrivateKey: boolean } {
+  // Handles any number of PEM blocks on one line iteratively by index, so a
+  // line packed with blocks costs linear time and no call stack.
+  let prefix = '';
+  let pos = 0;
+  let inPem = inPemPrivateKey;
+
+  for (;;) {
+    if (inPem) {
+      const endMatch = findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, pos);
+      if (!endMatch) {
+        return { redacted: `${prefix}[REDACTED]`, inPemPrivateKey: true };
+      }
+      if (endMatch.index > pos) {
+        prefix += '[REDACTED] ';
+      }
+      prefix += endMatch[0];
+      pos = endMatch.index + endMatch[0].length;
+      inPem = false;
+      continue;
+    }
+
+    const beginMatch = findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, pos);
+    if (!beginMatch) {
+      return {
+        redacted: `${prefix}${redactSingleLogLine(line.slice(pos))}`,
+        inPemPrivateKey: false,
+      };
+    }
+    if (beginMatch.index > pos) {
+      prefix += redactSingleLogLine(line.slice(pos, beginMatch.index));
+    }
+    prefix += beginMatch[0];
+    pos = beginMatch.index + beginMatch[0].length;
+    const sameLineEnd = findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, pos);
+    if (sameLineEnd) {
+      prefix += ' [REDACTED] ';
+      prefix += sameLineEnd[0];
+      pos = sameLineEnd.index + sameLineEnd[0].length;
+      continue;
+    }
+    const trailing = line.slice(pos).trim().length > 0 ? ' [REDACTED]' : '';
+    return { redacted: `${prefix}${trailing}`, inPemPrivateKey: true };
+  }
+}
+
+export function redactDaemonLogText(text: string): string {
+  if (!text.includes('\n') && !PEM_PRIVATE_KEY_BEGIN_RE.test(text)) {
+    return redactSingleLogLine(text);
+  }
+  const lines = text.split('\n');
+  let inPem = false;
+  const out = new Array<string>(lines.length);
+  const suffixHasPemEnd = new Array<boolean>(lines.length + 1).fill(false);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    suffixHasPemEnd[i] =
+      suffixHasPemEnd[i + 1]! ||
+      findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, lines[i]!, 0) !== null;
+  }
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]!;
+    const hasCr = rawLine.endsWith('\r');
+    const clean = hasCr ? rawLine.slice(0, -1) : rawLine;
+    if (DAEMON_LOG_HEADER_RE.test(clean) && !(inPem && suffixHasPemEnd[i])) {
+      inPem = false;
+    }
+    const result = redactPemAwareLine(clean, inPem);
+    inPem = result.inPemPrivateKey;
+    out[i] = hasCr ? `${result.redacted}\r` : result.redacted;
+  }
+  return out.join('\n');
+}
+
+function parseLogsQuery(req: Request): ParsedLogsQuery {
+  let tailLines = DEFAULT_DAEMON_LOG_TAIL_LINES;
+  const rawTail = req.query['tailLines'];
+  if (rawTail !== undefined) {
+    if (typeof rawTail !== 'string' || !/^[1-9]\d*$/.test(rawTail)) {
+      return {
+        ok: false,
+        code: 'invalid_tail_lines',
+        error: `tailLines must be a positive integer between 1 and ${MAX_DAEMON_LOG_TAIL_LINES}`,
+      };
+    }
+    const parsed = Number(rawTail);
+    if (
+      !Number.isSafeInteger(parsed) ||
+      parsed < 1 ||
+      parsed > MAX_DAEMON_LOG_TAIL_LINES
+    ) {
+      return {
+        ok: false,
+        code: 'invalid_tail_lines',
+        error: `tailLines must be a positive integer between 1 and ${MAX_DAEMON_LOG_TAIL_LINES}`,
+      };
+    }
+    tailLines = parsed;
+  }
+
+  let level: DaemonLogLevelFilter | undefined;
+  const rawLevel = req.query['level'];
+  if (rawLevel !== undefined) {
+    if (typeof rawLevel !== 'string') {
+      return {
+        ok: false,
+        code: 'invalid_log_level',
+        error: 'level must be one of INFO, WARN, ERROR',
+      };
+    }
+    const upper = rawLevel.toUpperCase() as DaemonLogLevelFilter;
+    if (!VALID_LEVELS.has(upper)) {
+      return {
+        ok: false,
+        code: 'invalid_log_level',
+        error: 'level must be one of INFO, WARN, ERROR',
+      };
+    }
+    level = upper;
+  }
+
+  let search: string | undefined;
+  const rawSearch = req.query['search'];
+  if (rawSearch !== undefined) {
+    if (
+      typeof rawSearch !== 'string' ||
+      rawSearch.length > MAX_DAEMON_LOG_SEARCH_LENGTH ||
+      CONTROL_CHAR_RE.test(rawSearch)
+    ) {
+      return {
+        ok: false,
+        code: 'invalid_log_search',
+        error: `search must be a string up to ${MAX_DAEMON_LOG_SEARCH_LENGTH} characters without control characters`,
+      };
+    }
+    if (rawSearch.length > 0) {
+      search = rawSearch;
+    }
+  }
+
+  return {
+    ok: true,
+    tailLines,
+    ...(level ? { level } : {}),
+    ...(search ? { search } : {}),
+  };
+}
+
+class UnsafeLogPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeLogPathError';
+  }
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error as NodeJS.ErrnoException).code === code
+  );
+}
+
+interface TailReadResult {
+  text: string;
+  fileSizeBytes: number;
+  byteWindowTruncated: boolean;
+}
+
+async function readBoundedLogTail(
+  logPath: string,
+  maxBytes: number,
+): Promise<TailReadResult | null> {
+  let preStat: nodeFs.Stats;
+  try {
+    preStat = await nodeFs.promises.lstat(logPath);
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return null;
+    throw error;
+  }
+  if (preStat.isSymbolicLink() || !preStat.isFile()) {
+    throw new UnsafeLogPathError('Daemon log path is not a regular file');
+  }
+
+  const openFlags =
+    nodeFs.constants.O_RDONLY | (nodeFs.constants.O_NOFOLLOW ?? 0);
+  let handle: nodeFs.promises.FileHandle;
+  try {
+    handle = await nodeFs.promises.open(logPath, openFlags);
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return null;
+    if (isErrno(error, 'ELOOP')) {
+      throw new UnsafeLogPathError('Daemon log path is a symbolic link');
+    }
+    throw error;
+  }
+
+  try {
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
+      throw new UnsafeLogPathError('Daemon log path is not a regular file');
+    }
+
+    const fileSizeBytes = fdStat.size;
+    if (fileSizeBytes === 0) {
+      return { text: '', fileSizeBytes: 0, byteWindowTruncated: false };
+    }
+
+    const byteWindowTruncated = fileSizeBytes > maxBytes;
+    const readLength = Math.min(fileSizeBytes, maxBytes);
+    const offset = fileSizeBytes - readLength;
+    const buffer = Buffer.allocUnsafe(readLength);
+
+    let totalRead = 0;
+    while (totalRead < readLength) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        totalRead,
+        readLength - totalRead,
+        offset + totalRead,
+      );
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+
+    const slice = buffer.subarray(0, totalRead);
+    let text: string;
+    if (offset > 0 && slice.length > 0) {
+      const firstNewline = slice.indexOf(0x0a);
+      text =
+        firstNewline >= 0
+          ? trimToFirstLogRecord(
+              slice.subarray(firstNewline + 1).toString('utf8'),
+            )
+          : '';
+    } else {
+      text = slice.toString('utf8');
+    }
+
+    return {
+      text,
+      fileSizeBytes,
+      byteWindowTruncated,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+// A truncated tail window can start inside a multi-line record (for example a
+// PEM private-key block whose BEGIN line was cut away). Fail closed: drop
+// leading partial lines before the first complete timestamped record header
+// and keep that header as the parse anchor so records start with full context.
+function trimToFirstLogRecord(text: string): string {
+  let start = 0;
+  let inUnanchoredPem = false;
+  while (start < text.length) {
+    const lineEnd = text.indexOf('\n', start);
+    const end = lineEnd === -1 ? text.length : lineEnd;
+    const line = text.slice(start, end).replace(/\r$/, '');
+    const nextStart = lineEnd === -1 ? text.length : lineEnd + 1;
+    if (inUnanchoredPem) {
+      if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, 0) !== null) {
+        inUnanchoredPem = false;
+      }
+      start = nextStart;
+      if (lineEnd === -1) break;
+      continue;
+    }
+    const isHeaderLine = DAEMON_LOG_HEADER_RE.test(line);
+    const beginMatch = isHeaderLine
+      ? null
+      : findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, 0);
+    if (beginMatch) {
+      const sameLineEnd = findFrom(
+        PEM_PRIVATE_KEY_END_SCAN_RE,
+        line,
+        beginMatch.index + beginMatch[0].length,
+      );
+      if (!sameLineEnd) {
+        inUnanchoredPem = true;
+        start = nextStart;
+        if (lineEnd === -1) break;
+        continue;
+      }
+    }
+    if (isHeaderLine) {
+      if (findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, 0) !== null) {
+        return text.slice(start);
+      }
+      let skippedUnanchoredEnd = false;
+      let scanStart = nextStart;
+      while (scanStart < text.length) {
+        const scanEnd = text.indexOf('\n', scanStart);
+        const scanLineEnd = scanEnd === -1 ? text.length : scanEnd;
+        const scanLine = text.slice(scanStart, scanLineEnd).replace(/\r$/, '');
+        if (
+          scanStart === nextStart &&
+          findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null
+        ) {
+          break;
+        }
+        if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, scanLine, 0) !== null) {
+          skippedUnanchoredEnd = true;
+          start = scanEnd === -1 ? text.length : scanEnd + 1;
+          break;
+        }
+        if (DAEMON_LOG_HEADER_RE.test(scanLine)) break;
+        if (scanEnd === -1) break;
+        scanStart = scanEnd + 1;
+      }
+      if (skippedUnanchoredEnd) continue;
+      return text.slice(start);
+    }
+    if (lineEnd === -1) break;
+    start = nextStart;
+  }
+  return '';
+}
+
+export function parseDaemonLogEntries(text: string): DaemonLogEntry[] {
+  if (!text) return [];
+  const rawLines = text.split(/\r?\n/);
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+    rawLines.pop();
+  }
+
+  const entries: DaemonLogEntry[] = [];
+  let inPemPrivateKey = false;
+  const suffixHasPemEnd = new Array<boolean>(rawLines.length + 1).fill(false);
+  for (let i = rawLines.length - 1; i >= 0; i -= 1) {
+    suffixHasPemEnd[i] =
+      suffixHasPemEnd[i + 1]! ||
+      findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, rawLines[i]!, 0) !== null;
+  }
+  for (let lineIndex = 0; lineIndex < rawLines.length; lineIndex += 1) {
+    const line = rawLines[lineIndex]!;
+    const match = DAEMON_LOG_HEADER_RE.exec(line);
+    if (match && !(inPemPrivateKey && suffixHasPemEnd[lineIndex])) {
+      const timestamp = match[1]!;
+      const level = match[2] as DaemonLogLevelFilter;
+      // A timestamped header resets unclosed PEM state so an unterminated key
+      // fragment cannot swallow subsequent entries, unless a closing END marker
+      // still follows in this window (the header is then inside the key block).
+      const result = redactPemAwareLine(match[3]!, false);
+      inPemPrivateKey = result.inPemPrivateKey;
+      const message = result.redacted;
+      entries.push({
+        timestamp,
+        level,
+        message,
+        raw: `${timestamp} [${level}] [DAEMON] ${message}`,
+      });
+      continue;
+    }
+
+    const result = redactPemAwareLine(line, inPemPrivateKey);
+    inPemPrivateKey = result.inPemPrivateKey;
+    const redactedLine = result.redacted;
+    const previous = entries[entries.length - 1];
+    if (previous && previous.level !== 'UNKNOWN') {
+      previous.message = `${previous.message}\n${redactedLine}`;
+      previous.raw = `${previous.raw}\n${redactedLine}`;
+    } else {
+      entries.push({
+        timestamp: null,
+        level: 'UNKNOWN',
+        message: redactedLine,
+        raw: redactedLine,
+      });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Registers the process-global read-only daemon log tail endpoint:
+ * - `GET /daemon/logs`: bounded, credential-redacted tail of the active daemon
+ *   log file with optional `tailLines`, `level`, and literal `search` filters.
+ *
+ * Ownership: process-global (exposes the shared daemon process log). Restricted
+ * to the primary listener and runtime credential, matching `/daemon/cleanup`
+ * and `/daemon/update`.
+ */
+export function registerDaemonLogsRoutes(
+  app: Application,
+  deps: DaemonLogsRouteDeps,
+): void {
+  const canControl = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
+
+  const primaryOnly: RequestHandler = (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (canControl(req)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error:
+        'Daemon logs require the primary daemon connection and runtime credential',
+      code: 'logs_connection_unsupported',
+    });
+  };
+
+  app.get('/daemon/logs', primaryOnly, async (req, res) => {
+    const parsed = parseLogsQuery(req);
+    if (!parsed.ok) {
+      res.status(400).json({
+        error: parsed.error,
+        code: parsed.code,
+      });
+      return;
+    }
+
+    const generatedAt = new Date().toISOString();
+    const logger = deps.daemonLog;
+    if (!logger) {
+      const body: DaemonLogsResponse = {
+        available: false,
+        reason: 'log_unavailable',
+        mode: 'stderr-only',
+        health: 'degraded',
+        truncated: false,
+        totalMatched: 0,
+        returnedCount: 0,
+        fileSizeBytes: 0,
+        generatedAt,
+        entries: [],
+      };
+      res.status(200).json(body);
+      return;
+    }
+
+    const status = logger.getStatus();
+    const logPath = logger.getLogPath();
+    if (status.mode === 'stderr-only') {
+      const body: DaemonLogsResponse = {
+        available: false,
+        reason: 'stderr_only',
+        mode: status.mode,
+        health: status.health,
+        truncated: false,
+        totalMatched: 0,
+        returnedCount: 0,
+        fileSizeBytes: 0,
+        generatedAt,
+        entries: [],
+      };
+      res.status(200).json(body);
+      return;
+    }
+
+    if (!logPath) {
+      const body: DaemonLogsResponse = {
+        available: false,
+        reason: 'log_unavailable',
+        mode: status.mode,
+        health: status.health,
+        truncated: false,
+        totalMatched: 0,
+        returnedCount: 0,
+        fileSizeBytes: 0,
+        generatedAt,
+        entries: [],
+      };
+      res.status(200).json(body);
+      return;
+    }
+
+    try {
+      const tail = await readBoundedLogTail(logPath, MAX_DAEMON_LOG_READ_BYTES);
+      if (tail === null) {
+        const body: DaemonLogsResponse = {
+          available: false,
+          reason: 'log_unavailable',
+          mode: status.mode,
+          health: status.health,
+          logPath,
+          truncated: false,
+          totalMatched: 0,
+          returnedCount: 0,
+          fileSizeBytes: 0,
+          generatedAt,
+          entries: [],
+        };
+        res.status(200).json(body);
+        return;
+      }
+
+      const allEntries = parseDaemonLogEntries(tail.text);
+      const needle = parsed.search?.toLowerCase();
+      const filtered = allEntries.filter((entry) => {
+        if (parsed.level && entry.level !== parsed.level) {
+          return false;
+        }
+        if (needle !== undefined) {
+          return entry.raw.toLowerCase().includes(needle);
+        }
+        return true;
+      });
+
+      const entries = filtered.slice(-parsed.tailLines);
+      const body: DaemonLogsResponse = {
+        available: true,
+        mode: status.mode,
+        health: status.health,
+        logPath,
+        truncated:
+          tail.byteWindowTruncated || filtered.length > parsed.tailLines,
+        totalMatched: filtered.length,
+        returnedCount: entries.length,
+        fileSizeBytes: tail.fileSizeBytes,
+        generatedAt,
+        entries,
+      };
+      res.status(200).json(body);
+    } catch (error) {
+      if (error instanceof UnsafeLogPathError) {
+        res.status(403).json({
+          error: error.message,
+          code: 'log_path_rejected',
+        });
+        return;
+      }
+      writeStderrLine(
+        `qwen serve: /daemon/logs failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      res.status(500).json({
+        error: 'Failed to read daemon logs',
+        code: 'daemon_logs_read_failed',
+      });
+    }
+  });
+}

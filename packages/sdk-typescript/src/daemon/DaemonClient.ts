@@ -44,6 +44,7 @@ import {
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
+import type * as Logs from './logs-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
@@ -72,6 +73,7 @@ import {
 } from './session-artifacts.js';
 import {
   channelEventsQuerySuffix,
+  daemonLogsQuerySuffix,
   daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionSortCapability,
@@ -1865,6 +1867,18 @@ export class DaemonClient {
 
   undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
     return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
+  }
+
+  /** Read a bounded, redacted tail of the active daemon log file. */
+  async getDaemonLogs(
+    query?: Logs.DaemonLogsQuery,
+    signal?: AbortSignal,
+  ): Promise<Logs.DaemonLogsResponse> {
+    return await this.jsonRequest<Logs.DaemonLogsResponse>(
+      `/daemon/logs${daemonLogsQuerySuffix(query)}`,
+      'GET /daemon/logs',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
+    );
   }
 
   promptLinks(): PromptLinks.DaemonPromptLinksClient {

@@ -92,6 +92,7 @@ const SANDBOX_ALLOWED_GET_PATTERNS: readonly RegExp[] = [
   /^\/capabilities$/,
   /^\/brand$/,
   /^\/daemon\/status$/,
+  /^\/daemon\/logs$/,
   /^\/daemon\/model-health$/,
   /^\/usage\/dashboard$/,
   /^\/acp$/,

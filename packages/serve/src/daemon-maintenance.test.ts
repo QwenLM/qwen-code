@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
   const release = vi.fn(async () => {});
   const ensureManagedNpmVersionLease = vi.fn(async () => ({ release }));
   const registerDaemonCleanupRoutes = vi.fn();
+  const registerDaemonLogsRoutes = vi.fn();
   const registerDaemonStatusRoutes = vi.fn();
   const registerDaemonStorageInventoryRoute = vi.fn();
   const registerDaemonUpdateRoutes = vi.fn();
@@ -42,6 +43,7 @@ const mocks = vi.hoisted(() => {
     release,
     ensureManagedNpmVersionLease,
     registerDaemonCleanupRoutes,
+    registerDaemonLogsRoutes,
     registerDaemonStatusRoutes,
     registerDaemonStorageInventoryRoute,
     registerDaemonUpdateRoutes,
@@ -53,6 +55,9 @@ vi.mock('./daemon-cleanup.js', () => ({
 }));
 vi.mock('./routes/daemon-cleanup.js', () => ({
   registerDaemonCleanupRoutes: mocks.registerDaemonCleanupRoutes,
+}));
+vi.mock('./routes/daemon-logs.js', () => ({
+  registerDaemonLogsRoutes: mocks.registerDaemonLogsRoutes,
 }));
 vi.mock('./routes/daemon-status.js', () => ({
   registerDaemonStatusRoutes: mocks.registerDaemonStatusRoutes,
@@ -114,6 +119,22 @@ describe('registerDaemonControlRoutes', () => {
     vi.useRealTimers();
   });
 
+  it('forwards the runtime token to daemon logs routes', () => {
+    const app = {} as Application;
+    registerDaemonControlRoutes(
+      app,
+      makeOptions({
+        opts: {
+          token: 'logs-runtime-token',
+        } as unknown as RegisterDaemonControlRoutesOptions['opts'],
+      }),
+    );
+    expect(mocks.registerDaemonLogsRoutes).toHaveBeenCalledWith(app, {
+      daemonLog: undefined,
+      runtimeToken: 'logs-runtime-token',
+    });
+  });
+
   it('returns early for hosted-harness without constructing the controller or cleanup routes', () => {
     const handle = registerDaemonControlRoutes(
       {} as Application,
@@ -124,6 +145,7 @@ describe('registerDaemonControlRoutes', () => {
     expect(mocks.registerDaemonStorageInventoryRoute).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
     expect(handle.getCleanupSnapshot()).toBeUndefined();
+    expect(mocks.registerDaemonLogsRoutes).toHaveBeenCalledTimes(1);
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledTimes(1);
   });
 

@@ -197,6 +197,7 @@ const sharedProxy: Record<string, string | ProxyOptions> = {
   // it the SPA fallback answers with index.html and the dialog fails JSON
   // parsing in dev.
   '/daemon/status': daemonProxy,
+  '/daemon/logs': daemonProxy,
   '/daemon/cleanup': daemonProxy,
   '/daemon/inbox/agent': daemonProxy,
   [DAEMON_INBOX_ROUTE_PROXY]: daemonProxy,

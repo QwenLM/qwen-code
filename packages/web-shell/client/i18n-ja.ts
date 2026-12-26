@@ -41,6 +41,7 @@ import { WORKING_FOLD_MESSAGES_JA } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_JA } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_JA } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_JA } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_JA } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_JA } from './typography/font-scale-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_JA } from './components/dialogs/workspace-hooks-messages.js';
 import { CARE_MODE_MESSAGES_JA } from './care-mode/care-mode-messages.js';
@@ -6332,6 +6333,7 @@ ${v?.facts ?? ''}`,
   ...OAUTH_SESSION_MESSAGES_JA,
   ...DAEMON_STATUS_MESSAGES_JA,
   ...DAEMON_CLEANUP_MESSAGES_JA,
+  ...DAEMON_LOGS_MESSAGES_JA,
   ...FONT_SCALE_MESSAGES_JA,
   ...WORKSPACE_HOOKS_MESSAGES_JA,
   ...CARE_MODE_MESSAGES_JA,

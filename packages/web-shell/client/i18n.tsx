@@ -37,6 +37,7 @@ import { WORKING_FOLD_MESSAGES_EN } from './components/sidebar/working-fold-mess
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
+import { DAEMON_LOGS_MESSAGES_EN } from './components/dialogs/daemon-logs-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_EN } from './chat-noise-mode/chat-noise-mode-messages.js';
 import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
@@ -6340,6 +6341,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
   ...DAEMON_CLEANUP_MESSAGES_EN,
+  ...DAEMON_LOGS_MESSAGES_EN,
   ...FONT_SCALE_MESSAGES_EN,
   ...CHAT_NOISE_MODE_MESSAGES_EN,
   ...WORKSPACE_HOOKS_MESSAGES_EN,
