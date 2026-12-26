@@ -15,7 +15,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   LEGACY_MARKER_PREFIX,
-  MAX_BODY_TESTS,
   MAX_OCCURRENCES,
   MAX_SEARCH_MARKERS,
   OCCURRENCE_MARKER,
@@ -32,6 +31,7 @@ import {
 } from './main-failure-signature.mjs';
 
 const ESC = '\u001B';
+const EXPECTED_TEST_LIMIT = 20;
 
 test('reports failed jobs, steps and tests directly on a PR', () => {
   const comment = renderFailureComment({
@@ -139,7 +139,7 @@ test('keeps contributor text on one line and reports cancelled steps and test ov
     analysis: {
       workflow: 'Managed Agent gate',
       logCount: 1,
-      tests: Array.from({ length: MAX_BODY_TESTS + 1 }, () => ({
+      tests: Array.from({ length: EXPECTED_TEST_LIMIT + 1 }, () => ({
         id: hostile,
       })),
     },
@@ -170,7 +170,7 @@ test('keeps contributor text on one line and reports cancelled steps and test ov
       .split('\n')
       .filter((line) => line === '- `name   [link](https://example.com)`')
       .length,
-    MAX_BODY_TESTS,
+    EXPECTED_TEST_LIMIT,
   );
   assert.match(comment, /…and 1 more/);
   assert.doesNotMatch(comment, /\r|Checkout/);
@@ -865,7 +865,11 @@ test('the body stays bounded on a total-suite failure', () => {
     body.length < 65536,
     `body is ${body.length} chars, must stay under GitHub's 65,536 limit`,
   );
-  assert.ok(body.includes(`- …and ${400 - MAX_BODY_TESTS} more`));
+  const listedTests = body
+    .split('\n')
+    .filter((line) => line.startsWith('- `cli/suite.test.ts > case '));
+  assert.equal(listedTests.length, EXPECTED_TEST_LIMIT);
+  assert.ok(body.includes(`- …and ${400 - EXPECTED_TEST_LIMIT} more`));
   const markerCount = (body.match(new RegExp(TEST_MARKER_PREFIX, 'g')) ?? [])
     .length;
   assert.ok(
@@ -1174,8 +1178,8 @@ test('the capped-summary line is not listed as a fake "Also failing" bullet', ()
       (_unused, index) => ` FAIL  cli/suite.test.ts > case ${index}`,
     ).join('\n');
 
-  const first = analyzeLogs('E2E Tests', [makeLog(MAX_BODY_TESTS + 5)]);
-  const second = analyzeLogs('E2E Tests', [makeLog(MAX_BODY_TESTS + 3)]);
+  const first = analyzeLogs('E2E Tests', [makeLog(EXPECTED_TEST_LIMIT + 5)]);
+  const second = analyzeLogs('E2E Tests', [makeLog(EXPECTED_TEST_LIMIT + 3)]);
 
   const body = renderIssueBody({ analysis: first, occurrence: OCCURRENCE });
   const merged = renderIssueBody({
