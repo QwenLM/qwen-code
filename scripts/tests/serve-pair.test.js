@@ -48,6 +48,7 @@ function launch(output) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
@@ -276,6 +277,299 @@ it('rejects incomplete process trees and zero RSS at idle', async () => {
   expect(rssChild.kill).toHaveBeenCalledWith('SIGTERM');
 });
 
+const cacheDir = '/state/data/runtime-cache/key';
+const archive = `${cacheDir}/application.jsa`;
+const mapping = (file, kb) =>
+  `1000-2000 r--p 0000 00:00 1 ${file}\nRss: ${kb} kB\n`;
+const withTrainer = [{ pid: 42 }, { pid: 43 }, { pid: 44 }];
+
+function launchManaged(smaps, extraService = false) {
+  const child = launch(
+    `Mode: managed-only (no legacy local daemon)\n${managed}`,
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ status: 'ok' })),
+  );
+  const jar = `-jar\0${cacheDir}/app/server.jar\0`;
+  vi.spyOn(fs, 'readFileSync').mockImplementation((file) => {
+    if (file === '/proc/42/cmdline') return 'node\0';
+    if (file === '/proc/43/cmdline')
+      return `/jdk/bin/java\0-XX:SharedArchiveFile=${archive}\0${jar}`;
+    if (file === '/proc/44/cmdline')
+      return extraService
+        ? `/jdk/bin/java\0-XX:SharedArchiveFile=${archive}\0${jar}`
+        : `/jdk/bin/java\0-XX:ArchiveClassesAtExit=tmp\0${jar}`;
+    if (file === '/proc/43/smaps' && smaps !== undefined) return smaps;
+    throw new Error('unreadable');
+  });
+  vi.spyOn(fs, 'lstatSync').mockImplementation((file) =>
+    file === archive ? { isFile: () => true, size: 1 } : undefined,
+  );
+  return child;
+}
+
+it('adds CDS only to managed samples when enabled', async () => {
+  const child = launch(legacy);
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ status: 'ok' })),
+  );
+  const result = await measure('legacy', 'cold');
+  expect(result).not.toHaveProperty('cds');
+  expect(delay.mock.calls).toEqual([[5000]]);
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
+it('forwards the cache slot only when CDS observation is enabled', () => {
+  const without = sandboxArgs(
+    '/tmp/state',
+    '/tmp/runtime',
+    '/jdk',
+    'managed-only',
+  );
+  expect(without.at(-1)).toBe('managed-only');
+  expect(without).not.toContain(undefined);
+  expect(without.at(-2)).toContain('process.argv[2]');
+  const enabled = sandboxArgs(
+    '/tmp/state',
+    '/tmp/runtime',
+    '/jdk',
+    'managed-only',
+    'cold',
+  );
+  expect(enabled.slice(-2)).toEqual(['managed-only', 'cold']);
+  expect(enabled.at(-3)).toContain('process.argv[2]');
+});
+
+it('waits for publication and trainer exit without replacing the 5 s snapshot', async () => {
+  launchManaged();
+  processTree.mockReturnValueOnce(withTrainer).mockReturnValueOnce(withTrainer);
+  const result = await measure('managed-only', 'cold');
+  expect(delay.mock.calls).toEqual([[5000], [250]]);
+  expect(result).toMatchObject({
+    idleRssMiB: 30,
+    processes: 3,
+    cds: {
+      training: 'completed',
+      archivePresent: true,
+      rssMiB: 20,
+      processes: 2,
+    },
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each(['publication', 'rss'])(
+  'rejects late %s even when polling began on time',
+  async (stage) => {
+    launchManaged();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    if (stage === 'publication') {
+      fs.lstatSync.mockImplementationOnce(() => {
+        now += 60000;
+        return { isFile: () => true, size: 1 };
+      });
+    } else {
+      rssMb.mockReturnValueOnce(30).mockImplementationOnce(() => {
+        now += 60000;
+        return 20;
+      });
+    }
+    expect((await measure('managed-only', 'cold')).cds).toEqual({
+      training: 'timeout',
+      archivePresent: true,
+    });
+    expect(rssMb).toHaveBeenCalledTimes(stage === 'publication' ? 1 : 2);
+  },
+);
+
+it('treats a zero-byte archive as unpublished until timeout', async () => {
+  launchManaged();
+  fs.lstatSync.mockImplementation((file) =>
+    file === archive ? { isFile: () => true, size: 0 } : undefined,
+  );
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  delay
+    .mockImplementationOnce(() => {
+      now += 5000;
+    })
+    .mockImplementationOnce(() => {
+      now += 60000;
+    });
+  expect((await measure('managed-only', 'cold')).cds).toEqual({
+    training: 'timeout',
+    archivePresent: false,
+  });
+  expect(rssMb).toHaveBeenCalledTimes(1);
+});
+
+it('rejects zero post-training RSS instead of reporting it', async () => {
+  const child = launchManaged();
+  rssMb.mockReturnValueOnce(30).mockReturnValueOnce(0);
+  await expect(measure('managed-only', 'cold')).rejects.toThrow(
+    'Missing post-CDS RSS',
+  );
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
+it('retries a transient cold proc read race', async () => {
+  launchManaged();
+  const read = fs.readFileSync.getMockImplementation();
+  let fail = true;
+  fs.readFileSync.mockImplementation((file) => {
+    if (fail && file === '/proc/42/cmdline') {
+      fail = false;
+      const error = new Error('gone');
+      error.code = 'ENOENT';
+      throw error;
+    }
+    return read(file);
+  });
+  const result = await measure('managed-only', 'cold');
+  expect(result.cds).toMatchObject({
+    training: 'completed',
+    archivePresent: true,
+    rssMiB: 20,
+  });
+  expect(delay.mock.calls).toEqual([[5000], [250]]);
+});
+
+it('returns unknown when cold retries never reach archive inspection', async () => {
+  launchManaged();
+  const read = fs.readFileSync.getMockImplementation();
+  fs.readFileSync.mockImplementation((file) => {
+    if (file === '/proc/43/cmdline') {
+      const error = new Error('gone');
+      error.code = 'ENOENT';
+      throw error;
+    }
+    return read(file);
+  });
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  delay
+    .mockImplementationOnce(() => {
+      now += 5000;
+    })
+    .mockImplementationOnce(() => {
+      now += 60000;
+    });
+  expect((await measure('managed-only', 'cold')).cds).toEqual({
+    training: 'unknown',
+    archivePresent: null,
+  });
+  expect(fs.lstatSync).not.toHaveBeenCalled();
+  expect(rssMb).toHaveBeenCalledTimes(1);
+});
+
+it('omits post-training measurements on timeout without publication', async () => {
+  launchManaged();
+  fs.lstatSync.mockReturnValue(undefined);
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  delay
+    .mockImplementationOnce(() => {
+      now += 5000;
+    })
+    .mockImplementationOnce(() => {
+      now += 60000;
+    });
+  expect((await measure('managed-only', 'cold')).cds).toEqual({
+    training: 'timeout',
+    archivePresent: false,
+  });
+  expect(rssMb).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  [
+    mapping(archive, 4) + mapping('/classes.jsa', 99) + mapping(archive, 8),
+    12,
+    true,
+  ],
+  [mapping('/other/application.jsa', 8) + mapping(archive, 0), 0, false],
+  [mapping('/classes.jsa', 80), 0, false],
+  [mapping(`${archive}.tmp-1234`, 9) + mapping(archive, 4), 4, true],
+  ['', null, null],
+  [undefined, null, null],
+])(
+  'checks service mappings on restart: %s',
+  async (smaps, archiveRssKiB, hit) => {
+    launchManaged(smaps);
+    processTree
+      .mockReturnValueOnce(withTrainer)
+      .mockReturnValueOnce(withTrainer);
+    expect((await measure('managed-only', 'warm')).cds).toEqual({
+      archivePresent: true,
+      archiveRssKiB,
+      hit,
+    });
+    expect(delay.mock.calls).toEqual([[5000]]);
+  },
+);
+
+it('does not infer a hit without an identifiable service', async () => {
+  launchManaged(mapping(archive, 12));
+  processTree
+    .mockReturnValueOnce(withTrainer)
+    .mockReturnValueOnce([{ pid: 42 }, { pid: 44 }]);
+  expect((await measure('managed-only', 'warm')).cds).toEqual({
+    archivePresent: null,
+    archiveRssKiB: null,
+    hit: null,
+  });
+});
+
+it('reports an absent archive on restart without waiting for training', async () => {
+  launchManaged(mapping('/classes.jsa', 80));
+  fs.lstatSync.mockReturnValue(undefined);
+  processTree.mockReturnValueOnce(withTrainer).mockReturnValueOnce(withTrainer);
+  expect((await measure('managed-only', 'warm')).cds).toEqual({
+    archivePresent: false,
+    archiveRssKiB: 0,
+    hit: false,
+  });
+  expect(delay.mock.calls).toEqual([[5000]]);
+});
+
+it('does not infer a hit when more than one service matches', async () => {
+  launchManaged(mapping(archive, 12), true);
+  processTree.mockReturnValueOnce(withTrainer).mockReturnValueOnce(withTrainer);
+  expect((await measure('managed-only', 'warm')).cds).toEqual({
+    archivePresent: null,
+    archiveRssKiB: null,
+    hit: null,
+  });
+});
+
+it('does not infer a hit after the CLI root has vanished', async () => {
+  launchManaged(mapping(archive, 12));
+  processTree
+    .mockReturnValueOnce([{ pid: 42 }, { pid: 43 }])
+    .mockReturnValueOnce([{ pid: 43 }]);
+  expect((await measure('managed-only', 'warm')).cds).toEqual({
+    archivePresent: null,
+    archiveRssKiB: null,
+    hit: null,
+  });
+});
+
+it('rejects an unhealthy second snapshot and shuts down', async () => {
+  const child = launchManaged();
+  const ok = () => Response.json({ status: 'ok' });
+  fetch
+    .mockImplementationOnce(ok)
+    .mockImplementationOnce(ok)
+    .mockResolvedValueOnce(Response.json({ status: 'degraded' }));
+  await expect(measure('managed-only', 'cold')).rejects.toThrow(
+    'Not healthy after CDS observation',
+  );
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
 it.each(['legacy', 'managed-only'])(
   'checks %s twice and sums the entire tree',
   async (mode) => {
@@ -292,6 +586,7 @@ it.each(['legacy', 'managed-only'])(
     expect(spawn.mock.calls[0][1].includes('--managed-only')).toBe(
       mode === 'managed-only',
     );
+    expect(result).not.toHaveProperty('cds');
     expect(delay).toHaveBeenCalledWith(5000);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledWith(
