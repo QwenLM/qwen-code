@@ -1102,6 +1102,33 @@ describe('AddWorkspaceDialog', () => {
       );
     });
 
+    it.each([
+      ['/home/me/code/', '/home/me/'],
+      ['C:\\code\\', 'C:\\'],
+      ['/', '/'],
+      ['C:\\', 'C:\\'],
+    ])('keeps errors only at the root of %s', async (path, parent) => {
+      const onAdd = vi.fn().mockRejectedValue(new Error('Cannot add folder'));
+      mount(
+        <AddWorkspaceDialog
+          browseDirectories
+          initialPath={path}
+          onClose={vi.fn()}
+          onAdd={onAdd}
+        />,
+      );
+      await act(async () => submitButton().click());
+      expect(alert()?.textContent).toBe('Cannot add folder');
+      const up = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Parent folder"]',
+      )!;
+      act(() => up.click());
+      expect(input().value).toBe(parent);
+      expect(alert() !== null).toBe(path === parent);
+      expect(input().hasAttribute('aria-invalid')).toBe(path === parent);
+      expect(onAdd).toHaveBeenCalledTimes(1);
+    });
+
     it('navigates to the parent directory without submitting', async () => {
       const onAdd = vi.fn();
       const onSuggest = vi.fn().mockResolvedValue(SUGGESTIONS);

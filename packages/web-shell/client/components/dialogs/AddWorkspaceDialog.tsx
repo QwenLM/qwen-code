@@ -9,6 +9,7 @@ import type { WebShellWorkspaceDirectoryPicker } from '../../customization';
 import { useI18n } from '../../i18n';
 import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { getShadowAwareActiveElement } from '../../utils/dom';
+import { cn } from '@/lib/utils';
 import { DialogShell } from './DialogShell';
 import { Button } from '../ui/button';
 import {
@@ -954,6 +955,7 @@ export function AddWorkspaceDialog({
     ],
   );
 
+  const folderBrowser = browseDirectories && source === 'directory';
   const showList =
     !browsing && (browseDirectories || listOpen) && suggestions.length > 0;
   const showGitSuggestions =
@@ -967,13 +969,20 @@ export function AddWorkspaceDialog({
     <DialogShell
       title={title ?? t('sidebar.addWorkspaceTitle')}
       size="md"
+      allowFullscreen={browseDirectories}
       dismissible={!submitting}
       modal={!(pickerUsesHostUi && browsing)}
       modalRestoreFocusRef={browseButtonRef}
       aria-busy={browsing || undefined}
       onClose={handleClose}
     >
-      <form className="flex flex-col gap-6" onSubmit={handleSubmit}>
+      <form
+        className={cn(
+          'flex flex-col gap-6',
+          folderBrowser && 'min-h-0 max-sm:gap-3',
+        )}
+        onSubmit={handleSubmit}
+      >
         {cloneJob || cloneUnknown ? (
           <div className="flex flex-col gap-4">
             {cloneJob?.status === 'running' && (
@@ -1054,7 +1063,15 @@ export function AddWorkspaceDialog({
           </div>
         ) : (
           <>
-            <FieldGroup>
+            {/* Only the folder browser has an inline list. A scroll container
+                would clip the floating suggestions in the other modes. */}
+            <FieldGroup
+              className={
+                folderBrowser
+                  ? '-m-1 w-auto overflow-y-auto p-1 max-sm:gap-3'
+                  : undefined
+              }
+            >
               {executionMode && onExecutionModeChange && (
                 <WorkspaceExecutionSelect
                   value={executionMode}
@@ -1150,7 +1167,12 @@ export function AddWorkspaceDialog({
                     {t('sidebar.addWorkspacePath')}
                   </FieldLabel>
                   <div className="relative">
-                    <div className="flex gap-2">
+                    <div
+                      className={cn(
+                        'flex gap-2',
+                        folderBrowser && 'max-sm:flex-wrap',
+                      )}
+                    >
                       <Input
                         ref={inputRef}
                         id="add-workspace-path"
@@ -1212,19 +1234,19 @@ export function AddWorkspaceDialog({
                             onMouseDown={(event) => event.preventDefault()}
                             onClick={() => {
                               const trimmed = path.replace(/[\\/]+$/, '');
-                              if (/^[A-Za-z]:$/.test(trimmed)) {
-                                setPath(`${trimmed}\\`);
-                                return;
-                              }
                               const index = Math.max(
                                 trimmed.lastIndexOf('/'),
                                 trimmed.lastIndexOf('\\'),
                               );
-                              setPath(
-                                index >= 0
+                              const parent = /^[A-Za-z]:$/.test(trimmed)
+                                ? `${trimmed}\\`
+                                : index >= 0
                                   ? trimmed.slice(0, index + 1)
-                                  : hostSep,
-                              );
+                                  : hostSep;
+                              if (parent !== path) {
+                                setError(null);
+                                setPath(parent);
+                              }
                             }}
                           >
                             <CornerLeftUpIcon aria-hidden="true" />
@@ -1332,7 +1354,9 @@ export function AddWorkspaceDialog({
                   >
                     {pathHint ?? t('sidebar.addWorkspaceHint')}
                   </FieldDescription>
-                  {error && <FieldError id={ERROR_ID}>{error}</FieldError>}
+                  {!folderBrowser && error && (
+                    <FieldError id={ERROR_ID}>{error}</FieldError>
+                  )}
                 </Field>
               )}
               {source === 'git' && gitClone && (
@@ -1538,11 +1562,19 @@ export function AddWorkspaceDialog({
                 </Field>
               )}
             </FieldGroup>
-            <div className="flex w-full justify-end gap-2">
+            <div className="flex w-full shrink-0 flex-wrap justify-end gap-2">
+              {folderBrowser && error && (
+                <FieldError
+                  id={ERROR_ID}
+                  className="max-h-20 w-full overflow-y-auto wrap-anywhere"
+                >
+                  {error}
+                </FieldError>
+              )}
               <Button
                 type="button"
                 variant="outline"
-                className="flex-1 sm:flex-none"
+                className={cn('flex-1 sm:flex-none', touchButtonClass)}
                 onClick={handleClose}
                 disabled={submitting}
               >
@@ -1550,7 +1582,7 @@ export function AddWorkspaceDialog({
               </Button>
               <Button
                 type="submit"
-                className="flex-1 sm:flex-none"
+                className={cn('flex-1 sm:flex-none', touchButtonClass)}
                 disabled={
                   submitting ||
                   browsing ||

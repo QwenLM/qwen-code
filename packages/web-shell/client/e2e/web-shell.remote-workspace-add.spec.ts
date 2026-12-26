@@ -470,6 +470,74 @@ test('the default source browses local folders without reloading the shell', asy
   );
 });
 
+test.describe('phone folder browser', () => {
+  test.use({ hasTouch: true, viewport: { width: 393, height: 852 } });
+
+  test('keeps the path and actions in view while choosing a folder', async ({
+    page,
+  }, testInfo) => {
+    const folders = Array.from({ length: 8 }, (_, i) => `project-${i}`);
+    const scenario = hostScenario(LOCAL_CWD, { '/srv': folders });
+    scenario.capabilities.features = [
+      ...workspaceFeatures,
+      'native_directory_picker',
+      'git_workspace_clone',
+    ];
+    const local = await installHost(page, scenario, testInfo);
+    await gotoSourceShell(page);
+    await page.getByRole('button', { name: 'Toggle menu' }).tap();
+    await page
+      .getByRole('button', { name: 'Add workspace', exact: true })
+      .tap();
+    const dialog = addWorkspaceDialog(page);
+    const path = dialog.getByRole('combobox', { name: 'Directory path' });
+    const add = dialog.getByRole('button', { name: 'Add this folder' });
+    const cancel = dialog.getByRole('button', { name: 'Cancel' });
+    const options = dialog.getByRole('option');
+    await expect(options).toHaveCount(folders.length);
+
+    // Check geometry before a tap can scroll the dialog to its target.
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(
+      dialog.getByRole('button', { name: /Browse/ }),
+    ).toBeInViewport();
+    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(options.nth(2)).toBeInViewport({ ratio: 1 });
+    await expect(path).toBeInViewport({ ratio: 1 });
+    const list = dialog.getByRole('listbox');
+    expect((await path.boundingBox())!.width).toBeCloseTo(
+      (await list.boundingBox())!.width,
+      0,
+    );
+
+    await page.route(
+      '**/workspaces',
+      (route) =>
+        route.fulfill({
+          status: 400,
+          json: { error: 'Cannot add this folder' },
+        }),
+      { times: 1 },
+    );
+    await add.tap();
+    await expect(dialog.getByRole('alert')).toBeInViewport({ ratio: 1 });
+    await expect(add).toBeInViewport({ ratio: 1 });
+
+    await options.first().tap();
+    await expect(path).toHaveValue('/srv/project-0/');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(dialog.getByRole('status')).toBeVisible();
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await add.tap();
+    const added = await waitForRequest(
+      local,
+      (request) => request.method === 'POST' && request.path === '/workspaces',
+    );
+    expect(requestBody(added)['cwd']).toBe('/srv/project-0/');
+  });
+});
+
 test('with no connected computer the folder browser opens directly', async ({
   page,
 }, testInfo) => {
