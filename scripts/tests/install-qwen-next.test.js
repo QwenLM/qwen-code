@@ -330,7 +330,7 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
   it('takes the previous version back from a run that was killed', () => {
     install(pack('1.0.0-beta.0'));
     install(pack('1.0.0-beta.1'));
-    const stage = path.join(dir, '.stage.killed');
+    const stage = path.join(dir, '.qwen-next-stage.killed');
     mkdirSync(stage);
     renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
     expect(run(['--rollback']).status).toBe(0);
@@ -341,12 +341,47 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
     renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
     expect(run(['--rollback']).status).toBe(0);
-    expect(installed()).toEqual(['1.0.0-beta.0', '1.0.0-beta.1']);
-
-    // Not needed when there is a previous version.
-    mkdirSync(path.join(stage, 'previous'), { recursive: true });
-    expect(run(['--rollback']).status).toBe(0);
     expect(installed()).toEqual(['1.0.0-beta.1', '1.0.0-beta.0']);
+
+    // Killed between the two moves of an upgrade: beta.1 was installed.
+    mkdirSync(path.join(stage, 'incoming'), { recursive: true });
+    renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
+    renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
+    expect(run(['--rollback']).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.1', undefined]);
+  });
+
+  it('recovers nothing from what a killed run cannot have left', () => {
+    install(pack('1.0.0-beta.1'));
+    const other = path.join(root, 'other');
+    mkdirSync(path.join(other, 'previous'), { recursive: true });
+    const ran = path.join(root, 'ran');
+    for (const target of [other, path.join(other, 'previous')]) {
+      writeFileSync(path.join(target, 'qwen'), `#!/bin/sh\ntouch '${ran}'\n`, {
+        mode: 0o755,
+      });
+      writeFileSync(path.join(target, 'THIRD_PARTY_NOTICES.txt'), '');
+    }
+    mkdirSync(path.join(dir, '.stage.notes'));
+    symlinkSync(other, path.join(dir, '.qwen-next-stage.link'));
+    mkdirSync(path.join(dir, '.qwen-next-stage.dir'));
+    symlinkSync(other, path.join(dir, '.qwen-next-stage.dir', 'previous'));
+
+    const result = run(['--rollback']);
+    expect(result.output).toContain('there is no previous version');
+    expect(result.status).toBe(1);
+    expect(existsSync(ran)).toBe(false);
+    expect(readdirSync(other).sort()).toEqual([
+      'THIRD_PARTY_NOTICES.txt',
+      'previous',
+      'qwen',
+    ]);
+    expect(readdirSync(path.join(other, 'previous'))).toHaveLength(2);
+    expect(readdirSync(dir).sort()).toEqual([
+      '.qwen-next-stage.link',
+      '.stage.notes',
+      'current',
+    ]);
   });
 
   describe('platforms', () => {

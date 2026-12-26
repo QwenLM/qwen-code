@@ -187,7 +187,7 @@ About a dozen packages are published without a license file. Their text is in `s
 
 - A checksum is required, from the `SHA256SUMS` of the release or with `--sha256`. The archive may only contain the three files.
 - The new version is started once before the switch and once after it. If the second start fails, both directories are put back.
-- The old version moves to `previous` before the new one takes its place. If the script is killed in between, `--rollback` brings it back, after the lock that a kill leaves behind is removed by hand. The next run removes the staging directory of the killed one, and first takes out a version that a rollback or an upgrade had moved there.
+- The old version moves to `previous` before the new one takes its place. If the script is killed in between, `--rollback` brings it back, after the lock that a kill leaves behind is removed by hand. The next run removes the staging directory of the killed one, and first puts back a version that was moved there. A rollback that was killed is undone, so repeating it has the intended result.
 - `--rollback` swaps the two, so it can be undone.
 
 There is no automatic update in the beta: the updater of the 0.x AOT preview only knows its own tags, and the one of the kernel has no release address.

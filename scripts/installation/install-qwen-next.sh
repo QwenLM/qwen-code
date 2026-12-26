@@ -208,27 +208,31 @@ if ! mkdir "${dir}/.lock" 2>/dev/null; then
     fail "another installation is running in ${dir}; if none is, remove ${dir}/.lock"
 fi
 lock="${dir}/.lock"
+is_version() {
+    [ ! -L "$1" ] && [ -f "$1/qwen" ] && [ -f "$1/THIRD_PARTY_NOTICES.txt" ]
+}
 for slot in current previous; do
     if [ -e "${dir}/${slot}" ] || [ -L "${dir}/${slot}" ]; then
-        [ ! -L "${dir}/${slot}" ] && [ -f "${dir}/${slot}/qwen" ] &&
-            [ -f "${dir}/${slot}/THIRD_PARTY_NOTICES.txt" ] ||
+        is_version "${dir}/${slot}" ||
             fail "${dir}/${slot} was not created by this script; choose another --dir"
     fi
 done
-# What a killed run left behind. It may hold the only copy of `previous`, or of
-# the version a rollback was about to activate.
-for stale in "${dir}"/.stage.*; do
-    [ -d "${stale}" ] || continue
-    if [ -d "${stale}/previous" ]; then
+# What a killed run left behind. It may hold the only copy of `previous`.
+for stale in "${dir}"/.qwen-next-stage.*; do
+    [ -d "${stale}" ] && [ ! -L "${stale}" ] || continue
+    if is_version "${stale}/previous"; then
+        # Killed between the two moves of a rollback: undo the first one, so
+        # that repeating the rollback does what it was meant to do.
+        if [ -e "${dir}/previous" ] && [ ! -e "${dir}/current" ] && [ ! -e "${stale}/incoming" ]; then
+            mv "${dir}/previous" "${dir}/current" || fail "cannot move ${dir}/previous"
+        fi
         if [ ! -e "${dir}/previous" ]; then
             mv "${stale}/previous" "${dir}/previous" || fail "cannot move ${stale}/previous"
-        elif [ ! -e "${dir}/current" ] && [ ! -e "${stale}/incoming" ]; then
-            mv "${stale}/previous" "${dir}/current" || fail "cannot move ${stale}/previous"
         fi
     fi
     rm -rf "${stale}"
 done
-stage=$(mktemp -d "${dir}/.stage.XXXXXX")
+stage=$(mktemp -d "${dir}/.qwen-next-stage.XXXXXX")
 incoming="${stage}/incoming"
 
 if [ "${rollback}" -eq 1 ]; then
