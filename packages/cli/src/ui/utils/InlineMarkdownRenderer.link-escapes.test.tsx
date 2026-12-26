@@ -10,7 +10,12 @@ import { renderWithProviders } from '../../test-utils/render.js';
 import { InfoMessage } from '../components/messages/StatusMessages.js';
 import { RenderInline } from './InlineMarkdownRenderer.js';
 import { unescapeMarkdownLinkLabel } from './inline-math.js';
-import { HYPERLINK_ENV_KEYS, MD_LINK_CAPTURE } from './osc8.js';
+import {
+  HYPERLINK_ENV_KEYS,
+  INK_INLINE_MARKDOWN_PATTERN,
+  MD_LINK_CAPTURE,
+  MD_LINK_PATTERN,
+} from './osc8.js';
 
 describe('inline markdown link label escape handling', () => {
   const savedEnv = { ...process.env };
@@ -136,5 +141,42 @@ describe('inline markdown link label escape handling', () => {
     );
     const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
     expect(frame).toContain('see see [1] (https://example.com) end');
+  });
+
+  it('respects odd/even backslash parity before link brackets and avoids quadratic rescans', () => {
+    const escaped = [
+      ...String.raw`\[click](https://evil.com)`.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(escaped).toHaveLength(0);
+    const unescapedPair = [
+      ...String.raw`\\[click](https://evil.com)`.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(unescapedPair).toHaveLength(1);
+    expect(unescapedPair[0]?.[0]).toBe('[click](https://evil.com)');
+    const oddTriple = [
+      ...String.raw`\\\[click](https://evil.com)`.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(oddTriple).toHaveLength(0);
+
+    const longRun = '\\['.repeat(20_000);
+    const start = performance.now();
+    const matched = [
+      ...longRun.matchAll(new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g')),
+    ];
+    expect(matched).toHaveLength(0);
+    expect(performance.now() - start).toBeLessThan(300);
+
+    const { lastFrame } = renderWithProviders(
+      <RenderInline text={String.raw`\[click](https://evil.com)`} />,
+    );
+    expect(stripAnsi(lastFrame() ?? '').replace(/\s+/g, '')).toContain(
+      '[click](https://evil.com)',
+    );
   });
 });

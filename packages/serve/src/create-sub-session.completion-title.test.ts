@@ -582,6 +582,30 @@ describe('sub-session completion notification titles', () => {
       for (const task of parsed.tasks!) {
         expect(task.label).toBe('03a290c7');
       }
+
+      // A manual title is not prompt text: it is safe and useful to persist as label.
+      fake.bridge.updateSessionMetadata(childId, {
+        displayName: 'Manual Title Persisted',
+        titleSource: 'manual',
+      });
+      await launcher.launch({
+        callerSessionId: 'parent-1',
+        sessionId: childId,
+        prompt: 'another follow-up',
+        completion: 'sent',
+      });
+      await vi.waitFor(() => expect(fake.notifications).toHaveLength(2));
+      const afterManual = fs
+        .readdirSync(registryDirPath)
+        .map((f) =>
+          JSON.parse(fs.readFileSync(path.join(registryDirPath, f), 'utf8')),
+        )
+        .find((r) => (r.tasks ?? []).length === 3) as
+        | { tasks: Array<{ label: string }> }
+        | undefined;
+      expect(afterManual?.tasks.map((t) => t.label).sort()).toEqual(
+        ['03a290c7', '03a290c7', 'Manual Title Persisted'].sort(),
+      );
     } finally {
       launcher.stop();
     }

@@ -3011,11 +3011,14 @@ export function createSubSessionLauncher(
       if (info.completion === 'sent') {
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
-        const existingTitle = reusing
-          ? cleanedSessionTitleInfo(bridge, sessionId)?.title
+        const existingTitleInfo = reusing
+          ? cleanedSessionTitleInfo(bridge, sessionId)
           : undefined;
+        const existingTitle = existingTitleInfo?.title;
         const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
-        const promptDerivedLabel = info.name === undefined;
+        const promptDerivedLabel =
+          info.name === undefined &&
+          (!existingTitleInfo || existingTitleInfo.titleSource !== 'manual');
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
@@ -3270,16 +3273,21 @@ export function createSubSessionLauncher(
         if (listedReport && releaseListed) {
           slotFollowsTurn = remote?.link !== undefined;
           const listed = listedReport;
-          const existingTitle = reusing
-            ? cleanedSessionTitleInfo(bridge, sessionId)?.title
+          const existingTitleInfo = reusing
+            ? cleanedSessionTitleInfo(bridge, sessionId)
             : undefined;
           listed.started({
             id: completionTaskId,
             sessionId,
             workspaceCwd: boundWorkspace,
-            label: existingTitle ?? subSessionName(info.name ?? info.prompt),
+            label:
+              existingTitleInfo?.title ??
+              subSessionName(info.name ?? info.prompt),
             byPerson: false,
-            promptDerivedLabel: info.name === undefined,
+            promptDerivedLabel:
+              info.name === undefined &&
+              (!existingTitleInfo ||
+                existingTitleInfo.titleSource !== 'manual'),
           });
           const followAc = new AbortController();
           const followSignal = AbortSignal.any([

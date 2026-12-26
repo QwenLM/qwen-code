@@ -75,21 +75,18 @@ describe('linkedCompletionNotification title handling', () => {
     expect(lost.displayText).toContain('lost contact.');
   });
 
-  it('escapes markdown syntax in abnormal stopReason for displayText only', () => {
+  it('strips markdown delimiters in abnormal stopReason for displayText only', () => {
     const n = buildSentCompletionNotification(
       'sub-1',
       'worker',
       'partial result',
-      'stop [link](https://evil.com) `x`',
+      'stop [link](https://evil.com) `x` *bad* _under_',
     );
     expect(n.status).toBe('failed');
     expect(n.displayText).toBe(
-      [
-        'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (stop \\[link\\](https://evil.com) \\',
-        '\u0060x\\',
-        '\u0060).',
-      ].join(''),
+      'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (stop link (https://evil.com) x bad under).',
     );
+    expect(n.displayText).not.toContain('\\');
     expect(n.modelText).toContain('<status>failed</status>');
   });
 });

@@ -135,12 +135,17 @@ export function buildSentCompletionNotification(
       : status === 'cancelled'
         ? 'was cancelled'
         : `failed (${boundedStopReason})`;
+  const cleanStopReason =
+    boundedStopReason
+      .replace(/[\\`*_~[\]<>]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim() || 'error';
   const displayStatusText =
     status === 'completed'
       ? 'completed'
       : status === 'cancelled'
         ? 'was cancelled'
-        : `failed (${escapeMarkdownLinkText(boundedStopReason)})`;
+        : `failed (${cleanStopReason})`;
   const sessionUrl =
     `qwen-session://${sessionId}` +
     (workspaceCwd
