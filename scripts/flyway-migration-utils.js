@@ -11,6 +11,8 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 
+export const BREAKING_RESET_LABEL = 'breaking-managed-schema-reset';
+
 // Registered locations cover the legacy upgrades and the fresh managed-schema
 // baseline in Managed Agent Server; versions are checked across dependencies.
 // Flyway scans each location AND its subdirectories, and nowhere else — a
@@ -52,6 +54,21 @@ const normalize = (version) =>
 
 export const migrationVersion = (name) =>
   normalize(MIGRATION_NAME.exec(name)[1]);
+
+// Flyway compares versioned migrations numerically segment by segment,
+// treating missing trailing segments as 0 (so 6.1 < 7, 7.0 == 7, 7.1 > 7,
+// and 10 > 9). BigInt avoids precision loss on timestamp-style versions.
+export const compareMigrationVersions = (left, right) => {
+  const leftParts = normalize(left).split('.').map(BigInt);
+  const rightParts = normalize(right).split('.').map(BigInt);
+  const length = Math.max(leftParts.length, rightParts.length);
+  for (let i = 0; i < length; i += 1) {
+    const a = leftParts[i] ?? 0n;
+    const b = rightParts[i] ?? 0n;
+    if (a !== b) return a < b ? -1 : 1;
+  }
+  return 0;
+};
 
 // Flyway matches the suffix case-insensitively — V1__b.SQL claims version 1
 // exactly like V1__a.sql does.

@@ -354,7 +354,7 @@ describe('pathRulesFor — the shell/CI-lane rule', () => {
   // canonicalize its path guard, and added a test pinning that line. `-m` is a
   // GNU coreutils extension — Darwin's realpath(1) exits 1 on it — so the
   // script's `|| printf` fallback silently keeps the raw path and the new test
-  // is red on the `test_macos` lane. Nothing caught it: every agent ran on a
+  // is red on the macOS scripts shard. Nothing caught it: every agent ran on a
   // GNU host, and no dimension asks which lanes execute a file. A human
   // reviewer running the suite on a Mac found it in one round.
   it('attaches to shell, CI scripts, and the tests that drive them', () => {
@@ -458,6 +458,8 @@ describe('pathRulesFor — the shell/CI-lane rule', () => {
     // and the first red lands in the queue where it ejects the whole batch.
     const out = pathRulesFor(['scripts/build.sh']);
     expect(out).toContain('which lanes execute this file');
+    expect(out).toContain('`scripts` group of `test_macos_shards`');
+    expect(out).toContain('npm run test:scripts:unit');
     expect(out).toContain('merge_group');
     expect(out).toMatch(/reports as \*\*skipped\*\*|reports as \*\*skipped/);
     expect(out).toContain('merge-queue failure');

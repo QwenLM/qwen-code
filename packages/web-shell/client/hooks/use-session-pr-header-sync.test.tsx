@@ -992,4 +992,25 @@ describe('mergeSessionSummary', () => {
       otherSession,
     );
   });
+
+  it('clears retryStatus when a catalog or status summary no longer reports retrying', () => {
+    const retrying = makeSummary('s1', {
+      hasActivePrompt: true,
+      retryStatus: {
+        attempt: 1,
+        maxRetries: 7,
+        delayMs: 60_000,
+        retryAt: 1_900_000_000_000,
+        statusCode: 503,
+      },
+    });
+    for (const source of ['catalog', 'status'] as const) {
+      const merged = mergeSessionSummary(
+        retrying,
+        makeSummary('s1', { hasActivePrompt: false }),
+        source,
+      );
+      expect(merged.retryStatus).toBeUndefined();
+    }
+  });
 });

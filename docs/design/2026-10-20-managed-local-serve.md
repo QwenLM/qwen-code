@@ -120,9 +120,10 @@ returns the ordinary daemon's real capabilities and Workspaces. Authenticated
 boot constructs the Java provider and supplies it to the normal standalone
 WebShell's shared Projects navigation without execution-mode tabs. Local sessions use the launch
 directory; this does not import that directory into Managed storage.
-`/api/agent/web-shell/v1/**` and exact artifact-content GET/HEAD requests at
-`/v1/agents/sessions/:sessionId/artifacts/:artifactId/content` are the proxied
-API surface; the latter is required by the existing Java client. The front door
+`/api/agent/web-shell/v1/**`, exact artifact-content GET/HEAD requests at
+`/v1/agents/sessions/:sessionId/artifacts/:artifactId/content`, and exact Hook
+catalog GET requests at `/v1/agents/sessions/:sessionId/hook-catalog` are the
+proxied API surface used by the Java client. The front door
 strips caller identity/private auth headers and signs the exact bounded raw
 request bytes with a fixed server-owned tenant and actor. Java retains
 persisted-Workspace and live-Session authorization. SSE responses stream with

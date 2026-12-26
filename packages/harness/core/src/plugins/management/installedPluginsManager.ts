@@ -129,7 +129,9 @@ export interface InstalledPluginsState {
  *
  * Returns empty state on any error so the caller never has to special-case.
  */
-export function loadInstalledPluginsFromDisk(): InstalledPluginsState {
+export function loadInstalledPluginsFromDisk(
+  options?: { readOnly?: boolean },
+): InstalledPluginsState {
   if (cachedState) {
     const fingerprint = diskFingerprint();
     if (fingerprint === null || fingerprint === cachedFingerprint) {
@@ -140,10 +142,13 @@ export function loadInstalledPluginsFromDisk(): InstalledPluginsState {
     cachedFingerprint = null;
   }
 
-  const read = readStateFromDisk();
+  const read = readStateFromDisk(options?.readOnly);
   if (read.status === 'loaded') {
-    cachedState = read.state;
-    cachedFingerprint = diskFingerprint();
+    // A management query must not suppress a later startup migration.
+    if (!options?.readOnly) {
+      cachedState = read.state;
+      cachedFingerprint = diskFingerprint();
+    }
     return read.state;
   }
   return read.status === 'reset' ? read.state : emptyState();
@@ -180,7 +185,7 @@ type DiskRead =
   | { status: 'reset'; state: InstalledPluginsState }
   | { status: 'unreadable' };
 
-function readStateFromDisk(): DiskRead {
+function readStateFromDisk(readOnly = false): DiskRead {
   const v2Path = getInstalledPluginsV2Path();
 
   let raw: string | undefined;
@@ -238,7 +243,7 @@ function readStateFromDisk(): DiskRead {
   // ── one-time migration from the legacy shared file ──
   const migrated = migrateLegacyArrayEntriesToV2();
   if (migrated !== null) {
-    saveInstalledPluginsToDisk(migrated, 'legacy-migration');
+    if (!readOnly) saveInstalledPluginsToDisk(migrated, 'legacy-migration');
     return { status: 'loaded', state: migrated };
   }
 
@@ -611,8 +616,9 @@ export function isPluginInstalled(pluginId: string): boolean {
 export function isPluginInstalledForCwd(
   pluginId: string,
   cwd: string,
+  options?: { readOnly?: boolean },
 ): boolean {
-  const state = loadInstalledPluginsFromDisk();
+  const state = loadInstalledPluginsFromDisk(options);
   const entries = state.plugins[pluginId];
   if (!entries || entries.length === 0) return false;
   return entries.some((entry) => {

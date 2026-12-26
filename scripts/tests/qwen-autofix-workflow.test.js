@@ -285,7 +285,7 @@ describe('qwen-autofix workflow', () => {
     // slip feeding it PENDING_STALE_MIN collapses the tiers in production
     // while every constant pin and every literal-injecting replay stays
     // green. Pin the line, then execute both derivations and require the
-    // timestamps to differ by exactly the constants' gap.
+    // timestamps to differ by the constants' gap within one second.
     expect(reviewScanJob).toContain(
       'PENDING_LONG_CUTOFF="$(date -u -d "${PENDING_LONG_STALE_MIN} minutes ago"',
     );
@@ -319,10 +319,15 @@ describe('qwen-autofix workflow', () => {
       )
         .trim()
         .split(' ');
-      const derivGapMin =
+      // Each cutoff is a separate `date` invocation truncated to whole
+      // seconds, so a pair straddling a second boundary yields a gap one
+      // second short; compare in seconds with a one-second tolerance.
+      const derivGapSec =
         (new Date(derivOut[0]).getTime() - new Date(derivOut[1]).getTime()) /
-        60000;
-      expect(derivGapMin).toBe(Number(longMinConst) - Number(staleMinConst));
+        1000;
+      const expectedGapSec =
+        (Number(longMinConst) - Number(staleMinConst)) * 60;
+      expect(Math.abs(derivGapSec - expectedGapSec)).toBeLessThanOrEqual(1);
     }
     // The staleness filter itself, including the comparison operator: a check only
     // blocks if its start is newer than its row's cutoff. Asserting `> $rowcut`
@@ -1333,9 +1338,7 @@ describe('qwen-autofix workflow', () => {
         wfName: 'Qwen Autofix',
       }),
     ).toEqual({ reran: true, continued: true });
-    // Spawn-heavy: each run() forks bash + a stubbed gh. The default 5s per-test
-    // budget is tight for this many cases, so give it a comfortable margin.
-  }, 20000);
+  });
 
   it('keeps a still-red check visible, but only once per head', () => {
     // A red check is a STATE, not the instant it turned red. Counting only

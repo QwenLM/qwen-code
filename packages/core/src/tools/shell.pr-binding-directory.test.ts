@@ -49,22 +49,55 @@ const WORKTREE_BRANCH = 'fix/x';
 const GH_STUB = `#!/usr/bin/env bash
 set -u
 state_dir="\${GH_STUB_STATE_DIR:?}"
-printf '%s\t%s\n' "$PWD" "$*" >> "$state_dir/calls.log"
+printf '%s\\t%s\\n' "$PWD" "$*" >> "$state_dir/calls.log"
 branch=$(git branch --show-current 2>/dev/null || echo detached)
-marker="$state_dir/$(printf '%s' "$branch" | tr '/' '_')"
+head_arg=""
+i=1
+while [ "$i" -le "$#" ]; do
+  arg="\${!i}"
+  case "$arg" in
+    --head=*) head_arg="\${arg#--head=}" ;;
+    --head|-H)
+      i=$((i + 1))
+      if [ "$i" -le "$#" ]; then head_arg="\${!i}"; fi
+      ;;
+  esac
+  i=$((i + 1))
+done
+head_branch="\${head_arg#*:}"
+head_owner=""
+if [ "$head_arg" != "$head_branch" ]; then
+  head_owner="\${head_arg%%:*}"
+fi
+marker_of() { printf '%s' "$1" | tr '/' '_'; }
 if [ "\${1:-}" = "repo" ] && [ "\${2:-}" = "view" ]; then
   printf '%s' '{"url":"https://github.com/o/r","parent":null}'
   exit 0
 fi
 if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "create" ]; then
-  : > "$marker"
+  target="\${head_branch:-$branch}"
+  printf '%s' "\${head_owner:-o}" > "$state_dir/$(marker_of "$target")"
   printf '%s\\n' '${PR_URL}'
   exit 0
 fi
-if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "view" ]; then
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "list" ]; then
+  target="\${head_branch:-$branch}"
+  marker="$state_dir/$(marker_of "$target")"
   if [ -f "$marker" ]; then
-    printf '{"number":${PR_NUMBER},"url":"${PR_URL}","state":"OPEN","headRefName":"%s"}' "$branch"
-    exit 0
+    owner=$(cat "$marker")
+    printf '[{"number":${PR_NUMBER},"url":"${PR_URL}","state":"OPEN","headRefName":"%s","headRepositoryOwner":{"login":"%s"}}]' "$target" "$owner"
+  else
+    printf '[]'
+  fi
+  exit 0
+fi
+if [ "\${1:-}" = "pr" ] && [ "\${2:-}" = "view" ]; then
+  if [ "\${GH_STUB_FORCE_VIEW_MISS:-}" != "1" ]; then
+    marker="$state_dir/$(marker_of "$branch")"
+    if [ -f "$marker" ]; then
+      printf '{"number":${PR_NUMBER},"url":"${PR_URL}","state":"OPEN","headRefName":"%s"}' "$branch"
+      exit 0
+    fi
   fi
   printf 'no pull requests found for branch "%s"\\n' "$branch" >&2
   exit 1
@@ -267,6 +300,94 @@ describe.skipIf(process.platform === 'win32')(
       const prs = await waitForSidecar();
       expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
       expect(prs[0]).toMatchObject({ url: PR_URL, source: 'create' });
+    });
+
+    it('binds a PR created inside a command substitution', async () => {
+      const result = await run(
+        `cd ${worktree} && PR_URL=$(gh pr create --fill) && echo "$PR_URL"`,
+      );
+      expect(result.error).toBeUndefined();
+
+      const prs = await waitForSidecar();
+      expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
+    });
+
+    it('binds a PR created inside an if-condition command substitution', async () => {
+      const result = await run(
+        `cd ${worktree} && if PR_URL=$(gh pr create --fill); then echo "$PR_URL"; fi`,
+      );
+      expect(result.error).toBeUndefined();
+
+      const prs = await waitForSidecar();
+      expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
+    });
+
+    it('binds a PR created with an explicit --head from a detached HEAD', async () => {
+      git(worktree, 'checkout', '--detach');
+      const result = await run(
+        `cd ${worktree} && gh pr create --head wenshao:${WORKTREE_BRANCH} --fill`,
+      );
+      expect(result.error).toBeUndefined();
+
+      const prs = await waitForSidecar();
+      expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
+    });
+
+    it('binds a PR created with a dynamic --head equal to the current branch', async () => {
+      const result = await run(
+        `cd ${worktree} && gh pr create --head "$(git branch --show-current)" --fill`,
+      );
+      expect(result.error).toBeUndefined();
+
+      const prs = await waitForSidecar();
+      expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
+    });
+
+    it('declines a dynamic --head that targets a different branch', async () => {
+      const result = await run(
+        `cd ${worktree} && gh pr create --head "$(printf other-branch)" --fill`,
+      );
+      expect(result.error).toBeUndefined();
+      expect(
+        fs.existsSync(
+          path.join(tmp, 'gh-state', 'other-branch'.replace(/\//g, '_')),
+        ),
+      ).toBe(true);
+
+      const logPath = path.join(tmp, 'gh-state', 'calls.log');
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const raw = fs.existsSync(logPath)
+          ? fs.readFileSync(logPath, 'utf8')
+          : '';
+        const views = raw
+          .split('\n')
+          .filter((line) => line.includes('\tpr view')).length;
+        const lists = raw
+          .split('\n')
+          .filter((line) => line.includes('\tpr list')).length;
+        if (views >= 2 && lists >= 2) break;
+        if (Date.now() > deadline) {
+          throw new Error(
+            `attribution legs did not settle within 10s; gh calls:\n${raw}`,
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect((await readSessionPrs(sidecar)) ?? []).toEqual([]);
+    });
+
+    it('binds a fork-layout PR when parameterless gh pr view finds no tracked PR', async () => {
+      process.env['GH_STUB_FORCE_VIEW_MISS'] = '1';
+      try {
+        const result = await run(`cd ${worktree} && gh pr create --fill`);
+        expect(result.error).toBeUndefined();
+
+        const prs = await waitForSidecar();
+        expect(prs.map((pr) => pr.number)).toEqual([PR_NUMBER]);
+      } finally {
+        delete process.env['GH_STUB_FORCE_VIEW_MISS'];
+      }
     });
 
     it('binds through a chained cd with intervening commands and a redirect', async () => {

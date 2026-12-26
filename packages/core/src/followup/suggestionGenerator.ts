@@ -154,7 +154,7 @@ function buildSuggestionsSchema(count: number): Record<string, unknown> {
 }
 
 /** Minimum assistant turns before generating suggestions */
-const MIN_ASSISTANT_TURNS = 2;
+const MIN_ASSISTANT_TURNS = 1;
 const MAX_CONTEXT_CHARS = 4_000;
 const CONTEXT_SEPARATOR = '\n\n';
 const TRUNCATION_MARKER = ' [...truncated...] ';
@@ -354,7 +354,7 @@ export async function generatePromptSuggestion(
   },
 ): Promise<PromptSuggestionResult> {
   if (abortSignal.aborted) return { suggestion: null };
-  // Don't suggest in very early conversations
+  // The first reply can already offer a concrete next step.
   const modelTurns = conversationHistory.filter(
     (c) => c.role === 'model',
   ).length;

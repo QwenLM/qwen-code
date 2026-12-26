@@ -95,6 +95,7 @@ const SUBCOMMANDS = new Set([
   'rollback',
   'configure-path',
   'serve',
+  'daemon',
   'channel',
 ]);
 

@@ -1531,4 +1531,47 @@ describe('ChannelsManagerPage', () => {
       workspaceCwd: '/workspace/demo',
     });
   });
+
+  it('omits the standalone header when embedded and exposes Logs on channel cards even in read-only mode', async () => {
+    workspaceState.current.token = undefined;
+    statusState.current.report = {
+      security: {
+        oauthEnabled: false,
+        loopbackBind: true,
+        tokenConfigured: true,
+        requireAuth: true,
+      },
+    };
+    const bot = {
+      name: 'gh-bot',
+      config: { type: 'github' },
+      secrets: {},
+      startsWithServe: true,
+      runtime: { state: 'connected' as const },
+    };
+    channelState.current.snapshot = {
+      revision: '1',
+      instances: { 'gh-bot': bot },
+    };
+    channelState.current.channels = { 'gh-bot': bot };
+
+    const onInspectLogs = vi.fn();
+    await renderPage('en', {
+      embedded: true,
+      workspaceCwd: '/workspace/demo',
+      onInspectLogs,
+    });
+
+    expect(container.querySelector('h1')).toBeNull();
+    const logsButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity logs for gh-bot"]',
+    );
+    expect(logsButton).not.toBeNull();
+    expect(logsButton?.disabled).toBe(false);
+
+    await act(async () => {
+      logsButton!.click();
+    });
+    expect(onInspectLogs).toHaveBeenCalledWith('gh-bot', '/workspace/demo');
+  });
 });

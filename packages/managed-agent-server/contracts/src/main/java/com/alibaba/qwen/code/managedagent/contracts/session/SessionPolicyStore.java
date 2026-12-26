@@ -6,9 +6,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeRes
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -38,10 +40,36 @@ public interface SessionPolicyStore {
         throw new UnsupportedOperationException("Model selection is unavailable");
     }
 
+    public default WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
+            String sessionId, String key, String digest, String modelId, long expectedRevision,
+            boolean supported, String reasoningEffort, boolean reasoningEffortSupported) {
+        if (reasoningEffort != null) {
+            throw new UnsupportedOperationException("Reasoning effort selection is unavailable");
+        }
+        return changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported);
+    }
+
     public default Map<String, WebShellApprovalSelection> findApprovalSelections(
             String tenantId, List<String> sessionIds) { return Map.of(); }
 
     public default boolean supportsPlanMode(SessionRecord session) { return false; }
+
+    /**
+     * Sessions belonging to {@code tenantId} that support Plan mode.
+     * {@code childLineages} is the caller's child-lineage map for the same
+     * sessions, keyed by session id; callers must not mix tenants in one call.
+     */
+    public default Set<String> planModeSupportedSessions(String tenantId,
+            List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
+        Set<String> supported = new HashSet<>();
+        for (SessionRecord session : sessions) {
+            if (tenantId.equals(session.tenantId()) && supportsPlanMode(session)) {
+                supported.add(session.sessionId());
+            }
+        }
+        return Set.copyOf(supported);
+    }
 
     public default boolean hasMcpServers(SessionRecord session) { return false; }
 

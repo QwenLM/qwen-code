@@ -50,6 +50,10 @@
   color: var(--success-color);
 }
 
+.phase_stalled,
+.phase_degraded,
+.phase_needs_human,
+.phase_paused,
 .phase_abandonedFix,
 .phase_idle {
   border-color: var(--warning-color);
@@ -59,7 +63,8 @@
 .phase_merged,
 .phase_closed,
 .phase_ended,
-.phase_unscheduled {
+.phase_unscheduled,
+.phase_completed {
   color: var(--muted-foreground);
 }
 

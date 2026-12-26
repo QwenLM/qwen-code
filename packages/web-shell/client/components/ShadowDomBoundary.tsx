@@ -10,6 +10,8 @@ import { applyCareModeAttribute } from '../care-mode/care-mode.js';
 import { useCareMode } from '../care-mode/useCareMode.js';
 import { installWebShellShadowStyles } from '../shadowDom';
 import { PageBoundary } from './PageBoundary';
+import { usePresetId, useThemePresets } from '../themeContext';
+import { presets, editStyle } from '../themes/presets';
 
 interface ShadowDomBoundaryProps {
   children: ReactNode;
@@ -57,6 +59,8 @@ export function ShadowDomBoundary({
   const [mount, setMount] = useState<HTMLDivElement | null>(null);
   const { enabled: storedCareMode } = useCareMode();
   const careMode = careModeOverride ?? storedCareMode;
+  const presetId = usePresetId();
+  const { edits } = useThemePresets();
 
   useLayoutEffect(() => {
     if (!enabled || !hostRef.current) return;
@@ -83,8 +87,19 @@ export function ShadowDomBoundary({
   useLayoutEffect(() => {
     if (!mount) return;
     mount.className = themeClassName;
+    mount.dataset.webShellPreset = presetId;
+    mount.style.colorScheme = presets[presetId].mode;
     mount.lang = language;
-  }, [language, mount, themeClassName]);
+    mount.toggleAttribute('data-web-shell-ui-font', Boolean(edits?.font));
+    const custom = Object.entries(editStyle(presetId, edits, careMode)).filter(
+      ([name]) => name.startsWith('--'),
+    );
+    for (const [name, value] of custom)
+      mount.style.setProperty(name, String(value));
+    return () => {
+      for (const [name] of custom) mount.style.removeProperty(name);
+    };
+  }, [language, mount, themeClassName, presetId, edits, careMode]);
 
   useLayoutEffect(() => {
     if (!mount) return;

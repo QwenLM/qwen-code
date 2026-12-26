@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -16,8 +17,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Repository
 public class ManagedSessionModelConfigs {
@@ -49,8 +54,96 @@ public class ManagedSessionModelConfigs {
                     || label.chars().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("Invalid or duplicate Managed model catalog entry");
             }
-            return new WebShellModelOption(id, label);
+            List<String> rawEfforts = option.getReasoningEfforts();
+            List<String> efforts = null;
+            if (rawEfforts != null && !rawEfforts.isEmpty()) {
+                var seenEfforts = new HashSet<String>();
+                var validated = new ArrayList<String>(rawEfforts.size());
+                for (String effort : rawEfforts) {
+                    if (!SessionModelConfig.isValidReasoningEffort(effort) || !seenEfforts.add(effort)) {
+                        throw new IllegalArgumentException("Invalid or duplicate Managed model catalog entry");
+                    }
+                    validated.add(effort);
+                }
+                efforts = List.copyOf(validated);
+            }
+            return new WebShellModelOption(id, label, efforts);
         }).toList();
+    }
+
+    static void validateInitialSelection(List<WebShellModelOption> catalog, boolean workspaceFilesEnabled,
+            String agentId, SessionModelConfig modelConfig, String modelId, String reasoningEffort,
+            boolean reasoningEffortSupported) {
+        if (modelConfig != null && (modelId != null || reasoningEffort != null)) {
+            throw new ManagedAgentException(400, "invalid_model_config",
+                    "Choose either a model ID or a complete configuration.");
+        }
+        if (reasoningEffort != null && modelId == null) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort",
+                    "Reasoning effort requires selecting a catalog model.");
+        }
+        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
+        }
+        if (modelId == null) {
+            return;
+        }
+        if (!"qwen-code".equals(agentId) || !workspaceFilesEnabled) {
+            throw new ManagedAgentException(400, "unsupported_model",
+                    "The model is not published for this Agent.");
+        }
+        WebShellModelOption option = catalog.stream()
+                .filter(candidate -> candidate.modelId().equals(modelId))
+                .findFirst()
+                .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model",
+                        "The model is not published for this Agent."));
+        if (reasoningEffort != null) {
+            if (!reasoningEffortSupported) {
+                throw new ManagedAgentException(409, "unsupported_feature",
+                        "Reasoning effort selection is unavailable.");
+            }
+            if (option.reasoningEfforts() == null || !option.reasoningEfforts().contains(reasoningEffort)) {
+                throw new ManagedAgentException(400, "unsupported_reasoning_effort",
+                        "The selected model does not support the requested reasoning effort.");
+            }
+        }
+    }
+
+    static void validateCatalogChange(List<WebShellModelOption> catalog, String modelId,
+            String reasoningEffort, boolean reasoningEffortSupported) {
+        if (reasoningEffort != null && !SessionModelConfig.isValidReasoningEffort(reasoningEffort)) {
+            throw new ManagedAgentException(400, "invalid_reasoning_effort", "Invalid reasoning effort.");
+        }
+        if (reasoningEffort != null && !reasoningEffortSupported) {
+            throw new ManagedAgentException(409, "unsupported_feature",
+                    "Reasoning effort selection is unavailable");
+        }
+        WebShellModelOption option = catalog.stream()
+                .filter(candidate -> candidate.modelId().equals(modelId))
+                .findFirst()
+                .orElseThrow(() -> new ManagedAgentException(400, "unsupported_model",
+                        "The model is not published by this host"));
+        if (reasoningEffort != null
+                && (option.reasoningEfforts() == null || !option.reasoningEfforts().contains(reasoningEffort))) {
+            throw new ManagedAgentException(400, "unsupported_reasoning_effort",
+                    "The selected model does not support the requested reasoning effort.");
+        }
+    }
+
+    static Map<String, Object> selectionPayload(String modelId, long revision, String reasoningEffort) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("modelId", modelId);
+        payload.put("revision", revision);
+        if (reasoningEffort != null) {
+            payload.put("reasoningEffort", reasoningEffort);
+        }
+        return Collections.unmodifiableMap(payload);
+    }
+
+    static WebShellModelSelection selectionFromMap(Map<String, Object> result) {
+        return new WebShellModelSelection((String) result.get("modelId"),
+                ((Number) result.get("revision")).longValue(),
+                (String) result.get("reasoningEffort"));
     }
 
     public void requireAdmission(SessionModelConfig config) {
@@ -69,9 +162,11 @@ public class ManagedSessionModelConfigs {
                 throw unavailable();
             }
             ProtectedSecret encrypted = protector.protect(context(tenant, session), json.writeValueAsBytes(config.wireValue()));
-            if (jdbc.update("UPDATE ma_session SET model_config_digest=?, model_config_key_id=?, model_config_ciphertext=?"
+            if (jdbc.update("UPDATE ma_session SET model_config_digest=?, model_config_key_id=?, model_config_ciphertext=?,"
+                    + " is_model_config_reasoning=?"
                     + " WHERE tenant_id=? AND session_id=? AND model_config_digest IS NULL",
-                    config.digest(), encrypted.getKeyId(), encrypted.getCiphertext(), tenant, session) != 1) {
+                    config.digest(), encrypted.getKeyId(), encrypted.getCiphertext(),
+                    config.reasoningEffort() != null ? 1 : 0, tenant, session) != 1) {
                 throw unavailable();
             }
         } catch (JsonProcessingException error) {

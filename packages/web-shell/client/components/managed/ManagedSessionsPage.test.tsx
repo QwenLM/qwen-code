@@ -32,6 +32,7 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
+import * as replyQuote from '../../utils/reply-quote';
 import type { ComponentProps } from 'react';
 import {
   ToolDetailsContext,
@@ -188,6 +189,10 @@ vi.mock('../ChatEditor', async () => {
               update('');
             },
             getText: () => input.current?.value ?? '',
+            submit: () =>
+              input.current?.form?.dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+              ),
             focus: () => input.current?.focus(),
           }) as EditorHandle,
       );
@@ -1902,6 +1907,61 @@ describe('ManagedSessionsPage', () => {
       slot.remove();
     }
   });
+
+  it.each([false, true])(
+    'exposes Hooks only when the provider supports the selected row (supported=%s)',
+    async (supported) => {
+      const selected = summary('s1');
+      const other = summary('s2', { title: 'Background session' });
+      const list = vi.fn().mockImplementation(() => new Promise(() => {}));
+      provider = {
+        ...provider,
+        ...(supported ? {} : { exportSnapshot: vi.fn() }),
+        ...(supported ? { hooks: { list } } : {}),
+      };
+      mocks.client.listSessions.mockResolvedValue({
+        sessions: [selected, other],
+      });
+      mocks.client.getSession.mockResolvedValue(selected);
+      const slot = document.createElement('aside');
+      document.body.appendChild(slot);
+      try {
+        await render('s1', 'en', provider, slot);
+        await act(async () => {
+          slot
+            .querySelector<HTMLButtonElement>(
+              '[data-managed-session-id="s2"] button[aria-haspopup="menu"]',
+            )!
+            .dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+            );
+        });
+        const item = [
+          ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ].find((entry) => entry.textContent === 'Hooks');
+        expect(Boolean(item)).toBe(supported);
+        expect(list).not.toHaveBeenCalled();
+        if (item) {
+          await act(async () => item.click());
+          expect(list).toHaveBeenCalledWith(
+            's2',
+            expect.objectContaining({ signal: expect.any(AbortSignal) }),
+          );
+          expect(
+            document.querySelector('[role="dialog"]')?.textContent,
+          ).toContain('Hooks · Background session');
+          expect(onSelect).not.toHaveBeenCalled();
+          const signal = list.mock.calls[0]![1].signal as AbortSignal;
+          expect(signal.aborted).toBe(false);
+          await render('s2', 'en', provider, slot);
+          expect(signal.aborted).toBe(true);
+          expect(document.querySelector('[role="dialog"]')).toBeNull();
+        }
+      } finally {
+        slot.remove();
+      }
+    },
+  );
 
   it.each(['permission', 'provider', 'interactivity'] as const)(
     'gates sidebar Rename by %s',
@@ -3984,6 +4044,10 @@ describe('ManagedSessionsPage', () => {
     await escape({}, document.body);
     expect(mocks.client.cancel).not.toHaveBeenCalled();
     await render('s1', 'en', provider, null);
+    // First Escape arms the confirmation window without cancelling yet.
+    await escape({}, document.body);
+    expect(mocks.client.cancel).not.toHaveBeenCalled();
+    // Second Escape within the window confirms cancellation.
     await escape({}, document.body);
     expect(mocks.client.cancel).toHaveBeenCalledOnce();
   });
@@ -6139,9 +6203,10 @@ describe('ManagedSessionsPage', () => {
       );
       await render('bound');
 
-      // Without workspaceTurns the composer stays hidden, but Cancel does not.
+      // Without workspaceTurns the composer stays hidden, but Cancel does not;
+      // with workspaceTurns the standard composer stop button owns cancellation.
       expect(container.querySelector('textarea') !== null).toBe(workspaceTurns);
-      await click('Cancel turn');
+      await click(workspaceTurns ? 'Stop managed task' : 'Cancel turn');
 
       expect(mocks.client.cancel).toHaveBeenCalledWith(
         'bound',
@@ -7062,6 +7127,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
     expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(original);
     expect(messageErrorTexts()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
   });
 
   function seedPending(record: {
@@ -8016,7 +8082,7 @@ describe('ManagedSessionsPage', () => {
     );
     await render('s1');
     expect(container.querySelector('textarea')?.disabled).toBe(true);
-    await click('Cancel turn');
+    await click('Stop managed task');
     expect(mocks.client.cancel).toHaveBeenCalledWith(
       's1',
       'p1',
@@ -8147,6 +8213,28 @@ describe('ManagedSessionsPage', () => {
     );
     expect(container.querySelector('textarea')?.value).toBe('Keep this prompt');
     expect(container.querySelector('textarea')?.disabled).toBe(false);
+  });
+
+  it('retries a rejected quoted prompt with the full expanded content', async () => {
+    const quote = replyQuote.createReplyQuote({ messageId: 'a', text: 'Q' })!;
+    const expanded = replyQuote.expandPromptWithReplyQuotes([quote], 'Why?');
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(413, 'a', 'b'),
+    );
+    await render('s1');
+    await input('Why?');
+    await act(async () => {
+      mocks.editorProps!.onSubmit!(expanded, undefined, undefined, vi.fn(), {
+        draftText: 'Why?',
+      });
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(1);
+    await retryMessage();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
+    expect(mocks.client.submitPrompt.mock.calls[1]![1]).toMatchObject({
+      text: expanded,
+    });
   });
 
   it('renders the unavailable fallback and no fetching when no provider is supplied', async () => {

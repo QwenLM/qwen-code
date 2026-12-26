@@ -32,6 +32,9 @@ const lastPeerInboxFailure = vi.hoisted(() => ({ value: null as unknown }));
 const observedPeerInboxFailure = vi.hoisted(() => ({
   value: null as unknown,
 }));
+const observedStartupWarnings = vi.hoisted(() => ({
+  value: [] as string[],
+}));
 
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const actual =
@@ -56,8 +59,9 @@ vi.mock('./AppContainer.js', async () => {
     '../peerMessaging/PeerMessagingContext.js'
   );
   return {
-    AppContainer: () => {
+    AppContainer: (props: { startupWarnings?: string[] }) => {
       observedPeerInboxFailure.value = usePeerInboxFailure();
+      observedStartupWarnings.value = props.startupWarnings ?? [];
       return React.createElement('div');
     },
   };
@@ -199,8 +203,15 @@ const initializationResult = {
 async function start(
   config: Config = makeConfig(),
   used: LoadedSettings = settings,
+  startupWarnings: string[] = [],
 ): Promise<void> {
-  await startInteractiveUI(config, used, [], '/work/app', initializationResult);
+  await startInteractiveUI(
+    config,
+    used,
+    startupWarnings,
+    '/work/app',
+    initializationResult,
+  );
 }
 
 describe('startInteractiveUI session registration', () => {
@@ -677,6 +688,98 @@ describe('startInteractiveUI cross-session messaging', () => {
       expect(observedPeerInboxFailure.value).toBeNull();
     } finally {
       mounted.unmount();
+    }
+  });
+
+  it('adds an actionable startup warning on Windows when Node lacks VT mouse input support', async () => {
+    const platformSpy = vi
+      .spyOn(process, 'platform', 'get')
+      .mockReturnValue('win32');
+    const versionsSpy = vi.spyOn(process, 'versions', 'get').mockReturnValue({
+      ...process.versions,
+      node: '20.18.1',
+      bun: undefined,
+    });
+    const originalIsTTY = Object.getOwnPropertyDescriptor(
+      process.stdout,
+      'isTTY',
+    );
+    Object.defineProperty(process.stdout, 'isTTY', {
+      value: true,
+      configurable: true,
+    });
+    const config = makeConfig({ isSafeMode: true });
+    const callerWarnings = ['existing warning'];
+
+    try {
+      await start(config, enabledSettings, callerWarnings);
+      const appTree = inkRender.mock.calls[0]?.[0] as ReactElement;
+      const mounted = renderDom(appTree);
+      try {
+        expect(callerWarnings).toEqual(['existing warning']);
+        expect(observedStartupWarnings.value).toHaveLength(2);
+        expect(observedStartupWarnings.value[0]).toBe('existing warning');
+        expect(observedStartupWarnings.value[1]).toContain(
+          'ENABLE_VIRTUAL_TERMINAL_INPUT',
+        );
+        expect(observedStartupWarnings.value[1]).toContain('>=22.17.0');
+      } finally {
+        mounted.unmount();
+      }
+    } finally {
+      platformSpy.mockRestore();
+      versionsSpy.mockRestore();
+      if (originalIsTTY) {
+        Object.defineProperty(process.stdout, 'isTTY', originalIsTTY);
+      } else {
+        delete (process.stdout as { isTTY?: boolean }).isTTY;
+      }
+    }
+  });
+
+  it('omits the Windows VT mouse warning when ui.mouseTracking is explicitly false', async () => {
+    const platformSpy = vi
+      .spyOn(process, 'platform', 'get')
+      .mockReturnValue('win32');
+    const versionsSpy = vi.spyOn(process, 'versions', 'get').mockReturnValue({
+      ...process.versions,
+      node: '20.18.1',
+      bun: undefined,
+    });
+    const originalIsTTY = Object.getOwnPropertyDescriptor(
+      process.stdout,
+      'isTTY',
+    );
+    Object.defineProperty(process.stdout, 'isTTY', {
+      value: true,
+      configurable: true,
+    });
+    const config = makeConfig({ isSafeMode: true });
+    const mouseDisabledSettings = {
+      ...enabledSettings,
+      merged: {
+        ...enabledSettings.merged,
+        ui: { mouseTracking: false },
+      },
+    } as unknown as LoadedSettings;
+
+    try {
+      await start(config, mouseDisabledSettings, []);
+      const appTree = inkRender.mock.calls[0]?.[0] as ReactElement;
+      const mounted = renderDom(appTree);
+      try {
+        expect(observedStartupWarnings.value).toEqual([]);
+      } finally {
+        mounted.unmount();
+      }
+    } finally {
+      platformSpy.mockRestore();
+      versionsSpy.mockRestore();
+      if (originalIsTTY) {
+        Object.defineProperty(process.stdout, 'isTTY', originalIsTTY);
+      } else {
+        delete (process.stdout as { isTTY?: boolean }).isTTY;
+      }
     }
   });
 });

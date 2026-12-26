@@ -57,6 +57,7 @@ import {
   createDebugLogger,
   isDebugLogFileEnabled,
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { initParser as initShellAstParser } from '@qwen-code/qwen-code-core/utils/shellAstParser.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import {
@@ -563,6 +564,8 @@ function OpenTuiEntryApp({
           );
         }
       }
+      // The summary can unmount watchers before the delayed exitSession runs.
+      prepareFileWatchersForProcessExit();
       setQuittingItems(items);
       config.getLlmClient()?.requestShutdown();
     },

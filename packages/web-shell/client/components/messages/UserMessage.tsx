@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
-import { CalendarClockIcon } from 'lucide-react';
+import { CalendarClockIcon, GitBranchIcon } from 'lucide-react';
 import {
   Tooltip,
   TooltipContent,
@@ -53,6 +53,8 @@ import type {
   DaemonMessageAuthor,
 } from '../../adapters/messageTypes';
 import { AuthorAvatar } from './AuthorAvatar';
+import { AutofixPrCommandMessage } from './AutofixPrCommandMessage';
+import { parseAutofixPrCommand } from './autofix-pr-command';
 import type { ImageTabSource } from '../artifacts/ArtifactPanel';
 import { useI18n } from '../../i18n';
 import {
@@ -61,8 +63,26 @@ import {
 } from '../../transcriptRenderMode';
 import { cssUrlVar } from '../../utils/cssUrlVar';
 import { workspaceBasename } from '../../utils/workspace';
+import { useMessageSender } from '../../messageSenderContext';
+import {
+  exceedsExpandedPromptLength,
+  expandPromptWithReplyQuotes,
+  formatReplyQuotePreview,
+  MAX_QUOTED_PROMPT_LENGTH,
+  parseReplyQuotesFromMessage,
+  type ReplyQuote,
+} from '../../utils/reply-quote';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './UserMessage.module.css';
+
+const EMPTY_REPLY_QUOTES: readonly ReplyQuote[] = [];
+// Keep in sync with `.chatContentCollapsed` max-height in UserMessage.module.css.
+const COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX = 400;
+
+// A long prompt at the edge of the virtual window can mount at full height,
+// collapse, leave the window and immediately mount again. Reuse its last
+// measurement until the observer checks the current width.
+const overflowingPrompts = new WeakSet<object>();
 
 interface UserMessageImage {
   data: string;
@@ -80,6 +100,8 @@ interface UserMessageFile {
 
 interface UserMessageProps {
   content: string;
+  overflowKey?: object;
+  measureBeforePaint?: boolean;
   source?: string;
   images?: UserMessageImage[];
   files?: UserMessageFile[];
@@ -105,6 +127,8 @@ interface UserMessageProps {
   sentFrom?: DaemonInputSourceAnnotation;
   /** Set when the user sent this message to another session with `/send`. */
   sentTo?: SessionMessageTarget;
+  /** Locate and highlight the quoted assistant reply when clicking a quote chip. */
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 interface ScheduledTaskRunContent {
@@ -340,8 +364,100 @@ function DefaultUserMessageContent({
   );
 }
 
+function SenderLine({
+  annotation,
+  kind,
+}: {
+  annotation: {
+    sessionId: string;
+    workspaceCwd: string;
+    title?: string;
+    origin?: 'agent' | 'user';
+  };
+  kind: 'from' | 'to';
+}) {
+  const { t } = useI18n();
+  const sender = useMessageSender();
+  const title =
+    annotation.title?.trim() ||
+    sender
+      ?.resolveSenderTitle?.(annotation.sessionId, annotation.workspaceCwd)
+      ?.trim() ||
+    annotation.sessionId.slice(0, 8);
+  const workspace = workspaceBasename(annotation.workspaceCwd);
+  const isParent =
+    kind === 'from' && sender?.parentSessionId === annotation.sessionId;
+  const crossWorkspace =
+    Boolean(sender?.workspaceCwd) &&
+    sender?.workspaceCwd !== annotation.workspaceCwd;
+  const label = isParent
+    ? crossWorkspace
+      ? t('user.sentFromParentWorkspace', { session: title, workspace })
+      : t('user.sentFromParent', { session: title })
+    : t(kind === 'from' ? 'user.sentFrom' : 'user.sentTo', {
+        session: title,
+        workspace,
+      });
+  const byPerson = kind === 'from' && annotation.origin === 'user';
+  const onOpenSession = sender?.onOpenSession;
+  const request = {
+    sessionId: annotation.sessionId,
+    workspaceCwd: annotation.workspaceCwd,
+    title,
+  };
+  const open =
+    kind === 'from' &&
+    onOpenSession &&
+    onOpenSession.canOpen?.(request) !== false
+      ? () => onOpenSession(request)
+      : undefined;
+  const body =
+    kind === 'from' ? (
+      <>
+        <GitBranchIcon
+          size={12}
+          aria-hidden="true"
+          className={styles.sentFromIcon}
+        />
+        <span className={styles.sentFromLabel}>{label}</span>
+        {byPerson && (
+          <span className={styles.sentFromPersonBadge}>
+            {t('user.sentFromByPerson')}
+          </span>
+        )}
+      </>
+    ) : (
+      label
+    );
+  const className =
+    kind === 'from'
+      ? `${styles.senderPill}${open ? ` ${styles.sentFromButton}` : ''}`
+      : styles.sentFrom;
+  const dataAttrs =
+    kind === 'from'
+      ? { 'data-web-shell-user-sent-from': '' }
+      : { 'data-web-shell-user-sent-to': '' };
+  return open ? (
+    <button
+      type="button"
+      className={className}
+      title={annotation.workspaceCwd}
+      onClick={open}
+      {...dataAttrs}
+    >
+      {body}
+    </button>
+  ) : (
+    <div className={className} title={annotation.workspaceCwd} {...dataAttrs}>
+      {body}
+    </div>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   content,
+  overflowKey,
+  measureBeforePaint,
   source,
   images,
   files,
@@ -360,6 +476,7 @@ export const UserMessage = memo(function UserMessage({
   author,
   sentFrom,
   sentTo,
+  onLocateReplyQuote,
 }: UserMessageProps) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -374,18 +491,142 @@ export const UserMessage = memo(function UserMessage({
   } = useWebShellCustomization();
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
-  const [heightOverflowing, setHeightOverflowing] = useState(false);
+  const [heightOverflowing, setHeightOverflowing] = useState(
+    () => !!overflowKey && overflowingPrompts.has(overflowKey),
+  );
+  const updateOverflow = useCallback(
+    (overflowing: boolean) => {
+      if (overflowKey && !documentMode && !editing) {
+        if (overflowing) overflowingPrompts.add(overflowKey);
+        else overflowingPrompts.delete(overflowKey);
+      }
+      setHeightOverflowing(overflowing);
+    },
+    [overflowKey, documentMode, editing],
+  );
+  const scheduledTaskRun = useMemo(
+    () => parseScheduledTaskRunContent(content),
+    [content],
+  );
+  const automaticTriggerSource =
+    !scheduledTaskRun &&
+    // A host-provided renderer owns the complete body, including any redaction.
+    !renderUserMessageContent &&
+    !parseUserMessageContent &&
+    !renderComposerTag &&
+    !renderComposerTagTooltip &&
+    isAutomaticTriggerSource(source)
+      ? source
+      : undefined;
+  const automaticPresentation = useMemo(() => {
+    if (!automaticTriggerSource) return undefined;
+    return {
+      summary: content.replace(/\s+/g, ' ').trim(),
+      // These runtime echoes contain only a label, not the full modelText.
+      hasDetails: !isDetailFreeAutomaticEcho(content),
+    };
+  }, [automaticTriggerSource, content]);
+  const autofixPrCommand =
+    import.meta.env.MODE === 'transcript' ||
+    scheduledTaskRun ||
+    isAutomaticTriggerSource(source) ||
+    renderUserMessageContent ||
+    parseUserMessageContent ||
+    renderComposerTag ||
+    renderComposerTagTooltip ||
+    author ||
+    inputAnnotations?.length ||
+    !content.trimStart().startsWith('/autofix-pr')
+      ? null
+      : parseAutofixPrCommand(content);
+  const parseReplyQuotesEnabled =
+    !scheduledTaskRun && !automaticTriggerSource && !autofixPrCommand;
+  const parsedReplyQuotes = useMemo(() => {
+    if (!parseReplyQuotesEnabled) {
+      return {
+        quotes: EMPTY_REPLY_QUOTES,
+        body: content,
+        bodyStartOffset: 0,
+      };
+    }
+    const parsed = parseReplyQuotesFromMessage(content);
+    if (parsed.quotes.length === 0) {
+      return {
+        quotes: EMPTY_REPLY_QUOTES,
+        body: content,
+        bodyStartOffset: 0,
+      };
+    }
+    return parsed;
+  }, [content, parseReplyQuotesEnabled]);
+  const hasReplyQuotes = parsedReplyQuotes.quotes.length > 0;
+  const effectiveContent = hasReplyQuotes ? parsedReplyQuotes.body : content;
+  const effectiveInputAnnotations = useMemo(() => {
+    if (!hasReplyQuotes || !inputAnnotations?.length) return inputAnnotations;
+    const offset = parsedReplyQuotes.bodyStartOffset;
+    const shifted = inputAnnotations
+      .map((annotation) => ({
+        ...annotation,
+        start: annotation.start - offset,
+        end: annotation.end - offset,
+      }))
+      .filter(
+        (annotation) =>
+          annotation.start >= 0 && annotation.end <= effectiveContent.length,
+      );
+    return shifted.length > 0 ? shifted : undefined;
+  }, [
+    effectiveContent.length,
+    hasReplyQuotes,
+    inputAnnotations,
+    parsedReplyQuotes.bodyStartOffset,
+  ]);
+  const initialEditDraft = hasReplyQuotes ? parsedReplyQuotes.body : content;
   // The draft lives here so opening the editor always starts from the message
   // as recorded, not from a stale keystroke the user cancelled earlier.
-  const [draft, setDraft] = useState(content);
+  const [draft, setDraft] = useState(initialEditDraft);
+  const [editError, setEditError] = useState<string | undefined>();
   useEffect(() => {
-    if (editing) setDraft(content);
-  }, [editing, content]);
+    if (editing) {
+      setDraft(initialEditDraft);
+      setEditError(undefined);
+    }
+  }, [editing, initialEditDraft]);
   const submitEdit = useCallback(() => {
     const next = draft.trim();
-    if ((!next && !images?.length && !files?.length) || submittingEdit) return;
-    onEditSubmit?.(next);
-  }, [draft, files?.length, images?.length, onEditSubmit, submittingEdit]);
+    if (
+      (!next && !hasReplyQuotes && !images?.length && !files?.length) ||
+      submittingEdit
+    ) {
+      return;
+    }
+    const submitted = hasReplyQuotes
+      ? expandPromptWithReplyQuotes(parsedReplyQuotes.quotes, next)
+      : next;
+    if (
+      hasReplyQuotes &&
+      exceedsExpandedPromptLength(submitted, MAX_QUOTED_PROMPT_LENGTH)
+    ) {
+      setEditError(
+        t('replyQuote.promptTooLong', {
+          current: submitted.length,
+          max: MAX_QUOTED_PROMPT_LENGTH,
+        }),
+      );
+      return;
+    }
+    setEditError(undefined);
+    onEditSubmit?.(submitted);
+  }, [
+    draft,
+    files?.length,
+    hasReplyQuotes,
+    images?.length,
+    onEditSubmit,
+    parsedReplyQuotes.quotes,
+    submittingEdit,
+    t,
+  ]);
   const handleEditKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
       if (submittingEdit) return;
@@ -420,28 +661,6 @@ export const UserMessage = memo(function UserMessage({
     onAttachmentPreview || onComposerTagClick
       ? handleComposerTagClick
       : undefined;
-  const scheduledTaskRun = useMemo(
-    () => parseScheduledTaskRunContent(content),
-    [content],
-  );
-  const automaticTriggerSource =
-    !scheduledTaskRun &&
-    // A host-provided renderer owns the complete body, including any redaction.
-    !renderUserMessageContent &&
-    !parseUserMessageContent &&
-    !renderComposerTag &&
-    !renderComposerTagTooltip &&
-    isAutomaticTriggerSource(source)
-      ? source
-      : undefined;
-  const automaticPresentation = useMemo(() => {
-    if (!automaticTriggerSource) return undefined;
-    return {
-      summary: content.replace(/\s+/g, ' ').trim(),
-      // These runtime echoes contain only a label, not the full modelText.
-      hasDetails: !isDetailFreeAutomaticEcho(content),
-    };
-  }, [automaticTriggerSource, content]);
   const expansionGeneration = {
     // Replay aliases do not change the automatic variant or hide its details.
     automatic: automaticTriggerSource !== undefined,
@@ -486,63 +705,136 @@ export const UserMessage = memo(function UserMessage({
       inputAnnotations,
     });
     if (explicit !== undefined && explicit !== null) return explicit;
-    if (inputAnnotations && inputAnnotations.length > 0) {
-      return (
-        <DefaultUserMessageContent
-          composerTagIcons={composerTagIcons}
-          content={content}
-          inputAnnotations={inputAnnotations}
-          onComposerTagClick={onComposerTagClick}
-          onFileTagClick={fileTagClick}
-          renderComposerTag={renderComposerTag}
-          renderComposerTagTooltip={renderComposerTagTooltip}
-        />
+
+    const renderBody = (): ReactNode => {
+      if (hasReplyQuotes && effectiveContent.trim().length === 0) return null;
+      if (effectiveInputAnnotations && effectiveInputAnnotations.length > 0) {
+        return (
+          <DefaultUserMessageContent
+            composerTagIcons={composerTagIcons}
+            content={effectiveContent}
+            inputAnnotations={effectiveInputAnnotations}
+            onComposerTagClick={onComposerTagClick}
+            onFileTagClick={fileTagClick}
+            renderComposerTag={renderComposerTag}
+            renderComposerTagTooltip={renderComposerTagTooltip}
+          />
+        );
+      }
+      const parts = parseUserMessageContentSafely(
+        effectiveContent,
+        parseUserMessageContent,
+        '[WebShell] failed to parse user message content',
       );
-    }
-    const parts = parseUserMessageContentSafely(
-      content,
-      parseUserMessageContent,
-      '[WebShell] failed to parse user message content',
-    );
-    if (!parts) return renderUserMessageText(content);
-    const mergedParts: Array<(typeof parts)[number]> = [];
-    for (const part of parts) {
-      const previous = mergedParts.at(-1);
-      if (part.type === 'text' && previous?.type === 'text') {
-        mergedParts[mergedParts.length - 1] = {
-          type: 'text',
-          text: previous.text + part.text,
-        };
-      } else {
-        mergedParts.push(part);
+      if (!parts) return renderUserMessageText(effectiveContent);
+      const mergedParts: Array<(typeof parts)[number]> = [];
+      for (const part of parts) {
+        const previous = mergedParts.at(-1);
+        if (part.type === 'text' && previous?.type === 'text') {
+          mergedParts[mergedParts.length - 1] = {
+            type: 'text',
+            text: previous.text + part.text,
+          };
+        } else {
+          mergedParts.push(part);
+        }
       }
-    }
-    return mergedParts.map((part, index) => {
-      if (part.type === 'text') {
-        return renderUserMessageText(part.text, index > 0);
-      }
-      return (
-        <ReadonlyComposerTag
-          key={`${part.tag.id}-${index}`}
-          tag={part.tag}
-          composerTagIcons={composerTagIcons}
-          renderComposerTag={renderComposerTag}
-          renderComposerTagTooltip={renderComposerTagTooltip}
-          onComposerTagClick={
-            part.tag.kind === 'file'
-              ? isPreviewableFileComposerTag(part.tag)
-                ? fileTagClick
+      return mergedParts.map((part, index) => {
+        if (part.type === 'text') {
+          return renderUserMessageText(part.text, index > 0);
+        }
+        return (
+          <ReadonlyComposerTag
+            key={`${part.tag.id}-${index}`}
+            tag={part.tag}
+            composerTagIcons={composerTagIcons}
+            renderComposerTag={renderComposerTag}
+            renderComposerTagTooltip={renderComposerTagTooltip}
+            onComposerTagClick={
+              part.tag.kind === 'file'
+                ? isPreviewableFileComposerTag(part.tag)
+                  ? fileTagClick
+                  : onComposerTagClick
                 : onComposerTagClick
-              : onComposerTagClick
-          }
-        />
-      );
-    });
+            }
+          />
+        );
+      });
+    };
+
+    const bodyNode = renderBody();
+    if (!hasReplyQuotes) return bodyNode;
+
+    return (
+      <>
+        <div
+          className={`${styles.replyQuoteList}${
+            bodyNode ? ` ${styles.replyQuoteListWithBody}` : ''
+          }`}
+          data-user-message-quotes=""
+        >
+          {parsedReplyQuotes.quotes.map((quote, index) => {
+            const preview = formatReplyQuotePreview(quote.text, 72);
+            const icon = (
+              <svg
+                className={styles.replyQuoteIcon}
+                viewBox="0 0 16 16"
+                width="11"
+                height="11"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6.5 6H4a1 1 0 0 0-1 1v2.5a1 1 0 0 0 1 1h2.5V6Zm0 0V5a2 2 0 0 1 2-2m4.5 3h-2.5a1 1 0 0 0-1 1v2.5a1 1 0 0 0 1 1H13V6Zm0 0V5a2 2 0 0 1 2-2" />
+              </svg>
+            );
+            if (onLocateReplyQuote && !documentMode) {
+              return (
+                <button
+                  key={`${quote.messageId}:${index}`}
+                  type="button"
+                  className={styles.replyQuoteChip}
+                  data-user-quote-chip=""
+                  onClick={() => onLocateReplyQuote(quote)}
+                  title={quote.text}
+                  aria-label={t('replyQuote.jumpToSource', { preview })}
+                >
+                  {icon}
+                  <span className={styles.replyQuotePreview}>{preview}</span>
+                </button>
+              );
+            }
+            return (
+              <span
+                key={`${quote.messageId}:${index}`}
+                className={styles.replyQuoteChipStatic}
+                data-user-quote-chip=""
+                title={quote.text}
+              >
+                {icon}
+                <span className={styles.replyQuotePreview}>{preview}</span>
+              </span>
+            );
+          })}
+        </div>
+        {bodyNode}
+      </>
+    );
   }, [
     content,
     images,
     files,
     inputAnnotations,
+    hasReplyQuotes,
+    effectiveContent,
+    effectiveInputAnnotations,
+    parsedReplyQuotes.quotes,
+    onLocateReplyQuote,
+    documentMode,
+    t,
     fileTagClick,
     onComposerTagClick,
     parseUserMessageContent,
@@ -564,6 +856,15 @@ export const UserMessage = memo(function UserMessage({
       >
         {renderedContent}
       </AutomaticTriggerMessage>
+    ) : autofixPrCommand ? (
+      <AutofixPrCommandMessage
+        command={autofixPrCommand}
+        documentMode={documentMode}
+        expanded={documentMode ? documentExpanded : interactiveDetailsExpanded}
+        onToggle={() => setExpanded((value) => !value)}
+      >
+        {renderedContent}
+      </AutofixPrCommandMessage>
     ) : (
       renderedContent
     );
@@ -571,14 +872,22 @@ export const UserMessage = memo(function UserMessage({
   const measureOverflow = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
-    setHeightOverflowing(el.scrollHeight > 400);
-  }, []);
+    updateOverflow(el.scrollHeight > COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX);
+  }, [updateOverflow]);
 
+  const summarizedCommand = autofixPrCommand !== null;
   // The generation above handles variant changes without resetting aliases.
   useLayoutEffect(() => {
     if (!automaticTriggerSource) {
       setExpanded(false);
-      measureOverflow();
+      // An evicted history page can return with a fresh measurement key.
+      // Fold it before the next wheel event releases the reading anchor.
+      if (
+        !summarizedCommand &&
+        (measureBeforePaint || typeof ResizeObserver === 'undefined')
+      ) {
+        measureOverflow();
+      }
     }
     // `editing` is a dep so leaving the editor re-measures the re-shown
     // content: it is `hidden` while editing, which reads as zero height.
@@ -588,6 +897,8 @@ export const UserMessage = memo(function UserMessage({
     files?.length,
     editing,
     automaticTriggerSource,
+    summarizedCommand,
+    measureBeforePaint,
     measureOverflow,
   ]);
 
@@ -595,24 +906,36 @@ export const UserMessage = memo(function UserMessage({
     if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
   }, [expandOnSearch, automaticTriggerSource]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (
       !el ||
       automaticTriggerSource ||
+      autofixPrCommand ||
       typeof ResizeObserver === 'undefined'
     ) {
       return;
     }
-    const observer = new ResizeObserver(measureOverflow);
+    // The initial observation also runs after layout. Only a capped bubble
+    // needs a scrollHeight read to distinguish overflow from a 400px fit.
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height < COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX) {
+        updateOverflow(false);
+      } else {
+        measureOverflow();
+      }
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, [
     content,
+    images?.length,
     files?.length,
     editing,
     automaticTriggerSource,
+    autofixPrCommand,
     measureOverflow,
+    updateOverflow,
   ]);
 
   const retryLabel =
@@ -623,30 +946,8 @@ export const UserMessage = memo(function UserMessage({
   return (
     <div className={styles.chatMessageRow} data-web-shell-user-row>
       <div className={styles.chatMessageColumn}>
-        {sentFrom && (
-          <div
-            className={styles.sentFrom}
-            data-web-shell-user-sent-from=""
-            title={sentFrom.workspaceCwd}
-          >
-            {t('user.sentFrom', {
-              session: sentFrom.title?.trim() || t('sidebar.untitledSession'),
-              workspace: workspaceBasename(sentFrom.workspaceCwd),
-            })}
-          </div>
-        )}
-        {sentTo && (
-          <div
-            className={styles.sentFrom}
-            data-web-shell-user-sent-to=""
-            title={sentTo.workspaceCwd}
-          >
-            {t('user.sentTo', {
-              session: sentTo.title?.trim() || t('sidebar.untitledSession'),
-              workspace: workspaceBasename(sentTo.workspaceCwd),
-            })}
-          </div>
-        )}
+        {sentFrom && <SenderLine annotation={sentFrom} kind="from" />}
+        {sentTo && <SenderLine annotation={sentTo} kind="to" />}
         {author && (
           <div className={styles.author}>
             <AuthorAvatar name={author.name} color={author.color} />
@@ -782,6 +1083,10 @@ export const UserMessage = memo(function UserMessage({
                   automaticTriggerSource
                     ? ` ${styles.automaticTriggerBubble}`
                     : ''
+                }${
+                  sentFrom && !scheduledTaskRun && !automaticTriggerSource
+                    ? ` ${styles.forwardedBubble}`
+                    : ''
                 }${isLocateFlashing ? ` ${flashStyles.flash}` : ''}`}
                 data-web-shell-user-bubble
               >
@@ -792,7 +1097,8 @@ export const UserMessage = memo(function UserMessage({
                     heightOverflowing &&
                     !documentMode &&
                     !expanded &&
-                    !automaticTriggerSource
+                    !automaticTriggerSource &&
+                    !autofixPrCommand
                       ? styles.chatContentCollapsed
                       : ''
                   }`}
@@ -805,12 +1111,24 @@ export const UserMessage = memo(function UserMessage({
                     <textarea
                       className={styles.editInput}
                       value={draft}
-                      onChange={(event) => setDraft(event.target.value)}
+                      onChange={(event) => {
+                        setDraft(event.target.value);
+                        if (editError) setEditError(undefined);
+                      }}
                       onKeyDown={handleEditKeyDown}
                       aria-label={t('userMessage.edit')}
                       readOnly={submittingEdit}
                       autoFocus
                     />
+                    {editError && (
+                      <div
+                        className={styles.editError}
+                        role="alert"
+                        data-user-message-edit-error=""
+                      >
+                        {editError}
+                      </div>
+                    )}
                     <div className={styles.editActions}>
                       <button
                         type="button"
@@ -826,7 +1144,10 @@ export const UserMessage = memo(function UserMessage({
                         onClick={submitEdit}
                         disabled={
                           submittingEdit ||
-                          (!draft.trim() && !images?.length && !files?.length)
+                          (!draft.trim() &&
+                            !hasReplyQuotes &&
+                            !images?.length &&
+                            !files?.length)
                         }
                       >
                         {submittingEdit
@@ -839,7 +1160,8 @@ export const UserMessage = memo(function UserMessage({
                 {heightOverflowing &&
                   !documentMode &&
                   !editing &&
-                  !automaticTriggerSource && (
+                  !automaticTriggerSource &&
+                  !autofixPrCommand && (
                     <button
                       type="button"
                       className={styles.toggleButton}

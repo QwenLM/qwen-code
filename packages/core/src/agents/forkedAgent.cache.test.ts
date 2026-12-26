@@ -257,6 +257,76 @@ describe('createForkedChat', () => {
     expect(chat.isForkedChat).toBe(true);
     expect(chat.scopeInheritedSystemInstructionToModel).toHaveBeenCalledOnce();
   });
+
+  describe('past 40 history entries', () => {
+    const dashScope = {
+      authType: AuthType.USE_OPENAI,
+      baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    };
+    const parentHistory = (firstText = 'q0') =>
+      Array.from({ length: 50 }, (_, index) =>
+        index % 2 === 0
+          ? userText(index === 0 ? firstText : `q${index}`)
+          : modelText(`a${index}`),
+      );
+    const forkedHistoryLength = (
+      generatorConfig: object,
+      history: Content[],
+      modelSelector = 'test-model',
+    ) => {
+      vi.mocked(LlmChat).mockImplementation(
+        () =>
+          ({
+            scopeInheritedSystemInstructionToModel: vi.fn(),
+          }) as unknown as LlmChat,
+      );
+      saveCacheSafeParams({}, history, 'test-model');
+      createForkedChat(
+        {
+          getContentGeneratorConfig: () => generatorConfig,
+        } as unknown as Config,
+        getCacheSafeParams()!,
+        { modelSelector },
+      );
+      return (vi.mocked(LlmChat).mock.calls[0][2] as Content[]).length;
+    };
+
+    it('keeps the whole history on DashScope for a fork on the parent model', () => {
+      expect(forkedHistoryLength(dashScope, parentHistory())).toBe(50);
+    });
+
+    it.each([
+      ['on another model', dashScope, 'fast-model'],
+      [
+        'with cache markers off',
+        { ...dashScope, enableCacheControl: false },
+        'test-model',
+      ],
+      [
+        'on the Anthropic route',
+        {
+          authType: AuthType.USE_ANTHROPIC,
+          baseUrl: 'https://dashscope.aliyuncs.com/apps/anthropic',
+        },
+        'test-model',
+      ],
+      [
+        'on another OpenAI-compatible provider',
+        { authType: AuthType.USE_OPENAI, baseUrl: 'https://api.openai.com/v1' },
+        'test-model',
+      ],
+    ])('keeps the last 40 entries %s', (_, generatorConfig, modelSelector) => {
+      expect(
+        forkedHistoryLength(generatorConfig, parentHistory(), modelSelector),
+      ).toBe(40);
+    });
+
+    it('keeps the last 40 entries once the history outweighs 12.5 tails', () => {
+      expect(
+        forkedHistoryLength(dashScope, parentHistory('x'.repeat(20_000))),
+      ).toBe(40);
+    });
+  });
 });
 
 const TOOL_DESCRIPTIONS: Record<string, string> = {

@@ -11,7 +11,7 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
-test('pins and selects models in the touch bottom sheet while keeping the draft @smoke', async ({
+test('pins and selects models in the touch bottom sheet while keeping the draft', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

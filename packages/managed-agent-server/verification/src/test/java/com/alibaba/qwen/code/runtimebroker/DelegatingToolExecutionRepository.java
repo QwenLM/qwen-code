@@ -1,9 +1,14 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
+
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Pass-through {@link ToolExecutionRepository} base for test doubles, so a
@@ -75,6 +80,12 @@ abstract class DelegatingToolExecutionRepository
     }
 
     @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected,
+            String evidenceId, Instant time) {
+        return delegate.abandonFenced(expected, evidenceId, time);
+    }
+
+    @Override
     public ToolExecutionRecord settlePrepared(ToolExecutionRecord expected,
             Map<String, Object> result, Instant settlementTime) {
         return delegate.settlePrepared(expected, result, settlementTime);
@@ -134,5 +145,45 @@ abstract class DelegatingToolExecutionRepository
     public boolean hasActiveByBinding(String bindingId,
             long runtimeGeneration) {
         return delegate.hasActiveByBinding(bindingId, runtimeGeneration);
+    }
+
+    @Override
+    public void mergePhaseTimings(String executionCallId, ToolPhaseTimings timings) {
+        delegate.mergePhaseTimings(executionCallId, timings);
+    }
+
+    @Override
+    public int mergePhaseTimingsByToolCall(String harnessSessionId, String turnId,
+            String toolCallId, ToolPhaseTimings timings) {
+        return delegate.mergePhaseTimingsByToolCall(harnessSessionId, turnId, toolCallId, timings);
+    }
+
+    @Override
+    public Optional<ToolExecutionPhaseDiagnostics> findPhaseDiagnostics(String executionCallId) {
+        return delegate.findPhaseDiagnostics(executionCallId);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String harnessSessionId) {
+        return delegate.listPhaseDiagnosticsBySession(harnessSessionId);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return delegate.listPhaseDiagnosticsBySession(tenantId, harnessSessionId);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String harnessSessionId, Collection<String> toolCallIds) {
+        return delegate.listPhaseDiagnosticsByToolCalls(harnessSessionId, toolCallIds);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        return delegate.listPhaseDiagnosticsByToolCalls(tenantId, harnessSessionId, toolCallIds);
     }
 }

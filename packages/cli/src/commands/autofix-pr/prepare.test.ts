@@ -75,22 +75,28 @@ vi.mock(
   },
 );
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));
 
-vi.mock('./worktree.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./worktree.js')>();
-  return {
-    ...actual,
-    networkGit: (args: string[]) => {
-      const out = actual.networkGit(args);
-      mocks.afterFetch?.();
-      return out;
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/worktree.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/worktree.js')
+      >();
+    return {
+      ...actual,
+      networkGit: (args: string[]) => {
+        const out = actual.networkGit(args);
+        mocks.afterFetch?.();
+        return out;
+      },
+    };
+  },
+);
 
 import { eligibilityError, pushUrl, runPrepare } from './prepare.js';
 import { runCleanup } from './cleanup.js';

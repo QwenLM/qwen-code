@@ -19,7 +19,7 @@ use crate::catalog::{cmd_scan_catalog_to, cmd_scan_project_ids_to, DEFAULT_MAX_F
 use crate::dir_fingerprint::{cmd_dir_fingerprint_with_io, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::json::{write_json_str, JsonParser};
 use crate::ledger::cmd_aggregate_token_ledger_to;
-use crate::platform::default_threads;
+use crate::posted_comments::{cmd_scan_posted_comments_to, PostedCommentsError};
 use crate::pr_commands::cmd_scan_pr_commands_with_io;
 use crate::prompt_time::{
     cmd_scan_prompt_time_with_io, PromptTimeScanError, DEFAULT_MAX_INDEX_BYTES,
@@ -41,6 +41,7 @@ use crate::turn_projection::{
 };
 use crate::usage::{cmd_summarize_usage_with_io, UsageScanError};
 use crate::verify_prefix::cmd_verify_prefix_to;
+use crate::walk_contained::{parse_walk_contained_args, walk_contained_to_writer};
 
 pub(crate) const WORKER_PROTOCOL_VERSION: u32 = 1;
 
@@ -57,8 +58,10 @@ pub(crate) const WORKER_CAPABILITIES: &[&str] = &[
     "verify-prefix",
     "scan-prompt-time",
     "scan-pr-commands",
+    "scan-posted-comments",
     "scan-artifacts",
     "aggregate-token-ledger",
+    "walk-contained",
 ];
 
 const MAX_REQUEST_LINE_BYTES: usize = 32 * 1024 * 1024;
@@ -76,9 +79,11 @@ pub(crate) fn cmd_worker(explicit_threads: Option<usize>, source_sha256: &str) -
     let pool_threads = explicit_threads
         .map(|n| n.clamp(1, 32))
         .unwrap_or_else(default_worker_threads);
+    // Keep the inner compute pool within the dispatcher pool size so the two
+    // default pools stay at 1 + 8 + 7 OS threads instead of 1 + 8 + 15.
     let total_budget = explicit_threads
         .map(|n| n.clamp(1, 32))
-        .unwrap_or_else(|| default_threads().max(pool_threads));
+        .unwrap_or(pool_threads);
     let stdin = io::stdin();
     let reader = BufReader::with_capacity(64 * 1024, stdin.lock());
     let writer = io::stdout();
@@ -715,7 +720,9 @@ fn worker_thread_main<W: Write + Send>(runtime: Arc<WorkerRuntime<W>>) {
         };
 
         runtime.remove_active(id);
-        runtime.pending_tasks.fetch_sub(1, Ordering::Relaxed);
+        if runtime.pending_tasks.fetch_sub(1, Ordering::AcqRel) == 1 {
+            crate::platform::trim_heap();
+        }
 
         if runtime.sink.is_broken() {
             runtime.cancel_all();
@@ -836,6 +843,23 @@ fn execute_worker_task<W: Write + Send>(
                 } else {
                     WorkerError::io(e)
                 }
+            })?;
+        }
+        "scan-posted-comments" => {
+            let parsed = parse_scan_posted_comments_args(&req.args)?;
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            cmd_scan_posted_comments_to(
+                &parsed.file_path,
+                parsed.offset,
+                parsed.max_line_bytes,
+                &mut output_sink,
+                &cancel,
+            )
+            .map_err(|e| match e {
+                PostedCommentsError::Io(ioe) => WorkerError::io(ioe),
             })?;
         }
         "scan-artifacts" => {
@@ -1050,6 +1074,16 @@ fn execute_worker_task<W: Write + Send>(
                     WorkerError::io(e)
                 }
             })?;
+        }
+        "walk-contained" => {
+            let parsed = parse_walk_contained_args(&req.args).map_err(WorkerError::usage)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            walk_contained_to_writer(&parsed, permit.total_threads(), &mut output_sink, &cancel)
+                .map_err(WorkerError::io)?;
         }
         other => return Err(WorkerError::unsupported(other)),
     }
@@ -1332,6 +1366,53 @@ fn parse_scan_pr_commands_args(args: &[String]) -> Result<ScanPrCommandsArgs, Wo
     Ok(ScanPrCommandsArgs {
         threads,
         files_stdin,
+    })
+}
+
+struct ScanPostedCommentsArgs {
+    file_path: String,
+    offset: u64,
+    max_line_bytes: usize,
+}
+
+fn parse_scan_posted_comments_args(args: &[String]) -> Result<ScanPostedCommentsArgs, WorkerError> {
+    let Some(file_path) = args.first() else {
+        return Err(WorkerError::usage(
+            "scan-posted-comments requires a transcript path",
+        ));
+    };
+    let mut offset: Option<u64> = None;
+    let mut max_line_bytes: Option<usize> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--offset" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    Some(v) => offset = Some(v),
+                    None => return Err(WorkerError::usage("invalid --offset")),
+                }
+            }
+            "--max-line-bytes" => {
+                i += 1;
+                match args.get(i).and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) => max_line_bytes = Some(v),
+                    None => return Err(WorkerError::usage("invalid --max-line-bytes")),
+                }
+            }
+            other => return Err(WorkerError::usage(format!("unknown option: {}", other))),
+        }
+        i += 1;
+    }
+    let (Some(offset), Some(max_line_bytes)) = (offset, max_line_bytes) else {
+        return Err(WorkerError::usage(
+            "scan-posted-comments requires --offset and --max-line-bytes",
+        ));
+    };
+    Ok(ScanPostedCommentsArgs {
+        file_path: file_path.clone(),
+        offset,
+        max_line_bytes,
     })
 }
 
@@ -2126,6 +2207,53 @@ mod tests {
         let mut out = Vec::new();
         write_json_str(&mut out, s).unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn worker_scan_posted_comments_matches_oneshot() {
+        let tmp = TempDir::new("posted-comments");
+        let transcript = tmp.0.join("session.jsonl");
+        let body = concat!(
+            "{\"type\":\"ui_telemetry\",\"note\":\"plain\"}\n",
+            "{\"type\":\"assistant\",\"message\":{\"parts\":[{\"functionCall\":{\"id\":\"a\"}}]}}\n",
+            "{\"type\":\"user\",\"message\":{\"parts\":[{\"functionResponse\":{\"id\":\"a\"}}]}}\n",
+            "{\"type\":\"ui_telemetry\",\"x\":2}\n"
+        );
+        fs::write(&transcript, body).unwrap();
+        let path = transcript.to_str().unwrap();
+        let input = format!(
+            "{{\"id\":1,\"op\":\"scan-posted-comments\",\"args\":[{},\"--offset\",\"0\",\"--max-line-bytes\",\"4096\"],\"stream\":true}}\n",
+            json_escape_str(path)
+        );
+        let lines = run_session(&input, 2);
+        assert!(
+            lines[0].contains("\"scan-posted-comments\""),
+            "ready frame must advertise scan-posted-comments: {}",
+            lines[0]
+        );
+        let mut collected = String::new();
+        let mut saw_done = false;
+        for line in &lines {
+            if line.starts_with("{\"id\":1,\"type\":\"chunk\"") {
+                let idx = line.find("\"data\":").unwrap() + "\"data\":".len();
+                let end = line.rfind('}').unwrap();
+                let mut p = JsonParser::new(&line.as_bytes()[idx..end]);
+                collected.push_str(&p.parse_string().unwrap());
+            } else if line == "{\"id\":1,\"type\":\"done\"}" {
+                saw_done = true;
+            }
+        }
+        assert!(saw_done);
+        let mut direct = Vec::new();
+        cmd_scan_posted_comments_to(
+            path,
+            0,
+            4096,
+            &mut direct,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(collected, String::from_utf8(direct).unwrap());
     }
 
     // Enough entries that one catalog scan takes milliseconds, so a queued tail
@@ -2999,6 +3127,92 @@ mod tests {
         assert!(
             lines.iter().any(|l| l == "{\"id\":3,\"type\":\"pong\"}"),
             "worker must stay alive after summarize-usage usage errors:\n{raw}"
+        );
+    }
+
+    #[test]
+    fn worker_walk_contained_advertises_capability_and_matches_direct_walk() {
+        let tmp = TempDir::new("worker-walk-contained");
+        let root = tmp.0.join("session");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".gitignore"), "ignored_dir/\n").unwrap();
+        fs::create_dir_all(root.join("ignored_dir")).unwrap();
+        fs::write(root.join("ignored_dir/skip.ts"), "x").unwrap();
+        fs::write(root.join("src/index.ts"), "ok").unwrap();
+        fs::write(root.join("README.md"), "doc").unwrap();
+
+        let root_str = root.to_str().unwrap();
+        let root_json = json_escape_str(root_str);
+
+        let direct_args = parse_walk_contained_args(&[
+            "--search-dir".into(),
+            root_str.into(),
+            "--containment-root".into(),
+            root_str.into(),
+            "--project-root".into(),
+            root_str.into(),
+            "--respect-git-ignore".into(),
+        ])
+        .unwrap();
+        let mut direct_buf = Vec::new();
+        let cancel = AtomicBool::new(false);
+        walk_contained_to_writer(&direct_args, 2, &mut direct_buf, &cancel).unwrap();
+        let direct_lines: Vec<String> = String::from_utf8(direct_buf)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('{'))
+            .map(ToOwned::to_owned)
+            .collect();
+        let mut expected_sorted = direct_lines;
+        expected_sorted.sort();
+
+        let input = format!(
+            "{{\"id\":1,\"op\":\"walk-contained\",\"args\":[\"--search-dir\",{root_json},\"--containment-root\",{root_json},\"--project-root\",{root_json},\"--respect-git-ignore\"],\"stream\":true}}\n\
+             {{\"id\":2,\"op\":\"walk-contained\",\"args\":[],\"stream\":true}}\n\
+             {{\"id\":3,\"op\":\"ping\"}}\n\
+             {{\"id\":0,\"op\":\"shutdown\"}}\n"
+        );
+        let lines = run_session(&input, 2);
+        assert!(
+            lines[0].contains("\"walk-contained\""),
+            "ready frame must advertise walk-contained: {}",
+            lines[0]
+        );
+
+        let mut raw_stream = String::new();
+        let mut saw_done = false;
+        let mut saw_usage_err = false;
+        let mut saw_pong = false;
+        for line in &lines {
+            if line.starts_with("{\"id\":1,\"type\":\"chunk\"") {
+                let idx = line.find("\"data\":").unwrap() + "\"data\":".len();
+                let mut p = JsonParser::new(&line.as_bytes()[idx..line.len() - 1]);
+                raw_stream.push_str(&p.parse_string().unwrap());
+            } else if line == "{\"id\":1,\"type\":\"done\"}" {
+                saw_done = true;
+            } else if line.starts_with("{\"id\":2,\"type\":\"error\"")
+                && line.contains("\"exitCode\":2")
+            {
+                saw_usage_err = true;
+            } else if line == "{\"id\":3,\"type\":\"pong\"}" {
+                saw_pong = true;
+            }
+        }
+        assert!(saw_done, "walk-contained request did not complete: {lines:?}");
+        assert!(saw_usage_err, "invalid walk-contained args must return exitCode 2: {lines:?}");
+        assert!(saw_pong, "worker must remain alive after usage error: {lines:?}");
+
+        let mut worker_entries: Vec<String> = raw_stream
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('{'))
+            .map(ToOwned::to_owned)
+            .collect();
+        worker_entries.sort();
+        assert_eq!(worker_entries, expected_sorted);
+        assert!(
+            raw_stream.contains("\"kind\":\"done\",\"truncated\":false"),
+            "missing done frame in worker stream: {raw_stream}"
         );
     }
 }

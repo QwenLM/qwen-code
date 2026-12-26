@@ -11,7 +11,7 @@
 
 .content {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   color: var(--foreground);
   font-size: var(
     --web-shell-text-base,
@@ -277,6 +277,20 @@ button.stackEntry:focus-visible {
   }
 }
 
+.location {
+  display: flex;
+  min-width: 0;
+  max-width: 40%;
+  flex: 0 1 auto;
+  align-items: center;
+  overflow: hidden;
+  margin-inline: 8px;
+}
+
+.location:empty {
+  display: none;
+}
+
 .actions {
   display: flex;
   flex: 0 0 auto;
@@ -459,8 +473,9 @@ button.workspaceIcon {
     min-height: 44px;
   }
 
-  .action[aria-haspopup='menu'],
-  .action[data-testid='chat-header-new-session'] {
+  .header[data-compact] .action,
+  .header[data-compact] button.workspaceIcon,
+  .action[aria-haspopup='menu'] {
     min-width: 44px;
   }
 }
@@ -468,6 +483,10 @@ button.workspaceIcon {
 @media (max-width: 420px) {
   .header {
     padding-inline: 2px 4px;
+  }
+
+  .location {
+    margin-inline: 4px;
   }
 
   .actions {

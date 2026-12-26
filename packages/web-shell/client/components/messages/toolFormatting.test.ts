@@ -15,6 +15,7 @@ import {
   getToolSummaryDescription,
   localizeToolDisplayName,
   sanitizeControlChars,
+  truncateText,
   TOOL_DISPLAY_NAMES,
 } from './toolFormatting';
 import { getTranslator } from '../../i18n';
@@ -920,4 +921,10 @@ it('reports launch failure before the tool status catches up', () => {
       }),
     ),
   ).toBe('subagent.failed');
+});
+
+it('truncates text without splitting surrogate pairs', () => {
+  expect(truncateText(`${'a'.repeat(118)}😀tail`, 120)).toBe(
+    `${'a'.repeat(118)}😀t...`,
+  );
 });

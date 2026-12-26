@@ -642,7 +642,7 @@ integration-tests/fixtures/chat-transcript-contract/v1/
     └── manifest.schema.json
 ```
 
-The sole production copy of the V1 schema remains at `packages/cli/src/ui/utils/export/export-transcript-document-v1.schema.json`. The integration gate reads it directly; fixtures no longer copy a second drift-prone schema. This file is not rewritten. The V2 schema derives from it in the export factory, changes the version identifier, and adds only the restricted `meta.source` to the existing `userBlock`; all other structure and safety policy inherit unchanged.
+The sole production copy of the V1 schema remains at `packages/serve/src/support/ui/utils/export/export-transcript-document-v1.schema.json`. The integration gate reads it directly; fixtures no longer copy a second drift-prone schema. This file is not rewritten. The V2 schema derives from it in the export factory, changes the version identifier, and adds only the restricted `meta.source` to the existing `userBlock`; all other structure and safety policy inherit unchanged.
 
 Rules:
 

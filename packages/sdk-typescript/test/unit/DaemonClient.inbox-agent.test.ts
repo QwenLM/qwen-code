@@ -1,0 +1,395 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, it, vi } from 'vitest';
+import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import * as val from '../../src/daemon/inbox-agent.js';
+import type * as Sdk from '../../src/daemon/index.js';
+const BASE = {
+  workspaceId: 'ws-1',
+  sessionId: 'sess-1',
+  eventId: 'evt-1',
+  eventVersion: 'v1',
+};
+const mkAudit = (
+  o: Partial<Sdk.DaemonInboxAuditEntry> = {},
+): Sdk.DaemonInboxAuditEntry => ({
+  executionId: 'exec-1',
+  actionId: 'act-1',
+  kind: 'archive_session',
+  title: 'Archive merged PR session',
+  status: 'succeeded',
+  executedAt: 1_700_000_000_000,
+  canUndo: true,
+  ...BASE,
+  ...o,
+});
+const mkAct = (
+  o: Partial<Sdk.DaemonInboxProposedAction> = {},
+): Sdk.DaemonInboxProposedAction => ({
+  actionId: 'act-1',
+  kind: 'archive_session',
+  risk: 'low',
+  title: 'Archive merged PR session',
+  reason: 'PR #123 is merged and session is idle',
+  executable: true,
+  ...BASE,
+  ...o,
+});
+const st = (x: Record<string, unknown> = {}) => ({
+  models: [],
+  messages: [],
+  ...x,
+});
+const an = (x: Record<string, unknown> = {}) => ({
+  answer: 'ok',
+  groups: [],
+  events: [],
+  ...x,
+});
+const stats = (totalEvents: number) => ({
+  totalEvents,
+  clusteredCount: 0,
+  autoCleanCandidates: 0,
+  suppressedActiveCount: 0,
+});
+
+it('uses authenticated daemon REST for discovery and explicit analysis', async () => {
+  const state = { models: [{ id: 'm', label: 'Model' }], messages: [] };
+  const reply = { answer: 'Review', groups: [], events: [], reset: true };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(Response.json(reply));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon/prefix',
+    token: 'test',
+    fetch,
+  });
+  const ctrl = new AbortController();
+  expect(await client.getInboxAgent(ctrl.signal)).toEqual(state);
+  const req = { modelServiceId: 'm', question: 'Why?' };
+  expect(await client.analyzeInbox(req)).toEqual(reply);
+  for (const [url, init] of fetch.mock.calls) {
+    expect(url).toBe('http://daemon/prefix/daemon/inbox/agent');
+    expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test');
+  }
+  ctrl.abort();
+  expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+  expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify(req),
+  });
+  client.dispose();
+});
+
+it('supports copilot state, action plan, executeInboxActions, and undoInboxAction', async () => {
+  const state: Sdk.DaemonInboxAgentState = {
+    models: [
+      { id: 'm-fast', label: 'Fast' },
+      { id: 'm-pro', label: 'Pro' },
+    ],
+    messages: [],
+    defaultModelId: 'm-fast',
+    audit: [mkAudit()],
+  };
+  const ev1 = {
+    id: 'evt-1',
+    version: 'v1',
+    kind: 'pr_merged_cleanup',
+    workspaceId: 'ws-1',
+    sessionId: 'sess-1',
+    summary: 'PR #123 merged',
+    occurredAt: 1_700_000_000_000,
+  };
+  const stStats = (
+    totalEvents: number,
+    clusteredCount = 0,
+    autoCleanCandidates = 0,
+    suppressedActiveCount = 0,
+  ) => ({
+    totalEvents,
+    clusteredCount,
+    autoCleanCandidates,
+    suppressedActiveCount,
+  });
+  const a = (
+    actionId: string,
+    kind: Sdk.DaemonInboxProposedAction['kind'],
+    risk: Sdk.DaemonInboxProposedAction['risk'],
+    title: string,
+    x?: Partial<Sdk.DaemonInboxProposedAction>,
+  ) => mkAct({ actionId, kind, risk, title, ...x });
+  const pbX = {
+    playbookId: 'ci-retry',
+    promptPreview: 'Check CI logs and fix flaky test.',
+  };
+  const analysis: Sdk.DaemonInboxAnalysis = {
+    answer: 'Found 1 cleanup and 1 playbook dispatch.',
+    groups: [],
+    events: [ev1],
+    actions: [
+      mkAct(),
+      a('act-2', 'dispatch_playbook', 'medium', 'Retry flaky CI', pbX),
+      a('act-3', 'escalate_human', 'high', 'Review perm', {
+        executable: false,
+      }),
+      a('act-4', 'defer', 'low', 'Wait build', { executable: false }),
+    ],
+    stats: stStats(12, 4, 2, 3),
+  };
+  const execRes: Sdk.DaemonInboxExecuteResult = {
+    results: [
+      mkAudit({
+        executionId: 'exec-2',
+        actionId: 'act-2',
+        kind: 'dispatch_playbook',
+        status: 'skipped_busy',
+        detail: 'Session currently has an active turn',
+        canUndo: false,
+      }),
+    ],
+  };
+  const undoRes: Sdk.DaemonInboxUndoResult = {
+    entry: mkAudit({
+      status: 'undone',
+      undoneAt: 1_700_000_005_000,
+      canUndo: false,
+    }),
+  };
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  for (const r of [state, analysis, execRes, undoRes])
+    fetch.mockResolvedValueOnce(Response.json(r));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon/prefix',
+    token: 'secret',
+    fetch,
+  });
+  expect([
+    await client.getInboxAgent(),
+    await client.analyzeInbox({ modelServiceId: 'm-fast' }),
+  ]).toEqual([state, analysis]);
+  const checkPost = (idx: number, suffix: string, body: unknown) => {
+    const [url, init] = fetch.mock.calls[idx]!;
+    expect([
+      url,
+      new Headers(init?.headers).get('Authorization'),
+      init?.signal?.aborted,
+    ]).toEqual([
+      `http://daemon/prefix/daemon/inbox/agent${suffix}`,
+      'Bearer secret',
+      true,
+    ]);
+    expect(init).toMatchObject({ method: 'POST', body: JSON.stringify(body) });
+  };
+  const [execCtrl, undoCtrl] = [new AbortController(), new AbortController()];
+  const execReq = { actionIds: ['act-2'], confirmed: true as const };
+  const undoReq = { executionId: 'exec-1' };
+  expect(await client.executeInboxActions(execReq, execCtrl.signal)).toEqual(
+    execRes,
+  );
+  execCtrl.abort();
+  checkPost(2, '/execute', execReq);
+  expect(await client.undoInboxAction(undoReq, undoCtrl.signal)).toEqual(
+    undoRes,
+  );
+  undoCtrl.abort();
+  checkPost(3, '/undo', undoReq);
+  client.dispose();
+});
+
+it('rejects malformed history, ambiguous events, invalid copilot payloads, and non-finite numbers', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+  const ev = {
+    id: 'e',
+    version: '1',
+    kind: 'error',
+    summary: 'Failure',
+    occurredAt: 1,
+  };
+  const [E_ST, E_AN, E_EX, E_UN] = [
+    'Invalid inbox agent state',
+    'Invalid inbox analysis',
+    'Invalid inbox execute result',
+    'Invalid inbox undo result',
+  ];
+  const badReq = async (
+    list: unknown[],
+    fn: () => Promise<unknown>,
+    msg: string,
+  ) => {
+    for (const p of list) {
+      fetch.mockResolvedValueOnce(Response.json(p));
+      await expect(fn()).rejects.toThrow(msg);
+    }
+  };
+  await badReq(
+    [
+      st({ messages: [{ role: 'assistant', text: {} }] }),
+      st({ defaultModelId: '' }),
+      st({ defaultModelId: 42 }),
+      st({ audit: 'not-an-array' }),
+      st({ audit: [mkAudit({ status: 'unknown' as never })] }),
+      st({ audit: [mkAudit({ kind: 'escalate_human' as never })] }),
+      st({ audit: [mkAudit({ executedAt: null as never })] }),
+      st({ audit: [mkAudit({ undoneAt: 'later' as never })] }),
+      st({ audit: [mkAudit(), mkAudit()] }),
+    ],
+    () => client.getInboxAgent(),
+    E_ST,
+  );
+  await badReq(
+    [
+      an({ events: [ev, ev], reset: true }),
+      an({ reset: 'yes' }),
+      an({ actions: [mkAct(), mkAct()] }),
+      an({ actions: [mkAct({ actionId: '' })] }),
+      an({ actions: [mkAct({ kind: 'delete_repo' as never })] }),
+      an({ actions: [mkAct({ risk: 'critical' as never })] }),
+      an({ actions: [mkAct({ kind: 'escalate_human', executable: true })] }),
+      an({ actions: [mkAct({ kind: 'defer', executable: true })] }),
+      an({ stats: stats(-1) }),
+      an({ stats: stats(1.5) }),
+      an({
+        stats: { totalEvents: 1, clusteredCount: 0, autoCleanCandidates: 0 },
+      }),
+    ],
+    () => client.analyzeInbox({ modelServiceId: 'm' }),
+    E_AN,
+  );
+  await badReq(
+    [
+      {},
+      { results: [mkAudit({ status: 'invalid' as never })] },
+      { results: [mkAudit(), mkAudit()] },
+    ],
+    () => client.executeInboxActions({ actionIds: ['act-1'], confirmed: true }),
+    E_EX,
+  );
+  await badReq(
+    [
+      {},
+      { entry: mkAudit({ canUndo: 'no' as never }) },
+      { entry: mkAudit({ executionId: '' }) },
+    ],
+    () => client.undoInboxAction({ executionId: 'exec-1' }),
+    E_UN,
+  );
+  client.dispose();
+  const s = (o: Partial<Sdk.DaemonInboxAuditEntry>) =>
+    st({ audit: [mkAudit(o)] });
+  const vals: Array<[() => unknown, string]> = [
+    [() => val.validateInboxState(s({ executedAt: Number.NaN })), E_ST],
+    [() => val.validateInboxState(s({ undoneAt: Infinity })), E_ST],
+    [() => val.validateInboxAnalysis(an({ stats: stats(Infinity) })), E_AN],
+    [
+      () =>
+        val.validateInboxExecuteResult({
+          results: [mkAudit({ executedAt: -Infinity })],
+        }),
+      E_EX,
+    ],
+    [
+      () =>
+        val.validateInboxUndoResult({
+          entry: mkAudit({ undoneAt: Number.NaN }),
+        }),
+      E_UN,
+    ],
+  ];
+  for (const [fn, msg] of vals) expect(fn).toThrow(msg);
+});
+
+it('serializes optional modelServiceId on executeInboxActions', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ results: [mkAudit()] }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon',
+    token: 'test',
+    fetch,
+  });
+  await client.executeInboxActions({
+    actionIds: ['act-1'],
+    confirmed: true,
+    modelServiceId: 'deepseek-flash(ch-a)',
+  });
+  expect(fetch.mock.calls[0]?.[0]).toBe(
+    'http://daemon/daemon/inbox/agent/execute',
+  );
+  expect(fetch.mock.calls[0]?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify({
+      actionIds: ['act-1'],
+      confirmed: true,
+      modelServiceId: 'deepseek-flash(ch-a)',
+    }),
+  });
+  client.dispose();
+});
+
+it('validates autopilot state, audit entry source, and setInboxAutopilot PATCH contract', async () => {
+  const autopilot: Sdk.DaemonInboxAutopilotStatus = {
+    enabled: false,
+    running: false,
+    intervalMs: 60_000,
+    settleMs: 120_000,
+    maxActionsPerTick: 10,
+    autoArchivedCount: 3,
+    lastTickAt: 1_700_000_000_000,
+  };
+  const updated = { ...autopilot, enabled: true };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(
+      Response.json({
+        models: [{ id: 'm', label: 'M' }],
+        messages: [],
+        audit: [mkAudit({ source: 'autopilot' })],
+        autopilot,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ autopilot: updated }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon',
+    token: 'test',
+    fetch,
+  });
+  const state = await client.getInboxAgent();
+  expect(state.autopilot).toEqual(autopilot);
+  expect(state.audit?.[0]?.source).toBe('autopilot');
+
+  const ctrl = new AbortController();
+  const res = await client.setInboxAutopilot({ enabled: true }, ctrl.signal);
+  expect(res).toEqual({ autopilot: updated });
+  expect(fetch.mock.calls[1]?.[0]).toBe(
+    'http://daemon/daemon/inbox/agent/autopilot',
+  );
+  expect(fetch.mock.calls[1]?.[1]).toMatchObject({
+    method: 'PATCH',
+    body: JSON.stringify({ enabled: true }),
+  });
+
+  expect(() =>
+    val.validateInboxState({
+      models: [{ id: 'm', label: 'M' }],
+      messages: [],
+      audit: [mkAudit({ source: 'robot' as never })],
+    }),
+  ).toThrow('Invalid inbox agent state');
+  expect(() =>
+    val.validateInboxState({
+      models: [{ id: 'm', label: 'M' }],
+      messages: [],
+      autopilot: { ...autopilot, enabled: 'yes' },
+    }),
+  ).toThrow('Invalid inbox agent state');
+  expect(() =>
+    val.validateInboxAutopilotResult({ autopilot: { enabled: true } }),
+  ).toThrow('Invalid inbox autopilot result');
+  client.dispose();
+});

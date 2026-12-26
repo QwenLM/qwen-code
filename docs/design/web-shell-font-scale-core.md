@@ -117,9 +117,9 @@ Constraint §3.4 is about not silently restyling the shell. Four changes are int
    - Renders the 5 preset options with WAI-ARIA radio-group keyboard arrow navigation; in embedded mode, selecting `'system'` shows an explicit hint that the host page's root size is not read and resolves to `100%`.
    - Includes a live **preview bubble** displaying a sample heading, body paragraph, and helper caption scaled dynamically by the active tokens so users can immediately evaluate readability while switching presets.
 2. **`FontSizeQuickSwitcher.tsx`**:
-   - Exposed in the sidebar via footer item `'fontScale'` (included in `DEFAULT_FOOTER_ITEMS` and `DESKTOP_DEFAULT_FOOTER_ITEMS`, while respecting explicit host `footer.items` overrides and `footer={false}`).
-   - In expanded desktop rail layout, rendered directly in `.homeFooter` so older users can adjust text size without opening Settings or a submenu; in plain expanded/mobile layouts and rail `More` / phone navigation drawers, rendered inside `SidebarFooter`.
-   - In narrow/compact (`footerCompact`) or collapsed (`56px`) sidebars, automatically switches to a single compact cycling button (`Aa`) so it never overflows sidebar width bounds.
+   - Exposed in the sidebar via footer item `'fontScale'` (included in `DEFAULT_FOOTER_ITEMS`, while respecting explicit host `footer.items` overrides and `footer={false}`).
+   - In rail layout (both expanded and collapsed desktop sidebars, as well as the phone navigation drawer), rendered inside the `More` menu / `SidebarFooter` alongside theme switching rather than pinning a persistent card below the session list. In plain (`single`) layout, rendered inside `SidebarFooter` (automatically collapsing to the compact `Aa` cycler in narrow or `56px` collapsed sidebars so it never overflows sidebar width bounds).
+   - In `ManagedStandaloneSidebar`, exposed as a compact `Aa` header action when expanded (and in the collapsed strip footer when folded) so it does not consume vertical space beneath the session list.
 
 ### 5.3 Core High-Frequency Surface Adoption
 

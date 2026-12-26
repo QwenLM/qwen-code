@@ -60,7 +60,7 @@ import {
 } from '../commands/subscription-commands.js';
 import {
   CONTEXT_FILES_ANNOUNCEMENT_PREFIX,
-  hasSlashCommandPathSeparator,
+  isSlashLedPlainText,
 } from '../utils/commandUtils.js';
 import {
   getRuntimeContentGenerator,
@@ -274,9 +274,7 @@ vi.mock('./commands-dispatch.js', async (importOriginal) => {
       if (!trimmed.startsWith('/') && !trimmed.startsWith('?')) {
         return false;
       }
-      return !(
-        trimmed.startsWith('/') && hasSlashCommandPathSeparator(trimmed)
-      );
+      return !(trimmed.startsWith('/') && isSlashLedPlainText(trimmed));
     }
     cancel() {
       mocks.state.cancelCommand();
@@ -512,7 +510,12 @@ async function submit(
   imagePaths?: string[],
   metadata?: Pick<
     OpenTuiSubmitOptions,
-    'displayText' | 'humanInput' | 'pasteExpansions' | 'restoredDraft'
+    | 'displayText'
+    | 'humanInput'
+    | 'hasUnknownInput'
+    | 'submittedPrompt'
+    | 'pasteExpansions'
+    | 'restoredDraft'
   >,
 ): Promise<void> {
   const onSubmit = mocks.state.inputProps?.['onSubmit'] as (
@@ -2532,6 +2535,28 @@ describe('OpenTuiApp shell wiring', () => {
         displayText: 'summarize the diff',
         humanInput: { text: 'summarize the diff' },
       },
+    );
+  });
+
+  it('preserves omitted submittedPrompt when composer provenance is unavailable', async () => {
+    const onSubmitPrompt = vi.fn(() => true);
+    renderApp({ onSubmitPrompt });
+    await settle();
+    mocks.state.handleResult = false;
+
+    await submit('recalled prompt', undefined, {
+      submittedPrompt: undefined,
+      displayText: 'recalled prompt',
+      humanInput: undefined,
+      hasUnknownInput: true,
+    });
+    expect(onSubmitPrompt).toHaveBeenCalledWith(
+      'recalled prompt',
+      undefined,
+      expect.objectContaining({
+        submittedPrompt: undefined,
+        hasUnknownInput: true,
+      }),
     );
   });
 

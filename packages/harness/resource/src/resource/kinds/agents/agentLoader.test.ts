@@ -108,15 +108,6 @@ Review the requested changes.`,
     ).resolves.toBeUndefined();
   });
 
-  it('defaults kind to local when omitted', async () => {
-    const resource = await parseAgentMarkdown(
-      '/agents/plain.md',
-      'project',
-      '---\nname: plain\ndescription: Plain\n---\nPrompt',
-    );
-    expect(resource.kind).toBe('local');
-  });
-
   it('forwards kind: remote for host-side interpretation', async () => {
     const resource = await parseAgentMarkdown(
       '/agents/cloud.md',

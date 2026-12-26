@@ -3,10 +3,12 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory;
@@ -28,26 +30,40 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
     @Override
     public RuntimeProvisioner create(ManagedAgentSettings settings, RuntimeTransport transport,
             RuntimeProviderDependencies dependencies) {
-        validate(settings);
+        validate(settings, dependencies);
         var broker = settings.getRuntimeBroker();
-        boolean workspace = ExternalRuntimeKinds.isWorkspace(broker.getProvisioner());
-        if (settings.isExternalWorkspaceExecutionConfigured()) {
-            if (!(transport instanceof com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport http)) {
-                throw new IllegalStateException("External extension execution requires HTTP Runtime transport");
-            }
-            http.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(), null);
-        }
+        boolean workspace = ExternalRuntimeKinds.isWorkspace(broker.getProvisioner())
+                || broker.isExternalWorkspaceCompanionEnabled();
+        String extensionCache = settings.isExternalWorkspaceExecutionConfigured()
+                ? settings.getManagedExtensions().getCacheDirectory() : null;
         ExternalStorageRegistry storage = workspace ? dependencies.externalStorage() : null;
         RuntimeBindingRepository bindings = optionalBindings(dependencies);
-        ExternalHttpRuntimeClient client = new ExternalHttpRuntimeClient(
-                URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
-                broker.getExternalRequestTimeout());
+        ExternalRuntimeClient client;
+        boolean ownsClient = false;
+        if (dependencies.externalRuntime().isPresent()) {
+            client = dependencies.externalRuntime().get();
+        } else {
+            client = new ExternalHttpRuntimeClient(
+                    URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
+                    broker.getExternalRequestTimeout());
+            ownsClient = true;
+        }
+        RuntimeTransport externalTransport;
+        boolean ownsTransport = false;
+        if (dependencies.externalRuntimeTransport().isPresent()) {
+            externalTransport = dependencies.externalRuntimeTransport().get();
+        } else if (transport instanceof HttpRuntimeTransport http) {
+            externalTransport = http;
+        } else {
+            externalTransport = new HttpRuntimeTransport();
+            ownsTransport = true;
+        }
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), settings.isExternalWorkspaceExecutionConfigured()
-                                ? settings.getManagedExtensions().getCacheDirectory() : null, bindings)
+                        broker.getExternalStartupTimeout(), externalTransport, extensionCache, bindings,
+                        ownsClient, ownsTransport)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), bindings);
+                        broker.getExternalStartupTimeout(), externalTransport, bindings, ownsClient, ownsTransport);
     }
 
     private static RuntimeBindingRepository optionalBindings(RuntimeProviderDependencies dependencies) {
@@ -63,10 +79,14 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
 
     @Override
     public List<Check> preflight(ManagedAgentSettings settings) {
+        var broker = settings.getRuntimeBroker();
+        boolean companion = broker.isExternalWorkspaceCompanionEnabled()
+                && !ExternalRuntimeKinds.isExternal(broker.getProvisioner());
         Check accepted = new Check("broker", Status.PASS,
-                settings.getRuntimeBroker().getProvisioner() + " configuration accepted; provider reachability,"
+                (companion ? RuntimeProviderKinds.EXTERNAL_WORKSPACE + " companion" : broker.getProvisioner())
+                        + " configuration accepted; provider reachability,"
                         + " worker attestation and storage registration are checked on first use", null);
-        if (ExternalRuntimeKinds.isWorkspace(settings.getRuntimeBroker().getProvisioner())) {
+        if (ExternalRuntimeKinds.isWorkspace(broker.getProvisioner()) || companion) {
             List<Check> checks = new ArrayList<>();
             checks.add(accepted);
             checks.add(new Check("external-prerequisite", Status.WARN,
@@ -95,10 +115,32 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
 
     @Override
     public void validate(ManagedAgentSettings settings) {
+        validate(settings, RuntimeProviderDependencies.NONE);
+    }
+
+    @Override
+    public void validate(ManagedAgentSettings settings, RuntimeProviderDependencies dependencies) {
+        validateProfile(settings);
+        var broker = settings.getRuntimeBroker();
+        if ((ExternalRuntimeKinds.isExternal(broker.getProvisioner())
+                || broker.isExternalWorkspaceCompanionEnabled())
+                && dependencies.externalRuntime().isEmpty()) {
+            validateHttpProvider(broker);
+        }
+    }
+
+    @Override
+    public void validateProfile(ManagedAgentSettings settings) {
         var runtimeBroker = settings.getRuntimeBroker();
         var harness = settings.getHarness();
         String provisioner = runtimeBroker.getProvisioner();
-        if (!ExternalRuntimeKinds.isExternal(provisioner)) {
+        boolean primaryExternal = ExternalRuntimeKinds.isExternal(provisioner);
+        boolean companion = !primaryExternal && runtimeBroker.isExternalWorkspaceCompanionEnabled();
+        if (!primaryExternal && !companion) {
+            return;
+        }
+        if (companion) {
+            validateCompanionProfile(settings, runtimeBroker, harness);
             return;
         }
         boolean workspace = ExternalRuntimeKinds.isWorkspace(provisioner);
@@ -151,6 +193,60 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
             throw new IllegalStateException("External Runtime requires"
                     + " QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY=false");
         }
+        String digest = harness.getCapabilityDigest();
+        if (StringUtils.isNotBlank(digest) && !digest.matches("sha256:[0-9a-f]{64}")) {
+            throw new IllegalStateException("External Runtime Harness capability digest"
+                    + " must be sha256:<64 lowercase hex>");
+        }
+        BrokerValues.requireId(runtimeBroker.getExternalProviderId(), "External Runtime provider ID");
+        BrokerValues.requireId(runtimeBroker.getWorkspaceId(), "External Runtime workspace ID");
+        String cwd = runtimeBroker.getWorkspaceCwd();
+        if (cwd == null || !cwd.startsWith("/")
+                || Arrays.stream(cwd.substring(1).split("/", -1))
+                        .anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))) {
+            throw new IllegalStateException("External Runtime workspace cwd must be an absolute normalized"
+                    + " worker path other than the filesystem root");
+        }
+        Duration request = runtimeBroker.getExternalRequestTimeout();
+        Duration startup = runtimeBroker.getExternalStartupTimeout();
+        if (request == null || request.compareTo(Duration.ofMillis(1)) < 0
+                || startup == null || startup.compareTo(Duration.ofMillis(1)) < 0) {
+            throw new IllegalStateException("External Runtime request and startup timeouts must be at least 1ms");
+        }
+    }
+
+    private static void validateCompanionProfile(ManagedAgentSettings settings,
+            ManagedAgentSettings.RuntimeBroker runtimeBroker,
+            ManagedAgentSettings.Harness harness) {
+        boolean externalShell = harness.isExternalWorkspaceShellEnabled();
+        if (externalShell && (!settings.getToolPublication().isEnabled()
+                || harness.getApprovalMode() == null
+                || !Set.of("default", "auto-edit")
+                        .contains(harness.getApprovalMode().toLowerCase(java.util.Locale.ROOT)))) {
+            throw new IllegalStateException(
+                    "External Workspace foreground Shell requires tool publication and default or auto-edit approval");
+        }
+        if (!"session".equals(runtimeBroker.getIsolationClass())
+                || externalShell && !"session".equals(runtimeBroker.getBoundSessionIsolationClass())
+                || !("session".equals(runtimeBroker.getBoundSessionIsolationClass())
+                        || "workspace".equals(runtimeBroker.getBoundSessionIsolationClass()))) {
+            throw new IllegalStateException("External Workspace companion requires session isolation");
+        }
+        String digest = harness.getCapabilityDigest();
+        if (StringUtils.isNotBlank(digest) && !digest.matches("sha256:[0-9a-f]{64}")) {
+            throw new IllegalStateException("External Runtime Harness capability digest"
+                    + " must be sha256:<64 lowercase hex>");
+        }
+        BrokerValues.requireId(runtimeBroker.getExternalProviderId(), "External Runtime provider ID");
+        Duration request = runtimeBroker.getExternalRequestTimeout();
+        Duration startup = runtimeBroker.getExternalStartupTimeout();
+        if (request == null || request.compareTo(Duration.ofMillis(1)) < 0
+                || startup == null || startup.compareTo(Duration.ofMillis(1)) < 0) {
+            throw new IllegalStateException("External Runtime request and startup timeouts must be at least 1ms");
+        }
+    }
+
+    private static void validateHttpProvider(ManagedAgentSettings.RuntimeBroker runtimeBroker) {
         URI provider;
         try {
             provider = URI.create(runtimeBroker.getExternalProviderUrl());
@@ -173,26 +269,6 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         if (token.startsWith("replace-")) {
             throw new IllegalStateException("External Runtime provider token is still"
                     + " the shipped template placeholder");
-        }
-        String digest = harness.getCapabilityDigest();
-        if (StringUtils.isNotBlank(digest) && !digest.matches("sha256:[0-9a-f]{64}")) {
-            throw new IllegalStateException("External Runtime Harness capability digest"
-                    + " must be sha256:<64 lowercase hex>");
-        }
-        BrokerValues.requireId(runtimeBroker.getExternalProviderId(), "External Runtime provider ID");
-        BrokerValues.requireId(runtimeBroker.getWorkspaceId(), "External Runtime workspace ID");
-        String cwd = runtimeBroker.getWorkspaceCwd();
-        if (cwd == null || !cwd.startsWith("/")
-                || Arrays.stream(cwd.substring(1).split("/", -1))
-                        .anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))) {
-            throw new IllegalStateException("External Runtime workspace cwd must be an absolute normalized"
-                    + " worker path other than the filesystem root");
-        }
-        Duration request = runtimeBroker.getExternalRequestTimeout();
-        Duration startup = runtimeBroker.getExternalStartupTimeout();
-        if (request == null || request.compareTo(Duration.ofMillis(1)) < 0
-                || startup == null || startup.compareTo(Duration.ofMillis(1)) < 0) {
-            throw new IllegalStateException("External Runtime request and startup timeouts must be at least 1ms");
         }
     }
 }

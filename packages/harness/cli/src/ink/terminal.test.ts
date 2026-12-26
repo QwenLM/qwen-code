@@ -179,4 +179,172 @@ describe('writeDiffToTerminal', () => {
     expect(output.indexOf('before')).toBeLessThan(output.indexOf(ERASE_LINE));
     expect(output.indexOf(ERASE_LINE)).toBeLessThan(output.indexOf('after'));
   });
+
+  it('skips writes when stdout is destroyed or ended', async () => {
+    const { writeDiffToTerminal } = await import('./terminal.js');
+    const write = vi.fn();
+    const diff: Diff = [{ type: 'stdout', content: 'hello' }];
+
+    writeDiffToTerminal(
+      {
+        stdout: { write, destroyed: true } as unknown as Writable,
+        stderr: { write: vi.fn() } as unknown as Writable,
+      },
+      diff,
+    );
+    writeDiffToTerminal(
+      {
+        stdout: { write, writableEnded: true } as unknown as Writable,
+        stderr: { write: vi.fn() } as unknown as Writable,
+      },
+      diff,
+    );
+
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(['EIO', 'EPIPE', 'EBADF', 'ENXIO'] as const)(
+    'swallows %s disconnect errors and invokes onDisconnect without throwing',
+    async (code) => {
+      const { writeDiffToTerminal, isTerminalDisconnectError } = await import(
+        './terminal.js'
+      );
+      const err = Object.assign(new Error(`${code}: write failed`), { code });
+      const write = vi.fn(() => {
+        throw err;
+      });
+      const onDisconnect = vi.fn();
+      const diff: Diff = [{ type: 'stdout', content: 'frame' }];
+
+      expect(isTerminalDisconnectError(err)).toBe(true);
+      expect(isTerminalDisconnectError(new Error('wrap', { cause: err }))).toBe(
+        true,
+      );
+      expect(
+        isTerminalDisconnectError(Object.assign(new Error('other'), { code: 'EINVAL' })),
+      ).toBe(false);
+
+      expect(() =>
+        writeDiffToTerminal(
+          {
+            stdout: { write } as unknown as Writable,
+            stderr: { write: vi.fn() } as unknown as Writable,
+          },
+          diff,
+          true,
+          undefined,
+          onDisconnect,
+        ),
+      ).not.toThrow();
+      expect(onDisconnect).toHaveBeenCalledExactlyOnceWith(err);
+    },
+  );
+
+  it('distinguishes stdio/TTY disconnects from unrelated child-pipe or disk errnos', async () => {
+    const { isStdioTerminalDisconnectError } = await import('./terminal.js');
+    const healthyTty = {
+      stdin: { destroyed: false, isTTY: true },
+      stdout: { destroyed: false, writable: true, writableEnded: false, isTTY: true },
+      stderr: { destroyed: false, isTTY: true },
+    };
+
+    // Unrelated child/MCP pipe EPIPE or disk file EIO while stdio is healthy must NOT kill the CLI
+    expect(
+      isStdioTerminalDisconnectError(
+        Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }),
+        healthyTty,
+      ),
+    ).toBe(false);
+    expect(
+      isStdioTerminalDisconnectError(
+        Object.assign(new Error('EIO on nfs'), {
+          code: 'EIO',
+          syscall: 'write',
+          path: '/mnt/nfs/data',
+        }),
+        healthyTty,
+      ),
+    ).toBe(false);
+
+    // Revoked TTY write EIO, fd 1 error, or already-destroyed stdout MUST match
+    expect(
+      isStdioTerminalDisconnectError(
+        Object.assign(new Error('EIO: i/o error, write'), {
+          code: 'EIO',
+          syscall: 'write',
+        }),
+        healthyTty,
+      ),
+    ).toBe(true);
+    expect(
+      isStdioTerminalDisconnectError(
+        Object.assign(new Error('EBADF'), { code: 'EBADF', fd: 1 }),
+        healthyTty,
+      ),
+    ).toBe(true);
+    expect(
+      isStdioTerminalDisconnectError(
+        Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }),
+        { ...healthyTty, stdout: { ...healthyTty.stdout, destroyed: true } },
+      ),
+    ).toBe(true);
+  });
+
+  it('does not blindly enable synchronized output solely from SSH env vars', async () => {
+    vi.stubEnv('SSH_CONNECTION', '10.0.0.1 54321 10.0.0.2 22');
+    vi.stubEnv('SSH_TTY', '/dev/pts/1');
+    vi.stubEnv('TERM_PROGRAM', 'herdr');
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.stubEnv('TMUX', '');
+    vi.stubEnv('WT_SESSION', '');
+    vi.stubEnv('ZED_TERM', '');
+    vi.stubEnv('KITTY_WINDOW_ID', '');
+    vi.stubEnv('VTE_VERSION', '');
+
+    const { writeDiffToTerminal, setXtversionName } = await import(
+      './terminal.js'
+    );
+    const { terminal, write } = createTerminal();
+    const diff: Diff = [{ type: 'stdout', content: 'ssh text' }];
+
+    writeDiffToTerminal(terminal, diff);
+    expect(write).toHaveBeenLastCalledWith(
+      `${SGR_RESET}ssh text${SGR_RESET}`,
+    );
+
+    // Unknown XTVERSION reply keeps BSU/ESU disabled.
+    setXtversionName('herdr 0.9.5');
+    writeDiffToTerminal(terminal, diff);
+    expect(write).toHaveBeenLastCalledWith(
+      `${SGR_RESET}ssh text${SGR_RESET}`,
+    );
+  });
+
+  it('upgrades synchronized output over SSH once XTVERSION confirms a capable terminal', async () => {
+    vi.stubEnv('SSH_CONNECTION', '10.0.0.1 54321 10.0.0.2 22');
+    vi.stubEnv('TERM_PROGRAM', '');
+    vi.stubEnv('TERM', 'xterm-256color');
+    vi.stubEnv('TMUX', '');
+    vi.stubEnv('WT_SESSION', '');
+    vi.stubEnv('ZED_TERM', '');
+    vi.stubEnv('KITTY_WINDOW_ID', '');
+    vi.stubEnv('VTE_VERSION', '');
+
+    const { writeDiffToTerminal, setXtversionName } = await import(
+      './terminal.js'
+    );
+    const { terminal, write } = createTerminal();
+    const diff: Diff = [{ type: 'stdout', content: 'ssh text' }];
+
+    writeDiffToTerminal(terminal, diff);
+    expect(write).toHaveBeenLastCalledWith(
+      `${SGR_RESET}ssh text${SGR_RESET}`,
+    );
+
+    setXtversionName('iTerm2 3.5.0');
+    writeDiffToTerminal(terminal, diff);
+    expect(write).toHaveBeenLastCalledWith(
+      `${BSU}${SGR_RESET}ssh text${SGR_RESET}${ESU}`,
+    );
+  });
 });

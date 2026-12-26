@@ -25,14 +25,28 @@ import {
   Clock3Icon,
   CopyIcon,
   CornerUpLeftIcon,
+  ExternalLinkIcon,
   FolderClosedIcon,
   GitBranchIcon,
   ListTreeIcon,
+  MessageSquareTextIcon,
+  PanelRightIcon,
   RadioTowerIcon,
   RefreshCwIcon,
+  TerminalIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
+import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
+import { relativeTimeLabels } from '../../utils/formatRelativeTime';
+import {
+  classifySessionBackgroundState,
+  getSidebarBackgroundTagKeys,
+  resolveLastChatTimestamp,
+} from '../../utils/session-background-status';
 import type { SessionStackDetails } from './SessionTreeControls';
+import { formatRetryStatusLabel } from './retry-status-label';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -63,13 +77,20 @@ import {
   isTerminalSessionPr,
   openableSessionPrs,
   selectPrimaryPrAttentionItem,
+  usePrConsoleOpener,
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
+import { usePrDiscussionOptional } from '../pr/PrDiscussionContext';
+import { parseInspectableGitHubPr } from '../pr/pr-discussion-utils';
 import { Button } from '../ui/button';
 import { SessionProgress } from '../SessionProgress';
 import { useSessionPrRowActions } from './SessionPrActionControls';
 import type { SessionPrActionHandlers } from './session-pr-actions';
+import {
+  SessionStatusIcon,
+  resolveSidebarSessionStatus,
+} from './SessionStatusIcon';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
 import {
@@ -103,6 +124,8 @@ export interface SessionDetailsContentProps {
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
   prActions?: SessionPrActionHandlers;
+  /** Opens a bound PR in the in-app decision console; false falls back to GitHub. */
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   variant?: 'popover' | 'sheet';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
@@ -189,6 +212,7 @@ function SessionPrDetailGroup({
   isSheet,
   readOnly,
   openPrLinks,
+  onOpenPrConsole,
   onRefreshPr,
   prActions,
   refreshing,
@@ -205,6 +229,7 @@ function SessionPrDetailGroup({
   isSheet: boolean;
   readOnly: boolean;
   openPrLinks?: (url: string) => void;
+  onOpenPrConsole?: (pr: DaemonSessionPrInfo) => boolean | void;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
   refreshing: boolean;
@@ -220,7 +245,10 @@ function SessionPrDetailGroup({
   ) => void;
 }) {
   const { t } = useI18n();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
   const openExternalLink = useExternalLinkOpener();
+  const prDiscussion = usePrDiscussionOptional();
+  const openPrLink = usePrLinkOpener();
   const attention = derivePrAttention(session.sessionId, pr);
   const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
   const described = describePrAttention(attention, t);
@@ -251,6 +279,14 @@ function SessionPrDetailGroup({
   const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
     .filter(Boolean)
     .join(' · ');
+  const inspectable =
+    !readOnly &&
+    parseInspectableGitHubPr(pr) !== null &&
+    Boolean(prDiscussion?.canInspectPr(session, pr));
+  const handleInspectPr = () => {
+    onActionTriggered?.();
+    prDiscussion?.openPrDiscussion(session, pr);
+  };
   const rowActions = useSessionPrRowActions({
     sessionId: session.sessionId,
     catalogPr,
@@ -261,6 +297,18 @@ function SessionPrDetailGroup({
     actionTabIndex,
     resetSignal,
     onPrUpdated,
+    onPrActionCompleted: (action, context) => {
+      if (action === 'auto_merge_disabled') return;
+      void syncSessionPrHandledInEventInbox({
+        session,
+        prUrl: context?.prUrl ?? pr.url,
+        expectedHeadSha: context?.headSha ?? pr.activity?.headSha,
+        includeMergeReady:
+          action === 'merged' || action === 'auto_merge_enabled',
+        client: workspaceRuntime?.client,
+        workspaces: workspaceRuntime?.capabilities?.workspaces,
+      });
+    },
   });
 
   return (
@@ -276,13 +324,38 @@ function SessionPrDetailGroup({
       >
         <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
         <a
-          className="inline-flex items-center gap-1"
+          className="inline-flex shrink-0 items-center gap-1"
           href={pr.url}
           target="_blank"
           rel="noreferrer"
           title={pr.url}
+          data-web-shell-session-pr-open-console={
+            onOpenPrConsole ? pr.number : undefined
+          }
           onClick={(event) => {
             event.stopPropagation();
+            const plainClick = !(
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            );
+            if (onOpenPrConsole && plainClick) {
+              event.preventDefault();
+              const handled = onOpenPrConsole(pr);
+              if (handled !== false) {
+                acknowledgePrAttention(session.sessionId, pr);
+                onActionTriggered?.();
+                return;
+              }
+              const openedByShell = openExternalLink(event, pr.url, {
+                onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+              });
+              if (openedByShell) return;
+              window.open(pr.url, '_blank', 'noopener,noreferrer');
+              acknowledgePrAttention(session.sessionId, pr);
+              return;
+            }
             // Same rule as the badge: acknowledge only once the PR really
             // opened, so a failed desktop open keeps the signal.
             const openedByShell = openExternalLink(event, pr.url, {
@@ -301,40 +374,143 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
-        {refreshable && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            tabIndex={actionTabIndex}
-            disabled={refreshing}
-            aria-busy={refreshing}
-            aria-label={t(
-              refreshing
-                ? 'sidebar.sessionPrRefreshingFor'
-                : 'sidebar.sessionPrRefreshFor',
-              { number: pr.number },
-            )}
-            title={t(
-              refreshing
-                ? 'sidebar.sessionPrRefreshingFor'
-                : 'sidebar.sessionPrRefreshFor',
-              { number: pr.number },
-            )}
-            className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11 max-sm:min-w-10"
-            data-web-shell-session-pr-refresh={pr.url}
-            onClick={onRefreshClick}
+        {((!readOnly && openPrLink) ||
+          onOpenPrConsole ||
+          refreshable ||
+          inspectable) && (
+          <div
+            className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5"
+            data-web-shell-session-pr-tools={pr.number}
           >
-            <RefreshCwIcon
-              className={refreshing ? 'animate-spin' : undefined}
-              aria-hidden="true"
-            />
-            <span className="max-sm:sr-only">
-              {refreshing
-                ? t('sidebar.sessionPrRefreshing')
-                : t('sidebar.sessionPrRefresh')}
-            </span>
-          </Button>
+            {inspectable && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                tabIndex={actionTabIndex}
+                aria-label={t('prDiscussion.inspectAriaLabel', {
+                  number: pr.number,
+                })}
+                title={t('prDiscussion.inspectHint', { number: pr.number })}
+                className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+                data-web-shell-session-pr-discussion={pr.url}
+                onClick={handleInspectPr}
+              >
+                <MessageSquareTextIcon aria-hidden="true" />
+                {t('prDiscussion.inspect')}
+              </Button>
+            )}
+            {!readOnly && openPrLink && (
+              <Button
+                type="button"
+                variant="ghost"
+                size={isSheet ? 'sm' : 'icon-xs'}
+                tabIndex={actionTabIndex}
+                aria-label={t('prPanel.actions.openInPanelFor', {
+                  number: pr.number,
+                })}
+                title={t('prPanel.actions.openInPanelFor', {
+                  number: pr.number,
+                })}
+                className={
+                  isSheet
+                    ? 'shrink-0 gap-1 px-2 text-xs max-md:min-h-11 max-sm:min-w-10'
+                    : 'shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11'
+                }
+                data-web-shell-session-pr-open-panel={pr.number}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const parsed = parseGitHubPrUrl(pr.url);
+                  const opened = openPrLink({
+                    prNumber: pr.number,
+                    prUrl: parsed?.url ?? pr.url,
+                    ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
+                    prState: attention.isDraft ? 'draft' : pr.state,
+                    workspaceCwd: session.workspaceCwd,
+                  });
+                  if (opened) {
+                    acknowledgePrAttention(session.sessionId, pr);
+                    onActionTriggered?.();
+                  }
+                }}
+              >
+                <PanelRightIcon aria-hidden="true" />
+                <span className={isSheet ? 'max-sm:sr-only' : 'sr-only'}>
+                  {t('prPanel.actions.openInPanel')}
+                </span>
+              </Button>
+            )}
+            {onOpenPrConsole ? (
+              <a
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                href={pr.url}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={t('sidebar.sessionPrOpenExternal', {
+                  number: pr.number,
+                })}
+                title={t('sidebar.sessionPrOpenExternal', {
+                  number: pr.number,
+                })}
+                data-web-shell-session-pr-open-external={pr.number}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const openedByShell = openExternalLink(event, pr.url, {
+                    onOpened: () =>
+                      acknowledgePrAttention(session.sessionId, pr),
+                  });
+                  if (!openedByShell)
+                    acknowledgePrAttention(session.sessionId, pr);
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.stopPropagation();
+                  acknowledgePrAttention(session.sessionId, pr);
+                }}
+              >
+                <ExternalLinkIcon size={12} aria-hidden="true" />
+              </a>
+            ) : null}
+            {refreshable && (
+              <Button
+                type="button"
+                variant="ghost"
+                size={isSheet ? 'sm' : 'icon-xs'}
+                tabIndex={actionTabIndex}
+                disabled={refreshing}
+                aria-busy={refreshing}
+                aria-label={t(
+                  refreshing
+                    ? 'sidebar.sessionPrRefreshingFor'
+                    : 'sidebar.sessionPrRefreshFor',
+                  { number: pr.number },
+                )}
+                title={t(
+                  refreshing
+                    ? 'sidebar.sessionPrRefreshingFor'
+                    : 'sidebar.sessionPrRefreshFor',
+                  { number: pr.number },
+                )}
+                className={
+                  isSheet
+                    ? 'shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11 max-sm:min-w-10'
+                    : 'shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11'
+                }
+                data-web-shell-session-pr-refresh={pr.url}
+                onClick={onRefreshClick}
+              >
+                <RefreshCwIcon
+                  className={refreshing ? 'animate-spin' : undefined}
+                  aria-hidden="true"
+                />
+                <span className={isSheet ? 'max-sm:sr-only' : 'sr-only'}>
+                  {refreshing
+                    ? t('sidebar.sessionPrRefreshing')
+                    : t('sidebar.sessionPrRefresh')}
+                </span>
+              </Button>
+            )}
+          </div>
         )}
         {!readOnly && openPrLinks && !session.isArchived && (
           <Button
@@ -362,12 +538,20 @@ function SessionPrDetailGroup({
               isArchived: session.isArchived === true,
               worktreeRemoved: session.worktree?.worktreeRemoved !== undefined,
             }}
-            compact
+            compact={!isSheet}
             tabIndex={actionTabIndex}
             onTriggered={onActionTriggered}
+            onStarted={() => {
+              void syncSessionPrHandledInEventInbox({
+                session,
+                prUrl: pr.url,
+                expectedHeadSha: pr.activity?.headSha,
+                client: workspaceRuntime?.client,
+                workspaces: workspaceRuntime?.capabilities?.workspaces,
+              });
+            }}
           />
         )}
-        {rowActions.menuTrigger}
       </div>
       {primaryItem && (
         <div
@@ -410,6 +594,7 @@ export function SessionDetailsContent({
   readOnly = false,
   onRefreshPr,
   prActions,
+  onOpenPrConsole,
   variant = 'popover',
   actionTabIndex,
   copyButtonTabIndex,
@@ -420,6 +605,17 @@ export function SessionDetailsContent({
   const { t } = useI18n();
   const openPrLinks = useAutofixPrOptional()?.openPrLinks;
   const openExternalLink = useExternalLinkOpener();
+  const prConsoleContextOpener = usePrConsoleOpener();
+  const openPrConsole = useMemo(() => {
+    if (onOpenPrConsole) return onOpenPrConsole;
+    if (!prConsoleContextOpener) return undefined;
+    return (pr: DaemonSessionPrInfo) =>
+      prConsoleContextOpener({
+        number: pr.number,
+        url: pr.url,
+        workspaceCwd: session.workspaceCwd,
+      });
+  }, [onOpenPrConsole, prConsoleContextOpener, session.workspaceCwd]);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   );
@@ -572,6 +768,21 @@ export function SessionDetailsContent({
   // background dot outranks unread — and carries the suffix for the same
   // hidden-background reason. The background-only arm already names it and
   // must not repeat it.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const retryLabel = session.retryStatus
+    ? formatRetryStatusLabel(session.retryStatus, t)
+    : undefined;
+  const retrying =
+    Boolean(session.retryStatus) && session.hasActivePrompt && !waiting;
+  const backgroundOnly =
+    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const hasTurnError =
+    !waiting &&
+    !session.hasActivePrompt &&
+    !session.hasRunningBackgroundTasks &&
+    session.activeWorkState !== 'active' &&
+    session.hasTurnError === true;
   const backgroundSuffix = session.hasRunningBackgroundTasks
     ? ` · ${t('background.running')}`
     : '';
@@ -579,31 +790,33 @@ export function SessionDetailsContent({
     ? `${t('sessionsOverview.status.needsApproval')}${backgroundSuffix}`
     : session.isWaitingForUserQuestion
       ? `${t('sessionsOverview.status.askUserQuestion')}${backgroundSuffix}`
-      : !session.hasActivePrompt && session.hasRunningBackgroundTasks
+      : backgroundOnly
         ? t('background.running')
-        : completedUnread
-          ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
-          : session.hasActivePrompt
-            ? `${t('sidebar.running')}${backgroundSuffix}`
-            : session.activeWorkState === 'active'
-              ? t('sidebar.activeWork')
-              : session.activeWorkState === 'unknown'
-                ? t('sidebar.activityUnknown')
-                : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
-  // The status dot mirrors the sidebar row's cues and must follow the same
-  // precedence as the status text above: blocked states and the unread dot
-  // outrank the running dot, and a turn in flight hides the background dot.
-  const waiting =
-    session.isWaitingForPermission || session.isWaitingForUserQuestion;
-  const backgroundOnly =
-    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
-  const runningDot =
-    !suppressStatusDot &&
-    !waiting &&
-    !backgroundOnly &&
-    !completedUnread &&
-    session.hasActivePrompt;
-  const backgroundDot = !suppressStatusDot && !waiting && backgroundOnly;
+        : hasTurnError
+          ? t('sessionsOverview.status.error')
+          : completedUnread
+            ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+            : session.hasActivePrompt
+              ? `${retrying && retryLabel ? retryLabel : t('sidebar.running')}${backgroundSuffix}`
+              : session.activeWorkState === 'active'
+                ? t('sidebar.activeWork')
+                : session.activeWorkState === 'unknown'
+                  ? t('sidebar.activityUnknown')
+                  : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+  const statusIconKind = suppressStatusDot
+    ? null
+    : resolveSidebarSessionStatus(session, completedUnread);
+  // The background tag and the split time basis follow the shared classifier
+  // so the details popover and the sidebar row agree on what "background"
+  // means.
+  const bgStatus = classifySessionBackgroundState(session);
+  const resolvedLastChatStamp = resolveLastChatTimestamp(session);
+  const resolvedLastChatTime = resolvedLastChatStamp
+    ? relativeTimeLabels(resolvedLastChatStamp, t, Date.now()).full
+    : '';
+  const lastChatTimeText = resolvedLastChatTime || time;
+  const splitTimeBasis =
+    bgStatus.hasBackgroundTasks && Boolean(lastChatTimeText);
   const archivedAtText =
     session.archivedAt && Number.isFinite(Date.parse(session.archivedAt))
       ? formatDateTime(session.archivedAt)
@@ -630,6 +843,7 @@ export function SessionDetailsContent({
       isSheet={isSheet}
       readOnly={readOnly}
       openPrLinks={openPrLinks}
+      onOpenPrConsole={openPrConsole}
       onRefreshPr={onRefreshPr}
       prActions={prActions}
       refreshing={refreshingPrUrls.has(pr.url)}
@@ -645,9 +859,10 @@ export function SessionDetailsContent({
   return (
     <div
       data-web-shell-session-details-scroll={isSheet ? undefined : ''}
+      data-web-shell-session-details-sheet={isSheet ? '' : undefined}
       className={
         isSheet
-          ? 'flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground'
+          ? `${styles.sessionDetailsSheet} flex flex-col gap-1.5 rounded-lg border border-border/60 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground`
           : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
       }
     >
@@ -658,7 +873,7 @@ export function SessionDetailsContent({
           >
             {label}
           </span>
-          {time && (
+          {time && !splitTimeBasis && (
             <span className={styles.sessionDetailsTime}>
               {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
             </span>
@@ -675,13 +890,29 @@ export function SessionDetailsContent({
         </div>
       )}
       {!readOnly && <SessionProgress session={session} />}
-      {isSheet && time && (
-        <div className={styles.sessionDetailsRow}>
+      {splitTimeBasis ? (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-last-chat-time=""
+        >
           <Clock3Icon aria-hidden="true" />
           <span>
-            {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+            {t('bgStatus.details.lastChat', { time: lastChatTimeText })}
+            {backgroundOnly && !waiting
+              ? ` · ${t('bgStatus.details.mainChatIdle')}`
+              : ''}
           </span>
         </div>
+      ) : (
+        isSheet &&
+        time && (
+          <div className={styles.sessionDetailsRow}>
+            <Clock3Icon aria-hidden="true" />
+            <span>
+              {archivedAtText ? t('sidebar.updatedAtLabel', { time }) : time}
+            </span>
+          </div>
+        )
       )}
       <div className={styles.sessionDetailsRow}>
         <FolderClosedIcon aria-hidden="true" />
@@ -899,15 +1130,9 @@ export function SessionDetailsContent({
         );
       })}
       <div className={styles.sessionDetailsRow}>
-        {runningDot || backgroundDot ? (
+        {statusIconKind ? (
           <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
-            <span
-              className={`${styles.sessionStatusDot} ${
-                runningDot
-                  ? styles.sessionStatusDotRunning
-                  : styles.sessionBackgroundRunning
-              }`}
-            />
+            <SessionStatusIcon kind={statusIconKind} decorative />
           </span>
         ) : (
           <RadioTowerIcon aria-hidden="true" />
@@ -917,7 +1142,26 @@ export function SessionDetailsContent({
         <span>
           {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
         </span>
+        {bgStatus.concurrentBackground && !waiting && (
+          <span
+            className={`${styles.sessionBackgroundTag} ${styles.sessionBackgroundTagConcurrent}`}
+            data-web-shell-session-details-concurrent-bg=""
+            aria-hidden="true"
+          >
+            <TerminalIcon size={10} aria-hidden="true" />
+            <span>{t(getSidebarBackgroundTagKeys('concurrent').shortKey)}</span>
+          </span>
+        )}
       </div>
+      {backgroundOnly && !splitTimeBasis && !waiting && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-main-chat-idle=""
+        >
+          <TerminalIcon aria-hidden="true" />
+          <span>{t('bgStatus.details.mainChatIdle')}</span>
+        </div>
+      )}
       {details}
       <div className={styles.sessionDetailsIdRow}>
         <span
@@ -998,6 +1242,7 @@ interface SessionDetailsTooltipProps {
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   prActions?: SessionPrActionHandlers;
+  onOpenPrConsole?: SessionDetailsContentProps['onOpenPrConsole'];
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -1021,6 +1266,7 @@ export function SessionDetailsTooltip({
   readOnly = false,
   onRefreshPr,
   prActions,
+  onOpenPrConsole,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -1393,6 +1639,7 @@ export function SessionDetailsTooltip({
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}
           prActions={prActions}
+          onOpenPrConsole={onOpenPrConsole}
           actionTabIndex={openOnClick ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}

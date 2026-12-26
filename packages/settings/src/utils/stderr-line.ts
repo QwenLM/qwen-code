@@ -5,7 +5,8 @@
  */
 
 // Copies of two writers, and of the decorator the second one applies, from the
-// CLI's utils/stdioHelpers.ts, which this package cannot import. That file
+// CLI's stdio helpers, which live in the serve package's
+// support/utils/stdioHelpers.ts. This package cannot import them. That file
 // cannot re-export these in turn: a scripts test loads it in a CI job that
 // builds no package. The daemon sets the decorator on both copies.
 

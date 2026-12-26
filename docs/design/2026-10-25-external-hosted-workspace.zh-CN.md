@@ -250,6 +250,14 @@ A 建立元数据/授权；step 3a 提供已登记的放置；B0 提供原 worke
 
 选项保持闭合：不支持 shell、`monitor`、capture、hooks/extensions、MCP、child agents/workspaces/snapshots、plan mode、rewind 或输入附件。Session skills 是本里程碑唯一放开的通道：创建时 caller 目录进入不可变回执，Session 钉住的目录以资源引用发布，带目录的 Turn 声明 `skill` 工具——它只注入钉住的内容，不向 Workspace 写任何东西。本地 mounts/import、SSH 与 verified/operator/trusted-local-reboot recovery 开关必须保持关闭。这不是完整 Hosted 工具档案。见[配置](../../packages/managed-agent-server/server/src/main/java/com/alibaba/qwen/code/managedagent/config/ManagedAgentProperties.java)、[准入](../../packages/managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/repository/ManagedWorkspaceRegistry.java)与[闭合 Harness 选项](../../packages/cli/src/serve/hosted-workspace-profiles.ts)。
 
+### 运行已准备的 AgentDefinition
+
+宿主可以将准备回执中的原生 Agent ID 和版本传给 `createWorkspaceSession`，在已注册的外部 Workspace 上创建会话。控制面在当前租户内解析版本，检查调用者的 Workspace 权限，并使用该版本声明的工具档。在 `QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES` 中配置工具档，在 `QWEN_MANAGED_AGENT_DEFINITION_MODELS` 中配置定义指定的模型。注册的 Workspace 必须支持该工具档。内置 Agent 使用部署选择的外部工具档。
+
+Session 保存定义 ID、版本、摘要和初始审批模式。Hosted Harness 首次执行时按该版本读取模型和指令资源，重新加载时核对固定的版本和摘要。发布新版后，已有 Session 继续使用原版本。控制面复用定义编译器。Harness 打开 Session 时，按外部工具档检查 Hook 目录等执行选项。
+
+验收 [#18416](https://github.com/QwenLM/qwen-code/issues/18416) 时，先比较公开 Session 与准备回执，再发布新版，从真实模型请求中核对原模型 ID 和原版本独有的指令。还需覆盖内置 Agent、无权使用的 Workspace、其他租户的定义和不可用的工具档。
+
 ### 关闭与归属
 
 生命周期协议 `1` 可以合法持久化 `storeSynthesized=true`、空 `effects`：在此无 hooks 档案下，store 根据空闲 journal 和经过验证的已提交 `definitionRef` 构造 receipt。这**不是** Harness wire-settle 回包，也**不是**原生 drain 证明。关闭链另行 detach Harness、确认没有 live journal writer，再经 B0 停写原 binding/generation/handle，之后才释放物理归属。
@@ -339,8 +347,9 @@ worker 的 status 同时也是本通道长命令唯一的结果来路：它自�
 
 - dispatch 通道的时序，以及 cancel 与 reconciliation 两道 fence。
 - 关闭/恢复这几条跑在真实 JDBC 仓储上，H2 与一次性 **MySQL 8.4** 数据库各跑一遍：Shell 在飞时关闭、`LOST` worker 不构成充分证明、丢失恢复的 abandon、worker 换代、重启恢复。
-- capture 协议的 worker 那一半**对真实 worker 进程、走真 HTTP**，并通过真实带 attest 的 transport 驱动：`begin` 按 execution 幂等、每个块都被读取并确认直到它自己那个空 EOF、空 stderr 同样由 EOF 界定、多块 capture 不丢不乱序、`renew` 只把 horizon 往前推、EOF 未确认时 drained stop 拒绝、`pending` 绝不被当成空块、外来 lease 或过期 incarnation 根本到不了 capture。
+- capture 协议的 worker 那一半**对真实 worker 进程、走真 HTTP**，并通过真实带 attest 的 transport 驱动：`begin` 按 execution 幂等、每个块都被读取并确认直到它自己那个空 EOF、空 stderr 同样由 EOF 界定、多块 capture 不丢不乱序（含跨块边界的多字节字符）、`renew` 只把 horizon 往前推并让通道活过原 lease、经传输层封闭体校验的 drained stop 在 EOF 未确认时拒绝、`pending` 绝不被当成空块也不推进游标、外来 lease 或过期 incarnation 根本到不了 capture。
+- producer 端到端**基于 H2 上的真实控制面 publication 存储**，完整预留链先提交：worker capture 变成已完成、可回读的 publication，重建的 manifest 由 store 自己的 `validateFinished` 证明忠实；多块 capture 逐段发布；续期后的 grant 延长同一 channel；失败退出码作为结果自身的 outcome 发布；不完整 capture 在搬运任何块之前被拒；超出预留字节的 capture 拒绝而不是发布短流；worker 消失或外来 lease 绝不会完成 publication。
 
 每道 fence、每条 wire 规则都用对应用例做过变异验证。整个模块的 Checkstyle 门禁通过。
 
-仍未运行：SpotBugs、TypeScript 消费方测试、MySQL 上的真实并发归属，以及完整的 `mysql-integration` 与 Hosted/fault profile（这些由 CI 负责）。worker 替身实现的是已发布 worker 的通道规则，但它**不是**那个已发布的 worker：两半还没有在同一棵进程树里对跑过。producer 往控制面存储写入的那一段也仍未端到端验证——它需要完整的预留链，所以协议用例是直接驱动 Broker 的复制游标，而不是经由 `ToolPublicationDataStore`。真实 provider 验收、UI 验证、人工评审与部署门禁全部待定。本节记录的是实现边界与上述证据，不是完整验收。
+仍未运行：SpotBugs、TypeScript 消费方测试、MySQL 上的真实并发归属，以及完整的 `mysql-integration` 与 Hosted/fault profile（这些由 CI 负责）。worker 替身实现的是已发布 worker 的通道规则，但它**不是**那个已发布的 worker：两半还没有在同一棵进程树里对跑过。真实 provider 验收、UI 验证、人工评审与部署门禁全部待定。本节记录的是实现边界与上述证据，不是完整验收。

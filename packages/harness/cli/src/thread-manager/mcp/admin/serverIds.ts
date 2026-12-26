@@ -10,15 +10,34 @@
  * plugin id is encoded so it holds no `:`; the name is everything after it.
  */
 
+import { createHash } from 'node:crypto';
 import {
   mcpServerKeyId,
   type McpServerKey,
   type McpServerRegistration,
 } from '@qwen-code/core';
+import type { ProjectMcpSource } from '../../../config/projectMcpServers.js';
 import { userMcpServerKey } from '../../../mcp/framework.js';
 
 const USER_PREFIX = 'user:';
 const PLUGIN_PREFIX = 'plugin:';
+
+export type { ProjectMcpSource } from '../../../config/projectMcpServers.js';
+
+export function projectMcpServerId(
+  source: ProjectMcpSource | 'plugin',
+  projectDirectory: string,
+  configKey: string,
+): string {
+  return createHash('sha256')
+    .update(`${source}\0${projectDirectory}\0${configKey}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function isProjectMcpServerId(serverId: string): boolean {
+  return /^[0-9a-f]{16}$/.test(serverId);
+}
 
 export type ParsedServerId =
   | { readonly kind: 'user'; readonly configKey: string }

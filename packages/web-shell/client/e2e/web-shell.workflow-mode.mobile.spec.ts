@@ -15,7 +15,7 @@ for (const { language, theme } of [
   { language: 'en', theme: 'light' },
   { language: 'zh-CN', theme: 'dark' },
 ]) {
-  test(`touch Workflow control keeps unavailable-on reversible at 390px ${language} ${theme} @smoke`, async ({
+  test(`touch Workflow control keeps unavailable-on reversible at 390px ${language} ${theme}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });

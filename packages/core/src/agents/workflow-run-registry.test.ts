@@ -2461,6 +2461,32 @@ describe('WorkflowRunRegistry', () => {
     },
   );
 
+  it('counts only background workflows for background-task summaries', () => {
+    const foreground = new WorkflowRunRegistry();
+    foreground.register(reg('wf_fg'));
+    expect(foreground.hasRunningEntries()).toBe(true);
+    expect(foreground.hasRunningBackgroundEntries()).toBe(false);
+    foreground.reserveStart('wf_fg_start', () => new AbortController());
+    expect(foreground.hasRunningBackgroundEntries()).toBe(false);
+
+    const r = new WorkflowRunRegistry();
+    r.register(reg('wf_bg', { isBackgrounded: true }));
+    r.register(reg('wf_paused', { isBackgrounded: true, status: 'paused' }));
+    expect(r.hasRunningBackgroundEntries()).toBe(true);
+    r.onDispatchStateChange('wf_bg', 'pausing');
+    expect(r.hasRunningBackgroundEntries()).toBe(true);
+    r.complete('wf_bg', null, 1_000);
+    expect(r.hasRunningBackgroundEntries()).toBe(false);
+
+    const starting = new WorkflowRunRegistry();
+    starting.reserveStart('wf_bg_start', () => new AbortController(), {
+      background: true,
+    });
+    expect(starting.hasRunningBackgroundEntries()).toBe(true);
+    starting.reserveStart('wf_fg_start', () => new AbortController());
+    expect(starting.listStartingBackgroundRunIds()).toEqual(['wf_bg_start']);
+  });
+
   // R12 (doudouOUC): a paused run has drained its dispatches and suspended its
   // watchdog; counting it would let a forgotten run block /clear and session
   // switching forever. Mirrors BackgroundTaskRegistry.hasRunningTasks(), and

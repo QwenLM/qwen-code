@@ -207,14 +207,25 @@ public final class SubmitHarnessTurn {
         }
 
         public Builder modelSelection(String modelId, long revision) {
+            return modelSelection(modelId, revision, null);
+        }
+
+        public Builder modelSelection(String modelId, long revision, String reasoningEffort) {
             if (modelId == null || modelId.isBlank()
                     || modelId.getBytes(StandardCharsets.UTF_8).length > 512
                     || modelId.chars().anyMatch(Character::isISOControl)
-                    || revision < 1 || revision > 9_007_199_254_740_991L) {
+                    || revision < 1 || revision > 9_007_199_254_740_991L
+                    || (reasoningEffort != null
+                            && !List.of("low", "medium", "high", "xhigh", "max").contains(reasoningEffort))) {
                 throw new IllegalArgumentException("Invalid Hosted model selection");
             }
-            modelSelection = Collections.unmodifiableMap(new LinkedHashMap<>(
-                    Map.of("modelId", modelId, "revision", revision)));
+            Map<String, Object> fields = new LinkedHashMap<>();
+            fields.put("modelId", modelId);
+            fields.put("revision", revision);
+            if (reasoningEffort != null) {
+                fields.put("reasoningEffort", reasoningEffort);
+            }
+            modelSelection = Collections.unmodifiableMap(fields);
             return this;
         }
 

@@ -89,7 +89,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/errors.js', async (importOriginal) => {
   };
 });
 
-vi.mock('./stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStdoutLine: vi.fn(),
   clearScreen: vi.fn(),

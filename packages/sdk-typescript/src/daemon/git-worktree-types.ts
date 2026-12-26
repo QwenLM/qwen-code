@@ -4,8 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonGitWorktreeArtifacts } from './worktree-artifacts-types.js';
+import type {
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
+} from './worktree-ownership-types.js';
+
+export type {
+  DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
+};
+
 /** One worktree of the workspace's repository. */
-export interface DaemonGitWorktree {
+export interface DaemonGitWorktree extends DaemonGitWorktreeArtifacts {
   /** Absolute path as git records it. */
   path: string;
   head: string;
@@ -19,8 +31,23 @@ export interface DaemonGitWorktree {
   prunable?: string;
   /** The main worktree, listed first and never removable. */
   isMain: boolean;
-  /** The selected workspace's own checkout. */
+  /**
+   * True when this worktree is itself a registered daemon workspace (or
+   * contains one) — never removable from the Worktrees tab.
+   */
   isWorkspace: boolean;
+  /**
+   * Registered workspace root that owns this worktree when known (matching
+   * registered workspace, managed worktree root owner, or primary session
+   * owner). Absent on older daemons or unmanaged external worktrees with no
+   * sessions.
+   */
+  ownerWorkspaceCwd?: string;
+  /**
+   * Authoritative server-side session summary aggregated across all registered
+   * sibling workspaces sharing this Git repository. Absent on older daemons.
+   */
+  sessionSummary?: DaemonGitWorktreeSessionSummary;
   /** Present for worktrees Qwen Code created under `.qwen/worktrees/`. */
   slug?: string;
 }
@@ -42,6 +69,7 @@ export interface DaemonGitWorktreeStatus {
   available: boolean;
   branch?: string | null;
   detached?: boolean;
+  hasHead?: boolean;
   staged?: number;
   unstaged?: number;
   untracked?: number;

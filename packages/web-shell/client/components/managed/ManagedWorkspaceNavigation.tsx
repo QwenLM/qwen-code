@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { LibraryBigIcon, SquarePenIcon } from 'lucide-react';
+import {
+  GitPullRequestIcon,
+  LibraryBigIcon,
+  SquarePenIcon,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -31,6 +36,7 @@ export function ManagedWorkspaceNavigation({
   onSelectSession,
   onWorkspacesChange,
   onOpenArtifactLibrary,
+  onOpenGitHubPrs,
   renderSessionActions,
 }: {
   provider: ManagedAgentProvider;
@@ -47,6 +53,11 @@ export function ManagedWorkspaceNavigation({
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGitHubPrs?: (
+    workspaceId: string,
+    workspaceLabel: string,
+    cwdRelative?: string,
+  ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -57,8 +68,17 @@ export function ManagedWorkspaceNavigation({
   const [supported, setSupported] = useState(false);
   const [artifactLibrary, setArtifactLibrary] = useState(false);
   const [error, setError] = useState<string>();
+  const [externalRevision, setExternalRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const busy = useRef(false);
+
+  useEffect(
+    () =>
+      subscribeManagedWorkspaceRefresh(provider.storageKey, () =>
+        setExternalRevision((current) => current + 1),
+      ),
+    [provider.storageKey],
+  );
 
   useEffect(() => {
     const abort = new AbortController();
@@ -92,7 +112,7 @@ export function ManagedWorkspaceNavigation({
       },
     );
     return () => abort.abort();
-  }, [binding, clientId, revision]);
+  }, [binding, clientId, revision, externalRevision]);
 
   useEffect(() => {
     onWorkspacesChange?.(supported ? workspaces : []);
@@ -194,9 +214,11 @@ export function ManagedWorkspaceNavigation({
               Boolean(provider.workspaceArtifacts) &&
               Boolean(provider.toolResults)
             }
+            cwdRelative={group.workspace?.defaultCwdRelative}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
+            onOpenGitHubPrs={provider.githubPrs ? onOpenGitHubPrs : undefined}
             renderSessionActions={renderSessionActions}
           />
         );
@@ -220,6 +242,7 @@ function ManagedWorkspaceGroup({
   storageKey,
   workspaceId,
   label,
+  cwdRelative,
   sessions,
   sessionId,
   active,
@@ -229,11 +252,13 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace,
   onSelectSession,
   onOpenArtifactLibrary,
+  onOpenGitHubPrs,
   renderSessionActions,
 }: {
   storageKey: string;
   workspaceId?: string;
   label: string;
+  cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
   active: boolean;
@@ -243,6 +268,11 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGitHubPrs?: (
+    workspaceId: string,
+    workspaceLabel: string,
+    cwdRelative?: string,
+  ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -261,10 +291,28 @@ function ManagedWorkspaceGroup({
       headerRowProps={{ className: 'group/managed-workspace' }}
       headerActions={
         workspaceId &&
-        (onSelectWorkspace || (onOpenArtifactLibrary && canOpenLibrary)) ? (
+        (onSelectWorkspace ||
+          onOpenGitHubPrs ||
+          (onOpenArtifactLibrary && canOpenLibrary)) ? (
           <div
             className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
+            data-workspace-actions=""
           >
+            {onOpenGitHubPrs && (
+              <button
+                type="button"
+                className={sidebarStyles.workspaceHeaderAction}
+                aria-label={`${t('githubPrs.title')}: ${label}`}
+                title={t('githubPrs.title')}
+                onClick={() => onOpenGitHubPrs(workspaceId, label, cwdRelative)}
+              >
+                <GitPullRequestIcon
+                  size={16}
+                  strokeWidth={1.2}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
             {onOpenArtifactLibrary && canOpenLibrary && (
               <button
                 type="button"

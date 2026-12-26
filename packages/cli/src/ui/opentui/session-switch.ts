@@ -151,7 +151,6 @@ export async function handleResumeSession(
       config.getLlmClient()?.commitTelemetrySwap?.();
       return;
     }
-    const customTitle = sessionService.getSessionTitle(sessionId);
 
     const recoveryPlan = buildSessionRecoveryPlan({
       sessionId,
@@ -198,7 +197,8 @@ export async function handleResumeSession(
     // 2. UI swap. The commit point is the UI-side session re-key: from here
     //    on a failure must not roll core back OR undo the telemetry replay.
     host.startNewSession(sessionId);
-    host.setSessionName(customTitle ?? null);
+    // Read after initialize(): a SessionStart hook may have renamed it.
+    host.setSessionName(sessionService.getSessionTitle(sessionId) ?? null);
     host.clearPendingState();
     host.clearItems();
     host.loadHistory(uiHistoryItems);
@@ -432,8 +432,11 @@ export async function handleBranchSession(
 
     await getInteractiveModSession(config)?.syncSession('resume');
 
-    // 9. Apply the persisted title to the session-name surface.
-    host.setSessionName(effectiveTitle);
+    // 9. Apply the persisted title to the session-name surface. A
+    //    SessionStart hook may have replaced the branch title.
+    host.setSessionName(
+      sessionService.getSessionTitle(newSessionId) ?? effectiveTitle,
+    );
 
     // 10. Announce (two info items, Claude-style).
     const titleInfo = name ? ` "${name}"` : '';

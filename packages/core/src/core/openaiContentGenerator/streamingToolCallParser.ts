@@ -9,6 +9,33 @@ import { createDebugLogger } from '../../utils/debugLogger.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 
 const debugLogger = createDebugLogger('STREAMING_TOOL_CALL_PARSER');
+// Matches Unicode whitespace (`\p{White_Space}`, including NEL U+0085) and
+// format controls (`\p{Cf}`, including ZWSP U+200B, ZWNJ U+200C, ZWJ U+200D,
+// WJ U+2060, BOM U+FEFF) that gateways may emit as keep-alive/padding deltas
+// before slot creation or outside JSON structures (depth === 0 && !inString).
+const WHITESPACE_LIKE_ONLY = /^[\p{White_Space}\p{Cf}]*$/u;
+
+function isCompleteJsonBuffer(buffer: string, depth: number): boolean {
+  if (depth !== 0 || !buffer.trim()) return false;
+  try {
+    JSON.parse(buffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function canRefreshToolName(
+  previousId: string | undefined,
+  incomingId: string | undefined,
+  currentBuffer: string,
+  currentDepth: number,
+): boolean {
+  if (!incomingId) return false;
+  return previousId
+    ? previousId !== incomingId
+    : !isCompleteJsonBuffer(currentBuffer, currentDepth);
+}
 
 /**
  * Type definition for the result of parsing a JSON chunk in tool calls
@@ -100,10 +127,16 @@ export class StreamingToolCallParser {
         error: new Error(`Invalid tool call index: ${index}`),
       };
     }
-    if (!id && !validName && !chunk.trim() && thoughtSignature === undefined) {
-      const depth = this.depths.get(index) ?? 0;
-      const inString = this.inStrings.get(index) ?? false;
-      if (!this.buffers.has(index) || (depth === 0 && !inString)) {
+    if (
+      !id &&
+      !validName &&
+      WHITESPACE_LIKE_ONLY.test(chunk) &&
+      thoughtSignature === undefined
+    ) {
+      const targetIndex = this.pendingIndexRemaps.get(index) ?? index;
+      const depth = this.depths.get(targetIndex) ?? 0;
+      const inString = this.inStrings.get(targetIndex) ?? false;
+      if (chunk.length === 0 || (depth === 0 && !inString)) {
         return { complete: false };
       }
     }
@@ -231,8 +264,16 @@ export class StreamingToolCallParser {
       meta.thoughtSignature = thoughtSignature;
     }
     if (chunk.length === 0 && (id || validName)) {
+      const previousId = meta.id;
       if (id) meta.id = id;
-      if (validName && !meta.name) meta.name = validName;
+      if (
+        validName &&
+        (!meta.name ||
+          (meta.name !== validName &&
+            canRefreshToolName(previousId, id, currentBuffer, currentDepth)))
+      ) {
+        meta.name = validName;
+      }
       if (!meta.name && meta.id) {
         this.namelessToolCallIndices.add(actualIndex);
       } else {
@@ -259,10 +300,14 @@ export class StreamingToolCallParser {
     }
 
     // Update metadata
-    const identityChanged = Boolean(id && meta.id && meta.id !== id);
+    const previousId = meta.id;
     if (id) meta.id = id;
     if (validName) {
-      if (!identityChanged && meta.name && meta.name !== validName) {
+      if (
+        meta.name &&
+        meta.name !== validName &&
+        !canRefreshToolName(previousId, id, currentBuffer, currentDepth)
+      ) {
         this.conflictingToolCallIdentity = true;
       } else {
         meta.name = validName;
@@ -358,6 +403,36 @@ export class StreamingToolCallParser {
 
   hasNamelessToolCall(): boolean {
     return this.namelessToolCallIndices.size > 0;
+  }
+
+  /**
+   * True when at least one named tool call precedes every nameless slot and no
+   * identity or index conflict occurred (such as a trailing nameless delta
+   * fragment emitted at a `finish_reason: "length"` truncation boundary).
+   */
+  hasOnlyTrailingNamelessToolCall(): boolean {
+    if (
+      this.namelessToolCallIndices.size === 0 ||
+      this.conflictingToolCallIdentity ||
+      this.invalidToolCallIndex
+    ) {
+      return false;
+    }
+    let maxNamedIndex = -1;
+    for (const [index, meta] of this.toolCallMeta.entries()) {
+      if (meta.name) {
+        maxNamedIndex = Math.max(maxNamedIndex, index);
+      }
+    }
+    if (maxNamedIndex < 0) {
+      return false;
+    }
+    for (const namelessIndex of this.namelessToolCallIndices) {
+      if (namelessIndex <= maxNamedIndex) {
+        return false;
+      }
+    }
+    return true;
   }
 
   hasConflictingToolCallIdentity(): boolean {

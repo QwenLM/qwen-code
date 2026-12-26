@@ -102,8 +102,8 @@ class JournalLockContractTest {
         transactions.execute(status -> raw.lockPublicationWriter(TENANT, "workspace", SESSION, "writer", 1, TOKEN,
                 true, false));
         assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
-                .map(StoreLockTrace.Event::sql)).anyMatch(sql -> sql.contains("runtime_placement"))
-                .noneMatch(sql -> sql.contains("output_publication"));
+                .map(StoreLockTrace.Event::sql)).anyMatch(sql -> sql.contains("guard_domain = 'placement'"))
+                .noneMatch(sql -> sql.contains("guard_domain = 'publication'"));
     }
 
     @ParameterizedTest
@@ -729,7 +729,7 @@ class JournalLockContractTest {
     }
 
     private long roots() {
-        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select tenant_id, session_id from ma_session ")
+        return trace.successful(TENANT, SESSION).stream().filter(event -> event.sql().startsWith("select is_publication_retention_registered from ma_session ")
                 || event.sql().contains("is_publication_retention_registered, retired_at from ma_session ")).count();
     }
 

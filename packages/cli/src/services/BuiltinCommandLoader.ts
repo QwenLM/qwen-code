@@ -9,6 +9,7 @@ import type { SlashCommand } from '../ui/commands/types.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { aboutCommand } from '../ui/commands/aboutCommand.js';
 import { advisorCommand } from '../ui/commands/advisor-command.js';
+import { artifactsCommand } from '../ui/commands/artifacts-command.js';
 import { tasksCommand } from '../ui/commands/tasksCommand.js';
 import { workflowsCommand } from '../ui/commands/workflowsCommand.js';
 import { agentsCommand } from '../ui/commands/agentsCommand.js';
@@ -115,10 +116,9 @@ export class BuiltinCommandLoader implements ICommandLoader {
       // same walk earlier, on the awaited startup path.
       if (
         !this.config?.getExecutionEnvironment?.() &&
-        !this.config?.getShellExecutionSandbox?.() &&
         this.config?.isInteractive?.() !== false
       ) {
-        resolvedIdeCommand = await ideCommand();
+        resolvedIdeCommand = await ideCommand(this.config ?? undefined);
       }
     } catch (error) {
       builtinDebugLogger.warn(
@@ -131,6 +131,7 @@ export class BuiltinCommandLoader implements ICommandLoader {
       aboutCommand,
       advisorCommand,
       agentsCommand,
+      artifactsCommand,
       tasksCommand,
       this.config?.isWorkflowsEnabled() ||
       this.config?.isWorkflowModeSupported?.()

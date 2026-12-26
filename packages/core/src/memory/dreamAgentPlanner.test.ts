@@ -417,4 +417,184 @@ describe('dreamAgentPlanner', () => {
       planManagedAutoMemoryDreamByAgent(config, projectRoot),
     ).rejects.toThrow('Dream agent cancelled before completion');
   });
+
+  it('aligns incremental delta instructions with priority compaction targets when both are present', () => {
+    const prompt = buildConsolidationTaskPrompt('/tmp/mem', '/tmp/chats', {
+      runtimeManagedOperations: true,
+      delta: {
+        changed: ['project/a.md'],
+        removed: [],
+        transcripts: ['sess.jsonl'],
+      },
+      compactionPlan: {
+        metrics: {
+          activeTopics: 2,
+          totalBodyChars: 3_000,
+          indexChars: 120,
+          omittedTopics: 0,
+          oversizedTopics: 1,
+          hardOversizedTopics: 1,
+        },
+        candidates: [
+          {
+            relativePath: 'project/verbose.md',
+            bodyChars: 2_800,
+            reasons: ['hard_oversized'],
+          },
+        ],
+        totalCandidates: 1,
+        deferredCandidateCount: 0,
+      },
+    });
+    expect(prompt).toContain('## Priority compaction targets (bounded batch)');
+    expect(prompt).toContain(
+      'Inspect the priority compaction targets above, changed topics, and directly related duplicates.',
+    );
+  });
+
+  it('denies direct writes to MEMORY.md in the dream agent permission boundary', async () => {
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      filesTouched: [],
+    } satisfies ForkedAgentResult);
+
+    await planManagedAutoMemoryDreamByAgent(config, projectRoot);
+    const params = vi.mocked(runForkedAgent).mock.calls[0]?.[0] as {
+      config: Config;
+    };
+    const pm = params.config.getPermissionManager?.() as PermissionManager;
+    const indexPath = path.join(getAutoMemoryRoot(projectRoot), 'MEMORY.md');
+
+    await expect(
+      pm.evaluate({ toolName: ToolNames.WRITE_FILE, filePath: indexPath }),
+    ).resolves.toBe('deny');
+    await expect(
+      pm.evaluate({ toolName: ToolNames.EDIT, filePath: indexPath }),
+    ).resolves.toBe('deny');
+  });
+
+  it('pre-scans a single clean topic file and skips blind shell/transcript exploration when no transcripts exist', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const topicPath = path.join(memoryRoot, 'project', 'stack.md');
+    await fs.mkdir(path.dirname(topicPath), { recursive: true });
+    await fs.writeFile(
+      topicPath,
+      [
+        '---',
+        'name: Stack',
+        'description: Uses pnpm workspace builds',
+        'type: project',
+        'category: project_introduction',
+        'keywords:',
+        '  - pnpm workspace',
+        '  - build setup',
+        'usage_scenarios:',
+        '  - Building packages in this repository',
+        '---',
+        'Build with corepack pnpm.',
+        '',
+      ].join('\n'),
+    );
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      filesTouched: [],
+    } satisfies ForkedAgentResult);
+
+    await planManagedAutoMemoryDreamByAgent(config, projectRoot);
+
+    const taskPrompt = vi.mocked(runForkedAgent).mock.calls[0]?.[0]
+      .taskPrompt as string;
+    expect(taskPrompt).toContain('Pre-scanned writable memory files');
+    expect(taskPrompt).toContain('`project/stack.md`');
+    expect(taskPrompt).toContain('Only 1 valid, concise writable file exists');
+    expect(taskPrompt).toContain('Turn budget: at most 8 turns.');
+    expect(taskPrompt).toContain('Skip transcript search');
+    expect(taskPrompt).not.toContain(
+      'List the memory directory to see what files exist',
+    );
+    expect(taskPrompt).not.toContain('grep -rn "<narrow term>"');
+    expect(taskPrompt).not.toContain(
+      'If `logs/` or `sessions/` subdirectories exist',
+    );
+  });
+
+  it('keeps transcript grep instructions and marks invalid files when transcripts and malformed topics exist', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    await fs.mkdir(path.join(memoryRoot, 'project'), { recursive: true });
+    await fs.writeFile(
+      path.join(memoryRoot, 'project', 'broken.md'),
+      'not valid frontmatter',
+    );
+    const transcriptDir = getTranscriptDir(projectRoot);
+    await fs.mkdir(transcriptDir, { recursive: true });
+    await fs.writeFile(path.join(transcriptDir, 'session-1.jsonl'), '{}\n');
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      filesTouched: [],
+    } satisfies ForkedAgentResult);
+
+    await planManagedAutoMemoryDreamByAgent(config, projectRoot);
+
+    const taskPrompt = vi.mocked(runForkedAgent).mock.calls[0]?.[0]
+      .taskPrompt as string;
+    expect(taskPrompt).toContain(
+      '`project/broken.md` (invalid or unparseable frontmatter)',
+    );
+    expect(taskPrompt).toContain('grep -rn "<narrow term>"');
+    expect(taskPrompt).not.toContain(
+      'Only 1 valid, concise writable file exists',
+    );
+  });
+
+  it('tells incremental delta runs with no transcripts to skip transcript search', () => {
+    const prompt = buildConsolidationTaskPrompt('/tmp/mem', '/tmp/chats', {
+      runtimeManagedOperations: true,
+      delta: {
+        changed: ['project/a.md'],
+        removed: [],
+        transcripts: [],
+      },
+    });
+    expect(prompt).toContain(
+      'No changed session transcripts in this run; skip transcript search.',
+    );
+    expect(prompt).not.toContain(
+      'Search narrowly only in the listed transcript files.',
+    );
+  });
+
+  it('flags a single legacy file missing category or usage_scenarios as metadata incomplete', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const topicPath = path.join(memoryRoot, 'project', 'legacy.md');
+    await fs.mkdir(path.dirname(topicPath), { recursive: true });
+    await fs.writeFile(
+      topicPath,
+      [
+        '---',
+        'name: Legacy',
+        'description: Missing category and usage_scenarios',
+        'type: project',
+        'keywords:',
+        '  - legacy topic',
+        '  - backfill needed',
+        '---',
+        'Needs structured frontmatter backfill.',
+        '',
+      ].join('\n'),
+    );
+    vi.mocked(runForkedAgent).mockResolvedValue({
+      status: 'completed',
+      filesTouched: [],
+    } satisfies ForkedAgentResult);
+
+    await planManagedAutoMemoryDreamByAgent(config, projectRoot);
+
+    const taskPrompt = vi.mocked(runForkedAgent).mock.calls[0]?.[0]
+      .taskPrompt as string;
+    expect(taskPrompt).toContain('`project/legacy.md`');
+    expect(taskPrompt).toContain('metadata incomplete');
+    expect(taskPrompt).not.toContain(
+      'Only 1 valid, concise writable file exists',
+    );
+  });
 });

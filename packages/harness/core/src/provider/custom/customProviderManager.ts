@@ -6,14 +6,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import stripJsonComments from 'strip-json-comments';
 import {
+  parseSettingsText,
   resolveEnvVarsInObject,
   toPlainJsonValue,
   type CustomProviderModelSetting,
   type CustomProviderSetting,
   type SettingsService,
 } from '@qwen-code/resource';
+import type { ProxyInstance } from '../../client/proxy/proxyInstance.js';
+import { customModelFromRuntime } from '../impl/customModelProviderFactory.js';
+import { resolveModelOutputTokens } from '../model/modelConfig.js';
 import { Storage } from '../../config/storage.js';
 import { parseCustomProviderSettings } from './parser.js';
 import { checkCustomProviderConnection } from './check.js';
@@ -54,6 +57,8 @@ export interface CustomModelProviderConfigInfo {
   protocol: CustomModelProviderProtocol;
   authType: 'bearer' | 'api-key' | 'google-api-key';
   defaultModelId: string;
+  /** Only included on authenticated full reads. Contains credentials. */
+  config?: CustomModelProviderConfigInput & CustomProviderSetting;
   models: Array<{
     id: string;
     displayName: string;
@@ -101,15 +106,71 @@ export interface CustomProviderModelEdit {
   model: CustomProviderModelSetting;
 }
 
+type UserProviderSettingsReadResult =
+  | { status: 'success'; providers: unknown }
+  | { status: 'read_failed' | 'parse_failed'; error: unknown };
+
 /**
  * user settings 里 `providers` 的控制面增删改查；只接受 providerId 形状的入参。
  * 不含任何账号或运行时准入判定，调用方负责在写入前自行过门。
  */
 export class CustomProviderManager {
-  constructor(private readonly settingsService: SettingsService) {}
+  constructor(
+    private readonly settingsService: SettingsService,
+    /** 借用宿主的代理实例，供上游校验和会话推理共用。 */
+    readonly proxyInstance?: ProxyInstance,
+  ) {}
 
-  list(requestId?: string): Promise<CustomModelProviderConfigInfo[]> {
-    return this.readProviders(requestId);
+  async listPortable(requestId?: string) {
+    let result;
+    try {
+      result = await this.readProviders(requestId, () => {
+        const settings = this.readUserProviderSettings(true);
+        if (settings.status !== 'success') throw settings.error;
+        if (settings.providers === undefined) return {};
+        if (!isRecord(settings.providers))
+          throw new SyntaxError('Invalid user settings');
+        return settings.providers;
+      });
+    } catch {
+      throw customModelProviderConfigError(
+        'invalid',
+        'Unable to read user settings',
+      );
+    }
+
+    const { stored, providers } = result;
+    return providers.map((provider) => ({
+      ...projectCustomProvider(provider),
+      config: {
+        ...(stored[provider.providerId] as CustomProviderSetting),
+        providerId: provider.providerId,
+      },
+    }));
+  }
+
+  async list(
+    requestId?: string,
+    { reportSettingsErrors = false }: { reportSettingsErrors?: boolean } = {},
+  ): Promise<CustomModelProviderConfigInfo[]> {
+    const { providers } = await this.readProviders(requestId, () => {
+      if (!reportSettingsErrors) return this.readUserProviders();
+      const settings = this.readUserProviderSettings(true);
+      if (settings.status !== 'success') {
+        if (settings.status === 'read_failed')
+          throw customModelProviderConfigError(
+            'userSettingsReadFailed',
+            'Unable to read user settings',
+            settings.error,
+          );
+        throw customModelProviderConfigError(
+          'userSettingsInvalid',
+          'Invalid user settings',
+        );
+      }
+      return isRecord(settings.providers) ? settings.providers : {};
+    });
+    return providers.map(projectCustomProvider);
   }
 
   /** 只返回本地配置摘要；列出配置不授予执行权限，实际推理仍经过权限校验。 */
@@ -122,31 +183,47 @@ export class CustomProviderManager {
         'invalid',
         'Cached provider listing requires uid',
       );
-    return this.readProviders(requestId);
+    return this.list(requestId);
   }
 
   async create(
     input: unknown,
     requestId?: string,
+    overwrite = false,
   ): Promise<{ providerId: string }> {
     const log = createConfigOperationLog('create', input, requestId);
     return log.run(async () => {
-      const parsed = parseCustomCreate(requireCustomProviderRecord(input));
+      const { providerId: id, ...setting } = requireCustomProviderRecord(input);
       log.context({ stage: 'validation' });
-      const setting = toCustomProviderSetting(parsed);
-      validateCustomProvider(parsed.providerId, setting);
+      const providerId = requireString(id, 'providerId');
+      const apiKey = requireApiKey(setting['apiKey']);
+      setting['apiKey'] = apiKey;
+      validateCustomProvider(providerId, setting);
       await this.mutateProviders((providers) => {
         log.context({ stage: 'lookup' });
-        if (Object.hasOwn(providers, parsed.providerId)) {
-          throw customModelProviderConfigError(
-            'alreadyExists',
-            'Custom Provider already exists',
-          );
+        if (Object.hasOwn(providers, providerId)) {
+          if (!overwrite) {
+            throw customModelProviderConfigError(
+              'alreadyExists',
+              'Custom Provider already exists',
+            );
+          }
+          // 已有校验处理 ${VAR}。只检查原文中的 $VAR，避免误判已解析的密钥和默认值。
+          for (const [, name] of apiKey.matchAll(/\$\{[^}]+\}|\$(\w+)/g)) {
+            if (name && typeof process.env[name] !== 'string') {
+              throw customModelProviderConfigError(
+                'invalid',
+                'apiKey must resolve from the environment',
+                undefined,
+                'apiKey',
+              );
+            }
+          }
         }
-        providers[parsed.providerId] = setting;
+        providers[providerId] = setting;
       }, log);
-      log.context({ provider_id: parsed.providerId });
-      return { providerId: parsed.providerId };
+      log.context({ provider_id: providerId });
+      return { providerId };
     });
   }
 
@@ -240,12 +317,11 @@ export class CustomProviderManager {
   ): Promise<void> {
     const log = createConfigOperationLog('check', input, requestId);
     return log.run(async () => {
-      const parsed = parseCustomCreate(requireCustomProviderRecord(input));
       log.context({ stage: 'validation' });
-      const provider = validateCustomProvider(
-        parsed.providerId,
-        toCustomProviderSetting(parsed),
-      );
+      const record = requireCustomProviderRecord(input);
+      const providerId = requireString(record['providerId'], 'providerId');
+      requireApiKey(record['apiKey']);
+      const provider = validateCustomProvider(providerId, record);
       signal?.throwIfAborted();
       if (process.env['QODER_BYOK_CHECK_ENABLED'] === '0') {
         log.context({ stage: 'upstream_check', skipped: true });
@@ -256,6 +332,7 @@ export class CustomProviderManager {
         provider,
         this.settingsService,
         signal,
+        this.proxyInstance,
       );
     }, signal);
   }
@@ -397,6 +474,11 @@ export class CustomProviderManager {
       let mutationError: unknown;
       source.mutate((latest) => {
         const current = latest['providers'];
+        if (current !== undefined && !isRecord(current))
+          throw customModelProviderConfigError(
+            'invalid',
+            'Invalid providers in user settings',
+          );
         const providers = isRecord(current)
           ? toPlainJsonValue<Record<string, unknown>>(current)
           : {};
@@ -425,27 +507,49 @@ export class CustomProviderManager {
   }
 
   private readUserProviders(): Record<string, unknown> {
+    const settings = this.readUserProviderSettings();
+    if (settings.status !== 'success') throw settings.error;
+    return isRecord(settings.providers) ? settings.providers : {};
+  }
+
+  private readUserProviderSettings(
+    strictRead = false,
+  ): UserProviderSettingsReadResult {
     const source = this.settingsService.peekUserSettingsSource(
       Storage.getGlobalSettingsPath(),
     );
     if (!source) throw new Error('User settings source is unavailable');
     source.invalidate();
-    const text = source.read();
-    const settings = requireRecord(
-      text === undefined ? {} : JSON.parse(stripJsonComments(text)),
-      'settings',
-    );
-    return isRecord(settings['providers']) ? settings['providers'] : {};
+    let text: string | undefined;
+    try {
+      // 直接读盘才能区分文件缺失和访问权限错误。
+      text = source.read(strictRead);
+    } catch (error) {
+      return { status: 'read_failed', error };
+    }
+    try {
+      return {
+        status: 'success',
+        providers:
+          text === undefined ? undefined : parseSettingsText(text)['providers'],
+      };
+    } catch {
+      // JSONC 异常可能带有原始配置中的凭据，只保留安全说明。
+      return {
+        status: 'parse_failed',
+        error: new SyntaxError('Invalid user settings'),
+      };
+    }
   }
 
   private async readProviders(
     requestId: string | undefined,
-  ): Promise<CustomModelProviderConfigInfo[]> {
+    readStored: () => Record<string, unknown>,
+  ) {
     const log = new CustomModelProviderConfigLog('list', requestId);
     return log.run(async () => {
-      log.context({ storage: 'settings.providers', stage: 'read' });
-      log.context({ stage: 'parse' });
-      const stored = this.readUserProviders();
+      log.context({ storage: 'settings.providers', stage: 'parse' });
+      const stored = readStored();
       for (const provider of Object.values(stored))
         addCredentialSecrets(log, provider);
       log.context({ stage: 'validation' });
@@ -454,7 +558,7 @@ export class CustomProviderManager {
         stage: 'list',
         custom_provider_count: providers.length,
       });
-      return providers;
+      return { stored, providers };
     });
   }
 }
@@ -477,7 +581,7 @@ function requireCustomProviderRecord(
 function projectCustomProviders(
   value: unknown,
   log: CustomModelProviderConfigLog,
-): CustomModelProviderConfigInfo[] {
+): readonly CustomProviderRuntime[] {
   const resolved = resolveEnvVarsInObject(value);
   const parsed = parseCustomProviderSettings(resolved);
   for (const issue of parsed.issues) {
@@ -488,7 +592,7 @@ function projectCustomProviders(
     });
   }
   log.context({ custom_provider_issue_count: parsed.issues.length });
-  return parsed.providers.map(projectCustomProvider);
+  return parsed.providers;
 }
 
 function projectCustomProvider(
@@ -509,7 +613,10 @@ function projectCustomProvider(
       vision: model.capabilities.vision,
       reasoning: supportsCustomProviderModelThinking(model.capabilities),
       maxInputTokens: model.contextWindow,
-      maxOutputTokens: model.maxOutputTokens,
+      maxOutputTokens: resolveModelOutputTokens(
+        customModelFromRuntime(provider, model),
+        undefined,
+      ),
       ...(model.capabilities.thinking.supportedEffortLevels.length > 0
         ? {
             reasoningEfforts: [
@@ -526,25 +633,6 @@ function protocolFromAdapter(adapter: string): CustomModelProviderProtocol {
   if (adapter === 'anthropic-compatible') return 'anthropic';
   if (adapter === 'gemini') return 'gemini';
   return 'openai';
-}
-
-function toCustomProviderSetting(
-  input: CustomModelProviderConfigInput,
-): CustomProviderSetting {
-  return {
-    baseUrl: input.baseUrl,
-    apiKey: input.apiKey,
-    ...(input.type !== undefined ? { type: input.type } : {}),
-    ...(input.protocol !== undefined ? { protocol: input.protocol } : {}),
-    ...(input.authType !== undefined ? { authType: input.authType } : {}),
-    ...(input.displayName !== undefined
-      ? { displayName: input.displayName }
-      : {}),
-    ...(input.model !== undefined ? { model: input.model } : {}),
-    ...(input.models !== undefined
-      ? { models: structuredClone(input.models) }
-      : {}),
-  };
 }
 
 function patchCustomProviderSetting(
@@ -621,17 +709,6 @@ function requireSingleModelSetting(
   return own as unknown as CustomProviderSetting;
 }
 
-function parseCustomCreate(
-  record: Record<string, unknown>,
-): CustomModelProviderConfigInput {
-  return {
-    providerId: requireString(record['providerId'], 'providerId'),
-    baseUrl: requireString(record['baseUrl'], 'baseUrl'),
-    apiKey: requireApiKey(record['apiKey']),
-    ...readOptionalCustomProviderFields(record),
-  };
-}
-
 function parseCustomUpdate(
   record: Record<string, unknown>,
 ): UpdateCustomModelProviderConfigInput {
@@ -700,6 +777,13 @@ function parseCustomProviderModels(
     const model = requireRecord(item, `models[${index}]`);
     return {
       model: requireString(model['model'], `models[${index}].model`),
+      ...(model['maxTokensField'] !== undefined && {
+        maxTokensField: requireEnum(
+          model['maxTokensField'],
+          ['max_tokens', 'max_completion_tokens'] as const,
+          'maxTokensField',
+        ),
+      }),
       ...(model['displayName'] !== undefined
         ? {
             displayName: requireString(

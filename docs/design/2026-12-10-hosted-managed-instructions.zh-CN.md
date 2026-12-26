@@ -5,6 +5,7 @@
 - **日期：** 2026-12-10
 - **状态：** 提议中
 - **取代：** [Hosted Workspace 项目上下文](2026-10-01-hosted-workspace-context.zh-CN.md)（#13168）中的 Runtime 读取，并回答该设计关于持久化 pin 的未决问题
+- **扩展于：** [Hosted Session 的层级 Workspace 指令](2026-12-23-hosted-hierarchical-instructions.zh-CN.md)，提议按工作目录支持嵌套的 `QWEN.md` 和 `AGENTS.md`
 - **相关：** [Hosted Harness 私有协议](2026-09-21-hosted-harness-private-protocol.zh-CN.md)、[Managed Workspace 绑定契约](2026-09-25-managed-workspace-binding-contract.zh-CN.md)、[External Hosted Workspace](2026-10-25-external-hosted-workspace.zh-CN.md)
 
 ## 1. 问题陈述
@@ -63,7 +64,8 @@ shell 命令修改指令文件不会被察觉。
 非目标：
 
 - 跟随仓库内文件的实时修改。这是有意的语义变更，见 §4。
-- 按工作目录区分的指令、层级发现、`@import`、rules 目录。
+- 按工作目录区分的指令、层级发现、`@import`、rules 目录。按目录的层级文件已在
+  [层级 Workspace 指令](2026-12-23-hosted-hierarchical-instructions.zh-CN.md)中提议。
 - 编辑指令的 Web Shell UI。这是后续工作。
 - 上传用户本机的 `~/.qwen/QWEN.md`。这是客户端的后续工作。
 

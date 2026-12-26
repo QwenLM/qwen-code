@@ -29,12 +29,18 @@ export interface DaemonStatusReportOptions extends DaemonResourceOptions {
    * and merges incremental buckets into a local 180-bucket ring buffer.
    */
   incrementalMetrics?: boolean;
+  /**
+   * Target workspace id/path for `detail: 'full'` diagnostics. Changing it
+   * reloads; omit to read the primary workspace without a `workspace` query.
+   */
+  workspaceId?: string;
 }
 
 export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
   const {
     detail = 'summary',
     incrementalMetrics = false,
+    workspaceId,
     ...resourceOptions
   } = options;
   const workspaceActions = useDaemonWorkspaceActions();
@@ -60,6 +66,11 @@ export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
       supportsIncrementalRef.current;
     if (!useIncremental) {
       resetDaemonMetricsSeriesBuffer(bufferRef.current);
+      if (detail === 'full' && workspaceId) {
+        return await workspaceActions.loadDaemonStatus('full', {
+          workspace: workspaceId,
+        });
+      }
       return await workspaceActions.loadDaemonStatus(detail);
     }
     const seq = ++loadSeqRef.current;
@@ -67,7 +78,7 @@ export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
     const sentIncremental = metricsSince !== undefined;
     const response = sentIncremental
       ? await workspaceActions.loadDaemonStatus('summary', { metricsSince })
-      : await workspaceActions.loadDaemonStatus('summary');
+      : await workspaceActions.loadDaemonStatus('summary', { metricsSince: 0 });
     if (seq !== loadSeqRef.current) {
       return response;
     }
@@ -77,7 +88,9 @@ export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
       sentIncremental,
     );
     if (applied.needsFullResync) {
-      const fullResponse = await workspaceActions.loadDaemonStatus('summary');
+      const fullResponse = await workspaceActions.loadDaemonStatus('summary', {
+        metricsSince: 0,
+      });
       if (seq !== loadSeqRef.current) {
         return fullResponse;
       }
@@ -88,7 +101,7 @@ export function useDaemonStatusReport(options: DaemonStatusReportOptions = {}) {
       ).report;
     }
     return applied.report;
-  }, [workspaceActions, detail, incrementalMetrics]);
+  }, [workspaceActions, detail, incrementalMetrics, workspaceId]);
 
   const result = useDaemonResource(load, resourceOptions);
   return {

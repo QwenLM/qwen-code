@@ -100,6 +100,10 @@ for (const width of [1280, 390]) {
           json: { error: { code: 'session_context_busy' } },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       return route.fulfill({
         status: 500,
         json: { error: `Unexpected request: ${path}` },
@@ -120,7 +124,7 @@ for (const width of [1280, 390]) {
       .getByRole('button', { name: 'Compress context', exact: true })
       .click();
     await expect(
-      page.getByText('Compressing…', { exact: true }).first(),
+      page.getByText(/Compressing context… \d+s/).first(),
     ).toBeVisible();
     await expect(editor).toHaveAttribute('contenteditable', 'false');
     expect(submissions).toHaveLength(1);

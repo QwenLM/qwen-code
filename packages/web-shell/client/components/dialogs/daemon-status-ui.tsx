@@ -152,15 +152,18 @@ export function Card({
   title,
   help,
   className,
+  dataSection,
   children,
 }: {
   title: string;
   help?: string;
   className?: string;
+  dataSection?: string;
   children: ReactNode;
 }) {
   return (
     <section
+      data-daemon-section={dataSection}
       className={className ? `${styles.card} ${className}` : styles.card}
     >
       {/* Keep the ⓘ a SIBLING of the heading, not a child: the accessible-name

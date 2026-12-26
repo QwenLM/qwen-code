@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { Session } from '../Session.js';
@@ -20,7 +22,12 @@ import * as core from '@qwen-code/qwen-code-core';
 
 import { SettingScope } from '../../../config/settings.js';
 import * as settingsModule from '../../../config/settings.js';
-import type { AgentSideConnection } from '@agentclientprotocol/sdk';
+import type {
+  AgentSideConnection,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  SessionNotification,
+} from '@agentclientprotocol/sdk';
 
 import type { LoadedSettings } from '../../../config/settings.js';
 import * as nonInteractiveCliCommands from '../../../nonInteractiveCliCommands.js';
@@ -53,8 +60,6 @@ const agentTelemetry = vi.hoisted(() => ({
     writeToSpan: ReturnType<typeof vi.fn>;
   }>,
 }));
-const TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD =
-  'craft/claimTodoStopGuardContinuation';
 // Records every LoopTickResolver construction's deps so a test can assert what
 // Session computed (e.g. the home confinement root) without a private-field peek.
 const loopTickResolverDepsSpy = vi.hoisted(() => vi.fn());
@@ -184,16 +189,19 @@ vi.mock('../../../nonInteractiveCliCommands.js', () => ({
   handleSlashCommand: vi.fn(),
 }));
 
-vi.mock('../../../services/voice-transcriber.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../../services/voice-transcriber.js')
-    >();
-  return {
-    ...actual,
-    transcribeVoiceAudio: transcribeVoiceAudioSpy,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/services/voice-transcriber.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/services/voice-transcriber.js')
+      >();
+    return {
+      ...actual,
+      transcribeVoiceAudio: transcribeVoiceAudioSpy,
+    };
+  },
+);
 
 function chatRecord(overrides: Record<string, unknown>): ChatRecord {
   return {
@@ -354,23 +362,39 @@ function createFailingStream(message: string, beforeThrow?: () => void) {
   })();
 }
 
-function expectCompressBeforeSend(
-  compressMock: ReturnType<typeof vi.fn>,
-  sendMock: ReturnType<typeof vi.fn>,
-  callIndex: number,
-) {
-  expect(compressMock.mock.invocationCallOrder.length).toBeGreaterThan(
-    callIndex,
-  );
-  expect(sendMock.mock.invocationCallOrder.length).toBeGreaterThan(callIndex);
-  expect(compressMock.mock.invocationCallOrder[callIndex]).toBeLessThan(
-    sendMock.mock.invocationCallOrder[callIndex],
-  );
-}
-
 let mockChat: LlmChat;
 let mockConfig: Config;
-let mockClient: AgentSideConnection;
+type SessionTestClient = AgentSideConnection & {
+  requestPermission(params: RequestPermissionRequest): Promise<
+    RequestPermissionResponse & {
+      answers?: Record<string, string>;
+    }
+  >;
+  sessionUpdate(
+    params: SessionNotification & {
+      update: {
+        _meta?: {
+          availableSkills?: string[];
+          availableSkillDetails?: Array<{ name: string }>;
+          backgroundTask?: {
+            kind?: string;
+            status?: string;
+            taskId?: string;
+            turnId?: string;
+            turnComplete?: boolean;
+          };
+          backgroundTurn?: { kind: string; label?: string };
+          goalState?: { activity: string };
+          source?: string;
+          provenance?: string;
+          subagentProgress?: boolean;
+          toolLifecycle?: unknown;
+        };
+      };
+    },
+  ): Promise<void>;
+};
+let mockClient: SessionTestClient;
 let mockSettings: LoadedSettings;
 let session: Session;
 let currentModel: string;
@@ -409,6 +433,7 @@ let mockChatRecordingService: {
   getRewindTurnIndex: ReturnType<typeof vi.fn>;
   getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
   rewindRecording: ReturnType<typeof vi.fn>;
+  setSummaryCountChangedCallback: ReturnType<typeof vi.fn>;
   setTitleRecordedCallback: ReturnType<typeof vi.fn>;
   setLastUserPromptRecordedCallback: ReturnType<typeof vi.fn>;
   getBranchCheckpointCursor: ReturnType<typeof vi.fn>;
@@ -463,6 +488,7 @@ let mockMemoryManager: {
   restoreMemoryBodiesPresentInHistory: ReturnType<typeof vi.fn>;
 };
 let mockBackgroundTaskRegistry: {
+  onInlineApproval: ReturnType<typeof vi.fn>;
   abortAll: ReturnType<typeof vi.fn>;
   setNotificationCallback: ReturnType<typeof vi.fn>;
   setStatusChangeCallback: ReturnType<typeof vi.fn>;
@@ -500,12 +526,15 @@ let mockToolRegistry: {
   unrevealDeferredTool: ReturnType<typeof vi.fn>;
   warmAll: ReturnType<typeof vi.fn>;
   getFunctionDeclarationsFiltered: ReturnType<typeof vi.fn>;
+  getPermissionAliases?: ReturnType<typeof vi.fn>;
+  getMcpToolIdentity?: ReturnType<typeof vi.fn>;
   // Unset by default so the bridge gate stays off; tests that exercise it
   // assign a review lookup.
   getReviewedDeclaration?: ReturnType<typeof vi.fn>;
 };
 let mockWorkflowRunRegistry: {
   hasRunningEntries: ReturnType<typeof vi.fn>;
+  hasRunningBackgroundEntries: ReturnType<typeof vi.fn>;
   setCompletionCallback: ReturnType<typeof vi.fn>;
   setStatusChangeCallback: ReturnType<typeof vi.fn>;
   setSnapshotPersistedCallback: ReturnType<typeof vi.fn>;
@@ -554,7 +583,16 @@ function mockConfirmingTool(
         title: name,
         questions:
           type === 'ask_user_question'
-            ? [{ header: 'Continue?', question: 'Continue?' }]
+            ? [
+                {
+                  header: 'Continue?',
+                  question: 'Continue?',
+                  options: [
+                    { label: 'Yes', description: 'Continue' },
+                    { label: 'No', description: 'Stop' },
+                  ],
+                },
+              ]
             : undefined,
         onConfirm,
       }),
@@ -756,12 +794,39 @@ function enableSessionWorkflowRevisionContext(): void {
 }
 
 /**
- * Runs this case on ACP's legacy loop: it still depends on that loop, and
- * moves onto the shared loop or is deleted with the legacy code.
+ * Answers hook requests with raw hook outputs by event name, as the hook
+ * runner does, and lists the inputs each event was fired with. An output
+ * given as a function is computed from the event's input when it fires.
  */
-function pinLegacyLoop(): void {
-  mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
+function hookBus(
+  outputs: Record<string, object | ((input: unknown) => object)> = {},
+) {
+  const request = vi.fn(async (req: core.HookExecutionRequest) => {
+    const output = outputs[req.eventName];
+    return {
+      success: true,
+      output: (typeof output === 'function' ? output(req.input) : output) ?? {},
+    };
+  });
+  mockConfig.getMessageBus = vi.fn().mockReturnValue({ request });
+  const calls = (eventName: string) =>
+    request.mock.calls
+      .map(([req], index) => ({
+        input: req.input,
+        order: request.mock.invocationCallOrder[index],
+        eventName: req.eventName,
+      }))
+      .filter((call) => call.eventName === eventName);
+  return {
+    inputs: (eventName: string) => calls(eventName).map((call) => call.input),
+    order: (eventName: string) => calls(eventName)[0]?.order,
+  };
 }
+
+/** A PermissionRequest hook output that allows the call. */
+const allowOutput = (decision: object = {}) => ({
+  hookSpecificOutput: { decision: { behavior: 'allow', ...decision } },
+});
 
 /**
  * Has the mocked chat count a user-content push for each send, as LlmChat
@@ -842,7 +907,6 @@ export {
   deleteWorkflowSnapshotSpy,
   listWorkflowSnapshotsSpy,
   agentTelemetry,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   loopTickResolverDepsSpy,
   structuredErrorCauses,
   runAcpToolBatchSpy,
@@ -855,7 +919,6 @@ export {
   createPreparationResponse,
   createOpenStream,
   createFailingStream,
-  expectCompressBeforeSend,
   mockChat,
   mockConfig,
   mockClient,
@@ -890,12 +953,13 @@ export {
   channelWorkflowOrigin,
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
-  pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
   sharedLlmClient,
   routeClientMemoryToMocks,
   compressInSend,
+  hookBus,
+  allowOutput,
 };
 
 // Module state is isolated per test file; each case still creates a fresh Session.
@@ -984,6 +1048,7 @@ export function setupSessionTests() {
       ),
       getGenerationConfig: vi.fn(),
       getLastPromptTokenCount: vi.fn(),
+      peekNextPromptTokenCount: vi.fn().mockReturnValue(0),
       getLastRequestMaxOutputTokens: vi.fn(),
       getUserContentPushCount: vi.fn(),
       maybeIncludeSchemaDepthContext: vi.fn(),
@@ -1048,6 +1113,7 @@ export function setupSessionTests() {
     };
     mockBackgroundTaskRegistry = {
       abortAll: vi.fn(),
+      onInlineApproval: vi.fn().mockReturnValue(vi.fn()),
       setNotificationCallback: vi.fn(),
       setStatusChangeCallback: vi.fn(),
       clearStatusChangeCallback: vi.fn(),
@@ -1092,6 +1158,7 @@ export function setupSessionTests() {
     };
     mockWorkflowRunRegistry = {
       hasRunningEntries: vi.fn().mockReturnValue(false),
+      hasRunningBackgroundEntries: vi.fn().mockReturnValue(false),
       setCompletionCallback: vi.fn(),
       setStatusChangeCallback: vi.fn(),
       setSnapshotPersistedCallback: vi.fn(),
@@ -1141,6 +1208,7 @@ export function setupSessionTests() {
       ),
       getRewindDaemonPromptId: vi.fn(),
       rewindRecording: vi.fn(),
+      setSummaryCountChangedCallback: vi.fn(),
       setTitleRecordedCallback: vi.fn(),
       setLastUserPromptRecordedCallback: vi.fn(),
       getBranchCheckpointCursor: vi.fn().mockReturnValue({
@@ -1306,6 +1374,9 @@ export function setupSessionTests() {
       getAllConfiguredModels: vi.fn().mockReturnValue([]),
       reloadModelProvidersConfig: vi.fn(),
       setImageModel: vi.fn(),
+      setFastModel: vi.fn(),
+      setCompactionModel: vi.fn(),
+      setVisionModel: vi.fn(),
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getStopHookBlockingCap: vi.fn().mockReturnValue(8),
@@ -1356,9 +1427,6 @@ export function setupSessionTests() {
       // Threaded into resolveDeferredToolCall so the ACP bridge applies the
       // same depth-gated AgentTool re-admission as the terminal scheduler.
       getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-      // Keep the production loop defaults when teardown restores mocks.
-      isUnifiedAgentLoopEnabled: vi.fn(() => true),
-      isEventBusAgentLoopEnabled: vi.fn(() => true),
       // Read by the real LlmClient; each reads as an unset setting.
       applyReasoningOverrides: vi.fn(),
       getAdvisorModel: vi.fn(),
@@ -1386,6 +1454,7 @@ export function setupSessionTests() {
       getOutputStyle: vi.fn(),
       getProjectMemoryOwner: vi.fn(),
       getSdkMode: vi.fn(),
+      getSessionExecutionEngine: vi.fn(),
       getShellExecutionSandbox: vi.fn(),
       getSkillManager: vi.fn(),
       getSkipNextSpeakerCheck: vi.fn(),
@@ -1413,21 +1482,29 @@ export function setupSessionTests() {
       requestPermission: vi.fn().mockResolvedValue({
         outcome: { outcome: 'selected', optionId: 'proceed_once' },
       }),
-      extMethod: vi
-        .fn()
-        .mockImplementation(async (method: string) =>
-          method === TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD
-            ? { claimed: true, hasQueuedPrompt: false }
-            : { messages: [], hasQueuedPrompt: false },
-        ),
+      unstable_createElicitation: vi.fn().mockResolvedValue({
+        action: 'decline',
+      }),
+      extMethod: vi.fn().mockImplementation(async () => ({
+        messages: [],
+      })),
       extNotification: vi.fn().mockResolvedValue(undefined),
-    } as unknown as AgentSideConnection;
+    } as unknown as SessionTestClient;
 
+    const settingsSuffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     mockSettings = {
       merged: {},
       isTrusted: false,
-      user: { settings: {}, originalSettings: {} },
-      workspace: { settings: {}, originalSettings: {} },
+      user: {
+        path: join(tmpdir(), `qwen-user-settings-${settingsSuffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
+      workspace: {
+        path: join(tmpdir(), `qwen-workspace-settings-${settingsSuffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
       recomputeMerged: vi.fn(),
       forScope: vi.fn((scope: SettingScope) =>
         scope === SettingScope.Workspace
@@ -1450,6 +1527,14 @@ export function setupSessionTests() {
       mockConfig,
       mockClient,
       mockSettings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { _meta: { 'qwen.structuredQuestions': true } },
     );
   });
 
@@ -1467,7 +1552,7 @@ export function setupSessionTests() {
     session = undefined as unknown as Session;
     mockChat = undefined as unknown as LlmChat;
     mockConfig = undefined as unknown as Config;
-    mockClient = undefined as unknown as AgentSideConnection;
+    mockClient = undefined as unknown as SessionTestClient;
     mockSettings = undefined as unknown as LoadedSettings;
     mockLlmClient = undefined as unknown as typeof mockLlmClient;
     currentLlmClient = undefined;

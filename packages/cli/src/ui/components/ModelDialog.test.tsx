@@ -174,6 +174,36 @@ describe('<ModelDialog />', () => {
     cleanup();
   });
 
+  it.each(['org/jk2', 'NDIG', 'OPENAI'])(
+    'filters by %s and resets on Esc',
+    (query) => {
+      const models = [
+        { id: 'alpha', label: 'First', authType: AuthType.USE_ANTHROPIC },
+        { id: 'org/jk2', label: 'Indigo', authType: AuthType.USE_OPENAI },
+      ];
+      const config = {
+        getAuthType: () => AuthType.USE_OPENAI,
+        getAllConfiguredModels: () => models,
+      };
+      const { props } = renderComponent({}, config);
+      const key = { ctrl: false, meta: false, shift: false, paste: false };
+      const press = (name: string, sequence = name) =>
+        act(() => {
+          const handle = mockedUseKeypress.mock.calls.at(-1)![0];
+          handle({ name, sequence, ...key });
+        });
+      const list = () => mockedSelect.mock.calls.at(-1)![0];
+      for (const char of '/' + query) press(char);
+      expect(list().items).toHaveLength(1);
+      expect(list().items[0].value).toBe('openai::org/jk2');
+      press('x');
+      expect(list().items).toHaveLength(0);
+      press('escape', '');
+      expect(list().items).toHaveLength(2);
+      expect(props.onClose).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders the title', () => {
     const { getByText } = renderComponent();
     expect(getByText('Select Model')).toBeDefined();

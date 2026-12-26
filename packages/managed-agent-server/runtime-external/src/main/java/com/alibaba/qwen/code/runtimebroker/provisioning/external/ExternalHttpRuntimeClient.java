@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
@@ -16,7 +17,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 
 /** Bounded JSON POST client for the external provider contract. */
-public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
+public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient, AutoCloseable {
     static final String PROVISION_PATH = "provision";
     static final String OBSERVE_PATH = "observe";
     static final String REATTACH_PATH = "reattach";
@@ -25,14 +26,21 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
     private final URI base;
     private final String token;
     private final HttpClient client;
+    private final boolean ownsClient;
     private final Duration timeout;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public ExternalHttpRuntimeClient(URI base, String token, Duration timeout) {
         this(base, token, HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(5)).build(), timeout);
+                .connectTimeout(Duration.ofSeconds(5)).build(), timeout, true);
     }
 
     ExternalHttpRuntimeClient(URI base, String token, HttpClient client, Duration timeout) {
+        this(base, token, client, timeout, false);
+    }
+
+    private ExternalHttpRuntimeClient(URI base, String token, HttpClient client, Duration timeout,
+            boolean ownsClient) {
         if (base == null || (!"http".equals(base.getScheme()) && !"https".equals(base.getScheme()))
                 || base.getHost() == null || base.getUserInfo() != null || base.getQuery() != null
                 || base.getFragment() != null) {
@@ -50,7 +58,21 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
         this.base = base.resolve(path.endsWith("/") ? path : path + "/");
         this.token = token;
         this.client = client;
+        this.ownsClient = ownsClient;
         this.timeout = timeout;
+    }
+
+    @Override
+    public void close() {
+        if (ownsClient) {
+            client.close();
+        }
+    }
+
+    /** Spans each provider exchange; the provider is a third party, so no trace context is sent to it. */
+    public ExternalHttpRuntimeClient withTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+        return this;
     }
 
     @Override
@@ -84,10 +106,16 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
         } catch (RuntimeException error) {
             return CompletableFuture.failedFuture(failure(400, false));
         }
+        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.runtime.provider_call")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("http.request.method", "POST")
+                .attribute("http.route", path)
+                .startDetached();
         var exchange = client.sendAsync(request,
                 ignored -> new HttpRuntimeTransport.BoundedBodySubscriber(RESPONSE_LIMIT));
         var result = exchange.thenApply(response -> {
             int status = response.statusCode();
+            span.setAttribute("http.response.status_code", (long) status);
             if (status != 200) {
                 // Only 408/429/5xx are retryable; every other non-200 (3xx, 4xx) is a permanent answer.
                 throw failure(status, status == 408 || status == 429 || status >= 500);
@@ -100,11 +128,12 @@ public final class ExternalHttpRuntimeClient implements ExternalRuntimeClient {
             } catch (RuntimeException error) {
                 throw failure(502, false);
             }
-        }).orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS);
-        result.whenComplete((ignored, error) -> {
+        }).orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((ignored, error) -> {
             if (error != null) {
                 exchange.cancel(true);
+                span.recordSafeError(error);
             }
+            span.end();
         });
         return result.exceptionallyCompose(error -> {
             Throwable cause = error;

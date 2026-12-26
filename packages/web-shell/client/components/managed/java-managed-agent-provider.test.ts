@@ -523,6 +523,41 @@ describe('createJavaManagedAgentProvider', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ sessionId: 'session-a' });
   });
 
+  it('reads the selected Session Hooks via the public catalog with authentication and cancellation', async () => {
+    const catalog = {
+      object: 'agent.hook_catalog',
+      session_id: 'session/a',
+      catalogs: [],
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(catalog))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example/managed',
+      fetch: fetchImpl,
+      getHeaders: () => ({ authorization: 'Bearer scoped' }),
+    });
+    const signal = new AbortController().signal;
+    expect(
+      await provider.hooks!.list('session/a', { clientId: 'client', signal }),
+    ).toEqual(catalog);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(
+      'https://product.example/managed/v1/agents/sessions/session%2Fa/hook-catalog',
+    );
+    expect(init?.method).toBe('GET');
+    expect(init?.body).toBeUndefined();
+    expect(init?.signal).toBe(signal);
+    expect(init?.credentials).toBe('include');
+    expect(new Headers(init?.headers).get('authorization')).toBe(
+      'Bearer scoped',
+    );
+    await expect(
+      provider.hooks!.list('session/a', { clientId: 'client', signal }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
   it('preserves Workspace registration keys and validates directory and operation identities', async () => {
     const operation = {
       operationId: 'registration-a',
@@ -723,7 +758,10 @@ describe('createJavaManagedAgentProvider', () => {
 
   it('round-trips Auto and Session rules through the existing approval contract', async () => {
     const permissionRules = {
-      allow: ['Read'],
+      allow: Array.from(
+        { length: 35 },
+        (_, i) => `Bash(example-cli read ${i + 1})`,
+      ),
       ask: ['Bash(git push*)'],
       deny: ['Bash(rm *)'],
     };
@@ -1613,12 +1651,17 @@ describe('createJavaManagedAgentProvider', () => {
     },
   );
 
-  it('maps the session list page, sends cursor and limit, and passes through nextCursor', async () => {
+  it.each([
+    { pendingApproval: true, pendingQuestion: false },
+    { pendingApproval: false, pendingQuestion: true },
+    { pendingApproval: undefined, pendingQuestion: undefined },
+  ])('maps list pagination and attention %o in one request', async (flags) => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({
         data: [
           {
             sessionId: 'list-1',
+            ...flags,
             status: 'ACTIVE',
             createdAt: 1,
             updatedAt: 2,
@@ -1641,9 +1684,11 @@ describe('createJavaManagedAgentProvider', () => {
     });
 
     expect(page.nextCursor).toBe('cursor-2');
+    expect(fetchImpl).toHaveBeenCalledOnce();
     expect(page.sessions).toHaveLength(1);
     expect(page.sessions[0]).toEqual(
       expect.objectContaining({
+        ...flags,
         sessionId: 'list-1',
         capabilities: expect.objectContaining({ canSend: true }),
       }),
@@ -2197,7 +2242,11 @@ describe('createJavaManagedAgentProvider', () => {
       expect.objectContaining({
         id: 2,
         type: 'assistant_delta',
-        data: { itemId: 'output-1', text: 'world' },
+        data: {
+          itemId: 'output-1',
+          contentPartId: 'output-part-1',
+          text: 'world',
+        },
         assembledFromItem: true,
       }),
       expect.objectContaining({ id: 4, type: 'completed' }),

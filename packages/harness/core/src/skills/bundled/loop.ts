@@ -24,6 +24,7 @@ import {
   TASK_LIST_TOOL_NAME,
 } from '../../tools/definitions/base-declarations.js';
 import type { BundledSkillRegistrar } from './index.js';
+import { monitorDeadlineLimitMs } from '../../services/monitor-timeout.js';
 import { hasLoopMd } from './loop-md.js';
 import { markCronCreateOrigin } from '../../cron/cron-create-origin.js';
 import { CONFIG_DIR } from '../../utils/paths.js';
@@ -291,7 +292,9 @@ Supported suffixes: \`s\` (seconds, rounded up to nearest minute, min 1), \`m\` 
 // Dynamic-pacing prompt (ScheduleWakeup flow)
 // ---------------------------------------------------------------------------
 
-function buildDynamicPrompt(prompt: string, _hasLoopMdFile: boolean, maxTurns?: number, maxCredits?: number): string {
+const watchRenewalGuidance = 'Keep the task ID from the start result. On later iterations, use its deadline and the expiry or closure notification to decide whether to re-arm. Start a replacement only if the watch ended and the task still needs events.';
+
+function buildDynamicPrompt(prompt: string, timeoutMs: number, maxTurns?: number, maxCredits?: number): string {
   // No sentinel injection when user provides their own prompt.
   // loop.md sentinel is only used in buildLoopMdPrompt() (no-args case).
   return `# /loop — dynamic-pacing mode
@@ -307,14 +310,14 @@ ${prompt}
 Decide what makes the next iteration worth running — a passage of time, or an observable event.
 
 1. **Run the task now**, following the instructions above.
-2. **If the next run is gated on an event** (CI finishing, a log line matching, a file changing, a PR comment) and no ${MONITOR_TOOL_NAME} is already running for it: arm one now with \`persistent: true\`. Its events arrive as \`<task-notification>\` messages and wake this loop immediately — you do not wait for the ${SCHEDULE_WAKEUP_TOOL_NAME} deadline. Arm once; on later iterations call ${TASK_LIST_TOOL_NAME} first and skip this step if a monitor is already running.
+2. **If the next run is gated on an event** (CI finishing, a log line matching, a file changing, a PR comment) and no ${MONITOR_TOOL_NAME} is already running for it: arm one now with \`timeout_ms: ${timeoutMs}\`. Its events arrive as \`<task-notification>\` messages and wake this loop immediately — you do not wait for the ${SCHEDULE_WAKEUP_TOOL_NAME} deadline. ${watchRenewalGuidance}
 3. **Briefly confirm**: that you're self-pacing, whether a ${MONITOR_TOOL_NAME} is the primary wake signal, that you ran the task now, and what fallback delay you're about to pick. Write this as text *before* calling ${SCHEDULE_WAKEUP_TOOL_NAME} — the turn ends as soon as that tool returns.
 4. **Then, as the last action of this turn, decide whether the loop continues.** If the task needs another iteration, call ${SCHEDULE_WAKEUP_TOOL_NAME} with:
    - \`delaySeconds\`: with a ${MONITOR_TOOL_NAME} armed this is the **fallback heartbeat** — how long to wait if no event fires (lean 1200–1800s; idle ticks more frequent than the task needs are pure overhead). Without a ${MONITOR_TOOL_NAME} this is the cadence — pick based on what you observed. Read the tool's own description for cache-aware delay guidance.
    - \`reason\`: one short sentence on why you picked that delay.
    - \`prompt\`: the literal text \`${prompt}\` — pass it verbatim so the next firing re-enters this skill and continues the loop.${budgetNotes(maxTurns, maxCredits)}
    If it doesn't need another iteration, stop instead (step 6) — re-arming is a per-turn choice, not a default.
-5. **If you were woken by a \`<task-notification>\`** rather than this prompt: handle the event in the context of the loop task, then make the same decision. If the loop should continue, call ${SCHEDULE_WAKEUP_TOOL_NAME} again with the same \`prompt\` and the same 1200–1800s \`delaySeconds\` from step 4 (the ${MONITOR_TOOL_NAME} remains the wake signal; the new wakeup is only the fallback heartbeat). If the event means the work is finished, stop (step 6).
+5. **If you were woken by a \`<task-notification>\`** rather than this prompt: handle the event in the context of the loop task, then make the same decision. If the loop should continue, check whether the ${MONITOR_TOOL_NAME} expired or ended (re-arm it as in step 2 if still needed) and call ${SCHEDULE_WAKEUP_TOOL_NAME} again with the same \`prompt\` and the same 1200–1800s \`delaySeconds\` from step 4 (the ${MONITOR_TOOL_NAME} remains the wake signal; the new wakeup is only the fallback heartbeat). If the event means the work is finished, stop (step 6).
 6. **To stop the loop** — the task is complete, further iterations can't make progress, or the user asked you to stop — call ${SCHEDULE_WAKEUP_TOOL_NAME} with \`stop: true\` (no other fields) and ${TASK_STOP_TOOL_NAME} any ${MONITOR_TOOL_NAME} you armed (use ${TASK_LIST_TOOL_NAME} to find the task ID if it is no longer in context). Also ${CRON_DELETE_TOOL_NAME} any ${CRON_CREATE_TOOL_NAME} you armed (${CRON_LIST_TOOL_NAME} to find it). Stopping is the loop's normal ending — the user can restart it anytime with /loop.
 
 ## Two wake channels
@@ -334,7 +337,7 @@ Decide what makes the next iteration worth running — a passage of time, or an 
 // loop.md default prompt (auto-start when loop.md exists in the config dir)
 // ---------------------------------------------------------------------------
 
-function buildLoopMdPrompt(): string {
+function buildLoopMdPrompt(timeoutMs: number): string {
   return `# /loop — loop.md task list mode (dynamic-pacing)
 
 The user has a \`${CONFIG_DIR}/loop.md\` file defining their loop task list. You are entering a self-paced loop driven by that file.
@@ -342,12 +345,13 @@ The user has a \`${CONFIG_DIR}/loop.md\` file defining their loop task list. You
 ## Action
 
 1. **Run the loop.md tasks now** — the sentinel \`<<loop.md-dynamic>>\` in the wakeup prompt will expand to the full file content at fire time.
+   If the next tick depends on an event and needs a watch, start ${MONITOR_TOOL_NAME} with \`timeout_ms: ${timeoutMs}\`. ${watchRenewalGuidance}
 2. **After completing the tasks**, briefly confirm what you did.
 3. **Call ${SCHEDULE_WAKEUP_TOOL_NAME}** with:
    - \`delaySeconds\`: pick a sensible cadence based on the task nature — stay under 270s only if the tasks genuinely need that frequency, otherwise go 1200s+ (the context cache expires at 5 minutes, so the 300–1200s band pays a cache miss without earning it).
    - \`reason\`: one sentence explaining your timing choice.
    - \`prompt\`: the literal sentinel \`<<loop.md-dynamic>>\`
-4. **To stop the loop**, call ${SCHEDULE_WAKEUP_TOOL_NAME} with \`stop: true\` (no other fields).
+4. **To stop the loop**, call ${SCHEDULE_WAKEUP_TOOL_NAME} with \`stop: true\` and use ${TASK_STOP_TOOL_NAME} on any watch you armed.
 
 ## Important
 
@@ -386,7 +390,7 @@ You are entering an autonomous self-paced loop with no specific user task. Perfo
 // Skill registration
 // ---------------------------------------------------------------------------
 
-export function registerLoopSkill(registrar: BundledSkillRegistrar): void {
+export function registerLoopSkill(registrar: BundledSkillRegistrar, singleShotPrint = false): void {
   registrar.registerBundledSkill({
     name: 'loop',
     description:
@@ -410,7 +414,7 @@ export function registerLoopSkill(registrar: BundledSkillRegistrar): void {
         const loopMd = await hasLoopMd();
         if (loopMd) {
           markCronCreateOrigin(sessionId, 'loop_command');
-          return buildLoopMdPrompt();
+          return buildLoopMdPrompt(monitorDeadlineLimitMs(singleShotPrint));
         }
         return USAGE_MESSAGE;
       }
@@ -434,7 +438,7 @@ export function registerLoopSkill(registrar: BundledSkillRegistrar): void {
         // No prompt = autonomous loop
         return buildAutonomousPrompt();
       }
-      return buildDynamicPrompt(parsed.prompt, loopMdExists, parsed.maxTurns, parsed.maxCredits);
+      return buildDynamicPrompt(parsed.prompt, monitorDeadlineLimitMs(singleShotPrint), parsed.maxTurns, parsed.maxCredits);
     },
   });
 }

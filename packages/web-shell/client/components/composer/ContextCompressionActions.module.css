@@ -1,0 +1,90 @@
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.instructions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.instructionsToggle {
+  padding-inline: 4px;
+}
+
+.instructionsForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.instructionsInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 64px;
+  max-height: 160px;
+  padding: 8px 10px;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  line-height: 1.4;
+}
+
+.instructionsInput:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.instructionsMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--chat-editor-text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.counter,
+.counterAtLimit {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.counterAtLimit {
+  color: var(--error-color);
+  font-weight: 600;
+}
+
+.limitWarning {
+  color: var(--error-color);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.instructionsSubmitRow {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .actionButton {
+    min-height: 44px;
+  }
+}

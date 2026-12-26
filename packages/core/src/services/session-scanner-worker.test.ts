@@ -266,6 +266,66 @@ describe('session-scanner persistent worker lifecycle & resilience', () => {
   });
 
   it.skipIf(process.platform === 'win32')(
+    'injects MALLOC_ARENA_MAX into the worker child environment only',
+    async () => {
+      const dir = makeTempDir('qwen-worker-env-');
+      const fakeBin = path.join(dir, 'env-worker.mjs');
+      writeExecutableScript(
+        fakeBin,
+        `#!${process.execPath}
+import readline from 'node:readline';
+process.stdout.write(JSON.stringify({
+  id: 0,
+  type: 'ready',
+  version: 1,
+  sourceSha256: 'test',
+  poolThreads: 1,
+  capabilities: ['scan-catalog'],
+}) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.op === 'shutdown') {
+    process.stdout.write(JSON.stringify({ id: req.id, type: 'shutdown_ack' }) + '\\n');
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({
+    id: req.id,
+    type: 'ok',
+    stdout: JSON.stringify({
+      arena: process.env.MALLOC_ARENA_MAX ?? null,
+      inherited: process.env.QWEN_TEST_INHERITED ?? null,
+    }),
+  }) + '\\n');
+});
+`,
+      );
+
+      vi.stubEnv('MALLOC_ARENA_MAX', '');
+      vi.stubEnv('QWEN_TEST_INHERITED', 'kept');
+      const release = acquireSessionScannerWorkerMode();
+      try {
+        const result = await runSessionScannerWorker({
+          binaryPath: fakeBin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        expect(result.kind).toBe('ok');
+        if (result.kind === 'ok') {
+          expect(JSON.parse(result.stdout)).toEqual({
+            arena: '2',
+            inherited: 'kept',
+          });
+        }
+        expect(process.env['MALLOC_ARENA_MAX']).toBe('');
+      } finally {
+        release();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'multiplexes out-of-order responses and propagates cancel frames without restarting worker',
     async () => {
       const dir = makeTempDir('qwen-worker-mux-');

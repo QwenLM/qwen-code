@@ -6,6 +6,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { replacementOf } from '../provider/event/messageRestart.js';
 import type { AssistantBlockEvent, StreamEvent } from './query-event.js';
 import type { ModelStreamResponse } from '../provider/modelStreamResponse.js';
 import type { ModelPartialMessage } from '../provider/aggregate/modelPartialMessage.js';
@@ -125,6 +126,36 @@ export async function* convertModelResponse({
       }
       const event = next.value;
       if (event.type === 'message_start') {
+        const previous = replacementOf(event);
+        // A prefix without effective output may never have reached this consumer.
+        // Close only visible blocks, without creating a completed assistant/usage.
+        if (previous && previous.id === message.messageId) {
+          for (const index of previous.openIndexes) {
+            signal?.throwIfAborted();
+            yield {
+              type: 'stream_event',
+              requestId,
+              event: { type: 'content_block_stop', index },
+            };
+          }
+          signal?.throwIfAborted();
+          // Neutral indexes are dense. Only a contiguous suffix is retractable.
+          const suffix = previous.openIndexes.every(
+            (index, i) => index === deliveredBlocks.size + i,
+          );
+          yield {
+            type: 'stream_event',
+            requestId,
+            event: { type: 'message_stop' },
+            ...(suffix && {
+              abandoned_blocks: {
+                api_message_id: previous.id,
+                from_block_index: deliveredBlocks.size,
+              },
+            }),
+          };
+          signal?.throwIfAborted();
+        }
         pendingAbandonedBlocks = undefined;
         deliveredBlocks.clear();
         textLengths.clear();

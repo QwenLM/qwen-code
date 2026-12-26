@@ -37,7 +37,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createTwoFilesPatch } from 'diff';
 import { isStaticDocsNavDiff } from './lib/docs-nav-profile.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
@@ -46,7 +46,7 @@ import {
   writeStdoutLine,
   writeStderrLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import yargs from 'yargs';
 import {
   DEADLINE_ENV,

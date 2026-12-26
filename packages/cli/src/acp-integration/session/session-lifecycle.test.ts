@@ -47,8 +47,6 @@ import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 
 import { markToolCallArgumentsIncomplete } from '@qwen-code/qwen-code-core/core/incomplete-tool-call-args.js';
 
-import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-
 import type { Content, FunctionCall, Part } from '@google/genai';
 import type { Config, RequestLifecycleEvent } from '@qwen-code/qwen-code-core';
 import { ApprovalMode, AuthType } from '@qwen-code/qwen-code-core';
@@ -88,30 +86,25 @@ import {
 describe('Session', () => {
   setupSessionTests();
 
-  describe('agent loop diagnostic entry marker', () => {
-    it('logs the acp loop entry marker on a prompt', async () => {
-      const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
-      vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
-        createEmptyStream(),
-      );
-      await session.prompt(
-        {
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text' as const, text: 'hello' }],
-        },
-        { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
-      );
-      expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-      const [turn] = session.usageHistory.snapshot().usageHistory.turns;
-      expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
-      expect(turn.turnId).not.toBe('dp-1');
-      entrySpy.mockRestore();
-    });
+  it('records the daemon prompt id on the usage turn of a prompt', async () => {
+    vi.mocked(mockChat.sendMessageStream).mockImplementation(async () =>
+      createEmptyStream(),
+    );
+    await session.prompt(
+      {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text' as const, text: 'hello' }],
+      },
+      { version: 1, sessionId: 'test-session-id', promptId: 'dp-1' },
+    );
+    const [turn] = session.usageHistory.snapshot().usageHistory.turns;
+    expect(turn).toMatchObject({ daemonPromptId: 'dp-1' });
+    expect(turn.turnId).not.toBe('dp-1');
   });
 
-  describe('async hook output delivery (ACP legacy)', () => {
-    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the real
-    // legacy send wrapper, and the outgoing chat.sendMessageStream request.
+  describe('async hook output delivery', () => {
+    // Mirror the core L11 witnesses: a registry-backed getHookSystem, the
+    // client's send, and the outgoing chat.sendMessageStream request.
     const installAsyncOutput = (additionalContext: string) => {
       const registry = new AsyncHookRegistry();
       registry.register({
@@ -153,7 +146,7 @@ describe('Session', () => {
       );
     });
 
-    it('delivers pending async output in the outgoing legacy request', async () => {
+    it('delivers pending async output in the outgoing request', async () => {
       installAsyncOutput('async delivered context');
       await promptText('hello');
       const parts = lastSentParts();
@@ -1166,16 +1159,30 @@ describe('Session', () => {
   });
 
   it('reloads model providers from the session-owned settings', async () => {
+    const setFastModel = vi.fn();
+    const setCompactionModel = vi.fn();
+    const setVisionModel = vi.fn();
+    Object.assign(mockConfig, {
+      setFastModel,
+      setCompactionModel,
+      setVisionModel,
+    });
     const modelProviders = {
       idealab: [{ id: 'qwen3', baseUrl: 'https://idealab.example/v1' }],
     };
     Object.assign(mockSettings.merged, {
       modelProviders,
       providerProtocol: { idealab: 'openai' },
+      fastModel: 'openai:qwen-turbo',
+      compactionModel: 'openai:qwen-plus',
+      visionModel: 'openai:qwen-vl',
       imageModel: 'openai:image-01\0https://images.example/v1',
     });
 
     await session.reloadModelProvidersFromDisk();
+    expect(setFastModel).toHaveBeenCalledWith('openai:qwen-turbo');
+    expect(setCompactionModel).toHaveBeenCalledWith('openai:qwen-plus');
+    expect(setVisionModel).toHaveBeenCalledWith('openai:qwen-vl');
     expect(mockConfig.setImageModel).toHaveBeenCalledWith(
       'openai:image-01\0https://images.example/v1',
     );
@@ -1411,8 +1418,25 @@ describe('Session', () => {
       );
     }
 
+    it('holds conditional close for a running monitor but not a finished one', () => {
+      createReportingSession();
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'running' },
+      ]);
+      expect(
+        session.collectActiveWorkHolds({ includeScheduledTasks: true }),
+      ).toContainEqual({ category: 'monitor', id: 'mon-running' });
+      mockMonitorRegistry.getAll.mockReturnValue([
+        { id: 'mon-running', status: 'completed' },
+      ]);
+      expect(session.collectActiveWorkHolds()).not.toContainEqual({
+        category: 'monitor',
+        id: 'mon-running',
+      });
+    });
+
     function holdIds(
-      category: 'agent' | 'notification' | 'shell' | 'workflow',
+      category: 'agent' | 'monitor' | 'notification' | 'shell' | 'workflow',
     ): string[] {
       return session
         .collectActiveWorkHolds()
@@ -1605,9 +1629,11 @@ describe('Session', () => {
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(false);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(true);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(true);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
-      mockWorkflowRunRegistry.hasRunningEntries.mockReturnValue(false);
+      mockWorkflowRunRegistry.hasRunningBackgroundEntries.mockReturnValue(
+        false,
+      );
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'running' }]);
       expect(session.hasRunningBackgroundTasks()).toBe(true);
       mockMonitorRegistry.getAll.mockReturnValue([{ status: 'completed' }]);
@@ -2000,8 +2026,8 @@ describe('Session', () => {
         expect(holdIds('shell')).toEqual(['background-shells']),
       );
 
-      // The prompt then fails with a plain provider error (not loop detection
-      // or a stop guard), which previously stranded the queued notification.
+      // The prompt then fails with a plain provider error (not loop detection),
+      // which previously stranded the queued notification.
       rejectPrompt(new Error('provider failed'));
       await expect(promptPromise).rejects.toThrow('provider failed');
 
@@ -3234,11 +3260,23 @@ describe('Session', () => {
       await expect(speakInvocation?.getDefaultPermission()).resolves.toBe(
         'allow',
       );
+      await session.setLiveConversationActive(true);
+      await session.setLiveConversationActive(true);
       await speakInvocation?.execute(new AbortController().signal);
       expect(mockClient.extMethod).toHaveBeenCalledWith(
         'qwen/control/live/speak-to-user',
         { callerSessionId: 'test-session-id', message: '测试语音' },
       );
+      await session.setLiveConversationActive(false);
+      await session.setLiveConversationActive(false);
+      expect(mockConfig.setLiveAppendSystemPrompt).toHaveBeenCalledTimes(2);
+      vi.mocked(mockClient.extMethod).mockClear();
+      await expect(
+        speakInvocation?.execute(new AbortController().signal),
+      ).resolves.toMatchObject({
+        returnDisplay: expect.stringContaining('Voice disconnected'),
+      });
+      expect(mockClient.extMethod).not.toHaveBeenCalled();
       expect(mockLlmClient.setTools).toHaveBeenCalledOnce();
     } finally {
       await fs.unlink(screenshotPath).catch(() => undefined);
@@ -3702,6 +3740,19 @@ describe('Session', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
+  it('publishes summary counts without changing the session title', () => {
+    const notify = mockChatRecordingService.setSummaryCountChangedCallback.mock
+      .calls[0][0] as (count: number) => void;
+    notify(10);
+    expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+      sessionId: session.getId(),
+      update: {
+        sessionUpdate: 'session_info_update',
+        _meta: { contextSummaryCount: 10 },
+      },
+    });
+  });
+
   it('attributes a delayed title notification to the persisted record session', () => {
     const callback = mockChatRecordingService.setTitleRecordedCallback.mock
       .calls[0]?.[0] as
@@ -3726,6 +3777,32 @@ describe('Session', () => {
         title: 'Durable title',
       },
     });
+  });
+
+  it('marks an explicit auto title notification', () => {
+    const callback = mockChatRecordingService.setTitleRecordedCallback.mock
+      .calls[0]?.[0] as
+      | ((
+          title: string,
+          source: string,
+          sessionId: string,
+          explicitRename?: boolean,
+        ) => void)
+      | undefined;
+    vi.mocked(mockClient.extNotification).mockClear();
+
+    callback?.('Auto rename', 'auto', 'persisted-session-id', true);
+
+    expect(mockClient.extNotification).toHaveBeenCalledWith(
+      'qwen/notify/session/title-update',
+      {
+        v: 1,
+        sessionId: 'persisted-session-id',
+        title: 'Auto rename',
+        titleSource: 'auto',
+        explicitRename: true,
+      },
+    );
   });
 
   describe('shell execution config plumbing', () => {
@@ -5087,7 +5164,7 @@ describe('Session', () => {
       );
     });
 
-    it('passes retractToolCallsOnRetry on the unified agent loop path', async () => {
+    it('passes retractToolCallsOnRetry on the shared agent loop', async () => {
       const sendSpy = vi.fn(async function* () {
         yield {
           type: core.LlmEventType.Finished,
@@ -5099,7 +5176,6 @@ describe('Session', () => {
         admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
         sendMessageStream: sendSpy,
       });
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
 
       await session.prompt({
         sessionId: 'test-session-id',

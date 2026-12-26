@@ -14,7 +14,7 @@ const OPEN_MODAL_SURFACE_SELECTOR =
 // AlertDialog) are not in the shell's own dialog state. They portal into
 // the shell portal root, which a shadowDom `portals` embedding places inside
 // a shadow root that document.querySelector cannot see, so query it too.
-export function hasOpenModalSurface(portalRoot: HTMLElement | null): boolean {
+export function hasOpenModalSurface(portalRoot: ParentNode | null): boolean {
   return (
     document.querySelector(OPEN_MODAL_SURFACE_SELECTOR) !== null ||
     (portalRoot?.querySelector(OPEN_MODAL_SURFACE_SELECTOR) ?? null) !== null

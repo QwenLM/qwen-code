@@ -27,7 +27,23 @@ export interface DaemonSettingDescriptor {
     effective: unknown;
     user?: unknown;
     workspace?: unknown;
+    /** Operator-scope (System/SystemDefaults/User) effective, excluding workspace. */
+    userEffective?: unknown;
   };
+}
+
+export type DaemonFastModelIssue =
+  | 'malformed_selector'
+  | 'no_active_auth'
+  | 'model_not_found'
+  | 'unsupported_role'
+  | 'missing_credential';
+
+export interface DaemonFastModelDiagnostic {
+  state: 'ok' | 'unset' | 'invalid';
+  /** Matched model id display; omitted for unrecognized selectors. */
+  model?: string;
+  issue?: DaemonFastModelIssue;
 }
 
 export interface DaemonWorkspaceSettingsStatus {
@@ -37,6 +53,7 @@ export interface DaemonWorkspaceSettingsStatus {
     recovered: boolean;
   }>;
   settings: DaemonSettingDescriptor[];
+  fastModelDiagnostic?: DaemonFastModelDiagnostic;
 }
 
 export interface DaemonWorkspaceSettingWriteOptions {

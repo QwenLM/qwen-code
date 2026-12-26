@@ -11,7 +11,8 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 12px 20px calc(8px + var(--web-shell-bottom-panel-inset, 0px));
+  padding: 12px var(--chat-gutter, 20px)
+    calc(8px + var(--web-shell-bottom-panel-inset, 0px));
   scroll-padding-bottom: calc(8px + var(--web-shell-bottom-panel-inset, 0px));
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
@@ -599,6 +600,11 @@
   gap: 0;
   width: min(320px, calc(100vw - 2rem));
   padding: 12px 14px;
+  pointer-events: auto;
+}
+
+.sessionTimelinePreview.turnBookmarkPreview {
+  width: min(350px, calc(100vw - 2rem));
   pointer-events: auto;
 }
 

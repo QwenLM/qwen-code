@@ -36,6 +36,7 @@ import type { ACPToolCall } from './adapters/types';
 import type { WelcomeHeaderProps } from './components/WelcomeHeader';
 import type { WebShellTheme } from './themeContext';
 import type { ComposerPlaceholderState } from './utils/composerInputState';
+import type { ComposerTextReplacementOptions } from './utils/prompt-link-fill';
 import type { WebShellModelPickerOptions } from './model-picker';
 
 export type MarkdownContentSource = 'assistant' | 'thinking';
@@ -245,6 +246,11 @@ export type WebShellRightPanelItem =
   | 'terminal'
   | 'webPreview'
   | 'trajectory'
+  /**
+   * Enables git delivery-unit scopes (Uncommitted, bound PRs, commits) inside
+   * the unified Changes panel; `'review'` and `'changeOverview'` render a
+   * single Changes entry when listed together.
+   */
   | 'changeOverview';
 
 export interface WebShellRightPanelOptions {
@@ -622,6 +628,8 @@ export interface WebShellComposerInput {
   tagPlacement?: WebShellComposerTagPlacement;
   clearAttachments?: boolean;
   submit?: boolean;
+  forceSlash?: boolean;
+  preserveDraft?: boolean;
 }
 
 export interface WebShellAtItem {
@@ -702,7 +710,7 @@ export interface WebShellComposerApi {
   focus?(): void;
   getText(): string;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
-  setText(text: string): void;
+  setText(text: string, options?: ComposerTextReplacementOptions): void;
   /** Saves the current nonblank prompt text to Input history without sending it. */
   saveCurrentDraftToHistory(): void;
   addTags(
@@ -968,6 +976,7 @@ export interface WebShellCustomization {
   renderComposerTagTooltip?: ComposerTagRenderer;
   onComposerTagClick?: ComposerTagClickHandler;
   renderAssistantTurnFooter?: AssistantTurnFooterRenderer;
+  showHookStatisticsManageButton?: boolean;
   /**
    * Main-composer copy by semantic state, mirrored for the managed composer
    * when `alignManagedChatWithHost` is on. Omitted or blank entries retain the

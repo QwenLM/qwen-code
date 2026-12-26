@@ -11,12 +11,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { SimpleGitOptions } from 'simple-git';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { gitEnv } from '../utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
+import {
+  defaultGitShadowIndexCache,
+  readIndexFingerprint,
+  type GitShadowIndexCache,
+  type SourceIndexFingerprint,
+} from './git-shadow-index-cache.js';
 
 const execFileAsync = promisify(execFile);
+const debugLogger = createDebugLogger('GIT_INDEX_LOCK');
 
 export const WORKTREE_GIT_LOCKED_CODE = 'worktree_git_locked';
 export const DEFAULT_STALE_LOCK_AGE_MS = 5 * 60 * 1000;
@@ -50,7 +58,15 @@ export interface GitIndexLockProbeDeps {
 }
 
 export type TemporaryIndexCopyResult =
-  | { kind: 'ready'; tempDir: string; tempIndexPath: string }
+  | {
+      kind: 'ready';
+      tempDir: string;
+      tempIndexPath: string;
+      sourceIndexPath?: string;
+      sourceLockPath?: string;
+      sourceFingerprint?: SourceIndexFingerprint;
+      fromShadowCache?: boolean;
+    }
   | { kind: 'locked'; lockPath: string }
   | { kind: 'fallback' };
 
@@ -251,6 +267,72 @@ export async function resolveGitIndexPath(cwd: string): Promise<string | null> {
     return trimmed.length > 0 ? path.resolve(cwd, trimmed) : null;
   } catch {
     return null;
+  }
+}
+
+export interface ShadowCachePolicy {
+  trustCtime: boolean;
+  oidBytes: 20 | 32;
+}
+
+const DEFAULT_SHADOW_CACHE_POLICY: ShadowCachePolicy = {
+  trustCtime: true,
+  oidBytes: 20,
+};
+
+// Git also parses integer booleans (for example `00` and `0x0`) as false.
+// Enable caching only for explicit canonical true spellings; every other
+// present spelling bypasses the cache conservatively.
+const SHADOW_CACHE_TRUSTCTIME_TRUE_VALUES = new Set(['true', 'yes', 'on', '1']);
+
+async function resolveShadowCachePolicy(
+  cwd: string,
+): Promise<ShadowCachePolicy> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      [
+        ...NO_EXEC_CONFIG,
+        'config',
+        '-z',
+        '--includes',
+        '--get-regexp',
+        '^(core\\.trustctime|core\\.checkstat|extensions\\.objectformat)$',
+      ],
+      {
+        cwd,
+        env: gitEnv(),
+        timeout: GIT_RESOLVE_TIMEOUT_MS,
+        encoding: 'utf8',
+      },
+    );
+    let trustCtime = true;
+    let checkStatMinimal = false;
+    let oidBytes: 20 | 32 = 20;
+    for (const record of stdout.split('\0')) {
+      if (record.length === 0) continue;
+      const separator = record.indexOf('\n');
+      const key = (
+        separator === -1 ? record : record.slice(0, separator)
+      ).toLowerCase();
+      const raw = (separator === -1 ? '' : record.slice(separator + 1))
+        .trim()
+        .toLowerCase();
+      if (key === 'core.trustctime') {
+        trustCtime = SHADOW_CACHE_TRUSTCTIME_TRUE_VALUES.has(raw);
+      } else if (key === 'core.checkstat') {
+        checkStatMinimal = raw !== '' && raw !== 'default';
+      } else if (key === 'extensions.objectformat') {
+        oidBytes = raw === 'sha256' ? 32 : 20;
+      }
+    }
+    return { trustCtime: trustCtime && !checkStatMinimal, oidBytes };
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) {
+      // `git config --get-regexp` exits 1 when neither key is configured.
+      return { ...DEFAULT_SHADOW_CACHE_POLICY };
+    }
+    return { trustCtime: false, oidBytes: 20 };
   }
 }
 
@@ -1192,8 +1274,13 @@ export async function classifyGitIndexLockFailure(
 
 export async function prepareTemporaryIndexCopy(
   cwd: string,
+  options?: {
+    knownIndexPath?: string;
+    shadowCache?: GitShadowIndexCache | null;
+  },
 ): Promise<TemporaryIndexCopyResult> {
-  const sourceIndexPath = await resolveGitIndexPath(cwd);
+  const sourceIndexPath =
+    options?.knownIndexPath || (await resolveGitIndexPath(cwd));
   if (!sourceIndexPath) return { kind: 'fallback' };
   const sourceLockPath = `${sourceIndexPath}.lock`;
 
@@ -1206,14 +1293,53 @@ export async function prepareTemporaryIndexCopy(
     }
   }
 
-  let indexStat: nodeFs.Stats;
-  try {
-    indexStat = await fs.lstat(sourceIndexPath);
-  } catch {
+  let sourceFingerprint = await readIndexFingerprint(
+    sourceIndexPath,
+    MAX_TEMP_INDEX_COPY_BYTES,
+  );
+  if (!sourceFingerprint) {
     return { kind: 'fallback' };
   }
-  if (!indexStat.isFile() || indexStat.size > MAX_TEMP_INDEX_COPY_BYTES) {
-    return { kind: 'fallback' };
+
+  const shadowCache =
+    options?.shadowCache === undefined
+      ? defaultGitShadowIndexCache
+      : options.shadowCache;
+
+  if (shadowCache !== null && shadowCache.hasCachedEntry(sourceIndexPath)) {
+    const policy = await resolveShadowCachePolicy(cwd);
+    if (!policy.trustCtime) {
+      await shadowCache.invalidate(sourceIndexPath);
+    } else {
+      const leased = await shadowCache.lease(
+        sourceIndexPath,
+        sourceLockPath,
+        sourceFingerprint,
+      );
+      if (leased.kind === 'locked') {
+        return { kind: 'locked', lockPath: leased.lockPath };
+      }
+      if (leased.kind === 'hit') {
+        return {
+          kind: 'ready',
+          tempDir: leased.tempDir,
+          tempIndexPath: leased.tempIndexPath,
+          sourceIndexPath,
+          sourceLockPath,
+          sourceFingerprint,
+          fromShadowCache: true,
+        };
+      }
+      // Re-read fingerprint after a miss in case the source index changed
+      // during a stale-entry invalidation before we copy the source index below.
+      sourceFingerprint = await readIndexFingerprint(
+        sourceIndexPath,
+        MAX_TEMP_INDEX_COPY_BYTES,
+      );
+      if (!sourceFingerprint) {
+        return { kind: 'fallback' };
+      }
+    }
   }
 
   let tempDir: string | undefined;
@@ -1225,6 +1351,11 @@ export async function prepareTemporaryIndexCopy(
       tempIndexPath,
       fsConstants.COPYFILE_EXCL,
     );
+    // Git uses the index file's mtime as the racily-clean baseline; a copy
+    // with a fresh mtime hides same-second equal-size edits behind stale stat
+    // entries. Restore the source second (whole-second is conservative).
+    const baselineSeconds = Number(sourceFingerprint.mtimeNs / 1_000_000_000n);
+    await fs.utimes(tempIndexPath, baselineSeconds, baselineSeconds);
 
     // Re-check for a concurrent writer that acquired index.lock during the copy
     // so we never snapshot a racing half-updated index.
@@ -1239,7 +1370,15 @@ export async function prepareTemporaryIndexCopy(
       }
     }
 
-    return { kind: 'ready', tempDir, tempIndexPath };
+    return {
+      kind: 'ready',
+      tempDir,
+      tempIndexPath,
+      sourceIndexPath,
+      sourceLockPath,
+      sourceFingerprint,
+      fromShadowCache: false,
+    };
   } catch {
     if (tempDir) {
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -1248,17 +1387,102 @@ export async function prepareTemporaryIndexCopy(
   }
 }
 
-export async function captureStashCreateSafe(
+async function leaseRefreshedShadowIndex(
   cwd: string,
-  errors: SimpleGitOptions['errors'],
-): Promise<{
+  options?: {
+    knownIndexPath?: string;
+    shadowCache?: GitShadowIndexCache | null;
+  },
+): Promise<{ tempDir: string; tempIndexPath: string } | null> {
+  const shadowCache =
+    options?.shadowCache === undefined
+      ? defaultGitShadowIndexCache
+      : options.shadowCache;
+  if (shadowCache === null) return null;
+  const sourceIndexPath =
+    options?.knownIndexPath || (await resolveGitIndexPath(cwd));
+  if (!sourceIndexPath) return null;
+  if (!shadowCache.hasCachedEntry(sourceIndexPath)) return null;
+  const policy = await resolveShadowCachePolicy(cwd);
+  if (!policy.trustCtime) {
+    await shadowCache.invalidate(sourceIndexPath);
+    return null;
+  }
+  const fingerprint = await readIndexFingerprint(
+    sourceIndexPath,
+    MAX_TEMP_INDEX_COPY_BYTES,
+  );
+  if (!fingerprint) return null;
+  const leased = await shadowCache.lease(
+    sourceIndexPath,
+    `${sourceIndexPath}.lock`,
+    fingerprint,
+  );
+  return leased.kind === 'hit'
+    ? { tempDir: leased.tempDir, tempIndexPath: leased.tempIndexPath }
+    : null;
+}
+
+/**
+ * Lease a refreshed shadow-index copy for follow-up read-only git commands
+ * (e.g. `status --porcelain`) so they do not re-read stale-stat files against
+ * the source index. Falls back to `undefined` when no valid cached shadow
+ * exists, and deletes the leased temp dir after `fn` settles.
+ */
+export async function withRefreshedShadowIndex<T>(
+  cwd: string,
+  options:
+    | {
+        knownIndexPath?: string;
+        shadowCache?: GitShadowIndexCache | null;
+      }
+    | undefined,
+  fn: (indexFilePath: string | undefined) => Promise<T>,
+): Promise<T> {
+  const lease = await leaseRefreshedShadowIndex(cwd, options);
+  try {
+    return await fn(lease?.tempIndexPath);
+  } finally {
+    if (lease) {
+      await fs
+        .rm(lease.tempDir, { recursive: true, force: true })
+        .catch(() => {});
+    }
+  }
+}
+
+export interface CaptureStashCreateOptions {
+  knownIndexPath?: string;
+  knownRepoTop?: string | null;
+  shadowCache?: GitShadowIndexCache | null;
+}
+
+export interface CaptureStashCreateResult {
   stashCommit: string;
   captureError: string | null;
   gitLock: WorktreeGitLockDetails | null;
-}> {
-  const prep = await prepareTemporaryIndexCopy(cwd);
+  statRefreshRecovered: boolean;
+  fromShadowCache: boolean;
+}
+
+export async function captureStashCreateSafe(
+  cwd: string,
+  errors: SimpleGitOptions['errors'],
+  options?: CaptureStashCreateOptions,
+): Promise<CaptureStashCreateResult> {
+  const shadowCache =
+    options?.shadowCache === undefined
+      ? defaultGitShadowIndexCache
+      : options.shadowCache;
+  const prep = await prepareTemporaryIndexCopy(cwd, {
+    knownIndexPath: options?.knownIndexPath,
+    shadowCache,
+  });
   if (prep.kind === 'locked') {
-    const repoTop = await resolveGitRepoTopLevel(cwd);
+    const repoTop =
+      options?.knownRepoTop !== undefined
+        ? options.knownRepoTop
+        : await resolveGitRepoTopLevel(cwd);
     const gitLock = (await inspectGitIndexLock(prep.lockPath, {
       repoTop,
       treatMissingAsTransientLive: true,
@@ -1272,36 +1496,141 @@ export async function captureStashCreateSafe(
       stashCommit: '',
       captureError: formatWorktreeGitLockedMessage(gitLock),
       gitLock,
+      statRefreshRecovered: false,
+      fromShadowCache: false,
     };
   }
 
+  let lastResult: {
+    exitCode: number;
+    hasOutput: boolean;
+    hadPriorError: boolean;
+  } | null = null;
+  const getLastResult = () => lastResult;
+  const observedErrors: NonNullable<SimpleGitOptions['errors']> = (
+    error,
+    result,
+  ) => {
+    const hasOutput =
+      Buffer.concat([...result.stdOut, ...result.stdErr])
+        .toString('utf8')
+        .trim().length > 0;
+    lastResult = {
+      exitCode: result.exitCode,
+      hasOutput,
+      hadPriorError: error !== undefined,
+    };
+    const detected = errors ? errors(error, result) : error;
+    // simple-git wraps non-GitError instances via `new GitError(task, String(e))`,
+    // which prepends a duplicate "Error: " prefix. Returning a Buffer lets
+    // errorDetectionPlugin build a native GitError with the exact message.
+    if (
+      detected !== error &&
+      detected instanceof Error &&
+      detected.constructor === Error &&
+      detected.message.length > 0
+    ) {
+      return Buffer.from(detected.message, 'utf8');
+    }
+    return detected;
+  };
+
   const { simpleGit } = await loadSimpleGit();
+  const usedTempIndex = prep.kind === 'ready';
+  const fromShadowCache =
+    prep.kind === 'ready' && prep.fromShadowCache === true;
+  const startedAt = Date.now();
+  const scanStartedAtSeconds = Math.floor(startedAt / 1000);
+  let outcome: CaptureStashCreateResult | undefined;
+
   try {
-    if (prep.kind === 'ready') {
-      const captureGit = simpleGit(cwd, {
-        errors,
-        config: ['core.splitIndex=false'],
-        allowConfig: ['core.splitIndex'],
-        allowEnvironment: ['GIT_INDEX_FILE'],
-      }).env({ ...gitEnv(), GIT_INDEX_FILE: prep.tempIndexPath });
-      return {
-        stashCommit: (await captureGit.stash(['create'])).trim(),
+    const captureGit =
+      prep.kind === 'ready'
+        ? simpleGit(cwd, {
+            errors: observedErrors,
+            config: ['core.splitIndex=false'],
+            allowConfig: ['core.splitIndex'],
+            allowEnvironment: ['GIT_INDEX_FILE'],
+          }).env({ ...gitEnv(), GIT_INDEX_FILE: prep.tempIndexPath })
+        : simpleGit(cwd, { errors: observedErrors }).env(gitEnv());
+
+    try {
+      const stashCommit = (await captureGit.stash(['create'])).trim();
+      if (fromShadowCache) {
+        debugLogger.debug(
+          `captureStashCreateSafe shadow cache hit: usedTempIndex=true fromShadowCache=true retried=false exitCode=0 durationMs=${Date.now() - startedAt} statRefreshRecovered=false`,
+        );
+      }
+      outcome = {
+        stashCommit,
         captureError: null,
         gitLock: null,
+        statRefreshRecovered: false,
+        fromShadowCache,
       };
+    } catch (firstError) {
+      const firstResult = getLastResult();
+      if (
+        !firstResult ||
+        firstResult.exitCode !== 1 ||
+        firstResult.hasOutput ||
+        firstResult.hadPriorError
+      ) {
+        throw firstError;
+      }
+      // `git stash create` exits 1 with empty output when the index carries
+      // stale stat metadata on an otherwise clean tree, after refreshing
+      // $GIT_INDEX_FILE in place. Re-run once against that refreshed index;
+      // persistent failures stay fail-closed.
+      lastResult = null;
+      try {
+        const stashCommit = (await captureGit.stash(['create'])).trim();
+        if (
+          prep.kind === 'ready' &&
+          shadowCache !== null &&
+          prep.sourceIndexPath &&
+          prep.sourceFingerprint
+        ) {
+          const policy = await resolveShadowCachePolicy(cwd);
+          if (policy.trustCtime) {
+            await shadowCache.store(
+              prep.sourceIndexPath,
+              prep.sourceFingerprint,
+              prep.tempIndexPath,
+              prep.sourceLockPath,
+              {
+                requireStableStatBaseline: {
+                  oidBytes: policy.oidBytes,
+                  scanStartedAtSeconds,
+                },
+              },
+            );
+          }
+        }
+        debugLogger.info(
+          `captureStashCreateSafe recovered after silent exit 1: usedTempIndex=${usedTempIndex} fromShadowCache=${fromShadowCache} retried=true exitCode=0 durationMs=${Date.now() - startedAt} statRefreshRecovered=true`,
+        );
+        outcome = {
+          stashCommit,
+          captureError: null,
+          gitLock: null,
+          statRefreshRecovered: true,
+          fromShadowCache,
+        };
+      } catch (retryError) {
+        debugLogger.warn(
+          `captureStashCreateSafe retry failed: stage=stash_create usedTempIndex=${usedTempIndex} fromShadowCache=${fromShadowCache} retried=true exitCode=${getLastResult()?.exitCode ?? 'unknown'} durationMs=${Date.now() - startedAt} statRefreshRecovered=false`,
+        );
+        throw retryError;
+      }
     }
-
-    const captureGit = simpleGit(cwd, { errors }).env(gitEnv());
-    return {
-      stashCommit: (await captureGit.stash(['create'])).trim(),
-      captureError: null,
-      gitLock: null,
-    };
   } catch (error) {
-    return {
+    outcome = {
       stashCommit: '',
       captureError: error instanceof Error ? error.message : String(error),
       gitLock: null,
+      statRefreshRecovered: false,
+      fromShadowCache,
     };
   } finally {
     if (prep.kind === 'ready') {
@@ -1310,4 +1639,6 @@ export async function captureStashCreateSafe(
         .catch(() => {});
     }
   }
+
+  return outcome!;
 }

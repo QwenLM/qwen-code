@@ -22,6 +22,8 @@ describe('Provider prompt-too-long classification', () => {
     'Prompt is too long',
     'Prompt exceeds max length',
     'Input is too long',
+    'Your input exceeds the context window of this model.',
+    "The input exceeds the model's context limit; shorten the context.",
     'Maximum context length exceeded',
     'Content too large for model',
     'Range of input length should be [1, 983616]',

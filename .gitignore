@@ -33,6 +33,7 @@ bower_components
 
 # Qwen Code Configs
 .qwen/*
+!.qwen/pr-automation-reports.json
 !.qwen/commands/
 !.qwen/commands/**
 !.qwen/skills/
@@ -134,6 +135,7 @@ storybook-static
 
 # test
 coverage/
+.qwen-unit-test-cache/
 
 # Dev symlink: qc-helper bundled skill docs (created by scripts/dev.js)
 packages/core/src/skills/bundled/qc-helper/docs
@@ -159,3 +161,6 @@ brand-builds/
 # Dependencies install with pnpm from pnpm-lock.yaml; keep an npm install
 # from bringing the retired root lockfile back.
 /package-lock.json
+
+# Local video generation outputs
+/generated-videos/

@@ -24,7 +24,7 @@ class ManagedCsiHttpTransportTest {
     @Test
     void sendsOneAuthenticatedCsiRequestAndRefusesCrossedStorageOrContextOnlyReplies() throws Exception {
         var fixtures = ManagedContextProtocol.parse(Files.readAllBytes(
-                VerificationFixtures.moduleRoot().resolve("../cli/src/serve/contracts/managed-csi-v1.fixtures.json")));
+                VerificationFixtures.moduleRoot().resolve("../serve/src/contracts/managed-csi-v1.fixtures.json")));
         var boot = map(fixtures.get("boot"));
         var context = map(boot.get("context"));
         var storage = map(boot.get("storage"));

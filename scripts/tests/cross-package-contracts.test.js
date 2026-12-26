@@ -66,7 +66,7 @@ const imports = [
   ],
   [
     'LIVE_TASK_TOOL_NAMES',
-    'packages/cli/src/serve/live/live-task-service.ts',
+    'packages/serve/src/live/live-task-service.ts',
     '@qwen-code/acp-bridge/bridgeOptions',
   ],
   [
@@ -76,7 +76,7 @@ const imports = [
   ],
   [
     'LiveTaskToolName',
-    'packages/cli/src/serve/live/live-task-service.ts',
+    'packages/serve/src/live/live-task-service.ts',
     '@qwen-code/acp-bridge/bridgeOptions',
   ],
   [

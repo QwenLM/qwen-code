@@ -155,7 +155,14 @@ export function makeStaleBundleFixture(
   fs.mkdirSync(utils, { recursive: true });
   fs.writeFileSync(join(utils, 'findings.ts'), 'validates the findings');
   fs.writeFileSync(join(utils, 'shell-args.ts'), 'tokenizes the args');
-  fs.writeFileSync(join(utils, 'paths.ts'), 'flattens the slug');
+  const support = join(repo, 'packages', 'serve', 'src', 'support');
+  fs.mkdirSync(join(support, 'commands', 'review'), { recursive: true });
+  fs.writeFileSync(
+    join(support, 'commands', 'review', 'git.ts'),
+    'runs git for the review',
+  );
+  fs.mkdirSync(join(support, 'utils'), { recursive: true });
+  fs.writeFileSync(join(support, 'utils', 'paths.ts'), 'flattens the slug');
   const skillDir = join(
     repo,
     'packages',

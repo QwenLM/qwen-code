@@ -200,7 +200,7 @@ describe('CustomProviderRegistry', () => {
       modelId: 'qwen-plus',
       implicit: true,
       contextWindow: 200_000,
-      maxOutputTokens: 32_000,
+      maxOutputTokens: undefined,
       capabilities: {
         tools: true,
         vision: false,

@@ -1,0 +1,79 @@
+.updateStatusRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 4px 0;
+  min-width: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+}
+
+.updateStatusLabel {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+
+.updateStatusValue {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.updateStatusValueMuted {
+  color: var(--muted-foreground);
+}
+
+.updateStatusActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+}
+
+.updateStatusAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 9px;
+  min-height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.updateStatusAction:hover:not(:disabled) {
+  background: var(--muted);
+}
+
+.updateStatusAction:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 1px;
+}
+
+.updateStatusAction:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  .updateStatusAction {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+}

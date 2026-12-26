@@ -17,7 +17,8 @@ export const HeatmapView: React.FC<{
   weeks: number;
   monthOffset: number;
 }> = ({ data, weeks, monthOffset }) => {
-  const HEATMAP_COLORS = getHeatmapColors();
+  const colors = getHeatmapColors();
+  const marks = ['··', '░░', '▒▒', '▓▓', '██'];
   const heatmap = buildHeatmapData(data.heatmap, weeks, monthOffset);
 
   const fmtDate = (d: string) => {
@@ -76,12 +77,12 @@ export const HeatmapView: React.FC<{
           {row.cells.map((cell, ci) => (
             <Text
               key={ci}
-              backgroundColor={
-                cell.intensity > 0 ? HEATMAP_COLORS[cell.intensity] : undefined
-              }
+              backgroundColor={colors[cell.intensity] || undefined}
               underline={cell.isToday}
             >
-              {cell.char}
+              {cell.intensity && !colors[cell.intensity]
+                ? marks[cell.intensity]
+                : cell.char}
             </Text>
           ))}
         </Box>
@@ -93,11 +94,8 @@ export const HeatmapView: React.FC<{
           {t('Less')}{' '}
         </Text>
         {([0, 1, 2, 3, 4] as const).map((level) => (
-          <Text
-            key={level}
-            backgroundColor={level > 0 ? HEATMAP_COLORS[level] : undefined}
-          >
-            {level === 0 ? '\u00B7\u00B7' : '  '}
+          <Text key={level} backgroundColor={colors[level] || undefined}>
+            {colors[level] ? '  ' : marks[level]}
           </Text>
         ))}
         <Text color={theme.text.secondary}> {t('More')}</Text>

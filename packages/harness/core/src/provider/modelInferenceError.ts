@@ -116,6 +116,8 @@ const PROMPT_TOO_LONG_MESSAGE_FRAGMENTS = [
   'prompt is too long',
   'prompt exceeds max length',
   'input is too long',
+  'input exceeds the context window',
+  "input exceeds the model's context limit",
   'exceed the configured limit',
   'context_length_exceeded',
   'maximum context length',
