@@ -403,14 +403,48 @@ function typePartHasBodyBrace(typePart: string): boolean {
     const word = /^[\p{L}\p{N}_$.'"-]+/u.exec(typePart.slice(i));
     if (word) {
       i += word[0].length;
-      expectType = /^(?:keyof|readonly|typeof|infer|new|asserts)$/.test(
-        word[0],
-      );
+      expectType =
+        /^(?:keyof|readonly|typeof|infer|new|asserts|extends|is)$/.test(
+          word[0],
+        );
       continue;
     }
     i++;
   }
   return false;
+}
+
+function functionParamListOpen(before: string, from: number): number {
+  // A generic parameter list can hold brace groups (`<T extends { a: 1 }>`);
+  // only braces outside a balanced `<...>` list end the candidate head.
+  let angle = 0;
+  for (let i = from; i < before.length; i++) {
+    const c = before[i]!;
+    if (c === '<') angle++;
+    else if (c === '>' && before[i - 1] !== '=') {
+      if (angle > 0) angle--;
+    } else if (angle === 0) {
+      if (c === '(') return i;
+      if (c === '{' || c === ';') return -1;
+    }
+  }
+  return -1;
+}
+
+function stripTrailingGenericParams(text: string): string {
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith('>')) return text;
+  let angle = 0;
+  for (let i = trimmed.length - 1; i >= 0; i--) {
+    const c = trimmed[i]!;
+    if (c === '>' && trimmed[i - 1] !== '=') angle++;
+    else if (c === '<') {
+      angle--;
+      if (angle === 0) return trimmed.slice(0, i);
+      if (angle < 0) return text;
+    }
+  }
+  return text;
 }
 
 function returnTypeTail(tail: string): string | null {
@@ -433,8 +467,8 @@ function isFunctionHeadWithTypedParams(before: string): boolean {
     if (from < before.length && /[\p{L}\p{N}_$]/u.test(before[from]!)) {
       continue;
     }
-    const open = before.indexOf('(', from);
-    if (open < 0 || /[{};]/.test(before.slice(from, open))) continue;
+    const open = functionParamListOpen(before, from);
+    if (open < 0) continue;
     let depth = 0;
     let close = -1;
     for (let i = open; i < before.length; i++) {
@@ -488,7 +522,12 @@ function isMethodHeadWithParenParams(before: string): boolean {
       }
     }
     if (open <= 0) continue;
-    if (METHOD_HEAD_ANCHOR_RE.test(before.slice(0, open))) return true;
+    if (
+      METHOD_HEAD_ANCHOR_RE.test(
+        stripTrailingGenericParams(before.slice(0, open)),
+      )
+    )
+      return true;
   }
   return false;
 }
