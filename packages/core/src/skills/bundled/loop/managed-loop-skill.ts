@@ -15,7 +15,8 @@ import { LOOP_SENTINEL_DYNAMIC } from './loop-tick-resolver.js';
  *    `$QWEN_HOME/loop.md` the wakeup fire resolves (the workspace project copy
  *    is never read);
  *  - surface: it describes only the creators the Session's tool profile
- *    declares, so it never steers the model toward a refused tool;
+ *    declares, and drops the TaskStop teardown because no Managed loop profile
+ *    declares `task_stop`, so it never steers the model toward a refused tool;
  *  - fire mechanics: a Managed cron fire does NOT expand loop sentinels and the
  *    model cannot open the Harness-host home file, so the cron path teaches
  *    natural-language prompts and carries no loop.md task-file mode; only the
@@ -52,6 +53,15 @@ function sub(text: string, from: string, to: string): string {
     );
   }
   return text.split(from).join(to);
+}
+
+/** The stop rule's TaskStop teardown, present in both source stop steps. */
+const TASK_STOP_TEARDOWN =
+  'Also call TaskStop on any Monitor or background agent this loop started. ';
+
+/** Self-paced section without the teardown no Managed loop profile can run. */
+function managedSelfPaced(section: string): string {
+  return sub(section, TASK_STOP_TEARDOWN, '');
 }
 
 const SELF_PACED = 'Prompt-only self-paced path';
@@ -126,15 +136,11 @@ function managedFixedInterval(
     '| `Nd`               | `0 0 */N * *`          | midnight local on days 1, 1+N, … of each month |',
     "| `Nd`               | `0 0 */N * *`          | midnight UTC on days 1, 1+N, … of each month (pass the user's IANA `timezone` for local midnight) |",
   );
-  // The Managed cron profile has no Monitor/background-agent lane, so the
-  // fixed-interval stop step drops the teardown and stale-notification clauses
-  // there (the cron body must also not name LoopWakeup or TaskStop).
+  out = sub(out, TASK_STOP_TEARDOWN, '');
+  // The cron profile carries no self-paced section, so its stop step cannot
+  // refer back to one, and it drops the stale-notification clause.
   if (profile === 'cron') {
-    out = sub(
-      out,
-      'Also call TaskStop on any Monitor or background agent this loop started. ',
-      '',
-    );
+    out = sub(out, '(same rule as above: not a negation', '(not a negation');
     out = sub(
       out,
       ' After a processed stop, any later tick of this loop, including a `<task-notification>` from its monitor or agent, is stale: do not resume the task, restart the monitor, or re-arm; say the loop is stopped.',
@@ -369,7 +375,7 @@ export function buildManagedLoopSkill(
         '- `5m` → self-paced autonomous loop (sentinel `<<autonomous-loop-dynamic>>`; self-paced follow-ups only)\n',
     );
     const selfPaced = sub(
-      get(SELF_PACED),
+      managedSelfPaced(get(SELF_PACED)),
       '1. Do not call CronCreate for this path.',
       '1. This path follows up through self-paced wakeups only.',
     );
@@ -402,7 +408,7 @@ export function buildManagedLoopSkill(
         '- (empty) → self-paced autonomous loop (sentinel `<<autonomous-loop-dynamic>>`)\n' +
         '- `5m` → fixed-interval autonomous loop (interval `5m`, natural-language steward prompt)\n',
     );
-    parts.push(get(SELF_PACED));
+    parts.push(managedSelfPaced(get(SELF_PACED)));
     parts.push(managedFixedInterval(get(FIXED_INTERVAL), profile));
     // loop.md task-file mode is self-paced only on Managed: the wakeup fire
     // resolves the sentinel, while a cron fire neither expands it nor lets the
@@ -428,6 +434,11 @@ export function buildManagedLoopSkill(
   if (profile !== 'union' && absent.test(body)) {
     throw new Error(
       `Managed ${profile} loop body names a creator the profile lacks.`,
+    );
+  }
+  if (/task_stop|TaskStop/.test(body)) {
+    throw new Error(
+      `Managed ${profile} loop body names TaskStop, which no Managed loop profile declares.`,
     );
   }
   if (

@@ -230,7 +230,6 @@ describe('managed loop skill parity', () => {
 
   it('carries the stop rule per profile', () => {
     const pins = [
-      'call TaskStop on any Monitor or background agent this loop started',
       'is stale: do not resume the task, restart the monitor, or re-arm',
       'cancel only the wakeup whose prompt matches this loop',
       'a user request to stop, or repeated monitor auto-stop',
@@ -245,21 +244,32 @@ describe('managed loop skill parity', () => {
     expect(asset('union').body).toContain(fixed);
     expect(asset('cron').body).toContain(fixed);
     expect(asset('wakeup').body).not.toContain(fixed);
-    // The fixed-interval stop step also tears down the loop's monitor and
-    // makes later notifications stale, but the cron profile has no monitor.
-    const fixedStop =
-      fixed + '; if none or more than one matches, say so and cancel nothing. ';
-    const teardown =
-      'Also call TaskStop on any Monitor or background agent this loop started.';
-    const stale = 'a `<task-notification>` from its monitor or agent, is stale';
-    for (const profile of ['union'] as const) {
-      const b = asset(profile).body;
-      expect(b).toContain(fixedStop + teardown);
-      expect(b).toContain(stale);
-    }
-    expect(asset('cron').body).not.toContain(teardown);
+    // The stored job ID comes first: two loops can share a prompt.
+    const byId =
+      'call CronDelete with the job ID CronCreate returned. If you no longer have the ID, call CronList and ';
+    expect(asset('union').body).toContain(byId + fixed);
+    expect(asset('cron').body).toContain(byId + fixed);
     expect(asset('cron').body).not.toContain('<task-notification>');
-    expect(asset('cron').body).not.toContain('TaskStop');
+    // The cron body has no self-paced section for "above" to refer to.
+    expect(asset('union').body).toContain(
+      '(same rule as above: not a negation',
+    );
+    expect(asset('cron').body).toContain('stop this loop (not a negation');
+    expect(asset('cron').body).not.toContain('same rule as above');
+  });
+
+  it('never teaches TaskStop, which no Managed loop profile declares', () => {
+    expect(body).toContain('TaskStop');
+    for (const profile of MANAGED_LOOP_PROFILES) {
+      expect(asset(profile).body).not.toMatch(/task_stop|TaskStop/);
+    }
+    expect(() =>
+      buildManagedLoopSkill(
+        'cron',
+        body.replace('## Input', '## Input\n\nCall TaskStop.'),
+        description,
+      ),
+    ).toThrow('names TaskStop');
   });
 
   it('no body claims the workspace project loop.md file', () => {

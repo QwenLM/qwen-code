@@ -112,7 +112,7 @@ describe('bundled loop skill', () => {
     expect(body).toContain('Trailing "every" clause');
     expect(body).toContain('Call CronCreate with:');
     expect(body).toContain(
-      'call CronDelete only on the job whose prompt matches this loop',
+      'call CronDelete with the job ID CronCreate returned. If you no longer have the ID, call CronList and call CronDelete only on the job whose prompt matches this loop',
     );
     expect(body).toContain('recurring`: `true`');
   });
