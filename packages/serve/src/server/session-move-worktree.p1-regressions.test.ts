@@ -49,6 +49,14 @@ describe('session-move-worktree P1 review regressions', () => {
   let root: string;
   let runtimeBaseDir: string;
 
+  function seedSource(
+    repo: string,
+    wt: { path: string; branch: string },
+    base: string,
+  ) {
+    return seedWorktreeSession(repo, wt.path, wt.branch, base, runtimeBaseDir);
+  }
+
   beforeEach(() => {
     root = realpathSync(
       mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-p1-')),
@@ -97,14 +105,7 @@ describe('session-move-worktree P1 review regressions', () => {
       );
       writeFileSync(path.join(worktree.path, 'pkg', 'new.md'), 'new file\n');
       git(worktree.path, ['add', 'pkg/new.md']);
-      const source = await seedWorktreeSession(
-        repoA,
-        worktree.path,
-        worktree.branch,
-        baseCommit,
-        runtimeBaseDir,
-        { slug: `noprefix-${mode}` },
-      );
+      const source = await seedSource(repoA, worktree, baseCommit);
       const target = new SessionService(targetRepo, { runtimeBaseDir });
 
       const result = await runMove(source, target);
@@ -136,83 +137,104 @@ describe('session-move-worktree P1 review regressions', () => {
     },
   );
 
-  it('keeps a source worktree containing another session nested worktree on same-repo migration', async () => {
-    const repo = path.join(root, 'nested-same-repo');
-    mkdirSync(repo, { recursive: true });
-    writeFileSync(path.join(repo, '.gitignore'), '.qwen/\n');
-    git(repo, ['init', '-b', 'main']);
-    git(repo, ['add', '.gitignore']);
-    git(repo, ['commit', '-m', 'ignore qwen']);
-    const baseCommit = git(repo, ['rev-parse', 'HEAD']);
-    const sibling = path.join(root, 'nested-same-sib');
-    git(repo, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
-    const worktree = await createWorktree(repo, 'outer-wt', baseCommit);
-    const innerCreated = await new GitWorktreeService(
-      worktree.path,
-    ).createUserWorktree('other', baseCommit, { detached: true });
-    expect(innerCreated.success).toBe(true);
-    const innerPath = innerCreated.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(innerPath, OTHER_SESSION_ID);
-    writeFileSync(path.join(innerPath, 'draft.txt'), 'inner draft\n');
-    const source = await seedWorktreeSession(
-      repo,
-      worktree.path,
-      worktree.branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'outer-wt' },
-    );
-    const target = new SessionService(sibling, { runtimeBaseDir });
-
+  it('keeps local work out of an unrelated shallow clone on another port', async () => {
+    const repo = path.join(root, 'repo');
+    const other = path.join(root, 'other');
+    const dest = path.join(root, 'dest');
+    const base = initRepo(repo);
+    initRepo(other);
+    git(root, ['clone', '--no-local', '--depth=1', other, dest]);
+    expect(git(dest, ['rev-parse', '--is-shallow-repository'])).toBe('true');
+    git(repo, ['remote', 'add', 'origin', 'ssh://git@example.org:2222/a.git']);
+    git(dest, [
+      'remote',
+      'set-url',
+      'origin',
+      'ssh://git@example.org:3333/a.git',
+    ]);
+    const wt = await createWorktree(repo, 'local', base);
+    git(wt.path, ['commit', '--allow-empty', '-m', 'local only']);
+    writeFileSync(path.join(wt.path, 'draft.txt'), 'draft');
+    const source = await seedSource(repo, wt, base);
+    const target = new SessionService(dest, { runtimeBaseDir });
     const result = await runMove(source, target);
-
-    expect(result.worktreeOutcome).toBe('migrated');
-    expect(result.preservedWorktreePath).toBe(worktree.path);
-    expect(readFileSync(path.join(innerPath, 'draft.txt'), 'utf8')).toBe(
-      'inner draft\n',
-    );
-    expect(existsSync(path.join(innerPath, WORKTREE_SESSION_FILE))).toBe(true);
-    expect(existsSync(path.join(worktree.path, WORKTREE_SESSION_FILE))).toBe(
-      false,
-    );
+    expect(result.worktreeOutcome).toBe('detached_kept_source');
+    expect(result.preservedWorktreePath).toBe(wt.path);
+    expect(readFileSync(path.join(wt.path, 'draft.txt'), 'utf8')).toBe('draft');
+    expect(git(dest, ['branch', '--list', wt.branch])).toBe('');
+    expect(existsSync(target.getWorktreeSessionPath(SESSION_ID))).toBe(false);
   });
 
-  it('keeps a source worktree containing a nested worktree on cross-repo detach', async () => {
-    const repo = path.join(root, 'nested-cross-repo');
-    mkdirSync(repo, { recursive: true });
+  it.each([
+    ['linked', 'nested'],
+    ['plain', 'nested'],
+    ['linked', 'locked'],
+    ['plain', 'locked'],
+    ['linked', 'owner changed'],
+    ['plain', 'owner changed'],
+  ])('preserves the source on move to %s when %s', async (mode, reason) => {
+    const repo = path.join(root, 'repo');
+    const dest = path.join(root, 'dest');
+    initRepo(repo);
     writeFileSync(path.join(repo, '.gitignore'), '.qwen/\n');
-    git(repo, ['init', '-b', 'main']);
     git(repo, ['add', '.gitignore']);
     git(repo, ['commit', '-m', 'ignore qwen']);
-    const baseCommit = git(repo, ['rev-parse', 'HEAD']);
-    const plainDir = path.join(root, 'nested-plain-target');
-    mkdirSync(plainDir, { recursive: true });
-    const worktree = await createWorktree(repo, 'outer-detach', baseCommit);
-    const innerCreated = await new GitWorktreeService(
-      worktree.path,
-    ).createUserWorktree('other', baseCommit, { detached: true });
-    expect(innerCreated.success).toBe(true);
-    const innerPath = innerCreated.worktree!.path;
-    await createWorktreeSessionMarkerExclusive(innerPath, OTHER_SESSION_ID);
-    writeFileSync(path.join(innerPath, 'draft.txt'), 'inner draft\n');
-    const source = await seedWorktreeSession(
-      repo,
-      worktree.path,
-      worktree.branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'outer-detach' },
-    );
-    const target = new SessionService(plainDir, { runtimeBaseDir });
-
+    const base = git(repo, ['rev-parse', 'HEAD']);
+    const linked = mode === 'linked';
+    if (linked) git(repo, ['worktree', 'add', '-b', 'sib', dest, 'main']);
+    else mkdirSync(dest);
+    const wt = await createWorktree(repo, 'outer', base);
+    let inner: string | undefined;
+    if (reason === 'nested') {
+      const created = await new GitWorktreeService(wt.path).createUserWorktree(
+        'other',
+        base,
+        { detached: true },
+      );
+      expect(created.success).toBe(true);
+      inner = created.worktree!.path;
+      await createWorktreeSessionMarkerExclusive(inner, OTHER_SESSION_ID);
+      writeFileSync(path.join(inner, 'draft.txt'), 'inner draft\n');
+    } else if (reason === 'locked') {
+      git(repo, [
+        'worktree',
+        'lock',
+        ...(linked ? ['--reason', 'retain'] : []),
+        wt.path,
+      ]);
+    }
+    const source = await seedSource(repo, wt, base);
+    const target = new SessionService(dest, { runtimeBaseDir });
+    const marker = path.join(wt.path, WORKTREE_SESSION_FILE);
+    if (reason === 'owner changed') {
+      const publish = source.moveSessionsToProject.bind(source);
+      vi.spyOn(source, 'moveSessionsToProject').mockImplementationOnce(
+        async (...args) => {
+          await publish(...args);
+          writeFileSync(marker, OTHER_SESSION_ID);
+        },
+      );
+    }
     const result = await runMove(source, target);
-
-    expect(result.worktreeOutcome).toBe('detached_kept_source');
-    expect(result.preservedWorktreePath).toBe(worktree.path);
-    expect(readFileSync(path.join(innerPath, 'draft.txt'), 'utf8')).toBe(
-      'inner draft\n',
+    expect(result.worktreeOutcome).toBe(
+      linked ? 'migrated' : 'detached_kept_source',
     );
-    expect(existsSync(path.join(innerPath, WORKTREE_SESSION_FILE))).toBe(true);
+    expect(result.preservedWorktreePath).toBe(wt.path);
+    expect(git(wt.path, ['branch', '--show-current'])).toBe(wt.branch);
+    if (reason === 'owner changed') {
+      expect(readFileSync(marker, 'utf8')).toBe(OTHER_SESSION_ID);
+    } else expect(existsSync(marker)).toBe(false);
+    if (linked) expect(result.worktree?.branch).toBe('');
+    if (inner) {
+      expect(readFileSync(path.join(inner, 'draft.txt'), 'utf8')).toBe(
+        'inner draft\n',
+      );
+      expect(existsSync(path.join(inner, WORKTREE_SESSION_FILE))).toBe(true);
+    } else if (reason === 'locked') {
+      expect(git(repo, ['worktree', 'list', '--porcelain'])).toContain(
+        'locked',
+      );
+    }
   });
 
   it('migrates a branch whose name collides with a tag name', async () => {
@@ -225,14 +247,7 @@ describe('session-move-worktree P1 review regressions', () => {
     expect(
       git(worktree.path, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
     ).toBe(`heads/${worktree.branch}`);
-    const source = await seedWorktreeSession(
-      repo,
-      worktree.path,
-      worktree.branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'tag-collide' },
-    );
+    const source = await seedSource(repo, worktree, baseCommit);
     const target = new SessionService(sibling, { runtimeBaseDir });
 
     const result = await runMove(source, target);
@@ -254,14 +269,7 @@ describe('session-move-worktree P1 review regressions', () => {
     const worktree = await createWorktree(repo, 'ita-wt', baseCommit);
     writeFileSync(path.join(worktree.path, 'ita.txt'), 'intent to add\n');
     git(worktree.path, ['add', '-N', 'ita.txt']);
-    const source = await seedWorktreeSession(
-      repo,
-      worktree.path,
-      worktree.branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'ita-wt' },
-    );
+    const source = await seedSource(repo, worktree, baseCommit);
     const target = new SessionService(sibling, { runtimeBaseDir });
 
     await expect(runMove(source, target)).rejects.toSatisfy(
@@ -283,14 +291,7 @@ describe('session-move-worktree P1 review regressions', () => {
     const repoB = path.join(root, 'head-race-clone');
     git(root, ['clone', repoA, repoB]);
     const worktree = await createWorktree(repoA, 'race-wt', baseCommit);
-    const source = await seedWorktreeSession(
-      repoA,
-      worktree.path,
-      worktree.branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'race-wt' },
-    );
+    const source = await seedSource(repoA, worktree, baseCommit);
     const target = new SessionService(repoB, { runtimeBaseDir });
     const plan = await preflightWorktreeSessionMove({
       sessionId: SESSION_ID,
@@ -358,14 +359,7 @@ describe('session-move-worktree P1 review regressions', () => {
     expect(newRootWorktree.success).toBe(true);
     expect(newRootWorktree.worktree!.path).not.toBe(worktree.path);
 
-    const source = await seedWorktreeSession(
-      repo,
-      worktree.path,
-      worktree.branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'feat-move' },
-    );
+    const source = await seedSource(repo, worktree, baseCommit);
     const plainDir = path.join(root, 'root-change-plain-target');
     mkdirSync(plainDir, { recursive: true });
     const target = new SessionService(plainDir, { runtimeBaseDir });
@@ -433,6 +427,22 @@ describe('session-move-worktree P1 review regressions', () => {
     expect(existsSync(path.join(wt2.path, 'pkg', '.git'))).toBe(true);
   });
 
+  it('refuses option-like branch names before fetching or creating a target ref', async () => {
+    const repo = path.join(root, 'repo');
+    const base = initRepo(repo);
+    const dest = path.join(root, 'dest');
+    git(root, ['clone', repo, dest]);
+    const wt = await createWorktree(repo, 'odd', base);
+    git(wt.path, ['update-ref', 'refs/heads/--force', base]);
+    git(wt.path, ['symbolic-ref', 'HEAD', 'refs/heads/--force']);
+    const source = await seedSource(repo, wt, base);
+    const target = new SessionService(dest, { runtimeBaseDir });
+    await expect(runMove(source, target)).rejects.toMatchObject({
+      reason: 'worktree_conflict',
+    });
+    expect(git(dest, ['branch', '--list', base])).toBe('');
+  });
+
   it('attests sidecar workspace, managed root, linked checkout, and marker', async () => {
     const repo = path.join(root, 'attest');
     const base = initRepo(repo, 'attest-seed');
@@ -442,14 +452,7 @@ describe('session-move-worktree P1 review regressions', () => {
     initRepo(other, 'attest-other-seed');
     writeFileSync(path.join(other, 'keep.txt'), 'keep\n');
     const wt = await createWorktree(repo, 'attest-wt', base);
-    const source = await seedWorktreeSession(
-      repo,
-      wt.path,
-      wt.branch,
-      base,
-      runtimeBaseDir,
-      { slug: 'attest-wt' },
-    );
+    const source = await seedSource(repo, wt, base);
     const sidecarPath = source.getWorktreeSessionPath(SESSION_ID);
     const sidecar = (await readWorktreeSession(sidecarPath))!;
     const writeSidecar = (patch: Partial<WorktreeSession>) =>
@@ -499,5 +502,11 @@ describe('session-move-worktree P1 review regressions', () => {
         e instanceof SessionMoveError && e.reason === 'worktree_occupied',
     );
     expect(readFileSync(path.join(manual, 'wip.txt'), 'utf8')).toBe('wip\n');
+    await writeSidecar({ workspaceCwd: undefined });
+    rmSync(path.join(wt.path, WORKTREE_SESSION_FILE));
+    await expect(runMove(source, target())).rejects.toMatchObject({
+      reason: 'worktree_occupied',
+    });
+    expect(existsSync(wt.path)).toBe(true);
   });
 });

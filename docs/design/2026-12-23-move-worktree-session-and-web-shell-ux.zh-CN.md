@@ -56,13 +56,14 @@
 1. **源 worktree 已删除或磁盘不存在**（`sidecar.worktreeRemoved !== undefined` 或 `worktreePath` 不存在）：
    - 仅搬迁对话到目标 workspace 根目录（`relocation.cwd = target.projectRoot`、`worktreeSession = null`），返回 `worktreeOutcome: 'detached_missing_source'`。
 2. **活跃源 worktree**：
-   - 使用 sidecar 路径前先做归属校验：存在 `sidecar.workspaceCwd` 时必须解析到源 workspace，`sidecar.originalCwd` 必须解析到源 workspace 或其仓库顶层，checkout 必须是严格位于托管 worktree 根（当前 `worktree.root` 或默认 `.qwen/worktrees`）内的 linked worktree（而非仓库主工作树），且带 `workspaceCwd` 的 sidecar 必须拥有属于本会话的合法 `.qwen-session` marker。任何不匹配均在任何破坏性操作前以 `worktree_conflict`（`409`）拒绝，marker 缺失或归属他人时返回 `worktree_occupied`。
+   - 使用 sidecar 路径前先做归属校验：存在 `sidecar.workspaceCwd` 时必须解析到源 workspace，`sidecar.originalCwd` 必须解析到源 workspace 或其仓库顶层，checkout 必须是严格位于托管 worktree 根（当前 `worktree.root` 或默认 `.qwen/worktrees`）内的 linked worktree（而非仓库主工作树），所有活跃的工作树都必须有属于本会话的合法 `.qwen-session` 标记，旧版 sidecar 也适用。删除工作树或释放标记前再次确认归属。任何不匹配均在任何破坏性操作前以 `worktree_conflict`（`409`）拒绝，marker 缺失或归属他人时返回 `worktree_occupied`。
    - 检查 worktree session marker（`readWorktreeSessionMarkerStrict`）：若被其他会话占用，拒绝并返回 `worktree_occupied`（`409`）。
    - 通过 `getRegisteredWorktreeBranch` 获取真实分支与 `headCommit`，并检查是否存在未解决合并冲突（`git ls-files -u`）：若存在 unmerged index，拒绝并返回 `worktree_conflict`（`409`）。
    - 在同仓库迁移前，检查源 worktree 是否存在脏状态迁移无法携带的状态（`worktreeHasWork(..., { uncarriedOnly: true })`：非一次性 ignored 条目、`assume-unchanged`/`skip-worktree` 等隐藏索引位、intent-to-add（`git add -N`）条目、暂停中的 merge/rebase/cherry-pick/revert/bisect 操作、已初始化 gitlink，以及被跟踪文件祖先目录中隐藏的嵌套 `.git` 条目），并拒绝真实路径等于源 worktree 或位于其内部的目标 workspace。若存在则以 `worktree_conflict`（`409`）拒绝，确保移除源 checkout 不会静默丢失这些状态。
    - 判定源 worktree 与目标 workspace 的仓库关系：
      - `shared_common_dir`：两者 `git rev-parse --git-common-dir` 的 realpath 相同。
-     - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。
+     - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。归一化时保留非默认端口，以区分同一主机上的不同 Git 服务。
+     - 若源分支名以短横线开头，拒绝独立克隆间的迁移并返回 `worktree_conflict`，防止 Git 将分支名解析为命令选项。
      - `different_repo`：目标不是 Git 仓库或属于不同仓库。
    - **同仓库（`shared_common_dir`）**：
      - 将目标 `GitWorktreeService` 锚定在目标 workspace 根目录（而不是仓库顶层目录），使作为仓库子目录的 workspace 在 `<workspace>/worktree.root` 下获得 worktree，并让搬迁后的 cwd 仍位于目标工程内。
@@ -84,14 +85,16 @@
      - 检查源 worktree 是否存在任意工作状态（`worktreeHasWork` 及工作区环境 `git status --ignored=matching` 扫描以覆盖 `GIT_CONFIG_GLOBAL` excludes）、基于 `sourceWorktreeReal` 实际 `HEAD`（要求 `HEAD === headCommit`）检查是否存在除待删 slug 分支外其他 ref 不可达的提交（`for-each-ref --contains <head>`，绝不按当前 `worktree.root` 用 slug 重新拼路径）、或内部包含其他已注册 workspace、嵌套 Git worktree（`git worktree list --porcelain -z`、worktree 容器目录下的 `.git`/`.qwen-session` 检查，以及被跟踪目录祖先中隐藏的嵌套 `.git` 条目）或其他会话标记。
      - 源 worktree 干净且未受保护：尽力移除源 worktree（仅当分支 ref 仍指向预期提交 SHA 时才删除 slug 托管分支），返回 `worktreeOutcome: 'detached_cleaned_source'`。
      - 源 worktree 有改动或独占提交（或状态无法确认）：仅移除 session marker、完整保留源目录，返回 `worktreeOutcome: 'detached_kept_source'` 与 `preservedWorktreePath`。
+   - 转移分支或清理源目录前，检查 `git worktree list --porcelain -z` 中的源记录。若源工作树已锁定，保留原目录和分支并返回 `preservedWorktreePath`。清理或回滚时若 Git 拒绝删除工作树，则保留该目录。
    - **清理保护**：移除已迁移源 worktree 前复核已捕获的快照、不可携带状态检查与嵌套 worktree/会话标记检查；若复制后出现任何改动，或源 worktree 内含其他已注册 workspace 或嵌套 worktree，则保留源目录、移除其 session marker、回报 `preservedWorktreePath`，且共享分支留在保留源时目标保持 detached。删除分支始终以实际迁入目标的 `plan.headCommit` 作为 CAS 旧值（`update-ref -d refs/heads/<branch> <plan.headCommit>`），绝不用更晚的快照或分支当前位置。
    - **后代会话**：组内没有自身 sidecar、且转录首条记录 cwd 位于被迁移源 worktree 内的会话，会跟随父 worktree 重定位到目标 worktree 下对应路径，而不是落在目标 workspace 根目录。
-   - **失败回滚**：若会话发布失败，按逆序自动清理组内全部新建的目标 worktree（及独立克隆中新建的目标分支），保证所有源会话和源 worktree 完好无损。
+   - 若发布失败且回滚后仍有目标会话记录，保留已创建的目标工作树和这些记录对应的新 sidecar。成功撤回全部目标记录后，按逆序回滚已创建的目标工作树。仅当对应工作树已删除且分支仍指向迁移时的提交，才删除本次新建的目标分支。
    - **聚合响应**：组搬迁保留 `movedSessionIds`，并在任意会话存在 worktree 处置时补充请求根会话的 `worktree` / `worktreeOutcome` 及首个 `preservedWorktreePath`（优先根会话）。
 
 ### 4. Web Shell 体验增强（`packages/web-shell`）
 
 - 抽离共享函数 `packages/web-shell/client/utils/session-move-targets.ts`，供 `WebShellSidebar` 与 `SessionOverviewPanel` 复用。
+- 两个批量移动入口都在各自的工作区内优先移动已选中的祖先会话。即使中间会话未选中，也会沿已加载的父子关系查找祖先。跳过 `movedSessionIds` 中已移动的后代。若祖先移动失败，保留整组选择以便重试。切换 daemon 或客户端时停止后续请求。仅当迁移的会话仍是当前会话且导航未改变时，才跟随到目标工作区。
 - 增强 `MoveSessionDialog`：
   - 顶部新增搜索输入框，按 workspace 显示名或路径实时过滤；
   - 支持单会话与批量会话标题/计数提示、跳过数量说明（例如已在目标 workspace 的会话）以及 worktree 搬迁行为说明。

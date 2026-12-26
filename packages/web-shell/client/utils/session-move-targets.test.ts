@@ -10,6 +10,7 @@ import {
   getBulkMoveTargets,
   getMoveTargetsForSession,
   hasSessionMoveCapability,
+  planSessionMoves,
 } from './session-move-targets';
 
 const WORKSPACES: DaemonWorkspaceCapability[] = [
@@ -39,6 +40,22 @@ const WORKSPACES: DaemonWorkspaceCapability[] = [
 ];
 
 describe('session-move-targets', () => {
+  it('orders selected ancestors across gaps within each workspace', () => {
+    const parent = { workspaceCwd: '/a', sessionId: 'parent' };
+    const middle = {
+      ...parent,
+      sessionId: 'middle',
+      parentSessionId: 'parent',
+    };
+    const child = { ...middle, sessionId: 'child', parentSessionId: 'middle' };
+    const other = { ...parent, workspaceCwd: '/b' };
+    expect(planSessionMoves([child, other, parent], '/a', [middle])).toEqual([
+      { session: parent },
+      { session: child, parent },
+      { session: other },
+    ]);
+  });
+
   it('gates worktree sessions behind session_move_worktree_v1', () => {
     expect(hasSessionMoveCapability(['session_move_v1'], false)).toBe(true);
     expect(hasSessionMoveCapability(['session_move_v1'], true)).toBe(false);

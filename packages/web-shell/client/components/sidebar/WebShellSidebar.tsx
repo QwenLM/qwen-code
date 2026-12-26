@@ -5511,6 +5511,11 @@ export function WebShellSidebar({
   );
   const bulkMove = useSidebarBulkMove({
     features: connection.capabilities?.features,
+    getKnownSessions: () => [
+      ...sessions,
+      ...secondaryActiveSessions,
+      ...pinnedSessions,
+    ],
     workspaces,
     lockedWorkspaceCwd,
     primaryWorkspaceCwd,

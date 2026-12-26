@@ -1968,6 +1968,8 @@ function SessionOverviewPanelInner({
     submitMove,
     closeMoveDialog,
   } = useOverviewSessionMove({
+    client: workspace.client,
+    mountedRef,
     sessionMoveEnabled,
     features: connection.capabilities?.features,
     registeredWorkspaces,

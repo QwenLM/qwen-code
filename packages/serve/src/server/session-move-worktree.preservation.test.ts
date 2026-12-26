@@ -53,6 +53,15 @@ describe('session-move-worktree preservation', () => {
   let root: string;
   let runtimeBaseDir: string;
 
+  function seedSource(
+    repo: string,
+    checkout: string,
+    branch: string,
+    base: string,
+  ) {
+    return seedWorktreeSession(repo, checkout, branch, base, runtimeBaseDir);
+  }
+
   beforeEach(() => {
     root = realpathSync(
       mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-preserve-')),
@@ -84,14 +93,7 @@ describe('session-move-worktree preservation', () => {
     writeFileSync(path.join(srcWtPath, '.env.local'), 'SECRET=1\n');
 
     const target = new SessionService(sibling, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'ignored-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, branch, baseCommit);
 
     await expect(runMove(source, target)).rejects.toSatisfy(
       (err: unknown) =>
@@ -126,14 +128,7 @@ describe('session-move-worktree preservation', () => {
     writeFileSync(path.join(srcWtPath, '.env.local'), 'KEEP=1\n');
 
     const target = new SessionService(repoOther, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      '',
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'ignored-cross-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, '', baseCommit);
 
     const result = await runMove(source, target);
 
@@ -163,14 +158,7 @@ describe('session-move-worktree preservation', () => {
     git(srcWtPath, ['update-index', '--assume-unchanged', 'README.md']);
 
     const target = new SessionService(sibling, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'hidden-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, branch, baseCommit);
 
     await expect(runMove(source, target)).rejects.toSatisfy(
       (err: unknown) =>
@@ -198,14 +186,7 @@ describe('session-move-worktree preservation', () => {
     git(srcWtPath, ['update-index', '--assume-unchanged', 'README.md']);
 
     const target = new SessionService(repoOther, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      '',
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'hidden-cross-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, '', baseCommit);
 
     const result = await runMove(source, target);
 
@@ -283,14 +264,7 @@ describe('session-move-worktree preservation', () => {
     });
 
     const target = new SessionService(workspace, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'nested-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, branch, baseCommit);
 
     const result = await runMove(source, target);
 
@@ -325,14 +299,7 @@ describe('session-move-worktree preservation', () => {
     });
 
     const target = new SessionService(sibling, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'race-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, branch, baseCommit);
 
     const plan = await preflightWorktreeSessionMove({
       sessionId: SESSION_ID,
@@ -373,14 +340,7 @@ describe('session-move-worktree preservation', () => {
     });
 
     const target = new SessionService(sibling, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'finalize-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, branch, baseCommit);
 
     const plan = await preflightWorktreeSessionMove({
       sessionId: SESSION_ID,
@@ -485,20 +445,22 @@ describe('session-move-worktree preservation', () => {
     });
 
     const target = new SessionService(sibling, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      branch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'rollback-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, branch, baseCommit);
 
+    git(srcWtPath, ['commit', '--allow-empty', '-m', 'exclusive']);
+    const sourceHead = git(srcWtPath, ['rev-parse', 'HEAD']);
+    const refs = () =>
+      git(repoA, ['for-each-ref', '--format=%(refname)', 'refs/heads']);
+    const branches = refs();
     const publishSpy = vi
       .spyOn(source, 'moveSessionsToProject')
       .mockRejectedValueOnce(new Error('publish boom'));
     try {
       await expect(runMove(source, target)).rejects.toThrow('publish boom');
+      expect(git(repoA, ['rev-parse', 'refs/heads/' + branch])).toBe(
+        sourceHead,
+      );
+      expect(refs()).toBe(branches);
       expect(
         existsSync(path.join(sibling, '.qwen', 'worktrees', 'rollback-wt')),
       ).toBe(false);

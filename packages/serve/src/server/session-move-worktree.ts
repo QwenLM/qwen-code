@@ -16,6 +16,7 @@ import {
   isCollapsedIgnoredDirOnlyDisposable,
   isDisposableIgnoredEntry,
   readWorktreeSessionMarkerStrict,
+  readWorktreeSessionMarkerStrictSync,
   worktreeBranchForSlug,
   worktreeHasWork,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
@@ -277,7 +278,15 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
   } else {
     try {
       const parsed = new URL(normalized);
-      normalized = `${parsed.hostname.toLowerCase()}${parsed.pathname}`;
+      // URL already strips default HTTP(S) ports. Match their SSH/Git
+      // equivalents without conflating distinct services on the same host.
+      if (
+        (parsed.protocol === 'ssh:' && parsed.port === '22') ||
+        (parsed.protocol === 'git:' && parsed.port === '9418')
+      ) {
+        parsed.port = '';
+      }
+      normalized = `${parsed.host.toLowerCase()}${parsed.pathname}`;
     } catch {
       return null;
     }
@@ -590,7 +599,7 @@ async function isLinkedWorktreeCheckout(
   }
 }
 
-async function hasNestedWorktreesOrSessionMarkers(
+async function isLockedOrContainsWorktrees(
   worktreePath: string,
   worktreeRoot?: string,
 ): Promise<boolean> {
@@ -603,16 +612,28 @@ async function hasNestedWorktreesOrSessionMarkers(
     '--porcelain',
     '-z',
   ]);
-  for (const field of listRaw.split('\0')) {
-    if (!field.startsWith('worktree ')) continue;
-    const wtPath = field.slice('worktree '.length);
+  let foundSource = false;
+  for (const record of listRaw.split('\0\0')) {
+    const [location, ...fields] = record.split('\0');
+    if (!location?.startsWith('worktree ')) continue;
+    const wtPath = location.slice('worktree '.length);
     const real = await fs.promises
       .realpath(wtPath)
       .catch(() => path.resolve(wtPath));
-    if (real !== sourceReal && isWithinRoot(real, sourceReal)) {
+    if (real === sourceReal) {
+      foundSource = true;
+      if (
+        fields.some(
+          (field) => field === 'locked' || field.startsWith('locked '),
+        )
+      ) {
+        return true;
+      }
+    } else if (isWithinRoot(real, sourceReal)) {
       return true;
     }
   }
+  if (!foundSource) return true;
 
   const containerRelPaths = new Set<string>(['.qwen/worktrees']);
   if (worktreeRoot) {
@@ -642,6 +663,17 @@ async function hasNestedWorktreesOrSessionMarkers(
     }
   }
   return false;
+}
+
+// A lock can be acquired even after the final probe. Respect Git's refusal
+// instead of unlinking a checkout that remains registered as locked.
+async function removeWorktreeForMove(
+  service: GitWorktreeService,
+  checkout: string,
+) {
+  return service
+    .removeWorktree(checkout, undefined, { allowFilesystemFallback: false })
+    .catch((error) => ({ success: false, error: String(error) }));
 }
 
 async function deleteLocalBranchIfAt(
@@ -1098,20 +1130,17 @@ export async function preflightWorktreeSessionMove(params: {
   }
 
   const marker = await readWorktreeSessionMarkerStrict(sourceWorktreeReal);
-  if (marker.state === 'invalid') {
+  // Preserved checkouts intentionally lose their marker. Even a legacy
+  // sidecar cannot authorize removing such a checkout on a subsequent move.
+  if (marker.state !== 'valid') {
     throw new SessionMoveError(sessionId, 'worktree_occupied');
   }
-  if (marker.state === 'missing' && sidecar.workspaceCwd !== undefined) {
+  const markerOwner = normalizeSessionIdForLookup(marker.sessionId);
+  if (
+    markerOwner !== normalizeSessionIdForLookup(persistedSessionId) &&
+    markerOwner !== normalizeSessionIdForLookup(sessionId)
+  ) {
     throw new SessionMoveError(sessionId, 'worktree_occupied');
-  }
-  if (marker.state === 'valid') {
-    const markerOwner = normalizeSessionIdForLookup(marker.sessionId);
-    if (
-      markerOwner !== normalizeSessionIdForLookup(persistedSessionId) &&
-      markerOwner !== normalizeSessionIdForLookup(sessionId)
-    ) {
-      throw new SessionMoveError(sessionId, 'worktree_occupied');
-    }
   }
 
   const sourceWorktreeRoot = sourceRuntime
@@ -1157,6 +1186,9 @@ export async function preflightWorktreeSessionMove(params: {
       headCommit: branchInfo.headCommit,
       ...(sourceWorktreeRoot ? { worktreeRoot: sourceWorktreeRoot } : {}),
     };
+  }
+  if (relation === 'separate_clone' && branchInfo.branch.startsWith('-')) {
+    throw new SessionMoveError(sessionId, 'worktree_conflict');
   }
 
   // Same-repo migration carries tracked and untracked changes into the new
@@ -1496,16 +1528,11 @@ export async function stageWorktreeSessionMove(params: {
       sourceSnapshot,
     };
   } catch (error) {
-    if (targetWorktreePath) {
-      await plan.targetWtService
-        .removeWorktree(targetWorktreePath)
-        .catch(() => undefined);
-    }
-    if (createdTargetBranch) {
-      await plan.targetWtService
-        .deleteLocalBranch(createdTargetBranch)
-        .catch(() => undefined);
-    }
+    await rollbackWorktreeSessionMove({
+      plan,
+      targetWorktreePath,
+      createdTargetBranch,
+    });
     throw error;
   }
 }
@@ -1514,15 +1541,17 @@ export async function rollbackWorktreeSessionMove(
   staged: StagedWorktreeMove,
 ): Promise<void> {
   if (staged.plan.kind !== 'migrate_same_repo') return;
-  if (staged.targetWorktreePath) {
-    await staged.plan.targetWtService
-      .removeWorktree(staged.targetWorktreePath)
-      .catch(() => undefined);
-  }
-  if (staged.createdTargetBranch) {
-    await staged.plan.targetWtService
-      .deleteLocalBranch(staged.createdTargetBranch)
-      .catch(() => undefined);
+  if (!staged.targetWorktreePath) return;
+  const removal = await removeWorktreeForMove(
+    staged.plan.targetWtService,
+    staged.targetWorktreePath,
+  );
+  if (removal.success && staged.createdTargetBranch) {
+    await deleteLocalBranchIfAt(
+      staged.plan.targetRepoTopLevel,
+      staged.createdTargetBranch,
+      staged.plan.headCommit,
+    );
   }
 }
 
@@ -1547,6 +1576,20 @@ export async function finalizeWorktreeSessionMove(params: {
   if (plan.kind === 'detach_missing') {
     return { worktreeOutcome: 'detached_missing_source' };
   }
+  const stillOwned = () => {
+    const marker = readWorktreeSessionMarkerStrictSync(plan.sourceWorktreeReal);
+    return (
+      marker.state === 'valid' &&
+      normalizeSessionIdForLookup(marker.sessionId) ===
+        normalizeSessionIdForLookup(persistedSessionId)
+    );
+  };
+  const releaseSourceMarker = async () => {
+    if (!stillOwned()) return;
+    await fs.promises
+      .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
+      .catch(() => undefined);
+  };
   if (plan.kind === 'detach_cross_repo') {
     const branchToDelete =
       plan.sourceBranch &&
@@ -1574,10 +1617,7 @@ export async function finalizeWorktreeSessionMove(params: {
           plan.headCommit,
           branchToDelete,
         ),
-        hasNestedWorktreesOrSessionMarkers(
-          plan.sourceWorktreeReal,
-          plan.worktreeRoot,
-        ),
+        isLockedOrContainsWorktrees(plan.sourceWorktreeReal, plan.worktreeRoot),
         hasNestedTrackedDirGitEntry(plan.sourceWorktreeReal),
       ]);
       clean =
@@ -1595,10 +1635,11 @@ export async function finalizeWorktreeSessionMove(params: {
       plan.sourceWorktreeReal,
       protectedWorkspaceCwds,
     );
-    if (clean && !protectedCheckout) {
-      const removal = await plan.sourceWtService
-        .removeWorktree(plan.sourceWorktreeReal)
-        .catch((error) => ({ success: false, error: String(error) }));
+    if (clean && !protectedCheckout && stillOwned()) {
+      const removal = await removeWorktreeForMove(
+        plan.sourceWtService,
+        plan.sourceWorktreeReal,
+      );
       if (removal.success) {
         if (
           plan.sourceBranch &&
@@ -1616,9 +1657,7 @@ export async function finalizeWorktreeSessionMove(params: {
         `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${removal.error ?? 'unknown error'}`,
       );
     }
-    await fs.promises
-      .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
-      .catch(() => undefined);
+    await releaseSourceMarker();
     return {
       worktreeOutcome: 'detached_kept_source',
       preservedWorktreePath: plan.sourceWorktreeReal,
@@ -1648,7 +1687,7 @@ export async function finalizeWorktreeSessionMove(params: {
     }
     try {
       if (
-        await hasNestedWorktreesOrSessionMarkers(
+        await isLockedOrContainsWorktrees(
           plan.sourceWorktreeReal,
           plan.worktreeRoot,
         )
@@ -1664,10 +1703,8 @@ export async function finalizeWorktreeSessionMove(params: {
     }
   };
 
-  if (await shouldPreserveSource()) {
-    await fs.promises
-      .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
-      .catch(() => undefined);
+  if ((await shouldPreserveSource()) || !stillOwned()) {
+    await releaseSourceMarker();
     if (plan.relation === 'shared_common_dir') {
       effectiveSidecar = { ...effectiveSidecar, worktreeBranch: '' };
       await writeWorktreeSession(
@@ -1723,16 +1760,14 @@ export async function finalizeWorktreeSessionMove(params: {
     }
   }
 
-  const removal = await plan.sourceWtService
-    .removeWorktree(plan.sourceWorktreeReal)
-    .catch((error) => ({ success: false, error: String(error) }));
+  const removal = stillOwned()
+    ? await removeWorktreeForMove(plan.sourceWtService, plan.sourceWorktreeReal)
+    : { success: false, error: 'worktree owner changed' };
   if (!removal.success) {
     onWarning?.(
       `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${removal.error ?? 'unknown error'}`,
     );
-    await fs.promises
-      .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
-      .catch(() => undefined);
+    await releaseSourceMarker();
     return {
       worktree: toDaemonWorktreeInfo(effectiveSidecar),
       worktreeOutcome: 'migrated',

@@ -48,6 +48,15 @@ describe('session-move-worktree', () => {
   let root: string;
   let runtimeBaseDir: string;
 
+  function seedSource(
+    repo: string,
+    checkout: string,
+    branch: string,
+    base: string,
+  ) {
+    return seedWorktreeSession(repo, checkout, branch, base, runtimeBaseDir);
+  }
+
   beforeEach(() => {
     root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'qwen-move-wt-')));
     runtimeBaseDir = path.join(root, 'runtime');
@@ -91,6 +100,12 @@ describe('session-move-worktree', () => {
     expect(normalizeGitRemoteUrl('https://github.com/QwenLM/qwen-code/')).toBe(
       'github.com/QwenLM/qwen-code',
     );
+    expect(normalizeGitRemoteUrl('ssh://git@example.org:22/a.git')).toBe(
+      normalizeGitRemoteUrl('git@example.org:a.git'),
+    );
+    expect(normalizeGitRemoteUrl('https://example.org:8443/a.git')).toBe(
+      'example.org:8443/a',
+    );
   });
 
   it('migrates branch, exclusive commits, dirty edits, and untracked files across linked workspaces sharing .git', async () => {
@@ -124,14 +139,7 @@ describe('session-move-worktree', () => {
     writeFileSync(path.join(srcWtPath, 'notes.txt'), 'untracked note\n');
 
     const target = new SessionService(siblingWorkspace, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoMain,
-      srcWtPath,
-      srcBranch,
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'feat-move' },
-    );
+    const source = await seedSource(repoMain, srcWtPath, srcBranch, baseCommit);
 
     const result = await runMove(source, target);
 
@@ -198,13 +206,11 @@ describe('session-move-worktree', () => {
     writeFileSync(path.join(srcWtPath, 'scratch.log'), 'hello\n');
 
     const target = new SessionService(repoB, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
+    const source = await seedSource(
       repoA,
       srcWtPath,
       'feat/cross-clone',
       baseCommit,
-      runtimeBaseDir,
-      { slug: 'separate-wt' },
     );
 
     const result = await runMove(source, target);
@@ -239,14 +245,7 @@ describe('session-move-worktree', () => {
     ).path;
 
     const target = new SessionService(repoOther, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      '',
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'clean-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, '', baseCommit);
 
     const result = await runMove(source, target);
 
@@ -275,14 +274,7 @@ describe('session-move-worktree', () => {
     writeFileSync(path.join(srcWtPath, 'wip.txt'), 'do not lose me\n');
 
     const target = new SessionService(plainDir, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      '',
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'dirty-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, '', baseCommit);
 
     const result = await runMove(source, target);
 
@@ -424,13 +416,11 @@ describe('session-move-worktree', () => {
     const sourceHead = git(srcWtPath, ['rev-parse', 'HEAD']);
 
     const target = new SessionService(repoB, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
+    const source = await seedSource(
       repoA,
       srcWtPath,
       'feat/same-name',
       baseCommit,
-      runtimeBaseDir,
-      { slug: 'conflict-branch-wt' },
     );
 
     const result = await runMove(source, target);
@@ -494,7 +484,7 @@ describe('session-move-worktree', () => {
     expect(existsSync(source.getSessionTranscriptPath(SESSION_ID))).toBe(true);
   });
 
-  it('treats removeWorktree failure as "kept" during cross-repository detach', async () => {
+  it('keeps the checkout if locked after the final cross-repo probe', async () => {
     const repoA = path.join(root, 'repo-rmfail');
     const baseCommit = initRepo(repoA, 'rmfail-seed');
     const repoOther = path.join(root, 'repo-rmfail-other');
@@ -504,30 +494,21 @@ describe('session-move-worktree', () => {
     ).path;
 
     const target = new SessionService(repoOther, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      '',
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'rmfail-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, '', baseCommit);
 
     const originalRemove = GitWorktreeService.prototype.removeWorktree;
     const removeSpy = vi
       .spyOn(GitWorktreeService.prototype, 'removeWorktree')
-      .mockImplementation(async function (
+      .mockImplementationOnce(async function (
         this: GitWorktreeService,
-        worktreePath: string,
-        signal?: AbortSignal,
+        ...args: Parameters<GitWorktreeService['removeWorktree']>
       ) {
-        if (worktreePath === srcWtPath) {
-          return { success: false, error: 'simulated removal failure' };
-        }
-        return originalRemove.call(this, worktreePath, signal);
+        git(repoA, ['worktree', 'lock', srcWtPath]);
+        return originalRemove.apply(this, args);
       });
     try {
       const result = await runMove(source, target);
+      expect(removeSpy).toHaveBeenCalledOnce();
       expect(result.worktreeOutcome).toBe('detached_kept_source');
       expect(result.preservedWorktreePath).toBe(srcWtPath);
       expect(existsSync(srcWtPath)).toBe(true);
@@ -554,14 +535,7 @@ describe('session-move-worktree', () => {
     chmodSync(unreadablePath, 0o000);
 
     const target = new SessionService(repoB, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
-      repoA,
-      srcWtPath,
-      '',
-      baseCommit,
-      runtimeBaseDir,
-      { slug: 'untracked-wt' },
-    );
+    const source = await seedSource(repoA, srcWtPath, '', baseCommit);
 
     try {
       await expect(runMove(source, target)).rejects.toSatisfy(
@@ -659,13 +633,11 @@ describe('session-move-worktree', () => {
     const srcWtPath = postpubWt.path;
 
     const target = new SessionService(sibling, { runtimeBaseDir });
-    const source = await seedWorktreeSession(
+    const source = await seedSource(
       repoA,
       srcWtPath,
       postpubWt.branch,
       baseCommit,
-      runtimeBaseDir,
-      { slug: 'postpub-wt' },
     );
 
     const prototype = SessionService.prototype as unknown as {

@@ -3109,6 +3109,7 @@ export class GitWorktreeService {
   async removeWorktree(
     worktreePath: string,
     signal?: AbortSignal,
+    options?: { allowFilesystemFallback?: boolean },
   ): Promise<{ success: boolean; error?: string }> {
     let git: SimpleGit;
     try {
@@ -3128,6 +3129,9 @@ export class GitWorktreeService {
       await git.raw(['worktree', 'remove', worktreePath, '--force']);
       return { success: true };
     } catch (error) {
+      if (options?.allowFilesystemFallback === false) {
+        return { success: false, error: String(error) };
+      }
       // Try to remove the directory manually if git worktree remove fails
       try {
         await fs.rm(worktreePath, { recursive: true, force: true });

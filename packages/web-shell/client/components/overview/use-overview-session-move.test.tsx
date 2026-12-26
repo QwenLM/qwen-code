@@ -116,29 +116,41 @@ describe('useOverviewSessionMove', () => {
     expect(latest.canMoveCard(CARD)).toBe(false);
   });
 
-  it('skips a child card covered by the parent group move and clears both selections', async () => {
-    const parent = {
-      ...CARD,
+  it('keeps a selected family together for retry if its parent move fails', async () => {
+    const parent = { ...CARD, sessionId: 'parent' };
+    const child = { ...CARD, sessionId: 'child', parentSessionId: 'parent' };
+    const moveSession = vi
+      .fn()
+      .mockResolvedValueOnce({ workspaceCwd: '/repo/b' })
+      .mockRejectedValue({ body: { code: 'session_busy' } });
+    const trackSessionMove = vi.fn(() => vi.fn());
+    const options = makeOptions({
+      moveSession,
+      navigation: { trackSessionMove },
+      t: (key, counts) => (counts ? `${counts.moved}/${counts.failed}` : key),
+    });
+    act(() => {
+      root.render(<Harness options={options} />);
+    });
+    act(() => latest.requestMoveCards([CARD, child, parent]));
+    await act(() => latest.submitMove('/repo/b'));
+    expect(moveSession.mock.calls.map(([id]) => id)).toEqual([
+      CARD.sessionId,
+      'parent',
+    ]);
+    expect(trackSessionMove).toHaveBeenCalledWith(CARD.sessionId, undefined);
+    expect(latest.moveError).toBe('1/2 sidebar.moveRunningDisabled');
+    expect(latest.moveTarget?.cards).toEqual([child, parent]);
+  });
+
+  it('moves the parent group even when the child card comes first', async () => {
+    const parent = { ...CARD, sessionId: 'parent' };
+    const child = { ...CARD, sessionId: 'child', parentSessionId: 'parent' };
+    const moveSession = vi.fn().mockResolvedValue({
       sessionId: 'parent',
-      workspaceCwd: '/repo/a',
-    } as SessionCard;
-    const child = {
-      ...CARD,
-      sessionId: 'child',
-      workspaceCwd: '/repo/a',
-    } as SessionCard;
-    const moveSession = vi.fn(
-      async (sessionId: string, options: { targetCwd: string }) => {
-        if (sessionId === 'parent') {
-          return {
-            sessionId,
-            workspaceCwd: options.targetCwd,
-            movedSessionIds: ['parent', 'child'],
-          };
-        }
-        throw new Error('child should not be moved separately');
-      },
-    );
+      workspaceCwd: '/repo/b',
+      movedSessionIds: ['parent', 'child'],
+    });
     const setRowSelection = vi.fn();
     const onOpenSession = vi.fn();
     act(() => {
@@ -155,7 +167,7 @@ describe('useOverviewSessionMove', () => {
     });
 
     act(() => {
-      latest.requestMoveCards([parent, child]);
+      latest.requestMoveCards([child, parent]);
     });
     expect(latest.moveTarget).not.toBeNull();
     await act(async () => {
@@ -196,10 +208,15 @@ describe('useOverviewSessionMove', () => {
         workspaceCwd: options.targetCwd,
       }),
     );
+    const onOpenSession = vi.fn();
+    const options = makeOptions({
+      moveSession,
+      reloadData,
+      onOpenSession,
+      isCurrentCard: () => true,
+    });
     act(() => {
-      root.render(
-        <Harness options={makeOptions({ moveSession, reloadData })} />,
-      );
+      root.render(<Harness options={options} />);
     });
     act(() => {
       latest.requestMoveCards([CARD]);
@@ -211,6 +228,11 @@ describe('useOverviewSessionMove', () => {
     });
     expect(moveSession).toHaveBeenCalledTimes(1);
     expect(latest.moveSubmitting).toBe(true);
+    act(() => {
+      root.render(
+        <Harness options={{ ...options, isCurrentCard: () => false }} />,
+      );
+    });
 
     await act(async () => {
       await latest.submitMove('/repo/b');
@@ -222,6 +244,34 @@ describe('useOverviewSessionMove', () => {
       await submission;
     });
     expect(latest.moveSubmitting).toBe(false);
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('stops submitting after a client switch', async () => {
+    const request = Promise.withResolvers<{
+      sessionId: string;
+      workspaceCwd: string;
+    }>();
+    const moveSession = vi.fn(() => request.promise);
+    const options = makeOptions({ moveSession, client: {} });
+    act(() => {
+      root.render(<Harness options={options} />);
+    });
+    act(() => latest.requestMoveCards([CARD, { ...CARD, sessionId: 'other' }]));
+    let submission: Promise<void> | undefined;
+    act(() => {
+      submission = latest.submitMove('/repo/b');
+    });
+    act(() => {
+      root.render(<Harness options={{ ...options, client: {} }} />);
+    });
+    await act(async () => {
+      request.resolve({ sessionId: CARD.sessionId, workspaceCwd: '/repo/b' });
+      await submission;
+    });
+    expect(moveSession).toHaveBeenCalledOnce();
+    expect(options.reloadData).not.toHaveBeenCalled();
+    expect(latest.moveTarget).toBeNull();
   });
 
   it('tracks all moved IDs and follows with history replacement', async () => {

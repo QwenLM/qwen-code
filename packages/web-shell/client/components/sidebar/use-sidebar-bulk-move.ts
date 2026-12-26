@@ -22,6 +22,7 @@ import type {
 import { hasLiveWork } from '../../session-catalog/session-live-work';
 import {
   getBulkMoveTargets,
+  planSessionMoves,
   type SessionMoveTarget,
 } from '../../utils/session-move-targets';
 import { requestToast } from '../ToastHost';
@@ -65,6 +66,7 @@ export interface UseSidebarBulkMoveOptions {
   readonly workspaces: readonly DaemonWorkspaceCapability[];
   readonly lockedWorkspaceCwd?: string;
   readonly primaryWorkspaceCwd?: string;
+  readonly getKnownSessions?: () => readonly DaemonSessionSummary[];
   readonly sessionMoveEnabled: boolean;
   readonly moveActionAllowed: boolean;
   readonly selectionMode: boolean;
@@ -228,6 +230,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
     workspaces,
     lockedWorkspaceCwd,
     primaryWorkspaceCwd,
+    getKnownSessions,
     sessionMoveEnabled,
     moveActionAllowed,
     selectionMode,
@@ -331,12 +334,16 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
         currentSessionIdentity: startingIdentity,
       } = moveFollowStateRef.current;
       const daemon = getDaemonBaseUrl();
+      const stillActive = () =>
+        sidebarMountedRef.current &&
+        moveFollowStateRef.current.client === client &&
+        getDaemonBaseUrl() === daemon;
       const affectedCwds = new Set<string>([targetCwd]);
       const movedIdentities = new Set<string>();
       const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
       const preservedPaths: string[] = [];
       let movedCount = 0;
-      let failedCount = 0;
+      const failed = new Set<DaemonSessionSummary>();
       let firstError: string | undefined;
       const recordMovedGroup = (
         sourceCwd: string | undefined,
@@ -360,8 +367,13 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       };
 
       try {
-        for (const session of snapshot.sessions) {
-          if (generation !== selectionGeneration.current) break;
+        for (const { session, parent } of planSessionMoves(
+          snapshot.sessions,
+          primaryWorkspaceCwd,
+          getKnownSessions?.(),
+        )) {
+          if (generation !== selectionGeneration.current || !stillActive())
+            break;
           const identity = getIdentityForSession(session);
           const sourceCwd = getSessionWorkspaceCwd(session);
           if (sourceCwd === targetCwd) {
@@ -373,6 +385,10 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
             movedSessionIdsBySourceCwd.get(sourceCwd)?.has(session.sessionId)
           ) {
             movedIdentities.add(identity);
+            continue;
+          }
+          if (parent && failed.has(parent)) {
+            failed.add(session);
             continue;
           }
           const openInSource =
@@ -393,9 +409,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
               preservedPaths.push(result.preservedWorktreePath);
             }
             const current = moveFollowStateRef.current;
-            if (current.client !== client || getDaemonBaseUrl() !== daemon) {
-              continue;
-            }
+            if (!stillActive()) break;
             const source = workspaces.find((entry) => entry.cwd === sourceCwd);
             const targetEntry = workspaces.find(
               (entry) => entry.cwd === result.workspaceCwd,
@@ -426,7 +440,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
               );
             }
           } catch (err) {
-            failedCount += 1;
+            failed.add(session);
             if (!firstError) {
               const body = (err as { body?: { code?: unknown } } | null)?.body;
               firstError =
@@ -442,13 +456,17 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
         }
       } finally {
         setBulkWorking(false);
-        bumpWorkspaceReload();
-        for (const cwd of affectedCwds) {
-          refreshWorkspace(cwd);
+        if (stillActive()) {
+          bumpWorkspaceReload();
+          for (const cwd of affectedCwds) {
+            refreshWorkspace(cwd);
+          }
+        } else {
+          reset();
         }
       }
 
-      if (generation !== selectionGeneration.current) return;
+      if (generation !== selectionGeneration.current || !stillActive()) return;
       if (preservedPaths.length > 0) {
         const root = sidebarRef.current?.closest('[data-web-shell-root]');
         requestToast(
@@ -459,7 +477,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           root,
         );
       }
-      if (failedCount > 0) {
+      if (failed.size > 0) {
         setSelectedSessions((previous) => {
           const next = new Map(previous);
           for (const identity of movedIdentities) next.delete(identity);
@@ -472,7 +490,7 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
           movedCount > 0
             ? `${t('sidebar.moveToWorkspaceBulkPartialFailed', {
                 moved: movedCount,
-                failed: failedCount,
+                failed: failed.size,
               })}${firstError ? ` ${firstError}` : ''}`
             : (firstError ?? t('sidebar.moveToWorkspaceFailed'));
         setError(message);
@@ -500,9 +518,11 @@ export function useSidebarBulkMove(options: UseSidebarBulkMoveOptions) {
       exitSelection,
       getDaemonBaseUrl,
       getIdentityForSession,
+      getKnownSessions,
       getSessionIdentity,
       getSessionWorkspaceCwd,
       moveFollowStateRef,
+      primaryWorkspaceCwd,
       refreshWorkspace,
       reset,
       selectedSessionsRef,

@@ -22,6 +22,52 @@ export interface SessionMoveTargetOptions {
   readonly fallbackWorkspaceCwd?: string;
 }
 
+type MoveMember = Pick<
+  DaemonSessionSummary,
+  'sessionId' | 'parentSessionId' | 'workspaceCwd'
+>;
+
+// Moving a child by itself loses the cwd mapping supplied by its parent.
+// Walk through unselected intermediates, but only submit selected sessions.
+export function planSessionMoves<T extends MoveMember>(
+  sessions: readonly T[],
+  primaryCwd?: string,
+  knownSessions: Iterable<MoveMember> = [],
+): Array<{ session: T; parent?: T }> {
+  const key = (item: MoveMember, id = item.sessionId) =>
+    `${item.workspaceCwd || primaryCwd || ''}\0${id}`;
+  const selected = new Map(sessions.map((item) => [key(item), item]));
+  const parents = new Map<string, string>();
+  for (const items of [knownSessions, sessions]) {
+    for (const item of items) {
+      if (item.parentSessionId) {
+        parents.set(key(item), key(item, item.parentSessionId));
+      }
+    }
+  }
+  const nearest = new Map<string, T | undefined>();
+  const ordered: Array<{ session: T; parent?: T }> = [];
+  for (const id of selected.keys()) {
+    const chain: string[] = [];
+    let cursor: string | undefined = id;
+    while (cursor && !nearest.has(cursor)) {
+      nearest.set(cursor, undefined); // Also bounds malformed cycles.
+      chain.push(cursor);
+      cursor = parents.get(cursor);
+    }
+    let parent = cursor ? nearest.get(cursor) : undefined;
+    for (const member of chain.reverse()) {
+      const session = selected.get(member);
+      if (session) {
+        ordered.push({ session, parent });
+        parent = session;
+      }
+      nearest.set(member, parent);
+    }
+  }
+  return ordered;
+}
+
 export type MovableSessionLike = Pick<
   DaemonSessionSummary,
   'sessionId' | 'isArchived' | 'worktree' | 'sourceType'

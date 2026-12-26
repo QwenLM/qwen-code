@@ -667,7 +667,7 @@ describe('WebShellSidebar move session', () => {
     });
   });
 
-  it('skips a selected child session already moved with its parent group', async () => {
+  it('moves the parent group even when the child is selected first', async () => {
     active.sessions = [
       {
         ...makeSession('parent', 'Parent'),
@@ -675,21 +675,15 @@ describe('WebShellSidebar move session', () => {
       },
       {
         ...makeSession('child', 'Child'),
+        parentSessionId: 'parent',
         workspaceCwd: '/tmp/project',
       },
     ];
-    workspace.client.moveSession.mockImplementation(
-      async (sessionId: string, opts: { targetCwd: string }) => {
-        if (sessionId === 'parent') {
-          return {
-            sessionId,
-            workspaceCwd: opts.targetCwd,
-            movedSessionIds: ['parent', 'child'],
-          };
-        }
-        throw new Error('child should not be moved separately');
-      },
-    );
+    workspace.client.moveSession.mockResolvedValue({
+      sessionId: 'parent',
+      workspaceCwd: OTHER_CWD,
+      movedSessionIds: ['parent', 'child'],
+    });
     renderSidebar();
     await flushSidebar();
 
@@ -700,13 +694,18 @@ describe('WebShellSidebar move session', () => {
     act(() => click(selectToggle!));
     await flushSidebar();
 
+    const toggle = container.querySelector<HTMLElement>(
+      '[class*="sessionTreeToggle"]',
+    );
+    act(() => click(toggle!));
+    await flushSidebar();
     const checkboxes = [
       ...container.querySelectorAll<HTMLElement>('[role="checkbox"]'),
     ];
     expect(checkboxes.length).toBeGreaterThanOrEqual(2);
     act(() => {
-      click(checkboxes[0]!);
       click(checkboxes[1]!);
+      click(checkboxes[0]!);
     });
     await flushSidebar();
 

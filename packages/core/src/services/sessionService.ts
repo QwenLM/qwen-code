@@ -597,7 +597,7 @@ export type SessionMoveOptions = Omit<
    * entry keep the default worktree refusal and land at the target root.
    */
   relocations?: ReadonlyMap<string, SessionMoveRelocation>;
-  /** Invoked once the group's target transcripts have been published. */
+  /** A target transcript is still published, including after an incomplete rollback. */
   onPublished?: () => void;
 };
 
@@ -5831,8 +5831,12 @@ export class SessionService {
         this.assertSessionMoveStorageCompatible(sessionId, target);
       }
       if (shared) {
-        replaceSessionsForWorkspaceMove(moves, assertCleanupOwned);
-        options.onPublished?.();
+        try {
+          replaceSessionsForWorkspaceMove(moves, assertCleanupOwned);
+        } finally {
+          if (moves.some((move) => move.targetPublished))
+            options.onPublished?.();
+        }
         // Moving sidecars onto themselves could unlink them. Only update
         // the cwd markers once the entire group has changed ownership.
         for (const { sessionId } of moves) {
@@ -5861,7 +5865,7 @@ export class SessionService {
         }
         return;
       }
-      const writtenWorktreeSidecars: string[] = [];
+      const writtenWorktreeSidecars = new Map<SessionMove, string>();
       try {
         await publishSessionMoves(
           moves,
@@ -5880,7 +5884,8 @@ export class SessionService {
             }
             await options.assertStorageUnchanged?.();
             assertReady();
-            for (const { sessionId } of moves) {
+            for (const move of moves) {
+              const { sessionId } = move;
               const relocation = options.relocations?.get(sessionId);
               if (!relocation?.worktreeSession) continue;
               assertCleanupOwned();
@@ -5889,15 +5894,15 @@ export class SessionService {
                 worktreePath,
                 relocation.worktreeSession,
               );
-              writtenWorktreeSidecars.push(worktreePath);
+              writtenWorktreeSidecars.set(move, worktreePath);
             }
           },
           assertCleanupOwned,
           (message) => this.warn(message),
         );
-        options.onPublished?.();
       } catch (error) {
-        for (const worktreePath of writtenWorktreeSidecars) {
+        for (const [move, worktreePath] of writtenWorktreeSidecars) {
+          if (move.targetPublished) continue;
           try {
             assertCleanupOwned();
             this.removeFileIfExists(worktreePath);
@@ -5908,6 +5913,8 @@ export class SessionService {
           }
         }
         throw error;
+      } finally {
+        if (moves.some((move) => move.targetPublished)) options.onPublished?.();
       }
 
       for (const { sessionId, runtimeStatus } of moves) {

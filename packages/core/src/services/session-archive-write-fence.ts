@@ -173,6 +173,7 @@ export function replaceSessionsForWorkspaceMove(
     sourcePath: string;
     tempPath: string;
     runtimeStatus: string;
+    targetPublished?: boolean;
   }>,
   assertCleanupOwned: () => void,
 ): void {
@@ -193,7 +194,10 @@ export function replaceSessionsForWorkspaceMove(
       advanceSessionArchiveGeneration(sourcePath);
       const last = index === moves.length - 1;
       const hasStatus = fs.existsSync(runtimeStatus);
-      const replace = () => fs.renameSync(tempPath, sourcePath);
+      const replace = () => {
+        fs.renameSync(tempPath, sourcePath);
+        move.targetPublished = true;
+      };
       if (last && !hasStatus) {
         replace();
         break;
@@ -209,7 +213,8 @@ export function replaceSessionsForWorkspaceMove(
     }
   } catch (error) {
     assertCleanupOwned();
-    for (const { sourcePath, runtimeStatus } of [...moves].reverse()) {
+    for (const move of [...moves].reverse()) {
+      const { sourcePath, runtimeStatus } = move;
       const original = backups.get(sourcePath);
       if (!original) continue;
       try {
@@ -218,6 +223,7 @@ export function replaceSessionsForWorkspaceMove(
         const status = backups.get(runtimeStatus);
         if (status) fs.renameSync(status, runtimeStatus);
         fs.renameSync(original, sourcePath);
+        move.targetPublished = false;
       } catch (rollbackError) {
         debugLogger.warn(
           `Failed to restore ${sourcePath} from ${original}: ${rollbackError}`,

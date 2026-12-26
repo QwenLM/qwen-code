@@ -20,9 +20,11 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
+import { getDaemonBaseUrl } from '../../config/daemon';
 import {
   getBulkMoveTargets,
   getMoveTargetsForSession,
+  planSessionMoves,
   type SessionMoveTarget,
 } from '../../utils/session-move-targets';
 import { requestToast } from '../ToastHost';
@@ -39,6 +41,8 @@ export interface OverviewMoveTargetState {
 }
 
 export interface UseOverviewSessionMoveOptions {
+  readonly client?: object;
+  readonly mountedRef?: RefObject<boolean>;
   readonly sessionMoveEnabled: boolean;
   readonly features?: readonly string[];
   readonly registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
@@ -57,6 +61,7 @@ export interface UseOverviewSessionMoveOptions {
   readonly setRowSelection: Dispatch<SetStateAction<RowSelectionState>>;
   readonly setActionError: (error: string | null) => void;
   readonly navigation?: {
+    readonly historyRevision?: number;
     trackSessionMove: (
       sessionId: string,
       sourceWorkspaceId?: string,
@@ -187,6 +192,14 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         return;
       }
       const target = moveTarget;
+      const client = latestRef.current.client;
+      const daemon = getDaemonBaseUrl();
+      const stillActive = () =>
+        latestRef.current.mountedRef?.current !== false &&
+        latestRef.current.client === client &&
+        getDaemonBaseUrl() === daemon;
+      const currentCard = target.cards.find(isCurrentCard);
+      const historyRevision = navigation?.historyRevision;
       inFlightRef.current = true;
       setMoveSubmitting(true);
       setMoveError(undefined);
@@ -197,14 +210,9 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         const movedSessionIdsBySourceCwd = new Map<string, Set<string>>();
         const preservedPaths: string[] = [];
         let movedCount = 0;
-        let failedCount = 0;
+        const failed = new Set<SessionCard>();
         let firstError: string | undefined;
-        let movedCurrent: { sessionId: string; workspaceCwd: string } | null =
-          null;
-        const getMovedCurrent = (): {
-          sessionId: string;
-          workspaceCwd: string;
-        } | null => movedCurrent;
+        let movedCurrentCwd: string | undefined;
         const recordMovedGroup = (
           sourceCwd: string | undefined,
           movedIds: readonly string[],
@@ -240,17 +248,17 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               movedIdentities.add(selectedIdentity);
               movedCount += 1;
             }
-            if (!movedCurrent && isCurrentCard(selected)) {
-              movedCurrent = {
-                sessionId: selected.sessionId,
-                workspaceCwd,
-              };
-            }
+            if (selected === currentCard) movedCurrentCwd = workspaceCwd;
           }
         };
 
         try {
-          for (const card of target.cards) {
+          for (const { session: card, parent } of planSessionMoves(
+            target.cards,
+            primaryCwd,
+            latestRef.current.sessionByIdentity.values(),
+          )) {
+            if (!stillActive()) return;
             const identity = getSessionIdentity(card);
             const sourceCwd = card.workspaceCwd || primaryCwd;
             if (sourceCwd === targetCwd) {
@@ -264,11 +272,16 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               movedIdentities.add(identity);
               continue;
             }
+            if (parent && failed.has(parent)) {
+              failed.add(card);
+              continue;
+            }
             try {
               const result = await moveSession(card.sessionId, {
                 targetCwd,
                 ...(sourceCwd ? { workspaceCwd: sourceCwd } : {}),
               });
+              if (!stillActive()) return;
               const movedIds = result.movedSessionIds ?? [card.sessionId];
               recordMovedGroup(sourceCwd, movedIds, result.workspaceCwd);
               if (sourceCwd) affectedCwds.add(sourceCwd);
@@ -276,7 +289,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
                 preservedPaths.push(result.preservedWorktreePath);
               }
             } catch (err) {
-              failedCount += 1;
+              failed.add(card);
               if (!firstError) {
                 const body = (err as { body?: { code?: unknown } } | null)
                   ?.body;
@@ -290,11 +303,14 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             }
           }
         } finally {
-          for (const cwd of affectedCwds) {
-            refreshWorkspace(cwd);
+          if (stillActive()) {
+            for (const cwd of affectedCwds) {
+              refreshWorkspace(cwd);
+            }
+            await reloadData();
           }
-          await reloadData();
         }
+        if (!stillActive()) return;
 
         if (movedIdentities.size > 0) {
           setRowSelection((previous) => {
@@ -313,21 +329,25 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             root,
           );
         }
-        const currentMove = getMovedCurrent();
-        if (currentMove) {
+        if (
+          movedCurrentCwd &&
+          currentCard &&
+          latestRef.current.isCurrentCard(currentCard) &&
+          latestRef.current.navigation?.historyRevision === historyRevision
+        ) {
           if (navigation) {
             onOpenSession(
-              currentMove.sessionId,
-              currentMove.workspaceCwd,
+              currentCard.sessionId,
+              movedCurrentCwd,
               undefined,
               undefined,
               { historyMode: 'replace' },
             );
           } else {
-            onOpenSession(currentMove.sessionId, currentMove.workspaceCwd);
+            onOpenSession(currentCard.sessionId, movedCurrentCwd);
           }
         }
-        if (failedCount > 0) {
+        if (failed.size > 0) {
           const remainingCards = target.cards.filter(
             (card) => !movedIdentities.has(getSessionIdentity(card)),
           );
@@ -335,7 +355,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             movedCount > 0
               ? `${t('sidebar.moveToWorkspaceBulkPartialFailed', {
                   moved: movedCount,
-                  failed: failedCount,
+                  failed: failed.size,
                 })}${firstError ? ` ${firstError}` : ''}`
               : (firstError ?? t('sidebar.moveToWorkspaceFailed'));
           setMoveError(message);
@@ -349,6 +369,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         setMoveTarget(null);
         setMoveError(undefined);
       } finally {
+        if (!stillActive()) setMoveTarget(null);
         inFlightRef.current = false;
         setMoveSubmitting(false);
       }
