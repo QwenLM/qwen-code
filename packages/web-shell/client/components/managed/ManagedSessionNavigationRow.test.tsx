@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { WebShellPortalRootContext } from '../../portalRoot';
+import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 
 describe('Managed session navigation row', () => {
@@ -61,6 +62,33 @@ describe('Managed session navigation row', () => {
   function row() {
     return container.querySelector<HTMLElement>('[role="button"]')!;
   }
+
+  it('shows both reasons only on inactive rows and drops stale reasons on reuse', async () => {
+    const session = props.session;
+    props.session = {
+      ...session,
+      pendingApproval: true,
+      pendingQuestion: true,
+    };
+    await render();
+    expect(row().textContent).toBe('Task one');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
+    props.active = false;
+    await render();
+    expect(row().textContent).toContain(
+      'Waiting for approval · User input needed',
+    );
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    props.session = { ...props.session, pendingApproval: false };
+    await render();
+    expect(row().textContent).not.toContain('Waiting for approval');
+    expect(row().textContent).toContain('User input needed');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(true);
+    props.session = session;
+    await render();
+    expect(row().textContent).toBe('Task one');
+    expect(row().classList.contains(styles.sessionRowTwoLine)).toBe(false);
+  });
 
   async function hover() {
     await act(async () => {

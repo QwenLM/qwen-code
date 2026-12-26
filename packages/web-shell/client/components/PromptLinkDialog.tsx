@@ -278,7 +278,10 @@ export function PromptLinkDialog({
         cwd,
         workspaceId,
         version,
-        hasExistingDraft: Boolean(editor.current?.getText().trim()),
+        hasExistingDraft: Boolean(
+          editor.current?.getText().trim() ||
+            editor.current?.getReplyQuotes?.().length,
+        ),
       });
       return;
     }
@@ -471,12 +474,14 @@ export function PromptLinkDialog({
                   return;
                 if (getCurrentSourceVersion() !== target.version) return;
                 const previousDraft = handle.getText();
-                if (previousDraft.trim()) {
+                const previousQuotes = handle.getReplyQuotes?.() ?? [];
+                if (previousDraft.trim() || previousQuotes.length > 0) {
                   handle.saveCurrentDraftToHistory();
                 }
                 const fillToken = link.linkId
                   ? createPromptLinkFillToken()
                   : undefined;
+                handle.replaceReplyQuotes?.([]);
                 handle.setText(resolvedText, {
                   isolateHistory: true,
                   ...(fillToken ? { fillToken } : {}),

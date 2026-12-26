@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/qwen-code-next",
-  "version": "0.31.1",
+  "version": "0.32.0",
   "description": "Qwen Code CLI on the Harness kernel",
   "repository": {
     "type": "git",
@@ -20,6 +20,7 @@
     "start": "node dist/main.js",
     "test": "vitest run",
     "test:ci": "vitest run",
+    "test:conformance": "cross-env QWEN_ACP_CONFORMANCE_CHILD=e2e/conformance-child.ts vitest run --config ../acp-protocol/conformance/vitest.config.ts",
     "test:e2e": "vitest run --config e2e/vitest.config.ts",
     "typecheck": "tsc --noEmit && tsc -p e2e"
   },

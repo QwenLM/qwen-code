@@ -354,7 +354,6 @@ import {
   MAX_BATCH_WORKSPACES,
   MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
-  canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   realpathAsync,
@@ -367,6 +366,7 @@ import {
   sendWorkspaceMismatch as sendWorkspaceMismatchWithoutPaths,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
+import { isReservedConversationWorkspacePath } from '../serve-option-validation.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -890,21 +890,18 @@ export function registerSessionRoutes(
       sendBridgeError(res, err, { route: 'POST /session' });
       return undefined;
     }
-    const liveRoots = [
-      ...workspaceRegistry
-        .listAllEntries()
-        .filter((entry) => entry.internal)
-        .map((entry) => entry.workspaceCwd),
-      ...(deps.liveConversationRootPath
-        ? [
-            path.resolve(deps.liveConversationRootPath),
-            await canonicalizeIfPresentAsync(deps.liveConversationRootPath),
-          ]
-        : []),
-    ];
+    const liveInternalRoots = workspaceRegistry
+      .listAllEntries()
+      .filter((entry) => entry.internal)
+      .map((entry) => entry.workspaceCwd);
     if (
       'cwd' in body &&
-      liveRoots.some((root) => isWithinRoot(reservedCheckKey, root))
+      ((deps.liveConversationRootPath !== undefined &&
+        isReservedConversationWorkspacePath(
+          reservedCheckKey,
+          deps.liveConversationRootPath,
+        )) ||
+        liveInternalRoots.some((root) => isWithinRoot(reservedCheckKey, root)))
     ) {
       return rejectReservedConversationRoot();
     }
@@ -4082,26 +4079,42 @@ export function registerSessionRoutes(
       if (rejectActiveLiveSessionMutation(res, sessionIds)) return;
       if (!sessionIds.every((id) => matchesLiveOwner(source, id, res, route)))
         return;
-      await runWithSessionListInvalidation(target, ['active'], () =>
-        runWithSessionListInvalidation(source, ['active'], () =>
-          archiveCoordinator.runExclusiveMany(sessionIds, () =>
-            runWithWorkspaceRuntimeStorage(source, () =>
-              moveDaemonSession({
-                sessionIds,
-                source: service,
-                target: createWorkspaceRuntimeSessionService(target),
-                bridge: source.bridge,
-                assertCanMutate,
-              }),
+      const moveResult = await runWithSessionListInvalidation(
+        target,
+        ['active'],
+        () =>
+          runWithSessionListInvalidation(source, ['active'], () =>
+            archiveCoordinator.runExclusiveMany(sessionIds, () =>
+              runWithWorkspaceRuntimeStorage(source, () =>
+                moveDaemonSession({
+                  sessionIds,
+                  source: service,
+                  target: createWorkspaceRuntimeSessionService(target),
+                  sourceRuntime: source,
+                  targetRuntime: target,
+                  bridge: source.bridge,
+                  assertCanMutate,
+                  protectedWorkspaceCwds: workspaceRegistry
+                    .listEntries()
+                    .map((entry) => entry.workspaceCwd),
+                  onWarning: logSessionArchiveWarning,
+                }),
+              ),
             ),
           ),
-        ),
       );
       for (const id of sessionIds) clearBranchSessionEntry(id);
       res.status(200).json({
         sessionId,
         workspaceCwd: target.workspaceCwd,
         ...(sessionIds.length > 1 && { movedSessionIds: sessionIds }),
+        ...(moveResult.worktree ? { worktree: moveResult.worktree } : {}),
+        ...(moveResult.worktreeOutcome
+          ? { worktreeOutcome: moveResult.worktreeOutcome }
+          : {}),
+        ...(moveResult.preservedWorktreePath
+          ? { preservedWorktreePath: moveResult.preservedWorktreePath }
+          : {}),
       });
     } catch (err) {
       if (!res.headersSent) {
