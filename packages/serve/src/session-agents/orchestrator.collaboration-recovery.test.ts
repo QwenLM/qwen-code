@@ -724,6 +724,7 @@ it('keeps recovery state consistent when collaboration toggles mid-scan', async 
 async function startPendingCrew(
   mode: 'deferred' | 'watch' | 'failOnce',
   recordWatchMs = 50,
+  now: () => number = Date.now,
 ) {
   const bridge = new FakeBridge();
   let releaseWrite: (() => void) | undefined;
@@ -737,6 +738,7 @@ async function startPendingCrew(
     {
       ...crewOptions,
       recordWatchMs,
+      now,
       readAgents: async () => control.agents,
       readSquads: async () => control.squads,
       collaborationEnabled: () => control.collaboration,
@@ -1837,8 +1839,13 @@ it.each(['stop leader', 'stop member', 'disable', 'concurrent Codex'] as const)(
 );
 
 it('settles an independent squad even with a wake parked in the same session', async () => {
-  const { control, orchestrator, turns, aliceRunId } =
-    await startPendingCrew('watch');
+  // A later recovery tick force-settles all squads. Keep the backoff in
+  // effect so the assertion measures settlement by the second leader.
+  const { control, orchestrator, turns, aliceRunId } = await startPendingCrew(
+    'watch',
+    50,
+    () => 10_000,
+  );
   control.collaboration = false;
   control.failWrites = false;
   await waitRun(aliceRunId);
@@ -1860,9 +1867,14 @@ it('settles an independent squad even with a wake parked in the same session', a
   });
   await vi.waitFor(() => expect(turns).toHaveLength(3));
   turns[2]!.finish({ outputText: 'done' });
-  await vi.waitFor(async () => {
-    const file = await readSessionAgents(projectRoot, SESSION);
-    expect(file.squads?.['sq_two']?.active).toBe(false);
-    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
+  const file = await vi.waitFor(async () => {
+    const saved = await readSessionAgents(projectRoot, SESSION);
+    expect(saved.runs.find((run) => run.agentId === other.id)?.recorded).toBe(
+      true,
+    );
+    return saved;
   });
+  expect(orchestrator.hasPausedWakes()).toBe(true);
+  expect(file.squads?.['sq_two']?.active).toBe(false);
+  expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([aliceRunId]);
 });
