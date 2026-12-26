@@ -480,7 +480,7 @@ export function validateManagedWorkspaces(
     let leaf = process.platform === 'win32' ? resolved : input;
     while (process.platform !== 'win32' && leaf.length > 1) {
       if (leaf.endsWith('/')) leaf = leaf.slice(0, -1);
-      else if (leaf.endsWith('/.')) leaf = leaf.slice(0, -2);
+      else if (leaf.endsWith('/.')) leaf = leaf.slice(0, -2) || '/';
       else break;
     }
     if (

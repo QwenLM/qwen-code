@@ -9,7 +9,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { DaemonDiscoveryRecord } from '../../daemon-discovery.js';
+import { validateManagedWorkspaces } from '../../managed-local-serve.js';
 import { buildDaemonRestartPlan, runDaemonRestart } from './daemon.js';
+
+it.skipIf(process.platform === 'win32')(
+  'keeps the POSIX root when normalizing the leaf of /.',
+  () => {
+    expect(validateManagedWorkspaces(['/.'], true)).toEqual(['/']);
+  },
+);
 
 it('replays only explicit Managed paths and refuses missing or redirected directories before stop', async () => {
   const root = fs.realpathSync(
