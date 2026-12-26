@@ -336,7 +336,8 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         array: true,
         requiresArg: true,
         description:
-          'Absolute workspace path to register with this daemon. ' +
+          'Repeatable absolute directory. With --managed --managed-only, register or reuse only explicit existing directories as Managed workspaces. ' +
+          'Otherwise register with the local daemon. ' +
           'POST /session requests with a mismatched cwd return 400 workspace_mismatch. ' +
           'Defaults to process.cwd() when omitted. ' +
           'Repeat to register isolated workspace runtimes; the first is primary.',

@@ -126,6 +126,7 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--token-qr',
   '--no-token-qr',
   '--channel',
+  '--workspace',
 ]);
 
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
@@ -198,7 +199,6 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
 const LEGACY_DAEMON_OPTION_FLAGS: ReadonlyArray<
   readonly [keyof ManagedLocalServeOptions, string]
 > = [
-  ['workspace', '--workspace'],
   ['conversationsDir', '--conversations-dir'],
   ['openaiLoggingDir', '--openai-logging-dir'],
   ['maxSessions', '--max-sessions'],
@@ -403,7 +403,7 @@ export function resolveManagedLocalFrontDoorToken(
 
 export function normalizeManagedLocalWorkspace(
   workspace: string | string[] | undefined,
-  fallbackCwd: string = process.cwd(),
+  fallbackCwd: string | string[] = process.cwd(),
 ): string | string[] {
   if (workspace === undefined) return fallbackCwd;
   const entries = Array.isArray(workspace) ? workspace : [workspace];
@@ -474,7 +474,7 @@ export function validateManagedLocalFrontDoorConfig(
       ...(tlsKey !== undefined ? { tlsKey } : {}),
       ...(explicitToken !== undefined ? { explicitToken } : {}),
       ...(dataDirectory !== undefined ? { dataDirectory } : {}),
-      workspace: fallbackCwd,
+      workspace: normalizeManagedLocalWorkspace(options.workspace, []),
     };
   }
   const workspace = normalizeManagedLocalWorkspace(
@@ -503,12 +503,6 @@ export function validateManagedLocalFrontDoorConfig(
 function assertNoLegacyDaemonArgvForManagedOnly(
   argv: ManagedLocalCliArgv,
 ): void {
-  const hasWorkspace = Array.isArray(argv.workspace)
-    ? argv.workspace.length > 0
-    : argv.workspace !== undefined;
-  if (hasWorkspace) {
-    throw new Error(unsupportedManagedOnlyFlagMessage('--workspace'));
-  }
   const hasOpenAILoggingDir = Array.isArray(argv['openai-logging-dir'])
     ? argv['openai-logging-dir'].length > 0
     : argv['openai-logging-dir'] !== undefined;
@@ -720,6 +714,7 @@ export function buildManagedLocalServeOptionsFromArgv(
       port: argv.port,
       hostname: argv.hostname,
       managedOnly: true,
+      ...(argv.workspace !== undefined ? { workspace: argv.workspace } : {}),
       ...(argv['reset-local-storage'] === true
         ? { resetLocalStorage: true }
         : {}),
