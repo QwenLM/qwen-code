@@ -76,6 +76,19 @@ export function resolveMentionedAgents(
   return resolved;
 }
 
+/** Whether the text addresses Codex and carries a non-empty request. */
+export function hasCodexRequestBody(text: string): boolean {
+  let found = false;
+  const rest = text.replace(
+    /(?<![A-Za-z0-9_.])@codex(?![A-Za-z0-9_-])/gi,
+    () => {
+      found = true;
+      return ' ';
+    },
+  );
+  return found && rest.trim().length > 0;
+}
+
 /** A 32px "people" mask: squads get an icon in the picker, agents none. */
 export const SQUAD_PICKER_ICON =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAVklEQVR42u2TMQ4AIAgD+f+ncXXRgKFWTC/pai8CZkKIJvgi1PKdRKlgRgDyU20ETkb1lwD0WqIPU88VdoaCOlsPhlo+S5QJOijU8rAEXeDGrggh3mEAQPbbJbEAqj0AAAAASUVORK5CYII=';
@@ -534,7 +547,7 @@ export function useAgentChatEntry({
             selected.cwd !== cwd ||
             metadata?.codexTags?.length !== 1 ||
             metadata.shellMode ||
-            !/^@codex\s+\S/.test(text)))
+            !hasCodexRequestBody(text)))
       ) {
         onErrorRef.current(t('collab.codex.invalid'));
         return false;

@@ -234,24 +234,43 @@ export function registerSessionAgentRoutes(
     }
     const cwd = runtime.bridge.getSessionCurrentCwd(sessionId);
     const session = runtime.bridge.getSessionSummary(sessionId);
-    if (
-      session.sourceType === AGENT_SESSION_SOURCE_TYPE ||
-      session.workspaceCwd !== runtime.workspaceCwd ||
-      (requireProjectRoot &&
-        (session.isArchived ||
-          cwd !== (session.worktree?.path ?? runtime.workspaceCwd) ||
-          (session.worktree &&
-            !isWorktreePathInManagedRoots(
-              realpathSync(cwd),
-              [runtime.workspaceCwd],
-              readRuntimeWorktreeRoot(runtime),
-            ))))
-    )
-      throw new SessionAgentError(
+    const cwdChanged = () =>
+      new SessionAgentError(
         409,
         'codex_cwd_changed',
         'Codex requires the session project root.',
       );
+    if (
+      session.sourceType === AGENT_SESSION_SOURCE_TYPE ||
+      session.workspaceCwd !== runtime.workspaceCwd
+    ) {
+      throw cwdChanged();
+    }
+    if (requireProjectRoot) {
+      if (
+        session.isArchived ||
+        cwd !== (session.worktree?.path ?? runtime.workspaceCwd)
+      ) {
+        throw cwdChanged();
+      }
+      if (session.worktree) {
+        let resolvedCwd: string;
+        try {
+          resolvedCwd = realpathSync(cwd);
+        } catch {
+          throw cwdChanged();
+        }
+        if (
+          !isWorktreePathInManagedRoots(
+            resolvedCwd,
+            [runtime.workspaceCwd],
+            readRuntimeWorktreeRoot(runtime),
+          )
+        ) {
+          throw cwdChanged();
+        }
+      }
+    }
     return cwd;
   };
   const runtimeFor = (

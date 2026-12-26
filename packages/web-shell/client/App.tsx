@@ -27023,14 +27023,16 @@ export function App({
       const [submittedText, , , , metadata] = args;
       const command = metadata?.continuationCommand;
       const text = command?.text ?? submittedText;
+      const shellSubmission =
+        metadata?.shellMode === true ||
+        (command ? startsWithShellBang(command.text) : false);
       if (
-        !metadata?.codexTags &&
-        (!collaborationAvailable ||
-          metadata?.shellMode === true ||
-          (command ? startsWithShellBang(command.text) : false) ||
-          (/^\/send(?:\s|$)/i.test(text) &&
-            (sendCommandAvailable ||
-              getSendWorkspace(text.slice('/send'.length)) === null)))
+        shellSubmission ||
+        (!metadata?.codexTags &&
+          (!collaborationAvailable ||
+            (/^\/send(?:\s|$)/i.test(text) &&
+              (sendCommandAvailable ||
+                getSendWorkspace(text.slice('/send'.length)) === null))))
       ) {
         return handleEditorSubmit(...args);
       }

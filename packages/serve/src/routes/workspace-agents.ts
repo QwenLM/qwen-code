@@ -26,6 +26,7 @@ import {
 import { updateWorkspaceAgentsWithSquads } from '@qwen-code/qwen-code-core/agents/session-agents/squad-store.js';
 import {
   generateAgentId,
+  isAgentHostEnrollmentRefusal,
   isValidAgentName,
   issueAgentHostEnrollment,
   isValidId,
@@ -536,6 +537,10 @@ export function registerWorkspaceAgentRoutes(
           workspaceId: runtime.workspaceId,
         });
       } catch (error) {
+        if (isAgentHostEnrollmentRefusal(error)) {
+          res.status(409).json({ error: (error as Error).message });
+          return;
+        }
         fail(res, error);
       }
     },
@@ -557,7 +562,11 @@ export function registerWorkspaceAgentRoutes(
         // Host's runs are live and end below instead of being re-adopted
         // against the post-removal roster.
         await orchestrator?.ready();
-        if (orchestrator?.hasPendingCollaborationRecovery?.()) {
+        const activeRecovery =
+          typeof orchestrator?.hasActiveCollaborationRecovery === 'function'
+            ? orchestrator.hasActiveCollaborationRecovery()
+            : orchestrator?.hasPendingCollaborationRecovery?.() === true;
+        if (activeRecovery) {
           res
             .set('Retry-After', '11')
             .status(503)

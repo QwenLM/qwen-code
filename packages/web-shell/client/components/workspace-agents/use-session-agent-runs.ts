@@ -52,6 +52,10 @@ export function useSessionRunStream(
       attempt++;
       retryTimer = setTimeout(probe, delay);
     }
+    function schedulePoll() {
+      if (disposed) return;
+      retryTimer = setTimeout(probe, POLL_MS);
+    }
     function probe() {
       clearRetry();
       if (disposed) return;
@@ -68,6 +72,7 @@ export function useSessionRunStream(
           return;
         }
         attempt = 0;
+        schedulePoll();
       }, scheduleRetry);
     }
     let wasAvailable = availability?.getSnapshot() === 'available';

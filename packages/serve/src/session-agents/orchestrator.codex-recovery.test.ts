@@ -749,9 +749,11 @@ it('resumes a repaired unreadable session for local Codex without collaboration'
   });
   const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
   await fs.chmod(sessionFile, 0o000);
+  let now = 1_000_000;
   const { orchestrator } = harness({
     codexCwd: () => projectRoot,
     collaborationEnabled: () => false,
+    now: () => now,
   });
   try {
     await orchestrator.ready();
@@ -763,6 +765,7 @@ it('resumes a repaired unreadable session for local Codex without collaboration'
     });
 
     await fs.chmod(sessionFile, 0o644);
+    now += 2_000;
     await orchestrator.ready();
     expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(false);
     expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
@@ -801,10 +804,12 @@ it('keeps recovery pending while a session file is unreadable, then adopts and a
   });
   const sessionFile = getSessionAgentsFilePath(projectRoot, SESSION);
   await fs.chmod(sessionFile, 0o000);
+  let now = 1_000_000;
   const { orchestrator, bridge } = harness({
     codexCwd: () => projectRoot,
     readAgents: async () => [remote],
     collaborationEnabled: () => true,
+    now: () => now,
   });
   try {
     await orchestrator.ready();
@@ -852,6 +857,7 @@ it('keeps recovery pending while a session file is unreadable, then adopts and a
     ]);
 
     await fs.chmod(sessionFile, 0o644);
+    now += 2_000;
     await orchestrator.ready();
     expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
     expect(orchestrator.hasUnrecoveredSession(SESSION)).toBe(false);
@@ -908,4 +914,82 @@ it('does not read the roster to reject an unadoptable lazy session', async () =>
     code: 'run_not_retryable',
   });
   expect(rosterReads).toBe(0);
+});
+
+it('persists recorded:false before a Codex reply lands so a restart offers retry', async () => {
+  const { bridge, turns, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+  });
+  const original = bridge.appendExternalRecord.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  let firstMessage = true;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (request.kind === 'agent_message' && firstMessage) {
+      firstMessage = false;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return original(sessionId, request);
+  });
+  const first = await orchestrator.mention(SESSION, {
+    text: '@codex one',
+    clientMessageId: 'm1',
+    builtinCodex: true,
+  });
+  const firstRunId = first.runs[0]!.runId;
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+  turns[0]!.finish({ outputText: 'first answer' });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  await orchestrator.mention(SESSION, {
+    text: '@codex two',
+    clientMessageId: 'm2',
+    builtinCodex: true,
+  });
+  const disk = await readSessionAgents(projectRoot, SESSION);
+  expect(disk.runs.find((run) => run.id === firstRunId)).toMatchObject({
+    status: 'completed',
+    recorded: false,
+  });
+  await orchestrator.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const restarted = harness({ codexCwd: () => projectRoot });
+  await restarted.orchestrator.ready();
+  const frames = await restarted.orchestrator.snapshot(SESSION);
+  expect(frames.find((frame) => frame.runId === firstRunId)).toMatchObject({
+    status: 'completed',
+    recorded: false,
+    retryable: true,
+  });
+});
+
+it('clears a named Codex preview when its adapter throws', async () => {
+  const bob: WorkspaceAgent = {
+    id: 'ag_bob',
+    name: 'bob',
+    createdAt: 1,
+    execution: { mode: 'local', provider: 'codex' },
+  };
+  const { bridge, orchestrator } = harness({
+    codexCwd: () => projectRoot,
+    readAgents: async () => [bob],
+    getAdapter: (program) => ({
+      program,
+      runTurn: (input) => {
+        input.onEvent({ type: 'text_delta', text: 'Checking files.' });
+        input.onEvent({ type: 'text_delta', text: 'Partial reply' });
+        return Promise.reject(new Error('unretryable'));
+      },
+    }),
+  });
+  await orchestrator.mention(SESSION, {
+    text: '@bob work',
+    clientMessageId: 'm-bob',
+  });
+  await vi.waitFor(() => {
+    const payload = bridge.records.find(
+      (record) => record.subtype === 'agent_message',
+    )?.systemPayload as { displayText?: string; status?: string } | undefined;
+    expect(payload).toMatchObject({ status: 'failed', displayText: '' });
+  });
 });

@@ -1270,46 +1270,71 @@ function mapPendingDraftRange<T extends DraftReferenceRange>(
     : [];
 }
 
+function hasCodexReference(draft: ComposerReferenceDraft): boolean {
+  return (
+    draft.tags.some(isCodexTag) ||
+    draft.inlineTags.some(({ tag }) => isCodexTag(tag))
+  );
+}
+
+function restorableDraftTags(
+  draft: ComposerReferenceDraft,
+  persistFileReferences: boolean,
+): WebShellComposerTag[] {
+  const allowFiles = persistFileReferences || hasCodexReference(draft);
+  return draft.tags.filter(
+    (tag) => isCodexTag(tag) || (allowFiles && tag.kind === 'file'),
+  );
+}
+
 function loadComposerDraftData(
   storageKey: string | undefined,
   moveInlineToTop = false,
+  persistFileReferences = false,
 ): StoredComposerReferenceDraft | null {
   if (!storageKey) return null;
+  let draft: StoredComposerReferenceDraft | null = null;
   const shared = findComposerDraftSession(storageKey)?.content;
-  if (shared)
-    return moveInlineToTop ? hoistInlineDraftReferences(shared) : shared;
-  try {
-    const text = localStorage.getItem(storageKey);
-    if (text === null) return null;
-    if (text.startsWith(REFERENCE_DRAFT_PREFIX)) {
-      const saved = JSON.parse(text.slice(REFERENCE_DRAFT_PREFIX.length));
-      if (
-        typeof saved.text === 'string' &&
-        Array.isArray(saved.inlineTags) &&
-        saved.inlineTags.every(
-          (placement: InlineTagPlacement) =>
-            placement &&
-            Number.isInteger(placement.start) &&
-            Number.isInteger(placement.end) &&
-            isValidComposerTag(placement.tag),
-        ) &&
-        Array.isArray(saved.tags) &&
-        saved.tags.every(isValidComposerTag)
-      ) {
-        const draft: StoredComposerReferenceDraft = {
-          ...saved,
-          ...normalizeDraftTags({
-            inlineTags: saved.inlineTags as InlineTagPlacement[],
-            tags: saved.tags as WebShellComposerTag[],
-          }),
-        };
-        return moveInlineToTop ? hoistInlineDraftReferences(draft) : draft;
+  if (shared) {
+    draft = shared;
+  } else {
+    try {
+      const text = localStorage.getItem(storageKey);
+      if (text === null) return null;
+      if (text.startsWith(REFERENCE_DRAFT_PREFIX)) {
+        const saved = JSON.parse(text.slice(REFERENCE_DRAFT_PREFIX.length));
+        if (
+          typeof saved.text === 'string' &&
+          Array.isArray(saved.inlineTags) &&
+          saved.inlineTags.every(
+            (placement: InlineTagPlacement) =>
+              placement &&
+              Number.isInteger(placement.start) &&
+              Number.isInteger(placement.end) &&
+              isValidComposerTag(placement.tag),
+          ) &&
+          Array.isArray(saved.tags) &&
+          saved.tags.every(isValidComposerTag)
+        ) {
+          draft = {
+            ...saved,
+            ...normalizeDraftTags({
+              inlineTags: saved.inlineTags as InlineTagPlacement[],
+              tags: saved.tags as WebShellComposerTag[],
+            }),
+          };
+        }
       }
+      draft ??= { text, inlineTags: [], tags: [] };
+    } catch {
+      return null;
     }
-    return { text, inlineTags: [], tags: [] };
-  } catch {
-    return null;
   }
+  if (!moveInlineToTop) return draft;
+  return hoistInlineDraftReferences(
+    draft,
+    persistFileReferences || hasCodexReference(draft),
+  );
 }
 
 function loadComposerDraft(storageKey: string | undefined): string | null {
@@ -1718,8 +1743,11 @@ export function useComposerCore(
   const expandedTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [mobileText, setMobileTextState] = useState(() =>
     isTouchComposer
-      ? (loadComposerDraftData(composerDraftStorageKey, persistFileReferences)
-          ?.text ?? '')
+      ? (loadComposerDraftData(
+          composerDraftStorageKey,
+          true,
+          persistFileReferences,
+        )?.text ?? '')
       : '',
   );
   const mobileTextRef = useRef(mobileText);
@@ -2094,12 +2122,16 @@ export function useComposerCore(
   const shellModeRef = useRef(shellMode);
   shellModeRef.current = shellMode;
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
-    () =>
-      persistFileReferences
-        ? (loadComposerDraftData(composerDraftStorageKey, isTouchComposer)
-            ?.tags ?? [])
-        : [],
+    () => {
+      const stored = loadComposerDraftData(
+        composerDraftStorageKey,
+        isTouchComposer,
+        persistFileReferences,
+      );
+      return stored ? restorableDraftTags(stored, persistFileReferences) : [];
+    },
   );
+  const hadPersistedCodexTagRef = useRef(false);
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
   composerTagsRef.current = composerTags;
   const setComposerTags = useCallback<typeof setComposerTagsState>((update) => {
@@ -2389,6 +2421,9 @@ export function useComposerCore(
             : null));
       const restoreCustom =
         stored && parser && canRestoreCustomDraftReferences(stored);
+      const allowFiles =
+        persistFileReferencesRef.current ||
+        (stored ? hasCodexReference(stored) : false);
       const deferCustom =
         restoreCustom &&
         stored.text.length >= DEFER_CUSTOM_DRAFT_REFERENCES_LENGTH;
@@ -2399,17 +2434,10 @@ export function useComposerCore(
               ...content,
               text: stored.text,
               tags: stored.tags.filter(
-                (tag) =>
-                  isCodexTag(tag) ||
-                  (persistFileReferencesRef.current && tag.kind === 'file'),
+                (tag) => isCodexTag(tag) || (allowFiles && tag.kind === 'file'),
               ),
               inlineTags: [
-                ...validDraftReferences(
-                  stored,
-                  persistFileReferencesRef.current,
-                  false,
-                  true,
-                ),
+                ...validDraftReferences(stored, allowFiles, false, true),
                 ...(restoreCustom && !deferCustom
                   ? getCustomDraftReferences(stored, parser)
                   : []),
@@ -2948,6 +2976,7 @@ export function useComposerCore(
     const codexTopTags = composerTagsRef.current.filter(isCodexTag);
     const persistCodex = codexInlineTags.length + codexTopTags.length > 0;
     if (!persistFiles && !persistCustom && !persistCodex) return undefined;
+    const files = persistFiles || persistCodex;
     const pending =
       sharedDraftRef.current?.session.content.pendingCustomReferences;
     const pendingText = pending?.changes
@@ -2955,13 +2984,11 @@ export function useComposerCore(
       : '';
     return {
       inlineTags: [
-        ...(persistFiles
-          ? inlineTags.filter(({ tag }) => tag.kind === 'file')
-          : []),
+        ...(files ? inlineTags.filter(({ tag }) => tag.kind === 'file') : []),
         ...codexInlineTags,
       ],
       tags: [
-        ...(persistFiles
+        ...(files
           ? composerTagsRef.current.filter((tag) => tag.kind === 'file')
           : []),
         ...codexTopTags,
@@ -2985,7 +3012,7 @@ export function useComposerCore(
         draft
           ? validDraftReferences(
               draft,
-              persistFileReferencesRef.current,
+              persistFileReferencesRef.current || hasCodexReference(draft),
               Boolean(parseUserMessageContentRef.current),
               true,
             )
@@ -3319,7 +3346,11 @@ export function useComposerCore(
   }, []);
 
   useEffect(() => {
-    if (persistFileReferences) scheduleDraftSaveRef.current();
+    const hasCodex = composerTags.some(isCodexTag);
+    if (persistFileReferences || hasCodex || hadPersistedCodexTagRef.current) {
+      scheduleDraftSaveRef.current();
+    }
+    hadPersistedCodexTagRef.current = hasCodex;
   }, [composerTags, persistFileReferences]);
 
   const setSlashMenu = useCallback((next: SlashMenuState | null) => {
@@ -3795,13 +3826,16 @@ export function useComposerCore(
     if (change === 'content') {
       const shared = sharedDraftRef.current;
       if (shared) shared.showingMigratedHistory = false;
-      const draft =
-        isTouchComposer && persistFileReferencesRef.current
-          ? {
-              ...session.content,
-              ...hoistInlineDraftReferences(session.content),
-            }
-          : session.content;
+      const draft = isTouchComposer
+        ? {
+            ...session.content,
+            ...hoistInlineDraftReferences(
+              session.content,
+              persistFileReferencesRef.current ||
+                hasCodexReference(session.content),
+            ),
+          }
+        : session.content;
       applyingSharedDraftRef.current = true;
       try {
         historyBrowseActiveRef.current = false;
@@ -5660,7 +5694,8 @@ export function useComposerCore(
       draftStorageChanged && (view || isTouchComposer)
         ? loadComposerDraftData(
             composerDraftStorageKey,
-            isTouchComposer && persistFileReferencesRef.current,
+            isTouchComposer,
+            persistFileReferencesRef.current,
           )
         : null;
     const storedDraft = storedReferenceDraft?.text ?? null;
@@ -5748,9 +5783,13 @@ export function useComposerCore(
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
       );
     } else {
-      const nextTags =
-        persistFileReferencesRef.current && !carryCurrentDraft
-          ? (storedReferenceDraft?.tags ?? [])
+      const nextTags = carryCurrentDraft
+        ? composerTagsRef.current
+        : storedReferenceDraft
+          ? restorableDraftTags(
+              storedReferenceDraft,
+              persistFileReferencesRef.current,
+            )
           : [];
       setComposerTags(nextTags);
       if (view && !adoptUnscopedInMemoryDraft) {

@@ -226,6 +226,27 @@ describe('built-in Codex', () => {
     expect(mentionCodex.mock.calls[0]).toEqual(mentionCodex.mock.calls[1]);
     expect(api.mention).not.toHaveBeenCalled();
     expect(commit).toHaveBeenCalledTimes(1);
+    act(() => {
+      latestEntry.submit(
+        'please @codex fix the tests',
+        undefined,
+        undefined,
+        commit,
+        metadata,
+      );
+    });
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledTimes(3);
+    expect(mentionCodex.mock.calls[2]?.[1]).toMatchObject({
+      text: 'please @codex fix the tests',
+    });
+    for (const invalid of ['@codex', '@codex-C hi']) {
+      expect(
+        latestEntry.submit(invalid, undefined, undefined, undefined, metadata),
+      ).toBe(false);
+    }
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledTimes(3);
     latestEntry.submit('next');
     expect(onSubmit).toHaveBeenCalledTimes(2);
   });

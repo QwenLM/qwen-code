@@ -25,6 +25,7 @@ import {
 } from '../session-agents/orchestrator.js';
 import { getSessionAgentEventHub } from '../session-agents/events.js';
 import {
+  canRunLocalCodex,
   registerSessionAgentRoutes,
   registerSessionAgentSendRoute,
   sessionSendPath,
@@ -114,13 +115,18 @@ function setup(
     local?: boolean;
     worktree?: string;
     currentCwd?: string;
+    env?: Record<string, string>;
+    envFileReadFailed?: boolean;
   } = {},
 ) {
   const runtime = {
     workspaceId: 'ws',
     workspaceCwd: '/work/ws',
     trusted: options.trusted ?? true,
-    env: { effectiveEnv: {} },
+    env: {
+      effectiveEnv: options.env ?? {},
+      ...(options.envFileReadFailed ? { envFileReadFailed: true } : {}),
+    },
     bridge: {
       getSessionSummary: () => ({
         workspaceCwd: '/work/ws',
@@ -364,6 +370,100 @@ describe('session agent routes', () => {
       vi.unstubAllEnvs();
     }
     expect(orchestrator.mention).not.toHaveBeenCalled();
+  });
+  it('answers codex_cwd_changed when the session worktree is missing', async () => {
+    const app = setup({
+      enabled: false,
+      local: true,
+      worktree: '/nonexistent-verify-probe',
+      currentCwd: '/nonexistent-verify-probe',
+    });
+    const response = await request(app).get(`${BASE}/codex`);
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ error: 'codex_cwd_changed' });
+  });
+  it('refuses Codex admission from workspace safe mode and unreadable env files', async () => {
+    for (const app of [
+      setup({
+        enabled: false,
+        local: true,
+        env: { QWEN_CODE_SAFE_MODE: '1' },
+      }),
+      setup({ enabled: false, local: true, envFileReadFailed: true }),
+    ]) {
+      const response = await request(app)
+        .post(`${BASE}/codex`)
+        .send({ text: '@codex hi', clientMessageId: 'm1' });
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject({ error: 'codex_not_allowed' });
+    }
+  });
+  it('filters Codex runs from a roster-only view and stops only roster runs', async () => {
+    const app = setup({ local: false, enabled: true });
+    const codex = {
+      type: 'run',
+      author: { agentId: 'builtin:codex' },
+      runId: 'sr_codex_1',
+    };
+    const named = { type: 'run', author: { agentId: 'ag_1' }, runId: 'sr_1' };
+    orchestrator.snapshot.mockResolvedValueOnce([codex, named]);
+    expect((await request(app).get(`${BASE}/runs`)).body.frames).toEqual([
+      named,
+    ]);
+    orchestrator.stopAll.mockResolvedValueOnce(['sr_1']);
+    expect((await request(app).post(`${BASE}/stop`)).body).toEqual({
+      stopped: ['sr_1'],
+    });
+    expect(orchestrator.stopAll).toHaveBeenCalledWith(SESSION, 'roster');
+  });
+  it('refuses local Codex admission in safe mode or with an unreadable env file', () => {
+    const localReq = {
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as express.Request;
+    const remoteReq = {
+      socket: { remoteAddress: '10.0.0.1' },
+    } as unknown as express.Request;
+    const runtime = {
+      trusted: true,
+      env: { effectiveEnv: {} },
+    } as unknown as WorkspaceRuntime;
+    expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(true);
+    expect(canRunLocalCodex(remoteReq, runtime, true, true)).toBe(false);
+    expect(
+      canRunLocalCodex(
+        localReq,
+        {
+          ...runtime,
+          env: { effectiveEnv: {}, envFileReadFailed: true },
+        } as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canRunLocalCodex(
+        localReq,
+        {
+          ...runtime,
+          env: { effectiveEnv: { QWEN_CODE_SAFE_MODE: 'true' } },
+        } as WorkspaceRuntime,
+        true,
+        true,
+      ),
+    ).toBe(false);
+    vi.stubEnv('QWEN_CODE_SAFE_MODE', '1');
+    try {
+      expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const args = process.argv;
+    process.argv = [...args, '--safe-mode'];
+    try {
+      expect(canRunLocalCodex(localReq, runtime, true, true)).toBe(false);
+    } finally {
+      process.argv = args;
+    }
   });
   it('keeps Codex controls usable after the session leaves the project root', async () => {
     const app = setup({

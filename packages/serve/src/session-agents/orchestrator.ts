@@ -226,6 +226,11 @@ export const RECORD_WATCH_MAX_MS = PENDING_POST_TTL_MS;
  * this only catches a record that landed before the run's state was saved.
  */
 export const RECORD_RECOVERY_WATCH_MAX_MS = 30_000;
+/** Incomplete recovery passes allowed before ready() backs off. */
+const COLLABORATION_RECOVERY_RAPID_ATTEMPTS = 1;
+/** First backoff after the rapid recovery attempts are exhausted. */
+const COLLABORATION_RECOVERY_RETRY_INITIAL_MS = 1_000;
+const COLLABORATION_RECOVERY_RETRY_MAX_MS = 30_000;
 /** Terminal runs the snapshot still reports (record pending, or retryable). */
 const MAX_SETTLED_RUNS = 200;
 /** How long a Host is told "cancelled" for a run stopped while it ran it. */
@@ -859,6 +864,14 @@ export class SessionAgentOrchestrator {
   private readonly dirty = new Set<SessionState>();
   private readonly recovered: Promise<void>;
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private collaborationRecoveryRerun = false;
+  private collaborationRecoveryFailures = 0;
+  private collaborationRecoveryRetryAt = 0;
+  private collaborationRecoveryRetryTimer:
+    | ReturnType<typeof setTimeout>
+    | undefined;
+  /** Sessions whose recorded pending wakes hit a transcript read error. */
+  private readonly recordedWakeRestorePending = new Set<string>();
   private stopped = false;
   /** What a local run dispose stops ends with (see dispose's reason). */
   private stoppedError = SESSION_AGENT_RESTARTED_ERROR;
@@ -1533,7 +1546,26 @@ export class SessionAgentOrchestrator {
       this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
       (this.collaborationEnabled() &&
-        (!this.collaborationRecovered || this.pausedWakes.length > 0))
+        (!this.collaborationRecovered ||
+          this.pausedWakes.length > 0 ||
+          this.recordedWakeRestorePending.size > 0))
+    );
+  }
+
+  /**
+   * Whether recovery blocks roster removals that must act on adopted runs
+   * now. A session file that merely stays unreadable does not: revoking a
+   * Host's credential must not wait on it.
+   */
+  hasActiveCollaborationRecovery(): boolean {
+    return (
+      this.collaborationRecovery !== undefined ||
+      this.startupScanIncomplete ||
+      (this.collaborationEnabled() &&
+        (this.pausedWakes.length > 0 ||
+          this.recordedWakeRestorePending.size > 0 ||
+          (!this.collaborationRecovered &&
+            this.unrecoveredSessions.size === 0)))
     );
   }
 
@@ -1584,9 +1616,17 @@ export class SessionAgentOrchestrator {
       if (!state) continue;
       const { run } = live;
       if (live.remote || live.frame.executionMode === 'managed-host') {
-        this.hub.forgetRun(state.sessionId, run.id);
-        this.live.delete(run.id);
-        this.republishQueued(run.agentId);
+        if (run.status === 'queued') {
+          this.hub.forgetRun(state.sessionId, run.id);
+          this.live.delete(run.id);
+          this.republishQueued(run.agentId);
+          continue;
+        }
+        await this.finishRun(state, live, {
+          status: 'offline',
+          outputText: live.frame.outputText ?? '',
+          error: stopError,
+        });
         continue;
       }
       if (run.status === 'queued') {
@@ -1650,6 +1690,8 @@ export class SessionAgentOrchestrator {
     this.stopped = true;
     this.stoppedError = SESSION_AGENT_STOPPED_ERRORS[reason];
     if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.collaborationRecoveryRetryTimer)
+      clearTimeout(this.collaborationRecoveryRetryTimer);
     for (const settled of this.settled.values()) {
       if (settled.timer) clearTimeout(settled.timer);
     }
@@ -2094,7 +2136,7 @@ export class SessionAgentOrchestrator {
     this.states.set(file.sessionId, state);
     let changed = this.adoptRuns(state, roster, scope);
     if (scope !== 'builtin') {
-      this.restorePendingWakes(state, roster);
+      if (this.restorePendingWakes(state, roster)) changed = true;
       // Member runs that died with the previous daemon wake no leader.
       if (this.settleEngagements(state, true)) changed = true;
     }
@@ -2133,6 +2175,8 @@ export class SessionAgentOrchestrator {
       ) {
         continue;
       }
+      // A run still finishing in this process is not re-adopted mid-write.
+      if (this.live.has(run.id)) continue;
       if (isTerminalSessionAgentRunStatus(run.status)) {
         // A run cancelled while a Host ran it keeps its lease (finishRun).
         if (
@@ -2149,7 +2193,6 @@ export class SessionAgentOrchestrator {
         }
         continue;
       }
-      if (this.live.has(run.id)) continue;
       const agent = agentFor(run);
       const remoteAgent =
         agent !== undefined && agent.execution?.mode === 'managed-host';
@@ -2217,131 +2260,208 @@ export class SessionAgentOrchestrator {
     }
   }
 
-  private resumeCollaborationRecovery(): Promise<void> {
-    if (this.collaborationRecovery) return this.collaborationRecovery;
-    const pending =
+  private hasCollaborationRecoveryWork(): boolean {
+    return (
       this.startupScanIncomplete ||
       this.unrecoveredSessions.size > 0 ||
       (this.collaborationEnabled() &&
-        (!this.collaborationRecovered || this.pausedWakes.length > 0));
-    if (!pending) return Promise.resolve();
-    if (!this.collaborationRecovery) {
-      this.collaborationRecovery = (async () => {
-        await this.recovered;
-        if (!this.collaborationEnabled()) {
-          const ids = await this.recoverySessionIds();
-          const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
-          for (const sessionId of pendingIds) {
-            if (this.states.has(sessionId)) {
-              this.unrecoveredSessions.delete(sessionId);
-              continue;
-            }
-            let file: SessionAgentsFile;
-            try {
-              file = await readSessionAgents(this.workspaceCwd, sessionId);
-            } catch (error) {
-              writeStderrLine(
-                `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
-              );
-              this.unrecoveredSessions.add(sessionId);
-              continue;
-            }
-            if (!this.hasRunsToAdopt(file)) {
-              this.unrecoveredSessions.delete(sessionId);
-              continue;
-            }
-            if (this.collaborationEnabled()) {
-              this.unrecoveredSessions.add(sessionId);
-              this.collaborationRecovered = false;
-              break;
-            }
-            const state = this.adopt(file, undefined, 'builtin');
-            this.unrecoveredSessions.delete(sessionId);
-            this.startupStates.set(sessionId, state);
-            if (!this.sessions.has(sessionId)) {
-              this.sessions.set(sessionId, Promise.resolve(state));
-            }
-            await this.persist(state).catch(() => {});
-          }
-          if (this.collaborationEnabled()) {
-            this.collaborationRecovered = false;
-          }
-          return;
-        }
-        const roster = await this.readAgents(this.workspaceCwd);
-        if (!this.collaborationEnabled()) {
-          this.startupScanIncomplete = true;
-          return;
-        }
-        const changed = new Set<SessionState>();
-        for (const state of this.states.values()) {
-          if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
-          this.restorePendingWakes(state, roster);
-          await this.restoreRecordedPendingWakes(state, roster);
-        }
-        this.flushPausedWakes();
-        for (const state of this.states.values()) {
-          if (this.settleEngagements(state, true)) changed.add(state);
-        }
-        let recoveredAll = true;
-        const ids = await this.recoverySessionIds();
-        const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
-        for (const sessionId of pendingIds) {
-          if (this.states.has(sessionId)) {
-            this.unrecoveredSessions.delete(sessionId);
-            continue;
-          }
-          let file: SessionAgentsFile;
-          try {
-            file = await readSessionAgents(this.workspaceCwd, sessionId);
-          } catch (error) {
-            writeStderrLine(
-              `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
-            );
-            this.unrecoveredSessions.add(sessionId);
-            recoveredAll = false;
-            continue;
-          }
-          if (!this.hasRunsToAdopt(file)) {
-            this.unrecoveredSessions.delete(sessionId);
-            continue;
-          }
-          if (!this.collaborationEnabled()) {
-            this.unrecoveredSessions.add(sessionId);
-            recoveredAll = false;
-            this.startupScanIncomplete = true;
-            break;
-          }
-          const state = this.adopt(file, roster, 'all');
-          this.unrecoveredSessions.delete(sessionId);
-          this.startupStates.set(sessionId, state);
-          if (!this.sessions.has(sessionId)) {
-            this.sessions.set(sessionId, Promise.resolve(state));
-          }
-          await this.restoreRecordedPendingWakes(state, roster);
-          changed.add(state);
-        }
-        this.flushPausedWakes();
-        for (const state of changed) {
-          await this.persist(state).catch(() => {});
-        }
-        this.collaborationRecovered =
-          recoveredAll &&
-          this.collaborationEnabled() &&
-          this.unrecoveredSessions.size === 0 &&
-          !this.startupScanIncomplete;
-      })()
-        .catch((error) => {
-          writeStderrLine(
-            `qwen serve: session agent collaboration recovery failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
-          );
-          throw error;
-        })
-        .finally(() => {
-          this.collaborationRecovery = undefined;
-        });
+        (!this.collaborationRecovered ||
+          this.pausedWakes.length > 0 ||
+          this.recordedWakeRestorePending.size > 0))
+    );
+  }
+
+  private resetCollaborationRecoveryBackoff(): void {
+    this.collaborationRecoveryFailures = 0;
+    this.collaborationRecoveryRetryAt = 0;
+    if (this.collaborationRecoveryRetryTimer) {
+      clearTimeout(this.collaborationRecoveryRetryTimer);
+      this.collaborationRecoveryRetryTimer = undefined;
     }
-    return this.collaborationRecovery;
+  }
+
+  private scheduleCollaborationRecoveryRetry(delayMs: number): void {
+    if (this.stopped || this.collaborationRecoveryRetryTimer) return;
+    this.collaborationRecoveryRetryTimer = setTimeout(() => {
+      this.collaborationRecoveryRetryTimer = undefined;
+      if (this.stopped) return;
+      void this.resumeCollaborationRecovery().catch(() => {});
+    }, delayMs);
+    this.collaborationRecoveryRetryTimer.unref?.();
+  }
+
+  private async resumeCollaborationRecovery(): Promise<void> {
+    await this.recovered;
+    for (;;) {
+      let pass = this.collaborationRecovery;
+      let starter = false;
+      if (!pass) {
+        if (!this.hasCollaborationRecoveryWork()) {
+          this.resetCollaborationRecoveryBackoff();
+          return;
+        }
+        if (
+          !this.collaborationRecoveryRerun &&
+          this.now() < this.collaborationRecoveryRetryAt
+        ) {
+          return;
+        }
+        this.collaborationRecoveryRerun = false;
+        starter = true;
+        pass = this.runCollaborationRecovery()
+          .catch((error) => {
+            writeStderrLine(
+              `qwen serve: session agent collaboration recovery failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+            );
+            throw error;
+          })
+          .finally(() => {
+            if (this.collaborationRecovery === pass) {
+              this.collaborationRecovery = undefined;
+            }
+          });
+        this.collaborationRecovery = pass;
+      }
+      await pass;
+      if (this.collaborationRecoveryRerun) continue;
+      if (this.collaborationRecovery) continue;
+      if (starter) {
+        if (this.hasCollaborationRecoveryWork()) {
+          this.collaborationRecoveryFailures += 1;
+          if (
+            this.collaborationRecoveryFailures >
+            COLLABORATION_RECOVERY_RAPID_ATTEMPTS
+          ) {
+            const exponent =
+              this.collaborationRecoveryFailures -
+              COLLABORATION_RECOVERY_RAPID_ATTEMPTS -
+              1;
+            const delayMs = Math.min(
+              COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** exponent,
+              COLLABORATION_RECOVERY_RETRY_MAX_MS,
+            );
+            this.collaborationRecoveryRetryAt = this.now() + delayMs;
+            this.scheduleCollaborationRecoveryRetry(delayMs);
+          }
+        } else {
+          this.resetCollaborationRecoveryBackoff();
+        }
+      }
+      return;
+    }
+  }
+
+  private async runCollaborationRecovery(): Promise<void> {
+    await this.recovered;
+    if (!this.collaborationEnabled()) {
+      const ids = await this.recoverySessionIds();
+      const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
+      for (const sessionId of pendingIds) {
+        if (this.states.has(sessionId)) {
+          this.unrecoveredSessions.delete(sessionId);
+          continue;
+        }
+        let file: SessionAgentsFile;
+        try {
+          file = await readSessionAgents(this.workspaceCwd, sessionId);
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
+          );
+          this.unrecoveredSessions.add(sessionId);
+          continue;
+        }
+        if (!this.hasRunsToAdopt(file)) {
+          this.unrecoveredSessions.delete(sessionId);
+          continue;
+        }
+        if (this.collaborationEnabled()) {
+          this.unrecoveredSessions.add(sessionId);
+          this.collaborationRecovered = false;
+          this.collaborationRecoveryRerun = true;
+          break;
+        }
+        const state = this.adopt(file, undefined, 'builtin');
+        this.unrecoveredSessions.delete(sessionId);
+        this.startupStates.set(sessionId, state);
+        if (!this.sessions.has(sessionId)) {
+          this.sessions.set(sessionId, Promise.resolve(state));
+        }
+        await this.persist(state).catch(() => {});
+      }
+      if (this.collaborationEnabled()) {
+        this.collaborationRecovered = false;
+        this.collaborationRecoveryRerun = true;
+      }
+      return;
+    }
+    const roster = await this.readAgents(this.workspaceCwd);
+    if (!this.collaborationEnabled()) {
+      this.startupScanIncomplete = true;
+      this.collaborationRecoveryRerun = true;
+      return;
+    }
+    const changed = new Set<SessionState>();
+    for (const state of this.states.values()) {
+      if (this.adoptRuns(state, roster, 'nonBuiltin')) changed.add(state);
+      if (this.restorePendingWakes(state, roster)) changed.add(state);
+      if (await this.restoreRecordedPendingWakes(state, roster)) {
+        changed.add(state);
+      }
+    }
+    await this.flushPausedWakes();
+    for (const state of this.states.values()) {
+      if (this.settleEngagements(state, true)) changed.add(state);
+    }
+    let recoveredAll = true;
+    const ids = await this.recoverySessionIds();
+    const pendingIds = new Set([...ids, ...this.unrecoveredSessions]);
+    for (const sessionId of pendingIds) {
+      if (this.states.has(sessionId)) {
+        this.unrecoveredSessions.delete(sessionId);
+        continue;
+      }
+      let file: SessionAgentsFile;
+      try {
+        file = await readSessionAgents(this.workspaceCwd, sessionId);
+      } catch (error) {
+        writeStderrLine(
+          `qwen serve: skipping unreadable session agents file for ${sessionId}: ${getErrorMessage(error)}`,
+        );
+        this.unrecoveredSessions.add(sessionId);
+        recoveredAll = false;
+        continue;
+      }
+      if (!this.hasRunsToAdopt(file)) {
+        this.unrecoveredSessions.delete(sessionId);
+        continue;
+      }
+      if (!this.collaborationEnabled()) {
+        this.unrecoveredSessions.add(sessionId);
+        recoveredAll = false;
+        this.startupScanIncomplete = true;
+        this.collaborationRecoveryRerun = true;
+        break;
+      }
+      const state = this.adopt(file, roster, 'all');
+      this.unrecoveredSessions.delete(sessionId);
+      this.startupStates.set(sessionId, state);
+      if (!this.sessions.has(sessionId)) {
+        this.sessions.set(sessionId, Promise.resolve(state));
+      }
+      await this.restoreRecordedPendingWakes(state, roster);
+      changed.add(state);
+    }
+    await this.flushPausedWakes();
+    for (const state of changed) {
+      await this.persist(state).catch(() => {});
+    }
+    this.collaborationRecovered =
+      recoveredAll &&
+      this.collaborationEnabled() &&
+      this.unrecoveredSessions.size === 0 &&
+      !this.startupScanIncomplete &&
+      this.recordedWakeRestorePending.size === 0;
   }
 
   /**
@@ -2400,11 +2520,42 @@ export class SessionAgentOrchestrator {
    * not watched, or whose leader is unavailable, wakes no one; the
    * engagement then ends as usual. Needs the roster (startup recovery).
    */
+  private parkedWakeRunIds(sessionId: string, squadId: string): Set<string> {
+    const ids = new Set<string>();
+    for (const pending of this.pausedWakes) {
+      if (pending.sessionId !== sessionId) continue;
+      for (const wake of pending.wakes) {
+        if (wake.squadId === squadId) ids.add(wake.runId);
+      }
+    }
+    return ids;
+  }
+
+  /** Drops a leaderless squad's saved wakes, keeping still-parked ones. */
+  private dropUnavailableLeaderWakes(
+    state: SessionState,
+    squadId: string,
+    pendingWakeRunIds: readonly string[],
+  ): boolean {
+    const parked = this.parkedWakeRunIds(state.sessionId, squadId);
+    const kept =
+      parked.size > 0
+        ? pendingWakeRunIds.filter((runId) => parked.has(runId))
+        : [];
+    const engagement = state.file.squads?.[squadId];
+    if (!engagement) return false;
+    if (kept.length === pendingWakeRunIds.length) return false;
+    if (kept.length > 0) engagement.pendingWakeRunIds = [...kept];
+    else delete engagement.pendingWakeRunIds;
+    return true;
+  }
+
   private restorePendingWakes(
     state: SessionState,
     roster: readonly WorkspaceAgent[] | undefined,
-  ): void {
-    if (!roster) return;
+  ): boolean {
+    if (!roster) return false;
+    let changed = false;
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},
     )) {
@@ -2416,6 +2567,15 @@ export class SessionAgentOrchestrator {
         writeStderrLine(
           `qwen serve: squad ${squadId} in session ${state.sessionId} lost its leader across a restart; its pending wake was dropped.`,
         );
+        if (
+          this.dropUnavailableLeaderWakes(
+            state,
+            squadId,
+            engagement.pendingWakeRunIds,
+          )
+        ) {
+          changed = true;
+        }
         continue;
       }
       for (const runId of engagement.pendingWakeRunIds) {
@@ -2436,13 +2596,16 @@ export class SessionAgentOrchestrator {
         });
       }
     }
+    return changed;
   }
 
   private async restoreRecordedPendingWakes(
     state: SessionState,
     roster: readonly WorkspaceAgent[] | undefined,
-  ): Promise<void> {
-    if (!roster) return;
+  ): Promise<boolean> {
+    if (!roster) return false;
+    let changed = false;
+    let failed = false;
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},
     )) {
@@ -2450,7 +2613,21 @@ export class SessionAgentOrchestrator {
       const leader = roster.find(
         (agent) => agent.id === engagement.leaderAgentId,
       );
-      if (!leader || !isAgentAddressable(leader)) continue;
+      if (!leader || !isAgentAddressable(leader)) {
+        writeStderrLine(
+          `qwen serve: squad ${squadId} in session ${state.sessionId} lost its leader across a restart; its pending wake was dropped.`,
+        );
+        if (
+          this.dropUnavailableLeaderWakes(
+            state,
+            squadId,
+            engagement.pendingWakeRunIds,
+          )
+        ) {
+          changed = true;
+        }
+        continue;
+      }
       for (const runId of [...engagement.pendingWakeRunIds]) {
         if (this.settled.has(runId)) continue;
         if (
@@ -2464,10 +2641,16 @@ export class SessionAgentOrchestrator {
         }
         const run = state.file.runs.find((candidate) => candidate.id === runId);
         if (!run || run.recorded !== true) continue;
-        const recordId = await this.findAgentMessageRecord(
-          state.sessionId,
-          runId,
-        ).catch(() => undefined);
+        let recordId: string | undefined;
+        try {
+          recordId = await this.findAgentMessageRecord(state.sessionId, runId);
+        } catch (error) {
+          failed = true;
+          writeStderrLine(
+            `qwen serve: could not read the conversation for session ${state.sessionId} while restoring a squad wake: ${getErrorMessage(error)}`,
+          );
+          continue;
+        }
         if (!recordId) continue;
         this.wakeLeaders(
           state.sessionId,
@@ -2484,8 +2667,13 @@ export class SessionAgentOrchestrator {
           ],
           recordId,
         );
+        changed = true;
       }
     }
+    if (failed) this.recordedWakeRestorePending.add(state.sessionId);
+    else this.recordedWakeRestorePending.delete(state.sessionId);
+    if (changed && this.settleEngagements(state)) changed = true;
+    return changed;
   }
 
   private async recoverOnStartup(): Promise<void> {
@@ -2523,7 +2711,22 @@ export class SessionAgentOrchestrator {
       // the next time it is enabled and only adopt `builtin:codex`.
       let scopeCollaboration = this.collaborationEnabled();
       if (scopeCollaboration && roster === undefined) {
-        roster = await this.readAgents(this.workspaceCwd);
+        try {
+          roster = await this.readAgents(this.workspaceCwd);
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: session agent roster read failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+          );
+          this.startupScanIncomplete = true;
+          collaboration = false;
+          const builtinState = this.adopt(file, undefined, 'builtin');
+          this.startupStates.set(sessionId, builtinState);
+          if (!this.sessions.has(sessionId)) {
+            this.sessions.set(sessionId, Promise.resolve(builtinState));
+          }
+          await this.persist(builtinState).catch(() => {});
+          return;
+        }
         if (!this.collaborationEnabled()) scopeCollaboration = false;
       }
       if (!scopeCollaboration) collaboration = false;
@@ -2537,13 +2740,16 @@ export class SessionAgentOrchestrator {
         this.sessions.set(sessionId, Promise.resolve(state));
       }
       if (scopeCollaboration) {
-        await this.restoreRecordedPendingWakes(state, roster);
+        if (await this.restoreRecordedPendingWakes(state, roster)) {
+          await this.persist(state).catch(() => {});
+        }
       }
     }
     this.collaborationRecovered =
       collaboration &&
       this.collaborationEnabled() &&
-      this.unrecoveredSessions.size === 0;
+      this.unrecoveredSessions.size === 0 &&
+      this.recordedWakeRestorePending.size === 0;
   }
 
   private hasRunsToAdopt(file: SessionAgentsFile): boolean {
@@ -2873,7 +3079,7 @@ export class SessionAgentOrchestrator {
       return {
         status: controller.signal.aborted ? 'cancelled' : 'failed',
         outputText:
-          run.agentId === BUILTIN_CODEX.id ? '' : (live.frame.outputText ?? ''),
+          live.author.program === 'codex' ? '' : (live.frame.outputText ?? ''),
         error: getErrorMessage(error),
       };
     }
@@ -3214,7 +3420,10 @@ export class SessionAgentOrchestrator {
       outcome.status === 'offline' ||
       live.abortReason === 'shutdown' ||
       live.abortReason === 'collaboration_disabled';
-    if (!retryable) live.frame.recorded = false;
+    if (!retryable) {
+      live.frame.recorded = false;
+      run.recorded = false;
+    }
     for (const [id, step] of live.steps) {
       if (step.status === 'running') {
         live.steps.set(id, { ...step, status: 'failed' });
@@ -3229,7 +3438,7 @@ export class SessionAgentOrchestrator {
     }
     live.pendingPermissions.clear();
 
-    const previewOnly = run.agentId === BUILTIN_CODEX.id;
+    const previewOnly = live.author.program === 'codex';
     const replyText = !isBlankAgentText(outcome.outputText)
       ? outcome.outputText
       : outcome.status === 'completed' || previewOnly
@@ -3323,7 +3532,7 @@ export class SessionAgentOrchestrator {
       leader: WorkspaceAgent;
       runId: string;
     }> = [];
-    const waiting = this.releaseOutstanding(state, run.id);
+    const waiting = this.waitingSquadsFor(state, run.id);
     if (!run.squadId && waiting.length > 0) live.memberSquadId = waiting[0];
     const memberSquadName = live.memberSquadId
       ? this.squadNames.get(live.memberSquadId)
@@ -3576,20 +3785,7 @@ export class SessionAgentOrchestrator {
         }
       }
     }
-    if (watch) {
-      for (const { squadId } of wakes) {
-        const engagement = state.file.squads?.[squadId];
-        if (
-          engagement?.active &&
-          !engagement.pendingWakeRunIds?.includes(run.id)
-        ) {
-          engagement.pendingWakeRunIds = [
-            ...(engagement.pendingWakeRunIds ?? []),
-            run.id,
-          ];
-        }
-      }
-    }
+    this.releaseOutstanding(state, run.id);
     this.settleEngagements(state);
     await this.persist(state).catch(() => {});
     this.pumpAgent(run.agentId);
@@ -3636,8 +3832,9 @@ export class SessionAgentOrchestrator {
    * can end the engagement in between; a person who stopped everything
    * meanwhile already dropped the wakes.
    */
-  private flushPausedWakes(): void {
+  private async flushPausedWakes(): Promise<void> {
     if (!this.collaborationEnabled() || this.pausedWakes.length === 0) return;
+    const roster = await this.readAgents(this.workspaceCwd);
     for (const pending of this.pausedWakes.splice(0)) {
       if (
         !this.collaborationEnabled() ||
@@ -3646,7 +3843,20 @@ export class SessionAgentOrchestrator {
         this.pausedWakes.push(pending);
         continue;
       }
-      this.wakeLeaders(pending.sessionId, pending.wakes, pending.triggerId);
+      const deliverable: PendingWake[] = [];
+      for (const wake of pending.wakes) {
+        const leader = roster.find((agent) => agent.id === wake.leader.id);
+        if (!leader || !isAgentAddressable(leader)) {
+          writeStderrLine(
+            `qwen serve: squad ${wake.squadId} in session ${pending.sessionId} lost its leader before its paused wake could be delivered; the wake was dropped.`,
+          );
+          continue;
+        }
+        deliverable.push({ ...wake, leader });
+      }
+      if (deliverable.length > 0) {
+        this.wakeLeaders(pending.sessionId, deliverable, pending.triggerId);
+      }
     }
   }
 
@@ -4159,6 +4369,19 @@ export class SessionAgentOrchestrator {
     if (live) this.publish(live);
   }
 
+  /** Active squads whose leader is waiting on `runId`. */
+  private waitingSquadsFor(state: SessionState, runId: string): string[] {
+    const waiting: string[] = [];
+    for (const [squadId, engagement] of Object.entries(
+      state.file.squads ?? {},
+    )) {
+      if (engagement.active && engagement.outstandingRunIds.includes(runId)) {
+        waiting.push(squadId);
+      }
+    }
+    return waiting;
+  }
+
   /**
    * Stops waiting on a finished (or dropped) run. Returns the squads whose
    * leader was waiting on it.
@@ -4187,6 +4410,9 @@ export class SessionAgentOrchestrator {
    */
   private canSettleEngagements(sessionId: string): boolean {
     if (!this.collaborationEnabled()) return false;
+    if (this.pausedWakes.some((pending) => pending.sessionId === sessionId)) {
+      return false;
+    }
     return (
       this.collaborationRecovered || !this.unrecoveredSessions.has(sessionId)
     );

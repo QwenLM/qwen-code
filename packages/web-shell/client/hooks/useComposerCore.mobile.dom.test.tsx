@@ -198,6 +198,49 @@ function typeText(text: string) {
   });
 }
 
+it('restores a top Codex tag through a touch draft without file persistence', async () => {
+  mockTouchDevice();
+  const tag = {
+    id: 'builtin:codex',
+    serialized: '@codex',
+    metadata: { sessionId: 's', cwd: '/w' },
+  };
+  await mount({ sessionId: 's', atWorkspaceCwd: '/w' });
+  act(() => {
+    typeText('explain');
+    latest!.addTags([tag]);
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  act(() => root!.unmount());
+  container!.remove();
+  const remount = await mount({ sessionId: 's', atWorkspaceCwd: '/w' });
+  expect(latest!.composerTags).toEqual([tag]);
+  expect(latest!.getText()).toBe('explain');
+  act(() => latest!.submitText());
+  expect(remount.onSubmit.mock.calls[0]?.[4]).toMatchObject({
+    codexTags: [expect.objectContaining({ id: 'builtin:codex' })],
+  });
+});
+
+it('restores a top Codex tag when switching back on touch', async () => {
+  mockTouchDevice();
+  const tag = {
+    id: 'builtin:codex',
+    serialized: '@codex',
+    metadata: { sessionId: 's1', cwd: '/w' },
+  };
+  const mounted = await mount({ sessionId: 's1', atWorkspaceCwd: '/w' });
+  act(() => {
+    typeText('explain');
+    latest!.addTags([tag]);
+  });
+  mounted.switchSession('s2', '/w');
+  expect(latest!.composerTags).toEqual([]);
+  mounted.switchSession('s1', '/w');
+  expect(latest!.composerTags).toEqual([tag]);
+  expect(latest!.getText()).toBe('explain');
+});
+
 it('hoists live desktop references when a touch composer joins the draft', async () => {
   mockTouchDevice();
   const tag = {

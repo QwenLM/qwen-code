@@ -597,11 +597,13 @@ export async function issueAgentHostEnrollment(
       supersedesHostId !== undefined &&
       !registry.hosts.some((host) => host.id === supersedesHostId)
     ) {
-      throw new Error('Agent Host to replace not found.');
+      throw refuseEnrollment('Agent Host to replace not found.');
     }
     const pending = registry.enrollment?.replacementHostId;
     if (pending && supersedesHostId !== registry.enrollment?.supersedesHostId) {
-      throw pendingAgentHostReplacementError(registry);
+      throw refuseEnrollment(
+        pendingAgentHostReplacementError(registry).message,
+      );
     }
     const token = randomBytes(32).toString('base64url');
     const expiresAt = Date.now() + HOST_ENROLLMENT_TTL_MS;

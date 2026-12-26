@@ -5,6 +5,10 @@
  */
 
 import type { WorkspaceAgent } from '@qwen-code/qwen-code-core/agents/workspace-agents/types.js';
+import {
+  MENTION_PATTERN,
+  agentForToken,
+} from '@qwen-code/qwen-code-core/agents/workspace-agents/mentions.js';
 import type {
   AgentAdapter,
   AgentAdapterTurnInput,
@@ -19,10 +23,31 @@ export const BUILTIN_CODEX: WorkspaceAgent = {
   execution: { mode: 'local', provider: 'codex' },
 };
 
-export function codexPrompt(text: unknown) {
-  return typeof text === 'string' && /^@codex\s+\S/.test(text)
-    ? text.slice(6).trim()
-    : undefined;
+export function codexPrompt(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined;
+  const pieces: string[] = [];
+  let cursor = 0;
+  let found = false;
+  for (const match of text.matchAll(MENTION_PATTERN)) {
+    const name = match[1];
+    if (!name || match.index === undefined) continue;
+    if (text[match.index + match[0].length] === '/') continue;
+    if (agentForToken([BUILTIN_CODEX], name)?.id !== BUILTIN_CODEX.id) continue;
+    found = true;
+    let start = match.index;
+    let end = start + match[0].length;
+    if (end < text.length && /\s/.test(text[end]!)) {
+      while (end < text.length && /\s/.test(text[end]!)) end += 1;
+    } else if (start > cursor && /\s/.test(text[start - 1]!)) {
+      while (start > cursor && /\s/.test(text[start - 1]!)) start -= 1;
+    }
+    pieces.push(text.slice(cursor, start));
+    cursor = end;
+  }
+  if (!found) return undefined;
+  pieces.push(text.slice(cursor));
+  const prompt = pieces.join('').trim();
+  return prompt.length > 0 ? prompt : undefined;
 }
 
 export function originalCodexPrompt(

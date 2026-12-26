@@ -364,6 +364,34 @@ describe('SessionAgentLiveRuns', () => {
     ).not.toBeNull();
   });
 
+  it('renders Codex reasoning summaries line by line and skips blank ones', () => {
+    const codexRun = (thoughtText: string) =>
+      run({
+        status: 'running',
+        author: {
+          agentId: 'builtin:codex',
+          name: 'codex',
+          program: 'codex',
+        },
+        thoughtText,
+      });
+    const { node } = render([codexRun('first\nsecond')]);
+    const lines = [...node.querySelectorAll('div')].filter(
+      (element) =>
+        element.textContent === 'first' || element.textContent === 'second',
+    );
+    expect(lines.map((element) => element.textContent)).toEqual([
+      'first',
+      'second',
+    ]);
+    const blank = render([codexRun(' ')]);
+    expect(
+      [...blank.node.querySelectorAll('div')].filter(
+        (element) => element.textContent === ' ',
+      ),
+    ).toHaveLength(0);
+  });
+
   it('shows no reply text for output of only invisible characters', () => {
     const { node } = render([
       run({ status: 'running', outputText: '\u200B\u200B' }),

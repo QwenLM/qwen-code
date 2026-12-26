@@ -33,6 +33,7 @@ const liveRuns = vi.hoisted(() => ({
   ready: vi.fn(async () => {}),
   endRunsForRemovedHost: vi.fn(async () => 0),
   hasPendingCollaborationRecovery: vi.fn(() => false),
+  hasActiveCollaborationRecovery: vi.fn(() => false),
 }));
 
 vi.mock('../session-agents/orchestrator.js', () => ({
@@ -48,6 +49,8 @@ vi.mock('../session-agents/orchestrator.js', () => ({
           endRunsForRemovedHost: liveRuns.endRunsForRemovedHost,
           hasPendingCollaborationRecovery:
             liveRuns.hasPendingCollaborationRecovery,
+          hasActiveCollaborationRecovery:
+            liveRuns.hasActiveCollaborationRecovery,
         },
 }));
 
@@ -110,6 +113,7 @@ beforeEach(async () => {
   Storage.setRuntimeBaseDir(runtimeDir);
   liveRuns.value = undefined;
   liveRuns.hasPendingCollaborationRecovery.mockReturnValue(false);
+  liveRuns.hasActiveCollaborationRecovery.mockReturnValue(false);
   ensuring.orchestrator = undefined;
 });
 
@@ -425,6 +429,7 @@ it('refuses to remove a Host while collaboration recovery is incomplete', async 
   });
   liveRuns.value = [];
   liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasActiveCollaborationRecovery.mockReturnValue(true);
   liveRuns.endRunsForRemovedHost.mockClear();
   const response = await request(appFor(runtimeAt(workspaceCwd))).delete(
     `/workspaces/workspace/agent/hosts/${host.id}`,
@@ -438,6 +443,40 @@ it('refuses to remove a Host while collaboration recovery is incomplete', async 
       (candidate) => candidate.id === host.id,
     ),
   ).toBe(true);
+});
+
+it('revokes a Host while an unrelated session stays unreadable', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'remove-host-unreadable');
+  const { token } = await issueAgentHostEnrollment(workspaceCwd);
+  const { host } = await enrollAgentHost(workspaceCwd, {
+    token,
+    name: 'unreadable',
+    workspaceCwd: '/remote/unreadable',
+    providers: ['Qwen Code ACP'],
+  });
+  liveRuns.value = [];
+  liveRuns.hasPendingCollaborationRecovery.mockReturnValue(true);
+  liveRuns.hasActiveCollaborationRecovery.mockReturnValue(false);
+  liveRuns.endRunsForRemovedHost.mockClear();
+  await request(appFor(runtimeAt(workspaceCwd)))
+    .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
+    .expect(200);
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(false);
+});
+
+it('answers 409 when replacing a missing Agent Host', async () => {
+  const workspaceCwd = path.join(runtimeDir, 'replace-missing');
+  const response = await request(appFor(runtimeAt(workspaceCwd)))
+    .post('/workspaces/workspace/agent/hosts/enrollment')
+    .send({ supersedesHostId: 'missing-host' });
+  expect(response.status).toBe(409);
+  expect(response.body).toEqual({
+    error: 'Agent Host to replace not found.',
+  });
 });
 
 it('maps a recovery error while removing a Host without leaking details', async () => {

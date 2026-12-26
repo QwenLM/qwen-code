@@ -5887,6 +5887,25 @@ describe('AgentTool', () => {
       },
     );
 
+    it('reports an external executor in task_execution display updates', async () => {
+      vi.mocked(config.getAgentsSettings).mockReturnValue({
+        defaultBackground: false,
+      });
+      loadAs({ executor: { kind: 'codex', command: 'codex' } });
+      const { updates, onUpdate } = trackUpdates();
+      const result = await launch(
+        {
+          description: 'Codex task',
+          prompt: 'Inspect',
+          run_in_background: false,
+        },
+        onUpdate,
+      );
+      expect(textOf(result)).toContain('Monitor done');
+      expectDisplay(result, { executionMode: 'foreground', executor: 'codex' });
+      expect(updates[0]).toMatchObject({ executor: 'codex' });
+    });
+
     it('keeps a named-teammate launch in the foreground when no team is active and the flag is omitted', async () => {
       // Without a team a `name` falls through to a one-shot agent, and
       // backgroundRequested excludes `name`; guard the dispatch so dropping

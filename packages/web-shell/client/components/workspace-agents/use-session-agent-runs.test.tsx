@@ -299,7 +299,12 @@ describe('useSessionAgentRuns', () => {
       const root = createRoot(document.createElement('div'));
       mounted.push({ root });
       const { api } = fakeApi([]);
-      vi.mocked(api.listRuns).mockRejectedValueOnce(new Error('offline'));
+      vi.mocked(api.listRuns)
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({
+          frames: [frame('r1')],
+          authoritative: true,
+        });
       function Stream({ id }: { id: string }) {
         useSessionRunStream(api, id, false);
         return null;
@@ -347,21 +352,28 @@ describe('useSessionAgentRuns', () => {
     }
   });
 
-  it('stops after an authoritative empty snapshot', async () => {
+  it('re-probes after an authoritative empty snapshot and activates on a new run', async () => {
     vi.useFakeTimers();
     try {
       const root = createRoot(document.createElement('div'));
       mounted.push({ root });
       const { api } = fakeApi([]);
+      vi.mocked(api.listRuns)
+        .mockResolvedValueOnce({ frames: [], authoritative: true })
+        .mockResolvedValue({ frames: [frame('r1')], authoritative: true });
+      let current!: ReturnType<typeof useSessionRunStream>;
       function Stream({ id }: { id: string }) {
-        useSessionRunStream(api, id, false);
+        current = useSessionRunStream(api, id, false);
         return null;
       }
       await act(async () => root.render(<Stream id="s1" />));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(120_000);
-      });
       expect(api.listRuns).toHaveBeenCalledTimes(1);
+      expect(current.streamApi).toBeUndefined();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(api.listRuns).toHaveBeenCalledTimes(2);
+      expect(current.streamApi).toBe(api);
     } finally {
       vi.useRealTimers();
     }

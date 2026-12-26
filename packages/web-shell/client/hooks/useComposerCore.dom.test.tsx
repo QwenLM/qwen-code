@@ -1220,6 +1220,69 @@ describe('useComposerCore history and drafts', () => {
     },
   );
 
+  it('does not restore a top Codex tag removed before reload', async () => {
+    const tag = {
+      id: 'builtin:codex',
+      serialized: '@codex',
+      metadata: { sessionId: 's', cwd: '/w' },
+    };
+    const opts = { sessionId: 's', atWorkspaceCwd: '/w' };
+    await mount(opts);
+    act(() => {
+      latest!.setText('go');
+      latest!.addTags([tag], { placement: 'top' });
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    act(() => root!.unmount());
+    container!.remove();
+    await mount(opts);
+    expect(latest!.composerTags).toEqual([tag]);
+    act(() => latest!.removeTopTag('builtin:codex'));
+    act(() => window.dispatchEvent(new Event('pagehide')));
+    act(() => root!.unmount());
+    container!.remove();
+    await mount(opts);
+    expect(latest!.composerTags).toEqual([]);
+    expect(latest!.getText()).toBe('go');
+  });
+
+  it('keeps a mixed Codex and file draft mixed after reload', async () => {
+    const codex = {
+      id: 'builtin:codex',
+      serialized: '@codex',
+      metadata: { sessionId: 's', cwd: '/w' },
+    };
+    const file = {
+      id: 'file:README',
+      kind: 'file' as const,
+      value: 'README',
+      serialized: '@README',
+    };
+    const opts = { sessionId: 's', atWorkspaceCwd: '/w' };
+    await mount(opts);
+    act(() => {
+      latest!.setText('explain');
+      latest!.addTags([codex], { placement: 'inline', position: 'end' });
+      latest!.addTags([file], { placement: 'inline', position: 'end' });
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    act(() => root!.unmount());
+    container!.remove();
+    const { onSubmit } = await mount(opts);
+    expect(
+      getInlineComposerTags(latest!.viewRef.current!)
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual(['builtin:codex', 'file:README']);
+    act(() => latest!.submitText());
+    expect(onSubmit.mock.calls[0]?.[4]).toMatchObject({
+      codexTags: expect.arrayContaining([
+        expect.objectContaining({ id: 'builtin:codex' }),
+        expect.objectContaining({ id: 'file:README' }),
+      ]),
+    });
+  });
+
   it.each(['submit', 'clear', 'clearTags'] as const)(
     'does not resurrect selected-file metadata after %s and immediate unmount',
     async (action) => {

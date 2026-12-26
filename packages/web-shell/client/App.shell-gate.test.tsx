@@ -385,4 +385,40 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
+  it('routes a Codex-tagged shell-mode submission through the shell path', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
+    mockSessionActions.sendShellCommand.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
+    const fetched: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return Response.json({});
+    });
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit(
+          '!@codex\n\nls',
+          undefined,
+          undefined,
+          undefined,
+          { shellMode: true, codexTags: [{ id: 'builtin:codex' }] },
+        );
+        await Promise.resolve();
+      });
+      await flush();
+      expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
+        '@codex\n\nls',
+      );
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(fetched.some((url) => url.includes('/codex'))).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      unmount();
+    }
+  });
 });
