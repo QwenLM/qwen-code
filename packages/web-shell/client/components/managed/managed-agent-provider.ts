@@ -13,6 +13,12 @@ import type {
   ManagedRuntimeSkillImport,
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
+import type {
+  DaemonGitHubPullRequestFiles,
+  DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
 import type {
   ManagedMcpManagementCommand,
@@ -25,6 +31,8 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import type { ManagedStatusProvider } from './status/managed-status-types';
+export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -74,6 +82,12 @@ export type ManagedWorkspaceFileQueryRequest = ManagedWorkspaceFileLocator &
 export type ManagedWorkspaceFileReadRequest = ManagedWorkspaceFileLocator &
   Omit<
     components['schemas']['WebShellWorkspaceFileReadRequest'],
+    'sessionId' | 'workspaceId' | 'cwdRelative'
+  >;
+
+export type ManagedWorkspaceFileSaveRequest = ManagedWorkspaceFileLocator &
+  Omit<
+    components['schemas']['WebShellWorkspaceFileSaveRequest'],
     'sessionId' | 'workspaceId' | 'cwdRelative'
   >;
 
@@ -199,6 +213,8 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedTurnTimelineSnapshot>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
+export type ManagedExternalReattachResult =
+  components['schemas']['ExternalReattachResult'];
 export type ManagedTurnCancelOperation =
   components['schemas']['WebShellCommandOperation'];
 
@@ -292,6 +308,7 @@ export interface ManagedAgentSessionSummary {
   sessionId: string;
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
+  prs?: DaemonSessionPrInfo[];
   approvalMode?: ManagedApprovalMode;
   initialApprovalMode?: ManagedApprovalMode;
   approvalRevision?: number;
@@ -311,6 +328,7 @@ export interface ManagedAgentSessionSummary {
     cwdRelative: string;
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
+    filesSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;
@@ -503,7 +521,19 @@ export interface ManagedAgentQuestionResponse {
 
 export type ManagedAgentActionResponse = string | ManagedAgentQuestionResponse;
 
+export type ManagedModelHealthStatus =
+  components['schemas']['ManagedModelHealthStatus'];
+export type ManagedModelHealthLastError =
+  components['schemas']['ManagedModelHealthLastError'];
+export type ManagedModelRouteHealthBaseline =
+  components['schemas']['ManagedModelRouteHealthBaseline'];
+export type ManagedModelRouteHealth =
+  components['schemas']['ManagedModelRouteHealth'];
+export type ManagedModelHealthSnapshot =
+  components['schemas']['ManagedModelHealthSnapshot'];
+
 export interface ManagedAgentProvider {
+  readonly status?: ManagedStatusProvider;
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
   readonly userMessages?: {
@@ -559,6 +589,13 @@ export interface ManagedAgentProvider {
       turnId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionRecovery>;
+    confirmReattach?(
+      sessionId: string,
+      options: ManagedAgentCommandOptions & {
+        reason?: string;
+        requestId?: string;
+      },
+    ): Promise<ManagedExternalReattachResult>;
   };
   queryCancelOperation(
     sessionId: string,
@@ -823,6 +860,10 @@ export interface ManagedAgentProvider {
       request: ManagedWorkspaceFileReadRequest,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellWorkspaceFileSnapshot']>;
+    save?(
+      request: ManagedWorkspaceFileSaveRequest,
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellWorkspaceFileUploadResult']>;
     upload?(
       request: ManagedWorkspaceFileUploadRequest,
       data: Blob,
@@ -928,6 +969,69 @@ export interface ManagedAgentProvider {
       worktreeId: string,
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
+  };
+  readonly githubPrs?: {
+    bindSessionPr(
+      request: {
+        sessionId: string;
+        ref?: string;
+        number?: number;
+        url?: string;
+        state?: 'open' | 'merged' | 'closed';
+        role?: 'author' | 'review' | 'watch';
+      },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    unbindSessionPr(
+      request: { sessionId: string; number: number; url?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    refreshSessionPrs(
+      sessionId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    listWorkspacePrs(
+      workspaceId: string,
+      query?: DaemonGitHubPullRequestsQuery,
+      cwdRelative?: string,
+    ): Promise<DaemonGitHubPullRequestList>;
+    listWorkspacePrFiles(
+      workspaceId: string,
+      prNumber: number,
+      options?: ManagedAgentRequestOptions,
+      cwdRelative?: string,
+    ): Promise<DaemonGitHubPullRequestFiles>;
+    getCredentialStatus(
+      workspaceId: string,
+      options?: ManagedAgentRequestOptions,
+    ): Promise<{
+      workspaceId: string;
+      configured: boolean;
+      source: 'workspace' | 'channel' | 'local_gh' | 'none';
+      host?: string | null;
+      localGhFallbackEnabled: boolean;
+    }>;
+    setCredential(
+      request: {
+        workspaceId: string;
+        token?: string;
+        host?: string;
+        clear?: boolean;
+      },
+      options?: ManagedAgentRequestOptions,
+    ): Promise<{
+      workspaceId: string;
+      configured: boolean;
+      source: 'workspace' | 'channel' | 'local_gh' | 'none';
+      host?: string | null;
+      localGhFallbackEnabled: boolean;
+    }>;
+  };
+  readonly modelHealth?: {
+    query(
+      request?: { workspaceId?: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<ManagedModelHealthSnapshot>;
   };
   listSessions(
     options: ManagedAgentRequestOptions & {

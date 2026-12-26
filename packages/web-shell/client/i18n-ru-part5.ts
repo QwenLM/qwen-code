@@ -209,6 +209,7 @@ export const RU_PART5: Record<
     'Модели недоступны; будет использована модель демона по умолчанию.',
   'model.none': 'Нет доступных моделей',
   'model.select': 'Выбрать модель',
+  'model.manage': 'Управление моделями',
   'model.favorites': 'Избранное',
   'model.recent': 'Недавние',
   'model.pin': 'Добавить в избранное',
@@ -825,6 +826,9 @@ export const RU_PART5: Record<
   'sources.attachmentsLoadFailed': (v) =>
     `Не удалось загрузить файлы: ${v?.error ?? 'Неизвестная ошибка'}`,
   'sources.openOriginal': 'Открыть оригинал',
+  'sources.openSession': 'Открыть сессию',
+  'sources.displayOnly': 'Только просмотр',
+  'sources.details': 'Сведения об источнике',
   'sources.unavailable': 'Эта ссылка больше недоступна в этой рабочей области.',
   'environment.attachments': 'Вложения',
   'environment.artifacts': 'Артефакты',

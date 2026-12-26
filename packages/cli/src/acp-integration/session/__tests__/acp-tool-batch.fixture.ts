@@ -189,6 +189,7 @@ beforeEach(() => {
     outcome: { outcome: 'selected', optionId: 'proceed_once' },
   });
   const config = {
+    getBackgroundTaskRegistry: () => ({ onInlineApproval: () => () => {} }),
     getSessionId: () => 'session',
     getChatRecordingService: () => ({ recordToolResult }),
     getApprovalMode: () => 'default',
@@ -219,8 +220,6 @@ beforeEach(() => {
     onPlanModeEntered: vi.fn(),
     todoPlanApproval: () => undefined,
     isTodoPlanApprovalStale: () => false,
-    onTodoWriteSettled: vi.fn(),
-    continueRelatedAgent: () => undefined,
     refuseToolCall: () => undefined,
   } as unknown as AcpToolBatchHost;
 });

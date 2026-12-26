@@ -794,6 +794,10 @@ export class FileHistoryService {
   };
 
   private readonly verifiedStatCache = new FileHistoryStatCache();
+  private readonly latestRecorders = new WeakMap<
+    TurnEdits,
+    Map<string, symbol>
+  >();
   private readonly sessionId: string;
   private readonly enabled: boolean;
   private readonly cwd: string;
@@ -995,6 +999,13 @@ export class FileHistoryService {
             return;
           const backup = mostRecent.trackedFileBackups[trackingPath];
           const previous = edits[trackingPath];
+          let recorders = this.latestRecorders.get(edits);
+          if (!recorders) {
+            recorders = new Map();
+            this.latestRecorders.set(edits, recorders);
+          }
+          const recorder = Symbol();
+          recorders.set(trackingPath, recorder);
           try {
             if (backupFailed || !backup || backup.failed)
               throw new Error('Missing file backup');
@@ -1008,6 +1019,9 @@ export class FileHistoryService {
                 ? null
                 : resolveBackupPath(backup.backupFileName, this.sessionId),
             );
+            // Another edit can finish while describeEdit reads the backup.
+            if (edits[trackingPath] !== previous)
+              throw new Error('Overlapping file edits');
             const endpoint =
               edit.before === edit.after
                 ? backup
@@ -1024,7 +1038,13 @@ export class FileHistoryService {
             if (replaced && replaced !== backup)
               await this.cleanupOrphanedBackups([], [replaced]);
           } catch (error) {
-            edits[trackingPath] = null;
+            // A newer recorder may still be reading the same previous edit.
+            if (
+              recorders.get(trackingPath) === recorder &&
+              edits[trackingPath] === previous
+            ) {
+              edits[trackingPath] = null;
+            }
             debugLogger.error(`FileHistory: cannot record edit: ${error}`);
           }
           this.recordSnapshotUpdate(mostRecent);

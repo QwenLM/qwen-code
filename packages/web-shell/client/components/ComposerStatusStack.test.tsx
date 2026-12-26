@@ -15,8 +15,10 @@ import styles from './ComposerStatusStack.module.css';
 // Stub the goal strip with an unconditional element so the no-goal cases
 // observe this component's own gate, not GoalStatusStrip's internal `!goal`
 // guard (which would otherwise mask a widened gate). The strip's own rendering
-// and complete-goal guard stay pinned by GoalStatusStrip.test.tsx.
-vi.mock('./GoalStatusStrip', () => ({
+// and complete-goal guard stay pinned by GoalStatusStrip.test.tsx. The shared
+// predicate stays real: the stack's gate must read it, not re-derive it.
+vi.mock('./GoalStatusStrip', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./GoalStatusStrip')>()),
   GoalStatusStrip: () => <div data-web-shell-goal-status="" />,
 }));
 
@@ -144,6 +146,37 @@ describe('ComposerStatusStack', () => {
       true,
     );
     expect(node.querySelector('[data-web-shell-queued-prompts]')).toBeNull();
+  });
+
+  it('hides a completed goal exactly as the strip does', () => {
+    const complete = activeGoal();
+    complete.goal!.status = 'complete';
+    render({
+      queued: { ...queuedProps, prompts: [] },
+      goal: { ...goalProps, snapshot: complete },
+      compression: {
+        controls: {
+          canCompress: true,
+          compressing: false,
+          result: { kind: 'failed' },
+          compress: vi.fn().mockResolvedValue(undefined),
+        },
+        tokenCount: 84_200,
+        contextWindow: 100_000,
+        sessionId: 's1',
+      },
+    });
+    const node = stack();
+    expect(node.querySelector('[data-web-shell-goal-status]')).toBeNull();
+    // A stale `data-has-goal` would suppress the compact-compression reset.
+    expect(node.hasAttribute('data-has-goal')).toBe(false);
+    expect(node.hasAttribute('data-has-queued')).toBe(false);
+  });
+
+  it('marks a live goal so the compact-compression reset stays off', () => {
+    render({ queued: { ...queuedProps, prompts: [] }, goal: goalProps });
+    const node = stack();
+    expect(node.getAttribute('data-has-goal')).toBe('true');
   });
 
   it('mounts the compression strip as the last direct child', () => {

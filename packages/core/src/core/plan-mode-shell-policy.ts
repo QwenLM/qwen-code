@@ -7,6 +7,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
+import { InputFormat } from '../output/types.js';
 import type { PermissionCheckContext } from '../permissions/types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import type {
@@ -117,6 +118,19 @@ function effectiveWorkingDirectory(
 }
 
 /** @internal */
+export function usesPlanShellPolicy(config: Config): boolean {
+  const mode = config.getApprovalMode();
+  return (
+    mode === ApprovalMode.PLAN ||
+    ((mode === ApprovalMode.DEFAULT || mode === ApprovalMode.AUTO_EDIT) &&
+      config.getSessionApprovalMode?.() === ApprovalMode.PLAN &&
+      !config.isInteractive() &&
+      !config.getExperimentalZedIntegration() &&
+      config.getInputFormat() !== InputFormat.STREAM_JSON)
+  );
+}
+
+/** @internal */
 export async function evaluatePlanModeShellPolicy(input: {
   config: Config;
   toolName: string;
@@ -132,7 +146,7 @@ export async function evaluatePlanModeShellPolicy(input: {
   ) {
     return { classification: 'not-applicable' };
   }
-  if (input.config.getApprovalMode() !== ApprovalMode.PLAN) {
+  if (!usesPlanShellPolicy(input.config)) {
     return { classification: 'not-applicable' };
   }
 
@@ -206,7 +220,7 @@ export async function validatePlanModeShellContext(input: {
 
   const matchesSnapshot = () =>
     !input.signal.aborted &&
-    input.config.getApprovalMode() === ApprovalMode.PLAN &&
+    usesPlanShellPolicy(input.config) &&
     input.config.getApprovalModeRevision() ===
       decision.snapshot.approvalModeRevision &&
     getToolApprovalMode(

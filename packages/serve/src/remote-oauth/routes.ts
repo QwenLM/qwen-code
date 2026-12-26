@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { sanitizeForStderr } from '../auth/device-flow.js';
 import {
   CredentialStore,
   type BrowserSessionAuthenticator,
@@ -15,6 +16,12 @@ import {
 } from '../local-control/credentials.js';
 import type { RateLimiterInstance } from '../rate-limit.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import { hasUnparsedBody } from '../server/request-helpers.js';
+import {
+  OAUTH_ALERT_PROBE_WINDOW_MS,
+  OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD,
+  OAuthAlertMonitor,
+} from './alert-monitor.js';
 import {
   OAUTH_CALLBACK_PREFIX,
   OAUTH_CONFIG_PATH,
@@ -31,11 +38,13 @@ import {
   RemoteOAuthProviderClient,
 } from './providers.js';
 import { RemoteOAuthSessionStore, sanitizeReturnTo } from './session-store.js';
-import type {
-  PublicOAuthConfigResponse,
-  RemoteOAuthErrorCode,
-  ResolvedRemoteOAuthConfig,
-  ResolvedRemoteOAuthProvider,
+import {
+  isOAuthAlertCode,
+  type OAuthAlertCode,
+  type PublicOAuthConfigResponse,
+  type RemoteOAuthErrorCode,
+  type ResolvedRemoteOAuthConfig,
+  type ResolvedRemoteOAuthProvider,
 } from './types.js';
 
 export {
@@ -47,11 +56,13 @@ export {
 export const OAUTH_SESSION_PATH = '/auth/oauth/session';
 export const OAUTH_LOGOUT_PATH = '/auth/oauth/logout';
 export const OAUTH_SESSIONS_PREFIX = '/auth/oauth/sessions';
+export const OAUTH_ALERTS_ACK_PATH = '/auth/oauth/alerts/ack';
 
 export interface RemoteOAuthRuntime {
   readonly config: ResolvedRemoteOAuthConfig;
   readonly sessionStore: RemoteOAuthSessionStore;
   readonly providerClient: RemoteOAuthProviderClient;
+  readonly alertMonitor: OAuthAlertMonitor;
   readonly authenticator: BrowserSessionAuthenticator;
   publicConfig(): PublicOAuthConfigResponse;
   startupBanner(): string;
@@ -110,6 +121,17 @@ function computeOAuthConfigFingerprint(
             : {}),
         };
       }
+      if (provider.type === 'wechat') {
+        return {
+          id: provider.id,
+          type: provider.type,
+          clientId: provider.clientId,
+          authBaseUrl: provider.authBaseUrl,
+          apiBaseUrl: provider.apiBaseUrl,
+          scopes: [...provider.scopes].sort(),
+          allowedSubjects: [...provider.allowedSubjects].sort(),
+        };
+      }
       return {
         id: provider.id,
         type: provider.type,
@@ -150,6 +172,31 @@ function mapCallbackError(
     return 'access_denied';
   }
   return 'provider_error';
+}
+
+const MAX_LOGGED_OAUTH_ERROR_LENGTH = 200;
+
+// Provider error parameters and thrown provider messages can contain caller
+// controlled control characters or Unicode line/bidi controls; reuse the
+// package's shared stderr sanitizer classification, collapse scrubbed runs to
+// spaces, and keep each log record on a single bounded line.
+function sanitizeLoggedOAuthError(value: string): string {
+  const scrubbed = sanitizeForStderr(value);
+  let sanitized = '';
+  for (let i = 0; i < value.length; i += 1) {
+    if (scrubbed[i] !== value[i]) {
+      if (!sanitized.endsWith(' ')) {
+        sanitized += ' ';
+      }
+    } else {
+      sanitized += value[i];
+    }
+  }
+  sanitized = sanitized.trim();
+  if (sanitized.length === 0) return '(empty)';
+  return sanitized.length > MAX_LOGGED_OAUTH_ERROR_LENGTH
+    ? `${sanitized.slice(0, MAX_LOGGED_OAUTH_ERROR_LENGTH)}…`
+    : sanitized;
 }
 
 function extractCallbackCode(
@@ -198,6 +245,11 @@ export function createRemoteOAuthRuntime(
       ? [legacyFingerprint]
       : undefined;
 
+  const alertMonitor = new OAuthAlertMonitor({
+    knownProviderIds: new Set(options.config.providersById.keys()),
+    now: options.now,
+  });
+
   const sessionStore = new RemoteOAuthSessionStore({
     secureCookies: options.config.secureCookies,
     sessionTtlMs: options.config.sessionTtlMs,
@@ -207,7 +259,32 @@ export function createRemoteOAuthRuntime(
     configFingerprint,
     legacyConfigFingerprints,
     now: options.now,
-    onWarning: (message) => options.daemonLog?.warn(message),
+    onWarning: (message) => options.daemonLog?.warn?.(message),
+    onSessionEvicted: (evicted) => {
+      alertMonitor.recordSessionEvicted(evicted.providerId);
+      options.daemonLog?.warn?.(
+        'OAuth session evicted due to maxSessions cap',
+        {
+          event: 'oauth.session.evicted',
+          evictedSessionId: evicted.id,
+          providerId: evicted.providerId,
+          maxSessions: options.config.maxSessions,
+        },
+      );
+    },
+    onRevokeListenerError: (sessionId, providerId, _error, eviction) => {
+      if (!eviction) {
+        alertMonitor.recordSessionEvicted(providerId);
+      }
+      options.daemonLog?.warn?.(
+        'OAuth session revocation disconnect listener failed',
+        {
+          event: 'oauth.session.revoke_disconnect_failed',
+          sessionId,
+          ...(providerId ? { providerId } : {}),
+        },
+      );
+    },
   });
 
   const providerClient = new RemoteOAuthProviderClient({
@@ -223,12 +300,23 @@ export function createRemoteOAuthRuntime(
       sessionStore.verifyCookieHeader(cookieHeader),
     registerSessionConnection: (sessionId, onRevoke) =>
       sessionStore.registerSessionConnection(sessionId, onRevoke),
+    recordAuthRejection: () => {
+      const count = alertMonitor.recordAuthRejection();
+      if (count === OAUTH_AUTH_REJECTION_SPIKE_THRESHOLD) {
+        options.daemonLog?.warn?.('Primary HTTP/WS auth rejection spike', {
+          event: 'oauth.probe_spike',
+          count,
+          windowMs: OAUTH_ALERT_PROBE_WINDOW_MS,
+        });
+      }
+    },
   };
 
   const runtime: RemoteOAuthRuntime = {
     config: options.config,
     sessionStore,
     providerClient,
+    alertMonitor,
     authenticator,
     publicConfig: () => ({
       enabled: true,
@@ -344,6 +432,14 @@ export function registerRemoteOAuthPreAuthRoutes(
       const providerId = String(req.params['providerId'] ?? '');
       const provider = runtime.config.providersById.get(providerId);
       if (!provider) {
+        runtime.alertMonitor.recordCallbackProbe();
+        options?.daemonLog?.warn?.(
+          'OAuth login requested for unknown provider',
+          {
+            event: 'oauth.login.failed',
+            code: 'unknown_provider',
+          },
+        );
         res.status(404).json({ error: 'Unknown OAuth provider' });
         return;
       }
@@ -375,10 +471,19 @@ export function registerRemoteOAuthPreAuthRoutes(
       } catch (err) {
         const code: RemoteOAuthErrorCode =
           err instanceof RemoteOAuthFlowError ? err.code : 'provider_error';
-        options?.daemonLog?.warn(
-          `OAuth login initiation failed for provider "${provider.id}": ${
-            err instanceof Error ? err.message : String(err)
-          }`,
+        if (code !== 'access_denied') {
+          runtime.alertMonitor.recordProviderError(provider.id);
+        }
+        options?.daemonLog?.warn?.(
+          `OAuth login initiation failed for provider "${provider.id}": ${sanitizeLoggedOAuthError(
+            err instanceof Error ? err.message : String(err),
+          )}`,
+          {
+            event: 'oauth.login.failed',
+            providerId: provider.id,
+            providerType: provider.type,
+            code,
+          },
         );
         clearTxCookie(res, runtime.config.secureCookies);
         redirectWithError(res, code, returnTo);
@@ -401,6 +506,14 @@ export function registerRemoteOAuthPreAuthRoutes(
       clearTxCookie(res, secure);
 
       if (!provider) {
+        runtime.alertMonitor.recordCallbackProbe();
+        options?.daemonLog?.warn?.(
+          'OAuth callback received for unknown provider',
+          {
+            event: 'oauth.login.failed',
+            code: 'unknown_provider',
+          },
+        );
         redirectWithError(res, 'provider_error');
         return;
       }
@@ -417,37 +530,73 @@ export function registerRemoteOAuthPreAuthRoutes(
         txCookie,
       );
       if (!tx) {
-        options?.daemonLog?.warn(
+        runtime.alertMonitor.recordCallbackProbe();
+        options?.daemonLog?.warn?.(
           `OAuth callback rejected for provider "${provider.id}": invalid or expired state/transaction binding.`,
+          {
+            event: 'oauth.login.failed',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: 'invalid_state',
+          },
         );
         redirectWithError(res, 'invalid_state');
         return;
       }
 
       if (!errorParam.ok) {
-        options?.daemonLog?.warn(
+        runtime.alertMonitor.recordCallbackProbe();
+        options?.daemonLog?.warn?.(
           `OAuth callback rejected for provider "${provider.id}": duplicate error query parameter.`,
+          {
+            event: 'oauth.login.failed',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: 'provider_error',
+            reason: 'duplicate_error_param',
+          },
         );
         redirectWithError(res, 'provider_error', tx.returnTo);
         return;
       }
       const rawError = errorParam.value.trim();
       if (rawError) {
-        options?.daemonLog?.warn(
-          `OAuth callback returned error="${rawError}" for provider "${provider.id}".`,
-        );
-        redirectWithError(
-          res,
-          mapCallbackError(provider, rawError),
-          tx.returnTo,
-        );
+        const mapped = mapCallbackError(provider, rawError);
+        if (mapped === 'access_denied') {
+          options?.daemonLog?.info?.('OAuth sign-in cancelled by user', {
+            event: 'oauth.login.cancelled',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: mapped,
+          });
+        } else {
+          runtime.alertMonitor.recordProviderError(provider.id);
+          options?.daemonLog?.warn?.(
+            `OAuth callback returned error="${sanitizeLoggedOAuthError(rawError)}" for provider "${provider.id}".`,
+            {
+              event: 'oauth.login.failed',
+              providerId: provider.id,
+              providerType: provider.type,
+              code: mapped,
+            },
+          );
+        }
+        redirectWithError(res, mapped, tx.returnTo);
         return;
       }
 
       const extracted = extractCallbackCode(provider, req.query);
       if (!extracted.ok) {
-        options?.daemonLog?.warn(
+        runtime.alertMonitor.recordCallbackProbe();
+        options?.daemonLog?.warn?.(
           `OAuth callback rejected for provider "${provider.id}": ${extracted.reason}.`,
+          {
+            event: 'oauth.login.failed',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: 'provider_error',
+            reason: 'invalid_callback_code',
+          },
         );
         redirectWithError(res, 'provider_error', tx.returnTo);
         return;
@@ -455,6 +604,29 @@ export function registerRemoteOAuthPreAuthRoutes(
       const { code } = extracted;
 
       if (!code) {
+        // WeChat Open Platform redirects with only `state` (no `error`, no `code`)
+        // when the user declines authorization on the QR page.
+        if (provider.type === 'wechat') {
+          options?.daemonLog?.info?.('OAuth sign-in cancelled by user', {
+            event: 'oauth.login.cancelled',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: 'access_denied',
+          });
+          redirectWithError(res, 'access_denied', tx.returnTo);
+          return;
+        }
+        runtime.alertMonitor.recordCallbackProbe();
+        options?.daemonLog?.warn?.(
+          `OAuth callback rejected for provider "${provider.id}": missing authorization code.`,
+          {
+            event: 'oauth.login.failed',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: 'provider_error',
+            reason: 'missing_code',
+          },
+        );
         redirectWithError(res, 'provider_error', tx.returnTo);
         return;
       }
@@ -468,10 +640,17 @@ export function registerRemoteOAuthPreAuthRoutes(
           codeVerifier: tx.codeVerifier,
           expectedNonce: tx.nonce,
         });
-        const { cookieValue } = runtime.sessionStore.createSession(
+        const { cookieValue, session } = runtime.sessionStore.createSession(
           identity,
           req.headers['user-agent'],
         );
+        options?.daemonLog?.info?.('OAuth sign-in succeeded', {
+          event: 'oauth.login.succeeded',
+          providerId: provider.id,
+          providerType: provider.type,
+          sessionId: session.id,
+          subject: session.subject,
+        });
         appendSetCookie(
           res,
           serializeCookie({
@@ -486,11 +665,33 @@ export function registerRemoteOAuthPreAuthRoutes(
       } catch (err) {
         const errorCode: RemoteOAuthErrorCode =
           err instanceof RemoteOAuthFlowError ? err.code : 'provider_error';
-        options?.daemonLog?.warn(
-          `OAuth callback failed for provider "${provider.id}" (${errorCode}): ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
+        if (errorCode === 'access_denied') {
+          options?.daemonLog?.info?.('OAuth sign-in cancelled by user', {
+            event: 'oauth.login.cancelled',
+            providerId: provider.id,
+            providerType: provider.type,
+            code: errorCode,
+          });
+        } else {
+          if (errorCode === 'not_authorized') {
+            runtime.alertMonitor.recordUnauthorizedAttempt(provider.id);
+          } else if (errorCode === 'invalid_state') {
+            runtime.alertMonitor.recordCallbackProbe();
+          } else {
+            runtime.alertMonitor.recordProviderError(provider.id);
+          }
+          options?.daemonLog?.warn?.(
+            `OAuth callback failed for provider "${provider.id}" (${errorCode}): ${sanitizeLoggedOAuthError(
+              err instanceof Error ? err.message : String(err),
+            )}`,
+            {
+              event: 'oauth.login.failed',
+              providerId: provider.id,
+              providerType: provider.type,
+              code: errorCode,
+            },
+          );
+        }
         redirectWithError(res, errorCode, tx.returnTo);
       }
     },
@@ -506,6 +707,7 @@ export function registerRemoteOAuthSessionRoutes(
   runtime: RemoteOAuthRuntime | undefined,
   options: {
     strictMutationGate: RequestHandler;
+    daemonLog?: DaemonLogger;
   },
 ): void {
   app.get(OAUTH_SESSION_PATH, (req: Request, res: Response) => {
@@ -532,6 +734,7 @@ export function registerRemoteOAuthSessionRoutes(
       authenticatedVia: current ? 'oauth' : 'bearer',
       currentSession: current ?? null,
       sessions,
+      alerts: runtime.alertMonitor.getSnapshot(),
     });
   });
 
@@ -546,6 +749,11 @@ export function registerRemoteOAuthSessionRoutes(
     const current = getRequestOAuthSession(req);
     if (current) {
       runtime.sessionStore.revokeById(current.id);
+      options.daemonLog?.info?.('OAuth session signed out', {
+        event: 'oauth.session.logout',
+        sessionId: current.id,
+        providerId: current.providerId,
+      });
     }
     clearSessionCookie(res, runtime.config.secureCookies);
     res.status(204).end();
@@ -574,6 +782,12 @@ export function registerRemoteOAuthSessionRoutes(
       if (current && current.id === id) {
         clearSessionCookie(res, runtime.config.secureCookies);
       }
+      options.daemonLog?.info?.('OAuth session revoked', {
+        event: 'oauth.session.revoked',
+        sessionId: id,
+        actor: current ? 'oauth' : 'bearer',
+        selfRevoke: current?.id === id,
+      });
       res.status(204).end();
     },
   );
@@ -598,7 +812,68 @@ export function registerRemoteOAuthSessionRoutes(
       if (includeCurrent && current) {
         clearSessionCookie(res, runtime.config.secureCookies);
       }
+      options.daemonLog?.info?.('OAuth sessions revoked in bulk', {
+        event: 'oauth.sessions.revoked_all',
+        revoked,
+        includeCurrent,
+        actor: current ? 'oauth' : 'bearer',
+      });
       res.status(200).json({ revoked });
+    },
+  );
+
+  app.post(
+    OAUTH_ALERTS_ACK_PATH,
+    options.strictMutationGate,
+    (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      if (listenerIdentityOf(req).kind !== 'primary') {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      if (hasUnparsedBody(req)) {
+        res.status(415).json({
+          error: 'OAuth alert acknowledgement requires application/json',
+          code: 'unsupported_media_type',
+        });
+        return;
+      }
+      const rawBody: unknown = req.body;
+      let targetCode: OAuthAlertCode | undefined;
+      if (rawBody !== undefined) {
+        if (
+          rawBody === null ||
+          typeof rawBody !== 'object' ||
+          Array.isArray(rawBody) ||
+          Object.keys(rawBody).some((key) => key !== 'code')
+        ) {
+          res.status(400).json({
+            error: 'Invalid request body',
+            code: 'invalid_alert_code',
+          });
+          return;
+        }
+        const rawCode = (rawBody as Record<string, unknown>)['code'];
+        if (rawCode !== undefined) {
+          if (!isOAuthAlertCode(rawCode)) {
+            res.status(400).json({
+              error: 'Unknown or invalid OAuth alert code',
+              code: 'invalid_alert_code',
+            });
+            return;
+          }
+          targetCode = rawCode;
+        }
+      }
+      const current = getRequestOAuthSession(req);
+      const result = runtime.alertMonitor.acknowledge(targetCode);
+      options.daemonLog?.info?.('OAuth security alerts acknowledged', {
+        event: 'oauth.alerts.acknowledged',
+        scope: targetCode ?? 'all',
+        actor: current ? 'oauth' : 'bearer',
+        acknowledgedAt: result.acknowledgedAt,
+      });
+      res.status(200).json(result);
     },
   );
 }

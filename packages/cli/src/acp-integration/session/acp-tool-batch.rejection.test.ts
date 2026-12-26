@@ -99,11 +99,15 @@ describe('ACP batch rejection reasons', () => {
         }),
       );
       const rejectionReason = 'Use a read-only operation.';
-      requestPermission.mockResolvedValue({
-        outcome,
-        _meta: cause
-          ? { 'qwen.daemon.permissionCancelReason': cause }
-          : { 'qwen-code/rejectionReason': rejectionReason },
+      requestPermission.mockImplementation(async () => {
+        // Let an ungated sibling finish validation before cancelling the batch.
+        if (!gated) await new Promise<void>((resolve) => setImmediate(resolve));
+        return {
+          outcome,
+          _meta: cause
+            ? { 'qwen.daemon.permissionCancelReason': cause }
+            : { 'qwen-code/rejectionReason': rejectionReason },
+        };
       });
       const turn = new AbortController();
       const result = await runOnKernel([rejected, remaining], turn.signal);

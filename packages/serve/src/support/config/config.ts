@@ -1343,6 +1343,10 @@ export async function loadCliConfig(
     lspDisabled?: true;
     /** A host that supplies every tool the model sees; see `ConfigParameters`. */
     localToolsDisabled?: true;
+    /** A host that publishes text in windows; see `ConfigParameters`. */
+    streamReadBatching?: true;
+    /** A host that never reuses a finished turn; see `ConfigParameters`. */
+    cacheSafeParamsCaptureDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -2314,6 +2318,9 @@ export async function loadCliConfig(
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
     localToolsDisabled: hostPolicy?.localToolsDisabled === true,
+    streamReadBatching: hostPolicy?.streamReadBatching === true,
+    cacheSafeParamsCaptureDisabled:
+      hostPolicy?.cacheSafeParamsCaptureDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2532,9 +2539,11 @@ export async function loadCliConfig(
     cronEnabled: settings.experimental?.cron ?? true,
     cronRecurringMaxAgeDays: settings.experimental?.cronRecurringMaxAgeDays,
     sessionWorkflowEnabled: settings.experimental?.sessionWorkflow ?? false,
+    goalStagesEnabled: settings.experimental?.goalStages === true,
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
+    swarmEnabled: settings.experimental?.swarm ?? false,
     streamingToolDispatch: settings.experimental?.streamingToolDispatch,
     modelAvailabilityTracking: settings.experimental?.modelAvailabilityTracking,
     agentCollaborationEnabled:
@@ -2782,6 +2791,7 @@ export async function loadCliConfig(
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
     configParams.sessionWorkflowEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.fileCheckpointingEnabled = false;
     configParams.cronEnabled = false;
     configParams.artifactEnabled = false;
@@ -2804,6 +2814,7 @@ export async function loadCliConfig(
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;
+    configParams.goalStagesEnabled = false;
     configParams.enableManagedAutoMemory = false;
     configParams.enableManagedAutoDream = false;
     configParams.enableTeamMemory = false;

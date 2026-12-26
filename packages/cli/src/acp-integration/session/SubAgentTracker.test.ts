@@ -21,6 +21,7 @@ import type {
   ToolInfoConfirmationDetails,
   AnyDeclarativeTool,
 } from '@qwen-code/qwen-code-core';
+import { BackgroundTaskRegistry } from '@qwen-code/qwen-code-core/agents/background-tasks.js';
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
@@ -30,8 +31,12 @@ import {
 import type {
   AgentSideConnection,
   RequestPermissionRequest,
+  RequestPermissionResponse,
 } from '@agentclientprotocol/sdk';
 import { EventEmitter } from 'node:events';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { CHILD_NOTIFICATIONS } from '@qwen-code/acp-protocol/child/methods.js';
+import { SessionPermissionQueue } from './session-permission-queue.js';
 
 // Helper to create a mock AgentToolCallEvent with required fields
 function createToolCallEvent(
@@ -130,8 +135,10 @@ describe('SubAgentTracker', () => {
   let tracker: SubAgentTracker;
   let eventEmitter: AgentEventEmitter;
   let abortController: AbortController;
+  let registry: BackgroundTaskRegistry;
 
   beforeEach(() => {
+    registry = new BackgroundTaskRegistry();
     sendUpdateSpy = vi.fn().mockResolvedValue(undefined);
     requestPermissionSpy = vi.fn().mockResolvedValue({
       outcome: { optionId: ToolConfirmationOutcome.ProceedOnce },
@@ -145,6 +152,7 @@ describe('SubAgentTracker', () => {
       sessionId: 'test-session-id',
       config: {
         getToolRegistry: () => mockToolRegistry,
+        getBackgroundTaskRegistry: () => registry,
       } as unknown as Config,
       sendUpdate: sendUpdateSpy,
     };
@@ -742,6 +750,162 @@ describe('SubAgentTracker', () => {
       );
     });
 
+    const waitIn = (agentId: string, parentAgentId: string | null) => {
+      registry.register({
+        agentId,
+        parentAgentId,
+        description: agentId,
+        isBackgrounded: false,
+        status: 'running',
+        startTime: 1,
+        abortController: new AbortController(),
+        outputFile: `/tmp/${agentId}.jsonl`,
+      });
+      const emitter = new EventEmitter() as unknown as AgentEventEmitter;
+      registry.trackInlineApprovals(agentId, emitter);
+      return (callId: string, approvalSignal?: AbortSignal) => {
+        const respond = vi.fn().mockResolvedValue(undefined);
+        emitter.emit(
+          AgentEventType.TOOL_WAITING_APPROVAL,
+          createApprovalEvent({
+            subagentId: agentId,
+            name: 'run_shell_command',
+            callId,
+            args: { command: `touch ${callId}` },
+            confirmationDetails: createInfoConfirmation(),
+            approvalSignal,
+            respond,
+          }),
+        );
+        return respond;
+      };
+    };
+
+    it('asks for the calls of agents that its agent starts, at any depth', async () => {
+      const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
+      eventEmitter.emit(AgentEventType.START, {
+        subagentId: 'root',
+        name: 'root',
+        timestamp: 1,
+      } as AgentStartEvent);
+      const [root, child, grandchild] = [
+        waitIn('root', null),
+        waitIn('child', 'root'),
+        waitIn('grandchild', 'child'),
+      ];
+      waitIn('other-root', null);
+      const otherChild = waitIn('other-child', 'other-root');
+
+      // The tracker already hears its own agent on the agent's emitter.
+      const unasked = [root('root-call'), otherChild('other-call')];
+      const asked = [child('child-call'), grandchild('grandchild-call')];
+      for (const respond of asked) {
+        await vi.waitFor(() =>
+          expect(respond).toHaveBeenCalledExactlyOnceWith(
+            ToolConfirmationOutcome.ProceedOnce,
+            { answers: undefined },
+          ),
+        );
+      }
+      cleanup();
+      unasked.push(child('late-call'));
+
+      expect(
+        requestPermissionSpy.mock.calls.map(
+          ([{ toolCall }]) => [toolCall.toolCallId, toolCall.rawInput] as const,
+        ),
+      ).toEqual([
+        ['child-call', { command: 'touch child-call' }],
+        ['grandchild-call', { command: 'touch grandchild-call' }],
+      ]);
+      for (const respond of unasked) expect(respond).not.toHaveBeenCalled();
+    });
+
+    it.each(['the agent stops', 'its tool leaves approval'] as const)(
+      'withdraws a nested permission when %s',
+      async (reason) => {
+        let replyToObsoleteRequest!: (
+          response: RequestPermissionResponse,
+        ) => void;
+        requestPermissionSpy.mockReturnValueOnce(
+          new Promise<RequestPermissionResponse>((resolve) => {
+            replyToObsoleteRequest = resolve;
+          }),
+        );
+
+        const queue = new SessionPermissionQueue();
+        const extNotification = vi.fn().mockResolvedValue(undefined);
+        const onPermissionCancel = vi.fn();
+        tracker = new SubAgentTracker(
+          mockContext,
+          mockClient,
+          'parent-call-123',
+          'root',
+          onPermissionCancel,
+          (params, signal) =>
+            queue.run(
+              { requestPermission: requestPermissionSpy, extNotification },
+              params,
+              signal,
+              () => {},
+            ),
+        );
+        const [cleanup] = tracker.setup(eventEmitter, abortController.signal);
+        eventEmitter.emit(AgentEventType.START, {
+          subagentId: 'root',
+          name: 'root',
+          tools: [],
+          timestamp: 1,
+        });
+
+        try {
+          const firstAgent = waitIn('first', 'root');
+          const approval = new AbortController();
+          const obsoleteRespond = firstAgent('first-call', approval.signal);
+          await vi.waitFor(() =>
+            expect(requestPermissionSpy).toHaveBeenCalledOnce(),
+          );
+          const firstRequest = requestPermissionSpy.mock
+            .calls[0][0] as RequestPermissionRequest;
+          const childRequestId =
+            firstRequest._meta?.[META_KEYS.childPermissionRequestId];
+          expect(childRequestId).toEqual(expect.any(String));
+
+          if (reason === 'the agent stops') {
+            registry.cancel('first', { notify: false });
+          } else {
+            approval.abort();
+          }
+          const nextApproval = new AbortController();
+          const nextAgent =
+            reason === 'the agent stops'
+              ? waitIn('second', 'root')
+              : firstAgent;
+          const nextRespond = nextAgent('second-call', nextApproval.signal);
+          await vi.waitFor(() =>
+            expect(nextRespond).toHaveBeenCalledExactlyOnceWith(
+              ToolConfirmationOutcome.ProceedOnce,
+              { answers: undefined },
+            ),
+          );
+          nextApproval.abort();
+
+          replyToObsoleteRequest({ outcome: { outcome: 'cancelled' } });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(extNotification).toHaveBeenCalledExactlyOnceWith(
+            CHILD_NOTIFICATIONS.permissionCancelled,
+            { sessionId: mockContext.sessionId, childRequestId },
+          );
+          expect(obsoleteRespond).not.toHaveBeenCalled();
+          expect(onPermissionCancel).not.toHaveBeenCalled();
+        } finally {
+          abortController.abort();
+          replyToObsoleteRequest({ outcome: { outcome: 'cancelled' } });
+          cleanup();
+        }
+      },
+    );
+
     it('stamps machine-title provenance on the subagent permission frame', async () => {
       const tool = {
         displayName: 'WriteFile',
@@ -1089,11 +1253,15 @@ describe('SubAgentTracker', () => {
       );
       tracker.setup(eventEmitter, abortController.signal);
 
-      const respondSpy = vi.fn().mockResolvedValue(undefined);
+      const approval = new AbortController();
+      const respondSpy = vi.fn(async () => {
+        approval.abort();
+      });
       const event = createApprovalEvent({
         name: 'shell',
         callId: 'call-shell',
         confirmationDetails: createInfoConfirmation(),
+        approvalSignal: approval.signal,
         respond: respondSpy,
       });
 

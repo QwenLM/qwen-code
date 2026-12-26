@@ -13178,7 +13178,8 @@ describe('runQwenServe runtime startup failures', () => {
       expect(createBridge).not.toHaveBeenCalled();
       const bootstrapCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[] };
+      ).json()) as { features: string[]; sessionCloseRequireIdle?: true };
+      expect(bootstrapCapabilities.sessionCloseRequireIdle).toBe(true);
       expect(bootstrapCapabilities.features).not.toContain(
         'scheduled_task_session_reuse',
       );
@@ -13194,7 +13195,8 @@ describe('runQwenServe runtime startup failures', () => {
       await expect(handle.runtimeReady).resolves.toBeUndefined();
       const runtimeCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
-      ).json()) as { features: string[] };
+      ).json()) as { features: string[]; sessionCloseRequireIdle?: true };
+      expect(runtimeCapabilities.sessionCloseRequireIdle).toBe(true);
       expect(runtimeCapabilities.features).toContain(
         'scheduled_task_session_reuse',
       );
@@ -16420,6 +16422,7 @@ describe('runQwenServe runtime startup failures', () => {
         expect.arrayContaining([
           'native_directory_picker',
           'workspace_local_open',
+          'workspace_local_file_open',
           'workspace_local_terminal',
           'git_workspace_clone',
         ]),
@@ -16436,6 +16439,7 @@ describe('runQwenServe runtime startup failures', () => {
         expect.arrayContaining([
           'native_directory_picker',
           'workspace_local_open',
+          'workspace_local_file_open',
           'workspace_local_terminal',
           'git_workspace_clone',
         ]),

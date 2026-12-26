@@ -204,6 +204,29 @@ export function createJavaManagedAgentProvider(
   }
   let contentSearchUnsupported = false;
   return {
+    status: {
+      getSummary: (query, request) =>
+        client.getStatusSummary(query, request.signal),
+      queryUsage: (query, request) =>
+        client.queryStatusUsage(query, request.signal),
+      queryPerformance: (query, request) =>
+        client.queryStatusPerformance(query, request.signal),
+      querySessions: (query, request) =>
+        client.queryStatusSessions(query, request.signal),
+      queryIncidents: (query, request) =>
+        client.queryStatusIncidents(query, request.signal),
+      retryChannelDeliveries: (request, command) =>
+        client.retryStatusChannelDeliveries(
+          {
+            channelId: request.channelId,
+            ...(request.deliveryIds === undefined
+              ? {}
+              : { deliveryIds: request.deliveryIds }),
+            idempotencyKey: command.idempotencyKey,
+          },
+          command.signal,
+        ),
+    },
     sideQueries: {
       context: (sessionId, options) =>
         client.sideQueryContext(sessionId, options.signal),
@@ -285,6 +308,8 @@ export function createJavaManagedAgentProvider(
         client.queryWorkspaceFiles(request, command.signal),
       read: (request, command) =>
         client.readWorkspaceFile(request, command.signal),
+      save: (request, command) =>
+        client.saveWorkspaceFile(request, command.signal),
       upload: (request, data, command) =>
         client.uploadWorkspaceFile(request, data, command.signal),
       queryUpload: (uploadId, command) =>
@@ -298,6 +323,23 @@ export function createJavaManagedAgentProvider(
         client.getRecovery(sessionId, request.signal),
       recheck: (sessionId, turnId, request) =>
         client.recheckRecovery(sessionId, turnId, request.signal),
+      async confirmReattach(sessionId, request) {
+        const result = await client.confirmSessionReattach(
+          {
+            sessionId,
+            idempotencyKey: request.idempotencyKey,
+            ...(request.reason !== undefined ? { reason: request.reason } : {}),
+            ...(request.requestId !== undefined
+              ? { requestId: request.requestId }
+              : {}),
+          },
+          request.signal,
+        );
+        if (!result.operationId || result.sessionId !== sessionId) {
+          throw new Error('External reattach recovery identity mismatch');
+        }
+        return result;
+      },
     },
     async queryCancelOperation(sessionId, operationId, request) {
       const operation = await client.queryOperation(
@@ -742,6 +784,24 @@ export function createJavaManagedAgentProvider(
         };
       },
     },
+    modelHealth: {
+      async query(request, options) {
+        const snapshot = await client.queryModelHealth(
+          request,
+          options?.signal,
+        );
+        if (
+          snapshot.v !== 1 ||
+          typeof snapshot.generatedAt !== 'number' ||
+          typeof snapshot.windowMs !== 'number' ||
+          typeof snapshot.activeSessionWindowMs !== 'number' ||
+          !Array.isArray(snapshot.routes)
+        ) {
+          throw new Error('Invalid Managed model health snapshot');
+        }
+        return snapshot;
+      },
+    },
     modelChange: {
       async queryOptions(sessionId, request) {
         const result = await client.getSessionModels(sessionId, request.signal);
@@ -1122,6 +1182,107 @@ export function createJavaManagedAgentProvider(
           },
         }
       : {}),
+    githubPrs: {
+      bindSessionPr: (request, options) =>
+        client.bindSessionPr(request, options.signal),
+      unbindSessionPr: (request, options) =>
+        client.unbindSessionPr(request, options.signal),
+      refreshSessionPrs: (sessionId, options) =>
+        client.refreshSessionPrs(sessionId, options.signal),
+      async listWorkspacePrs(workspaceId, query, cwdRelative) {
+        const raw = await client.listWorkspaceGitHubPrs(
+          {
+            workspaceId,
+            ...(cwdRelative ? { cwdRelative } : {}),
+            ...(query?.state ? { state: query.state } : {}),
+            ...(query?.author ? { author: query.author } : {}),
+            ...(query?.search ? { search: query.search } : {}),
+            ...(query?.limit ? { limit: query.limit } : {}),
+          },
+          query?.signal,
+        );
+        if (raw.kind === 'ok') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: true,
+            pullRequests: raw.pullRequests ?? [],
+            truncated: Boolean(raw.truncated),
+            fetchedAt: Date.now(),
+            limit: raw.limit ?? query?.limit ?? 30,
+          };
+        }
+        if (raw.kind === 'not_a_repo') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: false,
+            pullRequests: [],
+            truncated: false,
+          };
+        }
+        const error = new Error(
+          raw.message || 'Failed to load GitHub pull requests.',
+        ) as Error & { body?: { code?: string; error?: string } };
+        error.body = {
+          code:
+            raw.kind === 'cli_unavailable'
+              ? 'github_cli_unavailable'
+              : 'github_prs_failed',
+          error: raw.message,
+        };
+        throw error;
+      },
+      async listWorkspacePrFiles(workspaceId, prNumber, options, cwdRelative) {
+        const raw = await client.listWorkspaceGitHubPrFiles(
+          {
+            workspaceId,
+            ...(cwdRelative ? { cwdRelative } : {}),
+            number: prNumber,
+          },
+          options?.signal,
+        );
+        if (raw.kind === 'ok') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: true,
+            files: raw.files ?? [],
+            additions: raw.additions ?? 0,
+            deletions: raw.deletions ?? 0,
+            hiddenCount: raw.hiddenCount ?? 0,
+            headSha: raw.headSha ?? '',
+          };
+        }
+        if (raw.kind === 'not_a_repo') {
+          return {
+            v: 1,
+            workspaceCwd: workspaceId,
+            available: false,
+            files: [],
+            additions: 0,
+            deletions: 0,
+            hiddenCount: 0,
+            headSha: '',
+          };
+        }
+        const error = new Error(
+          raw.message || 'Failed to load pull request files.',
+        ) as Error & { body?: { code?: string; error?: string } };
+        error.body = {
+          code:
+            raw.kind === 'cli_unavailable'
+              ? 'github_cli_unavailable'
+              : 'github_pr_files_failed',
+          error: raw.message,
+        };
+        throw error;
+      },
+      getCredentialStatus: (workspaceId, options) =>
+        client.getWorkspaceGitHubCredentialStatus(workspaceId, options?.signal),
+      setCredential: (request, options) =>
+        client.setWorkspaceGitHubCredential(request, options?.signal),
+    },
     async listSessions(request) {
       const page = await client.listSessions(
         {
@@ -1433,6 +1594,9 @@ function toSessionSummary(
     title: session.title || session.sessionId,
     workspace: session.workspace,
     ...(session.worktree ? { worktree: session.worktree } : {}),
+    ...(Array.isArray(session.prs) && session.prs.length > 0
+      ? { prs: session.prs }
+      : {}),
     createdAt: session.createdAt,
     admittedAt: session.activeTurn?.submittedAt ?? session.createdAt,
     updatedAt: session.updatedAt,

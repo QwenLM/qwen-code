@@ -37,6 +37,10 @@ import {
   SAME_HOST_STAGING_CAPABILITY_META_KEY,
   type SameHostStagingCapability,
 } from '../utils/same-host-staging.js';
+import {
+  META_KEYS,
+  QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 interface NegotiatedChannelCapabilities {
   activeWork?: {
@@ -77,10 +81,11 @@ export function createChannelInitializeRequest(
     },
     clientCapabilities: {
       _meta: {
-        'qwen.goalProposals': true,
-        'qwen.asyncUserQuestions': true,
-        'qwen.structuredQuestions': true,
-        'qwen.mcpAppHost': true,
+        [META_KEYS.goalProposals]: true,
+        [META_KEYS.asyncQuestions]: true,
+        [QWEN_STRUCTURED_QUESTIONS_CAPABILITY_KEY]: true,
+        [META_KEYS.videoArtifacts]: true,
+        [META_KEYS.mcpAppHost]: true,
         ...(desktopProject ? { [DESKTOP_PROJECT_CAPABILITY]: true } : {}),
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
         ...(sameHostStaging

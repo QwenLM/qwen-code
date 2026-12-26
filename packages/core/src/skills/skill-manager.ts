@@ -12,6 +12,7 @@ import { watch as watchFs } from 'chokidar';
 import {
   acquireSharedSkillWatcher,
   type SharedSkillWatcherLease,
+  type SkillWatcherAcquirer,
 } from './shared-skill-watcher.js';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { parse as parseYaml } from '../utils/yaml-parser.js';
@@ -26,6 +27,7 @@ import {
   SkillError,
   SkillErrorCode,
   parseAllowedToolsField,
+  parseMcpServersField,
   parseModelField,
   parsePathsField,
   parseUserInvocableField,
@@ -36,10 +38,6 @@ import type { Config } from '../config/config.js';
 import { parsePriorityField, validateConfig } from './skill-load.js';
 import { validateSymlinkTarget } from './symlinkScope.js';
 import {
-  getTurnSkillActivation,
-  getTurnSkillSnapshot,
-} from './turn-skill-snapshot.js';
-import {
   SkillActivationRegistry,
   splitConditionalSkills,
 } from './skill-activation.js';
@@ -49,6 +47,13 @@ import { normalizeContent } from '../utils/textUtils.js';
 import { expandHomeDir } from '../utils/paths.js';
 import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
+import {
+  BUNDLED_SKILLS_MANIFEST_FILENAME,
+  bindSkillBodyErrorHandler,
+  ensureSkillBodyLoaded,
+  materializeBundledSkillFromManifest,
+  parseBundledSkillsManifest,
+} from './bundled-skills-manifest.js';
 import {
   QWEN_DIR,
   SKILL_PROVIDER_CONFIG_DIRS,
@@ -122,7 +127,10 @@ export class SkillManager {
   private readonly bundledSkillsDir: string;
   private activationRegistry: SkillActivationRegistry | null = null;
 
-  constructor(private readonly config: Config) {
+  constructor(
+    private readonly config: Config,
+    private readonly acquireWatcher: SkillWatcherAcquirer = acquireSharedSkillWatcher,
+  ) {
     // Anchor the bundled skills directory at the on-disk sibling of
     // `cli.js` (i.e. `dist/bundled/`, populated by `copy_bundle_assets.js`).
     // See `resolveBundleDir` for the rationale behind stripping a trailing
@@ -386,6 +394,7 @@ export class SkillManager {
    * @param name - Name of the skill to load
    * @param level - Optional level to limit search to
    * @returns SkillConfig or null if not found
+   * @throws {SkillError} If a matched skill's body cannot be loaded
    */
   async loadSkill(
     name: string,
@@ -445,6 +454,7 @@ export class SkillManager {
    * @param name - Name of the skill to load
    * @param level - Optional level to limit search to
    * @returns SkillConfig or null if not found
+   * @throws {SkillError} If a matched skill's body cannot be loaded
    */
   async loadSkillForRuntime(
     name: string,
@@ -453,14 +463,6 @@ export class SkillManager {
     debugLogger.debug(
       `Loading skill for runtime: ${name}${level ? ` at level: ${level}` : ''}`,
     );
-    const snapshot = getTurnSkillSnapshot();
-    if (snapshot) {
-      const pinned = snapshot.skills.find((skill) => skill.name === name);
-      if (pinned) return !level || pinned.level === level ? pinned : null;
-      return !level || level === 'bundled'
-        ? this.loadSkill(name, 'bundled')
-        : null;
-    }
     const skill = await this.loadSkill(name, level);
     if (!skill) {
       debugLogger.debug(`Skill not found for runtime: ${name}`);
@@ -495,8 +497,11 @@ export class SkillManager {
     this.parseErrors.clear();
     let discoveryHasErrors = false;
     let discoveryHasReadErrors = false;
-    const onDiscoveryError = (error?: unknown) => {
+    const onDiscoveryError = (error?: unknown, filePath?: string) => {
       discoveryHasErrors = true;
+      if (filePath && error instanceof SkillError) {
+        this.parseErrors.set(filePath, error);
+      }
       if (
         !(
           error instanceof SkillError &&
@@ -619,16 +624,12 @@ export class SkillManager {
    * their `paths:` globs. The bundled `/autofix-pr` skill is eligible only
    * while this session holds a watch.
    */
-  isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
+  isSkillActive(skill: SkillConfig): boolean {
     if (isBundledAutofixPr(skill)) {
       return this.hasAutofixPrWatch();
     }
     if (!skill.paths || skill.paths.length === 0) return true;
-    const registry =
-      (!liveOnly &&
-        getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
-      this.activationRegistry;
-    return registry?.isActivated(skill.name) ?? false;
+    return this.activationRegistry?.isActivated(skill.name) ?? false;
   }
 
   /**
@@ -696,11 +697,7 @@ export class SkillManager {
   async matchAndActivateByPaths(
     filePaths: readonly string[],
   ): Promise<string[]> {
-    const turnRegistry = getTurnSkillActivation(
-      this.config.getProjectRoot(),
-      this,
-    );
-    const registry = turnRegistry ?? this.activationRegistry;
+    const registry = this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
@@ -708,7 +705,7 @@ export class SkillManager {
         newlyAcrossPaths.add(name);
       }
     }
-    if (!turnRegistry && newlyAcrossPaths.size > 0) {
+    if (newlyAcrossPaths.size > 0) {
       await this.notifyChangeListeners();
     }
     return Array.from(newlyAcrossPaths);
@@ -894,6 +891,12 @@ export class SkillManager {
           : undefined;
       const userInvocable = parseUserInvocableField(frontmatter);
 
+      // Optional `mcp` frontmatter: MCP server names this skill depends on
+      // (#17317). Same shape as skill-load.ts's parser — accept a string or
+      // a list; anything else is ignored so malformed entries never break
+      // skill loading. Both SKILL.md parsers must agree on the field.
+      const mcpServers = parseMcpServersField(frontmatter);
+
       // Optional `paths` frontmatter: glob patterns that gate when this skill
       // is offered to the model (conditional skill).
       const paths = parsePathsField(frontmatter);
@@ -910,6 +913,7 @@ export class SkillManager {
         name,
         description,
         allowedTools,
+        mcpServers,
         hooks,
         skillRoot,
         argumentHint,
@@ -1139,7 +1143,7 @@ export class SkillManager {
    */
   private async listSkillsAtLevel(
     level: SkillLevel,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     reuseDiscovery = false,
   ): Promise<SkillConfig[]> {
     if (this.config.getBareMode()) {
@@ -1218,16 +1222,26 @@ export class SkillManager {
       ) {
         return this.loadSkillsFromDir(dir, level, onDiscoveryError);
       }
-      const key = JSON.stringify([
-        this.config.getWorkingDir(),
-        projectRoot,
-        this.config.getSessionRuntimeBaseDir(),
-        this.config.getCustomSkillDirs(),
-        [...this.config.getDisabledSkillLevels()],
-        this.config.isSafeMode(),
-        level,
-        dir,
-      ]);
+      const key =
+        level === 'project'
+          ? JSON.stringify([
+              this.config.getWorkingDir(),
+              projectRoot,
+              this.config.getSessionRuntimeBaseDir(),
+              this.config.getCustomSkillDirs(),
+              [...this.config.getDisabledSkillLevels()],
+              this.config.isSafeMode(),
+              level,
+              dir,
+            ])
+          : JSON.stringify([
+              this.config.getSessionRuntimeBaseDir(),
+              ...(level === 'user' ? [this.config.getCustomSkillDirs()] : []),
+              [...this.config.getDisabledSkillLevels()],
+              this.config.isSafeMode(),
+              level,
+              dir,
+            ]);
       return discoverWorkspaceSkills(
         key,
         dir,
@@ -1244,6 +1258,15 @@ export class SkillManager {
       const generatedUiDir = this.config.getBundledGeneratedUiSkillsDir?.();
       if (generatedUiDir) {
         skills.push(...(await load(generatedUiDir)));
+      }
+      const onBodyError = (filePath: string, error: SkillError) => {
+        this.parseErrors.set(filePath, error);
+      };
+      const onBodySuccess = (filePath: string) => {
+        this.parseErrors.delete(filePath);
+      };
+      for (const skill of skills) {
+        bindSkillBodyErrorHandler(skill, onBodyError, onBodySuccess);
       }
       debugLogger.debug(`Loaded ${skills.length} bundled skills`);
       return skills;
@@ -1282,10 +1305,20 @@ export class SkillManager {
   async loadSkillsFromDir(
     baseDir: string,
     level: SkillLevel,
-    onDiscoveryError?: (error?: unknown) => void,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[]> {
     debugLogger.debug(`Loading skills from directory: ${baseDir}`);
+    if (level === 'bundled') {
+      const manifestSkills = await this.tryLoadBundledSkillsFromManifest(
+        baseDir,
+        onDiscoveryError,
+        observe,
+      );
+      if (manifestSkills !== null) {
+        return manifestSkills;
+      }
+    }
     try {
       const entries = await fs.readdir(baseDir, { withFileTypes: true });
       debugLogger.debug(`Found ${entries.length} entries in ${baseDir}`);
@@ -1364,7 +1397,7 @@ export class SkillManager {
             return await this.parseSkillFileInternal(skillManifest, level);
           } catch (error) {
             if (!(isNodeError(error) && error.code === 'ENOENT')) {
-              onDiscoveryError?.(error);
+              onDiscoveryError?.(error, skillManifest);
             }
             if (error instanceof SkillError) {
               debugLogger.error(
@@ -1399,12 +1432,114 @@ export class SkillManager {
     }
   }
 
+  private async tryLoadBundledSkillsFromManifest(
+    baseDir: string,
+    onDiscoveryError?: (error?: unknown, filePath?: string) => void,
+    observe?: (file: string) => Promise<void>,
+  ): Promise<SkillConfig[] | null> {
+    const manifestPath = path.join(baseDir, BUNDLED_SKILLS_MANIFEST_FILENAME);
+    await observe?.(manifestPath);
+    let raw: string;
+    try {
+      raw = await fs.readFile(manifestPath, 'utf8');
+    } catch {
+      return null;
+    }
+
+    const manifest = parseBundledSkillsManifest(raw);
+    if (!manifest) {
+      debugLogger.warn(
+        `Invalid or incompatible bundled skills manifest at ${manifestPath}; falling back to directory scan`,
+      );
+      return null;
+    }
+
+    for (const err of manifest.parseErrors) {
+      const absFilePath = path.join(
+        baseDir,
+        ...err.relativeFilePath.split('/'),
+      );
+      const skillError = new SkillError(err.message, err.code);
+      this.parseErrors.set(absFilePath, skillError);
+      onDiscoveryError?.(skillError, absFilePath);
+    }
+
+    const onBodyError = (filePath: string, error: SkillError) => {
+      this.parseErrors.set(filePath, error);
+    };
+    const onBodySuccess = (filePath: string) => {
+      this.parseErrors.delete(filePath);
+    };
+    const probes = await Promise.all(
+      manifest.skills.map(async (entry) => {
+        const skillManifest = path.join(
+          baseDir,
+          ...entry.relativeFilePath.split('/'),
+        );
+        await observe?.(skillManifest);
+        try {
+          await fs.access(skillManifest, fsSync.constants.R_OK);
+          return { entry, skillManifest, outcome: 'ready' as const };
+        } catch (error) {
+          if (isNodeError(error) && error.code === 'ENOENT') {
+            return { entry, skillManifest, outcome: 'missing' as const };
+          }
+          return {
+            entry,
+            skillManifest,
+            outcome: 'error' as const,
+            skillError: new SkillError(
+              `Failed to read skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+              SkillErrorCode.FILE_ERROR,
+            ),
+          };
+        }
+      }),
+    );
+    const skills: SkillConfig[] = [];
+    for (const probe of probes) {
+      const { entry, skillManifest } = probe;
+      if (entry.warnings?.length) {
+        debugLogger.warn(
+          `Bundled skill "${entry.name}" warnings: ${entry.warnings.join(', ')}`,
+        );
+      }
+      if (probe.outcome === 'missing') {
+        debugLogger.debug(
+          `Bundled skill file not found for "${entry.name}": ${skillManifest}`,
+        );
+        continue;
+      }
+      if (probe.outcome === 'error') {
+        this.parseErrors.set(skillManifest, probe.skillError);
+        onDiscoveryError?.(probe.skillError, skillManifest);
+        debugLogger.error(
+          `Failed to access bundled skill at ${skillManifest}: ${probe.skillError.message}`,
+        );
+        continue;
+      }
+      skills.push(
+        materializeBundledSkillFromManifest(
+          entry,
+          baseDir,
+          onBodyError,
+          onBodySuccess,
+        ),
+      );
+    }
+    debugLogger.debug(
+      `Loaded ${skills.length} bundled skills from manifest: ${manifestPath}`,
+    );
+    return skills;
+  }
+
   /**
    * Finds a skill by name at a specific level.
    *
    * @param name - Name of the skill to find
    * @param level - Storage level to search
    * @returns SkillConfig or null if not found
+   * @throws {SkillError} If the matched skill's body cannot be loaded
    */
   private async findSkillByNameAtLevel(
     name: string,
@@ -1415,15 +1550,37 @@ export class SkillManager {
     const levelSkills = this.skillsCache?.get(level) || [];
 
     // Find the skill with matching name
-    return (
+    const skill =
       levelSkills.find(
-        (skill) =>
-          skill.name === name &&
+        (candidate) =>
+          candidate.name === name &&
           (level !== 'bundled' ||
             name !== 'generated-ui' ||
-            this.config.isSkillEnabled(skill)),
-      ) || null
-    );
+            this.config.isSkillEnabled(candidate)),
+      ) || null;
+
+    if (!skill) {
+      return null;
+    }
+
+    try {
+      const loaded = await ensureSkillBodyLoaded(skill);
+      this.parseErrors.delete(skill.filePath);
+      return loaded;
+    } catch (error) {
+      const skillError =
+        error instanceof SkillError
+          ? error
+          : new SkillError(
+              `Failed to load skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+              SkillErrorCode.FILE_ERROR,
+            );
+      this.parseErrors.set(skill.filePath, skillError);
+      debugLogger.error(
+        `Failed to load body for skill ${skill.name} at ${skill.filePath}: ${skillError.message}`,
+      );
+      throw skillError;
+    }
   }
 
   /**
@@ -1467,7 +1624,7 @@ export class SkillManager {
         continue;
       }
 
-      const lease = acquireSharedSkillWatcher(
+      const lease = this.acquireWatcher(
         watchPath,
         () => {
           this.scheduleRefresh();
@@ -1499,7 +1656,9 @@ export class SkillManager {
         return;
       }
       const generation = this.watchGeneration;
-      void this.refreshCache().then(() => {
+      // Stat-validated reuse keeps unchanged provider/bundled dirs from being
+      // re-parsed across every live session watching the same root.
+      void this.refreshCache({ reuseDiscovery: true }).then(() => {
         if (this.watchStarted && this.watchGeneration === generation) {
           this.updateWatchersFromCache();
         }
@@ -1509,6 +1668,9 @@ export class SkillManager {
 
   private async ensureUserSkillsDir(): Promise<void> {
     const baseDir = path.join(Storage.getGlobalQwenDir(), SKILLS_CONFIG_DIR);
+    if (fsSync.existsSync(baseDir)) {
+      return;
+    }
     try {
       await fs.mkdir(baseDir, { recursive: true });
     } catch (error) {

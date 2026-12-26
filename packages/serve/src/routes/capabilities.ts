@@ -50,6 +50,10 @@ interface RegisterCapabilitiesRoutesDeps {
   boundWorkspace: string;
   workspaceRegistry: WorkspaceRegistry;
   permissionPolicy: AcpSessionBridge['permissionPolicy'];
+  codexDiagnostics?: (
+    req: import('express').Request,
+    runtime: WorkspaceRuntime,
+  ) => boolean;
   maxSessionsPerWorkspace: ServeOptions['maxSessions'];
   maxRegisteredWorkspaces: number;
   maxChannelControlWorkspaces?: number;
@@ -62,6 +66,7 @@ interface RegisterCapabilitiesRoutesDeps {
     forPass?: () => (workspaceCwd: string) => boolean;
   };
   hostedHarness?: HostedHarnessCapabilities;
+  executionSandboxEnabled?: boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -142,7 +147,19 @@ export function registerCapabilitiesRoutes(
         entry,
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
+        codexDiagnostics:
+          activeRuntime && deps.codexDiagnostics?.(req, activeRuntime),
         workspaceGeneration: activeRuntime?.generationGuard?.id,
+        scopedFiles: Boolean(
+          trusted &&
+            !deps.hostedHarness &&
+            !deps.executionSandboxEnabled &&
+            features.includes('workspace_file_write') &&
+            activeRuntime?.generationGuard?.id &&
+            activeRuntime.provenance !== 'live-conversation' &&
+            activeRuntime.routeFileSystemFactory.forFileScope &&
+            !activeRuntime.routeFileSystemFactory.sshWorkspace,
+        ),
         crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
@@ -194,7 +211,9 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.displayName ?? null,
         snapshot.entry.primary,
         snapshot.trusted,
+        snapshot.codexDiagnostics,
         snapshot.workspaceGeneration ?? null,
+        snapshot.scopedFiles,
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
@@ -217,6 +236,7 @@ export function registerCapabilitiesRoutes(
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,
+        sessionCloseRequireIdle: true,
         modelServices: [],
         // Surface the primary workspace so clients can omit `cwd` on
         // `POST /session`; multi-workspace clients use `workspaces[]`.
@@ -284,12 +304,14 @@ export function registerCapabilitiesRoutes(
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
             : {}),
+          ...(snapshot.scopedFiles ? { scopedFiles: true } : {}),
           ...(snapshot.crossWorkspaceSessionReferences
             ? { crossWorkspaceSessionReferences: true }
             : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
+          ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),

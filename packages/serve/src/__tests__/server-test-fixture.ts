@@ -689,6 +689,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_archive',
   'session_archive_idle_guard',
   'session_delete_idle_guard',
+  'session_delete_include_children',
   'session_storage_conflict_repair',
   'session_metadata',
   'session_organization',
@@ -745,6 +746,9 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
   'workspace_github_pr_discussion',
+  'workspace_github_pr_discussion_actions',
+  'workspace_github_pr_file_diff',
+  'workspace_github_pr_viewed_files',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -796,7 +800,9 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_session_bundle_export_v1',
+  'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
+  'workspace_session_import_files_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -851,8 +857,7 @@ const EXPECTED_REGISTERED_FEATURES = [
     if (feature === 'workspace_file_upload') {
       return [
         feature,
-        'turn_skill_file_snapshot',
-        'turn_skill_session_effects_check',
+        'turn_extension_lease_only',
         'turn_extension_store_lease',
         'session_retire_if_idle',
       ];
@@ -871,6 +876,7 @@ const EXPECTED_REGISTERED_FEATURES = [
         'workspace_artifact_library',
         'workspace_artifact_library_stream',
         'session_sources',
+        'session_source_sessions',
         'generated_ui_state',
       ];
     }
@@ -904,6 +910,10 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_github_pr_decision' &&
       f !== 'workspace_github_pr_actions' &&
       f !== 'workspace_github_pr_discussion' &&
+      f !== 'workspace_github_pr_discussion_actions' &&
+      f !== 'workspace_github_pr_file_diff' &&
+      f !== 'workspace_github_pr_viewed_files' &&
+      f !== 'workspace_github_pr_review_guide' &&
       f !== 'workspace_git_log_exclude_refs' &&
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
@@ -951,7 +961,9 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_persisted_transcript' &&
       f !== 'workspace_session_export' &&
       f !== 'workspace_session_bundle_export_v1' &&
+      f !== 'workspace_session_bundle_export_files_v1' &&
       f !== 'workspace_session_import_v1' &&
+      f !== 'workspace_session_import_files_v1' &&
       f !== 'workspace_archived_session_export' &&
       f !== 'workspace_session_live_state' &&
       f !== 'workspace_session_live_state_batch' &&
@@ -988,6 +1000,10 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_github_pr_decision',
   'workspace_github_pr_actions',
   'workspace_github_pr_discussion',
+  'workspace_github_pr_discussion_actions',
+  'workspace_github_pr_file_diff',
+  'workspace_github_pr_viewed_files',
+  'workspace_github_pr_review_guide',
   'workspace_git_log_exclude_refs',
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
@@ -1047,6 +1063,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_runtime_stop',
   'workspace_directories',
   'workspace_local_open',
+  'workspace_local_file_open',
   'workspace_local_terminal',
   'workspace_qualified_rest_core',
   'workspace_qualified_voice',
@@ -1061,7 +1078,9 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_persisted_transcript',
   'workspace_session_export',
   'workspace_session_bundle_export_v1',
+  'workspace_session_bundle_export_files_v1',
   'workspace_session_import_v1',
+  'workspace_session_import_files_v1',
   'workspace_archived_session_export',
   'workspace_session_live_state',
   'workspace_session_live_state_batch',
@@ -1443,6 +1462,8 @@ interface FakeBridgeOpts {
 interface FakeCloseSessionOpts {
   reason?: string;
   requireAgentClose?: boolean;
+  forDeletion?: boolean;
+  requireIdle?: boolean;
 }
 
 interface FakeBridge extends AcpSessionBridge {
@@ -2769,7 +2790,12 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
         source: {
           ...input,
           id: 'source-1',
-          kind: input.locator.type === 'url' ? 'link' : 'file',
+          kind:
+            input.locator.type === 'url'
+              ? 'link'
+              : input.locator.type === 'session'
+                ? 'session'
+                : 'file',
           createdAt: '2026-09-07T00:00:00.000Z',
           updatedAt: '2026-09-07T00:00:00.000Z',
         },

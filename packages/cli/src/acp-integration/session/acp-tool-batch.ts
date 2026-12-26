@@ -151,15 +151,6 @@ export interface AcpToolBatchHost {
   /** The plan an `exit_plan_mode` approval would carry now. */
   todoPlanApproval(): TodoPlanApproval | undefined;
   isTodoPlanApprovalStale(approval: TodoPlanApproval): boolean;
-  /** A `todo_write` call settled. */
-  onTodoWriteSettled(
-    status: 'success' | 'error' | 'cancelled',
-    resultDisplay: unknown,
-  ): void;
-  /** A `send_message` call to an agent started; returns its settle. */
-  continueRelatedAgent(
-    args: Record<string, unknown>,
-  ): ((succeeded: boolean) => void) | undefined;
   /** The session's own refusal of a call, e.g. a Goal tool it cannot own. */
   refuseToolCall(request: ToolCallRequestInfo): string | undefined;
 }
@@ -181,7 +172,6 @@ interface CallState {
   execution?: { status: ToolExecutionStatus; durationMs: number };
   runtimeSettled?: boolean;
   approvalModeAtStart?: ApprovalMode;
-  settleRelatedAgent?: (succeeded: boolean) => void;
   invocation?: unknown;
   cleanupTracker?: () => void;
   readySent?: boolean;
@@ -571,9 +561,6 @@ export async function runAcpToolBatch(
     if (managed) runningRuntimeCalls.add(callId);
     const state = stateOf(call.request);
     state.approvalModeAtStart = config.getApprovalMode();
-    if (canonicalToolName(call.request.name) === ToolNames.SEND_MESSAGE) {
-      state.settleRelatedAgent = host.continueRelatedAgent(call.request.args);
-    }
     if (state.modeUpdateBeforeStart) {
       state.modeUpdateBeforeStart = false;
       emit(() => host.sendModeUpdate(), 'mode update');
@@ -685,13 +672,9 @@ export async function runAcpToolBatch(
     if (batchCallIds.has(request.callId)) {
       options.onCallSettled?.(request.callId, status);
     }
-    state.settleRelatedAgent?.(status === 'success');
     state.cleanupTracker?.();
     const isTodoWrite =
       canonicalToolName(request.name) === ToolNames.TODO_WRITE;
-    if (isTodoWrite) {
-      host.onTodoWriteSettled(status, response.resultDisplay);
-    }
     const planModeChanged =
       status === 'success' &&
       (request.name === ToolNames.ENTER_PLAN_MODE ||
@@ -1067,7 +1050,6 @@ export async function runAcpToolBatch(
     resolveRuntimeSettlement?.();
     signal.removeEventListener('abort', abortTools);
     for (const state of states.values()) {
-      if (!state.settled) state.settleRelatedAgent?.(false);
       state.cleanupTracker?.();
     }
   }
