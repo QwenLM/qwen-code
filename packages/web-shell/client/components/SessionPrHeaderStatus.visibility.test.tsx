@@ -453,7 +453,7 @@ describe('header PR visibility predicates', () => {
     expect(wideSignal?.querySelector('svg')).not.toBeNull();
     expect(
       wideButton.querySelector('[data-pr-summary-status]')?.textContent,
-    ).toBe('CI failing (1)');
+    ).toBe('Checks failing (1)');
     expect(wideButton.getAttribute('aria-label')).toContain('Human 2');
 
     const compact = renderStatus({

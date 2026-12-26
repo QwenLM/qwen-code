@@ -56,6 +56,10 @@ import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
 import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
+import {
+  formatMessageWithReplyQuotesForPlainCopy,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
@@ -121,6 +125,8 @@ interface MessageItemProps {
   onSourceOpen?: (source: WebShellSource) => void;
   generateContent?: SessionContentGenerator;
   stripAutofixAnswerJson?: boolean;
+  onQuoteReply?: (quote: ReplyQuote) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 export const MessageItem = memo(function MessageItem({
@@ -164,6 +170,8 @@ export const MessageItem = memo(function MessageItem({
   onSourceOpen,
   generateContent,
   stripAutofixAnswerJson = false,
+  onQuoteReply,
+  onLocateReplyQuote,
 }: MessageItemProps) {
   const { t } = useI18n();
   // The inline editor is owned here because the toggle (in the timestamp row)
@@ -265,6 +273,7 @@ export const MessageItem = memo(function MessageItem({
             author={message.author}
             sentFrom={message.sentFrom}
             sentTo={message.agentMessage?.sentTo}
+            onLocateReplyQuote={onLocateReplyQuote}
           />
         );
       case 'assistant': {
@@ -298,6 +307,7 @@ export const MessageItem = memo(function MessageItem({
             customFooterInfo={assistantTurnFooterInfo}
             turnSources={turnSources}
             onSourceOpen={onSourceOpen}
+            onQuoteReply={onQuoteReply}
           />
         );
       }
@@ -366,6 +376,7 @@ export const MessageItem = memo(function MessageItem({
             onShowContextDetail={onShowContextDetail}
             onOpenMemoryFile={onOpenMemoryFile}
             onLocateBackgroundSource={onLocateBackgroundSource}
+            onLocateReplyQuote={onLocateReplyQuote}
             onImagePreview={onImagePreview}
             onAttachmentPreview={onAttachmentPreview}
             showRetryHint={showRetryHint && message.retryable === true}
@@ -506,7 +517,9 @@ export const MessageItem = memo(function MessageItem({
       chatMode={isUserStyled}
       toolGroupSpacing={message.role === 'tool_group' && compactMode}
       copyText={
-        isUserStyled && 'content' in message ? message.content : undefined
+        isUserStyled && 'content' in message
+          ? formatMessageWithReplyQuotesForPlainCopy(message.content)
+          : undefined
       }
       copyTitle={t('common.copy')}
       onEdit={
@@ -609,6 +622,8 @@ function areMessageItemPropsEqual(
   if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
   if (prev.stripAutofixAnswerJson !== next.stripAutofixAnswerJson) return false;
+  if (prev.onQuoteReply !== next.onQuoteReply) return false;
+  if (prev.onLocateReplyQuote !== next.onLocateReplyQuote) return false;
   if (
     prev.turnSources !== next.turnSources ||
     prev.onSourceOpen !== next.onSourceOpen
