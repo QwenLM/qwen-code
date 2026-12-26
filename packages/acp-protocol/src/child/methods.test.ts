@@ -21,6 +21,7 @@ const TYPED_DAEMON_TO_CHILD_REQUESTS = [
   '_qwencode/skip_retry_delay',
   'craft/cancelPendingPrompt',
   'craft/midTurnSendNow',
+  'qwen/control/compiled-index/reload',
   'qwen/control/session/approval_mode',
   'qwen/control/session/cd',
   'qwen/control/session/close',
