@@ -2266,7 +2266,6 @@ describe('model turn boundary mapping', () => {
       },
     };
     const baseData = { sessionId: 'session-1', epoch: 'e1' };
-    const huge = Number.MAX_SAFE_INTEGER + 1;
     for (const data of [
       { ...baseData, revision: -1 },
       { ...baseData, revision: 1.5 },
@@ -2276,7 +2275,7 @@ describe('model turn boundary mapping', () => {
       { ...baseData, revision: 4, id: 7 },
       { ...baseData, revision: 4, id: 'intent' },
       { ...baseData, revision: 4, modelId: '' },
-      { ...baseData, revision: huge },
+      { ...baseData, revision: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
       const next = applyEvent(base, {
         v: 1,

@@ -145,7 +145,7 @@ describe('useQueuedModelConfirmation', () => {
     track();
     rerender({ conn: withBoundary(2) });
     act(() => {
-      vi.advanceTimersByTime(10_000);
+      vi.advanceTimersByTime(15_000);
     });
     rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();

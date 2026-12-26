@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 
 type QueuedPick = { sessionId: string; id: string; modelId: string };
-const PENDING_CONFIRM_GRACE_MS = 10_000;
+const PENDING_CONFIRM_GRACE_MS = 15_000;
 
 function readBoundary(
   result: unknown,

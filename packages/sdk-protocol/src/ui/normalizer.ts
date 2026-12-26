@@ -141,7 +141,11 @@ export function normalizeDaemonEvent(
     case 'model_pending_changed': {
       const data = isRecord(event.data) ? event.data : {};
       const revision = getFiniteNumber(data, 'revision');
-      if (revision === undefined || !Number.isInteger(revision) || revision < 0)
+      if (
+        revision === undefined ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0
+      )
         return [];
       const epoch = getString(data, 'epoch');
       const id = getString(data, 'id');

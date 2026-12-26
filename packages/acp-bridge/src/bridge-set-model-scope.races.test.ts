@@ -1514,6 +1514,7 @@ describe('bridge session/set_model turn-boundary races', () => {
     it('rechecks the fence after a microtask that starts a switch', async () => {
       const boundary = new ModelTurnBoundary();
       const owner = makeOwner(false);
+      owner.goalTurnActive = true;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => {
         release = resolve;

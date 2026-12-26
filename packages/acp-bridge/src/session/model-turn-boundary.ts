@@ -367,10 +367,11 @@ export class ModelTurnBoundary {
     owner: T,
     abortSignal?: AbortSignal,
   ) {
-    this.drain(owner, true);
     await Promise.resolve();
     let waited = false;
-    while (this.hasApplyingOrHeld()) {
+    for (;;) {
+      if (!owner.promptActive) this.drain(owner, true);
+      if (!this.hasApplyingOrHeld()) break;
       waited = true;
       await this.waitForApplying(abortSignal);
     }

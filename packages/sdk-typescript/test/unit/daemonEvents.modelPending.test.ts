@@ -50,6 +50,7 @@ it('recognizes model pending snapshots without counting them as unrecognized', (
   for (const data of [
     { ...event.data, revision: -1 },
     { ...event.data, revision: 1.5 },
+    { ...event.data, revision: Number.MAX_SAFE_INTEGER + 1 },
     { ...event.data, id: '' },
   ]) {
     expect(normalizeDaemonEvent({ ...event, data })).toEqual([]);
