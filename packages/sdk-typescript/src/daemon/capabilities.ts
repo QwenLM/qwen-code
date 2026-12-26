@@ -45,12 +45,16 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
+  'scheduled_task_webhooks' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
   'workspace_github_pr_discussion_actions' as const;
 export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
   'workspace_github_pr_file_diff' as const;
 export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
   'workspace_github_pr_viewed_files' as const;
+export const WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY =
+  'workspace_github_pr_review_guide' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -415,6 +419,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // and `viewedStateStatus`, and `POST .../files/viewed` marks or unmarks a
   // PR file as viewed via GitHub GraphQL within the trusted workspace boundary.
   workspace_github_pr_viewed_files: { since: 'v1' },
+  // `GET`/`POST /workspaces/:workspace/github/prs/:number/review-guide`
+  // provides an on-demand AI-generated, headSha-cached, single-flight PR
+  // review guide backed by workspace stateless generation.
+  workspace_github_pr_review_guide: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -850,6 +858,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `experimental.agentCollaboration`. Managed sessions refuse these writes
   // explicitly (`managed_session_unsupported`).
   session_external_records: { since: 'v1' },
+  // Scheduled-task external webhook triggers (per-task high-entropy Bearer or
+  // HMAC-SHA256 secret, lightweight event/payload filtering, per-task rate and
+  // concurrency limits, and bounded redacted delivery history).
+  scheduled_task_webhooks: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

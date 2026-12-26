@@ -751,6 +751,22 @@ public final class ApiModels {
             Long contextWindowSize, long observedAt) {
     }
 
+    /** Session pull-request binding aligned with Daemon {@code SessionPrInfo}. */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WebShellSessionPr(
+            int number,
+            String url,
+            String createdAt,
+            String state,
+            String headRefName,
+            String baseRefName,
+            Boolean isDraft,
+            String mergeStateStatus,
+            String source,
+            String role,
+            JsonNode activity) {
+    }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record WebShellSession(String sessionId, String title,
             String agentId, String status, long createdAt, long updatedAt,
@@ -761,7 +777,21 @@ public final class ApiModels {
             Long approvalRevision, String initialApprovalMode, boolean planMode, boolean planModeSupported,
             Long compactionRevision, String contextCompressionOperationId,
             WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
-            SessionWorktreeStore.Descriptor worktree) {
+            SessionWorktreeStore.Descriptor worktree,
+            List<WebShellSessionPr> prs) {
+        public WebShellSession(String sessionId, String title, String agentId, String status,
+                long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
+                long lastSequence, WebShellWorkspace workspace, WebShellSessionCapabilities capabilities,
+                String approvalMode, WebShellModelContext modelContext, WebShellModelSelection modelSelection,
+                Long approvalRevision, String initialApprovalMode, boolean planMode, boolean planModeSupported,
+                Long compactionRevision, String contextCompressionOperationId,
+                WebShellLifecycleOperation lifecycleOperation, SessionRecovery recovery,
+                SessionWorktreeStore.Descriptor worktree) {
+            this(sessionId, title, agentId, status, createdAt, updatedAt, activeTurn, environment, lastSequence,
+                    workspace, capabilities, approvalMode, modelContext, modelSelection, approvalRevision,
+                    initialApprovalMode, planMode, planModeSupported, compactionRevision,
+                    contextCompressionOperationId, lifecycleOperation, recovery, worktree, null);
+        }
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
                 long lastSequence, WebShellWorkspace workspace, WebShellSessionCapabilities capabilities,
@@ -772,7 +802,7 @@ public final class ApiModels {
             this(sessionId, title, agentId, status, createdAt, updatedAt, activeTurn, environment, lastSequence,
                     workspace, capabilities, approvalMode, modelContext, modelSelection, approvalRevision,
                     initialApprovalMode, planMode, planModeSupported, compactionRevision,
-                    contextCompressionOperationId, lifecycleOperation, recovery, null);
+                    contextCompressionOperationId, lifecycleOperation, recovery, null, null);
         }
         public WebShellSession(String sessionId, String title, String agentId, String status,
                 long createdAt, long updatedAt, WebShellTurn activeTurn, Object environment,
@@ -821,7 +851,7 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, value, worktree);
+                    lifecycleOperation, value, worktree, prs);
         }
 
         public WebShellSession withWorktree(SessionWorktreeStore.Descriptor value) {
@@ -830,7 +860,17 @@ public final class ApiModels {
                     workspace, capabilities, approvalMode, modelContext,
                     modelSelection, approvalRevision, initialApprovalMode,
                     planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
-                    lifecycleOperation, recovery, value);
+                    lifecycleOperation, recovery, value, prs);
+        }
+
+        public WebShellSession withPrs(List<WebShellSessionPr> value) {
+            return new WebShellSession(sessionId, title, agentId, status,
+                    createdAt, updatedAt, activeTurn, environment, lastSequence,
+                    workspace, capabilities, approvalMode, modelContext,
+                    modelSelection, approvalRevision, initialApprovalMode,
+                    planMode, planModeSupported, compactionRevision, contextCompressionOperationId,
+                    lifecycleOperation, recovery, worktree,
+                    value == null || value.isEmpty() ? null : List.copyOf(value));
         }
     }
 

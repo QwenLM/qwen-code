@@ -1807,4 +1807,55 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
         .value,
     ).toBe('Keep A');
   });
+  it('keeps Accept disabled without replaySummary.id until a live replay provides one', async () => {
+    const { id: _replayId, ...summaryWithoutId } =
+      pendingProposal.replaySummary;
+    const proposalWithoutReplayId: DaemonInboxPolicyProposal = {
+      ...pendingProposal,
+      replaySummary: summaryWithoutId,
+    };
+    const { client, inboxLearning } = createMockClient({
+      listInboxProposals: vi.fn().mockResolvedValue({
+        items: [proposalWithoutReplayId],
+      }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open={true}
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-proposal-card-prop-1');
+    const accept = () =>
+      within(card).getByRole('button', {
+        name: 'Accept',
+      }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(accept().disabled).toBe(true);
+    });
+    fireEvent.click(accept());
+    expect(inboxLearning.decideInboxProposal).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Run S11 replay' }),
+    );
+    await waitFor(() => {
+      expect(accept().disabled).toBe(false);
+    });
+    fireEvent.click(accept());
+    await waitFor(() => {
+      expect(inboxLearning.decideInboxProposal).toHaveBeenCalledWith(
+        'prop-1',
+        expect.objectContaining({
+          choice: 'accept',
+          expectedReplayId: sampleReplay.id,
+        }),
+        expect.any(AbortSignal),
+      );
+    });
+  });
 });

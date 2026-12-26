@@ -527,6 +527,10 @@ import {
 } from './components/messages/manual-recap';
 import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import { CollapsedComposerBar } from './components/composer/CollapsedComposerBar';
+import {
+  isCommandPrefix,
+  startsWithShellBang,
+} from './components/composer/shell-mode-input';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -24578,7 +24582,7 @@ export function App({
         return false;
       } else if (
         shellCommandEnabled &&
-        text.startsWith('!') &&
+        startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const cmd = text.slice(1).trim();
@@ -24796,7 +24800,7 @@ export function App({
       metadata?: ComposerSubmitMetadata,
     ) => {
       const resolvedText = resolveComposerSubmission(text, metadata).text;
-      if (/^[!/]/.test(resolvedText.trimStart())) promptLinkAttribution.clear();
+      if (isCommandPrefix(resolvedText)) promptLinkAttribution.clear();
       const accepted = handleSubmitRef.current(
         text,
         images,
@@ -27007,7 +27011,7 @@ export function App({
       if (
         !collaborationAvailable ||
         metadata?.shellMode === true ||
-        command?.text.startsWith('!') ||
+        (command ? startsWithShellBang(command.text) : false) ||
         (/^\/send(?:\s|$)/i.test(text) &&
           (sendCommandAvailable ||
             getSendWorkspace(text.slice('/send'.length)) === null))
@@ -28458,6 +28462,7 @@ export function App({
       case 'status':
         return (
           <DaemonStatusDialog
+            usageWorkspaceCwd={managedMode ? undefined : activeWorkspaceCwd}
             initialTab={daemonStatusTabRequest.tab}
             tabRequestKey={daemonStatusTabRequest.key}
             overloadHint={
@@ -30278,6 +30283,9 @@ export function App({
                       )}
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
+                      )}
+                      webhooksAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_webhooks',
                       )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}

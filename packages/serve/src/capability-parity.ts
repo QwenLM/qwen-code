@@ -463,16 +463,22 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_setup: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub setup route',
   ),
-  workspace_github_prs: NO_MANAGED_EQUIVALENT('no Managed GitHub PRs route'),
-  workspace_github_prs_refresh: NO_MANAGED_EQUIVALENT(
-    'no Managed GitHub PRs route',
-  ),
-  workspace_github_pr_files: NO_MANAGED_EQUIVALENT(
-    'no Managed GitHub PR files route',
-  ),
-  workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
-    'no Managed GitHub PR resolve route',
-  ),
+  workspace_github_prs: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_GITHUB_PRS',
+  },
+  workspace_github_prs_refresh: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_GITHUB_PRS',
+  },
+  workspace_github_pr_files: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_GITHUB_PR_FILES',
+  },
+  workspace_github_pr_resolve: {
+    standing: 'managed',
+    evidence: 'surface:WORKSPACE_GITHUB_PR_RESOLVE',
+  },
   workspace_github_pr_decision: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR decision route',
   ),
@@ -490,6 +496,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_github_pr_viewed_files: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR viewed-files sync route',
+  ),
+  workspace_github_pr_review_guide: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR review guide route',
   ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
@@ -716,18 +725,20 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
-  session_pr_refresh: NO_MANAGED_EQUIVALENT(
-    'Managed sessions do not expose daemon-local pull request refresh',
-  ),
+  session_pr_refresh: {
+    standing: 'managed',
+    evidence: 'surface:SESSION_PR_REFRESH',
+  },
   session_pr_actions: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request write actions',
   ),
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
   ),
-  session_pr_unbind: NO_MANAGED_EQUIVALENT(
-    'Managed sessions do not expose daemon-local pull request unbinding',
-  ),
+  session_pr_unbind: {
+    standing: 'managed',
+    evidence: 'surface:SESSION_PR_UNBIND',
+  },
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
   ),
@@ -774,6 +785,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_external_records: NO_MANAGED_EQUIVALENT(
     'Managed sessions currently refuse external agent records (managed_session_unsupported)',
+  ),
+  scheduled_task_webhooks: NO_MANAGED_EQUIVALENT(
+    'no Managed scheduled-task webhook trigger contract',
   ),
 };
 
@@ -886,6 +900,7 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_RESOURCE_FINALIZE',
   'STORE_DELIVERABLE_RECORD',
   'STORE_DELIVERABLE_UPLOAD',
+  'STORE_SESSION_PR_RECORD',
   'STORE_RESTORE',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',
@@ -969,6 +984,7 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SESSION_ACTIVITY_STATS',
   'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
+  'SESSION_PR_BIND',
   'SESSION_RECOVERY_CONFIRM_REATTACH',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
@@ -989,6 +1005,8 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'USER_INSTRUCTIONS_GET',
   'USER_INSTRUCTIONS_SET',
   'USER_MESSAGE_GET',
+  'WORKSPACE_GITHUB_CREDENTIALS_SET',
+  'WORKSPACE_GITHUB_CREDENTIALS_STATUS',
   'WORKSPACE_INSTRUCTIONS_GET',
   'WORKSPACE_INSTRUCTIONS_SET',
 ];
