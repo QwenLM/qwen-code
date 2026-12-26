@@ -1,7 +1,7 @@
 {
   "source": "https://models.dev/api.json",
   "fetchedAt": "2026-10-03T13:57:42.041Z",
-  "projection": 3,
+  "projection": 4,
   "models": {
     "claude-fable-5": {
       "context": 1000000,

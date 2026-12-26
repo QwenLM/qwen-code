@@ -222,12 +222,6 @@ export function normalize(model: string): string {
   // the version parser and the limit tables agree on every alias shape.
   s = s.replace(/^(claude-[a-z]+-\d+(?:-\d+)?)\.(\d+)(?:\.\d+)*/, '$1-$2');
 
-  // Quantized Hugging Face builds name the method after the model
-  // (`Qwen2.5-72B-Instruct-AWQ`, `-GPTQ-Int4`, `GLM-4.5-Air-FP8`). Drop it
-  // first so the build gets its base model's catalog window rather than a
-  // broader family row (262K instead of Qwen2.5's 131K).
-  s = s.replace(/-(?:awq|fp8|gptq(?:-int[48])?)$/, '');
-
   // remove trailing build / date / revision suffixes:
   // - dates (e.g., -20250219), -v1, version numbers, 'latest', 'preview' etc.
   s = s.replace(/-preview/g, '');
@@ -262,6 +256,18 @@ export function normalize(model: string): string {
   s = s.replace(/-(?:\d?bit|int[48]|bf16|fp16|q[45]|quantized)$/g, '');
 
   return s;
+}
+
+/**
+ * The base model a quantized Hugging Face build is named after
+ * (`qwen2.5-72b-instruct-awq`, `glm-4.5-air-fp8`), or undefined when the
+ * normalized id names no quantization method. `normalize()` keeps the method,
+ * so a build the catalog lists keeps its own entry; the catalog falls back to
+ * the base only when the build has none.
+ */
+export function quantizedBaseModel(norm: string): string | undefined {
+  const base = norm.replace(/-(?:awq|fp8|gptq)$/, '');
+  return base === norm ? undefined : base;
 }
 
 /**

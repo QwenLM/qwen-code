@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   normalize,
+  quantizedBaseModel,
   tokenLimit,
   knownTokenLimit,
   hasExplicitOutputLimit,
@@ -974,20 +975,28 @@ describe('quantized builds', () => {
       ],
       ['zai-org/GLM-4.5-Air-FP8', 'zai-org/GLM-4.5-Air'],
     ] as Array<[string, string]>) {
-      expect(normalize(quantized)).toBe(normalize(base));
+      expect(quantizedBaseModel(normalize(quantized))).toBe(normalize(base));
       expect(tokenLimit(quantized)).toBe(tokenLimit(base));
       expect(tokenLimit(quantized, 'output')).toBe(tokenLimit(base, 'output'));
     }
   });
 
-  it('strips every GPTQ spelling but only at the end of the id', () => {
-    expect(normalize('Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8')).toBe(
-      'qwen2.5-72b-instruct',
-    );
-    expect(normalize('Qwen/Qwen2.5-72B-Instruct-GPTQ')).toBe(
-      'qwen2.5-72b-instruct',
-    );
-    expect(normalize('my-awq-model')).toBe('my-awq-model');
+  it('keeps the method in the normalized id so a listed build keeps its own entry', () => {
+    expect(normalize('zai-org/GLM-4.5-Air-FP8')).toBe('glm-4.5-air-fp8');
+  });
+
+  it('finds the base of every GPTQ spelling but only at the end of the id', () => {
+    expect(
+      quantizedBaseModel(normalize('Qwen/Qwen2.5-72B-Instruct-GPTQ-Int8')),
+    ).toBe('qwen2.5-72b-instruct');
+    expect(
+      quantizedBaseModel(normalize('Qwen/Qwen2.5-72B-Instruct-GPTQ')),
+    ).toBe('qwen2.5-72b-instruct');
+    expect(
+      quantizedBaseModel(normalize('Qwen/Qwen2.5-72B-Instruct-AWQ-20250219')),
+    ).toBe('qwen2.5-72b-instruct');
+    expect(quantizedBaseModel(normalize('my-awq-model'))).toBeUndefined();
+    expect(quantizedBaseModel('qwen2.5-72b-instruct')).toBeUndefined();
   });
 });
 
