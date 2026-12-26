@@ -78,7 +78,7 @@ const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * (for example a name containing `=`) throw so callers fail closed instead of
  * letting the configured command run.
  */
-export async function getFilterDisabledConfigArgs(
+export async function getFilterDisabledConfigSettings(
   cwd: string,
   env?: NodeJS.ProcessEnv,
 ): Promise<string[]> {
@@ -107,9 +107,11 @@ export async function getFilterDisabledConfigArgs(
       stderr?: string;
     };
     if (
-      failure.code === 1 &&
-      !(failure.stdout ?? '').trim() &&
-      !(failure.stderr ?? '').trim()
+      (failure.code === 1 &&
+        !(failure.stdout ?? '').trim() &&
+        !(failure.stderr ?? '').trim()) ||
+      failure.code === 'ENOENT' ||
+      failure.code === 'ENOTDIR'
     ) {
       return [];
     }
@@ -126,20 +128,24 @@ export async function getFilterDisabledConfigArgs(
     }
     names.add(name);
   }
-  const args: string[] = [];
+  const settings: string[] = [];
   for (const name of names) {
-    args.push(
-      '-c',
+    settings.push(
       `filter.${name}.clean=`,
-      '-c',
       `filter.${name}.smudge=`,
-      '-c',
       `filter.${name}.process=`,
-      '-c',
       `filter.${name}.required=false`,
     );
   }
-  return args;
+  return settings;
+}
+
+export async function getFilterDisabledConfigArgs(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  const settings = await getFilterDisabledConfigSettings(cwd, env);
+  return settings.flatMap((setting) => ['-c', setting]);
 }
 
 // Bound the read: these files are one short line, never megabytes.

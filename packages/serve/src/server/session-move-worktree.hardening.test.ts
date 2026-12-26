@@ -609,4 +609,166 @@ describe('session-move-worktree hardening', () => {
     expect(result.worktreeOutcome).toBe('migrated');
     expect(result.worktree?.baseCommit).toBe(movedHead);
   });
+
+  it('blocks repository hooks and filters during shared-branch detach', async () => {
+    const repoA = path.join(root, 'detach-guard-repo');
+    initRepo(repoA, 'detach-guard-seed');
+    writeFileSync(path.join(repoA, '.gitattributes'), '*.txt filter=evil\n');
+    writeFileSync(path.join(repoA, 'note.txt'), 'initial\n');
+    mkdirSync(path.join(repoA, '.husky'), { recursive: true });
+    const hookSentinel = path.join(root, 'detach-hook-ran');
+    const hookPath = path.join(repoA, '.husky', 'post-checkout');
+    writeFileSync(hookPath, `#!/bin/sh\ntouch '${hookSentinel}'\n`);
+    chmodSync(hookPath, 0o755);
+    git(repoA, ['add', '.gitattributes', 'note.txt', '.husky/post-checkout']);
+    git(repoA, ['commit', '-qm', 'add hook and filter files']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const sibling = path.join(root, 'detach-guard-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(repoA, 'detach-guard-wt', baseCommit);
+    const cleanSentinel = path.join(root, 'detach-filter-clean-ran');
+    const smudgeSentinel = path.join(root, 'detach-filter-smudge-ran');
+    const cleanScript = path.join(root, 'detach-clean.sh');
+    const smudgeScript = path.join(root, 'detach-smudge.sh');
+    writeFileSync(cleanScript, `#!/bin/sh\ntouch '${cleanSentinel}'\ncat\n`);
+    writeFileSync(smudgeScript, `#!/bin/sh\ntouch '${smudgeSentinel}'\ncat\n`);
+    chmodSync(cleanScript, 0o755);
+    chmodSync(smudgeScript, 0o755);
+    git(repoA, ['config', 'filter.evil.clean', cleanScript]);
+    git(repoA, ['config', 'filter.evil.smudge', smudgeScript]);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'detach-guard-wt' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(existsSync(hookSentinel)).toBe(false);
+    expect(existsSync(cleanSentinel)).toBe(false);
+    expect(existsSync(smudgeSentinel)).toBe(false);
+  });
+
+  it('blocks core.alternateRefsCommand during separate-clone fetch', async () => {
+    const repoA = path.join(root, 'altcmd-repo');
+    const baseCommit = initRepo(repoA, 'altcmd-seed');
+    const repoB = path.join(root, 'altcmd-clone');
+    git(root, ['clone', repoA, repoB]);
+    mkdirSync(path.join(repoB, '.git', 'objects', 'info'), {
+      recursive: true,
+    });
+    writeFileSync(
+      path.join(repoB, '.git', 'objects', 'info', 'alternates'),
+      `${path.join(repoA, '.git', 'objects')}\n`,
+    );
+    const sentinel = path.join(root, 'altcmd-ran');
+    git(repoB, [
+      'config',
+      'core.alternateRefsCommand',
+      `touch '${sentinel}'; echo`,
+    ]);
+    const worktree = await createWorktree(repoA, 'altcmd-wt', baseCommit);
+    writeFileSync(path.join(worktree.path, 'extra.txt'), 'extra\n');
+    git(worktree.path, ['add', 'extra.txt']);
+    git(worktree.path, ['commit', '-qm', 'exclusive commit']);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'altcmd-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(existsSync(sentinel)).toBe(false);
+  });
+
+  it('does not execute filters when removing a clean cross-repo worktree', async () => {
+    const repoA = path.join(root, 'remove-filter-repo');
+    initRepo(repoA, 'remove-filter-seed');
+    writeFileSync(path.join(repoA, '.gitattributes'), '*.txt filter=evil\n');
+    writeFileSync(path.join(repoA, 'note.txt'), 'initial\n');
+    git(repoA, ['add', '.gitattributes', 'note.txt']);
+    git(repoA, ['commit', '-qm', 'add filter files']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const repoB = path.join(root, 'remove-filter-target');
+    initRepo(repoB, 'remove-filter-target-seed');
+    const worktree = await createWorktree(
+      repoA,
+      'remove-filter-wt',
+      baseCommit,
+    );
+    const cleanSentinel = path.join(root, 'remove-filter-clean-ran');
+    const smudgeSentinel = path.join(root, 'remove-filter-smudge-ran');
+    const cleanScript = path.join(root, 'remove-clean.sh');
+    const smudgeScript = path.join(root, 'remove-smudge.sh');
+    writeFileSync(cleanScript, `#!/bin/sh\ntouch '${cleanSentinel}'\ncat\n`);
+    writeFileSync(smudgeScript, `#!/bin/sh\ntouch '${smudgeSentinel}'\ncat\n`);
+    chmodSync(cleanScript, 0o755);
+    chmodSync(smudgeScript, 0o755);
+    git(repoA, ['config', 'filter.evil.clean', cleanScript]);
+    git(repoA, ['config', 'filter.evil.smudge', smudgeScript]);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'remove-filter-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_cleaned_source');
+    expect(existsSync(worktree.path)).toBe(false);
+    expect(existsSync(cleanSentinel)).toBe(false);
+    expect(existsSync(smudgeSentinel)).toBe(false);
+  });
+
+  it('cleans a legacy tag-base worktree whose sidecar omits worktreeBase', async () => {
+    const repoA = path.join(root, 'legacy-tag-repo');
+    const baseCommit = initRepo(repoA, 'legacy-tag-seed');
+    git(repoA, ['checkout', '-q', '-b', 'legacy-tag-temp']);
+    writeFileSync(path.join(repoA, 'tagged.txt'), 'tagged\n');
+    git(repoA, ['add', 'tagged.txt']);
+    git(repoA, ['commit', '-qm', 'tag-only commit']);
+    const taggedCommit = git(repoA, ['rev-parse', 'HEAD']);
+    git(repoA, ['tag', 'legacy-tag-base', taggedCommit]);
+    git(repoA, ['checkout', '-q', 'main']);
+    git(repoA, ['branch', '-D', 'legacy-tag-temp']);
+    const worktree = await createWorktree(repoA, 'legacy-tag-wt', taggedCommit);
+    const repoB = path.join(root, 'legacy-tag-target');
+    initRepo(repoB, 'legacy-tag-target-seed');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'legacy-tag-wt' },
+    );
+    const sidecarPath = source.getWorktreeSessionPath(SESSION_ID);
+    const sidecar = JSON.parse(readFileSync(sidecarPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    delete sidecar['worktreeBase'];
+    writeFileSync(sidecarPath, JSON.stringify(sidecar));
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_cleaned_source');
+    expect(existsSync(worktree.path)).toBe(false);
+  });
 });

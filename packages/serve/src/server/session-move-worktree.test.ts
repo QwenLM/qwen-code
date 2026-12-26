@@ -95,13 +95,13 @@ describe('session-move-worktree', () => {
       'different_repo',
     );
     expect(normalizeGitRemoteUrl('git@github.com:QwenLM/qwen-code.git')).toBe(
-      'ssh://git@github.com:22/QwenLM/qwen-code',
+      'ssh://git@github.com:22./QwenLM/qwen-code',
     );
     expect(normalizeGitRemoteUrl('https://github.com/QwenLM/qwen-code/')).toBe(
       'https://github.com:443/QwenLM/qwen-code',
     );
     expect(normalizeGitRemoteUrl('ssh://git@example.org:22/a.git')).toBe(
-      normalizeGitRemoteUrl('git@example.org:a.git'),
+      normalizeGitRemoteUrl('git@example.org:/a.git'),
     );
     expect(normalizeGitRemoteUrl('https://example.org:8443/a.git')).toBe(
       'https://example.org:8443/a',
@@ -111,6 +111,15 @@ describe('session-move-worktree', () => {
     );
     expect(normalizeGitRemoteUrl('http://example.org/team/repo.git')).not.toBe(
       normalizeGitRemoteUrl('https://example.org/team/repo.git'),
+    );
+    expect(normalizeGitRemoteUrl('git@[::1]:/repo.git')).toBe(
+      normalizeGitRemoteUrl('ssh://git@[::1]:22/repo.git'),
+    );
+    expect(normalizeGitRemoteUrl('git@host:repo')).not.toBe(
+      normalizeGitRemoteUrl('git@host:/repo'),
+    );
+    expect(normalizeGitRemoteUrl('git@host:/repo')).toBe(
+      normalizeGitRemoteUrl('ssh://git@host/repo'),
     );
   });
 

@@ -28,6 +28,8 @@ import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
 import {
   addWorktreeNoExec,
+  removeWorktreeNoExec,
+  runWorktreeGitNoExec,
   runWorktreeStatusNoExec,
 } from './git-worktree-safe-git.js';
 import { GitRepoLayout } from './git-repo-layout.js';
@@ -3132,15 +3134,17 @@ export class GitWorktreeService {
     signal?.throwIfAborted();
     try {
       // Remove the worktree from git
-      await git.raw([
-        'worktree',
-        'remove',
+      await removeWorktreeNoExec(
+        this.sourceRepoPath,
         worktreePath,
-        ...(options?.force === false ? [] : ['--force']),
-      ]);
+        options?.force !== false,
+      );
       return { success: true };
     } catch (error) {
-      if (options?.allowFilesystemFallback === false) {
+      if (
+        options?.allowFilesystemFallback === false ||
+        options?.force === false
+      ) {
         return { success: false, error: String(error) };
       }
       // Try to remove the directory manually if git worktree remove fails
@@ -4239,8 +4243,7 @@ export class GitWorktreeService {
    * branch in two worktrees). Uncommitted changes survive the detach.
    */
   async detachCheckout(checkoutPath: string): Promise<void> {
-    const { simpleGit } = await loadSimpleGit();
-    await simpleGit(checkoutPath).env(gitEnv()).raw(['checkout', '--detach']);
+    await runWorktreeGitNoExec(checkoutPath, ['checkout', '--detach']);
   }
 
   /**

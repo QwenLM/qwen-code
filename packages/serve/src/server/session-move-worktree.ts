@@ -53,6 +53,8 @@ const GIT_NO_EXEC_CONFIG = [
   'log.showSignature=false',
   '-c',
   'uploadpack.packObjectsHook=',
+  '-c',
+  'core.alternateRefsCommand=',
 ] as const;
 
 const GIT_NO_EXEC_DIFF_FLAGS = [
@@ -304,13 +306,14 @@ export function normalizeGitRemoteUrl(raw: string): string | null {
   let host: string;
   let port: string;
   let pathname: string;
-  const scpMatch = /^(?:([^@/\s]+)@)?([^:/\s]+):(.+)$/.exec(trimmed);
+  const scpMatch = /^(?:([^@/\s]+)@)?(\[[^\]]+\]|[^:/\s]+):(.+)$/.exec(trimmed);
   if (scpMatch && !trimmed.includes('://')) {
     protocol = 'ssh:';
     username = scpMatch[1] ?? '';
     host = scpMatch[2]!.toLowerCase();
     port = '22';
-    pathname = `/${scpMatch[3]!.replace(/^\/+/, '')}`;
+    const scpPath = scpMatch[3]!.replace(/^\.\//, '');
+    pathname = scpPath.startsWith('/') ? scpPath : `./${scpPath}`;
   } else {
     try {
       const parsed = new URL(trimmed);
@@ -582,6 +585,7 @@ async function hasUnmergedWorktreeCommitsAtPath(
         '--format=%(refname)',
         'refs/heads',
         'refs/remotes',
+        'refs/tags',
       ])
     )
       .split('\n')
