@@ -687,6 +687,8 @@ export async function acquireLightweightTranscriptReplayConfig(
             cwd: resolvedWorkspaceCwd,
             debugMode: false,
             chatRecording: false,
+            usageStatisticsEnabled: false,
+            modelCatalogRefreshEnabled: false,
             ...(runtimeBaseDir
               ? { sessionRuntimeBaseDir: runtimeBaseDir }
               : {}),
