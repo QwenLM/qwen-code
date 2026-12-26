@@ -21,12 +21,10 @@ export interface PrPanelTabData {
   initialSection?: PrPanelSection;
   initialFragment?: string;
   navigationSeq?: number;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 const VALID_PR_STATES = new Set<string>(['open', 'draft', 'merged', 'closed']);
-const VALID_PR_SECTIONS = new Set<string>(['summary', 'changes']);
+const VALID_PR_SECTIONS = new Set<string>(['summary', 'changes', 'guide']);
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -139,10 +137,6 @@ export function parsePersistedPrTab(
     ...(rawSection !== undefined
       ? { initialSection: rawSection as PrPanelSection }
       : {}),
-    ...(gitCwd.value !== undefined ? { gitCwd: gitCwd.value } : {}),
-    ...(gitSessionId.value !== undefined
-      ? { gitSessionId: gitSessionId.value }
-      : {}),
   };
 }
 
@@ -158,8 +152,6 @@ export function serializePersistedPrTab(tab: PrPanelTabData): PrPanelTabData {
     ...(tab.repo ? { repo: tab.repo } : {}),
     ...(tab.prState ? { prState: tab.prState } : {}),
     ...(tab.initialSection ? { initialSection: tab.initialSection } : {}),
-    ...(tab.gitCwd ? { gitCwd: tab.gitCwd } : {}),
-    ...(tab.gitSessionId ? { gitSessionId: tab.gitSessionId } : {}),
   };
 }
 

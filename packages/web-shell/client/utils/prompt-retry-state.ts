@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { PromptLinkSubmissionMeta } from '../hooks/use-prompt-link-attribution';
 import type {
   DaemonInputAnnotation,
   DaemonTranscriptBlock,
@@ -39,8 +40,11 @@ export interface FailedPrompt {
   extraBlocks?: PromptContentBlock[];
   inputAnnotations?: DaemonInputAnnotation[];
   idempotencyKey?: string;
+  promptLink?: PromptLinkSubmissionMeta;
   reason?: 'failed' | 'uncertain';
   owner: CancelledRetryOwner;
+  /** In-memory one-shot PR inbox commit run when a retry is admitted. */
+  prAdmissionCommit?: () => void;
 }
 
 export interface InFlightPrompt {

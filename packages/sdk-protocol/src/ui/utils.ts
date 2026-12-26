@@ -54,9 +54,11 @@ export interface DaemonTranscriptTimingMeta {
   toolName?: string;
   toolStatus?: 'success' | 'error' | 'cancelled';
   /**
-   * `kind === 'request'` in practice: the tool logger attaches no subagent
-   * identity, so a subagent's tool frame never carries this. Its `promptId`
-   * (`<sessionId>#<agentId>#<round>`) is what marks it as a subagent's.
+   * Daemon frames carry this on requests only: `logToolCall` does not expand
+   * subagent identity, so a daemon tool frame's marker is its `promptId`
+   * (`<sessionId>#<agentId>#<round>`). The Managed client projection knows the
+   * child session it is splicing in, so its projected child tool frames stamp
+   * this field too.
    */
   subagentId?: string;
   /** Canonical 32-char lowercase hex W3C trace ID, when recorded. */
@@ -241,6 +243,19 @@ const MAX_DETAILS_LENGTH = 4096;
  */
 export function detachString(value: string): string {
   return new TextDecoder('utf-8').decode(new TextEncoder().encode(value));
+}
+
+export const MAX_TOOL_NAME_LENGTH = 256;
+
+export function capToolName(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (value.length <= MAX_TOOL_NAME_LENGTH) return value;
+  const last = value.charCodeAt(MAX_TOOL_NAME_LENGTH - 1);
+  const end =
+    last >= 0xd800 && last <= 0xdbff
+      ? MAX_TOOL_NAME_LENGTH - 1
+      : MAX_TOOL_NAME_LENGTH;
+  return detachString(value.slice(0, end));
 }
 
 /**

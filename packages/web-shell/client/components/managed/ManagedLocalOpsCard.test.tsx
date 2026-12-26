@@ -208,8 +208,11 @@ describe('ManagedLocalOpsCard', () => {
       );
     });
 
-    // Only status should be fetched initially; logs are strictly on-demand.
-    expect(requestedPaths).toEqual(['/managed/local/ops/status']);
+    // Logs are strictly on-demand.
+    expect(requestedPaths).toEqual([
+      '/managed/local/ops/status',
+      '/managed/local/worker',
+    ]);
     expect(container.textContent).toContain('Local Managed runtime');
     expect(container.textContent).toContain('Ready (UP)');
     expect(container.textContent).toContain('ACCEPTING');
@@ -353,7 +356,12 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenNthCalledWith(
+      2,
+      '/managed/local/worker',
+      expect.anything(),
+    );
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -361,7 +369,11 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(
+      '/managed/local/ops/status',
+      expect.anything(),
+    );
   });
 
   it('discloses partial storage walks and bounded worker scans', async () => {
@@ -545,6 +557,50 @@ describe('ManagedLocalOpsCard', () => {
     );
   });
 
+  it('renders MySQL target instead of H2 database size when databaseEngine is mysql', async () => {
+    const mysqlStatus = makeStatus({
+      storage: {
+        status: 'ok',
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        dataDirectoryBytes: 2 * 1024 * 1024,
+        dataDirectoryBytesTruncated: false,
+        databaseBytes: null,
+        logsBytes: 512 * 1024,
+        backupsBytes: 0,
+        workspacesBytes: 0,
+        runtimeBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
+        diskFreeBytes: 42 * 1024 * 1024 * 1024,
+        diskTotalBytes: 100 * 1024 * 1024 * 1024,
+        diskUsedPercent: 58,
+      },
+    });
+    const request = vi.fn(
+      async () =>
+        new Response(JSON.stringify(mysqlStatus), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} />
+        </I18nProvider>,
+      );
+    });
+    expect(container.textContent).toContain('MySQL storage');
+    expect(container.textContent).toContain('Database');
+    expect(container.textContent).toContain(
+      'MySQL (mysql://127.0.0.1:3306/qwen_managed_agent)',
+    );
+    expect(container.textContent).not.toContain('H2 database');
+    expect(container.textContent).not.toContain('H2 storage');
+    expect(container.textContent).not.toContain('H2 backups');
+    expect(container.textContent).not.toContain('Last H2 backup');
+  });
+
   it('honors an externally supplied controller on both the injected-request and daemon paths', async () => {
     const externalStatus = makeStatus({
       dataDirectory: '/external/controller/managed-local',
@@ -576,7 +632,10 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(injected).not.toHaveBeenCalled();
+    expect(injected).toHaveBeenCalledExactlyOnceWith(
+      '/managed/local/worker',
+      expect.objectContaining({ method: 'GET' }),
+    );
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
       '/external/controller/managed-local',
@@ -589,7 +648,11 @@ describe('ManagedLocalOpsCard', () => {
 
     // Daemon path (embedded status dialog): the shared controller must also
     // suppress the internal daemon REST fetch.
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ paired: false, running: false, enabled: false }),
+      );
     await act(async () => {
       root.render(
         <I18nProvider language="en">
@@ -597,7 +660,13 @@ describe('ManagedLocalOpsCard', () => {
         </I18nProvider>,
       );
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toMatch(/\/managed\/local\/worker$/);
+    expect(new Headers(init?.headers).get('Authorization')).toBe(
+      'Bearer test-token',
+    );
+    expect(container.textContent).toContain('Pair this machine');
     expect(container.textContent).toContain('987654');
     expect(container.textContent).toContain(
       '/external/controller/managed-local',
@@ -658,7 +727,9 @@ describe('ManagedLocalOpsCard', () => {
           },
         },
       });
-      const request = vi.fn(async () => {
+      const request = vi.fn(async (path: string) => {
+        if (path === '/managed/local/worker')
+          return new Response(null, { status: 404 });
         fetchCalls += 1;
         return new Response(JSON.stringify(degradedPayload), {
           status: 200,
@@ -773,7 +844,9 @@ describe('ManagedLocalOpsCard', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
     let fetchCalls = 0;
-    const request = vi.fn(async () => {
+    const request = vi.fn(async (path: string) => {
+      if (path === '/managed/local/worker')
+        return new Response(null, { status: 404 });
       fetchCalls += 1;
       return new Response(JSON.stringify(makeStatus()), {
         status: 200,

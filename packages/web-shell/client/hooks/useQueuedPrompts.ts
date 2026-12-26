@@ -42,7 +42,9 @@ import { IMAGE_ONLY_PROMPT_TEXT } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
-import { removeInjectedFromQueue } from '../midTurnDedup';
+import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
+import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
+import { onceCallback, removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import type { getTranslator } from '../i18n';
@@ -96,6 +98,8 @@ interface UseQueuedPromptsArgs {
    * running turn; without it they stay queued for the next turn.
    */
   canInjectMidTurnMedia: boolean;
+  /** Whether `!`-prefixed prompts are shell commands on this daemon. */
+  shellCommandEnabled?: boolean;
   workspaceFileActions?: Pick<DaemonWorkspaceActions, 'readFileBytes' | 'stat'>;
   streamingState: DaemonStreamingState;
   sessionHasActivePrompt?: boolean;
@@ -109,6 +113,12 @@ interface UseQueuedPromptsArgs {
   editorRef: RefBox<EditorHandle | null>;
   reportError: (error: unknown, fallback: string) => void;
   t: ReturnType<typeof getTranslator>;
+  onRestorePromptLink?: (restore: {
+    promptLink: PromptLinkSubmissionMeta;
+    appliedText: string;
+    fillToken: string;
+    sessionId?: string;
+  }) => void;
 }
 
 class PromptDispatchBlockedError extends Error {}
@@ -282,6 +292,9 @@ function areQueuedPromptsEqual(
       prompt.isRemoving === other.isRemoving &&
       prompt.payloadCompleteness === other.payloadCompleteness &&
       prompt.submittedPrompt === other.submittedPrompt &&
+      prompt.promptLink?.promptLinkId === other.promptLink?.promptLinkId &&
+      prompt.promptLink?.promptLinkEdited ===
+        other.promptLink?.promptLinkEdited &&
       (prompt.images?.length ?? 0) === (other.images?.length ?? 0) &&
       (prompt.files?.length ?? 0) === (other.files?.length ?? 0) &&
       (prompt.extraBlocks?.length ?? 0) === (other.extraBlocks?.length ?? 0) &&
@@ -510,6 +523,7 @@ export interface UseQueuedPromptsResult {
     onAdmitted?: () => void,
     submittedPrompt?: string,
     extraBlocks?: readonly PromptContentBlock[],
+    promptLink?: PromptLinkSubmissionMeta,
   ) => boolean;
   removeQueuedPrompt: (id: number) => void;
   insertQueuedPrompt: (id: number) => Promise<void>;
@@ -534,6 +548,7 @@ export function useQueuedPrompts({
   canQueryMidTurn,
   canQueryPendingPrompts,
   canInjectMidTurnMedia,
+  shellCommandEnabled = true,
   workspaceFileActions,
   streamingState,
   sessionHasActivePrompt = false,
@@ -544,7 +559,10 @@ export function useQueuedPrompts({
   editorRef,
   reportError,
   t,
+  onRestorePromptLink,
 }: UseQueuedPromptsArgs): UseQueuedPromptsResult {
+  const onRestorePromptLinkRef = useRef(onRestorePromptLink);
+  onRestorePromptLinkRef.current = onRestorePromptLink;
   const canQueryPendingPromptsRef = useRef(canQueryPendingPrompts);
   canQueryPendingPromptsRef.current = canQueryPendingPrompts;
   const dispatchPolicyRef = useRef(getPromptDispatchError);
@@ -639,6 +657,21 @@ export function useQueuedPrompts({
   >(new Map());
   const appendedBeforeResponsePromptIdsRef = useRef<Set<string>>(new Set());
   const removedBeforeResponsePromptIdsRef = useRef<Set<string>>(new Set());
+  // Only native submissions learn their prompt ID from the reply. Mid-turn
+  // submissions already know it and can track a start on the callback itself.
+  const nativeAdmissionsRef = useRef({
+    pending: 0,
+    lifecycle: new Map<string, 'started' | 'removed'>(),
+  });
+  const midTurnAdmissionCallbacksRef = useRef(
+    new Map<string, { admit: () => void; started: boolean }>(),
+  );
+  const unconfirmedMidTurnIdsRef = useRef<string[]>([]);
+  const fireMidTurnAdmission = useCallback((messageId: string) => {
+    const entry = midTurnAdmissionCallbacksRef.current.get(messageId);
+    midTurnAdmissionCallbacksRef.current.delete(messageId);
+    entry?.admit();
+  }, []);
   const latestRawStreamingStateRef = useRef(streamingState);
   const latestSessionActiveRef = useRef(
     streamingState !== 'idle' || sessionHasActivePrompt,
@@ -1487,6 +1520,7 @@ export function useQueuedPrompts({
         const pending = pendingMidTurnAdmissionsRef.current.get(
           message.messageId,
         );
+        fireMidTurnAdmission(message.messageId);
         const images = pending?.prompt.images;
         if (images && images.length > 0) {
           salvagedImages.set(message.messageId, images);
@@ -1513,6 +1547,7 @@ export function useQueuedPrompts({
         // A failed pending-prompt refresh leaves no row for a later start
         // event to recover media from, so retain the hidden payload until the
         // server row is available.
+        fireMidTurnAdmission(messageId);
         if (applyPromoted) {
           pendingMidTurnAdmissionsRef.current.delete(messageId);
         }
@@ -1655,7 +1690,7 @@ export function useQueuedPrompts({
       }
       return waitingIds;
     },
-    [settleCompletionCallback],
+    [settleCompletionCallback, fireMidTurnAdmission],
   );
 
   const pruneMissingMidTurnRows = useCallback(
@@ -1776,11 +1811,19 @@ export function useQueuedPrompts({
         .map((prompt) => prompt.text)
         .filter(Boolean)
         .join('\n');
+      const linkPrompt = [...restorable]
+        .reverse()
+        .find((prompt) => prompt.promptLink && prompt.text);
+      const fillToken = linkPrompt ? createPromptLinkFillToken() : undefined;
       let textWasRestored = false;
       if (restoredText) {
         const nextText = mergeRestoredPromptText(currentText, restoredText);
         if (nextText !== currentText) {
-          editor.setText(nextText);
+          if (fillToken) {
+            editor.setText(nextText, { fillToken });
+          } else {
+            editor.setText(nextText);
+          }
           textWasRestored = true;
         }
       }
@@ -1809,6 +1852,16 @@ export function useQueuedPrompts({
       }
       for (const prompt of restorable) {
         restoredPromptIdsRef.current.add(prompt.id);
+      }
+      if (linkPrompt?.promptLink && fillToken) {
+        onRestorePromptLinkRef.current?.({
+          promptLink: linkPrompt.promptLink,
+          appliedText: linkPrompt.promptLink.promptLinkEdited
+            ? ''
+            : linkPrompt.text,
+          fillToken,
+          sessionId: linkPrompt.sessionId,
+        });
       }
       editor.focus();
       return true;
@@ -2067,7 +2120,11 @@ export function useQueuedPrompts({
       const pendingMidTurnPrompt =
         pendingMidTurnAdmissionsRef.current.get(promptId)?.prompt;
       pendingMidTurnAdmissionsRef.current.delete(promptId);
+      const native = nativeAdmissionsRef.current;
+      const midTurn = midTurnAdmissionCallbacksRef.current.get(promptId);
       if (event.type === 'pending_prompt_started') {
+        if (native.pending) native.lifecycle.set(promptId, 'started');
+        if (midTurn) midTurn.started = true;
         const shouldAppendLocalUserMessage =
           event.originatorClientId === undefined ||
           event.originatorClientId === clientId;
@@ -2260,6 +2317,11 @@ export function useQueuedPrompts({
         event.type === 'pending_prompt_completed' &&
         event.data.state === 'removed'
       ) {
+        if (native.pending && !native.lifecycle.has(promptId)) {
+          native.lifecycle.set(promptId, 'removed');
+        }
+        if (!midTurn?.started)
+          midTurnAdmissionCallbacksRef.current.delete(promptId);
         hideSettledServerPrompt(promptId);
         const callback = completionCallbacksRef.current.get(promptId);
         completionCallbacksRef.current.delete(promptId);
@@ -2301,6 +2363,7 @@ export function useQueuedPrompts({
    */
   const submitPendingPrompt = useCallback(
     (prompt: QueuedPrompt): Promise<void> => {
+      const runAdmitted = onceCallback(prompt.onAdmitted);
       const { id: localId, sessionId: targetSessionId } = prompt;
       const ownerToken = ownerTokenRef.current;
       const submitAbort = new AbortController();
@@ -2322,6 +2385,7 @@ export function useQueuedPrompts({
         return sessionActions
           .sendPrompt(prompt.text, {
             submittedPrompt: prompt.submittedPrompt,
+            ...(prompt.promptLink ?? {}),
             images: prompt.images,
             files: prompt.files,
             extraBlocks: prompt.extraBlocks,
@@ -2345,9 +2409,9 @@ export function useQueuedPrompts({
               admissionStarted = true;
             },
             onAdmitted: () => {
+              runAdmitted?.();
               if (!isCurrentOwnerTokenRef.current(ownerToken)) return;
               removeLocalRow();
-              prompt.onAdmitted?.();
             },
           })
           .then(() => {
@@ -2376,11 +2440,14 @@ export function useQueuedPrompts({
           });
       }
 
+      const native = nativeAdmissionsRef.current;
+      if (runAdmitted) native.pending++;
       return sessionActions
         .submitPrompt(prompt.text, {
           ...(prompt.submittedPrompt !== undefined
             ? { submittedPrompt: prompt.submittedPrompt }
             : {}),
+          ...(prompt.promptLink ?? {}),
           images: prompt.images,
           files: prompt.files,
           extraBlocks: prompt.extraBlocks,
@@ -2395,6 +2462,12 @@ export function useQueuedPrompts({
         .then(async (result) => {
           if (submitAbortControllersRef.current.get(localId) === submitAbort) {
             submitAbortControllersRef.current.delete(localId);
+          }
+          if (
+            !result.removedAfterAbort &&
+            native.lifecycle.get(result.promptId) !== 'removed'
+          ) {
+            runAdmitted?.();
           }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
@@ -2449,7 +2522,6 @@ export function useQueuedPrompts({
             appendLocalQueuedPrompt(prompt, result.promptId);
             localMessageAppended = true;
           }
-          prompt.onAdmitted?.();
           if (settledBeforeResponse) {
             const next = queuedPromptsRef.current.filter(
               (item) => item.id !== localId,
@@ -2963,6 +3035,16 @@ export function useQueuedPrompts({
           if (submitAbortControllersRef.current.get(localId) === submitAbort) {
             submitAbortControllersRef.current.delete(localId);
           }
+          const admittedPromptId =
+            typeof error === 'object' && error !== null
+              ? (error as { admittedPromptId?: unknown }).admittedPromptId
+              : undefined;
+          if (
+            typeof admittedPromptId === 'string' &&
+            native.lifecycle.get(admittedPromptId) !== 'removed'
+          ) {
+            runAdmitted?.();
+          }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
             latestSessionIdRef.current !== targetSessionId
@@ -3052,6 +3134,10 @@ export function useQueuedPrompts({
           }
         })
         .finally(() => {
+          if (runAdmitted) {
+            native.pending--;
+            if (!native.pending) native.lifecycle.clear();
+          }
           if (
             !refreshedInBody &&
             isCurrentOwnerTokenRef.current(ownerToken) &&
@@ -3163,7 +3249,9 @@ export function useQueuedPrompts({
       onAdmitted?: () => void,
       submittedPrompt?: string,
       extraBlocks?: readonly PromptContentBlock[],
+      promptLink?: PromptLinkSubmissionMeta,
     ) => {
+      const onAdmittedOnce = onceCallback(onAdmitted);
       const trimmed = text.trim();
       if (
         !trimmed &&
@@ -3207,7 +3295,7 @@ export function useQueuedPrompts({
         (fileList.length === 0 || canSendMidTurnFiles) &&
         annotated !== undefined &&
         (annotatedFileList.length === 0 || canSendMidTurnAnnotatedFiles) &&
-        !isCommandPrompt(trimmed);
+        !isCommandPrompt(trimmed, shellCommandEnabled);
       const midTurnMessageId =
         shouldInsertMidTurn && canQueryMidTurn
           ? `webui_${randomUUID()}`
@@ -3223,10 +3311,18 @@ export function useQueuedPrompts({
           isCurrentOwnerTokenRef.current(ownerToken) &&
           latestSessionIdRef.current === targetSessionId &&
           latestWorkspaceCwdRef.current === targetWorkspaceCwd;
+        if (onAdmittedOnce) {
+          midTurnAdmissionCallbacksRef.current.set(midTurnMessageId, {
+            admit: onAdmittedOnce,
+            started: false,
+          });
+        }
+        const midTurnAdmitted = () => fireMidTurnAdmission(midTurnMessageId);
         const pendingAdmission: QueuedPrompt = {
           id: nextQueuedPromptIdRef.current++,
           sessionId: targetSessionId,
           text: annotated?.displayText ?? trimmed,
+          ...(promptLink ? { promptLink } : {}),
           ...(imageList.length > 0 ? { images: [...imageList] } : {}),
           ...(fileList.length > 0 || annotatedFileList.length > 0
             ? { files: [...fileList, ...annotatedFileList] }
@@ -3235,6 +3331,7 @@ export function useQueuedPrompts({
           midTurnState: 'submitting',
           payloadCompleteness:
             annotatedFileList.length > 0 ? 'summary-only' : 'complete',
+          onAdmitted: midTurnAdmitted,
         };
         pendingMidTurnAdmissionsRef.current.set(midTurnMessageId, {
           prompt: pendingAdmission,
@@ -3404,6 +3501,7 @@ export function useQueuedPrompts({
                 ...(uploadedAttachmentReferences.length > 0
                   ? { content: uploadedAttachmentReferences }
                   : {}),
+                ...(promptLink ?? {}),
               },
             );
           })
@@ -3416,6 +3514,7 @@ export function useQueuedPrompts({
               await removeUploadedAttachments();
               completionCallbacksRef.current.delete(midTurnMessageId);
               pendingMidTurnAdmissionsRef.current.delete(midTurnMessageId);
+              midTurnAdmissionCallbacksRef.current.delete(midTurnMessageId);
               const next = queuedPromptsRef.current.filter(
                 (prompt) =>
                   prompt.midTurnMessageId !== midTurnMessageId &&
@@ -3451,7 +3550,7 @@ export function useQueuedPrompts({
                     ? { resubmittedAfterIdleRejection: true }
                     : {}),
                   onComplete,
-                  onAdmitted,
+                  onAdmitted: onAdmittedOnce,
                 };
                 const requeued = [...next, prompt];
                 queuedPromptsRef.current = requeued;
@@ -3471,8 +3570,8 @@ export function useQueuedPrompts({
               );
               return;
             }
+            midTurnAdmitted();
             if (targetIsCurrent()) {
-              onAdmitted?.();
               const alreadyHandled =
                 displayedServerPromptIdsRef.current.has(midTurnMessageId) ||
                 settledServerPromptIdsRef.current.has(midTurnMessageId);
@@ -3553,6 +3652,13 @@ export function useQueuedPrompts({
               return;
             }
             const snapshot = await reconcileMidTurnMessages(targetSessionId);
+            const confirmedAdmitted =
+              snapshot !== undefined &&
+              (snapshot.messages.some(
+                (message) => message.messageId === midTurnMessageId,
+              ) ||
+                snapshot.promotedMessageIds.includes(midTurnMessageId));
+            if (confirmedAdmitted) midTurnAdmitted();
             if (!targetIsCurrent()) {
               completionCallbacksRef.current.delete(midTurnMessageId);
               pendingMidTurnAdmissionsRef.current.delete(midTurnMessageId);
@@ -3584,12 +3690,23 @@ export function useQueuedPrompts({
             queuedPromptsRef.current = next;
             setQueuedPrompts(next);
             reportError(error, t('queue.queueFailed'));
+          })
+          .finally(() => {
+            const callbacks = midTurnAdmissionCallbacksRef.current;
+            if (!enqueueStarted) callbacks.delete(midTurnMessageId);
+            if (!callbacks.has(midTurnMessageId)) return;
+            // A lost reply can still be confirmed by a later snapshot or injection.
+            // Bound only this recovery history, never callbacks awaiting a reply.
+            const ids = unconfirmedMidTurnIdsRef.current;
+            ids.push(midTurnMessageId);
+            if (ids.length > 500) callbacks.delete(ids.shift()!);
           });
         return true;
       }
 
       const prompt: QueuedPrompt = {
         ...(submittedPrompt !== undefined ? { submittedPrompt } : {}),
+        ...(promptLink ? { promptLink } : {}),
         id: nextQueuedPromptIdRef.current++,
         sessionId: targetSessionId,
         text: trimmed,
@@ -3599,7 +3716,7 @@ export function useQueuedPrompts({
           extraBlocks && extraBlocks.length > 0 ? [...extraBlocks] : undefined,
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
-        onAdmitted,
+        onAdmitted: onAdmittedOnce,
         payloadCompleteness: 'complete',
         ...(holdQueuedPromptsLocallyRef.current
           ? {}
@@ -3640,8 +3757,10 @@ export function useQueuedPrompts({
       void sessionActions
         .enqueueMidTurnMessage(trimmed, {
           signal: abort.signal,
+          ...(promptLink ?? {}),
         })
         .then((result) => {
+          if (result.accepted) prompt.onAdmitted?.();
           if (!isCurrentOwnerTokenRef.current(ownerToken)) return;
           const current = queuedPromptsRef.current;
           const index = current.findIndex((item) => item.id === prompt.id);
@@ -3685,7 +3804,9 @@ export function useQueuedPrompts({
     [
       canInjectMidTurnMedia,
       canQueryMidTurn,
+      shellCommandEnabled,
       fallbackToPendingPrompt,
+      fireMidTurnAdmission,
       reconcileMidTurnMessages,
       releaseChainedPrompt,
       reportError,
@@ -3708,6 +3829,7 @@ export function useQueuedPrompts({
     if (sessionBatches.length === 0) return;
     for (const batch of sessionBatches) {
       for (const messageId of batch.messageIds ?? []) {
+        fireMidTurnAdmission(messageId);
         pendingMidTurnAdmissionsRef.current.delete(messageId);
         const callback = completionCallbacksRef.current.get(messageId);
         completionCallbacksRef.current.delete(messageId);
@@ -3740,6 +3862,7 @@ export function useQueuedPrompts({
     clientId,
     canQueryMidTurn,
     consumeMidTurnInjected,
+    fireMidTurnAdmission,
     reconcileMidTurnMessages,
   ]);
 
@@ -4206,7 +4329,7 @@ export function useQueuedPrompts({
         prompt.isRemoving ||
         prompt.isInserting ||
         eventCannotReproducePayload(prompt) ||
-        isCommandPrompt(prompt.text)
+        isCommandPrompt(prompt.text, shellCommandEnabled)
       ) {
         return;
       }
@@ -4330,6 +4453,7 @@ export function useQueuedPrompts({
       try {
         result = await sessionActions.enqueueMidTurnMessage(prompt.text, {
           ...(messageId ? { messageId } : {}),
+          ...(prompt.promptLink ?? {}),
         });
       } catch (error) {
         if (!isCurrentInsertion()) return;
@@ -4475,6 +4599,7 @@ export function useQueuedPrompts({
     [
       canMutateMidTurn,
       canQueryMidTurn,
+      shellCommandEnabled,
       reconcileMidTurnMessages,
       reportError,
       sessionActions,

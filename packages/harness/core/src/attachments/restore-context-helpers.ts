@@ -23,6 +23,7 @@ interface FileReadAttachmentData {
   truncated?: unknown;
   isPartialView?: unknown;
   contentNotInModelContext?: unknown;
+  autoInjectedPluginRule?: unknown;
 }
 
 export function attachmentReadMetadata(attachment: FileReadAttachmentData) {
@@ -42,6 +43,9 @@ export function attachmentReadMetadata(attachment: FileReadAttachmentData) {
       isReadReference ||
       attachment.type === 'edited_text_file' ||
       attachment['contentNotInModelContext'] === true,
+    ...(attachment.autoInjectedPluginRule === true
+      ? { autoInjectedPluginRule: true as const }
+      : {}),
   };
 }
 

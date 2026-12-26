@@ -4,6 +4,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import type { ContextUsageV2Detail, ContextUsageV2Response } from '../../services/contextUsage/contextUsageV2Projection.js';
 
 /**
  * 运行在 daemon 进程内的 SDK 会话实现。
@@ -30,6 +31,7 @@ import {
   type ResumeTranscriptResult,
   CompressionPipeline,
   DefaultHookCoordinator,
+  ExecutionLifecycleService,
   FileHistoryManager,
   GoalStatus,
   NoopHookCoordinator,
@@ -41,10 +43,12 @@ import {
   DEFAULT_BACKGROUND_WIND_DOWN_POLICY,
   drainAutoDream,
   drainSubagentSdkEvents,
+  onQueuedSubagentSdkEvent,
   getSessionTranscriptPath,
   getVersion,
   isSDKMode,
   isHeadlessMode,
+  isForwardSubagentTextEnvEnabled,
   migrateLegacyWorktreeTranscript,
   parseModelPromptPatches,
   parseReasoningEffortLevel,
@@ -56,6 +60,7 @@ import {
   getStartupMilestone,
   markStartupMilestone,
   runLogger,
+  reconcileAgentTaskRecords,
   selectSessionResumePoint,
   sessionLogger,
   SessionEndReason,
@@ -88,7 +93,7 @@ import {
 } from './query/sessionQueryRunner.js';
 import {
   drainBackgroundSubagentEvents,
-  isBackgroundAgentTask,
+  isStreamedBackgroundTask,
 } from './query/backgroundSubagentEvents.js';
 import type { CliArgs } from '../../config/config.js';
 import { loadCliConfig } from '../../config/config.js';
@@ -126,12 +131,15 @@ import type {
   ThreadInitializeDeclarationProducts,
   ThreadInterruptResult,
   ThreadAddDirectoriesResult,
+  ThreadDirectoriesOptions,
+  ThreadRemoveDirectoriesResult,
   ThreadAppliedFlagSettings,
   ThreadReloadSkillsResult,
   ThreadSkillsDialog,
   ThreadGoalResult,
   ThreadPlanModeResult,
   ThreadProxyResult,
+  ThreadLanguageResult,
   ThreadSessionTitleResult,
   ThreadSideQuestionResult,
   ThreadTaskResult,
@@ -166,7 +174,6 @@ import { registerHostAgents } from './host/sessionHostAgents.js';
 import {
   drainBackgroundWorkBeforeClose,
   isPrintBackgroundTask,
-  PrintBackgroundStopError,
   type PrintBackgroundResult,
   waitForPrintBackgroundTasks,
 } from './turn/backgroundWindDown.js';
@@ -302,6 +309,8 @@ export interface ThreadSessionParams {
   readonly modelProviderFactory?: NonNullable<
     ConfigParameters['modelProviderFactory']
   >;
+  /** 会话级模型目录分组（例如 `'quest'`）；缺省沿用进程级默认分组。 */
+  readonly modelScene?: string;
   /**
    * 进程级 transport 注册表；构造会话级 ModelProviderManager 时按协议取 transport。
    */
@@ -310,6 +319,8 @@ export interface ThreadSessionParams {
   readonly customProviderManager?: CustomProviderManager;
   /** 借用 framework 的进程级 query 事件运行时；缺省时 runner 自建。 */
   readonly queryEventRuntime?: import('@qwen-code/core').QueryEventRuntime;
+  /** open 阶段的外部取消信号（如 open_session 超时或客户端取消）；仅作用域装配期。 */
+  readonly openSignal?: AbortSignal;
 }
 
 /**
@@ -340,6 +351,7 @@ interface PendingRunnerDeclarations {
   };
   sdkMemoryPrompt?: ThreadMemoryPromptUpdate;
   includePartialMessages?: boolean;
+  forwardSubagentText?: boolean;
   modelRequestPatches?: ReturnType<typeof parseModelPromptPatches>;
 }
 
@@ -385,6 +397,8 @@ export class ThreadSession implements ThreadSessionInternals {
   private readonly resumeAbort = new AbortController();
   /** 本次 opening 的恢复失败事实，后续控制 / hook / turn 不再扫描。 */
   private openingFailure: Error | undefined;
+  /** 非 fork resume 触发的后台子 Agent 落盘状态协调单飞任务（不阻塞 open）。 */
+  private subagentTaskReconcilePromise: Promise<void> | undefined;
   private readonly params: ThreadSessionParams;
   /**
    * 会话状态广播面：`available_models_update` / `commands_changed` / `status` /
@@ -436,7 +450,7 @@ export class ThreadSession implements ThreadSessionInternals {
   private ownsTaskRegistry = false;
   private cleanupTaskRegistryBridge: (() => void) | undefined;
   private cleanupBackgroundSubagentTaskListener: (() => void) | undefined;
-  private backgroundSubagentPump: ReturnType<typeof setInterval> | undefined;
+  private unsubscribeBackgroundEvents?: () => void;
   private readonly backgroundSubagentTaskIds = new Set<string>();
   private readonly backgroundSubagentToolUseIds = new Set<string>();
   /** `side_question` 的按 request_id 取消控制器；同 id 并发要拒绝。 */
@@ -452,6 +466,7 @@ export class ThreadSession implements ThreadSessionInternals {
   /** initialize 显式模型优先于 Writer 接管后的历史配置恢复。 */
   private hasInitializeRuntimeOverride = false;
   private promptSuggestionsEnabled = false;
+  private promptSuggestionAppend?: string;
   /** SDK 是否把 plan mode 与 permission mode 当作独立控制面，决定 init 帧的视图。 */
   private independentPlanModeControls = false;
   /** initialize 声明的两个装配开关；回调按调用时的值门禁，不在装配时快照。 */
@@ -595,7 +610,15 @@ export class ThreadSession implements ThreadSessionInternals {
    * open 失败处理、不留表项。
    */
   static async create(params: ThreadSessionParams): Promise<ThreadSession> {
+    params.openSignal?.throwIfAborted();
     const session = new ThreadSession(params);
+    const onOpenAbort = () => {
+      session.resumeAbort.abort(params.openSignal?.reason);
+    };
+    params.openSignal?.addEventListener('abort', onOpenAbort, { once: true });
+    if (params.openSignal?.aborted) {
+      onOpenAbort();
+    }
     try {
       if (params.resumeTranscriptPath !== undefined && !params.forked) {
         session.resumeAttempt ??= await beginResumeRead({
@@ -605,6 +628,7 @@ export class ThreadSession implements ThreadSessionInternals {
       const attempt = session.resumeAttempt;
       if (attempt) await attempt.run(() => session.start());
       else await session.start();
+      params.openSignal?.throwIfAborted();
       attempt?.check();
       // open 完成即归还进程级读取名额：会话可能空闲很久，租约只覆盖
       // 真正的读取/装配；runner 懒建到首个 prompt 时再按候选重建 attempt。
@@ -624,6 +648,8 @@ export class ThreadSession implements ThreadSessionInternals {
         session.finishResumeRead();
       }
       throw error;
+    } finally {
+      params.openSignal?.removeEventListener('abort', onOpenAbort);
     }
   }
 
@@ -689,6 +715,7 @@ export class ThreadSession implements ThreadSessionInternals {
           mcpManager: this.params.mcpManager,
           builtinPlugins: this.params.builtinPlugins,
           modelProviderFactory: this.params.modelProviderFactory,
+          modelScene: this.params.modelScene,
           permissionManager: this.params.permissionManager,
 
           modelTransportManager: this.params.modelTransportManager,
@@ -746,6 +773,7 @@ export class ThreadSession implements ThreadSessionInternals {
         'MCP 连接与技能发现异步踢出、不在本阶段等待',
       () => config.initialize(),
     );
+    this.params.openSignal?.throwIfAborted();
 
     // resume / fork 的恢复事实：源会话的模型、推理档位与工作目录。
     // 必须在 initialize 之后（目录与权限上下文此时才存在）、首轮之前——恢复晚于
@@ -759,6 +787,7 @@ export class ThreadSession implements ThreadSessionInternals {
         this.applyResumeWorkspaceDirectories(config);
       },
     );
+    this.params.openSignal?.throwIfAborted();
 
     // Config 初始化后的启动生命周期：接线 auto-mode 判定器并预热 shell/git，
     // 否则 auto 模式会退回人工审批、首轮请求承担采集成本。
@@ -767,6 +796,7 @@ export class ThreadSession implements ThreadSessionInternals {
       'runAfterConfigInitializedStartup：initializeAutoModeClassifier + shell/git 预热 + 会话配置快照',
       () => runAfterConfigInitializedStartup(config),
     );
+    this.params.openSignal?.throwIfAborted();
 
     // fork 的标准 session 创建收尾：把源会话的计划文件复制到本会话。入口（SDK / 未来的
     // ACP / headless）不再各自做这一步；失败不阻断装配，与 headless / TUI 的既有语义一致。
@@ -841,6 +871,7 @@ export class ThreadSession implements ThreadSessionInternals {
         this.commands.attach();
       },
     );
+    this.scheduleResumeSubagentTaskReconcile(config);
     const sourceSessionId =
       (this.resumeSnapshot ?? this.pendingForkResumeData)?.sourceSessionId ??
       this.params.cliArgs.resume;
@@ -851,6 +882,39 @@ export class ThreadSession implements ThreadSessionInternals {
       fork: this.params.forked === true,
       ...(sourceSessionId === undefined ? {} : { sourceSessionId }),
     });
+  }
+
+  /**
+   * 非 fork resume 恢复时异步协调历史遗留的 `subagents/task-*.json`：
+   * 上一次进程异常退出后残留的 `running` 记录会按当前进程活跃归属收敛为 `interrupted`。
+   * 该任务异步单飞执行，不阻塞 `open` 回包与首轮推理；失败仅记录告警。
+   */
+  private scheduleResumeSubagentTaskReconcile(config: Config): void {
+    const resumeTranscriptPath =
+      this.resumeSnapshot?.sessionPath ?? this.params.resumeTranscriptPath;
+    if (
+      resumeTranscriptPath === undefined ||
+      this.params.forked === true ||
+      !config.getSessionPersistence() ||
+      this.subagentTaskReconcilePromise
+    ) {
+      return;
+    }
+    const sessionId = config.getSessionId();
+    this.subagentTaskReconcilePromise = reconcileAgentTaskRecords(
+      { sessionTranscriptPath: resumeTranscriptPath },
+      sessionId,
+    )
+      .then(() => undefined)
+      .catch((error: unknown) => {
+        runLogger.warn(
+          '[thread-session] resume subagent task reconciliation failed',
+          {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      });
   }
 
   /**
@@ -961,6 +1025,9 @@ export class ThreadSession implements ThreadSessionInternals {
       // 作用域限本会话：绝不能调 ExecutionLifecycleService.terminateAll()——那是
       // 进程级 static（executionLifecycleService.ts:258），会杀掉所有会话的后台任务。
       await cleanup(() => this.config?.disposeToolExecution());
+      await cleanup(() =>
+        ExecutionLifecycleService.terminateSession(this.sessionId),
+      );
       await cleanup(() => this.cleanupTaskRegistryBridge?.());
       this.cleanupTaskRegistryBridge = undefined;
       if (this.ownsTaskRegistry && this.config) {
@@ -993,6 +1060,14 @@ export class ThreadSession implements ThreadSessionInternals {
       await cleanup(() => this.runner?.dispose());
       this.runner = null;
       this.runnerPromise = null;
+      // The runtime is shared across reopened generations of the same session.
+      // Release only this Config's queries; the successor may already be running.
+      await cleanup(() =>
+        this.config?.queryEventRuntime?.store.deleteSession?.(
+          this.sessionId,
+          this.config,
+        ),
+      );
       await cleanup(() => this.transcriptWriter?.close());
       this.transcriptWriter = undefined;
       await cleanup(() => this.config?.dispose());
@@ -1222,6 +1297,7 @@ export class ThreadSession implements ThreadSessionInternals {
           promptId,
           userMessage: {
             uuid: userMessageUuid,
+            ...(msg.source_uuid ? { source_uuid: msg.source_uuid } : {}),
             ...(requestSetId ? { requestSetId } : {}),
           },
           // fork 会话每轮带 sourceSessionId（调用级元数据，随请求进入计费/归因）；
@@ -1233,6 +1309,7 @@ export class ThreadSession implements ThreadSessionInternals {
           // artifact 快照的唯一观察点；缺了它本轮产出不会进入 artifacts_update。
           onRawQueryEvent: (event) => this.broadcast?.observeQueryEvent(event),
           promptSuggestions: this.promptSuggestionsEnabled,
+          promptSuggestionAppend: this.promptSuggestionAppend,
           shouldQuery: msg.shouldQuery,
           // 用户随本轮输入选中的 Skill。
           selectedSkills: msg.selected_skills,
@@ -1431,7 +1508,7 @@ export class ThreadSession implements ThreadSessionInternals {
   /**
    * 把暂存的 runner 面声明写进执行内核；runner 未建时 no-op（等 buildQueryRunner 回放）。
    * 应用顺序与 applyInitializeDeclarations 一致：提示词来源 → memory 提示词 →
-   * includePartialMessages → modelRequestPatches。
+   * includePartialMessages → forwardSubagentText → modelRequestPatches。
    */
   private applyRunnerDeclarationsToRunner(): void {
     const runner = this.runner;
@@ -1445,6 +1522,9 @@ export class ThreadSession implements ThreadSessionInternals {
     }
     if (pending.includePartialMessages !== undefined) {
       runner.setIncludePartialMessages(pending.includePartialMessages);
+    }
+    if (pending.forwardSubagentText !== undefined) {
+      runner.setForwardSubagentText(pending.forwardSubagentText);
     }
     if (pending.modelRequestPatches !== undefined) {
       runner.setModelRequestPatches(pending.modelRequestPatches);
@@ -1879,6 +1959,11 @@ export class ThreadSession implements ThreadSessionInternals {
         recordSnapshot: async (entry) => {
           await transcriptWriter?.recordFileHistorySnapshot(entry);
         },
+        ...(transcriptWriter &&
+          config.isDeleteToolEnabled() && {
+            recordSnapshotDurably: (entry) =>
+              transcriptWriter.recordFileHistorySnapshot(entry, true),
+          }),
       }),
     );
 
@@ -1940,6 +2025,11 @@ export class ThreadSession implements ThreadSessionInternals {
       emitReferenceContent: cliArgs.emitReferenceContent === true,
       includePartialMessages:
         isStreamJson && cliArgs.includePartialMessages === true,
+      // 初值只看 CLI flag 与环境变量；initialize 声明由随后的回放覆盖，优先级最高。
+      forwardSubagentText:
+        isStreamJson &&
+        (cliArgs.forwardSubagentText === true ||
+          isForwardSubagentTextEnvEnabled()),
       config,
       onSlashCommand: createSessionSlashHandler(config, settings),
       onBridgeSlashCommand: (input) => this.bridgeDecider().decide(input),
@@ -1964,11 +2054,10 @@ export class ThreadSession implements ThreadSessionInternals {
             mcpClientManager: {
               getConnectedServerInstructions: () =>
                 mcpManager.getConnectedServerInstructions(),
-              getLazyMcpServerSnapshot: () =>
-                mcpManager.getLazyMcpServerSnapshot(),
-              getDeclaredMcpToolNames: () =>
-                mcpManager.getDeclaredMcpToolNames(),
-              peekLazyMode: () => mcpManager.peekLazyMode(),
+              getLazyMcpServerSnapshot: (scopeId?: string) =>
+                mcpManager.getLazyMcpServerSnapshot(scopeId),
+              getDeclaredMcpToolNames: (scopeId?: string) =>
+                mcpManager.getDeclaredMcpToolNames(scopeId),
             },
           }),
           ...(memoryContextManager && { memoryContextManager }),
@@ -2103,13 +2192,13 @@ export class ThreadSession implements ThreadSessionInternals {
       _taskId: string,
       task: { type: string; isBackgrounded?: boolean },
     ) => {
-      if (isBackgroundAgentTask(task)) this.startBackgroundSubagentPump();
+      if (isStreamedBackgroundTask(task)) this.startBackgroundSubagentPump();
     };
     const onTaskRegistered = (task: {
       type: string;
       isBackgrounded?: boolean;
     }) => {
-      if (isBackgroundAgentTask(task)) this.startBackgroundSubagentPump();
+      if (isStreamedBackgroundTask(task)) this.startBackgroundSubagentPump();
     };
     registry.on('task_registered', onTaskRegistered);
     registry.on('task_updated', onTaskChanged);
@@ -2117,7 +2206,7 @@ export class ThreadSession implements ThreadSessionInternals {
       registry.off('task_registered', onTaskRegistered);
       registry.off('task_updated', onTaskChanged);
     };
-    if (registry.all().some(isBackgroundAgentTask)) {
+    if (registry.all().some(isStreamedBackgroundTask)) {
       this.startBackgroundSubagentPump();
     }
   }
@@ -2153,19 +2242,28 @@ export class ThreadSession implements ThreadSessionInternals {
    * 中仍在册的后台任务身份继续转发 progress 与正文增量。
    */
   private startBackgroundSubagentPump(): void {
-    if (this.backgroundSubagentPump !== undefined) return;
-    const timer = setInterval(
-      () => this.pumpBackgroundSubagentEvents(),
-      BACKGROUND_SUBAGENT_EVENT_PUMP_INTERVAL_MS,
+    if (this.unsubscribeBackgroundEvents) return;
+    let pending = false;
+    const schedule = () => {
+      if (pending) return;
+      pending = true;
+      queueMicrotask(() => {
+        pending = false;
+        if (this.unsubscribeBackgroundEvents) {
+          this.pumpBackgroundSubagentEvents();
+        }
+      });
+    };
+    this.unsubscribeBackgroundEvents = onQueuedSubagentSdkEvent(
+      this.sessionId,
+      schedule,
     );
-    timer.unref?.();
-    this.backgroundSubagentPump = timer;
+    schedule();
   }
 
   private stopBackgroundSubagentPump(): void {
-    if (this.backgroundSubagentPump === undefined) return;
-    clearInterval(this.backgroundSubagentPump);
-    this.backgroundSubagentPump = undefined;
+    this.unsubscribeBackgroundEvents?.();
+    this.unsubscribeBackgroundEvents = undefined;
     this.backgroundSubagentTaskIds.clear();
     this.backgroundSubagentToolUseIds.clear();
   }
@@ -2181,17 +2279,19 @@ export class ThreadSession implements ThreadSessionInternals {
         this.stopBackgroundSubagentPump();
         return;
       }
-      let hasBackgroundAgent = false;
+      let hasStreamedTask = false;
       for (const task of registry.all()) {
-        if (!isBackgroundAgentTask(task)) continue;
-        hasBackgroundAgent = true;
+        if (!isStreamedBackgroundTask(task)) continue;
+        hasStreamedTask = true;
         this.backgroundSubagentTaskIds.add(task.id);
-        this.backgroundSubagentTaskIds.add(task.taskId);
+        if ('taskId' in task && task.taskId) {
+          this.backgroundSubagentTaskIds.add(task.taskId);
+        }
         if (task.publicId) this.backgroundSubagentTaskIds.add(task.publicId);
         if (task.toolUseId)
           this.backgroundSubagentToolUseIds.add(task.toolUseId);
       }
-      if (!hasBackgroundAgent) {
+      if (!hasStreamedTask) {
         this.stopBackgroundSubagentPump();
         return;
       }
@@ -2308,15 +2408,21 @@ export class ThreadSession implements ThreadSessionInternals {
 
   async waitForPrintTasks(): Promise<void> {
     this.config?.bindGoalCheckinRuntime(undefined);
-    if (!this.taskRegistryRef?.all().some(isPrintBackgroundTask)) return;
+    const registry = this.taskRegistryRef;
+    const hasPrintTasks = Boolean(registry?.all().some(isPrintBackgroundTask));
+    if (!hasPrintTasks && !this.commands.hasPendingCommands()) return;
+    this.runner?.enableBackgroundAgentWakes?.();
     const policy =
       this.params.backgroundWindDownPolicy ?? DEFAULT_BACKGROUND_WIND_DOWN_POLICY;
     const result = await waitForPrintBackgroundTasks(
       {
         sessionId: this.sessionId,
-        taskRegistry: this.taskRegistryRef,
+        taskRegistry: registry ?? new TaskRegistry(),
         notifyStopped: this.notifyStopped,
         signal: this.resumeAbort.signal,
+        getTurnActivitySeq: () => this.commands.getTurnActivitySeq(),
+        isWakeupSuppressed: () =>
+          this.commands.isTaskNotificationWakeupSuppressed(),
       },
       policy.waitCeilingMs,
       () => this.commands.hasPendingCommands(),
@@ -2325,7 +2431,13 @@ export class ThreadSession implements ThreadSessionInternals {
     this.printBackgroundResult = result;
     const failures = [...result.values()].filter((message) => message !== null);
     if (failures.length) {
-      throw new PrintBackgroundStopError(`Failed to finish background work: ${failures.join(', ')}`);
+      runLogger.warn(
+        '[thread-session] Background work finished with warnings during print wind-down.',
+        {
+          sessionId: this.sessionId,
+          warnings: failures,
+        },
+      );
     }
   }
 
@@ -2342,17 +2454,29 @@ export class ThreadSession implements ThreadSessionInternals {
   /** 退出前：排干主线续跑、等待并强收后台任务，逐个上报停止事实。 */
   private async drainBackgroundWork(): Promise<void> {
     const taskRegistry = this.taskRegistryRef;
-    if (!taskRegistry) return;
-    await drainBackgroundWorkBeforeClose({
-      sessionId: this.sessionId,
-      taskRegistry,
-      notifyStopped: this.notifyStopped,
-      signal: this.sessionAbort.signal,
-      policy: this.params.backgroundWindDownPolicy ?? DEFAULT_BACKGROUND_WIND_DOWN_POLICY,
-      printResult: this.printBackgroundResult,
-      hasQueuedContinuation: () => this.commands.hasOwnContinuation(),
-      drainContinuations: () => this.commands.drainContinuations(),
-    });
+    if (!taskRegistry) {
+      this.runner?.disableBackgroundAgentWakes?.();
+      return;
+    }
+    this.runner?.enableBackgroundAgentWakes?.();
+    try {
+      await drainBackgroundWorkBeforeClose({
+        sessionId: this.sessionId,
+        taskRegistry,
+        notifyStopped: this.notifyStopped,
+        signal: this.sessionAbort.signal,
+        policy:
+          this.params.backgroundWindDownPolicy ??
+          DEFAULT_BACKGROUND_WIND_DOWN_POLICY,
+        printResult: this.printBackgroundResult,
+        hasQueuedContinuation: () => this.commands.hasOwnContinuation(),
+        drainContinuations: () => this.commands.drainContinuations(),
+        isWakeupSuppressed: () =>
+          this.commands.isTaskNotificationWakeupSuppressed(),
+      });
+    } finally {
+      this.runner?.disableBackgroundAgentWakes?.();
+    }
   }
 
   // ===========================================================================
@@ -2497,7 +2621,7 @@ export class ThreadSession implements ThreadSessionInternals {
 
     // ── 模型 / 推理参数 ──
     if (isStringProp(declarations, 'model')) {
-      config.setModel(declarations['model'], true);
+      await config.setModel(declarations['model'], true);
       this.hasInitializeRuntimeOverride = true;
     }
     // wire 上推理参数有 camel/蛇形两种拼写；宿主胶水已合并进中立字段。
@@ -2526,6 +2650,10 @@ export class ThreadSession implements ThreadSessionInternals {
     if (isBooleanProp(declarations, 'includePartialMessages')) {
       this.pendingRunnerDeclarations.includePartialMessages =
         declarations['includePartialMessages'];
+    }
+    if (isBooleanProp(declarations, 'forwardSubagentText')) {
+      this.pendingRunnerDeclarations.forwardSubagentText =
+        declarations['forwardSubagentText'];
     }
     if (declarations.modelRequestPatches !== undefined) {
       // 声明期就解析：非法 patch 在 initialize 回错，与旧的立即解析同语义，不推迟到首轮。
@@ -2717,6 +2845,17 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.commands.cancelQueuedMessage(commandUuid);
   }
 
+  updateQueuedMessage(
+    queueId: string,
+    nextContent: ThreadUserMessage['message']['content'],
+  ): { updated: boolean } {
+    return this.commands.updateQueuedMessage(queueId, nextContent);
+  }
+
+  cancelQueuedMessageByQueueId(queueId: string): { cancelled: boolean } {
+    return this.commands.cancelQueuedMessageByQueueId(queueId);
+  }
+
   /** 当前排队中的命令 uuid。`interrupt` 与 `rewind` 的空闲门禁要用。 */
   queuedCommandUuids(): readonly string[] {
     return this.commands.queuedUuids();
@@ -2868,8 +3007,17 @@ export class ThreadSession implements ThreadSessionInternals {
   addDirectories(
     ctx: ThreadCallContext,
     directories: readonly string[],
+    options?: ThreadDirectoriesOptions,
   ): Promise<ThreadAddDirectoriesResult> {
-    return contextHandlers.addDirectories(this, ctx, directories);
+    return contextHandlers.addDirectories(this, ctx, directories, options);
+  }
+
+  removeDirectories(
+    ctx: ThreadCallContext,
+    directories: readonly string[],
+    options?: ThreadDirectoriesOptions,
+  ): Promise<ThreadRemoveDirectoriesResult> {
+    return contextHandlers.removeDirectories(this, ctx, directories, options);
   }
 
   seedReadState(
@@ -2891,6 +3039,19 @@ export class ThreadSession implements ThreadSessionInternals {
     request: { userMessageId: string; dryRun?: boolean },
   ): Promise<ThreadRewindResult> {
     return contextHandlers.rewindFiles(this, ctx, request);
+  }
+
+  runFileRewindWhenIdle<T>(
+    operation: () => Promise<T>,
+  ): Promise<T | undefined> {
+    return this.commands.runWhenIdle(operation);
+  }
+
+  getContextUsageV2(
+    ctx: ThreadCallContext,
+    detail: ContextUsageV2Detail = 'full',
+  ): Promise<ContextUsageV2Response> {
+    return contextHandlers.getContextUsageV2(this, ctx, detail);
   }
 
   getContextUsage(ctx: ThreadCallContext): Promise<Record<string, unknown>> {
@@ -2935,6 +3096,21 @@ export class ThreadSession implements ThreadSessionInternals {
   /** daemon 级代理继承：只更新本会话 Config，进程级 runtime 由宿主统一重建。 */
   applyDaemonProxy(proxy: string | undefined): void {
     this.requireConfig().setProxy(proxy);
+  }
+
+  setLanguage(
+    ctx: ThreadCallContext,
+    language: string | null | undefined,
+  ): Promise<ThreadLanguageResult> {
+    return configurationHandlers.setLanguage(this, ctx, language);
+  }
+
+  /**
+   * For syncing all sessions: updates this session's in-memory language without
+   * a call context.
+   */
+  applyLanguage(language: string | null | undefined): ThreadLanguageResult {
+    return configurationHandlers.applyLanguage(this, language);
   }
 
   // ── taskHandlers ──
@@ -3071,8 +3247,9 @@ export class ThreadSession implements ThreadSessionInternals {
     return this.promptSuggestionsEnabled;
   }
 
-  setPromptSuggestionsEnabled(value: boolean): void {
+  setPromptSuggestionsEnabled(value: boolean, append?: string): void {
     this.promptSuggestionsEnabled = value;
+    this.promptSuggestionAppend = append;
     if (!value && getPromptSuggestionFeatureConfig().forkEnabled) {
       this.runner?.cancelPromptSuggestion();
     }
@@ -3089,6 +3266,15 @@ export class ThreadSession implements ThreadSessionInternals {
   /** 请求结束会话。等价于宿主调 `close()`，但由会话内部触发。 */
   endSession(): void {
     void this.close();
+  }
+
+  async recordWorkspaceDirectories(
+    directories: readonly string[],
+  ): Promise<boolean> {
+    await this.getQueryRunner();
+    if (!this.transcriptWriter) return false;
+    await this.transcriptWriter.recordWorkspaceDirectories(directories);
+    return true;
   }
 
   /** 推理面就绪（绑 auth → 等目录可信 → 对齐模型），见 inferenceReadiness.ts。 */
@@ -3146,9 +3332,6 @@ function isBooleanProp<K extends string>(
 
 /** catalog-ready initialize 的最短超时声明。 */
 const SDK_CATALOG_READY_INITIALIZE_MIN_TIMEOUT_MS = 120_000;
-
-/** 后台子 Agent 事件泵的轮询间隔；与宿主 live projection 的轮询同量级。 */
-const BACKGROUND_SUBAGENT_EVENT_PUMP_INTERVAL_MS = 250;
 
 /**
  * `supportsCatalogReadyInitialize`：显式能力位，或宿主给出足够长的

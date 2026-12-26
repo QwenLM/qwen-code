@@ -12,9 +12,9 @@
   display: none;
 }
 
-.root:has(> [data-web-shell-composer-compression][data-compact='true']):not(
-    :has(> :global([data-web-shell-queued-prompts]))
-  ):not(:has(> [data-web-shell-goal-status])) {
+.root:not([data-has-queued='true']):not([data-has-goal='true']):has(
+    > [data-web-shell-composer-compression][data-compact='true']
+  ) {
   width: 100%;
   margin: 0 0 4px;
   border: 0;
@@ -23,7 +23,7 @@
   overflow: visible;
 }
 
-.root:has(> :global([data-web-shell-queued-prompts])) {
+.root[data-has-queued='true'] {
   width: calc(100% - 24px);
   margin-bottom: -1px;
 }

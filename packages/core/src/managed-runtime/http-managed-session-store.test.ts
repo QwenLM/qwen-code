@@ -83,15 +83,18 @@ vi.mock('./managed-session-records.js', async (importOriginal) => {
 
 // The Stage H golden case needs the IDs a writer draws to repeat.
 const ids = vi.hoisted(() => ({ fixed: false, next: 0 }));
+const fixedId = () =>
+  `00000000-0000-4000-8000-${String(++ids.next).padStart(12, '0')}`;
 vi.mock('node:crypto', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:crypto')>();
   return {
     ...actual,
-    randomUUID: () =>
-      ids.fixed
-        ? `00000000-0000-4000-8000-${String(++ids.next).padStart(12, '0')}`
-        : actual.randomUUID(),
+    randomUUID: () => (ids.fixed ? fixedId() : actual.randomUUID()),
   };
+});
+vi.mock('uuid', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('uuid')>();
+  return { ...actual, v7: () => (ids.fixed ? fixedId() : actual.v7()) };
 });
 
 const SESSION_KEY: ManagedSessionKey = {
@@ -917,6 +920,8 @@ describe('HTTP Managed Session store', () => {
         'managed-agent-instructions',
         instructionsBytes,
       );
+      // UUIDv7: time-ordered ids keep the server's resource-id index local.
+      expect(instructionsRef.resourceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7/);
       const skillsRef = await stores.resourceStore.publish(
         'managed-agent-skills',
         skillsBytes,
@@ -1589,10 +1594,9 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  // reacquireWriter clears the grant for the whole /writers:acquire round
-  // trip. A seal that starts inside that window must wait for the acquire
-  // and seal the grant handed back, instead of reading the gap as "never
-  // held a writer" and leaving the late lease live.
+  // While a /writers:acquire round trip is in flight, a seal that starts
+  // inside that window must wait for the acquire and seal the grant handed
+  // back, instead of sealing the expired grant and leaving the late lease live.
   it('holds a close open until the deferred acquire answers, then seals the late grant', async () => {
     vi.useFakeTimers();
     const rig = await bootWithHeldRenewalAnswer({ holdAcquires: true });
@@ -1604,8 +1608,8 @@ describe('HTTP Managed Session store', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(rig.reacquire).toHaveBeenCalledTimes(1);
       expect(rig.observed.acquiresAfterBoot).toBe(1);
-      // The parked acquire owns the grant-less window.
-      expect(rig.grant()).toBeUndefined();
+      // The expired boot grant stays installed while the acquire is parked.
+      expect(rig.grant()?.leaseUntil).toBe(rig.observed.bootLeaseUntil);
       let closed = false;
       closing = rig.stores.close().then(() => {
         closed = true;
@@ -2530,18 +2534,17 @@ describe('HTTP Managed Session store', () => {
     }
   });
 
-  // reacquireWriter has dropped the grant for an acquire the Store holds,
-  // after the wait re-armed the timer at most 500 ms out. No renewal may be
-  // armed or fire until the acquire answers: renewWriter() would find no
-  // grant, and its requireGrant() would throw out of the timer callback as
-  // an uncaught exception. Once the acquire and the activation renewal have
-  // answered, a timer is armed again.
+  // reacquireWriter is holding an acquire after the wait re-armed the timer
+  // at most 500 ms out. Even though the expired grant stays installed (and a
+  // wall-clock step back makes its leaseUntil appear ahead of now), no renewal
+  // may be armed or fire until the acquire answers. Once the acquire and the
+  // activation renewal have answered, a timer is armed again.
   async function expectNoRenewalWhileAcquireHeld(
     rig: Awaited<ReturnType<typeof bootWithHeldRenewalAnswer>>,
     renewal: Promise<unknown>,
   ) {
     expect(rig.observed.acquiresAfterBoot).toBe(1);
-    expect(rig.grant()).toBeUndefined();
+    expect(rig.grant()).toBeDefined();
     expect(rig.renewTimer()).toBeUndefined();
     // A renewal asked for now must not arm either. One that the timer
     // joined after a lifecycle authority change can fail only after the
@@ -2578,9 +2581,9 @@ describe('HTTP Managed Session store', () => {
       // reacquireWriter resumes. After a wall-clock step back the lapsed
       // lease looks live, so that retry is armed, 500 ms out (1000 ms left
       // on the lease, less 500). The refusal did not move the lease, so the
-      // grant is still dropped for an acquire. The fake Store's 300 s leases
-      // put the clock far past the request's own 30 s retry budget, so the
-      // request gives up on the 503 at once instead of retrying it.
+      // expired grant stays installed for an acquire. The fake Store's 300 s
+      // leases put the clock far past the request's own 30 s retry budget, so
+      // the request gives up on the 503 at once instead of retrying it.
       vi.setSystemTime(rig.observed.bootLeaseUntil - 1000);
       rig.release();
       await vi.advanceTimersByTimeAsync(0);
@@ -2619,7 +2622,7 @@ describe('HTTP Managed Session store', () => {
       // After another step back the renewed lease looks live when its
       // answer arrives, so the renewal arms the next one, 500 ms out (1000
       // ms left on the lease, less 500). That lease did not move past the
-      // lapsed one, so the grant is still dropped for an acquire.
+      // lapsed one, so the expired grant stays installed for an acquire.
       vi.setSystemTime(rig.observed.renewedLeaseUntil - 1000);
       const armedBefore = rig.armed.timers;
       rig.release();
@@ -3473,12 +3476,17 @@ describe('HTTP Managed Session store', () => {
     const { stores, session } = await bootStoresAndSession(server);
     try {
       expect(stores.supportsSuspensionPlacementRelease()).toBe(false);
+      expect(stores.supportsStepHandOver()).toBe(false);
       server.suspensionPlacementRelease = true;
+      server.stepHandOver = true;
       await stores.assertWritable();
       expect(stores.supportsSuspensionPlacementRelease()).toBe(true);
+      expect(stores.supportsStepHandOver()).toBe(true);
       server.suspensionPlacementRelease = false;
+      server.stepHandOver = false;
       await stores.assertWritable();
       expect(stores.supportsSuspensionPlacementRelease()).toBe(false);
+      expect(stores.supportsStepHandOver()).toBe(false);
     } finally {
       await session.close().catch(() => undefined);
     }
@@ -7168,10 +7176,12 @@ describe('HTTP Managed Session store', () => {
     await expect(stores.ingestEvents(request)).rejects.toThrow(
       'writer is not active',
     );
-    await expect(
-      stores.ingestEvents({ ...request, end: 'parked' }),
-    ).resolves.toMatchObject({ cursor: 2, terminal: false });
-    expect(ingested.at(-1)).toMatchObject({ end: 'parked' });
+    for (const end of ['parked', 'handed_over'] as const) {
+      await expect(
+        stores.ingestEvents({ ...request, end }),
+      ).resolves.toMatchObject({ cursor: 2, terminal: false });
+      expect(ingested.at(-1)).toMatchObject({ end });
+    }
   });
 
   it('gives up on a persistently contended guard at the request deadline', async () => {
@@ -10906,6 +10916,7 @@ class FakeManagedSessionStore {
   backgroundActionParking = false;
   wakeActionParking = false;
   suspensionPlacementRelease = false;
+  stepHandOver = false;
   readonly sealBodies: Array<Record<string, unknown>> = [];
   private activationLease?: ManagedSessionActivationLease;
   readonly commits: Array<Record<string, unknown>> = [];
@@ -11374,6 +11385,7 @@ class FakeManagedSessionStore {
       ...(this.suspensionPlacementRelease
         ? { suspensionPlacementRelease: true }
         : {}),
+      ...(this.stepHandOver ? { stepHandOver: true } : {}),
       ...(this.activationLease
         ? { activationLease: this.activationLease }
         : {}),

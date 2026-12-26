@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonUpdateStatus } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { cleanupReact, flushReact, mountReact } from '../../test/reactHarness';
-import { UpdateControl } from './UpdateControl';
+import {
+  MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS,
+  UpdateControl,
+} from './UpdateControl';
 
 const available: DaemonUpdateStatus = {
   state: 'available',
@@ -692,5 +695,133 @@ describe('UpdateControl', () => {
     await act(async () => vi.advanceTimersByTimeAsync(60_000));
     expect(onDaemonVersionChanged).toHaveBeenCalledTimes(2);
     expect(onDaemonVersionChanged).toHaveBeenLastCalledWith('0.24.6');
+  });
+
+  it('honors custom restartUnreachableCapMs beyond the 60s default for slow Managed restarts', async () => {
+    expect(MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS).toBe(180_000);
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    client.restartDaemonForUpdate.mockResolvedValue(restarting);
+    const container = mountReact(
+      <I18nProvider language="en">
+        <UpdateControl
+          client={client}
+          collapsed={false}
+          currentVersion="0.24.5"
+          onError={onError}
+          onRestarted={onRestarted}
+          restartUnreachableCapMs={MANAGED_LOCAL_RESTART_UNREACHABLE_CAP_MS}
+        />
+      </I18nProvider>,
+    );
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    client.daemonUpdateStatus.mockRejectedValue(new Error('offline'));
+    await act(async () => {
+      getByRole(container, 'button', { name: 'Update' }).click();
+    });
+    // Still restarting past the 60s default cap without firing an error.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(onRestarted).not.toHaveBeenCalled();
+
+    // Server comes back on the new version at 92s -> reloads cleanly.
+    client.daemonUpdateStatus.mockResolvedValue({
+      state: 'up-to-date',
+      currentVersion: '0.24.6',
+      canInstall: false,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(onRestarted).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('triggers an immediate poll when refreshTrigger increments while idle', async () => {
+    client.daemonUpdateStatus.mockResolvedValueOnce({
+      state: 'up-to-date',
+      currentVersion: '0.24.5',
+      canInstall: false,
+    });
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.5"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(queryByRole(container, 'button', { name: 'Update' })).toBeNull();
+
+    client.daemonUpdateStatus.mockResolvedValue(ready);
+    await act(async () => bump());
+    await flushReact();
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
+  });
+
+  it('serializes refreshTrigger polls behind an in-flight poll and runs the pending check after it settles', async () => {
+    let resolveFirst: (value: DaemonUpdateStatus) => void = () => {};
+    client.daemonUpdateStatus
+      .mockReturnValueOnce(
+        new Promise<DaemonUpdateStatus>((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(ready);
+    let bump: () => void = () => {};
+    function Harness() {
+      const [tick, setTick] = useState(0);
+      bump = () => setTick((n) => n + 1);
+      return (
+        <I18nProvider language="en">
+          <UpdateControl
+            client={client}
+            collapsed={false}
+            currentVersion="0.24.4"
+            onError={onError}
+            onRestarted={onRestarted}
+            refreshTrigger={tick}
+          />
+        </I18nProvider>
+      );
+    }
+    const container = mountReact(<Harness />);
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => bump());
+    await flushReact();
+    // The in-flight poll still owns the check loop; no concurrent request.
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst({
+        state: 'up-to-date',
+        currentVersion: '0.24.4',
+        canInstall: false,
+      });
+    });
+    await flushReact();
+    expect(client.daemonUpdateStatus).toHaveBeenCalledTimes(2);
+    expect(getByRole(container, 'button', { name: 'Update' })).toBeTruthy();
   });
 });

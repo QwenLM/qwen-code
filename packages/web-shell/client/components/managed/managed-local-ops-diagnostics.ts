@@ -642,6 +642,10 @@ export function formatManagedLocalOpsExportLines(
 
   const storageParts = [
     `status=${storage.status}`,
+    storage.databaseEngine ? `databaseEngine=${storage.databaseEngine}` : null,
+    storage.databaseEngine === 'mysql' && storage.databaseTarget
+      ? `databaseTarget=${redact(storage.databaseTarget)}`
+      : null,
     storage.dataDirectoryBytes !== null
       ? `total=${formatManagedBytes(storage.dataDirectoryBytes)}${storage.dataDirectoryBytesTruncated ? ' (partial)' : ''}`
       : null,
@@ -665,7 +669,7 @@ export function formatManagedLocalOpsExportLines(
       : null,
   ].filter(Boolean);
   lines.push(`  Storage: ${storageParts.join(', ')}`);
-  if (storage.backupMeta) {
+  if (storage.backupMeta && storage.databaseEngine !== 'mysql') {
     const bm = storage.backupMeta;
     const bmParts = [
       `count=${bm.backupCount}`,

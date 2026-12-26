@@ -4,6 +4,7 @@ import type {
 } from './TurnOutputs';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import type { DisplayItem } from '../MessageList';
+import type { DaemonMessageMeta } from '../../adapters/messageTypes';
 import { summaryRunFirstMemberId } from '../summaryRunId';
 
 declare const __QWEN_HTML_EXPORT__: true | undefined;
@@ -24,12 +25,20 @@ export function attachTurnOutputs(
     typeof __QWEN_HTML_EXPORT__ !== 'undefined' ||
     ((!turnFileChanges || turnFileChanges.size === 0) &&
       (!turnArtifacts || turnArtifacts.size === 0) &&
-      (!turnScheduledTasks || turnScheduledTasks.size === 0))
+      (!turnScheduledTasks || turnScheduledTasks.size === 0) &&
+      !items.some(
+        (item) =>
+          item.type === 'message' && item.message.omittedArtifacts?.length,
+      ))
   ) {
     return items;
   }
 
   const result: DisplayItem[] = [];
+  const omitted = new Map<
+    string,
+    NonNullable<DaemonMessageMeta['omittedArtifacts']>[number]
+  >();
   let currentTurnId: string | null = null;
   const pushTurnOutputs = (turnId: string | null, isFinalTurn: boolean) => {
     if (isFinalTurn && isResponding) return;
@@ -40,6 +49,7 @@ export function attachTurnOutputs(
     if (
       changes.length === 0 &&
       artifacts.length === 0 &&
+      omitted.size === 0 &&
       scheduledTasks.length === 0
     ) {
       return;
@@ -60,6 +70,7 @@ export function attachTurnOutputs(
       turnId,
       changes,
       artifacts,
+      ...(omitted.size ? { omittedArtifacts: [...omitted.values()] } : {}),
       scheduledTasks,
     });
   };
@@ -67,6 +78,7 @@ export function attachTurnOutputs(
   for (const item of items) {
     if (item.type === 'message' && isTurnStartMessage(item.message)) {
       pushTurnOutputs(currentTurnId, false);
+      omitted.clear();
       currentTurnId = item.message.id;
     } else if (!currentTurnId && item.type === 'message') {
       const { id, role } = item.message;
@@ -74,6 +86,10 @@ export function attachTurnOutputs(
         role === 'tool_group' ? (summaryRunFirstMemberId(id) ?? id) : id;
     } else if (!currentTurnId && item.type === 'parallel_agents') {
       currentTurnId = item.turnId;
+    }
+    if (item.type === 'message' && item.message.omittedArtifacts) {
+      for (const artifact of item.message.omittedArtifacts)
+        omitted.set(artifact.artifactId, artifact);
     }
     result.push(item);
   }

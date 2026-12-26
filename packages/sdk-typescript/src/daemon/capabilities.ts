@@ -45,6 +45,16 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
+  'scheduled_task_webhooks' as const;
+export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
+  'workspace_github_pr_discussion_actions' as const;
+export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
+  'workspace_github_pr_file_diff' as const;
+export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
+  'workspace_github_pr_viewed_files' as const;
+export const WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY =
+  'workspace_github_pr_review_guide' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -126,6 +136,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   workspace_artifact_library: { since: 'v1' },
   workspace_artifact_library_stream: { since: 'v1' },
   session_sources: { since: 'v1' },
+  // Opt into delegated sessions on GET /session/:id/sources?includeSessions=true.
+  session_source_sessions: { since: 'v1' },
   generated_ui_state: { since: 'v1' },
   // Daemon emits `slow_client_warning` synthetic frames at 75% queue
   // fill and honors `?maxQueued=N` (range [16, 2048]) on
@@ -218,6 +230,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   session_archive: { since: 'v1' },
   session_archive_idle_guard: { since: 'v1' },
   session_delete_idle_guard: { since: 'v1' },
+  session_delete_include_children: { since: 'v1' },
   session_storage_conflict_repair: { since: 'v1' },
   session_metadata: { since: 'v1' },
   session_organization: { since: 'v1' },
@@ -276,8 +289,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `workspace_file_read`). The advertised upload byte cap is surfaced via
   // `limits.maxWorkspaceFileUploadBytes`.
   workspace_file_upload: { since: 'v1' },
-  turn_skill_file_snapshot: { since: 'v1' },
-  turn_skill_session_effects_check: { since: 'v1' },
+  turn_extension_lease_only: { since: 'v1' },
   turn_extension_store_lease: { since: 'v1' },
   session_retire_if_idle: { since: 'v1' },
   // Lossless compaction of a historical transcript that outgrew the index cap:
@@ -394,6 +406,23 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // threads with cursor pagination), and `POST .../comments` posts a new issue
   // comment in place.
   workspace_github_pr_discussion: { since: 'v1' },
+  // Inline review-thread replies (`POST .../review-threads/:threadId/replies`),
+  // thread resolve/unresolve (`POST .../review-threads/:threadId/resolution`),
+  // and emoji reactions (`POST .../reactions`) for PR discussion items.
+  workspace_github_pr_discussion_actions: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files/diff?path=...` loads
+  // one changed file's bounded unified diff patch on demand so the Changes tab
+  // never fetches all patches upfront for large PRs.
+  workspace_github_pr_file_diff: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files` includes GitHub's
+  // per-file `viewedState` (`VIEWED` / `UNVIEWED` / `DISMISSED`), `prNodeId`,
+  // and `viewedStateStatus`, and `POST .../files/viewed` marks or unmarks a
+  // PR file as viewed via GitHub GraphQL within the trusted workspace boundary.
+  workspace_github_pr_viewed_files: { since: 'v1' },
+  // `GET`/`POST /workspaces/:workspace/github/prs/:number/review-guide`
+  // provides an on-demand AI-generated, headSha-cached, single-flight PR
+  // review guide backed by workspace stateless generation.
+  workspace_github_pr_review_guide: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag
@@ -634,6 +663,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // the tag so clients hide the Open-locally affordance instead of
   // surfacing a guaranteed launch failure.
   workspace_local_open: { since: 'v1' },
+  workspace_local_file_open: { since: 'v1' },
   // The daemon host can open a terminal window in a workspace directory
   // (`open -a Terminal` on macOS, wt.exe/cmd.exe on Windows, a common
   // terminal emulator on a Linux host with a display). Headless hosts omit
@@ -681,6 +711,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // This is separate from `session_export` so clients do not infer the plural
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
+  workspace_session_bundle_export_v1: { since: 'v1' },
+  workspace_session_bundle_export_files_v1: { since: 'v1' },
+  workspace_session_import_v1: { since: 'v1' },
+  workspace_session_import_files_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore
   // archive intent and return an active transcript with the same session id.
@@ -819,6 +853,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `experimental.agentCollaboration`. Managed sessions refuse these writes
   // explicitly (`managed_session_unsupported`).
   session_external_records: { since: 'v1' },
+  // Scheduled-task external webhook triggers (per-task high-entropy Bearer or
+  // HMAC-SHA256 secret, lightweight event/payload filtering, per-task rate and
+  // concurrency limits, and bounded redacted delivery history).
+  scheduled_task_webhooks: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;

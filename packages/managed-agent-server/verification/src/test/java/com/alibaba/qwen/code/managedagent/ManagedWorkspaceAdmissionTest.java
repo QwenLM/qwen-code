@@ -293,7 +293,11 @@ class ManagedWorkspaceAdmissionTest {
                 tenant, "actor-a", "internal", "digest", "ignored", selection));
         assertThat(replay.replayed()).isTrue();
         assertThat(replay.sessionId()).isEqualTo(first.sessionId());
-        assertThat(changed.requireSession(tenant, first.sessionId())).isEqualTo(session);
+        // Message materialization refreshes lastActivity asynchronously.
+        assertThat(changed.requireSession(tenant, first.sessionId()))
+                .usingRecursiveComparison()
+                .ignoringFields("lastActivity")
+                .isEqualTo(session);
         assertRefused(() -> transaction.execute(status -> changed.insertInternalTeamLeadSessionCommand(
                 tenant, "actor-a", "fresh-disabled", "digest", null, selection)), "workspace_unavailable");
         assertRefused(() -> transaction.execute(status -> changed.insertInternalTeamLeadSessionCommand(
@@ -2870,6 +2874,18 @@ class ManagedWorkspaceAdmissionTest {
         }
     }
 
+    // The dispatcher trusts this gate and does not read the worktree again after its claim.
+    @ParameterizedTest
+    @ValueSource(strings = {"PREPARING", "FAILED", "BLOCKED", "REMOVING", "REMOVED"})
+    void everyUnreadyWorktreeGatesTheClaim(String state) throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        var admission = boundServiceWithWorkingHarness().submitTurn(tenant, "actor-a", "initial", session,
+                List.of(new InputBlock("text", "go")));
+        persistWorktree(tenant, session, state);
+        assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isEmpty();
+    }
+
     @Test
     void worktreePreparationGatesDispatchButPreservesCancellation() throws Exception {
         String tenant = UUID.randomUUID().toString();
@@ -2991,7 +3007,7 @@ class ManagedWorkspaceAdmissionTest {
         ManagedAgentStore gated = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, mapper,
                 Clock.systemUTC(), ignored -> {}, registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
         HarnessCoordinator noopCoordinator = new HarnessCoordinator(null,
-                null, null, null, null, Clock.systemUTC(),
+                null, null, null, Clock.systemUTC(),
                 new ManagedAgentProperties()) {
             @Override
             public void dispatch(String tenantId, String sessionId,

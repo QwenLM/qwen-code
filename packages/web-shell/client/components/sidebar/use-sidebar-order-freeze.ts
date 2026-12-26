@@ -67,7 +67,7 @@ export function isElementScrolledPastScrollerTop(
   return listRect.top < scrollerRect.top && listRect.bottom > scrollerRect.top;
 }
 
-function findScrollContainer(element: HTMLElement): HTMLElement | null {
+export function findScrollContainer(element: HTMLElement): HTMLElement | null {
   const sidebarBody = element.closest<HTMLElement>(
     '[data-web-shell-sidebar-body]',
   );

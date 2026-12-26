@@ -35,6 +35,8 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
 import { relativeTimeLabels } from '../../utils/formatRelativeTime';
 import {
@@ -240,6 +242,7 @@ function SessionPrDetailGroup({
   ) => void;
 }) {
   const { t } = useI18n();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
   const openExternalLink = useExternalLinkOpener();
   const openPrLink = usePrLinkOpener();
   const attention = derivePrAttention(session.sessionId, pr);
@@ -282,6 +285,18 @@ function SessionPrDetailGroup({
     actionTabIndex,
     resetSignal,
     onPrUpdated,
+    onPrActionCompleted: (action, context) => {
+      if (action === 'auto_merge_disabled') return;
+      void syncSessionPrHandledInEventInbox({
+        session,
+        prUrl: context?.prUrl ?? pr.url,
+        expectedHeadSha: context?.headSha ?? pr.activity?.headSha,
+        includeMergeReady:
+          action === 'merged' || action === 'auto_merge_enabled',
+        client: workspaceRuntime?.client,
+        workspaces: workspaceRuntime?.capabilities?.workspaces,
+      });
+    },
   });
 
   return (
@@ -347,106 +362,122 @@ function SessionPrDetailGroup({
             <span className="sr-only">{` · ${srSuffix}`}</span>
           ) : null}
         </a>
-        {!readOnly && openPrLink && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            tabIndex={actionTabIndex}
-            aria-label={t('prPanel.actions.openInPanelFor', {
-              number: pr.number,
-            })}
-            title={t('prPanel.actions.openInPanelFor', {
-              number: pr.number,
-            })}
-            className="shrink-0 gap-1 px-2 text-xs max-md:min-h-11 max-sm:min-w-10"
-            data-web-shell-session-pr-open-panel={pr.number}
-            onClick={(event) => {
-              event.stopPropagation();
-              const parsed = parseGitHubPrUrl(pr.url);
-              const opened = openPrLink({
-                prNumber: pr.number,
-                prUrl: parsed?.url ?? pr.url,
-                ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
-                prState: attention.isDraft ? 'draft' : pr.state,
-                workspaceCwd: session.workspaceCwd,
-                gitSessionId: session.sessionId,
-              });
-              if (opened) {
-                acknowledgePrAttention(session.sessionId, pr);
-                onActionTriggered?.();
-              }
-            }}
+        {((!readOnly && openPrLink) || onOpenPrConsole || refreshable) && (
+          <div
+            className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-0.5"
+            data-web-shell-session-pr-tools={pr.number}
           >
-            <PanelRightIcon aria-hidden="true" />
-            <span className="max-sm:sr-only">
-              {t('prPanel.actions.openInPanel')}
-            </span>
-          </Button>
-        )}
-        {onOpenPrConsole ? (
-          <a
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
-            href={pr.url}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={t('sidebar.sessionPrOpenExternal', {
-              number: pr.number,
-            })}
-            title={t('sidebar.sessionPrOpenExternal', {
-              number: pr.number,
-            })}
-            data-web-shell-session-pr-open-external={pr.number}
-            onClick={(event) => {
-              event.stopPropagation();
-              const openedByShell = openExternalLink(event, pr.url, {
-                onOpened: () => acknowledgePrAttention(session.sessionId, pr),
-              });
-              if (!openedByShell) acknowledgePrAttention(session.sessionId, pr);
-            }}
-            onAuxClick={(event) => {
-              if (event.button !== 1) return;
-              event.stopPropagation();
-              acknowledgePrAttention(session.sessionId, pr);
-            }}
-          >
-            <ExternalLinkIcon size={12} aria-hidden="true" />
-          </a>
-        ) : null}
-        {refreshable && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            tabIndex={actionTabIndex}
-            disabled={refreshing}
-            aria-busy={refreshing}
-            aria-label={t(
-              refreshing
-                ? 'sidebar.sessionPrRefreshingFor'
-                : 'sidebar.sessionPrRefreshFor',
-              { number: pr.number },
+            {!readOnly && openPrLink && (
+              <Button
+                type="button"
+                variant="ghost"
+                size={isSheet ? 'sm' : 'icon-xs'}
+                tabIndex={actionTabIndex}
+                aria-label={t('prPanel.actions.openInPanelFor', {
+                  number: pr.number,
+                })}
+                title={t('prPanel.actions.openInPanelFor', {
+                  number: pr.number,
+                })}
+                className={
+                  isSheet
+                    ? 'shrink-0 gap-1 px-2 text-xs max-md:min-h-11 max-sm:min-w-10'
+                    : 'shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11'
+                }
+                data-web-shell-session-pr-open-panel={pr.number}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const parsed = parseGitHubPrUrl(pr.url);
+                  const opened = openPrLink({
+                    prNumber: pr.number,
+                    prUrl: parsed?.url ?? pr.url,
+                    ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
+                    prState: attention.isDraft ? 'draft' : pr.state,
+                    workspaceCwd: session.workspaceCwd,
+                  });
+                  if (opened) {
+                    acknowledgePrAttention(session.sessionId, pr);
+                    onActionTriggered?.();
+                  }
+                }}
+              >
+                <PanelRightIcon aria-hidden="true" />
+                <span className={isSheet ? 'max-sm:sr-only' : 'sr-only'}>
+                  {t('prPanel.actions.openInPanel')}
+                </span>
+              </Button>
             )}
-            title={t(
-              refreshing
-                ? 'sidebar.sessionPrRefreshingFor'
-                : 'sidebar.sessionPrRefreshFor',
-              { number: pr.number },
+            {onOpenPrConsole ? (
+              <a
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+                href={pr.url}
+                target="_blank"
+                rel="noreferrer"
+                aria-label={t('sidebar.sessionPrOpenExternal', {
+                  number: pr.number,
+                })}
+                title={t('sidebar.sessionPrOpenExternal', {
+                  number: pr.number,
+                })}
+                data-web-shell-session-pr-open-external={pr.number}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const openedByShell = openExternalLink(event, pr.url, {
+                    onOpened: () =>
+                      acknowledgePrAttention(session.sessionId, pr),
+                  });
+                  if (!openedByShell)
+                    acknowledgePrAttention(session.sessionId, pr);
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.stopPropagation();
+                  acknowledgePrAttention(session.sessionId, pr);
+                }}
+              >
+                <ExternalLinkIcon size={12} aria-hidden="true" />
+              </a>
+            ) : null}
+            {refreshable && (
+              <Button
+                type="button"
+                variant="ghost"
+                size={isSheet ? 'sm' : 'icon-xs'}
+                tabIndex={actionTabIndex}
+                disabled={refreshing}
+                aria-busy={refreshing}
+                aria-label={t(
+                  refreshing
+                    ? 'sidebar.sessionPrRefreshingFor'
+                    : 'sidebar.sessionPrRefreshFor',
+                  { number: pr.number },
+                )}
+                title={t(
+                  refreshing
+                    ? 'sidebar.sessionPrRefreshingFor'
+                    : 'sidebar.sessionPrRefreshFor',
+                  { number: pr.number },
+                )}
+                className={
+                  isSheet
+                    ? 'shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11 max-sm:min-w-10'
+                    : 'shrink-0 text-muted-foreground hover:text-foreground max-md:min-h-11 max-md:min-w-11'
+                }
+                data-web-shell-session-pr-refresh={pr.url}
+                onClick={onRefreshClick}
+              >
+                <RefreshCwIcon
+                  className={refreshing ? 'animate-spin' : undefined}
+                  aria-hidden="true"
+                />
+                <span className={isSheet ? 'max-sm:sr-only' : 'sr-only'}>
+                  {refreshing
+                    ? t('sidebar.sessionPrRefreshing')
+                    : t('sidebar.sessionPrRefresh')}
+                </span>
+              </Button>
             )}
-            className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11 max-sm:min-w-10"
-            data-web-shell-session-pr-refresh={pr.url}
-            onClick={onRefreshClick}
-          >
-            <RefreshCwIcon
-              className={refreshing ? 'animate-spin' : undefined}
-              aria-hidden="true"
-            />
-            <span className="max-sm:sr-only">
-              {refreshing
-                ? t('sidebar.sessionPrRefreshing')
-                : t('sidebar.sessionPrRefresh')}
-            </span>
-          </Button>
+          </div>
         )}
         {!readOnly && openPrLinks && !session.isArchived && (
           <Button
@@ -477,9 +508,17 @@ function SessionPrDetailGroup({
             compact={!isSheet}
             tabIndex={actionTabIndex}
             onTriggered={onActionTriggered}
+            onStarted={() => {
+              void syncSessionPrHandledInEventInbox({
+                session,
+                prUrl: pr.url,
+                expectedHeadSha: pr.activity?.headSha,
+                client: workspaceRuntime?.client,
+                workspaces: workspaceRuntime?.capabilities?.workspaces,
+              });
+            }}
           />
         )}
-        {rowActions.menuTrigger}
       </div>
       {primaryItem && (
         <div
@@ -542,16 +581,8 @@ export function SessionDetailsContent({
         number: pr.number,
         url: pr.url,
         workspaceCwd: session.workspaceCwd,
-        gitCwd: session.worktree?.path,
-        gitSessionId: session.worktree ? session.sessionId : undefined,
       });
-  }, [
-    onOpenPrConsole,
-    prConsoleContextOpener,
-    session.sessionId,
-    session.workspaceCwd,
-    session.worktree,
-  ]);
+  }, [onOpenPrConsole, prConsoleContextOpener, session.workspaceCwd]);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   );

@@ -324,6 +324,7 @@ export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
   'session_scope_override',
   'session_source_metadata',
   'session_btw_stream',
+  'session_shell_command',
   'workspace_settings',
   'workspace_voice',
 ] as const;
@@ -919,7 +920,7 @@ function matchWorkspaceSessionsRoute(
 }
 
 const DAEMON_PATH_SEGMENTS: readonly string[] = [
-  '/(?:health|daemon/status|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
+  '/(?:health|daemon/status|daemon/inbox/agent(?:/status|/cases)?|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
   '/file/?',
   '/permission/[^/?#]+/?',
   '/standalone/sessions(?:/[^/?#]+(?:/(?:load|resume|repair-directory|metadata|export))?/?)?',
@@ -975,6 +976,13 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (
+    method === 'GET' &&
+    (path === '/daemon/inbox/agent/status' ||
+      path === '/daemon/inbox/agent/cases')
+  ) {
+    return true;
+  }
   if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
     return true;
   }
@@ -1379,6 +1387,21 @@ async function handleDaemonRoute(
     await json(route, { status: 'ok' });
     return;
   }
+  if (method === 'GET' && path === '/daemon/inbox/agent/status') {
+    // The sidebar decision snapshot probes scheduler status on every page.
+    await json(route, {
+      mode: 'off',
+      queued: 0,
+      running: 0,
+      callsLastHour: 0,
+      createdLastDay: 0,
+    });
+    return;
+  }
+  if (method === 'GET' && path === '/daemon/inbox/agent/cases') {
+    await json(route, { items: [] });
+    return;
+  }
   if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
     // PR Watches polls this while the page is open. Serve a clean snapshot so
     // mock-daemon specs never fall through to Vite's proxy and log 502s.
@@ -1432,10 +1455,17 @@ async function handleDaemonRoute(
         sessionPromptSettledCloseGraceMs: 0,
         maxTotalSessions: null,
       },
+      capabilities: {
+        features: scenario.capabilities.features,
+        workspaces: scenario.capabilities.workspaces ?? [],
+      },
       runtime: {
         sessions: { active: 0 },
         permissions: { pending: 0, policy: 'first-responder' },
         channel: { live: true },
+        channelWorker: { state: 'disabled', enabled: false, channels: [] },
+        transport: { restSseActive: 0, acp: { enabled: false } },
+        rateLimit: { enabled: false, rejectedSinceStart: {} },
         process: {
           rss: 0,
           heapTotal: 0,
@@ -2885,6 +2915,9 @@ async function handleDaemonRoute(
           ? statusEntry.displayName
           : scenario.displayName,
       ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
+      ...(statusEntry?.parentSessionId
+        ? { parentSessionId: statusEntry.parentSessionId }
+        : {}),
     });
     return;
   }
