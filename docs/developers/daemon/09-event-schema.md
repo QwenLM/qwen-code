@@ -93,10 +93,11 @@ This status marker does not set `awaitingResync`.
 
 ### Models
 
-| Type                  | Direction | Payload                                      |
-| --------------------- | --------- | -------------------------------------------- |
-| `model_switched`      | S->C      | `sessionId, modelId`                         |
-| `model_switch_failed` | S->C      | `sessionId, requestedModelId, error: string` |
+| Type                    | Direction | Payload                                                                                                                                         |
+| ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model_switched`        | S->C      | `sessionId, modelId`                                                                                                                            |
+| `model_switch_failed`   | S->C      | `sessionId, requestedModelId, error: string`                                                                                                    |
+| `model_pending_changed` | S->C      | `sessionId, revision, epoch, id?, modelId?` — absent `id`/`modelId` means no turn-boundary intent is pending; `revision` increases per session. |
 
 ### MCP guardrails (PR 14b + F2)
 

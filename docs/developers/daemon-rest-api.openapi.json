@@ -4611,7 +4611,12 @@
         "properties": {
           "modelId": {
             "type": "string",
-            "minLength": 1
+            "description": "Model id to switch to. Must be empty only when `_meta.cancelPendingModel` cancels a pending turn-boundary switch."
+          },
+          "_meta": {
+            "type": ["object", "null"],
+            "additionalProperties": true,
+            "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard."
           }
         },
         "additionalProperties": false

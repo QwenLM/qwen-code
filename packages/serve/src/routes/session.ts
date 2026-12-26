@@ -10034,15 +10034,26 @@ export function registerSessionRoutes(
         const body = safeBody(req);
         const modelId = body['modelId'];
         const meta = body['_meta'];
-        const cancelling =
-          meta &&
-          typeof meta === 'object' &&
-          'cancelPendingModel' in meta &&
-          typeof meta.cancelPendingModel === 'string' &&
-          meta.cancelPendingModel.length > 0;
-        if (typeof modelId !== 'string' || (!modelId && !cancelling)) {
+        const metaRecord =
+          meta && typeof meta === 'object' && !Array.isArray(meta)
+            ? (meta as Record<string, unknown>)
+            : undefined;
+        const hasCancelPendingModel =
+          metaRecord !== undefined && 'cancelPendingModel' in metaRecord;
+        const cancelPendingModel = metaRecord?.['cancelPendingModel'];
+        const cancelValid =
+          typeof cancelPendingModel === 'string' &&
+          cancelPendingModel.length > 0;
+        const valid =
+          typeof modelId === 'string' &&
+          (hasCancelPendingModel
+            ? cancelValid && modelId.length === 0
+            : modelId.length > 0);
+        if (!valid) {
           res.status(400).json({
-            error: '`modelId` is required and must be a non-empty string',
+            error: hasCancelPendingModel
+              ? '`_meta.cancelPendingModel` must be a non-empty string and requires an empty `modelId`'
+              : '`modelId` is required and must be a non-empty string',
           });
           return;
         }

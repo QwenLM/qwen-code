@@ -24,7 +24,7 @@ export class ModelTurnBoundary {
   };
   private readonly epoch = randomUUID();
   private revision = 0;
-  applying?: Promise<void>;
+  private readonly applying = new Set<Promise<void>>();
 
   snapshot() {
     const pending = this.pending;
@@ -46,15 +46,22 @@ export class ModelTurnBoundary {
     });
   }
 
+  private static cancelId(req: SetSessionModelRequest): string | undefined {
+    const cancel = req._meta?.['cancelPendingModel'];
+    return typeof cancel === 'string' && cancel.length > 0 ? cancel : undefined;
+  }
+
   static requested(req: SetSessionModelRequest) {
     return (
       req._meta?.['modelAtTurnBoundary'] === true ||
-      req._meta?.['cancelPendingModel'] !== undefined
+      ModelTurnBoundary.cancelId(req) !== undefined
     );
   }
 
   async waitForApplying() {
-    while (this.applying) await this.applying;
+    while (this.applying.size > 0) {
+      await Promise.all([...this.applying]);
+    }
   }
 
   run<TSource>(
@@ -100,8 +107,15 @@ export class ModelTurnBoundary {
   ): Promise<SetSessionModelResponse> {
     const meta = req._meta;
     const apply = () =>
-      dispatch({ ...req, _meta: { ...meta, modelAtTurnBoundary: undefined } });
-    const cancel = meta?.['cancelPendingModel'];
+      dispatch({
+        ...req,
+        _meta: {
+          ...meta,
+          modelAtTurnBoundary: undefined,
+          cancelPendingModel: undefined,
+        },
+      });
+    const cancel = ModelTurnBoundary.cancelId(req);
     if (cancel !== undefined) {
       if (this.pending && cancel === this.pending.id) {
         this.pending = undefined;
@@ -144,13 +158,16 @@ export class ModelTurnBoundary {
 
   private start(apply: Apply) {
     const work = apply();
-    // The model FIFO serializes all writes. Fence prompts on its newest tail,
-    // but leave the original rejection visible to the caller and failure bus.
-    const done = () => {
-      if (this.applying === tail) this.applying = undefined;
-    };
-    const tail = work.then(done, done);
-    this.applying = tail;
+    // The model FIFO serializes all writes, but a fast-failing newer apply
+    // must not clear the fence while an earlier switch is still in flight.
+    const settled = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.applying.add(settled);
+    void settled.then(() => {
+      this.applying.delete(settled);
+    });
     return work;
   }
 }

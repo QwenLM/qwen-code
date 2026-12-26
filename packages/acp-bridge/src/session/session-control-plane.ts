@@ -6444,8 +6444,8 @@ export function createSessionControlPlane(
     // already do — without this, a callback-attach with a broken model
     // wedges the HTTP handler for 10s.
     const transportClosed = getTransportClosedReject(entry);
+    entry.modelBoundary.clearPending(entry);
     const work = entry.modelChangeQueue.then(async () => {
-      entry.modelBoundary.clearPending(entry);
       // A1: mark a bridge-driven model roundtrip so the agent's
       // `current_model_update` extNotification (this path also drives
       // `Session.setModel`, which emits it) is suppressed by the demux —
@@ -12436,6 +12436,22 @@ export function createSessionControlPlane(
                   return copy;
                 })();
                 await entry.modelBoundary.waitForApplying();
+                // Waiting for a pending model switch can yield; cancellation,
+                // deadline expiry, or session close may have landed meanwhile
+                // and must still refuse this dispatch.
+                assertLivePromptEntry(sessionId, entry);
+                if (isClosingOrAuthorizingClose(entry)) {
+                  throw new SessionNotFoundError(sessionId);
+                }
+                if (pendingAbort.signal.aborted) {
+                  if (
+                    pendingAbort.signal.reason instanceof
+                    PromptDeadlineExceededError
+                  ) {
+                    throw pendingAbort.signal.reason;
+                  }
+                  throw new DOMException('Prompt aborted', 'AbortError');
+                }
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -16048,6 +16064,12 @@ export function createSessionControlPlane(
           }
         }
       };
+      if (!modelSwitch.hasModelSwitchGuard(req)) {
+        // An explicit immediate switch supersedes a queued turn-boundary
+        // intent now, before the turn boundary can drain the stale intent
+        // ahead of this request in the model FIFO.
+        entry.modelBoundary.clearPending(entry);
+      }
       const work = modelSwitch.queueModelChange(entry, normalized, apply, {
         beginSideRequest,
         transportClosed,
@@ -16105,6 +16127,7 @@ export function createSessionControlPlane(
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
       const isModelChange = normalized.configId === 'model';
+      if (isModelChange) entry.modelBoundary.clearPending(entry);
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
         if (isModelChange) entry.modelRoundtripInFlight = true;
