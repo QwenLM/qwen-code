@@ -4914,10 +4914,10 @@ export const ChatEditor = memo(
               </button>
             )}
             <button
-              key={continueAction ? 'continue' : 'submit'}
               type="button"
               hidden={!showPrimaryButton}
               data-web-shell-composer-continue={continueAction ? '' : undefined}
+              aria-disabled={continueAction?.pending || undefined}
               className={
                 submitLoading || stopAffordance
                   ? `${styles.sendBtn} ${styles.sendBtnRunning}${
@@ -4927,7 +4927,7 @@ export const ChatEditor = memo(
               }
               disabled={
                 continueAction
-                  ? disabled || core.submitBlocked || continueAction.pending
+                  ? disabled || core.submitBlocked
                   : submitLoading ||
                     (stopAffordance
                       ? !onCancel
@@ -4939,7 +4939,7 @@ export const ChatEditor = memo(
               onClick={(e) => {
                 e.stopPropagation();
                 if (continueAction) {
-                  continueAction.onClick();
+                  if (!continueAction.pending) continueAction.onClick();
                   return;
                 }
                 if (submitLoading) {

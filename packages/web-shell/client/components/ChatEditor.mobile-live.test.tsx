@@ -401,9 +401,14 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
         expect(play()?.querySelector('svg')?.getAttribute('fill')).toBe(
           'currentColor',
         );
-        play()!.click();
+        const button = play()!;
+        button.focus();
+        button.click();
         h.renderProps({ continueAction: { ...action, pending: true } });
-        expect(play()?.disabled).toBe(true);
+        expect(play()).toBe(button);
+        expect(play()?.disabled).toBe(false);
+        expect(play()?.getAttribute('aria-disabled')).toBe('true');
+        expect(document.activeElement).toBe(button);
         play()!.click();
         expect(action.onClick).toHaveBeenCalledTimes(1);
         composerCoreState.hasContent = true;

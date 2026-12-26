@@ -429,8 +429,10 @@ test('Play resumes an interrupted turn without sending a draft', async ({
   await expect(submit).toBeEnabled();
   await input.fill('');
   await expect(submit).toBeHidden();
-  await play.tap();
+  await play.focus();
+  await page.keyboard.press('Enter');
   await expect(submit).toHaveAccessibleName('Stop');
+  await expect(submit).toBeFocused();
   expect(continuations).toEqual(['POST']);
   expect(daemon.promptRequests()).toHaveLength(0);
 });
