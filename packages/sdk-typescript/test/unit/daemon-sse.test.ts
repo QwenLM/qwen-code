@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  isEventStreamContentType,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
@@ -44,6 +45,19 @@ async function collect(
   }
   return out;
 }
+
+describe('isEventStreamContentType', () => {
+  it.each(['Text/Event-Stream', 'text/event-stream ; charset=utf-8'])(
+    'accepts %j',
+    (contentType) => {
+      expect(isEventStreamContentType(contentType)).toBe(true);
+    },
+  );
+
+  it('rejects an empty content type', () => {
+    expect(isEventStreamContentType('')).toBe(false);
+  });
+});
 
 describe('parseSseStream', () => {
   it.each(['\n\n', '\r\n\r\n'])(

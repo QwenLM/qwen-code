@@ -11,7 +11,7 @@ import type {
   DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
-import { consumeFrames } from './sse.js';
+import { consumeFrames, isEventStreamContentType } from './sse.js';
 import {
   denormalizeAcpNotification,
   permissionRequestToEvent,
@@ -432,7 +432,7 @@ export class AcpHttpTransport implements DaemonTransport {
     }
 
     const ct = res.headers.get('content-type') ?? '';
-    if (!ct.toLowerCase().includes('text/event-stream')) {
+    if (!isEventStreamContentType(ct)) {
       try {
         await res.body?.cancel();
       } catch {
@@ -802,13 +802,7 @@ export class AcpHttpTransport implements DaemonTransport {
     // no-op: throwing lets `openConnStream`'s catch reject the connection-scoped
     // pendings (otherwise a 202 request would hang forever waiting for a reply
     // on a stream that never opened).
-    if (!res.ok || !res.body) {
-      throw new Error(
-        `Connection SSE stream failed: HTTP ${res.status} ${res.statusText}`,
-      );
-    }
-
-    const reader = res.body.getReader();
+    const reader = getReplyReader(res, 'Connection SSE stream failed');
     const decoder = new TextDecoder();
     let buf = '';
 
@@ -841,7 +835,9 @@ export class AcpHttpTransport implements DaemonTransport {
           reader.read(),
           abortPromise,
         ]);
-        if (done) break;
+        if (done) {
+          throw new Error('Connection SSE stream closed unexpectedly');
+        }
         buf += decoder.decode(value, { stream: true });
         // Bound the unread buffer — the same OOM guard the session readers have.
         // A server/proxy that never emits a `\n\n` frame boundary would
@@ -1182,29 +1178,7 @@ export class AcpHttpTransport implements DaemonTransport {
     // thrown error so the caller's sweep + any log can tell them apart. Caught
     // by `ensureSessionReplyPump`'s `.catch(() => {})`; the pending rejection
     // still happens in its `.finally`.
-    if (!res.ok || !res.body) {
-      throw new Error(
-        `session reply pump: HTTP ${res.status} ${res.statusText}`,
-      );
-    }
-    // Validate the content-type before parsing as SSE — mirror
-    // `subscribeEventsInner`. A non-SSE 2xx body (an HTML error page / a JSON
-    // proxy error injected by a CDN) would otherwise be fed to the frame parser,
-    // which would consume garbage or hang waiting for `data:` lines that never
-    // come. Don't leave the reply channel with weaker validation than events.
-    const ct = res.headers.get('content-type') ?? '';
-    if (!ct.toLowerCase().includes('text/event-stream')) {
-      try {
-        await res.body.cancel();
-      } catch {
-        /* body already consumed or no body */
-      }
-      throw new Error(
-        `session reply pump: expected content-type text/event-stream, got "${ct}"`,
-      );
-    }
-
-    const reader = res.body.getReader();
+    const reader = getReplyReader(res, 'session reply pump');
     const decoder = new TextDecoder();
     let buf = '';
     // Mirror `subscribeEventsInner`: keep the abort listener in a named ref so
@@ -1291,6 +1265,22 @@ export class AcpHttpTransport implements DaemonTransport {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+function getReplyReader(res: Response, source: string) {
+  if (!res.ok || !res.body) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`${source}: HTTP ${res.status} ${res.statusText}`);
+  }
+  // A proxy can return a 2xx HTML or JSON error page that will never send SSE frames.
+  const ct = res.headers.get('content-type') ?? '';
+  if (!isEventStreamContentType(ct)) {
+    void res.body.cancel().catch(() => {});
+    throw new Error(
+      `${source}: expected content-type text/event-stream, got "${ct}"`,
+    );
+  }
+  return res.body.getReader();
+}
 
 /**
  * Walk an object along a key path and return the leaf value if it's a

@@ -6,6 +6,12 @@
 
 import type { DaemonEvent } from './types.js';
 
+export function isEventStreamContentType(contentType: string): boolean {
+  // Fetch joins repeated Content-Type headers with commas.
+  const [mediaType] = contentType.split(/[;,]/, 1);
+  return mediaType?.trim().toLowerCase() === 'text/event-stream';
+}
+
 /**
  * Bd10T: typed error raised by `parseSseStream` on framing-level
  * violations (today: buffer-overflow from a non-SSE upstream that

@@ -14,6 +14,7 @@ import {
 import {
   DaemonSseIdleTimeoutError,
   DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  isEventStreamContentType,
   normalizeSseReadIdleTimeoutMs,
   parseNamedSseStream,
   SseMultiplexUnavailableError,
@@ -212,7 +213,7 @@ export async function assertEventStream(
   label: string,
 ): Promise<ReadableStream<Uint8Array>> {
   const ct = res.headers.get('content-type') ?? '';
-  if (!ct.toLowerCase().includes('text/event-stream')) {
+  if (!isEventStreamContentType(ct)) {
     await discardResponseBody(res);
     throw new DaemonHttpError(
       res.status,
