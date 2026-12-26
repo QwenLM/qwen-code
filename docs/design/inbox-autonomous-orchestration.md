@@ -24,6 +24,12 @@ Event Inbox already records decisions, verified outcomes and workspace experienc
 
 A candidate must retain its workspace and event scope, source evidence, support and confidence. Ambiguous or conflicting input remains a draft needing review. A dispatch is not a success: promotion uses a verified outcome, not a sent prompt. Recent failures, rollbacks, duplicate dispatches and human takeover lower autonomy.
 
+### Read-only knowledge preview
+
+`POST /daemon/inbox/agent/manage/knowledge/preview` uses the process-global management gates (strict origin check, primary credential, no-store). It accepts only `workspaceId`, `eventKind`, optional `prSignal` for `pr_attention`, `source` (`user_preference` or `user_correction`) and `text` (1–4096 characters, nonblank). The manager checks live learning opt-in and trusted local workspace authorization before returning `{ drafts }`. A separate path avoids the management model, conversation state and proposal/apply flow.
+
+Episodes record decisions about actions or sessions, not explicit model preferences. Evidence therefore stays empty; neither summaries nor caller-supplied evidence count. Only a future server-side explicit choice matching workspace, event, signal and routine could contribute. Tests must verify denied access, zero support, review-only conflicts and ambiguity, no raw text, no model calls and no writes.
+
 ### Model routing
 
 A model pool contains ordered, enabled `modelServiceId` + canonical effort pairs. Resolver fallback is deterministic and stays inside the approved pool and cost boundary. Quota and service failures may choose the next approved pair; they never silently cross into a more expensive pool. The actual pair and fallback reason must be recorded.

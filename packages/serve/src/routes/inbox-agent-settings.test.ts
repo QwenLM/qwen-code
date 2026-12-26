@@ -159,7 +159,11 @@ it('reloads external edits before CAS and checks visibility on every read and wr
   await patch(revision, defaults).expect(409);
   expect((await get().expect(200)).body.settings).toEqual(enabled);
   scope.modelServiceIds.pop();
-  await get().expect(503);
+  const afterPop = await get().expect(200);
+  expect(afterPop.body.revision).toBe(revision + 1);
+  expect(afterPop.body.settings.modelServiceId).toBe('m');
+  expect(afterPop.body.settings).not.toHaveProperty('executionModelServiceId');
+  await patch(revision + 1, enabled).expect(400);
   scope.workspaceIds.length = 0;
   expect((await get().expect(403)).text).not.toContain('$HOME');
   await patch(revision + 1, enabled).expect(403);
