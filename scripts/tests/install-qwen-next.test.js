@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -240,29 +241,134 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(installed()).toEqual([undefined, undefined]);
   });
 
-  it('does not take the owner of the files from the archive', () => {
+  /** A PATH on which shell stubs come first. */
+  function stub(commands) {
     const bin = path.join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    for (const [name, body] of Object.entries(commands)) {
+      writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, {
+        mode: 0o755,
+      });
+    }
+    return { PATH: `${bin}:${process.env.PATH}` };
+  }
+
+  it('does not take the owner of the files from the archive', () => {
     const log = path.join(root, 'tar.log');
     const tar = execFileSync('sh', ['-c', 'command -v tar'], {
       encoding: 'utf8',
     }).trim();
-    mkdirSync(bin);
-    writeFileSync(
-      path.join(bin, 'tar'),
-      `#!/bin/sh\necho "$1" >> '${log}'\nexec '${tar}' "$@"\n`,
-      { mode: 0o755 },
-    );
     const archive = pack('1.0.0-beta.1');
-    const result = run(['--archive', archive, '--sha256', sha256(archive)], {
-      PATH: `${bin}:${process.env.PATH}`,
-    });
+    const result = run(
+      ['--archive', archive, '--sha256', sha256(archive)],
+      stub({ tar: `echo "$1" >> '${log}'\nexec '${tar}' "$@"` }),
+    );
     expect(result.status).toBe(0);
     expect(readFileSync(log, 'utf8')).toMatch(/^-xzof$/m);
+  });
+
+  // After the switch, a version that hangs inherits an ignored TERM.
+  it('kills a version check that takes too long', () => {
+    const log = path.join(root, 'timeout.log');
+    const archive = pack('1.0.0-beta.1');
+    const result = run(
+      ['--archive', archive, '--sha256', sha256(archive)],
+      stub({ timeout: `echo "$1 $2 $3" >> '${log}'\nshift 3\nexec "$@"` }),
+    );
+    expect(result.status).toBe(0);
+    expect(readFileSync(log, 'utf8')).toBe('-k 5 60\n-k 5 60\n');
+  });
+
+  it('finishes cleaning up when a second signal arrives', async () => {
+    const started = path.join(root, 'started');
+    const cleaning = path.join(root, 'cleaning');
+    const archive = pack('1.0.0-beta.1', {
+      script: `#!/bin/sh\n: > '${started}'\nsleep 1\necho 1.0.0-beta.1\n`,
+    });
+    const env = stub({
+      rm: `case "$*" in */home) ;; *) : > '${cleaning}'; sleep 1 ;; esac\nexec /bin/rm "$@"`,
+    });
+    const child = spawn(
+      existsSync('/bin/dash') ? '/bin/dash' : 'sh',
+      [installer, '--archive', archive, '--sha256', sha256(archive)],
+      { stdio: 'ignore', env: { ...env, HOME: home, TMPDIR: root } },
+    );
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), 10_000);
+    child.kill('SIGINT');
+    await vi.waitFor(() => expect(existsSync(cleaning)).toBe(true), 10_000);
+    child.kill('SIGINT');
+    expect(await exited).toBe(130);
+    expect(installed()).toEqual([undefined, undefined]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'succeeds when a temporary file cannot be removed',
+    () => {
+      const script = `#!/bin/sh\nmkdir -p "$TMPDIR/locked/x"\nchmod 500 "$TMPDIR/locked"\necho 1.0.0-beta.1\n`;
+      const result = install(pack('1.0.0-beta.1', { script }));
+      execFileSync('chmod', ['-R', 'u+w', root]);
+      expect(result.output).toContain('installed 1.0.0-beta.1');
+      expect(result.status).toBe(0);
+      expect(readdirSync(dir)).toEqual(['current']);
+    },
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'says so when it cannot write to the directory',
+    () => {
+      mkdirSync(dir);
+      chmodSync(dir, 0o500);
+      const result = install(pack('1.0.0-beta.1'));
+      chmodSync(dir, 0o700);
+      expect(result.output).toContain('cannot write to');
+      expect(result.output).not.toContain('another installation');
+      expect(result.status).toBe(1);
+    },
+  );
+
+  it('takes the previous version back from a run that was killed', () => {
+    install(pack('1.0.0-beta.0'));
+    install(pack('1.0.0-beta.1'));
+    const stage = path.join(dir, '.stage.killed');
+    mkdirSync(stage);
+    renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
+    expect(run(['--rollback']).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.0', '1.0.0-beta.1']);
+
+    // Killed between the two moves of a rollback to beta.1.
+    mkdirSync(stage);
+    renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
+    renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
+    expect(run(['--rollback']).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.0', '1.0.0-beta.1']);
+
+    // Not needed when there is a previous version.
+    mkdirSync(path.join(stage, 'previous'), { recursive: true });
+    expect(run(['--rollback']).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.1', '1.0.0-beta.0']);
+  });
+
+  describe('platforms', () => {
+    const NONE = 'exit 1';
+    it.each([
+      ['Darwin', 'x86_64', NONE, NONE, 'unsupported platform: Darwin x86_64'],
+      ['Linux', 'riscv64', NONE, NONE, 'unsupported platform: Linux riscv64'],
+      ['Linux', 'x86_64', NONE, 'echo "musl libc"; exit 1', 'musl is not'],
+      ['Linux', 'x86_64', 'echo glibc 2.36', NONE, 'no previous version'],
+      ['Linux', 'aarch64', NONE, 'echo "GNU libc"', 'no previous version'],
+    ])('%s %s, getconf: %s, ldd: %s', (os, arch, getconf, ldd, message) => {
+      const uname = `[ "$1" = -s ] && echo ${os} || echo ${arch}`;
+      const result = run(['--rollback'], stub({ uname, getconf, ldd }));
+      expect(result.output).toContain(message);
+      expect(result.status).toBe(1);
+    });
   });
 
   it('leaves a directory it did not create and a running installation alone', () => {
     mkdirSync(path.join(dir, 'current'), { recursive: true });
     writeFileSync(path.join(dir, 'current', 'mine'), '');
+    writeFileSync(path.join(dir, 'current', 'qwen'), '');
     expect(install(pack('1.0.0-beta.1')).output).toContain(
       'was not created by this script',
     );

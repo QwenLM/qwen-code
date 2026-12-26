@@ -68,8 +68,12 @@ export function packageOf(file: string): string | undefined {
 export function packageNotice(dir: string): { title: string; text: string } {
   const { name, version, license } = JSON.parse(
     readFileSync(path.join(dir, 'package.json'), 'utf8'),
-  ) as { name: string; version: string; license?: string | { type: string } };
-  const declared = typeof license === 'object' ? license.type : license;
+  ) as {
+    name: string;
+    version: string;
+    license?: string | { type: string } | null;
+  };
+  const declared = typeof license === 'object' ? license?.type : license;
   const title = `${name}@${version}\nLicense: ${declared ?? 'see below'}`;
   const read = (file: string) => readFileSync(path.join(dir, file), 'utf8');
 
@@ -94,12 +98,12 @@ export function packageNotice(dir: string): { title: string; text: string } {
   // The clipboard has a package without a license file for every platform.
   const known =
     WITHOUT_LICENSE_FILE[name.replace(/^(@crosscopy\/clipboard)-.*/, '$1')];
-  if (known?.[0] !== declared) {
+  if (!known || known[0] !== declared) {
     throw new Error(
       `${name}@${version} (${declared ?? 'no license declared'}) has no license file; add it to scripts/lib/qwen-aot-notices.ts.`,
     );
   }
-  return { title, text: known![1] };
+  return { title, text: known[1] };
 }
 
 /** Notices for everything in the executable that is not part of this project. */

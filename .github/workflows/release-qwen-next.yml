@@ -139,7 +139,11 @@ jobs:
           fi
           clean sh install-qwen-next.sh --archive "$archive" --sha256 "$sha256"
           clean sh install-qwen-next.sh --archive "$archive" --sha256 "$sha256"
+          # Both slots hold the same version, so compare the directories.
+          slot() { ls -di "$home/.qwen-next/$1" | awk '{ print $1 }'; }
+          previous="$(slot previous)"
           clean sh install-qwen-next.sh --rollback
+          [ "$(slot current)" = "$previous" ]
           qwen="$home/.qwen-next/current/qwen"
           [ "$(clean "$qwen" --version)" = "$VERSION" ]
           [ "$(clean "$qwen" serve --version)" = "$VERSION" ]

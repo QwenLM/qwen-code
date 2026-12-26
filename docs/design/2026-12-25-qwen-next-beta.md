@@ -186,14 +186,14 @@ About a dozen packages are published without a license file. Their text is in `s
 
 - A checksum is required, from the `SHA256SUMS` of the release or with `--sha256`. The archive may only contain the three files.
 - The new version is started once before the switch and once after it. If the second start fails, both directories are put back.
-- The old version moves to `previous` before the new one takes its place. If the script is killed in between, `--rollback` brings it back.
+- The old version moves to `previous` before the new one takes its place. If the script is killed in between, `--rollback` brings it back, after the lock that a kill leaves behind is removed by hand. The next run removes the staging directory of the killed one, and first takes out a version that a rollback or an upgrade had moved there.
 - `--rollback` swaps the two, so it can be undone.
 
 There is no automatic update in the beta: the updater of the 0.x AOT preview only knows its own tags, and the one of the kernel has no release address.
 
 ### Effect on other workflows
 
-A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the workflows that listen to releases, and each of them skips it. A test pins the list of listeners. Most of them share one concurrency group per workflow, where a new run cancels one that is waiting, so the release guide asks to publish only when none is running or waiting.
+A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the workflows that listen to releases. All of them skip it, except that the benchmark workflow runs a short check before it stops. A test pins the list of listeners. Most of them share one concurrency group per workflow, where a new run cancels one that is waiting, so the release guide asks to publish only when none is running or waiting.
 
 ## Known limits
 

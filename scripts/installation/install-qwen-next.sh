@@ -132,11 +132,12 @@ fetch() {
 # Sets `version` to what the executable reports. It unpacks its native files to
 # TMPDIR, so it gets one that is removed afterwards.
 check_version() {
-    rm -rf "${work}/home"
+    rm -rf "${work:?}/home"
     mkdir "${work}/home"
     limit=""
-    if command -v timeout >/dev/null 2>&1; then limit="timeout 60"; fi
-    # shellcheck disable=SC2086 # empty or two words
+    # -k: after the switch the executable inherits an ignored TERM.
+    if command -v timeout >/dev/null 2>&1; then limit="timeout -k 5 60"; fi
+    # shellcheck disable=SC2086 # empty or several words
     version=$(${limit} env -i HOME="${work}/home" TMPDIR="${work}/home" \
         PATH=/usr/bin:/bin "$1" --version 2>"${work}/version.err") || {
         printf 'error: %s --version failed\n' "$1" >&2
@@ -160,6 +161,10 @@ keep_stage=0
 cleanup() {
     status=$?
     trap - EXIT
+    # Neither a second signal nor a file that cannot be removed may keep the
+    # lock.
+    trap '' HUP INT TERM
+    set +e
     rm -rf "${work}"
     if [ -n "${stage}" ] && [ "${keep_stage}" -eq 0 ]; then rm -rf "${stage}"; fi
     if [ -n "${lock}" ]; then rmdir "${lock}"; fi
@@ -198,14 +203,30 @@ fi
 
 mkdir -p "${dir}"
 dir=$(cd "${dir}" && pwd)
-mkdir "${dir}/.lock" 2>/dev/null ||
+if ! mkdir "${dir}/.lock" 2>/dev/null; then
+    [ -d "${dir}/.lock" ] || fail "cannot write to ${dir}"
     fail "another installation is running in ${dir}; if none is, remove ${dir}/.lock"
+fi
 lock="${dir}/.lock"
 for slot in current previous; do
     if [ -e "${dir}/${slot}" ] || [ -L "${dir}/${slot}" ]; then
-        [ ! -L "${dir}/${slot}" ] && [ -f "${dir}/${slot}/qwen" ] ||
+        [ ! -L "${dir}/${slot}" ] && [ -f "${dir}/${slot}/qwen" ] &&
+            [ -f "${dir}/${slot}/THIRD_PARTY_NOTICES.txt" ] ||
             fail "${dir}/${slot} was not created by this script; choose another --dir"
     fi
+done
+# What a killed run left behind. It may hold the only copy of `previous`, or of
+# the version a rollback was about to activate.
+for stale in "${dir}"/.stage.*; do
+    [ -d "${stale}" ] || continue
+    if [ -d "${stale}/previous" ]; then
+        if [ ! -e "${dir}/previous" ]; then
+            mv "${stale}/previous" "${dir}/previous" || fail "cannot move ${stale}/previous"
+        elif [ ! -e "${dir}/current" ] && [ ! -e "${stale}/incoming" ]; then
+            mv "${stale}/previous" "${dir}/current" || fail "cannot move ${stale}/previous"
+        fi
+    fi
+    rm -rf "${stale}"
 done
 stage=$(mktemp -d "${dir}/.stage.XXXXXX")
 incoming="${stage}/incoming"

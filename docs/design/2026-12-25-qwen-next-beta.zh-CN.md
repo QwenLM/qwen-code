@@ -186,14 +186,14 @@ QQ channel 带入的 `@tencent-connect/qqbot-connector` 声明为 `UNLICENSED`�
 
 - 必须有校验值，来自 Release 的 `SHA256SUMS` 或 `--sha256`。压缩包里只能有那三个文件。
 - 切换前后各启动一次新版本。第二次启动失败时，两个目录都恢复原样。
-- 旧版本先移到 `previous`，新版本再放到位。如果脚本在中间被杀掉，`--rollback` 可以恢复。
+- 旧版本先移到 `previous`，新版本再放到位。如果脚本在中间被杀掉，手动删除留下的锁之后，`--rollback` 可以恢复。下次运行会删除残留的暂存目录；如果回滚或升级已经把某个版本移到那里，会先把它移回来。
 - `--rollback` 交换两个版本，所以可以再换回来。
 
 beta 没有自动更新：0.x AOT 预览版的更新程序只认自己的 tag，内核的更新程序没有配置发布地址。
 
 ### 对其他 workflow 的影响
 
-`qwen-next-v*` 不匹配任何 tag 过滤条件。公开 prerelease 会启动监听 Release 的 workflow，但它们都会跳过。有一个测试固定了监听者的名单。这些 workflow 大多各自共用一个 concurrency 组，新的运行会取消组里正在等待的运行，因此发布说明要求在没有运行中或等待中的任务时才公开。
+`qwen-next-v*` 不匹配任何 tag 过滤条件。公开 prerelease 会启动监听 Release 的 workflow。它们都会跳过，只有 benchmark workflow 会先运行一个很短的检查再停止。有一个测试固定了监听者的名单。这些 workflow 大多各自共用一个 concurrency 组，新的运行会取消组里正在等待的运行，因此发布说明要求在没有运行中或等待中的任务时才公开。
 
 ## 已知限制
 

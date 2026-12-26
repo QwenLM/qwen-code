@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseBuildArgs, resolveTarget } from '../build-qwen-aot.ts';
 import {
   collectAssets,
+  createPlugin,
   digestFiles,
   isHarnessSource,
   patchOnce,
@@ -31,6 +32,12 @@ describe('build-qwen-aot', () => {
     expect(
       parseBuildArgs(['--version', '1.0.0-beta.1', '--outfile', '/tmp/qwen']),
     ).toEqual({ version: '1.0.0-beta.1', outfile: path.resolve('/tmp/qwen') });
+    expect(
+      parseBuildArgs([
+        ...['--version', '1.0.0-beta.1', '--outfile', 'qwen'],
+        ...['--notices', 'notices.txt'],
+      ]).notices,
+    ).toBe(path.resolve('notices.txt'));
     expect(() => parseBuildArgs(['--version', '1.0.0'])).toThrow('Usage');
     expect(() =>
       parseBuildArgs(['--version', 'v1.0.0', '--outfile', 'qwen']),
@@ -62,7 +69,7 @@ describe('qwen-aot-notices', () => {
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   });
-  const install = (name: string, license: string, files = {}) => {
+  const install = (name: string, license?: string | null, files = {}) => {
     const target = path.join(dir, 'node_modules', name);
     mkdirSync(target, { recursive: true });
     const manifest = JSON.stringify({ name, version: '1.0.0', license });
@@ -101,6 +108,11 @@ describe('qwen-aot-notices', () => {
     expect(() => thirdPartyNotices([install('c', 'MIT')], '1.5.0')).toThrow(
       'c@1.0.0 (MIT) has no license file',
     );
+    for (const license of [undefined, null]) {
+      expect(() => thirdPartyNotices([install('c', license)], '1.5.0')).toThrow(
+        'c@1.0.0 (no license declared) has no license file',
+      );
+    }
     // Known, but under another license.
     expect(() => thirdPartyNotices([install('saxes', 'MIT')], '1.5.0')).toThrow(
       'saxes@1.0.0 (MIT) has no license file',
@@ -113,7 +125,39 @@ describe('qwen-aot-notices', () => {
     });
     const text = thirdPartyNotices([file], '1.5.0');
     expect(text).toContain('linked libraries');
-    expect(text).toContain('GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3');
+    expect(text).toMatch(/GNU LESSER GENERAL PUBLIC LICENSE\n +Version 3/);
+    expect(text).toMatch(/ GNU GENERAL PUBLIC LICENSE\n +Version 3/);
+  });
+
+  it('knows the clipboard package of every platform', () => {
+    const file = install('@crosscopy/clipboard-darwin-arm64', 'MIT');
+    expect(thirdPartyNotices([file], '1.5.0')).toContain('(c) CrossCopy');
+  });
+
+  it('records what the compiler loads from node_modules', () => {
+    type OnLoad = Parameters<
+      Parameters<ReturnType<typeof createPlugin>['setup']>[0]['onLoad']
+    >;
+    const hooks: OnLoad[] = [];
+    const loaded = new Set<string>();
+    createPlugin(new Map(), loaded).setup({
+      onResolve: () => {},
+      onLoad: (...hook) => void hooks.push(hook),
+    });
+    const load = (file: string, namespace?: string) => {
+      for (const [options, callback] of hooks) {
+        if (options.namespace !== namespace || !options.filter.test(file)) {
+          continue;
+        }
+        const result = callback({ path: file });
+        if (result) return result;
+      }
+      return undefined;
+    };
+    const wasm = install('w', 'MIT');
+    expect(load('/a/node_modules/b/c.js')).toBeUndefined();
+    expect(load(wasm, 'wasm-binary')).toBeDefined();
+    expect([...loaded]).toEqual(['/a/node_modules/b/c.js', wasm]);
   });
 
   it('has the license of the pinned Bun', () => {

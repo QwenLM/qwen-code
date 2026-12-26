@@ -6,6 +6,7 @@
 
 import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -128,6 +129,39 @@ describe('release-qwen-next.yml', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(names.at(-1)).toMatch(/^actions\/upload-artifact@/);
     expect(build.steps.some((entry) => entry['continue-on-error'])).toBe(false);
+
+    // Without the variable the suite would test the CLI on Node instead.
+    const test = step(build, 'Test the executable');
+    expect(test['working-directory']).toBe('packages/qwen');
+    expect(test.run).toBe(
+      'QWEN_E2E_EXECUTABLE="$RUNNER_TEMP/package/qwen" npm run test:e2e',
+    );
+    expect(step(build, 'Package').run).toContain(
+      '-C "$RUNNER_TEMP/package" qwen LICENSE THIRD_PARTY_NOTICES.txt',
+    );
+  });
+
+  it('checks for an existing release first, and passes the version on', () => {
+    const check = step(prepare, 'Check that the version is not released');
+    const checkout = prepare.steps.find((entry) =>
+      entry.uses?.startsWith('actions/checkout@'),
+    );
+    for (const entry of [checkout, check]) {
+      expect(entry.if).toBe('${{ !inputs.dry_run }}');
+    }
+    expect(check.run).toBe(
+      'bash .github/scripts/assert-qwen-next-unreleased.sh "qwen-next-v${VERSION}"',
+    );
+
+    expect(step(prepare, 'Check the version').id).toBe('version');
+    const checked = '${{ steps.version.outputs.version }}';
+    expect(check.env.VERSION).toBe(checked);
+    expect(prepare.outputs).toEqual({ version: checked });
+    const passed = '${{ needs.prepare.outputs.version }}';
+    expect(build.env.VERSION).toBe(passed);
+    expect(step(release, 'Create the draft prerelease').env.VERSION).toBe(
+      passed,
+    );
   });
 
   it('gives signing keys to one step, and not in a dry run', () => {
@@ -137,9 +171,19 @@ describe('release-qwen-next.yml', () => {
     expect(step(build, 'Sign (ad hoc)').if).toBe(
       "runner.os == 'macOS' && inputs.dry_run",
     );
-    const text = JSON.stringify(workflow);
-    expect(text.match(/secrets\./g)).toHaveLength(
-      JSON.stringify(sign.env).match(/secrets\./g).length,
+    const keys = [
+      'MAC_CSC_LINK',
+      'MAC_CSC_KEY_PASSWORD',
+      'APPLE_TEAM_ID',
+      'APPLE_NOTARY_ISSUER_ID',
+      'APPLE_NOTARY_KEY_ID',
+      'APPLE_NOTARY_API_KEY_P8_BASE64',
+    ];
+    expect(sign.env).toEqual(
+      Object.fromEntries(keys.map((key) => [key, `\${{ secrets.${key} }}`])),
+    );
+    expect(JSON.stringify(workflow).match(/secrets\./g)).toHaveLength(
+      keys.length,
     );
   });
 
@@ -274,8 +318,11 @@ describe('qwen-next-v* tags and other workflows', () => {
 
   // Each was checked by hand; a new listener needs the same check.
   it('reach only release listeners that skip them', () => {
+    // `on` is a name, a list of names or a map.
+    const events = (on) =>
+      typeof on === 'object' && !Array.isArray(on) ? Object.keys(on) : [on];
     const listeners = workflows
-      .filter(([, { on }]) => on && typeof on === 'object' && 'release' in on)
+      .filter(([, { on }]) => events(on).flat().includes('release'))
       .map(([name]) => name);
     expect(listeners).toEqual([
       'desktop-release.yml',
@@ -288,17 +335,41 @@ describe('qwen-next-v* tags and other workflows', () => {
     ]);
     for (const [name, { jobs }] of workflows) {
       if (!listeners.includes(name)) continue;
-      const first = Object.values(jobs)[0];
-      if (name === 'dsw-swe-verified-release.yml') {
-        // It runs, and starts no benchmark for a tag of this form.
-        expect(JSON.stringify(first.steps)).not.toContain('qwen-next');
-        expect(jobs.benchmark.if).toContain("should_run == 'true'");
-      } else {
-        expect(first.if, name).toMatch(
+      // Its first job runs; see the next case.
+      if (name === 'dsw-swe-verified-release.yml') continue;
+      // The others need one that is skipped, or report its failure.
+      const first = Object.entries(jobs).filter(([, job]) => !job.needs);
+      expect(first.length, name).toBeGreaterThan(0);
+      for (const [id, job] of first) {
+        expect(job.if, `${name} ${id}`).toMatch(
           /startsWith\(\s*github\.event\.release\.tag_name,\s*'v'\)/,
         );
       }
     }
+  });
+
+  it.runIf(process.platform !== 'win32').each([
+    [TAG, 'false'],
+    ['dsw-eas-full-1', 'true'],
+  ])('the benchmark check of a prerelease %s says %s', (tag, expected) => {
+    const { release_gate: gate, benchmark } = read(
+      'dsw-swe-verified-release.yml',
+    ).jobs;
+    const output = path.join(root, 'output');
+    const script = gate.steps.find((entry) => entry.id === 'gate').run;
+    const result = bash(['-c', script], {
+      env: {
+        EVENT_NAME: 'release',
+        RELEASE_TAG: tag,
+        RELEASE_PRERELEASE: 'true',
+        GITHUB_OUTPUT: output,
+      },
+    });
+    expect(result.status).toBe(0);
+    expect(readFileSync(output, 'utf8')).toContain(`should_run=${expected}\n`);
+    expect(benchmark.if).toContain(
+      "needs.release_gate.outputs.should_run == 'true'",
+    );
   });
 });
 
@@ -311,8 +382,9 @@ case "$1" in
   -dv) echo 'CodeDirectory v=20500 flags=0x10002(adhoc,runtime)' >&2 ;;
   -d) echo 'com.apple.security.cs.allow-jit com.apple.security.cs.allow-unsigned-executable-memory com.apple.security.cs.disable-library-validation' ;;
 esac`;
+  const file = 'case "$2" in *.txt) echo ASCII ;; *) echo Mach-O ;; esac';
   const sign = (args, stub = codesign) =>
-    bash([script, ...args], { stubs: { codesign: stub, file: 'echo Mach-O' } });
+    bash([script, ...args], { stubs: { codesign: stub, file } });
   const signed = () =>
     readFileSync(path.join(root, 'signed'), 'utf8').trim().split('\n');
 
@@ -329,23 +401,112 @@ esac`;
     ]);
   });
 
-  it('fails when the executable has no entitlements after signing', () => {
+  it.each([
+    [
+      'entitlements',
+      [/-d\) echo .*;;/, '-d) echo none ;;'],
+      'missing required Bun Hardened Runtime entitlements',
+    ],
+    ['Hardened Runtime', [',runtime', ''], 'missing Hardened Runtime flag'],
+  ])('fails when there is no %s after signing', (_, edit, message) => {
     const qwen = path.join(root, 'qwen');
     writeFileSync(qwen, 'x');
-    const stub = codesign.replace(/-d\) echo .*;;/, '-d) echo none ;;');
-    const result = sign(['--executable', qwen, '--mode', 'adhoc'], stub);
-    expect(result.output).toContain('missing required Bun Hardened Runtime');
+    const result = sign(
+      ['--executable', qwen, '--mode', 'adhoc'],
+      codesign.replace(...edit),
+    );
+    expect(result.output).toContain(message);
     expect(result.status).toBe(1);
   });
 
-  it('still signs every binary of an archive and packs it again', () => {
+  // The script calls ditto by its path on macOS.
+  describe.runIf(existsSync('/usr/bin/ditto'))('--mode release', () => {
+    const TEAM = 'TEAM123456';
+    function signRelease({ team = TEAM, status = 'Accepted' } = {}) {
+      const qwen = path.join(root, 'qwen');
+      writeFileSync(qwen, 'x');
+      return bash([script, '--executable', qwen, '--mode', 'release'], {
+        stubs: {
+          codesign: codesign.replace(
+            '-dv) ',
+            `-dv) printf 'Authority=Developer ID Application: Test\\nTeamIdentifier=${team}\\n' >&2; `,
+          ),
+          security:
+            '[ "$1" != find-identity ] || echo \'1) ABC "Developer ID Application: Test"\'',
+          xcrun: `printf '%s\\n' "$*" >> "$RUNNER_TEMP/signed"; [ "$2" != submit ] || echo '{"status":"${status}","id":"42"}'`,
+        },
+        env: {
+          MAC_CSC_LINK: 'Y2VydA==',
+          MAC_CSC_KEY_PASSWORD: 'password',
+          APPLE_TEAM_ID: TEAM,
+          APPLE_NOTARY_ISSUER_ID: 'issuer',
+          APPLE_NOTARY_KEY_ID: 'key',
+          APPLE_NOTARY_API_KEY_P8_BASE64: 'a2V5',
+        },
+      });
+    }
+
+    it('signs with the Developer ID, then notarizes', () => {
+      const result = signRelease();
+      expect(result.output).toContain('(mode=release)');
+      expect(result.status).toBe(0);
+      expect(signed()).toEqual([
+        expect.stringMatching(
+          /^--force --sign Developer ID Application: Test .*--timestamp .*\/qwen$/,
+        ),
+        expect.stringMatching(/^notarytool submit .*\.zip /),
+      ]);
+    });
+
+    it.each([
+      [
+        'the signature is of another team',
+        { team: 'OTHER' },
+        'failed Developer ID',
+      ],
+      [
+        'Apple does not accept it',
+        { status: 'Invalid' },
+        'notarization failed',
+      ],
+    ])('fails when %s', (_, options, message) => {
+      const result = signRelease(options);
+      expect(result.output).toContain(message);
+      expect(result.status).toBe(1);
+    });
+  });
+
+  function packArchive(files) {
     const pkg = path.join(root, 'qwen-code');
-    for (const file of ['lib/qwen-aot', 'bun/bin/bun', 'lib/addon.node']) {
-      mkdirSync(path.dirname(path.join(pkg, file)), { recursive: true });
-      writeFileSync(path.join(pkg, file), 'x');
+    for (const name of files) {
+      mkdirSync(path.dirname(path.join(pkg, name)), { recursive: true });
+      writeFileSync(path.join(pkg, name), 'x');
     }
     const archive = path.join(root, 'preview.tar.gz');
     spawnSync('tar', ['-czf', archive, '-C', root, 'qwen-code']);
+    return archive;
+  }
+
+  it.each(['lib/qwen-aot', 'bun/bin/bun'])(
+    'refuses an archive without %s',
+    (missing) => {
+      const files = ['lib/qwen-aot', 'bun/bin/bun', 'lib/addon.node'];
+      const archive = packArchive(files.filter((name) => name !== missing));
+      const out = path.join(root, 'out');
+      const result = sign([
+        ...['--archive', archive, '--out-dir', out, '--mode', 'adhoc'],
+      ]);
+      expect(result.output).toContain(
+        `binary missing from archive: ${missing}`,
+      );
+      expect(result.status).toBe(1);
+    },
+  );
+
+  it('still signs every binary of an archive and packs it again', () => {
+    const archive = packArchive([
+      ...['lib/qwen-aot', 'bun/bin/bun', 'lib/addon.node', 'notes.txt'],
+    ]);
     const out = path.join(root, 'out');
     const result = sign([
       ...['--archive', archive, '--out-dir', out, '--mode', 'adhoc'],

@@ -356,7 +356,10 @@ export function isHarnessSource(file: string): boolean {
   return name !== '..' && dir !== 'dist' && dir !== 'node_modules';
 }
 
-function createPlugin(replacements: Map<string, string>, loaded: Set<string>) {
+export function createPlugin(
+  replacements: Map<string, string>,
+  loaded: Set<string>,
+) {
   return {
     name: 'qwen-aot',
     setup(build: PluginBuild) {
