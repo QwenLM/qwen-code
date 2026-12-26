@@ -2431,44 +2431,47 @@ export function checkReviewThreads(
 }
 
 const CITATION_DENIAL_NEG = String.raw`\b(?:not|never|no|without|unable\s+to|cannot|can't|can\s+not|couldn't|could\s+not|wouldn't|would\s+not|shouldn't|should\s+not|won't|won\s+not|wasn't|was\s+not|weren't|were\s+not|isn't|is\s+not|aren't|are\s+not|haven't|hasn't|hadn't|have\s+not|has\s+not|had\s+not|didn't|doesn't|don't|did\s+not|does\s+not|do\s+not|failed\s+to|fails?\s+to|yet\s+to|skipped|skip|skipping)\b`;
-const CITATION_DENIAL_VERB = String.raw`(?:verify|verified|verifying|review|reviewed|reviewing|restate|restates|restating|cite|cited|citing|mention|mentioned|mentioning|reference|referenced|referencing|confirm|confirmed|confirming|verification|confirmation|reproduce|reproduced|reproducing|reproduction)`;
-const CITATION_DENIAL_FILLER = String.raw`(?:\s+(?:yet|actually|really|fully|properly|directly|independently|truly|be|been|get|being|successfully|manually|automatically|able\s+to|able\s+to\s+be|a|an|the|thorough|comprehensive|full|previously|previous|once))*`;
-const CITATION_TARGET_TOKEN = String.raw`(?:the|this|that|these|those|any|all|each|every|finding|findings|issue|issues|comment|comments|thread|threads|review|reviews|verification|evidence|change|changes|code|diff|item|items|bug|bugs|fix|fixes|pr|pull|request|url|citation|link|anchor|report|result|results|1|2|3|4|5|6|7|8|9|10|and|of|at|in|on|by|for|to|from|with|about|against|e\.g\.|i\.e\.)`;
-const CITATION_TRAILING = String.raw`(?:\s+${CITATION_TARGET_TOKEN})*\s*$`;
+const CITATION_DENIAL_VERB = String.raw`(?:verify|verified|verifying|review|reviewed|reviewing|restate|restates|restating|cite|cited|citing|mention|mentioned|mentioning|reference|referenced|referencing|confirm|confirmed|confirming|verification|confirmation)`;
+const CITATION_DENIAL_FILLER = String.raw`(?:\s+(?:yet|actually|really|fully|properly|directly|independently|truly|be|been|get|being|successfully|manually|automatically|able\s+to|able\s+to\s+be|a|an|the|thorough|comprehensive|full|previously|previous|once|did|do|does|has|have|had|could|can|would|should|we|i|they))*`;
+const CITATION_TARGET_TOKEN = String.raw`(?:the|this|that|these|those|any|all|each|every|finding|findings|issue|issues|comment|comments|thread|threads|review|reviews|verify|verified|reviewed|reviewing|verification|evidence|change|changes|code|diff|item|items|bug|bugs|fix|fixes|pr|pull|request|url|citation|link|anchor|report|result|results|1|2|3|4|5|6|7|8|9|10|and|or|of|at|in|on|by|for|to|from|with|about|against|e\.g\.|i\.e\.)`;
+const CITATION_TRAILING = String.raw`(?:\s+${CITATION_TARGET_TOKEN})*[\s:：()（）—–-]*$`;
 const CITATION_DENIAL_LEAD_RE = new RegExp(
   `${CITATION_DENIAL_NEG}${CITATION_DENIAL_FILLER}\\s+${CITATION_DENIAL_VERB}${CITATION_TRAILING}`,
   'i',
 );
 const CITATION_DENIAL_INVERTED_LEFT_RE =
-  /\b(?:never|not\s+once)\s+(?:was|is|were|are)\s*$/i;
+  /\b(?:never|not\s+once)\s+(?:was|is|were|are|has|have|had|did|do|does|could|can|would|should)(?:\s+(?:we|i|they|he|she|it))?$/i;
 const CITATION_UNVERIFIED_RE =
-  /\b(?:unverified|unreviewed|unconfirmed)\b[\s:：—–-]*$/i;
+  /\b(?:unverified|unreviewed|unconfirmed)\b[\s:：()（）—–-]*$/i;
 const CITATION_DENIAL_CN_NEG = '(?:从未|没有|未曾|无法|未能|尚未|未|不曾|没)';
-const CITATION_DENIAL_CN_VERB =
-  '(?:验证|核实|确认|审阅|审查|引用|提及|复现|重现)';
+const CITATION_DENIAL_CN_VERB = '(?:验证|核实|确认|审阅|审查|引用|提及)';
 const CITATION_DENIAL_CN_TOKENS =
-  '(?:的|之|该|此|这个|那个|问题|缺陷|项|内容|代码|提交|结果|证据|文件|报告|pr|url|在|中|里|上|经过|经|予以|进行过?|对|独立|重新|充分|完全|实际|严格|彻底|再次)';
+  '(?:的|之|该|此|这个|那个|问题|缺陷|项|内容|代码|提交|结果|证据|文件|报告|pr|url|在|中|里|上|经过|经|予以|进行过?|对|独立|重新|充分|完全|实际|严格|彻底|再次|被)';
 const CITATION_DENIAL_CN_RE = new RegExp(
-  `${CITATION_DENIAL_CN_NEG}(?:\\s*${CITATION_DENIAL_CN_TOKENS}){0,2}\\s*${CITATION_DENIAL_CN_VERB}(?:\\s*(?:的|之|该|此|这个|那个|问题|缺陷|项|内容|代码|提交|结果|证据|文件|报告|pr|url|在|中|里|上))*\\s*$`,
+  `${CITATION_DENIAL_CN_NEG}(?:\\s*${CITATION_DENIAL_CN_TOKENS}){0,4}\\s*${CITATION_DENIAL_CN_VERB}(?:\\s*${CITATION_DENIAL_CN_TOKENS})*[\\s:：()（）—–-]*$`,
   'u',
 );
 const CITATION_DENIAL_CN_LEFT_RE =
   /(?:从未|没有|未曾|无法|未能|尚未|未|不曾|没)(?:对|针对|在)?\s*$/u;
 const CITATION_DENIAL_CN_RIGHT_VERB_RE =
-  /^\s*(?:进行过?|予以|做|经过|经|中)?\s*(?:验证|核实|确认|审阅|审查|引用|提及|复现|重现)/u;
+  /^\s*(?:进行过?|予以|做|经过|经|中)?\s*(?:验证|核实|确认|审阅|审查|引用|提及)/u;
 const CITATION_RIGHT_SUBJECT = String.raw`(?:we|i|they|it|this|that|the\s+(?:finding|issue|comment|thread|review|url|citation|item|link|anchor|report|result))`;
-const CITATION_RIGHT_PREFIX = String.raw`^\s*(?:(?:[,.:—–-]|\b(?:but|however|although|though|and)\b)\s*)*(?:(?:was|is|are|were|has|have|had|did|do|does|could|can|would|should)\s+)?(?:${CITATION_RIGHT_SUBJECT}\s+)?`;
+const CITATION_RIGHT_PREFIX = String.raw`^\s*(?:(?:[,.:()—–-]|\b(?:but|however|although|though|and|which|that|who)\b)\s*)*(?:(?:was|is|are|were|has|have|had|did|do|does|could|can|would|should)\s+)?(?:${CITATION_RIGHT_SUBJECT}\s+)?`;
 const CITATION_DENIAL_RIGHT_RE = new RegExp(
   `${CITATION_RIGHT_PREFIX}${CITATION_DENIAL_NEG}${CITATION_DENIAL_FILLER}\\s+${CITATION_DENIAL_VERB}\\b`,
   'i',
 );
 const CITATION_DENIAL_RIGHT_UNVERIFIED_RE = new RegExp(
-  `${CITATION_RIGHT_PREFIX}(?:unverified|unreviewed|unconfirmed)\\b`,
+  `${CITATION_RIGHT_PREFIX}(?:(?:left|remains?)\\s+)?(?:unverified|unreviewed|unconfirmed)\\b`,
   'i',
 );
 const CITATION_DENIAL_RIGHT_CN_RE = new RegExp(
-  `^\\s*(?:[,，:：—–-]\\s*)*${CITATION_DENIAL_CN_NEG}(?:\\s*${CITATION_DENIAL_CN_TOKENS}){0,2}\\s*${CITATION_DENIAL_CN_VERB}`,
+  `^\\s*(?:[,，:：()（）—–-]\\s*)*${CITATION_DENIAL_CN_NEG}(?:\\s*${CITATION_DENIAL_CN_TOKENS}){0,4}\\s*${CITATION_DENIAL_CN_VERB}`,
   'u',
+);
+const CITATION_INVERTED_RIGHT_RE = new RegExp(
+  `^(?:(?:yet|actually|really|fully|properly|directly|independently|truly|been|be|successfully|manually|automatically|a|an|the|thorough|comprehensive|full|previously|previous|once)\\s+)*${CITATION_DENIAL_VERB}\\b`,
+  'i',
 );
 
 function isDeniedCitationContext(prose, start, end) {
@@ -2503,7 +2506,7 @@ function isDeniedCitationContext(prose, start, end) {
   }
   if (
     CITATION_DENIAL_INVERTED_LEFT_RE.test(governingClause) &&
-    new RegExp(`^${CITATION_DENIAL_VERB}\\b`, 'i').test(rightRaw)
+    CITATION_INVERTED_RIGHT_RE.test(rightRaw)
   ) {
     return true;
   }
@@ -2549,7 +2552,7 @@ export function reportMentionsReviewUrl(reportText, url) {
       const start = match.index;
       const end = start + match[0].length;
       const previous = urlMatches[urlMatches.length - 1];
-      if (previous && prose.slice(previous.end, start).trim() === '') {
+      if (previous && /^[ \t]*$/.test(prose.slice(previous.end, start))) {
         previous.end = end;
       } else {
         urlMatches.push({ index: start, end });
@@ -2567,10 +2570,16 @@ export function reportMentionsReviewUrl(reportText, url) {
           match.index + match[0].length <= urlMatch.end,
       );
       if (insideUrl) continue;
+      let anchorStart = match.index;
+      const leftPart = prose.slice(Math.max(0, anchorStart - 160), anchorStart);
+      const protoLess = leftPart.match(
+        /\b(?:github\.com|[\w.-]+\.[a-z]{2,})\/[^\s]*$/i,
+      );
+      if (protoLess) anchorStart -= protoLess[0].length;
       if (
         !isDeniedCitationContext(
           prose,
-          match.index,
+          anchorStart,
           match.index + match[0].length,
         )
       ) {

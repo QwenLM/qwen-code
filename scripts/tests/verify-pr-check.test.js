@@ -9107,6 +9107,31 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
           url,
         ),
       ).toBe(true);
+      expect(reportMentionsReviewUrl(`Not verified: ${url}`, url)).toBe(false);
+      expect(
+        reportMentionsReviewUrl(
+          `The finding at ${url}, which we did not verify.`,
+          url,
+        ),
+      ).toBe(false);
+      expect(reportMentionsReviewUrl(`Never was ${url} verified.`, url)).toBe(
+        false,
+      );
+      expect(
+        reportMentionsReviewUrl(
+          `We did not verify github.com/QwenLM/qwen-code/pull/18581#discussion_r12.`,
+          url,
+        ),
+      ).toBe(false);
+      expect(
+        reportMentionsReviewUrl(`We did not review or verify ${url}.`, url),
+      ).toBe(false);
+      expect(
+        reportMentionsReviewUrl(
+          `The bug at ${url} did not reproduce on main but reproduced on head.`,
+          url,
+        ),
+      ).toBe(true);
     });
 
     it('enforces reviewCoverage statuses, resolving-commit OID verification, report/comment citations, and window/hard truncations', () => {
