@@ -1117,8 +1117,9 @@ Cookie/Set-Cookie headers), so callers cannot probe secret values through
 
 `200` responses return `{ available, mode, health, logPath?, truncated,
 totalMatched, returnedCount, fileSizeBytes, generatedAt, entries }` where each
-entry is `{ timestamp, level, message, raw }` (`level` is `UNKNOWN` for
-continuation lines). Unavailable states return `200` with `available: false` and
+entry is `{ timestamp, level, message, raw }`. Continuation lines are appended to
+the preceding record's `message` and `raw`; `level` is `UNKNOWN` only for
+leading lines that precede the first timestamped record. Unavailable states return `200` with `available: false` and
 `reason: 'stderr_only' | 'log_unavailable'`. An unsafe log path (symlink,
 directory, or non-regular target) returns `403 log_path_rejected` without
 reading target bytes. The TypeScript SDK exposes `DaemonClient.getDaemonLogs`.

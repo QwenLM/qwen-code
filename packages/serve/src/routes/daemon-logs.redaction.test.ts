@@ -375,6 +375,10 @@ describe('daemon log redaction escape boundaries', () => {
       expect(gluedPlainChunks).not.toContain(secret);
     }
     expect(gluedPlainChunks).toContain('status=200 marker=keepMe');
+    expect(gluedPlainChunks).toContain('[REDACTED]');
+    expect(
+      (gluedPlainChunks.match(/\[REDACTED\]/g) ?? []).length,
+    ).toBeGreaterThanOrEqual(5);
     const quotedCookieTailStatus = redactDaemonLogText(
       String.raw`Cookie: sid="secret"tailHere status=200`,
     );
@@ -584,6 +588,7 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(m09GlueFixture).not.toContain('probeM09');
     expect(m09GlueFixture).not.toContain('gluedTail');
+    expect(m09GlueFixture).toContain('[REDACTED]');
     expect(r35Regressions).not.toContain('/foo');
     const cookieWhitespaceOut = expectLinearRedaction(
       (repeat) => 'Cookie: sid=fixture' + ' '.repeat(repeat) + 'prose words',
@@ -591,6 +596,8 @@ describe('daemon log redaction escape boundaries', () => {
       2048000,
     );
     expect(cookieWhitespaceOut).toContain('prose words');
+    expect(cookieWhitespaceOut).toContain('Cookie: [REDACTED]');
+    expect(cookieWhitespaceOut).not.toContain('sid=fixture');
     const paddedCookieFields = redactDaemonLogText(
       [
         String.raw`headers="Cookie: sid=base64PadSecret==" note="host=\"checkout.example\"" status=504 padded example`,
@@ -1070,6 +1077,7 @@ describe('daemon log redaction escape boundaries', () => {
       24000,
     );
     expect(cookieOppositeOut).toContain('status=200');
+    expect(cookieOppositeOut).toContain('Cookie: [REDACTED]');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );
@@ -1244,6 +1252,59 @@ describe('daemon log redaction escape boundaries', () => {
         'SECRET',
       );
     }
+  });
+
+  it('redacts round-3 fail-open credential entrances', () => {
+    const cases: Array<[string, string]> = [
+      ['Basic alice:secret', 'secret'],
+      ['Basic a:b', 'a:b'],
+      ['Bearer abcdef:ghijkl', 'ghijkl'],
+      ['https://Zq9TokenValue@host/path', 'Zq9TokenValue'],
+      [
+        String.raw`warn: unexpected token \" in json, password=\"hunter2\" len=3`,
+        'hunter2',
+      ],
+      [String.raw`{\"password\":\"SEKRET\"}`, 'SEKRET'],
+      [`note=it's broken Cookie: a=foo bar=baz; session=SECRET_K`, 'SECRET_K'],
+      ['Cookie: a=1 session =SECRET_K', 'SECRET_K'],
+      [
+        String.raw`headers="authorization\u003a Bearer \"S3cr3tV4lue\"" note=ok`,
+        'S3cr3tV4lue',
+      ],
+      ['password=abc,token: xyz9Value', 'xyz9Value'],
+      ['dbPassword: OAuth Zq9SECRETVAL', 'Zq9SECRETVAL'],
+    ];
+    for (const [line, secret] of cases) {
+      const output = redactDaemonLogText(line);
+      expect(output).not.toContain(secret);
+      expect(output).toContain('[REDACTED]');
+    }
+    expect(redactDaemonLogText('Authorization: Basic alice:secret')).toContain(
+      '[REDACTED]',
+    );
+    expect(redactDaemonLogText('Cookie: a=foo; session=SECRET_K')).toBe(
+      'Cookie: [REDACTED]',
+    );
+    expect(redactDaemonLogText('[{ "authorization": "x" }]')).toContain(
+      '[REDACTED]',
+    );
+  });
+
+  it('preserves diagnostic values in util.inspect object dumps', () => {
+    const output = redactDaemonLogText(
+      `aborted { authorization: 'Bearer abc123', reason: 'timeout' }`,
+    );
+    expect(output).not.toContain('abc123');
+    expect(output).toContain("reason: 'timeout'");
+  });
+
+  it('scans unbalanced deeply nested JSON linearly', () => {
+    const output = expectLinearRedaction(
+      (depth) => '{"token":123,"cause":'.repeat(depth) + '{"code":503}',
+      500,
+      2000,
+    );
+    expect(output).not.toContain('"token":123');
   });
 
   it('preserves JSON diagnostic siblings for any field order and nested objects', () => {

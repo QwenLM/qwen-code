@@ -4,105 +4,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
 import * as nodeFs from 'node:fs';
 import * as fs from 'node:fs/promises';
-import * as http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DaemonLogsResponse } from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonLogHealth,
-  DaemonLogMode,
-  DaemonLogger,
-} from '../daemon-logger.js';
-import { tagListener } from '../local-control/listener-identity.js';
 import {
   MAX_DAEMON_LOG_READ_BYTES,
   MAX_DAEMON_LOG_SEARCH_LENGTH,
   MAX_DAEMON_LOG_TAIL_LINES,
   redactDaemonLogText,
-  registerDaemonLogsRoutes,
 } from './daemon-logs.js';
-
-function makeLogger(opts: {
-  logPath: string;
-  mode?: DaemonLogMode;
-  health?: DaemonLogHealth;
-}): DaemonLogger {
-  const mode = opts.mode ?? 'stable';
-  const health = opts.health ?? 'ok';
-  return {
-    info: () => {},
-    warn: () => {},
-    error: () => {},
-    raw: () => {},
-    setPort: () => {},
-    getLogPath: () => opts.logPath,
-    getDaemonId: () => 'daemon:1',
-    getStatus: () => ({
-      runId: 'run-test',
-      mode,
-      health,
-      issues: [],
-      droppedRecords: 0,
-      droppedBytes: 0,
-    }),
-    flush: async () => {},
-    close: async () => {},
-  };
-}
+import {
+  createDaemonLogsRouteHarness,
+  makeTestDaemonLogger,
+} from './daemon-logs.test-helpers.js';
 
 describe('registerDaemonLogsRoutes', () => {
-  const servers: http.Server[] = [];
-  const tempDirs: string[] = [];
+  const harness = createDaemonLogsRouteHarness();
+  const { startApp, makeTempDir } = harness;
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await Promise.all(
-      servers.splice(0).map(
-        (server) =>
-          new Promise<void>((resolve) => {
-            server.close(() => resolve());
-          }),
-      ),
-    );
-    await Promise.all(
-      tempDirs
-        .splice(0)
-        .map((dir) => fs.rm(dir, { recursive: true, force: true })),
-    );
+    await harness.cleanup();
   });
-
-  async function makeTempDir(): Promise<string> {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'daemon-logs-test-'));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  async function startApp(opts: {
-    daemonLog?: DaemonLogger;
-    runtimeToken?: string;
-    listenerKind?: 'primary' | 'local-control' | 'remote-access';
-  }) {
-    const app = express();
-    registerDaemonLogsRoutes(app, {
-      daemonLog: opts.daemonLog,
-      runtimeToken: opts.runtimeToken,
-    });
-    const server = http.createServer(app);
-    if (opts.listenerKind) {
-      tagListener(server, { kind: opts.listenerKind });
-    }
-    await new Promise<void>((resolve) =>
-      server.listen(0, '127.0.0.1', resolve),
-    );
-    servers.push(server);
-    const { port } = server.address() as AddressInfo;
-    return { url: `http://127.0.0.1:${port}` };
-  }
 
   it('rejects non-primary listeners and missing/wrong runtime credentials with 403 logs_connection_unsupported', async () => {
     const dir = await makeTempDir();
@@ -111,7 +36,7 @@ describe('registerDaemonLogsRoutes', () => {
       logPath,
       '2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=a pid=1 ready\n',
     );
-    const daemonLog = makeLogger({ logPath });
+    const daemonLog = makeTestDaemonLogger({ logPath });
 
     for (const listenerKind of ['remote-access', 'local-control'] as const) {
       const { url } = await startApp({ daemonLog, listenerKind });
@@ -152,7 +77,9 @@ describe('registerDaemonLogsRoutes', () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'daemon.log');
     await fs.writeFile(logPath, '');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
 
     for (const query of [
       'tailLines=0',
@@ -210,7 +137,7 @@ describe('registerDaemonLogsRoutes', () => {
     });
 
     const stderrOnly = await startApp({
-      daemonLog: makeLogger({
+      daemonLog: makeTestDaemonLogger({
         logPath: '',
         mode: 'stderr-only',
         health: 'ok',
@@ -227,9 +154,25 @@ describe('registerDaemonLogsRoutes', () => {
     });
 
     const dir = await makeTempDir();
+    const emptyPath = await startApp({
+      daemonLog: makeTestDaemonLogger({
+        logPath: '',
+        mode: 'stable',
+        health: 'ok',
+      }),
+    });
+    const emptyPathRes = await fetch(`${emptyPath.url}/daemon/logs`);
+    expect(emptyPathRes.status).toBe(200);
+    expect((await emptyPathRes.json()) as DaemonLogsResponse).toMatchObject({
+      available: false,
+      reason: 'log_unavailable',
+      mode: 'stable',
+      entries: [],
+    });
+
     const missingPath = path.join(dir, 'does-not-exist.log');
     const missingFile = await startApp({
-      daemonLog: makeLogger({
+      daemonLog: makeTestDaemonLogger({
         logPath: missingPath,
         mode: 'fallback',
         health: 'degraded',
@@ -246,6 +189,30 @@ describe('registerDaemonLogsRoutes', () => {
     });
   });
 
+  it('returns structured 500 daemon_logs_read_failed when opening the log fails', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'daemon.log');
+    await fs.writeFile(
+      logPath,
+      '2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=a pid=1 ready\n',
+    );
+    const openSpy = vi
+      .spyOn(nodeFs.promises, 'open')
+      .mockRejectedValueOnce(
+        Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+      );
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(500);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect((await res.json()) as { code: string }).toMatchObject({
+      code: 'daemon_logs_read_failed',
+    });
+    expect(openSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects symlink and directory log paths with 403 and never leaks target contents', async () => {
     const dir = await makeTempDir();
     const target = path.join(dir, 'secret-target.txt');
@@ -254,7 +221,7 @@ describe('registerDaemonLogsRoutes', () => {
     await fs.symlink(target, linkPath);
 
     const symlinkApp = await startApp({
-      daemonLog: makeLogger({ logPath: linkPath }),
+      daemonLog: makeTestDaemonLogger({ logPath: linkPath }),
     });
     const symlinkRes = await fetch(`${symlinkApp.url}/daemon/logs`);
     expect(symlinkRes.status).toBe(403);
@@ -265,7 +232,7 @@ describe('registerDaemonLogsRoutes', () => {
     );
 
     const dirApp = await startApp({
-      daemonLog: makeLogger({ logPath: dir }),
+      daemonLog: makeTestDaemonLogger({ logPath: dir }),
     });
     const dirRes = await fetch(`${dirApp.url}/daemon/logs`);
     expect(dirRes.status).toBe(403);
@@ -296,7 +263,7 @@ describe('registerDaemonLogsRoutes', () => {
     }) as typeof nodeFs.promises.lstat);
 
     const swappedApp = await startApp({
-      daemonLog: makeLogger({ logPath: linkPath }),
+      daemonLog: makeTestDaemonLogger({ logPath: linkPath }),
     });
     const swappedRes = await fetch(`${swappedApp.url}/daemon/logs`);
     expect(swappedRes.status).toBe(403);
@@ -318,7 +285,7 @@ describe('registerDaemonLogsRoutes', () => {
       close: closeSpy,
     } as unknown as nodeFs.promises.FileHandle);
     const fakeHandleApp = await startApp({
-      daemonLog: makeLogger({ logPath: regularPath }),
+      daemonLog: makeTestDaemonLogger({ logPath: regularPath }),
     });
     const fakeHandleRes = await fetch(`${fakeHandleApp.url}/daemon/logs`);
     expect(fakeHandleRes.status).toBe(403);
@@ -341,7 +308,9 @@ describe('registerDaemonLogsRoutes', () => {
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
 
     // Case-insensitive level filter preserves multiline stack trace on ERROR
     const errRes = await fetch(`${url}/daemon/logs?level=error`);
@@ -393,7 +362,9 @@ describe('registerDaemonLogsRoutes', () => {
     );
     await fs.writeFile(logPath, content, 'utf8');
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -453,7 +424,9 @@ describe('registerDaemonLogsRoutes', () => {
     expect(windowStart).toBeLessThan(blockStart + blockBytes);
     await fs.writeFile(logPath, content, 'utf8');
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -490,7 +463,9 @@ describe('registerDaemonLogsRoutes', () => {
     expect(Buffer.byteLength(content, 'utf8')).toBe(targetTotal);
     await fs.writeFile(logPath, content, 'utf8');
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -503,6 +478,47 @@ describe('registerDaemonLogsRoutes', () => {
     expect(combined).not.toContain('BEGIN PRIVATE KEY');
     const probe = await fetch(`${url}/daemon/logs?search=${bodyMarker}`);
     expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
+  });
+
+  it('keeps a record whose header line starts a PEM block at a truncated window anchor', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-header-begin-daemon.log');
+    const scenarioPrefix =
+      '2026-12-18T00:00:01.000Z [ERROR] [DAEMON] runId=trim pid=1 R31ERRORMARKER -----BEGIN PRIVATE KEY-----\n' +
+      'R31PEMBODYMARKER\n' +
+      '-----END PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:02.000Z [INFO] [DAEMON] runId=trim pid=1 after r31\n';
+    const fillerPrefix =
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
+    const remain = MAX_DAEMON_LOG_READ_BYTES - 10 - scenarioPrefix.length;
+    const scenario =
+      scenarioPrefix +
+      `${fillerPrefix}${'z'.repeat(remain - fillerPrefix.length - 1)}\n`;
+    expect(Buffer.byteLength(scenario, 'utf8')).toBe(
+      MAX_DAEMON_LOG_READ_BYTES - 10,
+    );
+    const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
+    await fs.writeFile(logPath, padding + scenario, 'utf8');
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
+    const res = await fetch(
+      `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries[0]?.raw).toContain('R31ERRORMARKER');
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    expect(combined).toContain('after r31');
+    expect(combined).not.toContain('R31PEMBODYMARKER');
+    const errorProbe = await fetch(`${url}/daemon/logs?search=R31ERRORMARKER`);
+    expect(
+      ((await errorProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+    const bodyProbe = await fetch(`${url}/daemon/logs?search=R31PEMBODYMARKER`);
+    expect(((await bodyProbe.json()) as DaemonLogsResponse).returnedCount).toBe(
+      0,
+    );
   });
 
   it('keeps a record before a PEM block at a truncated window leading edge', async () => {
@@ -525,7 +541,9 @@ describe('registerDaemonLogsRoutes', () => {
       MAX_DAEMON_LOG_READ_BYTES - 10,
     );
     await fs.writeFile(logPath, padding + scenario, 'utf8');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -560,7 +578,9 @@ describe('registerDaemonLogsRoutes', () => {
     );
     const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
     await fs.writeFile(logPath, padding + scenario, 'utf8');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -590,7 +610,9 @@ describe('registerDaemonLogsRoutes', () => {
     );
     const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
     await fs.writeFile(logPath, padding + scenario, 'utf8');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -634,7 +656,9 @@ describe('registerDaemonLogsRoutes', () => {
     );
     const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
     await fs.writeFile(logPath, padding + scenario, 'utf8');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -674,7 +698,9 @@ describe('registerDaemonLogsRoutes', () => {
     );
     const padding = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] runId=trim pid=1 padline\n${'p'.repeat(80)}\n`;
     await fs.writeFile(logPath, padding + scenario, 'utf8');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(
       `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
     );
@@ -692,7 +718,9 @@ describe('registerDaemonLogsRoutes', () => {
     const logPath = path.join(dir, 'single-line-daemon.log');
     const content = `2026-12-18T00:00:00.000Z [INFO] [DAEMON] ${'中文'.repeat(MAX_DAEMON_LOG_READ_BYTES / 3 + 1000)}`;
     await fs.writeFile(logPath, content, 'utf8');
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -736,12 +764,13 @@ describe('registerDaemonLogsRoutes', () => {
     let smallMs = Number.POSITIVE_INFINITY;
     let largeMs = Number.POSITIVE_INFINITY;
     let out = '';
+    let largeOut = '';
     for (let round = 0; round < 3; round += 1) {
       const started = performance.now();
       out = redactDaemonLogText(small.text);
       smallMs = Math.min(smallMs, performance.now() - started);
       const largeStarted = performance.now();
-      redactDaemonLogText(large.text);
+      largeOut = redactDaemonLogText(large.text);
       largeMs = Math.min(largeMs, performance.now() - largeStarted);
     }
 
@@ -749,6 +778,10 @@ describe('registerDaemonLogsRoutes', () => {
     expect(out).toContain(small.backslashRun);
     expect(out).toContain('status=502');
     expect(out).toContain('billing.example');
+    expect(largeOut).toContain('token=[REDACTED]');
+    expect(largeOut).toContain('status=502');
+    expect(largeOut).toContain('billing.example');
+    expect(largeOut).not.toContain(`token=${'a'.repeat(1000)}`);
     // 4x input should cost ~4x time; quadratic blowups cost ~16x.
     expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(8);
   });

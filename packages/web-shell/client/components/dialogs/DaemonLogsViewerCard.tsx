@@ -267,7 +267,12 @@ export function DaemonLogsViewerCard({
     switch (err.kind) {
       case 'unsupported':
         return (
-          <div className={styles.notice} data-daemon-logs-state="unsupported">
+          <div
+            className={styles.notice}
+            data-daemon-logs-state="unsupported"
+            role="status"
+            aria-live="polite"
+          >
             <span>{t('daemon.logsViewer.unsupported')}</span>
           </div>
         );
@@ -276,6 +281,8 @@ export function DaemonLogsViewerCard({
           <div
             className={styles.notice}
             data-daemon-logs-state="permission-denied"
+            role="status"
+            aria-live="polite"
           >
             <span>{t('daemon.logsViewer.permissionDenied')}</span>
           </div>
@@ -285,6 +292,8 @@ export function DaemonLogsViewerCard({
           <div
             className={`${styles.notice} ${styles.noticeError}`}
             data-daemon-logs-state="path-rejected"
+            role="status"
+            aria-live="polite"
           >
             <span>{t('daemon.logsViewer.pathRejected')}</span>
           </div>
@@ -294,6 +303,8 @@ export function DaemonLogsViewerCard({
           <div
             className={`${styles.notice} ${styles.noticeError}`}
             data-daemon-logs-state="error"
+            role="status"
+            aria-live="polite"
           >
             <span>
               {t('daemon.logsViewer.errorGeneric', { error: err.message })}
@@ -427,20 +438,32 @@ export function DaemonLogsViewerCard({
           {errorState ? (
             renderErrorNotice(errorState)
           ) : loading && !response ? (
-            <div className={styles.notice} data-daemon-logs-state="loading">
+            <div
+              className={styles.notice}
+              data-daemon-logs-state="loading"
+              role="status"
+              aria-live="polite"
+            >
               {t('daemon.logsViewer.loading')}
             </div>
           ) : response && !response.available ? (
             <div
               className={styles.notice}
               data-daemon-logs-state={response.reason ?? 'log_unavailable'}
+              role="status"
+              aria-live="polite"
             >
               {response.reason === 'stderr_only'
                 ? t('daemon.logsViewer.stderrOnly')
                 : t('daemon.logsViewer.unavailable')}
             </div>
           ) : entries.length === 0 ? (
-            <div className={styles.notice} data-daemon-logs-state="empty">
+            <div
+              className={styles.notice}
+              data-daemon-logs-state="empty"
+              role="status"
+              aria-live="polite"
+            >
               {hasActiveFilter
                 ? t('daemon.logsViewer.emptyFiltered')
                 : t('daemon.logsViewer.empty')}

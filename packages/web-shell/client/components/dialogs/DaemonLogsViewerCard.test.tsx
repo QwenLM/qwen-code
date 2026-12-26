@@ -214,6 +214,11 @@ describe('DaemonLogsViewerCard', () => {
     expect(container.textContent).toContain(
       'No log entries match the current filter.',
     );
+    expect(
+      container
+        .querySelector('[data-daemon-logs-state="empty"]')
+        ?.getAttribute('role'),
+    ).toBe('status');
 
     // Clear search triggers a fresh request without search param
     await act(async () => {
@@ -235,6 +240,11 @@ describe('DaemonLogsViewerCard', () => {
       clickButton('View recent logs').click();
     });
     expect(capturedSignal?.aborted).toBe(false);
+    expect(
+      container
+        .querySelector('[data-daemon-logs-state="loading"]')
+        ?.getAttribute('role'),
+    ).toBe('status');
 
     await act(async () => {
       root.unmount();

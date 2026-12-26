@@ -353,6 +353,10 @@
     min-height: 44px;
     padding-inline: 12px;
   }
+
+  .searchInput {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 600px) {

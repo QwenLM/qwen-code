@@ -119,6 +119,22 @@ describe('registerDaemonControlRoutes', () => {
     vi.useRealTimers();
   });
 
+  it('forwards the runtime token to daemon logs routes', () => {
+    const app = {} as Application;
+    registerDaemonControlRoutes(
+      app,
+      makeOptions({
+        opts: {
+          token: 'logs-runtime-token',
+        } as unknown as RegisterDaemonControlRoutesOptions['opts'],
+      }),
+    );
+    expect(mocks.registerDaemonLogsRoutes).toHaveBeenCalledWith(app, {
+      daemonLog: undefined,
+      runtimeToken: 'logs-runtime-token',
+    });
+  });
+
   it('returns early for hosted-harness without constructing the controller or cleanup routes', () => {
     const handle = registerDaemonControlRoutes(
       {} as Application,

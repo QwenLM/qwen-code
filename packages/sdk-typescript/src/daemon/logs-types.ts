@@ -25,9 +25,7 @@ export interface DaemonLogsQuery {
   search?: string;
 }
 
-export interface DaemonLogsResponse {
-  available: boolean;
-  reason?: DaemonLogsUnavailableReason;
+interface DaemonLogsResponseBase {
   mode: DaemonLogMode;
   health: DaemonLogHealth;
   logPath?: string;
@@ -38,3 +36,17 @@ export interface DaemonLogsResponse {
   generatedAt: string;
   entries: DaemonLogEntry[];
 }
+
+export interface DaemonLogsAvailableResponse extends DaemonLogsResponseBase {
+  available: true;
+  reason?: never;
+}
+
+export interface DaemonLogsUnavailableResponse extends DaemonLogsResponseBase {
+  available: false;
+  reason: DaemonLogsUnavailableReason;
+}
+
+export type DaemonLogsResponse =
+  | DaemonLogsAvailableResponse
+  | DaemonLogsUnavailableResponse;

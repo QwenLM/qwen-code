@@ -4,99 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
 import * as fs from 'node:fs/promises';
-import * as http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DaemonLogsResponse } from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonLogHealth,
-  DaemonLogMode,
-  DaemonLogger,
-} from '../daemon-logger.js';
 import { initDaemonLogger } from '../daemon-logger.js';
-import { tagListener } from '../local-control/listener-identity.js';
-import { registerDaemonLogsRoutes } from './daemon-logs.js';
-
-function makeLogger(opts: {
-  logPath: string;
-  mode?: DaemonLogMode;
-  health?: DaemonLogHealth;
-}): DaemonLogger {
-  const mode = opts.mode ?? 'stable';
-  const health = opts.health ?? 'ok';
-  return {
-    info: () => {},
-    warn: () => {},
-    error: () => {},
-    raw: () => {},
-    setPort: () => {},
-    getLogPath: () => opts.logPath,
-    getDaemonId: () => 'daemon:1',
-    getStatus: () => ({
-      runId: 'run-test',
-      mode,
-      health,
-      issues: [],
-      droppedRecords: 0,
-      droppedBytes: 0,
-    }),
-    flush: async () => {},
-    close: async () => {},
-  };
-}
+import {
+  createDaemonLogsRouteHarness,
+  makeTestDaemonLogger,
+} from './daemon-logs.test-helpers.js';
 
 describe('daemon log route escaped redaction matrix', () => {
-  const servers: http.Server[] = [];
-  const tempDirs: string[] = [];
+  const harness = createDaemonLogsRouteHarness();
+  const { startApp, makeTempDir } = harness;
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await Promise.all(
-      servers.splice(0).map(
-        (server) =>
-          new Promise<void>((resolve) => {
-            server.close(() => resolve());
-          }),
-      ),
-    );
-    await Promise.all(
-      tempDirs
-        .splice(0)
-        .map((dir) => fs.rm(dir, { recursive: true, force: true })),
-    );
+    await harness.cleanup();
   });
-
-  async function makeTempDir(): Promise<string> {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'daemon-logs-test-'));
-    tempDirs.push(dir);
-    return dir;
-  }
-
-  async function startApp(opts: {
-    daemonLog?: DaemonLogger;
-    runtimeToken?: string;
-    listenerKind?: 'primary' | 'local-control' | 'remote-access';
-  }) {
-    const app = express();
-    registerDaemonLogsRoutes(app, {
-      daemonLog: opts.daemonLog,
-      runtimeToken: opts.runtimeToken,
-    });
-    const server = http.createServer(app);
-    if (opts.listenerKind) {
-      tagListener(server, { kind: opts.listenerKind });
-    }
-    await new Promise<void>((resolve) =>
-      server.listen(0, '127.0.0.1', resolve),
-    );
-    servers.push(server);
-    const { port } = server.address() as AddressInfo;
-    return { url: `http://127.0.0.1:${port}` };
-  }
 
   it('redacts JSON-escaped sensitive keys, keeps escape style and trailing benign fields', async () => {
     const dir = await makeTempDir();
@@ -113,7 +38,9 @@ describe('daemon log route escaped redaction matrix', () => {
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -169,7 +96,9 @@ describe('daemon log route escaped redaction matrix', () => {
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -197,6 +126,7 @@ describe('daemon log route escaped redaction matrix', () => {
       ).toBe(0);
     }
 
+    expect(body.entries[3]?.raw).toContain('alice');
     // Sibling and trailing fields survive redaction and stay searchable.
     for (const benign of [
       'BENIGN_AFTER_ESCAPED_ALICE',
@@ -258,7 +188,9 @@ describe('daemon log route escaped redaction matrix', () => {
     ];
     await fs.writeFile(logPath, `${lines.join('\n')}\n`);
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs?tailLines=500`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -352,7 +284,9 @@ describe('daemon log route escaped redaction matrix', () => {
     const logPath = logger.getLogPath();
     await logger.close();
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs?tailLines=50`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -440,7 +374,9 @@ describe('daemon log route escaped redaction matrix', () => {
     expect(rawLog).toContain(secret);
     expect(rawLog).not.toContain(`${secret}\\"`);
 
-    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const { url } = await startApp({
+      daemonLog: makeTestDaemonLogger({ logPath }),
+    });
     const res = await fetch(`${url}/daemon/logs?tailLines=50`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as DaemonLogsResponse;
@@ -506,7 +442,9 @@ describe('daemon log route escaped redaction matrix', () => {
       await logger.flush();
       const logPath = logger.getLogPath();
       await logger.close();
-      const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+      const { url } = await startApp({
+        daemonLog: makeTestDaemonLogger({ logPath }),
+      });
       const res = await fetch(`${url}/daemon/logs`);
       expect(res.status).toBe(200);
       const body = (await res.json()) as DaemonLogsResponse;

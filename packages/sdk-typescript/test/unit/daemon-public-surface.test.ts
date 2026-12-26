@@ -723,6 +723,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonLogsResponse>().toEqualTypeOf<DaemonPublic.DaemonLogsResponse>();
     expectTypeOf<DaemonLogsUnavailableReason>().toEqualTypeOf<DaemonPublic.DaemonLogsUnavailableReason>();
     expectTypeOf<
+      Extract<DaemonLogsResponse, { available: false }>['reason']
+    >().toEqualTypeOf<DaemonLogsUnavailableReason>();
+    expectTypeOf<
       DaemonStatusReport['limits']['compactedReplayMaxBytes']
     >().toEqualTypeOf<number>();
     expectTypeOf<

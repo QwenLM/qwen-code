@@ -18,6 +18,15 @@ describe('DaemonLogsViewerCard touch targets and tokens', () => {
     expect(chipRule).toMatch(/min-height:\s*44px/);
   });
 
+  it('lifts the search input to a 44px touch target under coarse pointers', () => {
+    const coarse = cardCss.match(
+      /@media \(pointer: coarse\)\s*\{([\s\S]*?)\n\}/,
+    )?.[1];
+    const searchRule = coarse?.match(/(^|\n)\s*\.searchInput\s*\{[^}]*\}/)?.[0];
+    expect(searchRule).toBeTruthy();
+    expect(searchRule).toMatch(/min-height:\s*44px/);
+  });
+
   it('keeps a visible inset focus ring on the chip and log viewport', () => {
     expect(cardCss).toMatch(
       /\.levelChip:focus-visible,\s*\.logViewport:focus-visible\s*\{[^}]*outline:\s*2px solid/,

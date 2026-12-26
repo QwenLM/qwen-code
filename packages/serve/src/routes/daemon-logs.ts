@@ -52,15 +52,16 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 // truncated log lines with unclosed quotes still redact through the line end.
 const ESCAPED_QUOTED_VALUE =
   '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
-const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+const BEARER_OR_BASIC_RE =
+  /\b(Bearer|Basic)\s+(?:[A-Za-z0-9._~+/=:-]{6,}|[A-Za-z0-9._~+/=:-]*:[A-Za-z0-9._~+/=:-]+)/gi;
 // Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
 // linear. The username charset excludes ':' while the greedy password charset
 // allows '@', so both userinfo fields stay linear and an embedded '@' in the
 // password closes at the last '@' before the host path/whitespace, not the first.
 const URL_USERINFO_RE =
-  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*):([^/\s]+)@/gi;
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:/\s]*)(?::([^/\s]+))?@/gi;
 const AUTH_HEADER_QUOTED_PREFIX_RE =
-  /["']?(?:proxy-)?authorization["']?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
+  /["']?(?:proxy-)?authorization["']?\s*(?:[:=]|\\+u003a)\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/gi;
 
 function escapedQuotedValueEnd(line: string, quoteIndex: number): number {
   const quote = line[quoteIndex]!;
@@ -147,7 +148,7 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
 const AUTH_HEADER_PREFIX_SRC =
-  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization\\s*[:=]\\s*)';
+  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization\\s*(?:[:=]|\\\\+u003a)\\s*)';
 const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
   'gi',
@@ -189,7 +190,7 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
 // where a sensitive bare key ends right before an escaped quote token.
 const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
-  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?\\s*(?:[:=]|\\\\+u003a)\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
@@ -574,7 +575,15 @@ function redactEscapedJsonPairs(line: string): string {
     match = BARE_KEY_BEFORE_ESCAPED_VALUE_RE.exec(line)
   ) {
     const opener = match.index + match[0].length;
-    if (!closingTokenStarts.has(opener)) bareKeyOpeners.add(opener);
+    if (!closingTokenStarts.has(opener)) {
+      bareKeyOpeners.add(opener);
+      continue;
+    }
+    const token = tokens[firstEscapedTokenAtOrAfter(tokens, opener)];
+    const after = token && token.start === opener ? line[token.end] : undefined;
+    if (after !== undefined && !/[\s,;}\])]/.test(after)) {
+      bareKeyOpeners.add(opener);
+    }
   }
 
   let out = '';
@@ -801,6 +810,7 @@ function findUnquotedCookieHeaderEnd(
   let keyPendingSpace = false;
   let spacedKey = false;
   const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  const spacedPairAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=/y;
   const nextCookieHeader = /(?:set-)?cookie\s*:/iy;
   let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
   let i = start;
@@ -840,7 +850,7 @@ function findUnquotedCookieHeaderEnd(
       continue;
     }
     if (ch === '"' || ch === "'") {
-      if (isUnescapedQuote(line, i, ch)) {
+      if (isUnescapedQuote(line, i, ch) && isFieldQuoteOpener(line, i)) {
         inPlainQuote = ch;
         inKey = false;
         afterEquals = false;
@@ -893,6 +903,15 @@ function findUnquotedCookieHeaderEnd(
             continue;
           }
           return { end: i, spacedKey };
+        }
+        spacedPairAfter.lastIndex = i;
+        if (spacedPairAfter.test(line)) {
+          spacedKey = true;
+          i = spacedPairAfter.lastIndex;
+          afterEquals = true;
+          segmentHasEquals = true;
+          inKey = false;
+          continue;
         }
         if (afterEquals) {
           spacedKey = true;
@@ -975,7 +994,9 @@ function findLastCookieContinuationSemicolon(
       continue;
     }
     if (ch === '"' || ch === "'") {
-      if (isUnescapedQuote(line, i, ch)) inPlainQuote = ch;
+      if (isUnescapedQuote(line, i, ch) && isFieldQuoteOpener(line, i)) {
+        inPlainQuote = ch;
+      }
       continue;
     }
     if (ch === ';') {
@@ -1102,7 +1123,7 @@ function gluedChunkEnd(line: string, start: number): number {
 }
 
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
-  /(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
+  /(?:proxy-)?authorization(\\*["']|\\+u002[27])?\s*(?:[:=]|\\+u003a)\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
 
 // Diagnostic fields stay readable on a log line that also carries an
 // authorization header; only credential-looking quoted values redact.
@@ -1172,16 +1193,20 @@ function isPreservedDiagnosticField(
   quoteIndex: number,
   scanStart: number,
 ): boolean {
-  let eq = quoteIndex - 1;
-  while (eq >= 0 && (line[eq] === ' ' || line[eq] === '\t')) eq -= 1;
-  if (eq < 0 || line[eq] !== '=') return false;
-  let k = eq - 1;
+  let sep = quoteIndex - 1;
+  while (sep >= 0 && (line[sep] === ' ' || line[sep] === '\t')) sep -= 1;
+  if (sep < 0 || (line[sep] !== '=' && line[sep] !== ':')) return false;
+  let keyEnd = sep - 1;
+  while (keyEnd >= 0 && (line[keyEnd] === ' ' || line[keyEnd] === '\t')) {
+    keyEnd -= 1;
+  }
+  let k = keyEnd;
   while (k >= 0 && /[A-Za-z0-9_.-]/.test(line[k]!)) k -= 1;
   const keyStart = k + 1;
   // A field name sitting in the credential slot right after the auth scheme
   // (`authorization: Basic message="…"`) is not a trailing diagnostic field.
-  if (keyStart <= scanStart) return false;
-  return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(keyStart, eq));
+  if (keyStart <= scanStart || keyEnd < keyStart) return false;
+  return PRESERVED_QUOTED_FIELD_KEY_RE.test(line.slice(keyStart, keyEnd + 1));
 }
 
 // Only punctuation that precedes a quoted field value starts a field quote;
@@ -1858,8 +1883,10 @@ function parseStructuredField(
   if (!/[A-Za-z_]/.test(ch ?? '')) return -1;
   i += 1;
   while (i < line.length && /[A-Za-z0-9_.-]/.test(line[i]!)) i += 1;
-  if (line[i] !== '=') return -1;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (line[i] !== '=' && line[i] !== ':') return -1;
   i += 1;
+  while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
   return skipStructuredValue(line, i, containerEnds);
 }
 
@@ -1992,6 +2019,46 @@ function isSafeTailBoundary(
     return isSafeStructuredTail(line, index, memo, containerEnds);
   }
   return false;
+}
+
+const SENSITIVE_SCHEME_VALUE_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!(?:\\[REDACTED\\]|["']|\\\\+["']|\\\\+u002[27]))([A-Za-z][A-Za-z0-9!#$%&'*+.^_\`|~-]*)([ \\t]+)(?=\\S)`,
+  'gi',
+);
+const AUTH_SCHEME_NAME_RE =
+  /^(?:Bearer|Basic|Token|Digest|OAuth|Negotiate|AWS4-HMAC-SHA256|SCRAM-SHA-256)$/i;
+
+function redactSensitiveSchemeValues(line: string): string {
+  let out = '';
+  let cursor = 0;
+  SENSITIVE_SCHEME_VALUE_RE.lastIndex = 0;
+  while (cursor < line.length) {
+    SENSITIVE_SCHEME_VALUE_RE.lastIndex = cursor;
+    const match = SENSITIVE_SCHEME_VALUE_RE.exec(line);
+    if (!match) break;
+    const scheme = match[2]!;
+    const credentialStart = match.index + match[0].length;
+    let tokenEnd = credentialStart;
+    while (tokenEnd < line.length && !/\s/.test(line[tokenEnd]!)) {
+      tokenEnd += 1;
+    }
+    const nextToken = line.slice(credentialStart, tokenEnd);
+    const knownScheme = AUTH_SCHEME_NAME_RE.test(scheme);
+    const looksLikeField =
+      /^[A-Za-z_][A-Za-z0-9_.-]*=/.test(nextToken) ||
+      nextToken === '[REDACTED]';
+    if (
+      nextToken === '[REDACTED]' ||
+      (!knownScheme && (!/[A-Z]/.test(scheme) || looksLikeField))
+    ) {
+      out += line.slice(cursor, credentialStart);
+      cursor = credentialStart;
+      continue;
+    }
+    out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
+    return out;
+  }
+  return out + line.slice(cursor);
 }
 
 function redactUnquotedTailAware(line: string, regex: RegExp): string {
@@ -2190,7 +2257,13 @@ function redactSingleLogLine(line: string): string {
     redactAuthorizationHeaderQuotedValue(
       redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
         .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
-        .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@'),
+        .replace(
+          URL_USERINFO_RE,
+          (_match: string, scheme: string, _user: string, password?: string) =>
+            password === undefined
+              ? `${scheme}[REDACTED]@`
+              : `${scheme}[REDACTED]:[REDACTED]@`,
+        ),
     ).replace(DIGEST_AUTH_RE, '$1[REDACTED]'),
   );
   let redacted = redactUnquotedTailAware(
@@ -2199,7 +2272,10 @@ function redactSingleLogLine(line: string): string {
   )
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"');
-  redacted = redactUnquotedTailAware(redacted, SENSITIVE_KV_UNQUOTED_RE);
+  redacted = redactUnquotedTailAware(
+    redactSensitiveSchemeValues(redacted),
+    SENSITIVE_KV_UNQUOTED_RE,
+  );
   return redacted
     .replace(SK_TOKEN_RE, '[REDACTED]')
     .replace(GITHUB_TOKEN_RE, '[REDACTED]')
@@ -2462,8 +2538,8 @@ async function readBoundedLogTail(
 
 // A truncated tail window can start inside a multi-line record (for example a
 // PEM private-key block whose BEGIN line was cut away). Fail closed: drop
-// leading partial lines up to and including the first complete timestamped
-// record header so parsing only ever starts with full record context.
+// leading partial lines before the first complete timestamped record header
+// and keep that header as the parse anchor so records start with full context.
 function trimToFirstLogRecord(text: string): string {
   let start = 0;
   let inUnanchoredPem = false;
@@ -2480,7 +2556,10 @@ function trimToFirstLogRecord(text: string): string {
       if (lineEnd === -1) break;
       continue;
     }
-    const beginMatch = findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, 0);
+    const isHeaderLine = DAEMON_LOG_HEADER_RE.test(line);
+    const beginMatch = isHeaderLine
+      ? null
+      : findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, 0);
     if (beginMatch) {
       const sameLineEnd = findFrom(
         PEM_PRIVATE_KEY_END_SCAN_RE,
@@ -2494,7 +2573,10 @@ function trimToFirstLogRecord(text: string): string {
         continue;
       }
     }
-    if (DAEMON_LOG_HEADER_RE.test(line)) {
+    if (isHeaderLine) {
+      if (findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, 0) !== null) {
+        return text.slice(start);
+      }
       let skippedUnanchoredEnd = false;
       let scanStart = nextStart;
       while (scanStart < text.length) {
