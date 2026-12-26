@@ -56,7 +56,7 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
-  const errorWorkspaceRef = useRef<string>();
+  const errorWorkspacesRef = useRef<WeakMap<Error, string>>(new WeakMap());
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
@@ -73,8 +73,10 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
         workspaceCwd,
       };
     } catch (error) {
-      errorWorkspaceRef.current = workspaceCwd;
-      throw error;
+      const normalized =
+        error instanceof Error ? error : new Error(String(error));
+      errorWorkspacesRef.current.set(normalized, workspaceCwd);
+      throw normalized;
     }
   }, [actions, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
@@ -218,7 +220,10 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       : undefined,
     loading: resource.loading,
     error:
-      errorWorkspaceRef.current === workspaceCwd ? resource.error : undefined,
+      resource.error &&
+      errorWorkspacesRef.current.get(resource.error) === workspaceCwd
+        ? resource.error
+        : undefined,
     reload,
     catalog: current?.catalog ?? [],
     snapshot: current?.snapshot,

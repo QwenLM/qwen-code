@@ -15,7 +15,7 @@ Operators must scan every configured card to find failures and open logs to chec
 
 ## Risks and constraints
 
-The journal holds a bounded recent window, so a busy channel can push a quiet one's records out; activity is observational. Visible settings poll through the existing 5-second hook cadence; hidden tabs and inactive hub tabs do not poll.
+The journal holds a bounded recent window, so a busy channel can push a quiet one's records out; activity is observational. The shared journal poll follows the existing 5-second hook cadence while the settings view is visible; card status updates only on load and actions. Hidden tabs and inactive hub tabs do not poll.
 
 ## Validation and acceptance
 

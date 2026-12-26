@@ -149,11 +149,33 @@ function isActivityType(type: string): type is ActivityType {
   return (ACTIVITY_TYPES as readonly string[]).includes(type);
 }
 
+const ISO_EVENT_TIME =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function activityTime(at: string): number | undefined {
+  const match = ISO_EVENT_TIME.exec(at);
+  if (!match) return undefined;
   const time = Date.parse(at);
-  return Number.isFinite(time) && new Date(time).toISOString() === at
-    ? time
-    : undefined;
+  if (!Number.isFinite(time)) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (
+    !Number.isFinite(year) ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    day < 1 ||
+    day > new Date(Date.UTC(year, month, 0)).getUTCDate()
+  ) {
+    return undefined;
+  }
+  return time;
 }
 
 const STATUS_DESCRIPTION_KEYS: Record<
@@ -1005,7 +1027,7 @@ export function ChannelsManagerPage({
                                   !snapshot ||
                                   loading
                                 }
-                                aria-label={t('channels.startsWithServe')}
+                                aria-label={`${t('channels.startsWithServe')}: ${channel.name}`}
                                 aria-describedby={`channel-startup-hint-${startupHintId}-${index}`}
                                 onCheckedChange={(enabled) =>
                                   void runAction(channel, 'startup', () =>
@@ -1149,6 +1171,7 @@ export function ChannelsManagerPage({
               <Button
                 key={descriptor.type}
                 variant="outline"
+                disabled={loading}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });

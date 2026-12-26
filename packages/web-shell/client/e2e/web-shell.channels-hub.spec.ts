@@ -25,7 +25,12 @@ async function installChannelsMock(
     capabilities: { features: CHANNELS_SCENARIO_FEATURES },
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
-  const eventRequests: Array<{ channel: string | null; at: number }> = [];
+  const eventRequests: Array<{
+    channel: string | null;
+    at: number;
+    type: string | null;
+    limit: string | null;
+  }> = [];
 
   await page.route('**/channels/types*', async (route) => {
     await route.fulfill({
@@ -52,7 +57,12 @@ async function installChannelsMock(
     const url = new URL(route.request().url());
     const channel =
       url.searchParams.get('channels') ?? url.searchParams.get('channel');
-    eventRequests.push({ channel, at: Date.now() });
+    eventRequests.push({
+      channel,
+      at: Date.now(),
+      type: url.searchParams.get('type'),
+      limit: url.searchParams.get('limit'),
+    });
     const allEvents = [
       {
         at: '2026-12-17T08:10:00.000Z',
@@ -150,7 +160,13 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     expect(eventRequests.length).toBeGreaterThanOrEqual(1);
     expect(eventRequests.every(({ channel }) => channel === null)).toBe(true);
     expect(
-      eventRequests.filter(({ at }) => at - eventRequests[0]!.at < 1000),
+      eventRequests.every(
+        ({ type, limit }) =>
+          type === 'inbound,outbound,poll' && limit === '200',
+      ),
+    ).toBe(true);
+    expect(
+      eventRequests.filter(({ at }) => at - eventRequests[0]!.at < 3000),
     ).toHaveLength(1);
 
     // Clicking "Logs" on gh-bot jumps directly to Activity logs filtered to gh-bot.

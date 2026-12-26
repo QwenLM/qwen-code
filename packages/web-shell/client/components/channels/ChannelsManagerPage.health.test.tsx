@@ -148,6 +148,12 @@ it('shares one bounded journal and displays only the newest qualifying times per
         },
         { channel: 'starting', type: 'inbound', outcome: 'skipped', at: later },
         { channel: 'partial', type: 'inbound', outcome: 'accepted', at: 'bad' },
+        {
+          channel: 'error',
+          type: 'inbound',
+          outcome: 'accepted',
+          at: '2026-10-01T14:05:00+02:00',
+        },
       ],
     },
   });
@@ -175,6 +181,9 @@ it('shares one bounded journal and displays only the newest qualifying times per
   ).toEqual(['Last sent', 'Last polled']);
   expect(card('starting').textContent).toContain('Last received');
   expect(card('starting').querySelector('time')?.dateTime).toBe(at);
+  expect(card('error').querySelector('time')?.dateTime).toBe(
+    '2026-10-01T12:05:00.000Z',
+  );
   expect(card('partial').textContent).toContain('Not in recent log window');
   events.mockReturnValue({ data: { truncated: false, events: [] } });
   render();

@@ -374,6 +374,67 @@ describe('useDaemonChannels', () => {
     expect(Object.keys(result?.channels ?? {})).toEqual(['bot-a2']);
   });
 
+  it('does not let a superseded request failure relabel another workspace error', async () => {
+    let rejectOldA!: (reason: unknown) => void;
+    let resolveNewA!: (value: ReturnType<typeof channelData>) => void;
+    let resolveB!: (value: ReturnType<typeof channelData>) => void;
+    actions.loadChannels
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectOldA = reject;
+          }),
+      )
+      .mockRejectedValueOnce(new Error('workspace-b unavailable'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveNewA = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveB = resolve;
+          }),
+      );
+    let result: ReturnType<typeof useDaemonChannels> | undefined;
+
+    function TestComponent() {
+      result = useDaemonChannels({ autoLoad: true });
+      return null;
+    }
+
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+
+    context.current = { workspaceCwd: '/workspace-b', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error?.message).toBe('workspace-b unavailable');
+
+    context.current = { workspaceCwd: '/workspace-a', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error).toBeUndefined();
+
+    await act(async () => {
+      rejectOldA(new Error('old workspace-a failure'));
+      await Promise.resolve();
+    });
+    expect(result?.error).toBeUndefined();
+
+    context.current = { workspaceCwd: '/workspace-b', client };
+    await act(async () => root.render((<TestComponent />) as ReactNode));
+    expect(result?.error?.message).toBe('workspace-b unavailable');
+
+    await act(async () => {
+      resolveB(channelData('bot-b'));
+    });
+    expect(Object.keys(result?.channels ?? {})).toEqual(['bot-b']);
+    expect(result?.error).toBeUndefined();
+    await act(async () => {
+      resolveNewA(channelData('bot-a'));
+    });
+  });
+
   it('reloads a new workspace after a manual load', async () => {
     actions.loadChannels
       .mockResolvedValueOnce(channelData('bot-a'))
