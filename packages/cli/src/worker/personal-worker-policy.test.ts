@@ -7,14 +7,16 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  addPersonalWorkerRoots,
   assertPersonalWorkerShellTransportSecure,
   canonicalizeAllowedRoots,
   deletePersonalWorkerConfig,
   evaluateDirectoryAccess,
   loadPersonalWorkerConfig,
   normalizeServerUrl,
+  removePersonalWorkerRoots,
   savePersonalWorkerConfig,
   verifyContainedDirectory,
   type PersonalWorkerConfig,
@@ -198,5 +200,180 @@ describe('personal-worker-policy', () => {
     expect(await deletePersonalWorkerConfig(configPath)).toBe(true);
     expect(await loadPersonalWorkerConfig(configPath)).toBeNull();
     expect(await deletePersonalWorkerConfig(configPath)).toBe(false);
+  });
+
+  it('rejects home ancestors, ~/.qwen, symlinked ~/.qwen parent, QWEN_HOME, and enforces requireAbsolute', async () => {
+    const outer = await makeTempDir('qwen-pw-outer-');
+    const fakeHome = path.join(outer, 'alice');
+    const qwenDir = path.join(fakeHome, '.qwen');
+    const nestedQwenDir = path.join(qwenDir, 'sub');
+    const externalParent = await makeTempDir('qwen-pw-ext-parent-');
+    const customQwenParent = await makeTempDir('qwen-pw-qwenhome-parent-');
+    const customQwenHome = path.join(customQwenParent, 'qwen-state');
+    const customQwenNested = path.join(customQwenHome, 'nested');
+    const siblingRepo = path.join(outer, 'sibling-repo');
+    await fs.mkdir(nestedQwenDir, { recursive: true });
+    await fs.mkdir(customQwenNested, { recursive: true });
+    await fs.mkdir(siblingRepo, { recursive: true });
+    const homeSpy = vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+    vi.stubEnv('QWEN_HOME', customQwenHome);
+    try {
+      // Ancestor of home (e.g. /Users or /home) is rejected as a broad root.
+      await expect(canonicalizeAllowedRoots([outer])).rejects.toThrow(
+        /Refusing to authorize broad root/,
+      );
+      // Sibling of home is allowed.
+      expect(await canonicalizeAllowedRoots([siblingRepo])).toEqual([
+        siblingRepo,
+      ]);
+
+      // ~/.qwen and nested dirs are rejected as private Qwen state directories.
+      await expect(canonicalizeAllowedRoots([qwenDir])).rejects.toThrow(
+        /Refusing to authorize private Qwen state directory/,
+      );
+      await expect(canonicalizeAllowedRoots([nestedQwenDir])).rejects.toThrow(
+        /Refusing to authorize private Qwen state directory/,
+      );
+
+      // QWEN_HOME, its children, and its ancestor are rejected.
+      await expect(canonicalizeAllowedRoots([customQwenHome])).rejects.toThrow(
+        /Refusing to authorize private Qwen state directory/,
+      );
+      await expect(
+        canonicalizeAllowedRoots([customQwenNested]),
+      ).rejects.toThrow(/Refusing to authorize private Qwen state directory/);
+      await expect(
+        canonicalizeAllowedRoots([customQwenParent]),
+      ).rejects.toThrow(/Refusing to authorize private Qwen state directory/);
+
+      // Parent of a symlinked ~/.qwen and symlinked ancestor of not-yet-created
+      // QWEN_HOME (like macOS /tmp -> /private/tmp) are also rejected.
+      if (process.platform !== 'win32') {
+        const linkedTarget = path.join(externalParent, 'real-qwen');
+        await fs.mkdir(linkedTarget, { recursive: true });
+        await fs.rm(qwenDir, { recursive: true, force: true });
+        await fs.symlink(linkedTarget, qwenDir);
+        await expect(
+          canonicalizeAllowedRoots([externalParent]),
+        ).rejects.toThrow(/Refusing to authorize private Qwen state directory/);
+
+        const realBase = await makeTempDir('qwen-pw-future-real-');
+        const linkBase = path.join(outer, 'link-to-future-real');
+        await fs.symlink(realBase, linkBase);
+        vi.stubEnv('QWEN_HOME', path.join(linkBase, 'not-created', 'state'));
+        await expect(canonicalizeAllowedRoots([realBase])).rejects.toThrow(
+          /Refusing to authorize private Qwen state directory/,
+        );
+        vi.stubEnv('QWEN_HOME', customQwenHome);
+      }
+
+      const allowedWithOptIn = await canonicalizeAllowedRoots(
+        [customQwenHome],
+        {
+          allowUnsafeRoot: true,
+          requireAbsolute: true,
+        },
+      );
+      expect(allowedWithOptIn).toEqual([await fs.realpath(customQwenHome)]);
+
+      await expect(
+        canonicalizeAllowedRoots(['./relative-dir'], { requireAbsolute: true }),
+      ).rejects.toThrow(/must be an absolute path/);
+    } finally {
+      vi.unstubAllEnvs();
+      homeSpy.mockRestore();
+    }
+  });
+
+  it('atomically adds and removes allowed roots while preserving credentials, 0600 permissions, and non-empty invariant', async () => {
+    const base = await makeTempDir('qwen-pw-roots-');
+    const rootA = path.join(base, 'repo-a');
+    const rootB = path.join(base, 'repo-b');
+    const rootC = path.join(base, 'repo-c');
+    const fileEntry = path.join(base, 'not-a-dir.txt');
+    await fs.mkdir(rootA);
+    await fs.mkdir(rootB);
+    await fs.mkdir(rootC);
+    await fs.writeFile(fileEntry, 'hello', 'utf8');
+
+    const configPath = path.join(base, 'personal-worker.json');
+    const initial: PersonalWorkerConfig = {
+      version: 1,
+      serverUrl: 'http://127.0.0.1:8780',
+      nodeId: 'pw_node_roots',
+      deviceToken: 'qpw_keep_secret_intact',
+      displayName: 'Mac Studio',
+      allowedRoots: [rootA],
+      allowShell: true,
+    };
+    await savePersonalWorkerConfig(initial, configPath);
+
+    // Reject relative path, non-directory, and nonexistent path without mutating config.
+    await expect(
+      addPersonalWorkerRoots(['relative/path'], { configPath }),
+    ).rejects.toThrow(/must be an absolute path/);
+    await expect(
+      addPersonalWorkerRoots([fileEntry], { configPath }),
+    ).rejects.toThrow(/must be a directory/);
+    await expect(
+      addPersonalWorkerRoots([path.join(base, 'missing')], { configPath }),
+    ).rejects.toThrow(/does not exist/);
+    expect((await loadPersonalWorkerConfig(configPath))?.allowedRoots).toEqual([
+      rootA,
+    ]);
+
+    // Add via symlink resolves to canonical path and deduplicates against existing roots.
+    let targetForB = rootB;
+    if (process.platform !== 'win32') {
+      const linkToB = path.join(base, 'link-b');
+      await fs.symlink(rootB, linkToB);
+      targetForB = linkToB;
+    }
+    const added = await addPersonalWorkerRoots([rootA, targetForB, rootC], {
+      configPath,
+    });
+    expect(added.added).toEqual([rootB, rootC]);
+    expect(added.alreadyPresent).toEqual([rootA]);
+    expect(added.allowedRoots).toEqual([rootA, rootB, rootC]);
+
+    const afterAdd = await loadPersonalWorkerConfig(configPath);
+    expect(afterAdd).toEqual({
+      ...initial,
+      allowedRoots: [rootA, rootB, rootC],
+    });
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+    }
+
+    // Remove a deleted root and an existing root (via symlink), report unknown root cleanly.
+    await fs.rm(rootC, { recursive: true, force: true });
+    const removed = await removePersonalWorkerRoots(
+      [targetForB, rootC, path.join(base, 'unlisted')],
+      { configPath },
+    );
+    expect(removed.removed).toEqual([rootB, rootC]);
+    expect(removed.notFound).toEqual([path.join(base, 'unlisted')]);
+    expect(removed.allowedRoots).toEqual([rootA]);
+
+    // Refuse empty --config cleanly.
+    await expect(
+      addPersonalWorkerRoots([rootB], { configPath: '   ' }),
+    ).rejects.toThrow(/--config path must be non-empty/);
+    await expect(
+      removePersonalWorkerRoots([rootA], { configPath: '' }),
+    ).rejects.toThrow(/--config path must be non-empty/);
+
+    // Refuse removing the last remaining root and keep config intact.
+    await expect(
+      removePersonalWorkerRoots([rootA], { configPath }),
+    ).rejects.toThrow(/Refusing to remove the last allowed root/);
+    const afterRefused = await loadPersonalWorkerConfig(configPath);
+    expect(afterRefused).toEqual({
+      ...initial,
+      allowedRoots: [rootA],
+    });
+    if (process.platform !== 'win32') {
+      expect((await fs.stat(configPath)).mode & 0o777).toBe(0o600);
+    }
   });
 });

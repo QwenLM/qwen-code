@@ -80,6 +80,9 @@ export interface ComputeNodesMessages {
   registrationSteps: readonly [string, string, string];
   gatewayAddress: string;
   gatewayHint: string;
+  loopbackTunnelTitle: string;
+  loopbackTunnelDescription: (port: number) => string;
+  loopbackTunnelCopyCommand: string;
   invalidSettings: string;
   waitingForWorker: string;
   waitingForConnection: string;
@@ -202,7 +205,11 @@ export const COMPUTE_NODES_MESSAGES_EN: ComputeNodesMessages = {
   registrationSteps: ['Set up', 'Run command', 'Bind workspace'],
   gatewayAddress: 'Worker gateway URL',
   gatewayHint:
-    'Use an HTTPS gateway reachable from the worker. Localhost only works on the same machine.',
+    'Use an HTTPS gateway reachable from the worker, or bridge a loopback gateway via an SSH reverse tunnel.',
+  loopbackTunnelTitle: 'Connecting a remote machine?',
+  loopbackTunnelDescription: (port) =>
+    `This gateway uses a loopback address (port ${port}). To connect a remote machine without exposing a public port, run this SSH reverse tunnel from this server first:`,
+  loopbackTunnelCopyCommand: 'Copy SSH command',
   invalidSettings:
     'Enter a gateway URL (HTTPS or loopback HTTP) and an absolute project directory. Windows enrollment arguments (path or URL) cannot contain quotes, $, % or backticks.',
   waitingForWorker: 'Waiting for registration…',
@@ -331,7 +338,11 @@ export const COMPUTE_NODES_MESSAGES_ZH: ComputeNodesMessages = {
   registrationSteps: ['设置节点', '执行命令', '绑定工作区'],
   gatewayAddress: 'Worker 网关地址',
   gatewayHint:
-    '请使用远端可访问的 HTTPS 网关地址。localhost 仅适用于同一台机器。',
+    '请使用远端可访问的 HTTPS 网关地址，或通过 SSH 反向隧道转发本机回环地址。',
+  loopbackTunnelTitle: '需要连接远端机器？',
+  loopbackTunnelDescription: (port) =>
+    `当前网关使用本机回环地址（端口 ${port}）。如需连接远端机器（如 Mac 或笔记本）且不暴露公网端口，请先在本机执行以下 SSH 反向隧道命令：`,
+  loopbackTunnelCopyCommand: '复制 SSH 命令',
   invalidSettings:
     '请填写 HTTPS 或本机回环 HTTP 网关地址，以及项目目录的绝对路径。Windows 注册参数（路径或 URL）不能包含引号、$、% 或反引号。',
   waitingForWorker: '等待设备注册…',
