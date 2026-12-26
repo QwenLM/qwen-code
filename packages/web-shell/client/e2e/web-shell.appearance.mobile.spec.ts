@@ -15,7 +15,9 @@ test('mobile sidebar shows custom names unless opted out @smoke', async ({
   await page.route('**/brand', (route) => route.fulfill({ json: { name } }));
   await page.setViewportSize({ width: 320, height: 844 });
   const sidebar = page.locator('aside[aria-label="Workspace sidebar"]');
-  const label = sidebar.getByText(name, { exact: true });
+  const label = sidebar
+    .locator('[data-web-shell-home-column]')
+    .getByText(name, { exact: true });
   const openSidebar = async () => {
     await page.goto(`/session/${scenario.sessionId}?lang=en`);
     await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
