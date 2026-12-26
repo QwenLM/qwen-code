@@ -326,10 +326,33 @@ button.workspaceIcon {
   background: var(--accent);
 }
 
-.workspaceIcon svg {
+.workspaceIcon > svg,
+.workspaceIconFolder {
   width: 15px;
   height: 15px;
   stroke-width: 1.7;
+}
+
+.workspaceRemoteWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.workspaceRemoteBadge {
+  position: absolute;
+  inset-inline-end: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  padding: 1px;
+  border-radius: 50%;
+  background: var(--background);
+  color: var(--agent-blue-500);
+  stroke-width: 2;
+  pointer-events: none;
 }
 
 /* The tooltip is the only place the workspace behind an icon-only trigger can

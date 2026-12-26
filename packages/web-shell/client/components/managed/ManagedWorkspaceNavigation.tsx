@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  FolderClosedIcon,
+  FolderOpenIcon,
   GitPullRequestIcon,
   LibraryBigIcon,
   SquarePenIcon,
@@ -9,6 +11,17 @@ import { ShowMoreButton } from '../../sidebar-core/ShowMoreButton';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
+import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  PersonalWorkerWorkspaceBadge,
+  RemoteWorkerFolderIcon,
+} from './compute-nodes/PersonalWorkerWorkspaceBadge';
+import {
+  formatPersonalWorkerTooltip,
+  isPersonalWorkerWorkspaceId,
+  type PersonalWorkerWorkspaceMeta,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
 import { subscribeManagedWorkspaceRefresh } from './local-workspace-managed-import-state';
 import type {
@@ -61,6 +74,7 @@ export function ManagedWorkspaceNavigation({
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
   const binding = provider.workspaceBinding!;
   const [workspaces, setWorkspaces] = useState<ManagedAgentWorkspace[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
@@ -173,6 +187,11 @@ export function ManagedWorkspaceNavigation({
   const visibleGroups = [...groups].filter(([id]) =>
     workspaceFilterId ? id === workspaceFilterId : true,
   );
+  const hasWorkerContext =
+    personalWorkerCatalog.hasPersonalWorkerContext ||
+    workspaces.some((ws) => isPersonalWorkerWorkspaceId(ws.workspaceId)) ||
+    sessions.some((s) => isPersonalWorkerWorkspaceId(s.workspace?.workspaceId));
+
   return (
     <>
       {error && (
@@ -188,8 +207,10 @@ export function ManagedWorkspaceNavigation({
       {visibleGroups.map(([id, group]) => {
         const label =
           group.workspace?.displayName || id || t('managed.sessions');
+        const workerMeta = personalWorkerCatalog.getWorkspaceMeta(id);
+        const searchHaystack = `${label} ${id ?? ''} ${workerMeta?.nodeDisplayName ?? ''} ${workerMeta?.canonicalRoot ?? ''}`;
         const matchesWorkspace =
-          !query || `${label} ${id ?? ''}`.toLocaleLowerCase().includes(query);
+          !query || searchHaystack.toLocaleLowerCase().includes(query);
         const visible = matchesWorkspace
           ? group.sessions
           : group.sessions.filter((session) =>
@@ -204,6 +225,8 @@ export function ManagedWorkspaceNavigation({
             storageKey={JSON.stringify(['managed', provider.storageKey, id])}
             workspaceId={id}
             label={label}
+            workerMeta={workerMeta}
+            showExecutionBadge={Boolean(id && (workerMeta || hasWorkerContext))}
             sessions={visible}
             sessionId={sessionId}
             active={active}
@@ -242,6 +265,8 @@ function ManagedWorkspaceGroup({
   storageKey,
   workspaceId,
   label,
+  workerMeta,
+  showExecutionBadge,
   cwdRelative,
   sessions,
   sessionId,
@@ -258,6 +283,8 @@ function ManagedWorkspaceGroup({
   storageKey: string;
   workspaceId?: string;
   label: string;
+  workerMeta?: PersonalWorkerWorkspaceMeta;
+  showExecutionBadge: boolean;
   cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
@@ -276,9 +303,26 @@ function ManagedWorkspaceGroup({
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
+  const workerCopy = useWorkerWorkspaceMessages();
   const containsSelection = sessions.some(
     (item) => item.sessionId === sessionId,
   );
+  const labelTitle = workerMeta
+    ? formatPersonalWorkerTooltip(label, workerMeta, workerCopy, cwdRelative)
+    : showExecutionBadge
+      ? workerCopy.tooltipLocal(label)
+      : workspaceId;
+
+  const sectionProps: Record<string, string | undefined> = {
+    'data-managed-workspace': workspaceId ?? '',
+    ...(showExecutionBadge
+      ? {
+          'data-workspace-execution': workerMeta ? 'remote-worker' : 'local',
+        }
+      : {}),
+    ...(workerMeta?.nodeId ? { 'data-worker-node-id': workerMeta.nodeId } : {}),
+  };
+
   return (
     <WorkspaceGroup
       storageKey={storageKey}
@@ -286,8 +330,40 @@ function ManagedWorkspaceGroup({
       revealKey={sessionId}
       searchActive={searchActive}
       label={label}
-      labelTitle={workspaceId}
-      sectionProps={{ 'data-managed-workspace': workspaceId ?? '' }}
+      labelTitle={labelTitle}
+      renderHeader={
+        showExecutionBadge
+          ? (open) => {
+              const FolderIcon = open ? FolderOpenIcon : FolderClosedIcon;
+              return (
+                <>
+                  <span
+                    className={`${sectionStyles.chevron}${open ? ` ${sectionStyles.chevronOpen}` : ''}`}
+                    aria-hidden="true"
+                  >
+                    {workerMeta ? (
+                      <RemoteWorkerFolderIcon open={open} />
+                    ) : (
+                      <FolderIcon size={14} strokeWidth={1.4} />
+                    )}
+                  </span>
+                  <span className={sectionStyles.headerContent}>
+                    <span className={sectionStyles.name} title={labelTitle}>
+                      {label}
+                    </span>
+                    <PersonalWorkerWorkspaceBadge
+                      workspaceLabel={label}
+                      meta={workerMeta}
+                      cwdRelative={cwdRelative}
+                      data-testid="managed-workspace-execution-badge"
+                    />
+                  </span>
+                </>
+              );
+            }
+          : undefined
+      }
+      sectionProps={sectionProps}
       headerRowProps={{ className: 'group/managed-workspace' }}
       headerActions={
         workspaceId &&

@@ -39,6 +39,7 @@ import {
 } from '../../customization';
 import { AddWorkspaceDialog } from '../dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from '../workspaces/WorkspaceExecutionSelect';
+import { useWorkspaceBindingWorkerSupport } from './WorkspaceBindingWorkerSupport';
 import type {
   ComposerSubmitCommit,
   EditorHandle,
@@ -558,6 +559,41 @@ export function WorkspaceBindingCreator({
       /* Selection is advisory. */
     }
   }, [selectionKey, selected]);
+
+  const workerSupport = useWorkspaceBindingWorkerSupport({
+    providerStorageKey: provider.storageKey,
+    items,
+    workspaceDialogOpen,
+    directoryPickerOpen: Boolean(directoryPicker),
+    creationInteractive,
+    hasPendingWorkspace: Boolean(pendingWorkspace),
+    busy: busy || workspaceCreating,
+    managedModeLabel: t('managed.managedMode'),
+    onRefreshRevision: () => setRevision((current) => current + 1),
+    onCloseDirectoryPicker: () => setDirectoryPicker(undefined),
+    onCloseWorkspaceDialog: () => setWorkspaceDialogOpen(false),
+    onWorkspaceCreationOpenChange,
+    onBoundWorkspace: (workspace) => {
+      setItems((current) => [
+        ...current.filter((item) => item.workspaceId !== workspace.workspaceId),
+        {
+          workspaceId: workspace.workspaceId,
+          displayName: workspace.displayName,
+          state: 'active',
+          canCreateSession: true,
+          defaultCwdRelative: '.',
+        },
+      ]);
+      setSelected(workspace.workspaceId);
+      setCwdRelative('.');
+      cwdEdited.current = false;
+      setError(undefined);
+      setPathError(undefined);
+      onSelectWorkspace?.(workspace.workspaceId);
+      onWorkspaceCreated?.(workspace.workspaceId);
+      onWorkspaceCreationOpenChange?.(false);
+    },
+  });
 
   async function updatePending(value?: PendingCreation) {
     const abort = commandLifetime.current;
@@ -1744,7 +1780,9 @@ export function WorkspaceBindingCreator({
                   value={item.workspaceId}
                   disabled={!item.canCreateSession}
                 >
-                  {item.displayName} ({item.workspaceId})
+                  {item.displayName}
+                  {workerSupport.formatSelectItemSuffix(item.workspaceId)} (
+                  {item.workspaceId})
                 </SelectItem>
               ))}
             </SelectContent>
@@ -1976,13 +2014,7 @@ export function WorkspaceBindingCreator({
                 if (!busy && !encoding.current && !pendingRef.current)
                   setSelectedModel(id);
               }}
-              workspaces={items.map((item) => ({
-                id: item.workspaceId,
-                cwd: item.workspaceId,
-                label: `${item.displayName} · ${t('managed.managedMode')}`,
-                primary: false,
-                trusted: supported && item.canCreateSession,
-              }))}
+              workspaces={workerSupport.mapManagedWorkspaceOptions(supported)}
               selectedWorkspaceCwd={pending?.workspaceId ?? selected}
               workspaceSelectorAlwaysVisible
               workspaceMenuItems={[
@@ -2008,16 +2040,13 @@ export function WorkspaceBindingCreator({
                           )
                             onSelectDaemonWorkspace(item);
                         },
-                        label: (
-                          <>
-                            {item.label}
-                            {item.hostOrigin &&
-                              item.hostOrigin !== window.location.origin && (
-                                <span className="ms-auto flex items-center gap-1.5 text-muted-foreground">
-                                  <HostLabel origin={item.hostOrigin} />
-                                </span>
-                              )}
-                          </>
+                        label: workerSupport.formatDaemonMenuLabel(
+                          item,
+                          item.hostOrigin ? (
+                            <span className="ms-auto flex items-center gap-1.5 text-muted-foreground">
+                              <HostLabel origin={item.hostOrigin} />
+                            </span>
+                          ) : null,
                         ),
                       }),
                     )
@@ -2100,6 +2129,7 @@ export function WorkspaceBindingCreator({
               dialogOpen={
                 !interactive ||
                 workspaceDialogOpen ||
+                workerSupport.bindDialogOpen ||
                 cwdDraft !== undefined ||
                 Boolean(directoryPicker) ||
                 registrationOpen ||
@@ -2231,6 +2261,7 @@ export function WorkspaceBindingCreator({
           pathPlaceholder="/absolute/project/path"
           displayNameEnabled
           persistenceSupported={false}
+          remoteWorkerTarget={workerSupport.directoryPickerRemoteWorkerTarget}
           onClose={() => {
             setDirectoryPicker(undefined);
             if (pendingWorkspaceRef.current) setWorkspaceDialogOpen(true);
@@ -2291,18 +2322,22 @@ export function WorkspaceBindingCreator({
         open={creationInteractive && workspaceDialogOpen}
         onOpenChange={(open) => {
           setWorkspaceDialogOpen(open);
-          if (!open) onWorkspaceCreationOpenChange?.(false);
+          if (!open && !workerSupport.bindDialogOpen)
+            onWorkspaceCreationOpenChange?.(false);
         }}
       >
         <DialogContent
+          className="sm:max-w-[460px]"
           onCloseAutoFocus={(event) => {
-            if (directoryPicker) event.preventDefault();
+            if (directoryPicker || workerSupport.bindDialogOpen)
+              event.preventDefault();
           }}
         >
           <form
-            className="space-y-4"
+            className="min-w-0 space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
+              if (workerSupport.executionTarget === 'remote-worker') return;
               void createWorkspace();
             }}
           >
@@ -2312,155 +2347,162 @@ export function WorkspaceBindingCreator({
                 {t('managed.newWorkspaceDescription')}
               </DialogDescription>
             </DialogHeader>
-            {onOpenLocalWorkspace && (
-              <WorkspaceExecutionSelect
-                value="managed"
-                onValueChange={(mode) => {
-                  if (mode === 'daemon') openLocalWorkspace();
-                }}
-                disabled={
-                  busy || workspaceCreating || Boolean(pendingWorkspace)
-                }
-              />
-            )}
-            {(canSelectDirectory || canImportLocalDirectory) &&
-              binding.directories &&
-              !pendingWorkspace && (
-                <div className="space-y-2">
-                  {!canImportLocalDirectory && (
-                    <>
-                      <label id="managed-directory-root-label">
-                        {t('managed.workspaceDirectoryRoot')}
-                      </label>
-                      <Select
-                        value={
-                          directorySource ||
-                          items.find((item) => item.canSelectDirectory)
-                            ?.workspaceId ||
-                          ''
+            {workerSupport.targetSectionNode}
+            {workerSupport.executionTarget !== 'remote-worker' && (
+              <>
+                {onOpenLocalWorkspace && (
+                  <WorkspaceExecutionSelect
+                    value="managed"
+                    onValueChange={(mode) => {
+                      if (mode === 'daemon') openLocalWorkspace();
+                    }}
+                    disabled={
+                      busy || workspaceCreating || Boolean(pendingWorkspace)
+                    }
+                  />
+                )}
+                {(canSelectDirectory || canImportLocalDirectory) &&
+                  binding.directories &&
+                  !pendingWorkspace && (
+                    <div className="space-y-2">
+                      {!canImportLocalDirectory && (
+                        <>
+                          <label id="managed-directory-root-label">
+                            {t('managed.workspaceDirectoryRoot')}
+                          </label>
+                          <Select
+                            value={
+                              directorySource ||
+                              items.find((item) => item.canSelectDirectory)
+                                ?.workspaceId ||
+                              ''
+                            }
+                            onValueChange={setDirectorySource}
+                          >
+                            <SelectTrigger aria-labelledby="managed-directory-root-label">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {items
+                                .filter((item) => item.canSelectDirectory)
+                                .map((item) => (
+                                  <SelectItem
+                                    key={item.workspaceId}
+                                    value={item.workspaceId}
+                                  >
+                                    {item.displayName}
+                                  </SelectItem>
+                                ))}
+                            </SelectContent>
+                          </Select>
+                        </>
+                      )}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={
+                          workspaceCreating ||
+                          (!canImportLocalDirectory &&
+                            !items.some((item) => item.canSelectDirectory))
                         }
-                        onValueChange={setDirectorySource}
+                        onClick={() => void browseDirectories()}
                       >
-                        <SelectTrigger aria-labelledby="managed-directory-root-label">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {items
-                            .filter((item) => item.canSelectDirectory)
-                            .map((item) => (
-                              <SelectItem
-                                key={item.workspaceId}
-                                value={item.workspaceId}
-                              >
-                                {item.displayName}
-                              </SelectItem>
-                            ))}
-                        </SelectContent>
-                      </Select>
-                    </>
+                        {t('managed.workspaceChooseDirectory')}
+                      </Button>
+                    </div>
                   )}
+                {(pendingWorkspace?.sourceWorkspaceId ||
+                  pendingWorkspace?.localPath) && (
+                  <p className="text-sm">
+                    {t('managed.workspaceDirectory')}:{' '}
+                    {pendingWorkspace.localPath ?? pendingWorkspace.cwdRelative}
+                  </p>
+                )}
+                <div className="space-y-2">
+                  <label htmlFor="managed-new-workspace-name">
+                    {t('managed.newWorkspaceName')}
+                  </label>
+                  <Input
+                    id="managed-new-workspace-name"
+                    value={workspaceName}
+                    disabled={workspaceCreating || Boolean(pendingWorkspace)}
+                    maxLength={128}
+                    autoComplete="off"
+                    onChange={(event) => {
+                      setWorkspaceName(event.target.value);
+                      setWorkspaceError(undefined);
+                    }}
+                  />
+                  {pendingWorkspace && !workspaceCreating && (
+                    <p className="text-sm text-muted-foreground">
+                      {t('managed.newWorkspaceUncertain')}
+                    </p>
+                  )}
+                  {workspaceCreating && (
+                    <p role="status">{t('managed.newWorkspaceCreating')}</p>
+                  )}
+                  {workspaceError && (
+                    <p role="alert" className="text-sm text-destructive">
+                      {workspaceError}
+                    </p>
+                  )}
+                </div>
+                {workerSupport.gatewayHintNode}
+                <DialogFooter>
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={
-                      workspaceCreating ||
-                      (!canImportLocalDirectory &&
-                        !items.some((item) => item.canSelectDirectory))
-                    }
-                    onClick={() => void browseDirectories()}
+                    onClick={() => {
+                      setWorkspaceDialogOpen(false);
+                      onWorkspaceCreationOpenChange?.(false);
+                    }}
                   >
-                    {t('managed.workspaceChooseDirectory')}
+                    {t('managed.newWorkspaceClose')}
                   </Button>
-                </div>
-              )}
-            {(pendingWorkspace?.sourceWorkspaceId ||
-              pendingWorkspace?.localPath) && (
-              <p className="text-sm">
-                {t('managed.workspaceDirectory')}:{' '}
-                {pendingWorkspace.localPath ?? pendingWorkspace.cwdRelative}
-              </p>
-            )}
-            <div className="space-y-2">
-              <label htmlFor="managed-new-workspace-name">
-                {t('managed.newWorkspaceName')}
-              </label>
-              <Input
-                id="managed-new-workspace-name"
-                value={workspaceName}
-                disabled={workspaceCreating || Boolean(pendingWorkspace)}
-                maxLength={128}
-                autoComplete="off"
-                onChange={(event) => {
-                  setWorkspaceName(event.target.value);
-                  setWorkspaceError(undefined);
-                }}
-              />
-              {pendingWorkspace && !workspaceCreating && (
-                <p className="text-sm text-muted-foreground">
-                  {t('managed.newWorkspaceUncertain')}
-                </p>
-              )}
-              {workspaceCreating && (
-                <p role="status">{t('managed.newWorkspaceCreating')}</p>
-              )}
-              {workspaceError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {workspaceError}
-                </p>
-              )}
-            </div>
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setWorkspaceDialogOpen(false);
-                  onWorkspaceCreationOpenChange?.(false);
-                }}
-              >
-                {t('managed.newWorkspaceClose')}
-              </Button>
-              {pendingWorkspace && !workspaceCreating && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    try {
-                      sessionStorage.removeItem(workspacePendingKey);
-                      pendingWorkspaceRef.current = undefined;
-                      setPendingWorkspace(undefined);
-                      setWorkspaceError(undefined);
-                    } catch {
-                      setWorkspaceError(
-                        t('managed.workspaceStorageUnavailable'),
-                      );
+                  {pendingWorkspace && !workspaceCreating && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        try {
+                          sessionStorage.removeItem(workspacePendingKey);
+                          pendingWorkspaceRef.current = undefined;
+                          setPendingWorkspace(undefined);
+                          setWorkspaceError(undefined);
+                        } catch {
+                          setWorkspaceError(
+                            t('managed.workspaceStorageUnavailable'),
+                          );
+                        }
+                      }}
+                    >
+                      {t('managed.workspaceAbandon')}
+                    </Button>
+                  )}
+                  <Button
+                    type="submit"
+                    disabled={
+                      loading ||
+                      !workspaceCreationSupported ||
+                      workspaceCreating ||
+                      busy ||
+                      Boolean(pending) ||
+                      (!pendingWorkspace &&
+                        (!canCreateWorkspace ||
+                          !validWorkspaceName(workspaceName.trim())))
                     }
-                  }}
-                >
-                  {t('managed.workspaceAbandon')}
-                </Button>
-              )}
-              <Button
-                type="submit"
-                disabled={
-                  loading ||
-                  !workspaceCreationSupported ||
-                  workspaceCreating ||
-                  busy ||
-                  Boolean(pending) ||
-                  (!pendingWorkspace &&
-                    (!canCreateWorkspace ||
-                      !validWorkspaceName(workspaceName.trim())))
-                }
-              >
-                {pendingWorkspace
-                  ? t('managed.retry')
-                  : t('managed.newWorkspaceCreate')}
-              </Button>
-            </DialogFooter>
+                  >
+                    {pendingWorkspace
+                      ? t('managed.retry')
+                      : t('managed.newWorkspaceCreate')}
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
           </form>
         </DialogContent>
       </Dialog>
+      {workerSupport.bindDialogNode}
       <AlertDialog
         open={interactive && Boolean(switchTo)}
         onOpenChange={(open) => {

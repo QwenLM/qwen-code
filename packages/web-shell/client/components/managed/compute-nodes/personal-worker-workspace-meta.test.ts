@@ -1,0 +1,186 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import type { WebShellLanguage } from '../../../i18n';
+import {
+  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerNodeStateLabel,
+  formatPersonalWorkerRemotePath,
+  formatPersonalWorkerTooltip,
+  isPersonalWorkerNodeOnline,
+  isPersonalWorkerWorkspaceId,
+  resolvePersonalWorkerNodeState,
+  resolvePersonalWorkerWorkspaceMeta,
+  sortPersonalWorkerNodes,
+} from './personal-worker-workspace-meta';
+import {
+  makePersonalWorkspace,
+  makeWorkerNode,
+} from './personal-worker-test-fixtures';
+import { getWorkerWorkspaceMessages } from './worker-workspace-messages';
+
+describe('personal-worker-workspace-meta', () => {
+  it('matches only exact 16-hex lowercase pw_ Personal Worker workspace IDs', () => {
+    expect(isPersonalWorkerWorkspaceId('pw_e3690eef6ced117d')).toBe(true);
+    expect(isPersonalWorkerWorkspaceId('pw_0011223344556677')).toBe(true);
+    expect(isPersonalWorkerWorkspaceId('pw_custom-node.1')).toBe(false);
+    expect(isPersonalWorkerWorkspaceId('pw_E3690EEF6CED117D')).toBe(false);
+    expect(isPersonalWorkerWorkspaceId('pw_short123')).toBe(false);
+    expect(isPersonalWorkerWorkspaceId('pw_e3690eef6ced117d0')).toBe(false);
+    expect(isPersonalWorkerWorkspaceId('ws_e3690eef6ced117d')).toBe(false);
+    expect(isPersonalWorkerWorkspaceId('')).toBe(false);
+    expect(isPersonalWorkerWorkspaceId(undefined)).toBe(false);
+  });
+
+  it('classifies node states with REVOKED > DRAINING > ONLINE > OFFLINE precedence', () => {
+    expect(resolvePersonalWorkerNodeState(makeWorkerNode())).toBe('ONLINE');
+    expect(isPersonalWorkerNodeOnline(makeWorkerNode())).toBe(true);
+
+    const draining = makeWorkerNode({ draining: true, online: true });
+    expect(resolvePersonalWorkerNodeState(draining)).toBe('DRAINING');
+    expect(isPersonalWorkerNodeOnline(draining)).toBe(false);
+
+    const offline = makeWorkerNode({ online: false, onlineState: 'OFFLINE' });
+    expect(resolvePersonalWorkerNodeState(offline)).toBe('OFFLINE');
+    expect(isPersonalWorkerNodeOnline(offline)).toBe(false);
+
+    const revoked = makeWorkerNode({ status: 'REVOKED', online: true });
+    expect(resolvePersonalWorkerNodeState(revoked)).toBe('REVOKED');
+    expect(isPersonalWorkerNodeOnline(revoked)).toBe(false);
+  });
+
+  it('sorts online nodes first, then draining, offline, revoked, and alphabetically within each group', () => {
+    const sorted = sortPersonalWorkerNodes([
+      makeWorkerNode({
+        nodeId: 'n-rev',
+        displayName: 'Alpha',
+        status: 'REVOKED',
+        online: false,
+        onlineState: 'OFFLINE',
+      }),
+      makeWorkerNode({
+        nodeId: 'n-off',
+        displayName: 'Beta',
+        online: false,
+        onlineState: 'OFFLINE',
+      }),
+      makeWorkerNode({ nodeId: 'n-on-z', displayName: 'Zeta Mac' }),
+      makeWorkerNode({
+        nodeId: 'n-drain',
+        displayName: 'Gamma',
+        draining: true,
+      }),
+      makeWorkerNode({ nodeId: 'n-on-a', displayName: 'Aardvark Mac' }),
+    ]);
+
+    expect(sorted.map((n) => n.nodeId)).toEqual([
+      'n-on-a',
+      'n-on-z',
+      'n-drain',
+      'n-off',
+      'n-rev',
+    ]);
+  });
+
+  it('resolves full node & path metadata when available, and degrades gracefully on 16-hex pw_ IDs', () => {
+    const mac = makeWorkerNode();
+    const ws = makePersonalWorkspace();
+
+    expect(
+      resolvePersonalWorkerWorkspaceMeta(ws.workspaceId, [ws], [mac]),
+    ).toEqual({
+      workspaceId: 'pw_e3690eef6ced117d',
+      nodeId: 'node-mac-128',
+      nodeDisplayName: 'MacBook Pro',
+      nodeState: 'ONLINE',
+      canonicalRoot: '/Users/wenshao/git/fastjson2',
+    });
+
+    const missingNode = resolvePersonalWorkerWorkspaceMeta(
+      ws.workspaceId,
+      [ws],
+      [],
+    );
+    expect(missingNode?.nodeDisplayName).toBe('node-mac-128');
+    expect(missingNode?.canonicalRoot).toBe('/Users/wenshao/git/fastjson2');
+
+    expect(
+      resolvePersonalWorkerWorkspaceMeta('pw_abcdef0123456789', [], []),
+    ).toEqual({ workspaceId: 'pw_abcdef0123456789' });
+
+    expect(
+      resolvePersonalWorkerWorkspaceMeta('pw_custom-non-worker', [], []),
+    ).toBeUndefined();
+    expect(
+      resolvePersonalWorkerWorkspaceMeta('ws_local_fastjson2', [ws], [mac]),
+    ).toBeUndefined();
+  });
+
+  it('formats badges, remote paths, and tooltips for online, offline, and fallback states', () => {
+    const en = getWorkerWorkspaceMessages('en');
+    const onlineMeta = resolvePersonalWorkerWorkspaceMeta(
+      'pw_e3690eef6ced117d',
+      [makePersonalWorkspace()],
+      [makeWorkerNode()],
+    )!;
+    expect(formatPersonalWorkerBadgeText(onlineMeta, en)).toBe('MacBook Pro');
+    expect(formatPersonalWorkerTooltip('fastjson2', onlineMeta, en, '.')).toBe(
+      'fastjson2 · Remote worker: MacBook Pro · /Users/wenshao/git/fastjson2',
+    );
+    expect(
+      formatPersonalWorkerTooltip('fastjson2', onlineMeta, en, 'core'),
+    ).toBe(
+      'fastjson2 · Remote worker: MacBook Pro · /Users/wenshao/git/fastjson2/core',
+    );
+
+    const offlineMeta = resolvePersonalWorkerWorkspaceMeta(
+      'pw_e3690eef6ced117d',
+      [makePersonalWorkspace()],
+      [makeWorkerNode({ online: false, onlineState: 'OFFLINE' })],
+    )!;
+    expect(formatPersonalWorkerBadgeText(offlineMeta, en)).toBe(
+      'MacBook Pro (Offline)',
+    );
+
+    const fallbackMeta = resolvePersonalWorkerWorkspaceMeta(
+      'pw_00000000deadbeef',
+      [],
+      [],
+    )!;
+    expect(formatPersonalWorkerBadgeText(fallbackMeta, en)).toBe(
+      'Remote worker',
+    );
+    expect(
+      formatPersonalWorkerRemotePath('C:\\Users\\dev\\repo', 'src\\app'),
+    ).toBe('C:\\Users\\dev\\repo\\src\\app');
+  });
+
+  it('provides complete localized messages across all 6 Web Shell locales', () => {
+    const locales: WebShellLanguage[] = [
+      'en',
+      'zh-CN',
+      'zh-TW',
+      'ja',
+      'ru',
+      'ar',
+    ];
+    for (const locale of locales) {
+      const msg = getWorkerWorkspaceMessages(locale);
+      expect(msg.localTargetTitle.length).toBeGreaterThan(0);
+      expect(msg.remoteTargetTitle.length).toBeGreaterThan(0);
+      expect(msg.onlineCount(2)).toContain('2');
+      expect(msg.continueOnNode('Mac')).toContain('Mac');
+      expect(msg.gatewayPairHint.length).toBeGreaterThan(0);
+      expect(
+        formatPersonalWorkerNodeStateLabel('ONLINE', msg).length,
+      ).toBeGreaterThan(0);
+      expect(
+        formatPersonalWorkerNodeStateLabel('OFFLINE', msg).length,
+      ).toBeGreaterThan(0);
+    }
+  });
+});
