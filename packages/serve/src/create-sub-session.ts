@@ -482,6 +482,15 @@ function sessionTitle(
   }
 }
 
+function cleanedSessionTitle(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+): string | undefined {
+  const raw = sessionTitle(bridge, sessionId);
+  if (!raw) return undefined;
+  return subSessionName(raw) || undefined;
+}
+
 function promptSource(
   bridge: AcpSessionBridge,
   sessionId: string,
@@ -852,6 +861,23 @@ function personReplySummary(statusText: string, message: string): string {
   );
 }
 
+function escapeMarkdownLinkText(text: string): string {
+  return text.replace(/[\\[\]`<>$*~]/g, '\\$&');
+}
+
+function formatSubSessionTitleWithId(
+  sessionId: string,
+  idDisplay: string,
+  title?: string,
+): string {
+  const shortId = sessionId.slice(0, 8);
+  const cleanTitle = title ? subSessionName(title) : '';
+  if (!cleanTitle || cleanTitle === shortId || cleanTitle === sessionId) {
+    return idDisplay;
+  }
+  return `${escapeMarkdownLinkText(cleanTitle)} (${idDisplay})`;
+}
+
 function buildSentCompletionNotification(
   sessionId: string,
   label: string,
@@ -866,6 +892,7 @@ function buildSentCompletionNotification(
   personMessage?: string,
   fromSession?: BridgeBackgroundNotification['fromSession'],
   sentMessageContext?: string,
+  displayTitle?: string,
 ): BridgeBackgroundNotification {
   const status = sentCompletionStatus(stopReason);
   const boundedStopReason = truncateCodePoints(stopReason, 128);
@@ -880,7 +907,7 @@ function buildSentCompletionNotification(
     (workspaceCwd
       ? `?${new URLSearchParams({ workspace: workspaceCwd })}`
       : '');
-  const sessionLink = `[${sessionId.slice(0, 8)}](${sessionUrl})`;
+  const sessionLink = `[${formatSubSessionTitleWithId(sessionId, sessionId.slice(0, 8), displayTitle ?? label)}](${sessionUrl})`;
   const safeResult =
     result.trim() || `No text output (stopReason: ${stopReason}).`;
   const modelTaskId = truncateCodePoints(taskId, 256);
@@ -985,17 +1012,26 @@ function linkedCompletionNotification(
     `<daemon>${escapeXml(link)}</daemon>`,
     '<result>',
   ].join('');
+  let sessionRef: string;
+  if (binding.workspaceGeneration) {
+    const defaultLink = remoteSessionMarkdownLink({
+      daemon: link,
+      sessionId,
+      workspaceId: binding.workspaceId,
+      workspaceGeneration: binding.workspaceGeneration,
+    });
+    const shortId = sessionId.slice(0, 8);
+    const linkLabel = formatSubSessionTitleWithId(sessionId, shortId, label);
+    const shortIdPrefix = `[${shortId}](`;
+    sessionRef =
+      linkLabel !== shortId && defaultLink.startsWith(shortIdPrefix)
+        ? `[${linkLabel}](${defaultLink.slice(shortIdPrefix.length)}`
+        : defaultLink;
+  } else {
+    sessionRef = formatSubSessionTitleWithId(sessionId, sessionId, label);
+  }
   return {
-    displayText: `Sub-session ${
-      binding.workspaceGeneration
-        ? remoteSessionMarkdownLink({
-            daemon: link,
-            sessionId,
-            workspaceId: binding.workspaceId,
-            workspaceGeneration: binding.workspaceGeneration,
-          })
-        : sessionId
-    } on daemon "${link}": ${statusText}.`,
+    displayText: `Sub-session ${sessionRef} on daemon "${link}": ${statusText}.`,
     modelText: formatSentCompletionModelText(modelTextPrefix, result),
     taskId,
     status,
@@ -3220,9 +3256,9 @@ export function createSubSessionLauncher(
       if (info.completion === 'sent') {
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
-        // A person sending to an existing session knows it by its title.
-        const existingTitle =
-          byPerson && reusing ? sessionTitle(bridge, sessionId) : undefined;
+        const existingTitle = reusing
+          ? cleanedSessionTitle(bridge, sessionId)
+          : undefined;
         const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
         const promptDerivedLabel =
           existingTitle === undefined && info.name === undefined;
@@ -3230,9 +3266,15 @@ export function createSubSessionLauncher(
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
         const notify = reportsBack;
-        const notificationLabel = byPerson
-          ? `${basename(boundWorkspace)} · ${label}`
-          : label;
+        const resolveCompletionTitles = () => {
+          const displayTitle = cleanedSessionTitle(bridge, sessionId) ?? label;
+          const completionLabel = byPerson
+            ? displayTitle
+              ? `${basename(boundWorkspace)} · ${displayTitle}`
+              : basename(boundWorkspace)
+            : displayTitle;
+          return { displayTitle, completionLabel };
+        };
         const linkWorkspace = remote || byPerson ? boundWorkspace : undefined;
         const personMessage = byPerson ? info.prompt : undefined;
         const fromSession = { sessionId, workspaceCwd: boundWorkspace };
@@ -3316,9 +3358,11 @@ export function createSubSessionLauncher(
                 result = completion.result;
                 lostContact = completion.lostContact === true;
                 if (notify) {
+                  const { displayTitle, completionLabel } =
+                    resolveCompletionTitles();
                   notification = buildSentCompletionNotification(
                     sessionId,
-                    notificationLabel,
+                    completionLabel,
                     completion.result,
                     completion.stopReason,
                     linkWorkspace,
@@ -3326,6 +3370,7 @@ export function createSubSessionLauncher(
                     personMessage,
                     fromSession,
                     sentRecord?.modelText,
+                    displayTitle,
                   );
                 }
               } catch (err) {
@@ -3338,9 +3383,11 @@ export function createSubSessionLauncher(
                 if (!notify) return;
                 const message =
                   err instanceof Error ? err.message : String(err);
+                const { displayTitle, completionLabel } =
+                  resolveCompletionTitles();
                 notification = buildSentCompletionNotification(
                   sessionId,
-                  notificationLabel,
+                  completionLabel,
                   message,
                   targetStopped() ? 'shutdown' : 'error',
                   linkWorkspace,
@@ -3348,6 +3395,7 @@ export function createSubSessionLauncher(
                   personMessage,
                   fromSession,
                   sentRecord?.modelText,
+                  displayTitle,
                 );
               } finally {
                 if (!settled) {
@@ -3462,13 +3510,17 @@ export function createSubSessionLauncher(
         if (listedReport && releaseListed) {
           slotFollowsTurn = remote?.link !== undefined;
           const listed = listedReport;
+          const existingTitle = reusing
+            ? cleanedSessionTitle(bridge, sessionId)
+            : undefined;
           listed.started({
             id: completionTaskId,
             sessionId,
             workspaceCwd: boundWorkspace,
-            label: subSessionName(info.name ?? info.prompt),
+            label: existingTitle ?? subSessionName(info.name ?? info.prompt),
             byPerson: false,
-            promptDerivedLabel: info.name === undefined,
+            promptDerivedLabel:
+              existingTitle === undefined && info.name === undefined,
           });
           const followAc = new AbortController();
           const followSignal = AbortSignal.any([
