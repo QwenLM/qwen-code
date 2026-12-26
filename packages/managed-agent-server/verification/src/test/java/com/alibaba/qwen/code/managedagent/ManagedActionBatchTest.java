@@ -81,6 +81,9 @@ class ManagedActionBatchTest {
                         "options":[{"label":"First","description":"One"},{"label":"Second","description":"Two"}]}]}
                         """));
         question.change("requested", null);
+        var otherLog = new ActionJournal(journals, TENANT, other, 200, 9007199254740991L);
+        new ActionJournal(otherLog, 200, 9007199254740991L).change("requested", null);
+        new ActionJournal(otherLog, 150, 9007199254740991L).change("requested", null);
         var target = Map.of("sessionId", root, "includeChildren", true);
         var plain = Map.of("sessionId", other);
         var batch = Map.of("targets", List.of(target, plain), "limit", 1);
@@ -88,7 +91,9 @@ class ManagedActionBatchTest {
         assertThat(first.get(0).path("page")).isEqualTo(post(QUERY,
                 Map.of("sessionId", root, "includeChildren", true, "limit", 1), 200));
         assertThat(first.at("/0/page/data/0/kind").asText()).isEqualTo("question");
-        assertThat(first.at("/1/page")).isEqualTo(post(QUERY, plain, 200));
+        assertThat(first.at("/1/page")).isEqualTo(post(QUERY, Map.of("sessionId", other, "limit", 1), 200));
+        assertThat(first.at("/1/page/hasMore").asBoolean()).isTrue();
+        assertThat(first.at("/1/page/nextCursor").isTextual()).isTrue();
         String cursor = first.at("/0/page/nextCursor").asText();
         var next = Map.of("sessionId", root, "includeChildren", true, "cursor", cursor);
         var continuation = Map.of("targets", List.of(next, Map.of("sessionId", other, "cursor", cursor)));
