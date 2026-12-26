@@ -53,6 +53,12 @@ const CHECK_SCRIPT = fileURLToPath(
 const ENTRY_POINT_LIB = fileURLToPath(
   new URL('../../scripts/lib/entry-point.js', import.meta.url),
 );
+const MARKDOWN_LIB = fileURLToPath(
+  new URL('../../scripts/lib/verify-pr-markdown.mjs', import.meta.url),
+);
+const MARKDOWN_IT_VENDOR = fileURLToPath(
+  new URL('../../scripts/lib/vendor/markdown-it.esm.min.mjs', import.meta.url),
+);
 
 let tmpDirs = [];
 afterEach(() => {
@@ -417,7 +423,8 @@ describe('deliverGateOutput and #17371 pre-delivery', () => {
       const stageScripts = (targetRoot) => {
         const scriptsDir = join(targetRoot, 'scripts');
         const libDir = join(scriptsDir, 'lib');
-        mkdirSync(libDir, { recursive: true });
+        const vendorDir = join(libDir, 'vendor');
+        mkdirSync(vendorDir, { recursive: true });
         copyFileSync(GATE_SCRIPT, join(scriptsDir, 'verify-pr-watch-gate.mjs'));
         copyFileSync(
           STATE_SCRIPT,
@@ -425,6 +432,11 @@ describe('deliverGateOutput and #17371 pre-delivery', () => {
         );
         copyFileSync(CHECK_SCRIPT, join(scriptsDir, 'verify-pr-check.mjs'));
         copyFileSync(ENTRY_POINT_LIB, join(libDir, 'entry-point.js'));
+        copyFileSync(MARKDOWN_LIB, join(libDir, 'verify-pr-markdown.mjs'));
+        copyFileSync(
+          MARKDOWN_IT_VENDOR,
+          join(vendorDir, 'markdown-it.esm.min.mjs'),
+        );
         return join(scriptsDir, 'verify-pr-watch-gate.mjs');
       };
 

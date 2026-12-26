@@ -40,7 +40,6 @@ import {
   TERMINAL_BRANCH_CASES,
   verdictMarker,
   WEAK,
-  STRONG,
   FLAKY_WEAK,
   FLAKY_MARK,
   RUN_MARK,
@@ -11673,6 +11672,12 @@ describe('qwen-triage verify publish fidelity', () => {
     expect(wfSource).not.toContain(
       'echo "container_uid=$(id -u)" >> "$GITHUB_OUTPUT"',
     );
+    expect(wfSource).toContain(
+      "container_uid: '${{ steps.pr.outputs.container_uid }}'",
+    );
+    expect(wfSource).toContain(
+      "VERIFY_CONTAINER_UID: '${{ needs.verify.outputs.container_uid }}'",
+    );
     // 7d. R11-3 / C3 + M21: preparePublishCheckArgs forwards a host-staged
     //     fidelity-probe.json + .sha256 inside $pub_ctx_dir (preserving it
     //     across runs), writes a Node-crypto SHA-256 fallback pr.json without
@@ -20442,6 +20447,15 @@ describe('qwen-triage workflow-command containment', () => {
     );
     expect(wf).toContain(
       "VERIFY_REVIEW_SHA256: '${{ needs.verify.outputs.review_sha256 || needs.verify-preflight.outputs.review_sha256 }}'",
+    );
+    expect(wf).toContain(
+      "REVIEW_SHA256: '${{ needs.verify-preflight.outputs.review_sha256 }}'",
+    );
+    expect(preflightWorkflow).toContain(
+      "review_sha256: '${{ steps.pr.outputs.review_sha256 }}'",
+    );
+    expect(preflightWorkflow).toContain(
+      "value: '${{ jobs.preflight.outputs.review_sha256 }}'",
     );
     expect(wf).toContain(
       '。本轮开始后 PR 新增了阻塞性评审项：本轮产物本身一致，但需重新验证一轮',
