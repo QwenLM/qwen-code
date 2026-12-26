@@ -14,7 +14,7 @@ const CLI = fileURLToPath(new URL('../../../../dist/cli.js', import.meta.url));
 /** `qwen --acp`, from the bundle. */
 const legacyCli: ChildUnderTest = {
   name: 'legacy-cli',
-  async launch({ home, modelBaseUrl, env }) {
+  async launch({ home, modelBaseUrl, videoBaseUrl, promptHook, env }) {
     const qwenHome = path.join(home, '.qwen');
     await mkdir(qwenHome, { recursive: true });
     await writeFile(
@@ -23,6 +23,23 @@ const legacyCli: ChildUnderTest = {
         security: { auth: { selectedType: 'openai' } },
         telemetry: { enabled: false },
         privacy: { usageStatisticsEnabled: false },
+        hooks: {
+          UserPromptSubmit: [
+            { hooks: [{ type: 'command', command: promptHook }] },
+          ],
+        },
+        modelProviders: {
+          openai: [
+            {
+              id: 'fake-video-model',
+              videoOnly: true,
+              videoProtocol: 'openai-videos',
+              baseUrl: videoBaseUrl,
+              envKey: 'OPENAI_API_KEY',
+            },
+          ],
+        },
+        videoModel: 'fake-video-model',
       }),
     );
     return {
@@ -41,6 +58,14 @@ const legacyCli: ChildUnderTest = {
     readFile: (input) => ({
       name: 'read_file',
       input: { file_path: input.path },
+    }),
+    runInBackground: ({ command }) => ({
+      name: 'run_shell_command',
+      input: { command, is_background: true },
+    }),
+    generateVideo: ({ prompt }) => ({
+      name: 'video_gen',
+      input: { operation: 'text', prompt },
     }),
   },
   unsupported: {},

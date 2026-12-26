@@ -22,7 +22,7 @@ export function createSessionChapterTitleHandler<
   beginSideRequest: (entry: Entry) => () => void;
   requestSessionStatus: (
     sessionId: string,
-    method: string,
+    method: typeof SERVE_CONTROL_EXT_METHODS.sessionChapterTitle,
     params: Record<string, unknown>,
     timeoutMs: number,
   ) => Promise<{ title: string | null }>;

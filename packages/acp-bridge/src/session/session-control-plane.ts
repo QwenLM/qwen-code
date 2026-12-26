@@ -87,7 +87,6 @@ import type {
   RebuiltSessionArtifactSnapshot,
   SessionPromptReconciliationResult,
   ShellOutputEvent,
-  TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
 import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
@@ -204,9 +203,14 @@ import {
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
+import type {
+  SessionTurnStatusResult,
+  TurnResultRecordPayload,
+} from '@qwen-code/acp-protocol/child/families/turn-control.js';
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
+  type UntypedMethodName,
 } from './session-status-read-cache.js';
 import {
   countActiveSessionSlots,
@@ -4550,9 +4554,11 @@ export function createSessionControlPlane(
     const previousDrain = pending.cancelForwardDrain;
     const initial = (async () => {
       try {
-        const extension = entry.connection
-          .extMethod(PROMPT_CANCEL_METHOD, notification)
-          .then((result) => ({ kind: 'result' as const, result }));
+        const extension = requestChild(
+          entry.connection,
+          PROMPT_CANCEL_METHOD,
+          notification,
+        ).then((result) => ({ kind: 'result' as const, result }));
         const outcome = await raceLongLived(
           [
             extension,
@@ -4568,7 +4574,7 @@ export function createSessionControlPlane(
         );
         if (outcome.kind === 'deadline') return;
         const { result } = outcome;
-        if (typeof result['cancelled'] !== 'boolean') {
+        if (typeof result.cancelled !== 'boolean') {
           throw new Error(
             `${PROMPT_CANCEL_METHOD} returned an invalid acknowledgement`,
           );
@@ -7166,7 +7172,7 @@ export function createSessionControlPlane(
 
   const requestGeneratedUiState = async <T>(
     sessionId: string,
-    method: string,
+    method: UntypedMethodName,
     params: Record<string, unknown>,
     clientId: string,
   ): Promise<T> => {
@@ -12875,11 +12881,12 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       if (!entry.retryStatus) return { skipped: false };
       try {
-        const response = await entry.connection.extMethod(
+        const response = await requestChild(
+          entry.connection,
           SKIP_RETRY_DELAY_EXT_METHOD,
           { sessionId },
         );
-        return { skipped: response['skipped'] === true };
+        return { skipped: response.skipped === true };
       } catch {
         return { skipped: false };
       }
@@ -15420,10 +15427,7 @@ export function createSessionControlPlane(
       action,
       expectedExtensionGeneration,
     ) {
-      return requestSessionStatus<{
-        extensionGeneration?: number;
-        unsupportedExtensionComponent?: true;
-      }>(sessionId, TURN_SKILL_LEASE_METHOD, {
+      return requestSessionStatus(sessionId, TURN_SKILL_LEASE_METHOD, {
         key,
         action,
         expectedExtensionGeneration,
@@ -15589,15 +15593,12 @@ export function createSessionControlPlane(
 
       // Accept/reject pre-check: the agent classifies the last turn (and rejects
       // when one is already in flight) without firing anything.
-      const decision = await requestSessionStatus<{
-        accepted: boolean;
-        interruption: 'none' | 'interrupted_prompt' | 'interrupted_turn';
-      }>(
+      const decision = await requestSessionStatus(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionContinue,
         typeof context?.confirmCancellation === 'string'
           ? { confirmCancellation: context.confirmCancellation }
-          : undefined,
+          : {},
       );
 
       if (!decision.accepted) {
@@ -16402,11 +16403,7 @@ export function createSessionControlPlane(
       }
 
       const rewindGenerationBeforeRead = entry.rewindGeneration;
-      let result: {
-        v: number;
-        sessionId: string;
-        turnResult: TurnResultRecordPayload | null;
-      };
+      let result: SessionTurnStatusResult;
       try {
         result = await requestSessionStatus(
           sessionId,
@@ -16905,13 +16902,13 @@ export function createSessionControlPlane(
         }
         // Best-effort: an agent without the method still drains the queue at
         // its next tool boundary.
-        void entry.connection
-          .extMethod(MID_TURN_SEND_NOW_METHOD, { sessionId: entry.sessionId })
-          .catch((error: unknown) => {
-            writeStderrLine(
-              `[mid-turn] session=${JSON.stringify(entry.sessionId)} send-now request failed: ${JSON.stringify(extractErrorMessage(error))}`,
-            );
-          });
+        void requestChild(entry.connection, MID_TURN_SEND_NOW_METHOD, {
+          sessionId: entry.sessionId,
+        }).catch((error: unknown) => {
+          writeStderrLine(
+            `[mid-turn] session=${JSON.stringify(entry.sessionId)} send-now request failed: ${JSON.stringify(extractErrorMessage(error))}`,
+          );
+        });
       };
       // The child takes a request with no drain out as proof that the host
       // still holds the input, so a drain that is still resolving attachments

@@ -6,6 +6,8 @@
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout } from 'node:timers/promises';
 import {
@@ -17,15 +19,18 @@ import {
   type SessionNotification,
 } from '@agentclientprotocol/sdk';
 import {
+  MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_QUEUE_DRAIN_METHOD,
   SERVE_CONTROL_EXT_METHODS,
+  START_TURN_METHOD,
 } from '../src/child/methods.js';
 import {
   INVOCATION_CONTEXT_META_KEY,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
   REQUESTED_SESSION_ID_META_KEY,
 } from '../src/child/meta-keys.js';
-import type { ChildUnderTest, MethodName } from './child-under-test.js';
+import type { MethodName } from '../src/child/contract.js';
+import type { ChildUnderTest } from './child-under-test.js';
 // The daemon's own request, as recorded; a test in acp-bridge keeps it equal
 // to what the bridge sends.
 import initializeRequest from './initialize-request.json' with { type: 'json' };
@@ -36,9 +41,14 @@ type Answer = (params: Params) => Params | Promise<Params>;
 
 const DEFAULT_WAIT_MS = 10_000;
 
+/** What the hook on the user's prompts prints for the terminal: a title. */
+export const TERMINAL_SEQUENCE = '\u001b]0;conformance\u0007';
+
 // What the daemon answers unless a case says otherwise.
 const DEFAULT_ANSWERS: ReadonlyArray<readonly [string, Answer]> = [
   [MID_TURN_QUEUE_DRAIN_METHOD, () => ({ messages: [], items: [] })],
+  [MID_TURN_GOAL_HANDOFF_METHOD, () => ({})],
+  [START_TURN_METHOD, () => ({ accepted: true })],
   [
     SERVE_CONTROL_EXT_METHODS.externalToolGuardPrepare,
     () => ({ allowed: true }),
@@ -67,6 +77,7 @@ interface Received {
   kind: MessageKind;
   method: string;
   params: Params;
+  sequence: number;
 }
 
 export type Daemon = Awaited<ReturnType<typeof startDaemon>>;
@@ -75,15 +86,29 @@ export type Daemon = Awaited<ReturnType<typeof startDaemon>>;
 export async function startDaemon(
   child: ChildUnderTest,
   sandbox: Sandbox,
-  modelBaseUrl: string,
+  services: {
+    modelBaseUrl: string;
+    videoBaseUrl: string;
+    /** The certificate of the video service, as a PEM file. */
+    videoCaFile: string;
+  },
   signal: AbortSignal,
 ) {
+  const hookOutput = path.join(sandbox.home, 'prompt-hook.json');
+  await writeFile(
+    hookOutput,
+    JSON.stringify({ terminalSequence: TERMINAL_SEQUENCE }),
+  );
   const { command, args, env } = await child.launch({
     home: sandbox.home,
     cwd: sandbox.project,
-    modelBaseUrl,
+    modelBaseUrl: services.modelBaseUrl,
+    videoBaseUrl: services.videoBaseUrl,
+    promptHook: `cat '${hookOutput}'`,
     env: {
       ...sandbox.env,
+      NODE_EXTRA_CA_CERTS: services.videoCaFile,
+      QWEN_RUNTIME_DIR: sandbox.runtimeDir,
       QWEN_CODE_SERVE: '1',
       QWEN_CODE_NO_RELAUNCH: 'true',
       QWEN_CODE_PRIVATE_ACP_CAPABILITY:
@@ -122,24 +147,36 @@ export async function startDaemon(
     await closed;
   };
 
+  const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
   let received: Received[] = [];
+  let nextSequence = 0;
   let updates: SessionNotification[] = [];
   let answers = new Map(DEFAULT_ANSWERS);
   /** Maps each method-not-found error to the request that produced it. */
   const notImplemented = new Map<unknown, MethodName>();
+  const record = (kind: MessageKind, method: string, params: Params): void => {
+    received.push({ kind, method, params, sequence: nextSequence++ });
+  };
 
   const connection = new ClientSideConnection(
     () => ({
       sessionUpdate: async (update) => void updates.push(update),
-      requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }),
+      requestPermission: async ({ options }) => {
+        const once = options.find(({ kind }) => kind === 'allow_once');
+        return {
+          outcome: once
+            ? { outcome: 'selected', optionId: once.optionId }
+            : { outcome: 'cancelled' },
+        };
+      },
       extMethod: async (method, params) => {
-        received.push({ kind: 'request', method, params });
+        record('request', method, params);
         const answer = answers.get(method);
         if (!answer) throw RequestError.methodNotFound(method);
         return answer(params);
       },
       extNotification: async (method, params) =>
-        void received.push({ kind: 'notification', method, params }),
+        record('notification', method, params),
     }),
     ndJsonStream(
       Writable.toWeb(childProcess.stdin) as WritableStream<Uint8Array>,
@@ -160,36 +197,44 @@ export async function startDaemon(
     }
   };
 
-  const next =
+  async function nextMessage(
+    kind: MessageKind,
+    method: MethodName,
+    matches: (params: Params) => boolean = () => true,
+    withinMs: number = waitMs,
+  ): Promise<Received> {
+    const deadline = Date.now() + withinMs;
+    for (;;) {
+      // A descendant can keep the ACP pipes open after the child exits.
+      if (
+        connection.signal.aborted ||
+        childProcess.exitCode !== null ||
+        childProcess.signalCode !== null
+      ) {
+        throw childExited(connection.signal.reason);
+      }
+      const index = received.findIndex(
+        (message) =>
+          message.kind === kind &&
+          message.method === method &&
+          matches(message.params),
+      );
+      if (index >= 0) return received.splice(index, 1)[0]!;
+      if (Date.now() >= deadline) {
+        throw new NotReceivedError(kind, method, received, withinMs);
+      }
+      await setTimeout(20);
+    }
+  }
+
+  const nextParams =
     (kind: MessageKind) =>
     async (
       method: MethodName,
-      matches: (params: Params) => boolean = () => true,
-    ): Promise<Params> => {
-      const waitMs = child.waitMs ?? DEFAULT_WAIT_MS;
-      const deadline = Date.now() + waitMs;
-      for (;;) {
-        // A descendant can keep the ACP pipes open after the child exits.
-        if (
-          connection.signal.aborted ||
-          childProcess.exitCode !== null ||
-          childProcess.signalCode !== null
-        ) {
-          throw childExited(connection.signal.reason);
-        }
-        const index = received.findIndex(
-          (message) =>
-            message.kind === kind &&
-            message.method === method &&
-            matches(message.params),
-        );
-        if (index >= 0) return received.splice(index, 1)[0]!.params;
-        if (Date.now() >= deadline) {
-          throw new NotReceivedError(kind, method, received, waitMs);
-        }
-        await setTimeout(20);
-      }
-    };
+      matches?: (params: Params) => boolean,
+      withinMs?: number,
+    ): Promise<Params> =>
+      (await nextMessage(kind, method, matches, withinMs)).params;
 
   return {
     /** The child's answer to the handshake. */
@@ -197,6 +242,7 @@ export async function startDaemon(
       connection.initialize(initializeRequest as InitializeRequest),
     ),
     notImplemented,
+    waitMs,
     stop,
 
     /** Forgets what earlier cases received and how they answered. */
@@ -224,7 +270,7 @@ export async function startDaemon(
       text: string,
       promptId: string = randomUUID(),
     ): Promise<PromptResponse> {
-      return settled(
+      const response = settled(
         connection.prompt({
           sessionId,
           prompt: [{ type: 'text', text }],
@@ -233,6 +279,9 @@ export async function startDaemon(
           },
         }),
       );
+      // A case can fail before it awaits this.
+      response.catch(() => {});
+      return response;
     },
 
     cancel: (sessionId: string): Promise<void> =>
@@ -267,9 +316,11 @@ export async function startDaemon(
       answers.set(method, answer);
     },
 
+    /** The matching message and its position in the child's stream. */
+    nextMessage,
     /** The params of the next such request from the child that matches. */
-    nextRequest: next('request'),
+    nextRequest: nextParams('request'),
     /** The params of the next such notification from the child that matches. */
-    nextNotification: next('notification'),
+    nextNotification: nextParams('notification'),
   };
 }

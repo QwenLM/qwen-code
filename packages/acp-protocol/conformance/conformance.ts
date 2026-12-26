@@ -7,11 +7,8 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import type {
-  Actions,
-  ChildUnderTest,
-  MethodName,
-} from './child-under-test.js';
+import type { MethodName } from '../src/child/contract.js';
+import type { Actions, ChildUnderTest } from './child-under-test.js';
 import {
   NotReceivedError,
   startDaemon,
@@ -24,6 +21,10 @@ import {
   type FakeModel,
   type Step,
 } from './fake-model.js';
+import {
+  startFakeVideoService,
+  type FakeVideoService,
+} from './fake-video-service.js';
 import { createSandbox, type Sandbox } from './sandbox.js';
 
 /** What a case works with. The cases of one file share one child. */
@@ -32,6 +33,7 @@ interface CaseContext {
   model: FakeModel;
   /** The workspace the child runs in. */
   project: string;
+  runtimeDir: string;
   child: ChildUnderTest;
   /** A model answer that does this with the child's own tool. */
   act<A extends keyof Actions>(action: A, input: Actions[A]): Step;
@@ -46,12 +48,23 @@ const child = await loadChild();
 const startup = new AbortController();
 let sandbox: Sandbox | undefined;
 let model: FakeModel | undefined;
+let videos: FakeVideoService | undefined;
 let daemon: Daemon | undefined;
 
 beforeAll(async () => {
   sandbox = await createSandbox();
   model = await startFakeModel();
-  daemon = await startDaemon(child, sandbox, model.baseUrl, startup.signal);
+  videos = await startFakeVideoService(sandbox.home);
+  daemon = await startDaemon(
+    child,
+    sandbox,
+    {
+      modelBaseUrl: model.baseUrl,
+      videoBaseUrl: videos.baseUrl,
+      videoCaFile: videos.caFile,
+    },
+    startup.signal,
+  );
   await daemon.handshake;
 });
 beforeEach(() => daemon?.reset());
@@ -59,6 +72,7 @@ afterAll(async () => {
   startup.abort();
   await daemon?.stop();
   await model?.close();
+  await videos?.close();
   await sandbox?.cleanup();
 });
 
@@ -75,6 +89,7 @@ const run = (body: Case) =>
     daemon: daemon!,
     model: model!,
     project: sandbox!.project,
+    runtimeDir: sandbox!.runtimeDir,
     child,
     act(action, input) {
       const call = child.toolCalls[action];

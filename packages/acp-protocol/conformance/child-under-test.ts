@@ -4,18 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type * as methods from '../src/child/methods.js';
+import type { MethodName } from '../src/child/contract.js';
 import type {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   CHANNEL_LIVENESS_META_KEY,
   CHANNEL_STARTUP_PROFILE_META_KEY,
   SESSION_RETIREMENT_RECEIPT_META_KEY,
 } from '../src/child/meta-keys.js';
-
-type Names<T> = T extends string ? T : T[keyof T];
-
-/** Every private method and notification name of the protocol. */
-export type MethodName = Names<(typeof methods)[keyof typeof methods]>;
 
 /** What the daemon offers in its handshake and a child may leave out. */
 export type OptionalCapability =
@@ -27,6 +22,9 @@ export type OptionalCapability =
 /** What a case needs the model to do. Each child has tools of its own for it. */
 export interface Actions {
   readFile: { path: string };
+  /** Starts the shell command and ends the tool call while it still runs. */
+  runInBackground: { command: string };
+  generateVideo: { prompt: string };
 }
 
 export interface ToolCall {
@@ -49,12 +47,20 @@ export interface ChildUnderTest {
   name: string;
   /**
    * The command that starts the child. `env` has the variables the daemon
-   * sets and an isolated HOME; every model request must go to `modelBaseUrl`.
+   * sets and an isolated HOME.
    */
   launch(sandbox: {
     home: string;
     cwd: string;
+    /** Every model request must go here. */
     modelBaseUrl: string;
+    /** An OpenAI Videos service; `env` makes Node.js trust its certificate. */
+    videoBaseUrl: string;
+    /**
+     * A shell command to set up as a hook on the user's prompts. It prints
+     * `{"terminalSequence": "…"}`.
+     */
+    promptHook: string;
     env: Record<string, string>;
   }): Launch | Promise<Launch>;
   /** The child's tool call for each action; leave out what it has no tool for. */
