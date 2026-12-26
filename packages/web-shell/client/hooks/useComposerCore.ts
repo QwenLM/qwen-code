@@ -189,6 +189,7 @@ export type { ContinuationDraft } from './useComposerContinuation';
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
+  resolveSlashCommandForSubmission,
   sameComposerTags,
   sameInputAnnotations,
   type ComposerSubmitCommit,
@@ -4190,20 +4191,18 @@ export function useComposerCore(
         name.toLowerCase(),
       ),
     ]);
-    const slashProbeText = buildComposerPrompt(text, tags);
-    const slashProbeName = !isShellMode
-      ? SLASH_COMMAND_PATTERN.exec(slashProbeText.trimStart())?.[1]
-      : undefined;
-    const probeSlashCommand =
-      Boolean(resolveSlashCommandRef.current) &&
-      slashProbeName !== undefined &&
-      !handledSlashCommandNames.has(slashProbeName.toLowerCase()) &&
-      quoteState.hasActiveQuotes(isShellMode, textOverride === undefined) &&
-      !forceSlash;
-    const slashCommandResolved = probeSlashCommand;
-    const slashCommandHandled = probeSlashCommand
-      ? resolveSlashCommandRef.current?.(slashProbeText) === true
-      : false;
+    const { resolved: slashCommandResolved, handled: slashCommandHandled } =
+      resolveSlashCommandForSubmission({
+        basePromptText: buildComposerPrompt(text, tags),
+        isShellMode,
+        forceSlash,
+        hasActiveQuotes: quoteState.hasActiveQuotes(
+          isShellMode,
+          textOverride === undefined,
+        ),
+        knownNames: handledSlashCommandNames,
+        resolve: resolveSlashCommandRef.current,
+      });
     const submitted = quoteState.buildSubmission(
       text,
       tags,
@@ -6604,11 +6603,9 @@ export function useComposerCore(
       setSlashMenu,
     ],
   );
-
   const clearText = useCallback(() => {
     clear({ text: true, tags: false });
   }, [clear]);
-
   const clearAttachments = useCallback(() => {
     for (const image of pastedImagesRef.current) discardPastedImage(image);
     pastedImagesRef.current = [];
@@ -6619,7 +6616,6 @@ export function useComposerCore(
     resetImageIngestion();
     forgetDraftAttachments(draftIdentityRef.current.storageKey);
   }, [forgetDraftAttachments, resetImageIngestion]);
-
   const addTags = useCallback(
     (
       tags: readonly WebShellComposerTag[],
@@ -6689,7 +6685,6 @@ export function useComposerCore(
     },
     [addTopTags, isTouchComposer, resolveComposerTagIcon],
   );
-
   const restoreInlineTags = useCallback(
     (tags: readonly WebShellComposerTag[]) => {
       const view = viewRef.current;
@@ -6714,7 +6709,6 @@ export function useComposerCore(
     },
     [resolveComposerTagIcon],
   );
-
   const restoreInlineTagPlacements = useCallback(
     (placements: readonly InlineTagPlacement[]) => {
       const view = viewRef.current;
@@ -6739,7 +6733,6 @@ export function useComposerCore(
     },
     [resolveComposerTagIcon],
   );
-
   const removeTopTag = useCallback(
     (id: string) => {
       setComposerTags((current) => {
@@ -6752,7 +6745,6 @@ export function useComposerCore(
     },
     [removeInlineTags, setComposerTags],
   );
-
   const hasInput = useCallback(() => {
     const text = isTouchComposer
       ? mobileTextRef.current
@@ -6765,7 +6757,6 @@ export function useComposerCore(
       pastedFilesRef.current.length > 0
     );
   }, [isTouchComposer, quoteState.replyQuotesRef]);
-
   const hasAttachments = useCallback(() => {
     if (!historyBrowseActiveRef.current) restoreDeferredDraftReferences();
     const inlineTags = viewRef.current
@@ -6778,7 +6769,6 @@ export function useComposerCore(
       pastedFilesRef.current.length > 0
     );
   }, [restoreDeferredDraftReferences]);
-
   const submit = useCallback(
     (input?: WebShellComposerInput) => {
       const view = viewRef.current;

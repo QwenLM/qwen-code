@@ -889,6 +889,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from './utils/slash-command-action';
+import * as slashQuotePolicy from './utils/slash-quote-policy';
 import { getModelDisplayName } from './utils/modelDisplay';
 import {
   isStandaloneModelPickerUnavailable,
@@ -14329,22 +14330,6 @@ export function App({
     },
     [pushToast, t],
   );
-  const resolveComposerSlashCommand = useCallback(
-    (input: string) => {
-      if (
-        sessionWriteBlockedRef.current ||
-        connectionRef.current.runtimeStopped
-      ) {
-        return false;
-      }
-      return invokeSlashCommandHandler(
-        input,
-        onSlashCommandRef.current,
-        reportError,
-      );
-    },
-    [reportError],
-  );
   const shouldRefuseScheduledManualRun = useCallback(
     (fresh: {
       sessionId: string | null;
@@ -22982,35 +22967,18 @@ export function App({
     [hiddenSlashCommands],
   );
 
-  const reservedSlashCommandNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const command of getLocalCommands(t, {
-      sideTaskAvailable: true,
-      artifactsAvailable: true,
-      subscriptionAvailable: true,
-      sendAvailable: true,
-      sendDaemonAvailable: true,
-    })) {
-      names.add(command.name);
-    }
-    for (const command of [
-      ...(connection.commands ?? []),
-      ...retainedCommands,
-      ...additionalSlashCommands,
-    ]) {
-      names.add(command.name);
-    }
-    for (const skill of composerSkills) names.add(skill.name);
-    for (const name of hiddenCommands) names.add(name);
-    return [...names];
-  }, [
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    retainedCommands,
     additionalSlashCommands,
     composerSkills,
-    connection.commands,
     hiddenCommands,
-    retainedCommands,
-    t,
-  ]);
+    sessionWriteBlockedRef,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+  });
 
   const renameCurrentSession = useCallback(
     async (name: string, source: 'command' | 'header') => {
@@ -23096,13 +23064,12 @@ export function App({
       const subscriptionHandled = handleSubscriptionLogout(text);
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
-        metadata?.slashCommandResolved === true
-          ? metadata.slashCommandHandled === true
-          : invokeSlashCommandHandler(
-              text,
-              onSlashCommandRef.current,
-              reportError,
-            )
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -31839,12 +31806,9 @@ export function App({
                           ...(effectiveSessionContext?.kind === 'standalone'
                             ? { disableLegacyHistoryFallback: true }
                             : {}),
-                          ...(onSlashCommand
-                            ? {
-                                resolveSlashCommand:
-                                  resolveComposerSlashCommand,
-                              }
-                            : {}),
+                          resolveSlashCommand: onSlashCommand
+                            ? slashPolicy.resolveSlashCommand
+                            : undefined,
                           addMenuScopeKey: composerMenuScopeKey,
                           continuationDraft,
                           liveVoicePortalContainer:
@@ -31852,7 +31816,8 @@ export function App({
                           collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
-                          reservedSlashCommandNames,
+                          reservedSlashCommandNames:
+                            slashPolicy.reservedSlashCommandNames,
                           onPromptLinkFillMarkers:
                             promptLinkAttribution.reconcileFillMarkers,
                           onDraftReplaced: promptLinkAttribution.clear,

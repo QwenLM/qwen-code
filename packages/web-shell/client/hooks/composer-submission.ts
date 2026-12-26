@@ -7,6 +7,7 @@
 import type { DaemonInputAnnotation } from '@qwen-code/sdk/daemon';
 import type { WebShellComposerTag } from '../customization';
 import type { ReplyQuote } from '../utils/reply-quote';
+import { SLASH_COMMAND_PATTERN } from '../utils/slash-command-action';
 
 export function sameComposerTags(
   left: readonly WebShellComposerTag[],
@@ -109,6 +110,34 @@ export interface ComposerSubmitMetadata {
   draftTags?: readonly WebShellComposerTag[];
   draftReplyQuotes?: readonly ReplyQuote[];
   draftInputAnnotations?: DaemonInputAnnotation[];
+}
+
+export function resolveSlashCommandForSubmission(params: {
+  basePromptText: string;
+  isShellMode: boolean;
+  forceSlash: boolean;
+  hasActiveQuotes: boolean;
+  knownNames: ReadonlySet<string>;
+  resolve?: (input: string) => boolean;
+}): { resolved: boolean; handled: boolean } {
+  if (
+    !params.resolve ||
+    params.isShellMode ||
+    params.forceSlash ||
+    !params.hasActiveQuotes
+  ) {
+    return { resolved: false, handled: false };
+  }
+  const name = SLASH_COMMAND_PATTERN.exec(
+    params.basePromptText.trimStart(),
+  )?.[1];
+  if (!name || params.knownNames.has(name.toLowerCase())) {
+    return { resolved: false, handled: false };
+  }
+  return {
+    resolved: true,
+    handled: params.resolve(params.basePromptText) === true,
+  };
 }
 
 export function resolveComposerSubmission(

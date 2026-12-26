@@ -145,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
@@ -1349,22 +1350,15 @@ export function ChatPane({
     ],
   );
 
-  const resolveComposerSlashCommand = useCallback(
-    (input: string) => {
-      if (
-        connectionRef.current.loadingTranscript ||
-        connectionRef.current.runtimeStopped
-      ) {
-        return false;
-      }
-      return invokeSlashCommandHandler(
-        input,
-        onSlashCommandRef.current,
-        reportError,
-      );
-    },
-    [reportError],
-  );
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    composerSkills: connection.skills,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+    blockWhileLoading: true,
+  });
   const handleSubmit = useCallback(
     (
       text: string,
@@ -1392,13 +1386,12 @@ export function ChatPane({
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
         trimmed &&
-        (metadata?.slashCommandResolved === true
-          ? metadata.slashCommandHandled === true
-          : invokeSlashCommandHandler(
-              text,
-              onSlashCommandRef.current,
-              reportError,
-            ))
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -2306,21 +2299,6 @@ export function ChatPane({
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [commands, connection.skills]);
-  const reservedSlashCommandNames = useMemo(() => {
-    const names = new Set<string>();
-    for (const command of getLocalCommands(t, {
-      sideTaskAvailable: true,
-      artifactsAvailable: true,
-      subscriptionAvailable: true,
-      sendAvailable: true,
-      sendDaemonAvailable: true,
-    })) {
-      names.add(command.name);
-    }
-    for (const command of connection.commands ?? []) names.add(command.name);
-    for (const skill of connection.skills ?? []) names.add(skill);
-    return [...names];
-  }, [connection.commands, connection.skills, t]);
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({
@@ -3246,9 +3224,10 @@ export function ChatPane({
                         oneShotShellMode: true,
                         isRunning: isResponding || sessionHasActivePrompt,
                         skills,
-                        reservedSlashCommandNames,
+                        reservedSlashCommandNames:
+                          slashPolicy.reservedSlashCommandNames,
                         resolveSlashCommand: onSlashCommand
-                          ? resolveComposerSlashCommand
+                          ? slashPolicy.resolveSlashCommand
                           : undefined,
                         queuedMessages: queuedTexts,
                         onPopQueuedMessages: editLastQueuedPrompt,
