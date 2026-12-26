@@ -221,12 +221,14 @@ import { parseRule } from '../permissions/rule-parser.js';
 import { SubagentManager } from '../subagents/subagent-manager.js';
 import type { SubagentConfig } from '../subagents/types.js';
 import { BackgroundTaskRegistry } from '../agents/background-tasks.js';
+import type { AgentTask } from '../agents/background-tasks.js';
 import { MonitorRegistry } from '../services/monitorRegistry.js';
 import { resolveImageGenerationModel } from './resolve-image-generation-model.js';
 import { resolveVideoGenerationModel } from '../models/video-generation-capability.js';
 import { VideoTaskManager } from '../services/video-task-manager.js';
 import { BackgroundAgentResumeService } from '../agents/background-agent-resume.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
+import { OrphanedShellRecovery } from '../services/orphaned-shell-recovery.js';
 import {
   isActiveWorkflowStatus,
   WorkflowRunRegistry,
@@ -2760,6 +2762,7 @@ export class Config {
   private readonly monitorRegistry = new MonitorRegistry();
   private backgroundAgentResumeService?: BackgroundAgentResumeService;
   private readonly backgroundShellRegistry = new BackgroundShellRegistry();
+  private readonly orphanedShellRecovery = new OrphanedShellRecovery();
   private readonly workflowRunRegistry = new WorkflowRunRegistry();
   // Derived Configs reach this one through the prototype, on purpose: a
   // workflow started inside a subagent measures against its session's turn.
@@ -4172,6 +4175,7 @@ export class Config {
       }
       registerSessionProjectDir(this.sessionId, this.storage.getProjectDir());
       this.sessionProjectDirRegistered = true;
+      this.orphanedShellRecovery.start(this);
       await this.initializeInternal(options, ripgrepAvailability);
       this.workflowModeReady = true;
       if (this.initialWorkflowMode !== undefined) {
@@ -4181,6 +4185,7 @@ export class Config {
       }
       this.refreshWorkflowMode();
     } catch (error) {
+      this.orphanedShellRecovery.stop();
       this.skillManager?.stopWatching();
       if (this.hookSystem) {
         await this.hookSystem.close().catch(() => undefined);
@@ -6492,9 +6497,10 @@ export class Config {
       this.hookSystem?.clearAsyncFailureNotices?.();
       this.hookSystem?.resetHttpOnceHooks?.();
       logSessionEnd(this);
+      this.sessionId = nextSessionId;
+      this.videoTaskManager?.resume();
+      this.orphanedShellRecovery.start(this);
     }
-    this.sessionId = nextSessionId;
-    if (isSessionTransition) this.videoTaskManager?.resume();
     // Only the Config that claimed the process-global slot outside any daemon
     // `sessionIdContext` may rotate `process.env.QWEN_CODE_SESSION_ID`; daemon
     // sessions resolve their id via `sessionIdContext` so rotating one session
@@ -8642,6 +8648,7 @@ export class Config {
   }
 
   private async shutdownResourcesOnce(): Promise<void> {
+    this.orphanedShellRecovery.stop();
     this.getCodeModeSession()?.dispose();
     let resourceError: unknown;
     try {
@@ -13688,17 +13695,11 @@ export class Config {
   }
 
   getBackgroundAgentResumeService(): BackgroundAgentResumeService {
-    if (!this.backgroundAgentResumeService) {
-      this.backgroundAgentResumeService = new BackgroundAgentResumeService(
-        this,
-      );
-    }
-    return this.backgroundAgentResumeService;
+    return (this.backgroundAgentResumeService ??=
+      new BackgroundAgentResumeService(this));
   }
 
-  async loadPausedBackgroundAgents(
-    sessionId: string = this.getSessionId(),
-  ): Promise<ReadonlyArray<import('../agents/background-tasks.js').AgentTask>> {
+  async loadPausedBackgroundAgents(sessionId = this.getSessionId()) {
     if (sessionId !== this.getSessionId()) {
       this.debugLogger.warn(
         `Refusing to restore background agents for non-current session ${sessionId}.`,
@@ -13706,9 +13707,7 @@ export class Config {
       return [];
     }
     const service = this.getBackgroundAgentResumeService();
-    let recovered: ReadonlyArray<
-      import('../agents/background-tasks.js').AgentTask
-    >;
+    let recovered: readonly AgentTask[];
     try {
       recovered = await service.loadPausedBackgroundAgents(sessionId);
     } catch (error) {
