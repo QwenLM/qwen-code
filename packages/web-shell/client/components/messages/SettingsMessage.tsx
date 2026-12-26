@@ -269,19 +269,8 @@ export function SettingsMessage({
   );
   const [scope, setScope] = useState<Scope>(() => resolveScope(initialScope));
   const appliedInitialScopeRef = useRef<Scope | undefined>(undefined);
-  useEffect(() => {
-    if (initialScope === appliedInitialScopeRef.current) return;
-    appliedInitialScopeRef.current = initialScope;
-    if (initialScope) {
-      const resolved = resolveScope(initialScope);
-      setScope(resolved);
-      // Repair the URL when the clamp overrides the requested scope so a
-      // reload or shared link does not keep claiming the unhonored tab.
-      if (resolved !== initialScope) {
-        onNavigationChange?.({ scope: resolved });
-      }
-    }
-  }, [initialScope, resolveScope, onNavigationChange]);
+  const scopeRef = useRef<Scope>(scope);
+  scopeRef.current = scope;
   const [activeCategory, setActiveCategory] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [modifiedOnly, setModifiedOnly] = useState(false);
@@ -447,6 +436,35 @@ export function SettingsMessage({
         : guardNavigation(() => performSelectCategory(categoryId)),
     [guardNavigation, performSelectCategory],
   );
+
+  useEffect(() => {
+    if (initialScope === appliedInitialScopeRef.current) return;
+    const nextInitialScope = initialScope;
+    const apply = () => {
+      appliedInitialScopeRef.current = nextInitialScope;
+      if (nextInitialScope) {
+        const resolved = resolveScope(nextInitialScope);
+        setScope(resolved);
+        // Repair the URL when the clamp overrides the requested scope so a
+        // reload or shared link does not keep claiming the unhonored tab.
+        if (resolved !== nextInitialScope) {
+          onNavigationChange?.({ scope: resolved });
+        }
+      }
+    };
+    if (!nextInitialScope) {
+      apply();
+      return;
+    }
+    const resolved = resolveScope(nextInitialScope);
+    if (modelDirtyRef.current && resolved !== scopeRef.current) {
+      guardNavigation(apply, () => {
+        onNavigationChange?.({ scope: scopeRef.current });
+      });
+      return;
+    }
+    apply();
+  }, [guardNavigation, initialScope, onNavigationChange, resolveScope]);
 
   useEffect(() => {
     if (!initialCategory) {

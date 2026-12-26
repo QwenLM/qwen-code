@@ -17,6 +17,7 @@ import { useCommandPaletteShortcut } from './use-command-palette-shortcut';
 
 export interface RunPaletteCommandDeps {
   editorRef: MutableRefObject<EditorHandle | null>;
+  guardLeave: (action: () => void) => void;
   closePanel: () => void;
   showChat: () => void;
   closeMobileDrawer: () => void;
@@ -28,27 +29,29 @@ export function runPaletteSlashCommand(
   mode: 'insert' | 'execute',
   deps: RunPaletteCommandDeps,
 ): void {
-  deps.closePanel();
-  deps.showChat();
-  deps.closeMobileDrawer();
-  deps.expandMobileComposerIfCollapsed();
-  window.setTimeout(() => {
-    const editor = deps.editorRef.current;
-    if (!editor) return;
-    if (mode === 'execute') {
-      editor.submit({
-        text: `/${command.name}`,
-        forceSlash: true,
-        preserveDraft: true,
-      });
-    } else {
-      editor.setText(`/${command.name} `, {
-        prepend: true,
-        exitShellMode: true,
-      });
-    }
-    editor.focus();
-  }, 0);
+  deps.guardLeave(() => {
+    deps.closePanel();
+    deps.showChat();
+    deps.closeMobileDrawer();
+    deps.expandMobileComposerIfCollapsed();
+    window.setTimeout(() => {
+      const editor = deps.editorRef.current;
+      if (!editor) return;
+      if (mode === 'execute') {
+        editor.submit({
+          text: `/${command.name}`,
+          forceSlash: true,
+          preserveDraft: true,
+        });
+      } else {
+        editor.setText(`/${command.name} `, {
+          prepend: true,
+          exitShellMode: true,
+        });
+      }
+      editor.focus();
+    }, 0);
+  });
 }
 
 export interface UseAppCommandPaletteArgs extends RunPaletteCommandDeps {
@@ -88,6 +91,7 @@ export function useAppCommandPalette({
   selectedWorkspaceCwd,
   shortcutDisabled,
   editorRef,
+  guardLeave,
   closePanel,
   showChat,
   closeMobileDrawer,
@@ -97,6 +101,7 @@ export function useAppCommandPalette({
     (command: CommandInfo, mode: 'insert' | 'execute') =>
       runPaletteSlashCommand(command, mode, {
         editorRef,
+        guardLeave,
         closePanel,
         showChat,
         closeMobileDrawer,
@@ -107,6 +112,7 @@ export function useAppCommandPalette({
       closePanel,
       editorRef,
       expandMobileComposerIfCollapsed,
+      guardLeave,
       showChat,
     ],
   );

@@ -221,6 +221,11 @@ export function useSettingsPanelNavigation({
       category: navigation.route.category,
       scope: navigation.route.scope,
     };
+  } else if (!lastSettingsRouteRef.current && activePanel === 'settings') {
+    lastSettingsRouteRef.current = {
+      category: settingsInitialCategory,
+      scope: settingsInitialScope,
+    };
   }
 
   useEffect(() => {

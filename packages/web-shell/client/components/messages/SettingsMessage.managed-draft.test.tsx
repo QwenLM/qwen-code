@@ -56,6 +56,7 @@ async function flush() {
 
 type RenderOptions = {
   initialCategory?: string;
+  initialScope?: 'user' | 'workspace';
   focusRequest?: { targetId: string; nonce: number };
   onNavigationChange?: (next: {
     category?: string;
@@ -124,6 +125,7 @@ async function renderManagedSettings(options: RenderOptions = {}) {
           settingsState={state}
           embedded
           initialCategory={merged.initialCategory ?? 'Model'}
+          initialScope={merged.initialScope}
           focusRequest={merged.focusRequest}
           onNavigationChange={merged.onNavigationChange}
           workspaceControl={merged.workspaceControl}
@@ -481,6 +483,32 @@ describe('SettingsMessage managed model default draft guard', () => {
       onNavigationChange,
     });
     expect(alertDialog()).toBeNull();
+    expect(indicator(container)).not.toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+  });
+
+  it('guards external scope changes and restores the active scope on continue editing', async () => {
+    const onNavigationChange = vi.fn();
+    const { container, rerender } = await renderManagedSettings({
+      initialCategory: 'Model',
+      initialScope: 'workspace',
+      onNavigationChange,
+    });
+    await chooseModel(container, 'Beta');
+    expect(indicator(container)).not.toBeNull();
+
+    await rerender({
+      initialCategory: 'Model',
+      initialScope: 'user',
+      onNavigationChange,
+    });
+    const dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+
+    act(() => buttonIn(dialog!, 'Continue editing').click());
+    expect(alertDialog()).toBeNull();
+    expect(onNavigationChange).toHaveBeenCalledWith({ scope: 'workspace' });
     expect(indicator(container)).not.toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
   });

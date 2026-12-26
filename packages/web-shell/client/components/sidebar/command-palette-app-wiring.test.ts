@@ -55,6 +55,7 @@ function makeRunDeps(
       editorRef: {
         current: editor as unknown as EditorHandle,
       } as MutableRefObject<EditorHandle | null>,
+      guardLeave: vi.fn((action: () => void) => action()),
       closePanel: vi.fn(),
       showChat: vi.fn(),
       closeMobileDrawer: vi.fn(),
@@ -174,6 +175,37 @@ describe('runPaletteSlashCommand', () => {
         preserveDraft: true,
       });
       expect(editor.setText).not.toHaveBeenCalled();
+      expect(editor.focus).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers every palette command side effect until the leave guard allows it', () => {
+    vi.useFakeTimers();
+    try {
+      const { editor, deps } = makeRunDeps();
+      const guardLeave = deps.guardLeave as ReturnType<typeof vi.fn>;
+      guardLeave.mockImplementation(() => {});
+      runPaletteSlashCommand(insertCommand, 'insert', deps);
+
+      expect(guardLeave).toHaveBeenCalledOnce();
+      expect(deps.closePanel).not.toHaveBeenCalled();
+      expect(deps.showChat).not.toHaveBeenCalled();
+      expect(deps.closeMobileDrawer).not.toHaveBeenCalled();
+      expect(deps.expandMobileComposerIfCollapsed).not.toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(editor.setText).not.toHaveBeenCalled();
+      expect(editor.focus).not.toHaveBeenCalled();
+
+      guardLeave.mock.calls[0]![0]();
+      expect(deps.closePanel).toHaveBeenCalledOnce();
+      expect(deps.showChat).toHaveBeenCalledOnce();
+      vi.runAllTimers();
+      expect(editor.setText).toHaveBeenCalledExactlyOnceWith('/review ', {
+        prepend: true,
+        exitShellMode: true,
+      });
       expect(editor.focus).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();

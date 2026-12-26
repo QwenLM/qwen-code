@@ -19557,9 +19557,11 @@ export function App({
   ]);
   const handleSelectComposerWorkspace = useCallback(
     (cwd: string | undefined) => {
-      void switchWorkspace(cwd);
+      guardLeave(() => {
+        void switchWorkspace(cwd);
+      });
     },
-    [switchWorkspace],
+    [guardLeave, switchWorkspace],
   );
   // A workspace picked on another connected host (#13727): focus that host
   // in-app (no document reload), carrying the target cwd and any typed draft
@@ -20745,55 +20747,62 @@ export function App({
       restoredSession?: DaemonSessionClient,
       options?: { historyMode?: 'replace' },
     ) => {
-      guardLeave(() => {
-        setManagedHome(false);
-        splitClassificationGenerationRef.current += 1;
-        // Explicit navigation cancels any pending shrink-fold split restore.
-        if (mainView === 'split' || splitFoldedByShrinkRef.current) {
-          notifyControlledSplitClose();
-          clearSplitSessions();
-        }
-        splitFoldedByShrinkRef.current = false;
-        showChat();
-        const current = connectionRef.current;
-        if (
-          explicitContext &&
-          !restoredSession &&
-          !pendingSessionContextRef.current &&
-          current.status === 'connected' &&
-          !current.loadingTranscript &&
-          !current.missingSession &&
-          !current.standaloneSession?.creationRecovery &&
-          current.sessionId === sessionId &&
-          current.sessionContext?.kind === explicitContext.kind &&
-          (explicitContext.kind !== 'workspace' ||
-            current.workspaceCwd === explicitContext.cwd)
-        ) {
-          if (mainView === 'split')
-            focusComposerAfterSplitCloseRef.current = true;
-          closePanel();
-          closeMobileDrawer();
-          resumeChatBottomFollow('auto');
-          return;
-        }
-        const currentContext =
-          pendingSessionContextRef.current ??
-          connectionRef.current.sessionContext;
-        const inheritedContext =
-          workspaceCwd === undefined && currentContext?.kind !== 'workspace'
-            ? currentContext
-            : undefined;
-        void loadSidebarSession(
-          sessionId,
-          workspaceCwd,
-          explicitContext ?? inheritedContext,
-          undefined,
-          restoredSession,
-          options?.historyMode,
-        ).catch((error: unknown) => {
-          reportError(error, 'Failed to open session');
-        });
-      });
+      guardLeave(
+        () => {
+          setManagedHome(false);
+          splitClassificationGenerationRef.current += 1;
+          // Explicit navigation cancels any pending shrink-fold split restore.
+          if (mainView === 'split' || splitFoldedByShrinkRef.current) {
+            notifyControlledSplitClose();
+            clearSplitSessions();
+          }
+          splitFoldedByShrinkRef.current = false;
+          showChat();
+          const current = connectionRef.current;
+          if (
+            explicitContext &&
+            !restoredSession &&
+            !pendingSessionContextRef.current &&
+            current.status === 'connected' &&
+            !current.loadingTranscript &&
+            !current.missingSession &&
+            !current.standaloneSession?.creationRecovery &&
+            current.sessionId === sessionId &&
+            current.sessionContext?.kind === explicitContext.kind &&
+            (explicitContext.kind !== 'workspace' ||
+              current.workspaceCwd === explicitContext.cwd)
+          ) {
+            if (mainView === 'split')
+              focusComposerAfterSplitCloseRef.current = true;
+            closePanel();
+            closeMobileDrawer();
+            resumeChatBottomFollow('auto');
+            return;
+          }
+          const currentContext =
+            pendingSessionContextRef.current ??
+            connectionRef.current.sessionContext;
+          const inheritedContext =
+            workspaceCwd === undefined && currentContext?.kind !== 'workspace'
+              ? currentContext
+              : undefined;
+          void loadSidebarSession(
+            sessionId,
+            workspaceCwd,
+            explicitContext ?? inheritedContext,
+            undefined,
+            restoredSession,
+            options?.historyMode,
+          ).catch((error: unknown) => {
+            reportError(error, 'Failed to open session');
+          });
+        },
+        restoredSession
+          ? () => {
+              void restoredSession.detach().catch(() => {});
+            }
+          : undefined,
+      );
     },
     [
       closeMobileDrawer,
@@ -26722,6 +26731,7 @@ export function App({
       : undefined,
     shortcutDisabled: modalDialogOpen || artifactPanelFullscreen,
     editorRef,
+    guardLeave,
     closePanel,
     showChat,
     closeMobileDrawer,
