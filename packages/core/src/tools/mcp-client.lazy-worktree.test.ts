@@ -90,55 +90,36 @@ describe('MCP stdio transport lazy worktree materialization', () => {
     }
   });
 
-  it('materializes an implicit process cwd inside a lazy worktree', async () => {
-    const { root, worktree } = await createLazyCwd();
-    materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
-    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(worktree);
-    const stdioSpy = vi
-      .spyOn(SdkClientStdioLib, 'StdioClientTransport')
-      .mockReturnValue({} as SdkClientStdioLib.StdioClientTransport);
-    try {
-      await createTransport(
-        'local',
-        { command: process.execPath } as MCPServerConfig,
-        false,
-        undefined,
-        () => true,
-      );
-      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
-        await fsp.realpath(worktree),
-      );
-    } finally {
-      cwdSpy.mockRestore();
-      stdioSpy.mockRestore();
-      await fsp.rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('treats an empty cwd as implicit and materializes a lazy process cwd', async () => {
-    const { root, worktree } = await createLazyCwd();
-    materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
-    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(worktree);
-    const stdioSpy = vi
-      .spyOn(SdkClientStdioLib, 'StdioClientTransport')
-      .mockReturnValue({} as SdkClientStdioLib.StdioClientTransport);
-    try {
-      await createTransport(
-        'local',
-        { command: process.execPath, cwd: '' } as MCPServerConfig,
-        false,
-        undefined,
-        () => true,
-      );
-      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
-        await fsp.realpath(worktree),
-      );
-    } finally {
-      cwdSpy.mockRestore();
-      stdioSpy.mockRestore();
-      await fsp.rm(root, { recursive: true, force: true });
-    }
-  });
+  it.each([undefined, ''] as const)(
+    'materializes a lazy process cwd for implicit cwd %j',
+    async (cwdValue) => {
+      const { root, worktree } = await createLazyCwd();
+      materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
+      const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(worktree);
+      const stdioSpy = vi
+        .spyOn(SdkClientStdioLib, 'StdioClientTransport')
+        .mockReturnValue({} as SdkClientStdioLib.StdioClientTransport);
+      try {
+        await createTransport(
+          'local',
+          {
+            command: process.execPath,
+            ...(cwdValue === undefined ? {} : { cwd: cwdValue }),
+          } as MCPServerConfig,
+          false,
+          undefined,
+          () => true,
+        );
+        expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
+          await fsp.realpath(worktree),
+        );
+      } finally {
+        cwdSpy.mockRestore();
+        stdioSpy.mockRestore();
+        await fsp.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('does not fail when the implicit process cwd was deleted', async () => {
     materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);

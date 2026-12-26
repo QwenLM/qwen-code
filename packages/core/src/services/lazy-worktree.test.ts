@@ -101,42 +101,41 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     expect((await fs.readdir(named.worktree!.path)).includes('src')).toBe(true);
   });
 
-  it('does not run repository fsmonitor hooks during lazy inspection and materialization', async () => {
-    const cwd = await create();
-    const marker = path.join(root, 'fsmonitor-ran');
-    const helper = path.join(root, 'fsmonitor-helper.sh');
-    await fs.writeFile(helper, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
-      mode: 0o700,
-    });
-    git(root, 'config', 'core.fsmonitor', helper);
-
-    expect(await hasDeferredLazyPath(cwd, path.join(cwd, 'src'))).toBe(true);
-    await materializeLazyWorktree(cwd);
-
-    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
-    await expect(fs.stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
   it.each(['evil', '', 'a=b', 'a\u2028b', 'unspecified', 'unset'])(
     'does not run repository filter %j during lazy materialization',
     async (driver) => {
       const cwd = await create();
-      const smudgeMarker = path.join(root, 'smudge-ran');
-      const cleanMarker = path.join(root, 'clean-ran');
-      const smudge = path.join(root, 'smudge.sh');
-      const clean = path.join(root, 'clean.sh');
-      await fs.writeFile(
-        smudge,
-        `#!/bin/sh\ntouch ${JSON.stringify(smudgeMarker)}\ncat\n`,
-        { mode: 0o700 },
+      const markers = ['smudge', 'clean', 'fsmonitor'].map((name) =>
+        path.join(root, `${name}-ran`),
       );
-      await fs.writeFile(
-        clean,
-        `#!/bin/sh\ntouch ${JSON.stringify(cleanMarker)}\ncat\n`,
-        { mode: 0o700 },
+      const [smudgeMarker, cleanMarker, fsmonitorMarker] = markers;
+      const script = async (name: string, marker: string, tail = '') => {
+        const file = path.join(root, `${name}.sh`);
+        await fs.writeFile(
+          file,
+          `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n${tail}`,
+          { mode: 0o700 },
+        );
+        return file;
+      };
+      git(
+        root,
+        'config',
+        `filter.${driver}.smudge`,
+        await script('smudge', smudgeMarker!, 'cat\n'),
       );
-      git(root, 'config', `filter.${driver}.smudge`, smudge);
-      git(root, 'config', `filter.${driver}.clean`, clean);
+      git(
+        root,
+        'config',
+        `filter.${driver}.clean`,
+        await script('clean', cleanMarker!, 'cat\n'),
+      );
+      git(
+        root,
+        'config',
+        'core.fsmonitor',
+        await script('fsmonitor', fsmonitorMarker!),
+      );
       const infoDir = path.join(root, '.git', 'info');
       await fs.mkdir(infoDir, { recursive: true });
       await fs.writeFile(
@@ -144,26 +143,33 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
         `* filter=${driver}\n`,
       );
 
+      expect(await hasDeferredLazyPath(cwd, path.join(cwd, 'src'))).toBe(true);
       await expect(materializeLazyWorktree(cwd)).rejects.toThrow(
         'repository filter attributes are not allowed',
       );
-
+      expect(await worktreeHasWork(cwd)).toBe(true);
       expect(await isLazyWorktree(cwd)).toBe(true);
       await expect(
         fs.readFile(path.join(cwd, 'src/a'), 'utf8'),
       ).rejects.toMatchObject({
         code: 'ENOENT',
       });
-      await expect(fs.stat(smudgeMarker)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-      await expect(fs.stat(cleanMarker)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
+      for (const marker of markers) {
+        await expect(fs.stat(marker)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      }
     },
   );
 
-  it('does not run repository hooks during lazy initialization', async () => {
+  it('does not run repository hooks during lazy initialization or materialization', async () => {
+    const hookMarker = path.join(root, 'hook-ran');
+    const hook = path.join(root, '.git', 'hooks', 'post-index-change');
+    await fs.mkdir(path.dirname(hook), { recursive: true });
+    const installHook = () =>
+      fs.writeFile(hook, `#!/bin/sh\ntouch ${JSON.stringify(hookMarker)}\n`, {
+        mode: 0o700,
+      });
     const worktree = path.join(root, '.qwen/worktrees/hooked-init');
     await fs.mkdir(path.dirname(worktree), { recursive: true });
     await fs.appendFile(
@@ -182,58 +188,19 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     );
     const plan = await planLazyCheckout(root, base);
     expect(typeof plan).toBe('object');
-    const hookMarker = path.join(root, 'init-hook-ran');
-    const hook = path.join(root, '.git', 'hooks', 'post-index-change');
-    await fs.mkdir(path.dirname(hook), { recursive: true });
-    await fs.writeFile(
-      hook,
-      `#!/bin/sh\ntouch ${JSON.stringify(hookMarker)}\n`,
-      { mode: 0o700 },
-    );
-
+    await installHook();
     await initializeLazyCheckout(worktree, base, plan as LazyPlan);
-
     expect(await isLazyWorktree(worktree)).toBe(true);
     await expect(fs.stat(hookMarker)).rejects.toMatchObject({
       code: 'ENOENT',
     });
-  });
 
-  it('does not run repository hooks during lazy materialization', async () => {
+    await fs.unlink(hook);
     const cwd = await create();
-    const hookMarker = path.join(root, 'hook-ran');
-    const hook = path.join(root, '.git', 'hooks', 'post-index-change');
-    await fs.mkdir(path.dirname(hook), { recursive: true });
-    await fs.writeFile(
-      hook,
-      `#!/bin/sh\ntouch ${JSON.stringify(hookMarker)}\n`,
-      { mode: 0o700 },
-    );
-
+    await installHook();
     await materializeLazyWorktree(cwd);
-
     expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
     await expect(fs.stat(hookMarker)).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('treats a lazy worktree with filter attributes as work without running the filter', async () => {
-    const cwd = await create();
-    const cleanMarker = path.join(root, 'clean-probe-ran');
-    const clean = path.join(root, 'clean-probe.sh');
-    await fs.writeFile(
-      clean,
-      `#!/bin/sh\ntouch ${JSON.stringify(cleanMarker)}\ncat\n`,
-      { mode: 0o700 },
-    );
-    git(root, 'config', 'filter.evil.clean', clean);
-    const infoDir = path.join(root, '.git', 'info');
-    await fs.mkdir(infoDir, { recursive: true });
-    await fs.writeFile(path.join(infoDir, 'attributes'), '* filter=evil\n');
-
-    expect(await worktreeHasWork(cwd)).toBe(true);
-    await expect(fs.stat(cleanMarker)).rejects.toMatchObject({
       code: 'ENOENT',
     });
   });
