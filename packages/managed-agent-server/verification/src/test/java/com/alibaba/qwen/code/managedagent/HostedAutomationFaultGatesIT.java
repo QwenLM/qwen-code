@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.AuthenticatedTenantActor;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -1364,6 +1365,17 @@ class HostedAutomationFaultGatesIT {
         return states.isEmpty() ? null : states.getFirst();
     }
 
+    private JsonNode automationRunRecord(String session, String runId) throws IOException {
+        byte[] bytes = jdbc.queryForObject("SELECT u.inline_bytes FROM ma_session_record r"
+                        + " JOIN ma_resource u ON u.resource_id = r.record_resource_id"
+                        + " AND u.tenant_id = r.tenant_id AND u.session_id = r.session_id"
+                        + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.domain = 'automation_run'"
+                        + " AND r.record_id = ?",
+                byte[].class, tenant, session, runId);
+        assertThat(bytes).as("committed automation_run body for %s", runId).isNotNull();
+        return json.readTree(bytes);
+    }
+
     // FG11d: a definition created disabled records no fired occurrence and no
     // run across two due slots, and the first slot after enabling fires once.
     @Test
@@ -2196,9 +2208,7 @@ class HostedAutomationFaultGatesIT {
     // FG11d: the fire is parked in the relay before the Harness admits it, so the
     // occurrence exists and no run does, and the definition is retired there. The
     // retire settles the occurrence instead of leaving it to the recovery sweep:
-    // `skipped` for `definition_retired` with no attempt, no run, no Turn. A claim
-    // already held at `intent` is a different branch — the Harness cancels it on
-    // its own, which the CLI-side session case pins; this lane does not reach it.
+    // `skipped` for `definition_retired` with no attempt, no run, no Turn.
     @Test
     @Timeout(600)
     void fg11dRetireAtIntentSettlesTheClaimOnMySql() throws Exception {
@@ -2247,6 +2257,120 @@ class HostedAutomationFaultGatesIT {
                 .as("no run commits behind a claim that never started").isEmpty();
         assertThat(modelPrompts).as("the retired claim never reaches the model")
                 .noneMatch(prompt -> prompt.contains("FG11D_INTENT"));
+    }
+
+    // FG11d (issue #15750): a claim already committed at `intent` (revision 1)
+    // whose Harness dies while revision 2 (dispatch) is parked before the store
+    // is retired on the replacement Harness before the scanner re-drives it. On
+    // the scanner's redrive of the retired schedule's firing occurrence,
+    // `HostedAutomationSession.fire()` cancels the held intent directly at
+    // revision 2 (`cancelled` / `not_started_proven`) without admitting an input
+    // or starting a model Turn.
+    @Test
+    @Timeout(600)
+    void fg11dRetireCommittedIntentCancelsNeverStartedOnMySql() throws Exception {
+        // A restarted Harness takes the Session over once its dead writer's lease lapses.
+        springExtras.add("--qwen.managed-agent.session-store.writer-lease-duration=15s");
+        storeRelayed = true;
+        boot("fg11d");
+        String session = createSession("retire-committed-intent");
+        String id = create(session, "FG11D_COMMITTED_INTENT", "0 0 1 1 *", "fg11d-committed-intent-base");
+        // Hold the scanner until the Harness has restarted and the definition has
+        // retired, so the scanner does not re-drive and dispatch the held intent first.
+        scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
+                ThreadPoolTaskScheduler.class), Duration.ofSeconds(60));
+        String key = "fg11d-committed-intent-run";
+        String occurrenceKey = "manual:" + key;
+        String runId = AutomationLedgerStore.automationRunId(id, occurrenceKey);
+        Hold hold = storeHold("retire-committed-intent",
+                body -> (runId + ":2").equals(body.path("commandId").asText()));
+        var answer = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                return send("POST", "/v1/agent-automations/" + id + "/runs", null, key);
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            }
+        }, modelExecutor);
+        assertThat(hold.reached().await(90, TimeUnit.SECONDS))
+                .as("revision 2 reached the store relay").isTrue();
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .as("only the intent claim committed before the crash").containsExactly(runId + ":1");
+        assertThat(recordRevision(session, "automation_run", runId))
+                .as("the run sits at revision 1 (intent)").isEqualTo(1);
+        JsonNode intent = automationRunRecord(session, runId);
+        assertThat(intent.path("run").path("state").asText())
+                .as("the claim state before retirement").isEqualTo("admitted");
+        assertThat(intent.path("run").path("execution").asText())
+                .as("the claim execution proof before retirement").isEqualTo("intent");
+        assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                .as("no wake input was dispatched before retirement").isEmpty();
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id))
+                .as("no model Turn ran before retirement").isEmpty();
+
+        long generation = coldRestart(session);
+        hold.release().countDown();
+        assertUnknown(answer.get(90, TimeUnit.SECONDS));
+        Map<String, Object> firing = jdbc.queryForMap("SELECT outcome, attempts FROM ma_schedule_occurrence"
+                + " WHERE tenant_id = ? AND schedule_id = ? AND occurrence_key = ?", tenant, id, occurrenceKey);
+        assertThat(firing).as("the occurrence stays firing awaiting redrive").containsEntry("outcome", "firing");
+        assertThat(((Number) firing.get("attempts")).intValue()).as("one deferred attempt recorded").isEqualTo(1);
+
+        // Retry retire under the same idempotency key until the dead writer's lease lapses
+        // and the replacement Harness reloads the Session and commits the retirement.
+        waiting().atMost(Duration.ofSeconds(90)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
+                .until(() -> {
+                    HttpResponse<String> response = send("DELETE", "/v1/agent-automations/" + id, null,
+                            "fg11d-committed-intent-retire");
+                    if (response.statusCode() == 503) {
+                        assertThat(json.readTree(response.body()).path("error").path("code").asText())
+                                .as(response.body()).isEqualTo("automation_operation_unknown");
+                    } else {
+                        assertThat(response.statusCode()).as(response.body()).isEqualTo(202);
+                    }
+                    return response;
+                }, response -> response.statusCode() == 202);
+        assertThat(writerGeneration(session)).as("the replacement Harness took over the Session")
+                .isGreaterThan(generation);
+        assertThat(request("GET", "/v1/agent-automations/" + id, null, null, 200).path("state").asText())
+                .as("the definition retired before the redrive").isEqualTo("retired");
+        assertThat(commands(session, "retireSchedule")).as("one retire revision committed").hasSize(1);
+        assertThat(recordRevision(session, "automation_run", runId))
+                .as("retirement did not dispatch the held intent").isEqualTo(1);
+
+        scannerHold.countDown();
+        waiting().atMost(Duration.ofSeconds(60)).until(() ->
+                List.of("completed", "failed", "cancelled").contains(runState(runId))
+                        && !"firing".equals(jdbc.queryForObject(
+                                "SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                                        + " AND schedule_id = ? AND occurrence_key = ?",
+                                String.class, tenant, id, occurrenceKey)));
+        assertThat(runState(runId)).as("the held intent settles cancelled").isEqualTo("cancelled");
+        assertThat(jdbc.queryForObject("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ?"
+                + " AND schedule_id = ? AND occurrence_key = ?", String.class, tenant, id, occurrenceKey))
+                .as("the occurrence leaves firing once the Harness settles the retired intent")
+                .isEqualTo("fired");
+        assertThat(recordRevision(session, "automation_run", runId))
+                .as("the retired intent settled directly at revision 2").isEqualTo(2);
+        JsonNode settled = automationRunRecord(session, runId);
+        assertThat(settled.path("run").path("state").asText())
+                .as("the settled run state").isEqualTo("cancelled");
+        assertThat(settled.path("run").path("execution").asText())
+                .as("the settled execution proves the run never started").isEqualTo("not_started_proven");
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .as("claim then cancel-at-intent revision").containsExactly(runId + ":1", runId + ":2");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .as("no separate settleRun revision is needed").isEmpty();
+        assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                .as("no wake input was ever admitted").isEmpty();
+        assertThat(events(session, "turn.settled")).filteredOn(event -> event.contains(runId))
+                .as("no wake turn ever ran or settled").isEmpty();
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id))
+                .as("the retired intent never reached the model").isEmpty();
+        String taskId = ManagedExtensionProjection.taskId(
+                ManagedExtensionProjection.recordKey(session, "automation_run", runId));
+        assertThat(request("GET", "/v1/agents/sessions/" + session + "/tasks/" + taskId, null, null, 200)
+                .path("state").asText()).as("the projected public task is cancelled").isEqualTo("cancelled");
+        assertNoModelFailure();
     }
 
     // FG11d: a Session carrying a live definition is closed, and the next slot
@@ -2478,15 +2602,15 @@ class HostedAutomationFaultGatesIT {
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-iso-retire", 202);
     }
 
-    // FG11d: the queued-input arm is reachable on the public surface, and this cell
-    // is the witness the design record cites for it. Under `queue_one` admission
-    // admits a second manual fire while the first run is active — the open-Turn arm
-    // reads only public `ma_turn` rows and the automation wake turn is journal-side,
-    // so it never fires — and the second run commits with its input waiting behind
-    // the parked turn: no prompt for its occurrence ever appears. Cancelling that
-    // queued run is a different matter: measured here, a task cancel is accepted and
-    // the run stays `running`, because the queue is settled by the turn, not by the
-    // cancel. That arm stays open in the record.
+    // FG11d (issue #15750): under `queue_one` admission admits a second manual
+    // fire while the first run is active — the open-Turn arm reads only public
+    // `ma_turn` rows and the automation wake turn is journal-side, so it never
+    // fires — and the second run commits with its input queued behind the
+    // parked turn. A public TASK_CANCEL on that queued run commits
+    // `cancel.requested` without touching the active run; once the active turn
+    // finishes, the wake pump settles the queued input model-free so the queued
+    // run ends `cancelled` / `not_started_proven` with zero model calls while
+    // the active run completes and the schedule stays `live`.
     @Test
     @Timeout(600)
     void fg11dQueueOneAdmitsASecondFireOnMySql() throws Exception {
@@ -2519,8 +2643,60 @@ class HostedAutomationFaultGatesIT {
                 .as("the queued occurrence is recorded as fired").containsEntry("outcome", "fired");
         assertThat(runState(active)).as("the active run is untouched")
                 .isNotIn("cancelled", "completed", "failed");
+
+        String queuedTaskId = ManagedExtensionProjection.taskId(
+                ManagedExtensionProjection.recordKey(session, "automation_run", queued));
+        JsonNode tasks = request("GET", "/v1/agents/sessions/" + session + "/tasks", null, null, 200);
+        assertThat(tasks.path("data")).extracting(task -> task.path("id").asText())
+                .as("the queued run is projected as a public task").contains(queuedTaskId);
+        JsonNode cancel = request("POST", "/v1/agents/sessions/" + session + "/tasks/" + queuedTaskId + "/cancel",
+                null, "fg11d-queue-cancel", 202);
+        assertThat(cancel.path("id").asText()).as("the cancel commits an operation").isNotEmpty();
+        assertThat(cancel.path("task_id").asText()).as("the operation targets the queued task")
+                .isEqualTo(queuedTaskId);
+        assertThat(cancel.path("replayed").asBoolean()).as("the first cancel is not a replay").isFalse();
+        // Wait for the cancel intent to land in the journal while the active turn is still
+        // parked on the model, confirming it does not abort the active run.
+        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(events(session, "cancel.requested"))
+                .as("cancel.requested committed for the queued run").contains("automation-cancel:" + queued));
+        assertThat(runState(active)).as("cancelling the queued run leaves the active run running")
+                .isNotIn("cancelled", "completed", "failed");
+
         heldModel.countDown();
+        waiting().atMost(Duration.ofSeconds(120)).until(() ->
+                List.of("completed", "failed", "cancelled").contains(runState(active))
+                        && List.of("completed", "failed", "cancelled").contains(runState(queued)));
+        assertThat(runState(active)).as("the active run completes normally").isEqualTo("completed");
+        assertThat(runState(queued)).as("the queued run settles cancelled").isEqualTo("cancelled");
+        JsonNode settledQueued = automationRunRecord(session, queued);
+        assertThat(settledQueued.path("run").path("state").asText())
+                .as("the queued run record state").isEqualTo("cancelled");
+        assertThat(settledQueued.path("run").path("execution").asText())
+                .as("the queued run proves it never started a model turn").isEqualTo("not_started_proven");
+        assertThat(request("GET", "/v1/agents/sessions/" + session + "/tasks/" + queuedTaskId, null, null, 200)
+                .path("state").asText()).as("the queued public task settles cancelled").isEqualTo("cancelled");
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(queued + ":"))
+                .as("the queued run claimed and dispatched once").containsExactly(queued + ":1", queued + ":2");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(queued + ":"))
+                .as("the queued run settled once").containsExactly(queued + ":3");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(active + ":"))
+                .as("the active run settled once").containsExactly(active + ":3");
+        assertThat(events(session, "turn.settled")).filteredOn(event -> event.contains(queued))
+                .as("the queued input was consumed by a model-free settle").containsExactly("turn:" + queued + ":input");
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("manual:fg11d-queue-second"))
+                .as("the cancelled queued run never reached the model").isEmpty();
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("manual:fg11d-queue-active"))
+                .as("the active run kept its one model Turn").hasSize(1);
+        assertThat(request("GET", "/v1/agent-automations/" + id, null, null, 200).path("state").asText())
+                .as("the schedule stays live after cancelling the queued run").isEqualTo("live");
+        Map<String, Object> queuedOccurrence = jdbc.queryForMap("SELECT outcome, attempts FROM ma_schedule_occurrence"
+                + " WHERE tenant_id = ? AND schedule_id = ? AND occurrence_key = ?", tenant, id,
+                "manual:fg11d-queue-second");
+        assertThat(queuedOccurrence).as("the queued occurrence settled once").containsEntry("outcome", "fired");
+        assertThat(((Number) queuedOccurrence.get("attempts")).intValue())
+                .as("the queued occurrence was never re-driven").isZero();
         request("DELETE", "/v1/agent-automations/" + id, null, "fg11d-queue-retire", 202);
+        assertNoModelFailure();
     }
 
     private void boot(String letter) throws Exception {
