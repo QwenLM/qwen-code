@@ -725,9 +725,6 @@ export function buildDaemonStartArgs(options: {
       if (options.conversationsDir !== undefined) {
         childArgs.push('--conversations-dir', options.conversationsDir);
       }
-      for (const workspace of options.workspaces) {
-        childArgs.push('--workspace', workspace);
-      }
     }
   } else {
     if (!options.web) childArgs.push('--no-web');
@@ -735,9 +732,9 @@ export function buildDaemonStartArgs(options: {
     if (options.conversationsDir !== undefined) {
       childArgs.push('--conversations-dir', options.conversationsDir);
     }
-    for (const workspace of options.workspaces) {
-      childArgs.push('--workspace', workspace);
-    }
+  }
+  for (const workspace of options.workspaces) {
+    childArgs.push('--workspace', workspace);
   }
   return isJavaScriptEntry(options.entry)
     ? {
@@ -889,6 +886,19 @@ export function sweepStaleStartLogs(dir: string, now = Date.now()): void {
   }
 }
 
+async function managedOnlyWorkspaces(entries: readonly string[]) {
+  if (!entries.length) return [];
+  const { validateManagedWorkspaces } = await import(
+    '../../managed-local-serve.js'
+  );
+  if (entries.some((entry) => entry !== entry.trim())) {
+    throw new Error(
+      '--workspace must not have leading or trailing whitespace.',
+    );
+  }
+  return validateManagedWorkspaces(entries, true);
+}
+
 export async function canonicalizeStartWorkspaces(
   rawWorkspaces: readonly string[],
 ): Promise<string[]> {
@@ -934,25 +944,27 @@ async function handleStart(argv: StartArgs): Promise<void> {
     return;
   }
 
-  let workspaces: string[] = [];
-  let spawnCwd = process.cwd();
-  if (!(managedConfig.managed && managedConfig.managedOnly)) {
-    const rawWorkspaces = Array.isArray(argv.workspace)
-      ? argv.workspace
-      : argv.workspace
-        ? [argv.workspace]
+  const managedOnly = managedConfig.managed && managedConfig.managedOnly;
+  const rawWorkspaces = Array.isArray(argv.workspace)
+    ? argv.workspace
+    : argv.workspace !== undefined
+      ? [argv.workspace]
+      : managedOnly
+        ? []
         : [process.cwd()];
-    try {
-      workspaces = await canonicalizeStartWorkspaces(rawWorkspaces);
-    } catch (error) {
-      writeStderrLine(
-        `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      process.exitCode = 1;
-      return;
-    }
-    spawnCwd = workspaces[0]!;
+  let workspaces: string[];
+  try {
+    workspaces = managedOnly
+      ? await managedOnlyWorkspaces(rawWorkspaces)
+      : await canonicalizeStartWorkspaces(rawWorkspaces);
+  } catch (error) {
+    writeStderrLine(
+      `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exitCode = 1;
+    return;
   }
+  const spawnCwd = managedOnly ? process.cwd() : workspaces[0]!;
 
   const hostname = argv.hostname;
   const port = argv.port ?? 4170;
@@ -1017,7 +1029,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
       return;
     }
   }
-  if (workspaces.length > 0) {
+  if (!managedOnly && workspaces.length > 0) {
     const primary = workspaces[0]!;
     const existing = discoveredEntries.find(
       (candidate) =>
@@ -2066,7 +2078,14 @@ export async function runDaemonRestart(
   }
   if (plan.workspaces && plan.workspaces.length > 0) {
     try {
-      await deps.validateWorkspaces(plan.workspaces);
+      if (record.managedLocal?.managedOnly) {
+        const paths = await managedOnlyWorkspaces(plan.workspaces);
+        if (plan.workspaces.some((cwd, i) => cwd !== paths[i])) {
+          throw new Error('Managed workspace paths changed since startup.');
+        }
+      } else {
+        await deps.validateWorkspaces(plan.workspaces);
+      }
     } catch (error) {
       writeStderrLine(
         `qwen daemon: cannot restart: ${
@@ -2238,7 +2257,7 @@ const startCommand: CommandModule<unknown, StartArgs> = {
           array: true,
           requiresArg: true,
           describe:
-            'Workspace path; repeat for multiple; defaults to the current directory',
+            'Repeatable workspace path. With --managed --managed-only, register only explicit existing absolute directories. Only the legacy daemon (including dual-track) defaults to cwd and uses the first workspace as primary.',
         })
         .option('conversations-dir', {
           type: 'string',

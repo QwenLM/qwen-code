@@ -169,6 +169,35 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
   }
 
   describe('daemon start --managed CLI integration', () => {
+    it('keeps caller cwd and forwards only explicit Managed directories', async () => {
+      const root = fs.realpathSync(await makeTempDir('qwen-only-'));
+      vi.stubEnv('QWEN_HOME', root);
+      vi.stubEnv('QWEN_RUNTIME_DIR', root);
+      const a = path.join(root, 'a');
+      const b = path.join(root, 'b');
+      fs.mkdirSync(a);
+      fs.mkdirSync(b);
+      const start = ['start', '--managed', '--managed-only', '--port', '0'];
+      const invalid = await runDaemonCli([...start, '--workspace', `${a} `]);
+      expect(invalid.stderr).toContain('whitespace');
+      expect(spawn).not.toHaveBeenCalled();
+      for (const dirs of [[], [a, b, a]]) {
+        vi.mocked(spawn).mockReturnValueOnce(
+          Object.assign(makeFakeChild(54321), { exitCode: 2 }),
+        );
+        await runDaemonCli([
+          ...start,
+          ...dirs.flatMap((dir) => ['--workspace', dir]),
+        ]);
+        const [, args, options] = vi.mocked(spawn).mock.calls.at(-1)!;
+        expect(options).toMatchObject({ cwd: process.cwd() });
+        expect(args.slice(args.indexOf('--managed-only') + 1)).toEqual(
+          dirs.length ? ['--workspace', a, '--workspace', b] : [],
+        );
+      }
+      expect(spawn).toHaveBeenCalledTimes(2);
+    });
+
     it('enforces auth gates before spawning and strips empty inherited QWEN_SERVER_TOKEN on loopback', async () => {
       const root = await makeTempDir('qwen-managed-auth-');
       vi.stubEnv('QWEN_HOME', root);
@@ -461,12 +490,12 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(emittedFlags).not.toContain('--no-web');
     });
 
-    it('emits --managed-only without --workspace or --conversations-dir', () => {
+    it('forwards explicit --managed-only directories without --conversations-dir', () => {
       const { args } = buildDaemonStartArgs({
         entry: '/usr/local/bin/qwen',
         port: 4176,
         hostname: '127.0.0.1',
-        workspaces: ['/ignored'],
+        workspaces: ['/a', '/b'],
         conversationsDir: '/ignored-conv',
         web: true,
         requireAuth: false,
@@ -488,8 +517,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         '--managed-approval-mode',
         'default',
         '--managed-only',
+        '--workspace',
+        '/a',
+        '--workspace',
+        '/b',
       ]);
-      expect(args).not.toContain('--workspace');
       expect(args).not.toContain('--conversations-dir');
     });
 
@@ -728,11 +760,53 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       env: NodeJS.ProcessEnv = {},
     ) => buildDaemonRestartPlan(record, options, cli, [], env);
 
+    it('replays only explicit Managed paths and refuses missing ones before stop', async () => {
+      const paths = [
+        process.cwd(),
+        path.join(os.tmpdir(), `missing-${process.pid}`),
+      ];
+      const record = makeManagedRecord({
+        managedLocal: {
+          enabled: true,
+          dataDirectory: '/srv/data',
+          managedOnly: true,
+        },
+        startupWorkspaces: ['/srv/data/workspaces'],
+        managedOnlyWorkspaces: paths,
+      });
+      const restart = plan(record);
+      expect(restart.workspaces).toEqual(paths);
+      expect(restart.startArgs?.slice(-5)).toEqual([
+        '--managed-only',
+        '--workspace',
+        paths[0],
+        '--workspace',
+        paths[1],
+      ]);
+      const run = vi.fn(() => ({ status: 0 }));
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        expect(
+          await runDaemonRestart(record, restart, {
+            run,
+            entries: () => [],
+            hostedBy: () => false,
+            validateWorkspaces: vi.fn(),
+            rejectsToken: async () => false,
+          }),
+        ).toBe(1);
+        expect(stderr).toHaveBeenCalledWith(expect.stringContaining(paths[1]!));
+        expect(run).not.toHaveBeenCalled();
+      } finally {
+        stderr.mockRestore();
+      }
+    });
+
     it('replays --managed-only without workspaces and skips validateWorkspaces', async () => {
       const record = makeManagedRecord({
         port: 4181,
-        workspaces: ['/legacy/ignored'],
-        startupWorkspaces: undefined,
+        workspaces: ['/srv/only-data/workspaces'],
+        startupWorkspaces: ['/srv/only-data/workspaces'],
         conversationsDir: '/ignored/conv',
         managedLocal: {
           enabled: true,

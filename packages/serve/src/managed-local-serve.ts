@@ -454,6 +454,28 @@ function buildManagedLocalManualUpdateInstructions(
   return undefined;
 }
 
+export function validateManagedWorkspaces(
+  entries: readonly string[],
+  managedOnly: boolean,
+): string[] {
+  const canonical = entries.map((entry) => {
+    const cwd = validateAndCanonicalizeWorkspaceInput(entry);
+    // Java rejects a final symlink, which realpath would otherwise hide.
+    if (
+      managedOnly &&
+      lstatSync(
+        path.resolve(translateWindowsWorkspaceForPosixSandbox(entry)),
+      ).isSymbolicLink()
+    ) {
+      throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
+    }
+    return cwd;
+  });
+  const workspaces = managedOnly ? [...new Set(canonical)] : canonical;
+  validateDistinctNonNestedWorkspaces(workspaces);
+  return workspaces;
+}
+
 export async function runManagedLocalServe(
   options: ManagedLocalServeOptions,
   deps: ManagedLocalServeDeps = {},
@@ -485,23 +507,11 @@ export async function runManagedLocalServe(
   const workspaceEntries = Array.isArray(validated.workspace)
     ? validated.workspace
     : [validated.workspace];
-  const canonicalWorkspaces = workspaceEntries.map((entry) => {
-    const canonical = validateAndCanonicalizeWorkspaceInput(entry);
-    // Java rejects a final symlink, which realpath would otherwise hide.
-    if (
-      options.managedOnly &&
-      lstatSync(
-        path.resolve(translateWindowsWorkspaceForPosixSandbox(entry)),
-      ).isSymbolicLink()
-    ) {
-      throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
-    }
-    return canonical;
-  });
-  const imports = options.managedOnly ? [...new Set(canonicalWorkspaces)] : [];
-  validateDistinctNonNestedWorkspaces(
-    options.managedOnly ? imports : canonicalWorkspaces,
+  const canonicalWorkspaces = validateManagedWorkspaces(
+    workspaceEntries,
+    options.managedOnly === true,
   );
+  const imports = options.managedOnly ? canonicalWorkspaces : [];
   const channelConfigCwd = options.managedOnly
     ? fallbackCwd
     : (canonicalWorkspaces[0] ?? fallbackCwd);
@@ -1641,6 +1651,7 @@ export async function runManagedLocalServe(
     }
     frontDoor = options.managedOnly
       ? await startManagedLocalGateway({
+          managedOnlyWorkspaces: imports,
           port: options.port,
           hostname: validated.hostname,
           token: frontDoorToken,
