@@ -419,8 +419,14 @@ export function isDerivedFromPrSuggestionFill(
       if (candidateMatch && !mentionsOther) mentionsRecord = true;
       if (!mentionsRecord && !mentionsOther) {
         for (let w = windowStart; w < windowEnd; w++) {
-          const hashOnly = /^#(\d+)$/.exec(subLines[w]!);
-          if (hashOnly && Number(hashOnly[1]) !== recordNumber) {
+          const line = subLines[w]!;
+          if ((line.match(/#\s*\d+/g) ?? []).length !== 1) continue;
+          const hm = /#\s*(\d+)/.exec(line)!;
+          const endHash = hm.index + hm[0].length === line.length;
+          if (
+            Number(hm[1]) !== recordNumber &&
+            (hm.index === 0 || (endHash && hm.index <= 12))
+          ) {
             mentionsOther = true;
             break;
           }

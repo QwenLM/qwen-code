@@ -457,6 +457,17 @@ describe('isDerivedFromPrSuggestionFill', () => {
     expect(isDerivedFromPrSuggestionFill(`${displaced}\n#999`, fourLine)).toBe(
       false,
     );
+    for (const first of [
+      '#999 please',
+      '#999 (target)',
+      'Target #999',
+      'Fix #999',
+      '# 999',
+    ]) {
+      expect(
+        isDerivedFromPrSuggestionFill(`${first}\n${displaced}`, fourLine),
+      ).toBe(false);
+    }
   });
 
   it('locates target relative to suggestion with a non-empty pre-existing draft', () => {
