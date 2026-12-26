@@ -319,6 +319,7 @@ Legacy 团队这四项都有。本切片把它们带到 Hosted 团队。成员�
   - 计划:一次递交、同一 run 中的第二次递交、`byte_limit` 之后以及一次什么都没发出的超时之后的更正递交、一次取代、在取消与新计划之间被中断的递交、`execute` 处的大小检查、处于上限的结果通知中的计划块、对等待中计划与已决定计划的 `show`、引用计划的批准与驳回、续跑的每条路由都遵循 plan mode 规则、没有开启中团队列出的链、`team_plan_approval` 在提交之前的每种拒绝、已作出的决定、续跑被中断或被拒绝后的两段式答复,以及每种撤回。
   - `request_shutdown` 作用于运行中的成员、尚未启动的续跑、已完成的成员与已结束的成员,每种情况都撤回等待中的计划,以及停止结算之后的 `team_delete`。
 - **工具回合。** 成员工具只在有未转义前言时、只在带血缘的 Session 中、且只在已启用时才声明;命令批次规则;plan mode run 以及之后不带该属性的 run 中的 plan mode 准入;跨 Harness 重启的 `await_command`,持有与不持有挂载两种情况;2 分钟上限与超时之后的拒绝,包括跨重启;checkpoint 先于批次的第一个调用提交,以及它的补齐;停放在命令上的 Turn 被停止与被取消;决策 14 的每种答复。
+- **Hosted IT。** `HostedTeamMemberCommandMySqlIT` 在 Hosted MySQL 车道中运行,覆盖双成员任务板读写流程(`membersReadAndWriteTheBoardTheirLeadReads`)、成员停放在 `await_command` 期间的 Harness 重启(`memberHarnessRestartDuringCommandWait`),以及 Stage F 的成员命令 `team_task` 存储故障门禁(`memberBoardWriteStoreFailureRetriesOnceAfterRecovery`,#15750 / #14054)。该存储故障用例经由 `FaultingExtensionRecordStore` / `StoreFaultGate`(`TEAM_TASK`)在 lead 的 `execute` 真实事务内注入 MySQL 回滚直至 store 客户端耗尽重试,断言故障生效期间零 `team_task` 行、零 lead 侧 `session_command` 回执且成员出站命令保持 `accepting`,故障清除并重启 Harness 恢复后重驱同一命令一次,以修订 1 提交 #1 任务并送达成员汇报。
 - **实机验收**,在真实 Hosted 栈上用脚本化模型进行,经由公开 API 驱动:
   - b3a:lead 停止一个运行中的成员,停止结算后删除团队;
   - b3b:两个成员读写任务板,lead 读取它,一个成员的写入与 lead 的某次写入竞争,并在一个成员的命令等待期间重启它的 Harness;

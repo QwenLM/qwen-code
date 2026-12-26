@@ -97,6 +97,11 @@ export interface ServeHost {
     (workspaceDir: string) => Promise<ExtensionManager>
   >;
   readonly selfUpdate?: ServeSelfUpdateHost;
+  /**
+   * For a host that carries Web Shell inside its executable: writes what is
+   * missing of it below `cacheDir` and returns its directory.
+   */
+  unpackWebShell?(cacheDir: string): string;
 }
 
 const defaultServeHost: ServeHost = {

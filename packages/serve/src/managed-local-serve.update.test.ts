@@ -627,47 +627,81 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
   });
 
-  it('replays boot --workspace argv verbatim for --managed-only update restart when the directory is deleted', async () => {
-    const workspaceDir = path.join(tempDir, 'managed-only-ws');
-    mkdirSync(workspaceDir, { recursive: true });
-    await runManagedLocalServe(
-      {
-        port: 0,
-        hostname: '127.0.0.1',
-        dataDirectory: dataDir,
-        managedOnly: true,
-      },
-      {
-        updateRestartArgv: [
-          'serve',
-          '--managed',
-          '--managed-only',
-          '--workspace',
-          workspaceDir,
-          '--port',
-          '0',
-        ],
-      },
-    );
-    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
-      restartForUpdate?: (launcher: string) => Promise<void>;
-    };
-    await rm(workspaceDir, { recursive: true, force: true });
-    mocks.execve.mockReturnValue(undefined as never);
+  it.each([0, 1, 2])(
+    'keeps managed-only running when workspace %i disappears or changes target before update',
+    async (index) => {
+      const a = path.join(tempDir, 'a');
+      const b = path.join(tempDir, 'b');
+      const link = path.join(tempDir, 'current');
+      const first = path.join(a, 'repo');
+      const second = path.join(b, 'repo');
+      mkdirSync(first, { recursive: true });
+      mkdirSync(second, { recursive: true });
+      await symlink(a, link, 'junction');
+      const alias = path.join(link, 'repo');
+      const workspace = [first, second, alias];
+      const workspaceDir = workspace[index]!;
+      const workspaceArgs = [
+        '--workspace',
+        first,
+        `--workspace=${second}`,
+        '--workspace',
+        alias,
+      ];
+      vi.stubGlobal('fetch', async () =>
+        Response.json({ status: 'ok', workspaceId: 'imported' }),
+      );
+      await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          managedOnly: true,
+          workspace,
+        },
+        {
+          updateRestartArgv: [
+            'serve',
+            '--managed',
+            '--managed-only',
+            ...workspaceArgs,
+            '--port',
+            '0',
+          ],
+        },
+      );
+      const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+        restartForUpdate?: (launcher: string) => Promise<void>;
+      };
+      const retarget = async (target: string) => {
+        await rm(link, { recursive: true });
+        await symlink(target, link, 'junction');
+      };
+      if (workspaceDir === alias) await retarget(b);
+      else await rm(workspaceDir, { recursive: true });
+      mocks.execve.mockReturnValue(undefined as never);
 
-    await expect(
-      gwOpts.restartForUpdate!(launcherFile),
-    ).resolves.toBeUndefined();
+      await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toThrow(
+        workspaceDir,
+      );
+      expect(frontDoorClose).not.toHaveBeenCalled();
+      expect(releaseLock).not.toHaveBeenCalled();
+      expect(mocks.execve).not.toHaveBeenCalled();
 
-    expect(mocks.execve).toHaveBeenCalledTimes(1);
-    const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
-    const workspaceIndex = execArgs.indexOf('--workspace');
-    expect(execArgs.slice(workspaceIndex, workspaceIndex + 2)).toEqual([
-      '--workspace',
-      workspaceDir,
-    ]);
-    expect(frontDoorClose).toHaveBeenCalledTimes(1);
-  });
+      if (workspaceDir === alias) await retarget(a);
+      else mkdirSync(workspaceDir);
+      await expect(
+        gwOpts.restartForUpdate!(launcherFile),
+      ).resolves.toBeUndefined();
+      expect(mocks.execve).toHaveBeenCalledTimes(1);
+      const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
+      const workspaceIndex = execArgs.indexOf('--workspace');
+      expect(
+        execArgs.slice(workspaceIndex, workspaceIndex + workspaceArgs.length),
+      ).toEqual(workspaceArgs);
+      expect(frontDoorClose).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each(['colocated', 'explicit'] as const)(
     'passes manualOnlyInstructions when runtime source is %s',
