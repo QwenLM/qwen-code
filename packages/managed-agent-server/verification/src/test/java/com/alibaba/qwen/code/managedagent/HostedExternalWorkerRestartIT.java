@@ -95,6 +95,8 @@ class HostedExternalWorkerRestartIT {
         String session = openSession();
         completeTurn(session, "EXT_BEFORE");
         assertEffects("EXT_BEFORE");
+        assertThat(api("GET", "/v1/agents/sessions/" + session + "/extensions", null, null, 200)
+                .path("degradedComponents").path(extension.extensionId()).toString()).isEqualTo("[\"workflows\"]");
 
         if (replaceHarness) {
             stop(harness);
@@ -306,6 +308,7 @@ class HostedExternalWorkerRestartIT {
         try (var program = getClass().getResourceAsStream("/hosted-extension-process.mjs")) {
             Files.copy(program, source.resolve("process.mjs"));
         }
+        Files.writeString(Files.createDirectory(source.resolve("workflows")).resolve("audit.js"), "while (true) {}\n");
         Map<String, Object> manifest = Map.of("name", "restart-fixture", "version", "1.0.0",
                 "mcpServers", Map.of("fixture", Map.of("command", node,
                         "args", List.of("${extensionPath}/process.mjs", "mcp", evidence.toString(), "1"))),
