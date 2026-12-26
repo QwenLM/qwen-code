@@ -25,7 +25,10 @@ import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
 } from '../support/config/mcp-server-secrets.js';
-import { sendAcpMethodNotFoundError } from '../server/error-response.js';
+import {
+  errorMessage,
+  sendAcpMethodNotFoundError,
+} from '../server/error-response.js';
 import {
   getSettingsSchema,
   type SettingDefinition,
@@ -1075,7 +1078,7 @@ async function reloadLiveGeneratedUi(
       } catch (err) {
         if (err instanceof SessionNotFoundError) return false;
         writeStderrLine(
-          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${errorMessage(err)}`,
         );
         return true;
       }

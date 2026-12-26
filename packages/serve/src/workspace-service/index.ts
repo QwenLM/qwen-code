@@ -101,6 +101,7 @@ import {
   sanitizeChildHooksStatus,
 } from '../workspace-hooks-status.js';
 import {
+  acpMethodNotFoundPayload,
   errorMessage,
   fallbackOnAcpMethodNotFound,
   isAcpMethodNotFoundError,
@@ -414,9 +415,11 @@ export function createDaemonWorkspaceService(
       // like "no live child" and fall back to the cache / daemon-local
       // enumeration below instead of failing the request — matching
       // getWorkspaceEnvStatus / getWorkspacePreflightStatus.
-      writeStderrLine(
-        `qwen serve: getWorkspaceSkillsStatus query failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      if (!isAcpMethodNotFoundError(err)) {
+        writeStderrLine(
+          `qwen serve: getWorkspaceSkillsStatus query failed: ${errorMessage(err)}`,
+        );
+      }
       status = createIdleWorkspaceSkillsStatus(boundWorkspace);
     }
     if (
@@ -1891,8 +1894,10 @@ export function createDaemonWorkspaceService(
         }
         if (err instanceof SessionNotFoundError) {
           childError = 'ACP child not running';
+        } else if (isAcpMethodNotFoundError(err)) {
+          childError = acpMethodNotFoundPayload(err).error;
         } else {
-          childError = err instanceof Error ? err.message : String(err);
+          childError = errorMessage(err);
           writeStderrLine(`qwen serve: reload failed: ${childError}`);
         }
       }

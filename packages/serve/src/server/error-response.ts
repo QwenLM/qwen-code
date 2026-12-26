@@ -1546,6 +1546,9 @@ function findAcpMethodNotFoundObject(
     if (record.code === ACP_METHOD_NOT_FOUND_CODE) {
       return record;
     }
+    if (current instanceof Error && current.constructor !== Error) {
+      return undefined;
+    }
     current = record.cause;
   }
   return undefined;

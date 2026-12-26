@@ -440,6 +440,25 @@ describe('workspace model preferences', () => {
       .patch(route)
       .send({ scope: 'user', changes: [{ key, contextWindow: 128000 }] });
     expect(result.status).toBe(200);
+    expect(result.body.requiresRestart).toBeUndefined();
+    expect(parseJsoncObject(fs.readFileSync(userFile, 'utf8'))).toMatchObject({
+      model: { preferences: { [key]: { contextWindow: 128000 } } },
+    });
+    expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it('persists changes and flags requiresRestart when live reload returns -32601', async () => {
+    const { app, invokeWorkspaceCommand, broadcast } = makeApp();
+    invokeWorkspaceCommand.mockRejectedValue({
+      code: -32601,
+      message: 'Method not found',
+      data: { method: SERVE_CONTROL_EXT_METHODS.workspaceReload },
+    });
+    const result = await request(app)
+      .patch(route)
+      .send({ scope: 'user', changes: [{ key, contextWindow: 128000 }] });
+    expect(result.status).toBe(200);
+    expect(result.body.requiresRestart).toBe(true);
     expect(parseJsoncObject(fs.readFileSync(userFile, 'utf8'))).toMatchObject({
       model: { preferences: { [key]: { contextWindow: 128000 } } },
     });

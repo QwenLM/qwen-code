@@ -7,7 +7,9 @@
 import { RequestError } from '@agentclientprotocol/sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
+import { WorkspaceChangePartiallyAppliedError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { AcpSessionBridge } from './acp-session-bridge.js';
+import { WorkspaceDrainingError } from './acp-session-bridge.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 import {
   acpMethodNotFoundPayload,
@@ -90,6 +92,40 @@ describe('ACP -32601 error helpers and sendBridgeError', () => {
       false,
     );
     expect(isAcpMethodNotFoundError(new Error('boom'))).toBe(false);
+    expect(
+      isAcpMethodNotFoundError(new WorkspaceDrainingError('/workspace', plain)),
+    ).toBe(false);
+    expect(
+      isAcpMethodNotFoundError(
+        new WorkspaceChangePartiallyAppliedError(
+          1,
+          'reload',
+          ['ch-2'],
+          undefined,
+          plain,
+        ),
+      ),
+    ).toBe(false);
+
+    const drainingRes = mockRes();
+    sendBridgeError(
+      drainingRes.res,
+      new WorkspaceDrainingError('/workspace', plain),
+    );
+    expect(drainingRes.statusCode).toBe(503);
+
+    const partialRes = mockRes();
+    sendBridgeError(
+      partialRes.res,
+      new WorkspaceChangePartiallyAppliedError(
+        1,
+        'reload',
+        ['ch-2'],
+        undefined,
+        plain,
+      ),
+    );
+    expect(partialRes.statusCode).toBe(500);
   });
 
   it('maps -32601 to HTTP 501 with structured not_implemented payload', () => {
@@ -362,6 +398,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(wsMcpTools.body).toMatchObject({
       serverName: 'srv',
       initialized: false,
+      acpChannelLive: true,
       tools: [],
     });
 
@@ -370,6 +407,7 @@ describe('HTTP routes on ACP -32601', () => {
     expect(wsMcpResources.body).toMatchObject({
       serverName: 'srv',
       initialized: false,
+      acpChannelLive: true,
       resources: [],
     });
 
@@ -476,6 +514,10 @@ describe('HTTP routes on ACP -32601', () => {
       snapshot: { v: 2, goal: null, activity: 'idle' },
     });
 
+    const goals = await get('/goals');
+    expect(goals.status).toBe(200);
+    expect(goals.body).toEqual({ v: 1, goals: [], droppedCount: 0 });
+
     const groups = await get(`/session/${sessionId}/message-groups`);
     expect(groups.status).toBe(200);
     expect(groups.body).toEqual({ snapshot: '', groups: [] });
@@ -566,6 +608,14 @@ describe('WorkspaceService and WorkspaceRuntimeCoordinator on -32601', () => {
     const extensions = await service.getWorkspaceExtensionsStatus(ctx);
     expect(extensions.initialized).toBe(false);
     expect(extensions.extensions).toEqual([]);
+
+    const reloaded = await service.reload(ctx);
+    expect(reloaded.childReloaded).toBe(false);
+    expect(reloaded.childError).toBe(
+      acpMethodNotFoundPayload(
+        wireMethodNotFound('qwen/control/workspace/reload'),
+      ).error,
+    );
   });
 
   it('records structured not_implemented capability errors instead of [object Object]', async () => {

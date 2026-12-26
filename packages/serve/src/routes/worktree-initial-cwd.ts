@@ -13,6 +13,7 @@ import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitW
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   acpMethodNotFoundPayload,
+  errorMessage,
   isAcpMethodNotFoundError,
 } from '../server/error-response.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
@@ -401,7 +402,7 @@ export async function finalizeWorktreeEntryAfterSpawn<
   } catch (cdErr) {
     daemonLog?.warn('worktree cd failed, rolling back', {
       sessionId: session.sessionId,
-      error: cdErr instanceof Error ? cdErr.message : String(cdErr),
+      error: errorMessage(cdErr),
     });
     const removedSession = await deleteOrphanSession().catch(() => false);
     if (removedSession) {

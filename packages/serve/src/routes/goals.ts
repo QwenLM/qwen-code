@@ -35,6 +35,10 @@ import type {
 } from '@qwen-code/acp-bridge';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../support/runtime/agent-session-source.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import {
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from '../server/error-response.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import {
@@ -164,12 +168,9 @@ async function respondWithGoals(
       // others, but do not drop it silently: an empty page and a page whose
       // probes all failed look identical from the client.
       if (outcome.status !== 'fulfilled') {
+        if (isAcpMethodNotFoundError(outcome.reason)) continue;
         const sessionId = sessions[index]?.sessionId ?? '(unknown)';
-        const reason =
-          outcome.reason instanceof Error
-            ? outcome.reason.message
-            : String(outcome.reason);
-        dropped.push(`${sessionId}: ${reason}`);
+        dropped.push(`${sessionId}: ${errorMessage(outcome.reason)}`);
         continue;
       }
       const { session, goal } = outcome.value;
