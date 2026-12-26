@@ -627,18 +627,26 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
   });
 
-  it.each([0, 1])(
-    'keeps managed-only running when workspace %i disappears before update',
+  it.each([0, 1, 2])(
+    'keeps managed-only running when workspace %i disappears or changes target before update',
     async (index) => {
-      const workspace = ['a', 'b'].map((name) => path.join(tempDir, name));
-      for (const dir of workspace) mkdirSync(dir);
+      const a = path.join(tempDir, 'a');
+      const b = path.join(tempDir, 'b');
+      const link = path.join(tempDir, 'current');
+      const first = path.join(a, 'repo');
+      const second = path.join(b, 'repo');
+      mkdirSync(first, { recursive: true });
+      mkdirSync(second, { recursive: true });
+      await symlink(a, link, 'junction');
+      const alias = path.join(link, 'repo');
+      const workspace = [first, second, alias];
       const workspaceDir = workspace[index]!;
       const workspaceArgs = [
         '--workspace',
-        workspace[0]!,
-        `--workspace=${workspace[1]}`,
+        first,
+        `--workspace=${second}`,
         '--workspace',
-        workspace[0]!,
+        alias,
       ];
       vi.stubGlobal('fetch', async () =>
         Response.json({ status: 'ok', workspaceId: 'imported' }),
@@ -649,7 +657,7 @@ describe('runManagedLocalServe update restart wiring', () => {
           hostname: '127.0.0.1',
           dataDirectory: dataDir,
           managedOnly: true,
-          workspace: [...workspace, workspace[0]!],
+          workspace,
         },
         {
           updateRestartArgv: [
@@ -665,7 +673,12 @@ describe('runManagedLocalServe update restart wiring', () => {
       const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
         restartForUpdate?: (launcher: string) => Promise<void>;
       };
-      await rm(workspaceDir, { recursive: true, force: true });
+      const retarget = async (target: string) => {
+        await rm(link, { recursive: true });
+        await symlink(target, link, 'junction');
+      };
+      if (workspaceDir === alias) await retarget(b);
+      else await rm(workspaceDir, { recursive: true });
       mocks.execve.mockReturnValue(undefined as never);
 
       await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toThrow(
@@ -675,7 +688,8 @@ describe('runManagedLocalServe update restart wiring', () => {
       expect(releaseLock).not.toHaveBeenCalled();
       expect(mocks.execve).not.toHaveBeenCalled();
 
-      mkdirSync(workspaceDir);
+      if (workspaceDir === alias) await retarget(a);
+      else mkdirSync(workspaceDir);
       await expect(
         gwOpts.restartForUpdate!(launcherFile),
       ).resolves.toBeUndefined();
