@@ -293,6 +293,16 @@ function augmentResponse(raw: ServerResponse): Response {
     );
     return res;
   };
+  const applyUtf8Charset = () => {
+    const currentType = raw.getHeader('Content-Type');
+    if (
+      typeof currentType === 'string' &&
+      !/;\s*charset=/i.test(currentType) &&
+      /^(?:application\/json|text\/)/i.test(currentType)
+    ) {
+      raw.setHeader('Content-Type', `${currentType}; charset=utf-8`);
+    }
+  };
   res.json = (body: unknown) => {
     const serialized = JSON.stringify(body);
     const payload =
@@ -302,6 +312,7 @@ function augmentResponse(raw: ServerResponse): Response {
     if (!raw.hasHeader('Content-Type')) {
       raw.setHeader('Content-Type', 'application/json; charset=utf-8');
     }
+    applyUtf8Charset();
     raw.setHeader('Content-Length', payload.byteLength);
     raw.end(payload);
     return res;
@@ -315,22 +326,16 @@ function augmentResponse(raw: ServerResponse): Response {
       if (!raw.hasHeader('Content-Type')) {
         raw.setHeader('Content-Type', 'application/octet-stream');
       }
+      applyUtf8Charset();
       raw.setHeader('Content-Length', body.byteLength);
       raw.end(body);
       return res;
     }
     if (typeof body === 'string') {
-      const currentType = raw.getHeader('Content-Type');
-      if (currentType === undefined) {
+      if (raw.getHeader('Content-Type') === undefined) {
         raw.setHeader('Content-Type', 'text/html; charset=utf-8');
-      } else if (
-        typeof currentType === 'string' &&
-        !/;\s*charset=/i.test(currentType) &&
-        (currentType.startsWith('application/json') ||
-          currentType.startsWith('text/'))
-      ) {
-        raw.setHeader('Content-Type', `${currentType}; charset=utf-8`);
       }
+      applyUtf8Charset();
       const payload = Buffer.from(body, 'utf8');
       raw.setHeader('Content-Length', payload.byteLength);
       raw.end(payload);
@@ -393,8 +398,6 @@ export function createManagedRuntimeJsonBodyMiddleware(
     const hasTransferEncoding =
       getRequestHeader(req, 'transfer-encoding') !== undefined;
     if (rawLength === undefined && !hasTransferEncoding) {
-      req.body = {};
-      tagged._body = true;
       next();
       return;
     }

@@ -302,6 +302,23 @@ const MANAGED_CSI_FILE_COMPOSER_ROOT = {
   ],
 };
 
+const MANAGED_CSI_WORKER_ROOT = {
+  label: 'Managed CSI worker routes',
+  suffixes: [
+    'packages/serve/src/managed-csi-worker.ts',
+    'packages/serve/dist/managed-csi-worker.js',
+  ],
+};
+
+const FORBIDDEN_MANAGED_CSI_WORKER_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'Express HTTP framework', packageName: 'express' },
+  { label: 'iconv-lite encoding tables', packageName: 'iconv-lite' },
+  { label: 'mime-db media-type tables', packageName: 'mime-db' },
+  { label: 'qs query-string parser', packageName: 'qs' },
+  { label: 'body-parser body middleware', packageName: 'body-parser' },
+];
+
 const CORE_BARREL_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[0];
 const CORE_CONFIG_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[1];
 
@@ -730,6 +747,16 @@ export function findManagedCsiFileComposerOffenders(metafile) {
   );
 }
 
+export function findManagedCsiWorkerOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  return collectClosureOffenders(
+    outputs,
+    findRootOutputs(outputs, MANAGED_CSI_WORKER_ROOT),
+    [],
+    FORBIDDEN_MANAGED_CSI_WORKER_PACKAGES,
+  );
+}
+
 export function findServeFastPathBundleOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
   const entryOutputs = findServePreListenRootOutputs(outputs);
@@ -886,6 +913,13 @@ export function checkManagedCsiFileComposerBoundary({
   return { ok: offenders.length === 0, offenders };
 }
 
+export function checkManagedCsiWorkerBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedCsiWorkerOffenders(readMetafile(metafilePath));
+  return { ok: offenders.length === 0, offenders };
+}
+
 /**
  * `cli.ts` bootstraps only when it is the main module, comparing
  * `import.meta.url` against `process.argv[1]`. The bundle is built with
@@ -994,6 +1028,15 @@ function main() {
       process.exitCode = 1;
     }
 
+    const managedCsiWorkerResult = checkManagedCsiWorkerBoundary();
+    if (!managedCsiWorkerResult.ok) {
+      console.error(
+        'Managed CSI worker routes static closure includes forbidden heavy modules:\n' +
+          formatServeFastPathBundleOffenders(managedCsiWorkerResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
     if (
       serveResult.ok &&
       acpResult.ok &&
@@ -1002,7 +1045,8 @@ function main() {
       entryBoundaryResult.ok &&
       managedWorkerResult.ok &&
       managedToolsetResult.ok &&
-      managedCsiComposerResult.ok
+      managedCsiComposerResult.ok &&
+      managedCsiWorkerResult.ok
     ) {
       console.log('Startup bundle closure checks passed.');
     }

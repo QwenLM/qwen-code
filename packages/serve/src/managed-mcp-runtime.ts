@@ -1483,7 +1483,8 @@ export class ManagedMcpRuntime {
         catalog.connectionGeneration,
       ),
     );
-    if (!connection || connection.releaseConfirmed) return false;
+    if (!connection || connection.releaseConfirmed || connection.closed)
+      return false;
     // Keep only the newest generation for this session/server so superseded
     // configurations do not retain their catalog receipts indefinitely.
     return ![...this.connections.values()].some(

@@ -1264,6 +1264,7 @@ describe.skipIf(process.platform === 'win32')(
       });
       const racing = createExecutor(publication, async () => ({
         ...base,
+        tools: new Map(),
         resolveTool: async (name) => {
           entered();
           await gate;

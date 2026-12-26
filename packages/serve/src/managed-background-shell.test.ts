@@ -1040,3 +1040,81 @@ describe('managed v3 background Shell', () => {
     expect(sink.stopRequested).toBe(false);
   });
 });
+
+describe('managed v3 pre-launch cancellation', () => {
+  it.each([
+    [
+      'monitor during prepare',
+      { command: 'tail -f build.log', is_monitor: true },
+      'prepare',
+    ],
+    ['background during prepare', INPUT, 'prepare'],
+    [
+      'monitor during start',
+      { command: 'tail -f build.log', is_monitor: true },
+      'start',
+    ],
+    ['background during start', INPUT, 'start'],
+  ] as const)(
+    'settles %s as not_started without registering a run',
+    async (_label, input, phase) => {
+      const ctx = rig();
+      const callId = `call-cancel-${phase}`;
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      if (phase === 'prepare') {
+        vi.spyOn(ctx.publisher, 'prepare').mockImplementationOnce(
+          () => gate as never,
+        );
+      } else {
+        ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      }
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(
+          phase === 'prepare' ? ctx.publisher.prepare : ctx.supervisor.start,
+        ).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      expect(ctx.executor.cancelV3(reference)).toEqual({
+        state: 'settled',
+        lastSequence: 1,
+        result: {
+          executionStatus: 'not_started',
+          responseParts: [],
+          capture: null,
+        },
+      });
+      release(
+        phase === 'prepare'
+          ? { identity: IDENTITY, sink: ctx.sink, publisher: undefined }
+          : fakeProcess('qwen-bg-other'),
+      );
+      await expect(pending).resolves.toMatchObject({
+        state: 'settled',
+        lastSequence: 1,
+        result: {
+          executionStatus: 'not_started',
+          responseParts: [],
+          capture: null,
+        },
+      });
+      expect(ctx.supervisor.start).toHaveBeenCalledTimes(
+        phase === 'prepare' ? 0 : 1,
+      );
+      expect(ctx.sink.started).toBe(false);
+      const internal = ctx.executor as unknown as {
+        backgroundRegistry: { size: number };
+        monitorRegistry: { countBySession(id: string): number };
+      };
+      expect(internal.backgroundRegistry.size).toBe(0);
+      expect(internal.monitorRegistry.countBySession('rs-1')).toBe(0);
+    },
+  );
+});

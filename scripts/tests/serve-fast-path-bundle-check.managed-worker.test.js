@@ -11,9 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   checkManagedCsiFileComposerBoundary,
+  checkManagedCsiWorkerBoundary,
   checkManagedRuntimeWorkerBoundary,
   checkManagedWorkerToolsetBoundary,
   findManagedCsiFileComposerOffenders,
+  findManagedCsiWorkerOffenders,
   findManagedRuntimeWorkerOffenders,
   findManagedWorkerToolsetOffenders,
 } from '../check-serve-fast-path-bundle.js';
@@ -83,6 +85,47 @@ describe('Managed Runtime worker bundle closure check', () => {
 
     expect(findManagedRuntimeWorkerOffenders(metafile)).toEqual([]);
     expect(findManagedWorkerToolsetOffenders(metafile)).toEqual([]);
+    expect(findManagedCsiWorkerOffenders(metafile)).toEqual([]);
+  });
+
+  it('checks the lazy CSI worker chunk for Express while ignoring dynamic tool chunks', () => {
+    const metafile = makeMetafile({
+      'dist/chunks/managed-runtime-attestation-worker.js': output({
+        inputs: ['packages/serve/src/managed-runtime-attestation-worker.ts'],
+        imports: [dynamicImport('dist/chunks/csi-worker.js')],
+      }),
+      'dist/chunks/csi-worker.js': output({
+        inputs: ['packages/serve/src/managed-csi-worker.ts'],
+        imports: [staticImport('dist/chunks/express.js')],
+      }),
+      'dist/chunks/express.js': output({
+        inputs: ['node_modules/express/index.js'],
+      }),
+      'dist/chunks/tool-shell.js': output({
+        inputs: ['packages/core/src/tools/shell.ts'],
+        imports: [staticImport('dist/chunks/yaml.js')],
+      }),
+      'dist/chunks/yaml.js': output({
+        inputs: ['node_modules/yaml/dist/index.js'],
+      }),
+    });
+    expect(findManagedRuntimeWorkerOffenders(metafile)).toEqual([]);
+    expect(findManagedCsiWorkerOffenders(metafile)).toEqual([
+      expect.objectContaining({
+        label: 'Express HTTP framework',
+        matchedInput: 'node_modules/express/index.js',
+      }),
+    ]);
+    const tempDir = mkdtempSync(join(tmpdir(), 'csi-worker-boundary-'));
+    try {
+      expect(
+        checkManagedCsiWorkerBoundary({
+          metafilePath: writeMetafile(tempDir, metafile),
+        }).ok,
+      ).toBe(false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('catches indirect static imports of Config and optional subsystems in the worker closure', () => {

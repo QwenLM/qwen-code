@@ -561,6 +561,41 @@ describe('ManagedMcpRuntime bounded operation retention', () => {
     );
   }, 30_000);
 
+  it('evicts a drained configuration receipt instead of retaining it across 1,024 newer operations', async () => {
+    const counter = path.join(directory, 'drained-config.log');
+    await writeFile(counter, '');
+    const instance = createRuntime([
+      definition('server-1', counter),
+      definition('server-2', counter),
+    ]);
+    const configure = (op: string, serverId: string, rev: number) =>
+      settled(instance, {
+        kind: 'mcp-configure',
+        sessionKey,
+        operationId: op,
+        serverId,
+        serverRevision: 1,
+        configRevision: rev,
+        definitionDigest,
+        grant: grant(op),
+      });
+    await configure('cfg-1', 'server-1', 1);
+    await instance.drainSession(runtimeSessionId);
+    const second = (await configure('cfg-2', 'server-2', 1)).catalog!;
+    const call = (i: number) => invoke(second, `d-${i}`, `t-${i}`, 'cfg-2');
+    for (let i = 0; i < 1024; i += 1) {
+      await instance.invokeTool(runtimeSessionId, call(i));
+    }
+    expect(
+      await instance.control(runtimeSessionId, {
+        kind: 'mcp-status',
+        sessionKey,
+        operationId: 'drained-config-status',
+        targetOperationId: 'cfg-1',
+      }),
+    ).toEqual({ operationId: 'cfg-1', state: 'outcome_unknown' });
+  }, 30_000);
+
   it('keeps the active configuration recoverable when a newer configuration fails to initialize', async () => {
     const counter1 = path.join(directory, 'failed-replacement-1.log');
     const counter2 = path.join(directory, 'failed-replacement-2.log');

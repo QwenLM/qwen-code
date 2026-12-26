@@ -5,7 +5,7 @@
  */
 
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import express, { type Request, type Response } from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -129,6 +129,27 @@ describe('managed-runtime-http', () => {
 
     const missing = await sendRaw(port, 'GET', '/unknown', {});
     expect(missing.status).toBe(404);
+  });
+
+  it('adds utf-8 charset to pre-typed JSON buffers and objects', async () => {
+    const app = createManagedRuntimeHttpApp();
+    app.post('/buffer', (_req, res) => {
+      res.type('application/json').send(Buffer.from('{"ok":1}'));
+    });
+    app.post('/object', (_req, res) => {
+      res.type('application/json').json({ ok: true });
+    });
+    const { port } = await startServer(app);
+    const buffer = await sendRaw(port, 'POST', '/buffer', {});
+    expect(buffer.status).toBe(200);
+    expect(buffer.headers['content-type']).toBe(
+      'application/json; charset=utf-8',
+    );
+    const object = await sendRaw(port, 'POST', '/object', {});
+    expect(object.status).toBe(200);
+    expect(object.headers['content-type']).toBe(
+      'application/json; charset=utf-8',
+    );
   });
 
   it('enforces JSON body limit, UTF-8 charset, no-inflate, strict mode, and verify hook', async () => {
@@ -320,6 +341,19 @@ describe('managed-runtime-http', () => {
     );
     expect(acceptedVerify.status).toBe(200);
     expect(JSON.parse(acceptedVerify.body)).toEqual({ body: { value: 'ok' } });
+
+    const noBody = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(port, '127.0.0.1', () => {
+        socket.write(
+          'POST /json HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n',
+        );
+      });
+      let data = '';
+      socket.on('data', (chunk) => (data += chunk.toString()));
+      socket.on('error', reject);
+      socket.on('close', () => resolve(data));
+    });
+    expect(noBody.split('\r\n\r\n')[1]).toBe('{"body":null}');
   });
 
   it('forwards async handler rejections to error middleware and interoperates with express()', async () => {

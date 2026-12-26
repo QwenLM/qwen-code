@@ -305,4 +305,268 @@ describe('managed runtime tool executor recovery', () => {
       expect(prepare).not.toHaveBeenCalled();
     },
   );
+
+  it.each(['resolveTools', 'resolveTool'] as const)(
+    'joins a concurrent V3 retry after a cancelled resolve instead of overwriting it (%s)',
+    async (mode) => {
+      const ws = createWorkspace();
+      const sid = `pending-v3-race-${mode}`;
+      sessionIds.push(sid);
+      const baseSet = createLazyManagedToolSet(ws, sid);
+      let runs = 0;
+      const entered = deferred();
+      const gate = deferred();
+      const toolSet: ManagedToolSet = {
+        ...baseSet,
+        runShell: async () => {
+          runs += 1;
+          return { llmContent: 'ok', returnDisplay: 'ok' } as never;
+        },
+        ...(mode === 'resolveTool'
+          ? {
+              resolveTool: async (name: string) => {
+                entered.resolve();
+                await gate.promise;
+                return baseSet.resolveTool!(name);
+              },
+            }
+          : {}),
+      };
+      const discardStarted = deferred();
+      const discardGate = deferred();
+      const discardWorkerRun = vi.fn(async () => {
+        discardStarted.resolve();
+        await discardGate.promise;
+      });
+      const releaseExecution = vi.fn();
+      const prepare = vi.fn(async () => {
+        throw new Error(
+          'capture preparation must not start after cancellation',
+        );
+      });
+      const executor = new ManagedToolExecutor(
+        async () => {
+          if (mode === 'resolveTools') {
+            entered.resolve();
+            await gate.promise;
+          }
+          return toolSet;
+        },
+        { prepare, discardWorkerRun, releaseExecution } as never,
+      );
+      const input = { command: 'echo race' };
+      const reference = {
+        sessionId: sid,
+        promptId: `prompt-v3-race-${mode}`,
+        callId: `call-v3-race-${mode}`,
+        argsDigest: managedToolDigest(input),
+      };
+      const request = {
+        reference,
+        capture: {
+          tenantId: 'tenant',
+          sessionId: sid,
+          turnId: reference.promptId,
+          executionCallId: `exec-v3-race-${mode}`,
+          bindingGeneration: '1',
+          capturePolicy: 'complete_required' as const,
+        },
+        toolName: ToolNames.SHELL,
+        input,
+      };
+      const first = executor.executeV3(request);
+      await entered.promise;
+      expect(executor.cancelV3(reference)).toEqual({ state: 'unknown' });
+      gate.resolve();
+      await discardStarted.promise;
+      const second = await executor.executeV3(request);
+      expect(second).toMatchObject({
+        state: 'settled',
+        result: { executionStatus: 'not_started' },
+      });
+      expect(runs).toBe(0);
+      expect(prepare).not.toHaveBeenCalled();
+      discardGate.resolve();
+      await expect(first).resolves.toMatchObject({
+        state: 'settled',
+        result: { executionStatus: 'not_started' },
+      });
+      expect(executor.statusV3(reference)).toMatchObject({
+        state: 'settled',
+        result: { executionStatus: 'not_started' },
+      });
+      expect(runs).toBe(0);
+      expect(discardWorkerRun).toHaveBeenCalledTimes(1);
+      expect(releaseExecution).toHaveBeenCalledTimes(1);
+      await executor.close();
+    },
+  );
+
+  it('settles an MCP call as cancelled when cancel arrives while resolveTools is pending', async () => {
+    const ws = createWorkspace();
+    const sid = 'pending-mcp-cancel';
+    sessionIds.push(sid);
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    const entered = deferred();
+    const gate = deferred();
+    const invokeTool = vi.fn();
+    const mcp = {
+      invokeTool,
+      toolStatus: vi.fn(() => ({
+        operationId: 'call-mcp-pending-cancel',
+        state: 'outcome_unknown',
+      })),
+      cancelTool: vi.fn(),
+      close: vi.fn(async () => {}),
+    };
+    const executor = new ManagedToolExecutor(
+      async () => {
+        entered.resolve();
+        await gate.promise;
+        return baseSet;
+      },
+      undefined,
+      mcp as never,
+    );
+    const reference = {
+      sessionId: sid,
+      promptId: 'prompt-mcp-pending-cancel',
+      callId: 'call-mcp-pending-cancel',
+      argsDigest: `sha256:${'e'.repeat(64)}`,
+    };
+    const input = mcpInvokeInput(reference);
+    const pending = executor.execute(reference, 'managed_mcp_call', input);
+    await entered.promise;
+    expect(executor.cancel(reference)).toBeNull();
+    gate.resolve();
+    await expect(pending).resolves.toEqual({
+      executionStatus: 'cancelled',
+      responseParts: [],
+    });
+    expect(invokeTool).not.toHaveBeenCalled();
+    expect(executor.status(reference)).toEqual({
+      state: 'settled',
+      lastSequence: 1,
+      result: { executionStatus: 'cancelled', responseParts: [] },
+    });
+    await expect(
+      executor.execute(reference, 'managed_mcp_call', input),
+    ).resolves.toEqual({
+      executionStatus: 'cancelled',
+      responseParts: [],
+    });
+    expect(invokeTool).not.toHaveBeenCalled();
+    await executor.close();
+  });
+
+  it('skips mount revalidation for an already materialized V2 tool', async () => {
+    const ws = createWorkspace();
+    const sid = 'warm-v2-no-revalidate';
+    sessionIds.push(sid);
+    const probe = path.join(ws, 'probe.txt');
+    writeFileSync(probe, 'warm\n');
+    const revalidate = vi.fn(async () => true);
+    const toolSet = { ...createLazyManagedToolSet(ws, sid), revalidate };
+    const executor = new ManagedToolExecutor(async () => toolSet);
+    const reference = (callId: string) => ({
+      sessionId: sid,
+      promptId: 'prompt-warm-v2',
+      callId,
+      argsDigest: `sha256:${'a'.repeat(64)}`,
+    });
+    const first = await executor.execute(
+      reference('call-warm-1'),
+      ToolNames.READ_FILE,
+      { file_path: probe },
+    );
+    expect(first.executionStatus).toBe('success');
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    const second = await executor.execute(
+      reference('call-warm-2'),
+      ToolNames.READ_FILE,
+      { file_path: probe },
+    );
+    expect(second.executionStatus).toBe('success');
+    expect(revalidate).toHaveBeenCalledTimes(1);
+    await executor.close();
+  });
+
+  it('awaits capture release when a V3 call is cancelled after capture preparation', async () => {
+    const ws = createWorkspace();
+    const sid = 'pending-v3-post-prepare';
+    sessionIds.push(sid);
+    const baseSet = createLazyManagedToolSet(ws, sid);
+    let revalidations = 0;
+    const entered = deferred();
+    const revalidateGate = deferred();
+    const discardStarted = deferred();
+    const discardGate = deferred();
+    const discardWorkerRun = vi.fn(async () => {
+      discardStarted.resolve();
+      await discardGate.promise;
+    });
+    const releaseExecution = vi.fn();
+    const prepare = vi.fn(async () => ({
+      identity: {} as never,
+      sink: { identity: {} } as never,
+    }));
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        ...baseSet,
+        revalidate: async () => {
+          revalidations += 1;
+          if (revalidations === 2) {
+            entered.resolve();
+            await revalidateGate.promise;
+          }
+          return true;
+        },
+      }),
+      { prepare, discardWorkerRun, releaseExecution } as never,
+    );
+    const input = { command: 'echo post-prepare-cancel' };
+    const reference = {
+      sessionId: sid,
+      promptId: 'prompt-v3-post-prepare',
+      callId: 'call-v3-post-prepare',
+      argsDigest: managedToolDigest(input),
+    };
+    const executionCallId = 'exec-v3-post-prepare';
+    const pending = executor.executeV3({
+      reference,
+      capture: {
+        tenantId: 'tenant',
+        sessionId: sid,
+        turnId: reference.promptId,
+        executionCallId,
+        bindingGeneration: '1',
+        capturePolicy: 'complete_required',
+      },
+      toolName: ToolNames.SHELL,
+      input,
+    });
+    await entered.promise;
+    expect(executor.cancelV3(reference)).toEqual({ state: 'unknown' });
+    revalidateGate.resolve();
+    await discardStarted.promise;
+    let resolved = false;
+    void pending.then(() => {
+      resolved = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(resolved).toBe(false);
+    discardGate.resolve();
+    await expect(pending).resolves.toMatchObject({
+      state: 'settled',
+      result: {
+        executionStatus: 'not_started',
+        responseParts: [],
+        capture: null,
+      },
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(discardWorkerRun).toHaveBeenCalledWith(executionCallId);
+    expect(releaseExecution).toHaveBeenCalledWith(executionCallId);
+    await executor.close();
+  });
 });

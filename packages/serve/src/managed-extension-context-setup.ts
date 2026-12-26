@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import {
   compileManagedExtensionPackage,
@@ -21,6 +21,7 @@ import type { ManagedContextBoot } from './managed-context-envelope.js';
 import type { ManagedExtensionRuntimeConfiguration } from './managed-extension-profile.js';
 import {
   authorizeManagedRuntime,
+  handleManagedRuntimeJsonError,
   managedRuntimeJsonBody,
   managedRuntimeNoStore,
 } from './managed-runtime-attestation-contract.js';
@@ -458,7 +459,7 @@ export function setupManagedExtensionContext(
     managedRuntimeNoStore,
     authorizeManagedRuntime(boot),
     managedRuntimeJsonBody(4096),
-    async (req, res) => {
+    async (req: Request, res: Response) => {
       try {
         const body = req.body as Record<string, unknown>;
         if (
@@ -488,6 +489,7 @@ export function setupManagedExtensionContext(
         res.status(409).json({ code: 'managed_extension_stop_unverified' });
       }
     },
+    handleManagedRuntimeJsonError,
   );
 
   const extensionToolSet: ManagedExtensionToolSetBuilder = async (

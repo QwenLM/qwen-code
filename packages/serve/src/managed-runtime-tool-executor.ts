@@ -1473,10 +1473,16 @@ export class ManagedToolExecutor {
         );
       }
       this.assertAdmissionOpen();
-      const tools =
-        input['managedExtension'] === undefined
-          ? await this.resolveTools(reference)
-          : await this.resolveTools(reference, { toolName, input });
+      const pendingLoad = this.beginPendingLoad(reference, 2);
+      let tools: ManagedToolSet | undefined;
+      try {
+        tools =
+          input['managedExtension'] === undefined
+            ? await this.resolveTools(reference)
+            : await this.resolveTools(reference, { toolName, input });
+      } finally {
+        this.endPendingLoad(reference.callId, pendingLoad);
+      }
       this.assertLegacySession(reference.sessionId);
       if (!this.isAdmissionOpen || !tools || tools.isActive?.() === false)
         throw new ManagedToolUnavailableError(
@@ -1492,6 +1498,20 @@ export class ManagedToolExecutor {
       )
         throw new ManagedToolInvalidError('Managed MCP tool input is invalid.');
       this.assertNotFenced(reference.callId);
+      if (pendingLoad.cancelled) {
+        const refusal: ManagedToolResultPayload = {
+          executionStatus: 'cancelled',
+          responseParts: [],
+        };
+        this.mcpCalls.set(reference.callId, {
+          reference,
+          input: structuredClone(input),
+          inputJson,
+          refusal,
+        });
+        this.entryIndex.recordMcpSession(reference.sessionId);
+        return refusal;
+      }
       const record = {
         reference,
         input: structuredClone(input),
@@ -1564,9 +1584,10 @@ export class ManagedToolExecutor {
           measure,
         );
       }
-      tool = tools.resolveTool
-        ? await tools.resolveTool(toolName)
-        : tools.tools.get(toolName);
+      const materialized = tools.tools.get(toolName);
+      tool =
+        materialized ??
+        (tools.resolveTool ? await tools.resolveTool(toolName) : undefined);
       if (tools.resolveTool) {
         if (this.mcpCalls.has(reference.callId)) {
           throw new ManagedToolConflictError(
@@ -1588,7 +1609,7 @@ export class ManagedToolExecutor {
             'Managed Runtime worker is closing.',
           );
         }
-        await this.assertToolSetActive(tools);
+        if (materialized === undefined) await this.assertToolSetActive(tools);
         const racedAfterRevalidate = this.entries.get(reference.callId);
         if (racedAfterRevalidate) {
           if (
@@ -1790,7 +1811,6 @@ export class ManagedToolExecutor {
       }
       const resolvedTools = tools;
       if (pendingLoad.cancelled) {
-        await this.releaseCancelledCapture(capture);
         return this.settleCancelledV3(
           reference,
           toolName,
@@ -1799,6 +1819,7 @@ export class ManagedToolExecutor {
           capture,
           request.measure,
           this.capturePublisher,
+          true,
         );
       }
       // The native Monitor wire shape names its own tool: it needs no Shell
@@ -1852,9 +1873,10 @@ export class ManagedToolExecutor {
           tools.sessionModel,
         );
       }
-      tool = tools.resolveTool
-        ? await tools.resolveTool(toolName)
-        : tools.tools.get(toolName);
+      const materialized = tools.tools.get(toolName);
+      tool =
+        materialized ??
+        (tools.resolveTool ? await tools.resolveTool(toolName) : undefined);
       if (tools.resolveTool) {
         if (this.mcpCalls.has(reference.callId)) {
           throw new ManagedToolConflictError(
@@ -1868,11 +1890,10 @@ export class ManagedToolExecutor {
             'Managed Runtime worker is no longer active.',
           );
         }
-        await this.assertToolSetActive(tools);
+        if (materialized === undefined) await this.assertToolSetActive(tools);
         if (pendingLoad.cancelled) {
           if (this.entries.has(reference.callId))
             return this.executeV3(request);
-          await this.releaseCancelledCapture(capture);
           return this.settleCancelledV3(
             reference,
             toolName,
@@ -1881,6 +1902,7 @@ export class ManagedToolExecutor {
             capture,
             request.measure,
             this.capturePublisher,
+            true,
           );
         }
         this.assertLegacySession(reference.sessionId);
@@ -1954,6 +1976,7 @@ export class ManagedToolExecutor {
             capture,
             request.measure,
             prepared.publisher ?? this.capturePublisher,
+            true,
           );
         }
         const entry: JournalEntry = {
@@ -2019,6 +2042,7 @@ export class ManagedToolExecutor {
     this.registerEntry(reference.callId, entry);
     let executionDurationMs: number | null = null;
     const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
+      if (entry.state !== 'prepared') return v3View(entry);
       if (entry.measure)
         entry.measurements = {
           protocol: 'managed-tool-measurements/1',
@@ -2127,6 +2151,12 @@ export class ManagedToolExecutor {
         },
       });
     }
+    if (entry.state !== 'prepared') {
+      (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+        capture.executionCallId,
+      );
+      return v3View(entry);
+    }
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher!;
     const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
@@ -2146,7 +2176,8 @@ export class ManagedToolExecutor {
     if (
       this.closing ||
       tools.isActive?.() === false ||
-      (tools.revalidate && !(await tools.revalidate()))
+      (tools.revalidate && !(await tools.revalidate())) ||
+      entry.state !== 'prepared'
     ) {
       publisher.discardWorkerRun?.(capture.executionCallId);
       return settle({
@@ -2238,6 +2269,11 @@ export class ManagedToolExecutor {
               },
       });
     }
+    if (entry.state !== 'prepared') {
+      await process.terminate(0).catch(() => undefined);
+      publisher.discardWorkerRun?.(capture.executionCallId);
+      return v3View(entry);
+    }
     sink.setStarted(process.child.pid ?? 0);
     if (paused) applyPause(true);
     this.backgroundRegistry.register({
@@ -2302,6 +2338,7 @@ export class ManagedToolExecutor {
     this.registerEntry(reference.callId, entry);
     let executionDurationMs: number | null = null;
     const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
+      if (entry.state !== 'prepared') return v3View(entry);
       if (entry.measure)
         entry.measurements = {
           protocol: 'managed-tool-measurements/1',
@@ -2411,6 +2448,12 @@ export class ManagedToolExecutor {
         },
       });
     }
+    if (entry.state !== 'prepared') {
+      (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+        capture.executionCallId,
+      );
+      return v3View(entry);
+    }
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher;
     if (!this.monitorWatcher) {
@@ -2424,7 +2467,8 @@ export class ManagedToolExecutor {
     if (
       this.closing ||
       tools.isActive?.() === false ||
-      (tools.revalidate && !(await tools.revalidate()))
+      (tools.revalidate && !(await tools.revalidate())) ||
+      entry.state !== 'prepared'
     ) {
       publisher?.discardWorkerRun?.(capture.executionCallId);
       return settle({
@@ -2545,6 +2589,11 @@ export class ManagedToolExecutor {
                 message: `Monitor watch could not start: ${cause instanceof Error ? cause.message : String(cause)}`,
               },
       });
+    }
+    if (entry.state !== 'prepared') {
+      await watchHandle.terminate().catch(() => undefined);
+      publisher?.discardWorkerRun?.(capture.executionCallId);
+      return v3View(entry);
     }
     const watchProcess = watchHandle.process;
     if (watchProcess === undefined) {
@@ -3106,6 +3155,15 @@ export class ManagedToolExecutor {
     inputJson: string,
     measure?: true,
   ): Promise<ManagedToolResultPayload> {
+    const existing = this.entries.get(reference.callId);
+    if (existing) {
+      if (existing.version !== 2 || existing.measure !== measure) {
+        throw new ManagedToolConflictError(
+          'Managed Runtime protocol conflicts.',
+        );
+      }
+      return join(existing, reference, toolName, inputJson);
+    }
     const entry: JournalEntry = {
       version: 2,
       measure,
@@ -3125,22 +3183,7 @@ export class ManagedToolExecutor {
     return join(entry, reference, toolName, inputJson);
   }
 
-  private async releaseCancelledCapture(
-    capture: LocalShellCaptureRequest['capture'],
-  ): Promise<void> {
-    for (const entry of this.entries.values()) {
-      if (
-        entry.version === 3 &&
-        entry.v3Capture?.executionCallId === capture.executionCallId
-      )
-        return;
-    }
-    const publisher = this.capturePublisher;
-    await publisher?.discardWorkerRun?.(capture.executionCallId);
-    publisher?.releaseExecution?.(capture.executionCallId);
-  }
-
-  private settleCancelledV3(
+  private async settleCancelledV3(
     reference: ManagedToolReference,
     toolName: string,
     input: Record<string, unknown>,
@@ -3148,7 +3191,24 @@ export class ManagedToolExecutor {
     capture: LocalShellCaptureRequest['capture'],
     measure?: true,
     capturePublisher?: ManagedShellCapturePublisher,
-  ): ManagedToolV3View {
+    releaseCapture = false,
+  ): Promise<ManagedToolV3View> {
+    const existing = this.entries.get(reference.callId);
+    if (existing) {
+      if (
+        existing.version !== 3 ||
+        existing.measure !== measure ||
+        !sameReference(existing.reference, reference) ||
+        existing.toolName !== toolName ||
+        !sameCapture(existing.v3Capture, capture)
+      ) {
+        throw new ManagedToolConflictError(
+          'Managed Runtime invocation identity conflicts.',
+        );
+      }
+      if (!existing.capturePublisher?.finish) await existing.promise;
+      return v3View(existing);
+    }
     const entry: JournalEntry = {
       version: 3,
       measure,
@@ -3171,6 +3231,11 @@ export class ManagedToolExecutor {
     entry.promise = Promise.resolve();
     this.transitionEntryState(entry, 'settled');
     entry.lastSequence += 1;
+    if (releaseCapture) {
+      const publisher = capturePublisher ?? this.capturePublisher;
+      await publisher?.discardWorkerRun?.(capture.executionCallId);
+      publisher?.releaseExecution?.(capture.executionCallId);
+    }
     return v3View(entry);
   }
 
