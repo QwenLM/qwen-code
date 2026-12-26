@@ -3319,8 +3319,7 @@ export function createServeApp(
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
           env,
-          inboxHttpModelBaseUrls:
-            user?.originalSettings?.serve?.inboxHttpModelBaseUrls,
+          inboxHttpModelBaseUrls: user?.settings?.serve?.inboxHttpModelBaseUrls,
           restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },

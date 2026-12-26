@@ -546,10 +546,9 @@ for (const width of [390, 1360]) {
       north.label,
     ]);
     expect(
-      await decision.evaluate((el) => {
-        const panel = el.closest('fieldset')!.parentElement!;
-        return panel.scrollWidth - panel.clientWidth;
-      }),
+      await agent
+        .getByTestId('inbox-scheduler-settings-panel')
+        .evaluate((panel) => panel.scrollWidth - panel.clientWidth),
     ).toBeLessThanOrEqual(1);
     await agent.getByLabel('extra').click();
     await expect(

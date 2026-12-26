@@ -8,7 +8,7 @@ The scheduler lists available decision and new session models, not the reasons o
 
 ## Design
 
-Place one collapsed native disclosure below both selectors in `InboxSchedulerSettings`, even for an empty list. Use static text from `inbox-settings-messages.ts` in all six languages. Prefer HTTPS by default, preserving existing loopback exceptions. Non-loopback HTTP requires an exact base URL match in the user-level `serve.inboxHttpModelBaseUrls` list. HTTP exposes credentials and event content in plaintext.
+Place one collapsed native disclosure below both selectors in `InboxSchedulerSettings`, even for an empty list. Use static text from `inbox-settings-messages.ts` in all six languages. Prefer HTTPS by default; only `127.0.0.1` and `[::1]` are exempt, and any other HTTP base URL, including `localhost`, requires an exact match in the user-level `serve.inboxHttpModelBaseUrls` list. HTTP exposes credentials and event content in plaintext.
 
 The backend owns enforcement. Keep `inbox-http:` routes available for decisions but exclude them from new session choices and reject stale session selections. The hint never interpolates endpoints or secrets, changes settings, enables HTTP or extends the SDK.
 

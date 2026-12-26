@@ -56,6 +56,27 @@ it('requires an exact grant and retains secure and loopback routes', () => {
   }
 });
 
+it('keeps the HTTP route ID stable when only the credential envKey changes', () => {
+  const id = (envKey: string) =>
+    inboxRoutes({
+      modelProviders: { gemini: [model(base, envKey)] },
+      env: { FIRST: 'one', SECOND: 'two' },
+      inboxHttpModelBaseUrls: [base],
+    })[0]!.id;
+  expect(id('SECOND')).toBe(id('FIRST'));
+});
+
+it('resolves a shared model default to its only HTTPS route over HTTP routes', () => {
+  const http = inboxRoutes(config())[0]!;
+  const https = inboxRoutes(config('https://models.example'))[0]!;
+  expect(resolveDefaultInboxModelId([http, https], 'gemini-test')).toBe(
+    https.id,
+  );
+  expect(resolveDefaultInboxModelId([http, https], 'gemini:gemini-test')).toBe(
+    https.id,
+  );
+});
+
 it('binds explicit selections to one channel and rejects stale or ambiguous IDs', async () => {
   const live = config();
   live.modelProviders.gemini.push(model(other, 'SECOND'));
@@ -63,7 +84,12 @@ it('binds explicit selections to one channel and rejects stale or ambiguous IDs'
   const routes = inboxRoutes(live);
   expect(routes).toHaveLength(2);
   const selected = routes.find((route) => route.endpoint.startsWith(other))!;
+  const baseRoute = routes.find((route) => route.endpoint.startsWith(base))!;
   expect(selected.id).toMatch(/^inbox-http:/);
+  expect(selected.label).toContain('/other/v1beta');
+  expect(selected.label).not.toContain('/team/v1beta');
+  expect(baseRoute.label).toContain('/team/v1beta');
+  expect(baseRoute.label).not.toContain('/other/v1beta');
   for (const name of [
     selected.id,
     selected.model,
@@ -85,11 +111,12 @@ it('binds explicit selections to one channel and rejects stale or ambiguous IDs'
   await expect(
     completeSupervisor(selected, [{ role: 'user', content: 'test' }], signal),
   ).rejects.toThrow();
-  const mixed = [...routes, ...inboxRoutes(config('https://models.example'))];
-  expect(resolveDefaultInboxModelId(mixed, selected.model)).toBeUndefined();
-  expect(
-    resolveDefaultInboxModelId(mixed, `gemini:${selected.model}`),
-  ).toBeUndefined();
+  const https = inboxRoutes(config('https://models.example'))[0]!;
+  const mixed = [...routes, https];
+  expect(resolveDefaultInboxModelId(mixed, selected.model)).toBe(https.id);
+  expect(resolveDefaultInboxModelId(mixed, `gemini:${selected.model}`)).toBe(
+    https.id,
+  );
   expect(new Set(routes.map((r) => r.label)).size).toBe(2);
   expect(send).not.toHaveBeenCalled();
   live.modelProviders.gemini.reverse();

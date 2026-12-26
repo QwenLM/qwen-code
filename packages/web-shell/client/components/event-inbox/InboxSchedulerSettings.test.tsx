@@ -17,6 +17,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
+import { inboxSettingsMessages } from './inbox-settings-messages';
 
 afterEach(cleanup);
 const view: DaemonInboxAgentSettingsView = {
@@ -129,8 +130,12 @@ describe('InboxSchedulerSettings', () => {
       expect(help?.open).toBe(true);
       expect(help?.textContent).toContain('Prefer HTTPS');
       expect(help?.textContent).toContain(
-        'non-loopback HTTP, the exact base URL must be allowed in the user setting serve.inboxHttpModelBaseUrls',
+        'Only 127.0.0.1 and [::1] are exempt by default',
       );
+      expect(help?.textContent).toContain(
+        'including localhost, must be listed exactly in the user setting serve.inboxHttpModelBaseUrls',
+      );
+      expect(help?.textContent).toContain('127.0.0.1');
       expect(help?.textContent).toContain(
         'credentials and event content in plain text',
       );
@@ -142,6 +147,17 @@ describe('InboxSchedulerSettings', () => {
       expect(onSave).not.toHaveBeenCalled();
     },
   );
+
+  it('names the exempt loopback hosts in every language hint', () => {
+    for (const entries of Object.values(inboxSettingsMessages)) {
+      const hint = entries['eventInbox.schedulerSettings.modelTransport'];
+      expect(hint).toContain('serve.inboxHttpModelBaseUrls');
+      expect(hint).toContain('127.0.0.1');
+      expect(hint).toContain('[::1]');
+      expect(hint).not.toContain('الاسترجاع المحلي');
+      expect(hint).not.toMatch(/https?:\/\//i);
+    }
+  });
 
   it('previews an edited snapshot without saving and submits the same structured policy and knowledge', () => {
     const { onPreview, onSave, onEdit } = setup();

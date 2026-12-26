@@ -1276,6 +1276,7 @@ export function InboxScheduler({
             <div
               ref={settingsPanel}
               className="min-h-0 flex-1 space-y-2 overflow-y-auto"
+              data-testid="inbox-scheduler-settings-panel"
             >
               <InboxSchedulerSettings
                 view={view}

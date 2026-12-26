@@ -220,9 +220,10 @@ export function inboxRoutes({
       );
       if (channels.length !== 1) return [];
       modelId = `${INBOX_HTTP_MODEL_ID_PREFIX}${createHash('sha256')
-        .update(JSON.stringify([protocol, id, channels[0], baseUrl, envKey]))
+        .update(JSON.stringify([protocol, id, channels[0], baseUrl]))
         .digest('base64url')}`;
-      label = `${label} (HTTP · ${channels[0]} · ${url.host} · ${modelId.slice(-8)})`;
+      const endpointPath = url.pathname.replace(/\/+$/, '');
+      label = `${label} (HTTP · ${channels[0]} · ${url.host}${endpointPath} · ${modelId.slice(-8)})`;
     }
     const {
       config: { apiKey },
@@ -253,11 +254,10 @@ export function resolveDefaultInboxModelId(
   const target = fastModel?.trim();
   if (!target) return undefined;
 
+  const eligible = routes.filter((route) => !isInboxHttpModelId(route.id));
   const uniqueDefault = (matches: InboxModelRoute[]) =>
-    matches.length === 1 && !isInboxHttpModelId(matches[0].id)
-      ? matches[0].id
-      : undefined;
-  const exact = routes.filter((route) => route.id === target);
+    matches.length === 1 ? matches[0].id : undefined;
+  const exact = eligible.filter((route) => route.id === target);
   if (exact.length) return uniqueDefault(exact);
 
   const colon = target.indexOf(':');
@@ -266,14 +266,14 @@ export function resolveDefaultInboxModelId(
     const model = target.slice(colon + 1);
     if (isInboxModelProtocol(protocol)) {
       if (!model) return undefined;
-      const prefixed = routes.filter(
+      const prefixed = eligible.filter(
         (route) => route.protocol === protocol && route.model === model,
       );
       return uniqueDefault(prefixed);
     }
   }
 
-  return uniqueDefault(routes.filter((route) => route.model === target));
+  return uniqueDefault(eligible.filter((route) => route.model === target));
 }
 
 export const INBOX_PROMPT_MAX_BYTES = 96 * 1024;

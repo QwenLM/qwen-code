@@ -22,8 +22,11 @@ type BootLayers = {
     serve?: { inboxAgent?: unknown };
   };
   user: {
+    settings?: {
+      serve?: { inboxHttpModelBaseUrls?: string[] };
+    };
     originalSettings?: {
-      serve?: { inboxAgent?: unknown; inboxHttpModelBaseUrls?: string[] };
+      serve?: { inboxAgent?: unknown };
     };
   };
 };
@@ -74,7 +77,7 @@ export function mountDaemonInboxAgent(args: {
         settings,
         routes: inboxRoutes({
           inboxHttpModelBaseUrls:
-            bootLayers.user.originalSettings?.serve?.inboxHttpModelBaseUrls,
+            bootLayers.user.settings?.serve?.inboxHttpModelBaseUrls,
           modelProviders: bootLayers.merged.modelProviders,
           providerProtocol: bootLayers.merged.providerProtocol,
           ...(typeof bootLayers.merged.fastModel === 'string'

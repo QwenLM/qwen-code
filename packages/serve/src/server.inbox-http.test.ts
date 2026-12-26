@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -26,15 +26,16 @@ const http = expect.objectContaining({
 });
 const secure = expect.objectContaining({ id: 'secure(openai)' });
 
-async function startInbox(userServe: Partial<typeof grant>) {
+async function startInbox(
+  userServe: Partial<typeof grant>,
+  openaiProviders = [
+    { id: 'gateway', baseUrl, envKey: 'TEST_KEY' },
+    { id: 'secure', baseUrl: 'https://safe.example/v1', envKey: 'TEST_KEY' },
+  ],
+) {
   const home = process.env['QWEN_HOME']!;
   const workspace = join(home, 'project');
-  const modelProviders = {
-    openai: [
-      { id: 'gateway', baseUrl, envKey: 'TEST_KEY' },
-      { id: 'secure', baseUrl: 'https://safe.example/v1', envKey: 'TEST_KEY' },
-    ],
-  };
+  const modelProviders = { openai: openaiProviders };
   await mkdir(join(workspace, '.qwen'), { recursive: true });
   await writeFile(
     join(workspace, '.qwen/settings.json'),
@@ -82,6 +83,65 @@ async function startInbox(userServe: Partial<typeof grant>) {
 it('seeds the Inbox boot snapshot with HTTP routes granted by the user', async () => {
   const { initial } = await startInbox(grant);
   expect(initial).toEqual([http, secure]);
+});
+
+it('clears a revoked HTTP decision model on settings and status reads', async () => {
+  const { app, headers, discover } = await startInbox(grant);
+  const httpModel = (await discover()).find(({ id }) =>
+    id.startsWith('inbox-http:'),
+  )!;
+  const before = await request(app)
+    .get('/daemon/inbox/agent/settings')
+    .set(headers)
+    .expect(200);
+  const saved = await request(app)
+    .patch('/daemon/inbox/agent/settings')
+    .set(headers)
+    .send({
+      revision: before.body.revision,
+      settings: { ...before.body.settings, modelServiceId: httpModel.id },
+    })
+    .expect(200);
+  expect(saved.body.settings.modelServiceId).toBe(httpModel.id);
+
+  const file = join(process.env['QWEN_HOME']!, 'settings.json');
+  const stored = JSON.parse(await readFile(file, 'utf8'));
+  delete stored.serve.inboxHttpModelBaseUrls;
+  await writeFile(file, JSON.stringify(stored));
+  expect(await discover()).toEqual([secure]);
+
+  const read = await request(app)
+    .get('/daemon/inbox/agent/settings')
+    .set(headers)
+    .expect(200);
+  expect(read.body.settings.modelServiceId).toBeUndefined();
+  const cleared = await request(app)
+    .patch('/daemon/inbox/agent/settings')
+    .set(headers)
+    .send({ revision: read.body.revision, settings: read.body.settings })
+    .expect(200);
+  expect(cleared.body.settings).not.toHaveProperty('modelServiceId');
+  await request(app).get('/daemon/inbox/agent/status').set(headers).expect(200);
+});
+
+it('resolves ${VAR} grants with the same env expansion as provider base URLs', async () => {
+  const previous = process.env['LAN_GW'];
+  process.env['LAN_GW'] = 'http://192.168.1.9:8080';
+  onTestFinished(() => {
+    if (previous === undefined) delete process.env['LAN_GW'];
+    else process.env['LAN_GW'] = previous;
+  });
+  const { initial } = await startInbox(
+    { inboxHttpModelBaseUrls: ['${LAN_GW}/v1'] },
+    [
+      { id: 'gateway', baseUrl: '${LAN_GW}/v1', envKey: 'TEST_KEY' },
+      { id: 'secure', baseUrl: 'https://safe.example/v1', envKey: 'TEST_KEY' },
+    ],
+  );
+  expect(initial.map(({ id }) => id)).toEqual([
+    expect.stringMatching(/^inbox-http:/),
+    'secure(openai)',
+  ]);
 });
 
 it('ignores workspace grants at boot, tracks live user grants and skips HTTP defaults', async () => {
