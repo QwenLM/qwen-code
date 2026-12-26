@@ -537,8 +537,8 @@ async function runRipgrepFileWalk(
       return;
     }
 
-    // Consume raw bytes: a lossy string decode would turn a non-UTF-8 filename
-    // into a U+FFFD path that does not exist on disk, which the JS walk omits.
+    // Consume raw bytes with a strict decoder: undecodable entries are skipped
+    // rather than conflated with a legitimate U+FFFD filename or fabricated.
     const consumePending = (flushRemainder: boolean) => {
       let start = 0;
       for (;;) {
@@ -566,8 +566,8 @@ async function runRipgrepFileWalk(
       try {
         raw = pathDecoder.decode(slice);
       } catch {
-        // Skip undecodable paths per entry instead of aborting the whole walk;
-        // the JS globStream fallback omits them too (lossy U+FFFD fails lstat).
+        // Skip undecodable entries instead of aborting the whole walk; a
+        // legitimate same-named U+FFFD path (if present) is kept and counted once.
         return true;
       }
       processRawPath(raw);

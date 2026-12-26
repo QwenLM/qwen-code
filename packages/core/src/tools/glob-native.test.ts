@@ -726,6 +726,30 @@ describe('searchGlobDirectoryNative', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
+    'counts a legitimate U+FFFD name once when an undecodable name collides with it under lossy decoding',
+    async () => {
+      const replacement = await put(repoDir, '\uFFFD.ts');
+      await fs.writeFile(
+        Buffer.concat([
+          Buffer.from(`${repoDir}${path.sep}`),
+          Buffer.from([0xff]),
+          Buffer.from('.ts'),
+        ]),
+        'x',
+      );
+
+      const native = await searchGlobDirectoryNative(
+        makeSearch({ pattern: '*.ts', entryLimit: 1 }),
+        new FileDiscoveryService(repoDir),
+        new AbortController().signal,
+      );
+      expect(native).not.toBeNull();
+      expect(native!.hitLimit).toBe(false);
+      expect(sortedPaths(native!.entries)).toEqual([replacement]);
+    },
+  );
+
   // `--max-depth` is a walk-bound optimization: Minimatch decides correctness,
   // so removing it changes no result set. Pin the argv that carries it.
   it('bounds the ripgrep walk for fixed-depth patterns and leaves globstars unbounded', async () => {
