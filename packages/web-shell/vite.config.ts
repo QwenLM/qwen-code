@@ -572,7 +572,10 @@ export default defineConfig(({ command }) => ({
     },
   },
   define: {
-    __WEB_SHELL_VERSION__: JSON.stringify(pkg.version),
+    // The single-file executable has a version of its own.
+    __WEB_SHELL_VERSION__: JSON.stringify(
+      process.env['QWEN_WEB_SHELL_VERSION'] || pkg.version,
+    ),
   },
   server: {
     cors: false,

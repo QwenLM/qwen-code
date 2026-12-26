@@ -11,6 +11,7 @@ import { MANAGED_TASK_MESSAGES_AR } from './components/managed/managed-task-mess
 import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_AR } from './utils/reply-quote-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_AR } from './components/composer/composer-compression-strip-messages.js';
@@ -51,6 +52,7 @@ import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_AR } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_AR } from './components/tasks/task-observability-messages.js';
 import { GOAL_STAGES_MESSAGES_AR } from './components/workflow/goal-stages-messages.js';
@@ -72,6 +74,7 @@ export const AR: Messages = {
   ...MCP_APP_MESSAGES_AR,
   ...MESSAGE_DELETION_MESSAGES_AR,
   ...TURN_BOOKMARKS_MESSAGES_AR,
+  ...REPLY_QUOTE_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_AR,
@@ -112,6 +115,7 @@ export const AR: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
   ...GOAL_STAGES_MESSAGES_AR,

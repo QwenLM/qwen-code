@@ -31,6 +31,7 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
 import type { ManagedStatusProvider } from './status/managed-status-types';
 export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
@@ -173,6 +174,74 @@ export type ManagedDiagnosticTurnTimingsQuery = ManagedAgentRequestOptions & {
 export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
   'Managed diagnostics identity mismatch';
 
+export interface ManagedModelTelemetryAttempt {
+  readonly v: 1;
+  readonly executionId: string;
+  readonly sessionId: string;
+  readonly promptId?: string;
+  readonly source: 'main' | 'compression' | 'hook' | 'subagent' | 'other';
+  readonly subagentName?: string;
+  readonly model: string;
+  readonly modelKey?: string;
+  readonly startedAt: number;
+  readonly at: number;
+  readonly durationMs: number;
+  readonly ttftMs?: number;
+  readonly generationMs?: number;
+  readonly firstVisibleOffsetMs?: number;
+  readonly timingExcluded?: boolean;
+  readonly outcome: 'success' | 'error' | 'cancelled' | 'interrupted';
+  readonly attempt?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly candidatesTokens?: number;
+  readonly cachedTokens?: number;
+  readonly thoughtsTokens?: number;
+  readonly errorStatusCode?: number;
+  readonly errorType?: string;
+  readonly failureReason?: string;
+}
+
+export function isInternalTelemetryPromptId(promptId: unknown): boolean {
+  return typeof promptId === 'string' && isInternalPromptId(promptId);
+}
+
+export interface ManagedSessionModelTelemetry {
+  readonly schemaVersion: 1;
+  readonly sessionId: string;
+  readonly recordCount: number;
+  readonly truncated: boolean;
+  readonly attempts: readonly ManagedModelTelemetryAttempt[];
+  readonly timingSamplesByModel: Readonly<
+    Record<
+      string,
+      ReadonlyArray<{
+        readonly at: number;
+        readonly ttftMs: number;
+        readonly generationMs: number;
+        readonly outputTokens: number;
+        readonly source?: string;
+      }>
+    >
+  >;
+  readonly timingSamplesTruncated: boolean;
+  readonly failuresByModel: Readonly<
+    Record<
+      string,
+      {
+        readonly byKind: Readonly<Record<string, number>>;
+        readonly recent: ReadonlyArray<{
+          readonly executionId?: string;
+          readonly at: number;
+          readonly kind: string;
+          readonly source?: string;
+        }>;
+      }
+    >
+  >;
+  readonly usageHistory: import('../artifacts/tokenUsageTotals').SessionUsageHistory;
+}
+
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
@@ -211,6 +280,10 @@ export interface ManagedDiagnosticsProvider {
     sessionId: string,
     options: ManagedAgentRequestOptions,
   ): Promise<ManagedTurnTimelineSnapshot>;
+  getModelTelemetry?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedSessionModelTelemetry | undefined>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
 export type ManagedExternalReattachResult =
@@ -309,6 +382,8 @@ export interface ManagedAgentSessionSummary {
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
+  pendingApproval?: boolean;
+  pendingQuestion?: boolean;
   approvalMode?: ManagedApprovalMode;
   initialApprovalMode?: ManagedApprovalMode;
   approvalRevision?: number;

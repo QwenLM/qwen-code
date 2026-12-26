@@ -959,8 +959,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // fence scanner is guarded out of the transcript entry: the exported document
 // renders with renderMode="document", where charts are disabled and neither
 // collapse nor chat-noise filtering runs, so the scanner could never fire.
-// Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_185;
+// Reply selection quote chips decode leading quote blocks in the read-only
+// transcript and render compact static chips; interactive composer copy stays
+// transcript-stubbed (empty locale stub) and third-party input bytes are
+// unchanged. After merging main b77f828df193 with the quote review fixes
+// (split-segment locate, full-length suffix scoring, disabled composer restore,
+// managed preview stripping, queued attachment preservation, dictation quote
+// revisions, command/history/persistence guards), the merged tree measures
+// 2,194,551 injected JS bytes (component CSS 2,057,311), about +12 KB over the
+// 2,182,267 shared-tree baseline. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_551;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

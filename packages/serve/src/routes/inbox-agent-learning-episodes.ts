@@ -102,7 +102,13 @@ export function registerInboxAgentLearningEpisodeRoutes(
       ) {
         throw new InboxEpisodeError(403, 'Workspace not authorized');
       }
-      return deps.store.list(parsed.data);
+      const page = deps.store.list(parsed.data);
+      // The SDK validates the public episode shape strictly.
+      for (const episode of page.items) {
+        delete episode.hasHumanDecision;
+        delete episode.verifiedDeveloperRedirect;
+      }
+      return page;
     }),
   );
 

@@ -1836,7 +1836,9 @@ describe('serve rate limit env parsing', () => {
 
     const handler = serveCommand.handler;
     if (!handler) throw new Error('serve handler missing');
-    const argv = buildParser().parseSync('--managed --managed-only --port 0');
+    const argv = buildParser().parseSync(
+      '--managed --managed-only --port 0 --workspace /repo/a --workspace=/repo/b',
+    );
     await expect(
       handler(argv as Parameters<typeof handler>[0]),
     ).rejects.toThrow('process.exit(1) called');
@@ -1846,6 +1848,7 @@ describe('serve rate limit env parsing', () => {
       expect.objectContaining({
         port: 0,
         managedOnly: true,
+        workspace: ['/repo/a', '/repo/b'],
       }),
       expect.objectContaining({
         updateRestartArgv: process.argv.slice(2),

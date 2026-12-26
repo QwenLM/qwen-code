@@ -84,7 +84,7 @@
 - **根级单层模式（`*.json`）：** 相比进程内 JS 多出约 7 ms 的子进程启动固定开销（约 11.6 ms vs 约 4.7 ms），但绝对耗时很低且主线程阻塞更小（1.4 ms vs 2.5 ms）。
 - **忽略文件中的否定字符类（已声明分歧）：** 对 `[!a]x.ts`、`[^a]x.ts` 这类 `.gitignore` 规则，`rg` 与 `git` 按否定字符类解释，而 `GitIgnoreParser` 使用的 `ignore@7` 把 `[!a]` 读成包含 `!` 和 `a` 的字符类，语义正好相反。原生路径跟随 git——配 `[!a]x.ts` 时保留 `ax.ts`、丢弃 `bx.ts`/`cx.ts`，JS 参考实现则相反。对齐 `GitIgnoreParser` 会改变全仓既有行为，超出本次范围；已用测试把原生臂钉在 git 语义上并记录 JS 侧差异。本仓库已跟踪的忽略文件中没有使用否定字符类。
 - **命中上限时的子集一致性：** 当匹配数超过 `MAX_GLOB_COLLECTED_ENTRIES` 时，两臂返回的子集都不确定（`rg` 并行 worker；JS 遍历本身也不稳定）。一致性契约覆盖收集条数、`hitLimit` 标志与截断提示，不覆盖跨臂或跨轮的相同子集。
-- **非 UTF-8 路径触发整查询回退：** 遍历到的目录树中任意位置出现非合法 UTF-8 字节文件名时，原生路径返回 `null` 并使整个查询回退至 JS 实现，即使该文件不匹配当前模式（例如 `*.ts` 查询遇到一个非法字节的 `.md`）。该策略在含不可解码路径的目录上优先保证正确性。
+- **非 UTF-8 路径按条目跳过：** 遍历中遇到非合法 UTF-8 字节文件名时，严格 `TextDecoder('utf-8', { fatal: true })` 解码失败并仅跳过该条目，而不再中止整次 ripgrep 遍历回退至 JS。无法解码的条目被跳过，合法的同名 `U+FFFD` 路径（若存在）则保留且只计一次；这样可避免大目录树中单个遗留非法字节文件名把整次查询踢回单线程 JS 遍历。**与 JS `globStream` 的已声明分歧：** 当同一目录同时存在字面量 `U+FFFD.ts` 与原始字节 `FF 2E 74 73`（`\xff.ts`）的不可解码文件名时，JS 有损解码会把两者映射到同一合法磁盘路径，因而可能返回重复条目（且在 `entryLimit=1` 时置 `hitLimit=true`）；原生路径则跳过不可解码条目，合法匹配只保留且计一次，并用 `entryLimit=1` 回归用例钉住这对文件名。
 
 ## 验证计划与验收标准
 
@@ -166,7 +166,7 @@
 
 第二轮对抗扫描（17 个新格）发现一处真实分歧：当文件名字节不是合法 UTF-8 时，原生臂报出被 U+FFFD 污染、磁盘上并不存在的路径，而 JS 遍历会省略该条目。
 
-**修复。** 遍历改为消费原始字节、按 NUL 分隔切分，并用 `new TextDecoder('utf-8', { fatal: true })` 逐条解码。解码失败即判定本次遍历不可用并返回 `null`，由调用方对整个查询回退到 JS 实现。`fatal` 使「文件名本身合法地包含 U+FFFD」与「非法字节序列」可区分，两种形态各有回归用例。初版在 close 处理里写了两处 `invalidUtf8` 判断，第一处是冗余的（第二处已同时覆盖流式与末尾 flush 两条路径），故删除——现在禁用仅存的那条守卫的变异会被击杀。
+**修复。** 遍历改为消费原始字节、按 NUL 分隔切分，并用 `new TextDecoder('utf-8', { fatal: true })` 逐条解码。解码失败即判定本次遍历不可用并返回 `null`，由调用方对整个查询回退到 JS 实现。`fatal` 使「文件名本身合法地包含 U+FFFD」与「非法字节序列」可区分，两种形态各有回归用例。初版在 close 处理里写了两处 `invalidUtf8` 判断，第一处是冗余的（第二处已同时覆盖流式与末尾 flush 两条路径），故删除——现在禁用仅存的那条守卫的变异会被击杀。（后续修订：整查询回退已收窄为按条目跳过，见上方「约束与风险」。）
 
 **修复后的验证。** core 7 个文件 199/199；此前五条守卫变异与非法参数正对照仍全部击杀（基线 121/121）；两条新的 UTF-8 变异均由其具名用例击杀；17 个对抗格全部一致（返回 `null` 计为一致，因为调用方随后交付 JS 结果；命中收集上限时只有条数与 `hitLimit` 属于契约）。
 
@@ -187,7 +187,7 @@
 4. **清理不可达的可选调用守卫（P3）：** 直接调用 `fileService.getProjectRoot()` 与 `fileService.getQwenIgnoreFilePaths()`，删除不可达的 `?.()` / `??` 兜底及未使用的 `getQwenIgnoreFileNames` 导入。
 5. **前向兼容 `glob 14.0.9+` 前导转义（P3）：** 将 `prepareNativeGlobPattern` 的前导反斜杠拒绝收窄为 `win32` 非转义根路径（`/^\\(?:$|[^#*?!()[\]{}@+])/`），全平台放行 `\#note\[1\].txt` 等前导元字符转义，同时在 `win32` 上继续拒绝 UNC 与驱动器相对根路径（`\\server\share\*.ts`、`\Windows\*.ini`、`\`）。
 6. **钉住 `glob-search.ts` 早停销毁 `error` 监听器（P3，闭合 verify F2-R）：** 在 `glob.test.ts` 新增基于 `EventEmitter` 的桩流回归测试，在 `destroy()` 时触发 `ERR_STREAM_DESTROYED`。
-7. **明确非 UTF-8 整查询回退范围（verify I1）：** 在「约束与风险」及 PR 正文中写明，遍历目录树任意位置遇到非合法 UTF-8 路径均会触发整查询回退至 JS（即便该文件不匹配当前模式）。
+7. **明确非 UTF-8 整查询回退范围（verify I1）：** 在「约束与风险」及 PR 正文中写明，遍历目录树任意位置遇到非合法 UTF-8 路径均会触发整查询回退至 JS（即便该文件不匹配当前模式）。（后续修订：整查询回退已收窄为按条目跳过，见上方「约束与风险」。）
 
 **合并树验证：** core 8 个套件 **298/298**（`glob.test.ts` 79、`glob-native.test.ts` 46、`glob-search-worker.test.ts` 7、`glob-dependency-security.test.ts` 3、`ripGrep.test.ts` 95、`fileDiscoveryService.test.ts` 15、`ripgrepUtils.test.ts` 49、`ripgrepUtils.real.test.ts` 4）；6/6 新变异见证全部击杀（含 `RIPGREP_CONFIG_PATH=""`、`WINDOWS_ROOT_BACKSLASH_RE` 正反双向、`withSingleRipgrepThread`、`glob-search.ts` 销毁 `error` 监听器，以及有损解码被 Linux 磁盘用例与 APFS 安全子进程用例同时击杀）；第 6 轮 32/32 对抗检查全过；`packages/cli` `managed-context-worker.test.ts` **816 passed / 1 skipped**；全量 `npm run build`、`npm run bundle`、`npm run typecheck`、`oxlint`、`eslint`、`prettier` 全部干净。
 

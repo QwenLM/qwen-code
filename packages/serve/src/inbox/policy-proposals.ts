@@ -26,7 +26,6 @@ import {
 } from './agent-settings.js';
 import {
   InboxEpisodeError,
-  MAX_INBOX_EPISODE_PAGE_LIMIT,
   inboxEpisodeHumanActionSchema,
   type InboxEpisode,
   type InboxEpisodeHumanAction,
@@ -100,13 +99,13 @@ export {
   type InboxProposalKind,
 } from './policy-proposal-rules.js';
 import {
+  collapseInboxOutcomeEpisodes,
   MAX_INBOX_REPLAY_SAMPLES,
   replayInboxPolicies,
   type InboxReplayReport,
 } from './policy-replay.js';
 const DAY_MS = 86_400_000;
 const MAX_PROPOSAL_FILE_BYTES = 16 * 1024 * 1024;
-const MAX_EPISODE_PAGES = 200;
 const CORRECTION_ACTIONS = new Set<InboxEpisodeHumanAction>([
   'reject',
   'redirect',
@@ -393,7 +392,8 @@ function collectWorkspaceCandidates(
   narrowedHistory: readonly NarrowedPolicyHistoryEntry[] = [],
   lockedTightenIds: ReadonlySet<string> = new Set(),
 ) {
-  const groups = groupEpisodes(episodes);
+  const learningEpisodes = collapseInboxOutcomeEpisodes(episodes);
+  const groups = groupEpisodes(learningEpisodes);
   const enabledPolicies = settings.policies
     .filter((p) => p.enabled && p.workspaceIds.includes(ws))
     .sort((a, b) => cmp(a.id, b.id));
@@ -430,6 +430,22 @@ function collectWorkspaceCandidates(
         );
       let emitted = false;
       if (corrections.length >= MIN_CORRECTION_SUPPORT) {
+        const countContradictions = (
+          votes: readonly InboxEpisode[],
+          policyId?: string,
+        ) => {
+          const hasPrRedirect =
+            g.eventKind === 'pr_attention' &&
+            votes.some((ep) => ep.humanAction === 'redirect');
+          return g.episodes.filter(
+            (ep) =>
+              (!policyId || ep.policyIds.includes(policyId)) &&
+              (ep.humanAction === 'accept' ||
+                ep.humanAction === 'manual_archive' ||
+                (hasPrRedirect &&
+                  (ep.humanAction === 'defer' || ep.humanAction === 'cancel'))),
+          ).length;
+        };
         for (const pol of enabledPolicies) {
           if (
             !pol.eventKinds.includes(g.eventKind) ||
@@ -445,21 +461,15 @@ function collectWorkspaceCandidates(
               correctionRelevantToPolicy(ep, pol),
           );
           if (polCorr.length < MIN_CORRECTION_SUPPORT) continue;
-          const pos = g.episodes.filter(
-            (ep) =>
-              ep.policyIds.includes(pol.id) &&
-              (ep.humanAction === 'accept' ||
-                ep.humanAction === 'manual_archive'),
-          ).length;
           const tightenDraft = buildTightenCandidate(
             g,
             pol,
             polCorr,
-            pos,
+            countContradictions(polCorr, pol.id),
             settings,
             plannedSettings,
             isWorkspaceVisible,
-            episodes,
+            learningEpisodes,
           );
           const pushed = push(tightenDraft);
           if (
@@ -485,16 +495,11 @@ function collectWorkspaceCandidates(
               ),
           );
           if (fallbackCorrections.length >= MIN_CORRECTION_SUPPORT) {
-            const pos = g.episodes.filter(
-              (ep) =>
-                ep.humanAction === 'accept' ||
-                ep.humanAction === 'manual_archive',
-            ).length;
             push(
               buildExperienceCandidate(
                 g,
                 fallbackCorrections,
-                pos,
+                countContradictions(fallbackCorrections),
                 `Detected ${fallbackCorrections.length} repeated operator corrections for ${g.eventKind} without a specific enabled policy; proposing workspace experience guidance.`,
               ),
             );
@@ -510,7 +515,7 @@ function collectWorkspaceCandidates(
         passExistingIds,
         plannedSettings,
         narrowedHistory,
-        episodes,
+        learningEpisodes,
         tightenLocked,
         excludedFps,
       );
@@ -571,7 +576,7 @@ function collectWorkspaceCandidates(
           draft.draftPolicy,
           target,
           undefined,
-          episodes,
+          learningEpisodes,
           { evidenceEpisodeIds: draft.evidenceEpisodeIds },
         )
       ) {
@@ -706,8 +711,28 @@ export function createInboxPolicyProposalService(
     replacements = new Map<string, CandidateDraft[]>(),
   ) {
     if (!episodes.length) return undefined;
-    const original = new Set(proposal.evidenceEpisodeIds);
-    if (episodes.some((ep) => original.has(ep.id))) return proposal;
+    if (proposal.kind === 'experience_candidate') {
+      if (!proposal.draftExperience) return undefined;
+      const ids = new Set(
+        experienceEvidenceIds(
+          proposal.draftExperience,
+          proposal.evidenceEpisodeIds,
+        ),
+      );
+      const support = episodes.filter((ep) => ids.has(ep.id));
+      if (!ids.size || support.length !== ids.size) return undefined;
+      // New feedback can invalidate a preference even if every original vote remains.
+      if (
+        !support.some(
+          (ep) =>
+            ep.eventKind === 'pr_attention' && ep.humanAction === 'redirect',
+        )
+      )
+        return proposal;
+    } else {
+      const original = new Set(proposal.evidenceEpisodeIds);
+      if (episodes.some((ep) => original.has(ep.id))) return proposal;
+    }
     const { workspaceId, draftPolicy } = proposal;
     const fingerprint = proposalFingerprint(proposal);
     let signalOnly = false;
@@ -766,14 +791,7 @@ export function createInboxPolicyProposalService(
     const cfg = view.settings;
     if (!cfg.workspaceIds.includes(p.workspaceId)) return false;
     if (p.kind === 'experience_candidate') {
-      if (!p.draftExperience) return false;
-      if (!episodes) return true;
-      const ids = experienceEvidenceIds(
-        p.draftExperience,
-        p.evidenceEpisodeIds,
-      );
-      const live = new Set(episodes.map((episode) => episode.id));
-      return ids.length > 0 && ids.every((id) => live.has(id));
+      return !episodes || !!policyEvidence(p, cfg, episodes, replacements);
     }
     if (!p.draftPolicy) return false;
     let targetPolicy: InboxAgentPolicy | undefined;
@@ -908,24 +926,11 @@ export function createInboxPolicyProposalService(
     }
   }
   function loadEpisodes(workspaceId: string): InboxEpisode[] {
-    const episodes: InboxEpisode[] = [];
-    let cursor: string | undefined;
-    for (let i = 0; i < MAX_EPISODE_PAGES; i++) {
-      let page: ReturnType<Pick<InboxEpisodeStore, 'list'>['list']>;
-      try {
-        page = deps.episodeStore.list({
-          workspaceId,
-          limit: MAX_INBOX_EPISODE_PAGE_LIMIT,
-          ...(cursor !== undefined ? { cursor } : {}),
-        });
-      } catch (error) {
-        mapDependencyError(error);
-      }
-      episodes.push(...page.items);
-      if (!page.nextCursor) break;
-      cursor = page.nextCursor;
+    try {
+      return deps.episodeStore.list({ workspaceId, limit: 'all' }).items;
+    } catch (error) {
+      mapDependencyError(error);
     }
-    return episodes;
   }
   async function resolveRationale(
     draft: CandidateDraft,
@@ -954,6 +959,7 @@ export function createInboxPolicyProposalService(
     }
   }
   return {
+    hasEntries: () => rows.size > 0,
     policyEvidence,
     reconcile: () => reconcileWithView(readSettings(true)).counts,
     list(filter: unknown = {}, mode?: 'preview'): InboxProposalListResult {
@@ -1519,16 +1525,16 @@ export function createInboxPolicyProposalService(
           de,
           existing.evidenceEpisodeIds,
         );
-        const liveEpisodeIds = new Set(
-          loadEpisodes(existing.workspaceId).map((episode) => episode.id),
-        );
-        if (
-          evidenceIds.length === 0 ||
-          evidenceIds.some((id) => !liveEpisodeIds.has(id))
-        ) {
+        const liveEpisodes = loadEpisodes(existing.workspaceId);
+        if (!policyEvidence(existing, cfg, liveEpisodes)) {
+          saveProposal({
+            ...rest,
+            status: 'superseded',
+            updatedAt: Math.max(existing.updatedAt, nowMs),
+          });
           throw new InboxProposalError(
             409,
-            'Proposal evidence is no longer available',
+            'Proposal evidence no longer supports this experience',
           );
         }
         const target = resolveExperienceProposalTarget(
@@ -1548,6 +1554,9 @@ export function createInboxPolicyProposalService(
           };
         }
         const contentEntry = target.action === 'update' ? target.entry : null;
+        const liveEpisodeIds = new Set(
+          liveEpisodes.map((episode) => episode.id),
+        );
         if (
           contentEntry &&
           contentEntry.evidenceEpisodeIds.some(

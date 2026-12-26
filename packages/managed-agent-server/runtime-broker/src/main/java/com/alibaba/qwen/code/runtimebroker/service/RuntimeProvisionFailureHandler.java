@@ -68,24 +68,40 @@ final class RuntimeProvisionFailureHandler {
                     ? new CompletionException(brokerFailure)
                     : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
         }
-        if (current != null) {
-            if (localCapacityRefused && retainLocalCapacityRetry(original, current)) {
+        RuntimeBindingRecord claim = current != null || !localCapacityRefused
+                ? current : claimForRetainedRetry(original, cause);
+        if (claim != null) {
+            if (localCapacityRefused && retainLocalCapacityRetry(original, claim)) {
                 return new CompletionException(cause);
             }
-            if (current.getRequest().isManagedContext() || !retryable) {
+            if (claim.getRequest().isManagedContext() || !retryable) {
                 // A retry cannot succeed once the binding is blocked, so say so.
-                if (blockRecovery.test(current, cause) && retryable) {
+                if (blockRecovery.test(claim, cause) && retryable) {
                     return conflict("runtime_broker_recovery_blocked",
                             "Managed Runtime recovery is blocked.", cause);
                 }
-            } else if (current.getResourceHandle() == null
+            } else if (claim.getResourceHandle() == null
                     // External ensureResource commits nothing before returning the handle.
-                    && !ExternalRuntimeKinds.isExternal(current.getRequest().getProvisionerKind())) {
-                blockRecovery.test(current, cause);
+                    && !ExternalRuntimeKinds.isExternal(claim.getRequest().getProvisionerKind())) {
+                blockRecovery.test(claim, cause);
             }
         }
         return cause instanceof RuntimeBrokerException ? new CompletionException(cause)
                 : unavailable("runtime_provision_failed", "Runtime provisioning failed", cause);
+    }
+
+    private RuntimeBindingRecord claimForRetainedRetry(RuntimeBindingRecord original, Throwable cause) {
+        try {
+            RuntimeBindingRecord latest = bindingRepository.findById(original.getBindingId());
+            return latest != null
+                    && original.getOperationOwner() != null
+                    && original.getOperationOwner().equals(latest.getOperationOwner())
+                    && original.getOperationGeneration() == latest.getOperationGeneration()
+                    ? latest : null;
+        } catch (RuntimeException failure) {
+            cause.addSuppressed(failure);
+            return null;
+        }
     }
 
     private boolean retainLocalCapacityRetry(RuntimeBindingRecord original, RuntimeBindingRecord current) {
@@ -95,7 +111,12 @@ final class RuntimeProvisionFailureHandler {
         }
         RuntimeResourceHandle placeholder = new RuntimeResourceHandle("local-process", 1,
                 Map.of("provider", "local-process"));
-        if (original.getResourceHandle() != null || current.getState() != RuntimeBindingRecord.State.PROVISIONING
+        if (!original.getBindingId().equals(current.getBindingId())
+                || original.getOperationOwner() == null
+                || !original.getOperationOwner().equals(current.getOperationOwner())
+                || original.getOperationGeneration() != current.getOperationGeneration()
+                || original.getResourceHandle() != null
+                || current.getState() != RuntimeBindingRecord.State.PROVISIONING
                 || current.getLease() != null || current.getAttestationGeneration() != 0) {
             return false;
         }

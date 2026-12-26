@@ -28,7 +28,7 @@ export interface ManagedGitHubPrsWorkspace {
 }
 
 export interface ManagedSessionPrActions {
-  onBindPr?: () => void;
+  onBindPr?: (trigger?: HTMLButtonElement | null) => void;
   onRefreshPrs?: () => void;
 }
 
@@ -63,6 +63,7 @@ export function useManagedGitHubPrs({
     null,
   );
   const [bindPrError, setBindPrError] = useState<string | undefined>();
+  const bindPrTriggerRef = useRef<HTMLButtonElement | null>(null);
   const requestToken = useRef(0);
   useEffect(() => {
     requestToken.current += 1;
@@ -192,7 +193,8 @@ export function useManagedGitHubPrs({
     (session: ManagedAgentSessionSummary): ManagedSessionPrActions => {
       if (!interactive || !provider.githubPrs) return {};
       return {
-        onBindPr: () => {
+        onBindPr: (trigger = null) => {
+          bindPrTriggerRef.current = trigger;
           requestToken.current += 1;
           setBindPrError(undefined);
           setBindPrBusy(false);
@@ -220,6 +222,7 @@ export function useManagedGitHubPrs({
     clientId,
     interactive,
     githubPrsWorkspace,
+    bindPrTriggerRef,
     bindPrTarget,
     bindPrBusy,
     unbindingPrNumber,
