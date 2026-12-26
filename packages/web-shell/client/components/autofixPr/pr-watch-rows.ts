@@ -112,11 +112,15 @@ export function buildPrWatchRows({
       if (seen.has(identity)) continue;
       seen.add(identity);
       const owners = allTasks.filter(({ task, key: taskKey }) => {
-        if (
-          taskKey !== key &&
-          (!list.root || lists.get(taskKey)?.root !== list.root)
-        )
-          return false;
+        if (taskKey !== key && list.root) {
+          const taskList = lists.get(taskKey);
+          // A sibling whose listing failed on its first load has no root to
+          // compare; its task bound to this watch's session still proves
+          // ownership, while a known different clone is excluded.
+          const rootUnknown = taskList === undefined;
+          const sameClone = taskList?.root === list.root;
+          if (!rootUnknown && !sameClone) return false;
+        }
         const match = watchOfTask(task.prompt, [watch]);
         return (
           match !== null && !match.stale && task.sessionId === watch.session

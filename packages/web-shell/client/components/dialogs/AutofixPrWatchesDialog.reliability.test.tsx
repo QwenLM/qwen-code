@@ -67,7 +67,7 @@ function makeWorkspace(
   cwd: string,
   primary = false,
 ): DaemonWorkspaceCapability {
-  return { id, cwd, primary, trusted: true, kind: 'ordinary' };
+  return { id, cwd, primary, trusted: true };
 }
 
 function makeWatch(
@@ -79,8 +79,10 @@ function makeWatch(
     host: 'github.com',
     url: 'https://github.com/o/r/pull/12',
     session: 'sess-1',
-    worktree: null,
+    headRefName: 'feat/test',
     headSha: 'a'.repeat(40),
+    preparedAt: null,
+    worktreeExists: true,
     stopped: null,
     ended: null,
     watch: {
@@ -105,7 +107,6 @@ function makeFleet(
 ): AutofixPrFleetContextValue {
   return {
     snapshot: {
-      v: 1,
       paused: false,
       running: 0,
       queued: 0,
@@ -132,7 +133,9 @@ function makeFleet(
     reloadFleet: vi.fn().mockResolvedValue(undefined),
     pauseFleet: vi.fn().mockResolvedValue(undefined),
     resumeFleet: vi.fn().mockResolvedValue(undefined),
-    startSingleWatch: vi.fn().mockResolvedValue({ ok: true }),
+    startWatchNonPreemptive: vi
+      .fn()
+      .mockResolvedValue({ ok: true, transport: 'rest' }),
     startBatchWatch: vi.fn().mockResolvedValue({
       total: 0,
       started: 0,
@@ -140,7 +143,7 @@ function makeFleet(
       failed: [],
       results: [],
     }),
-    triggerAudit: vi.fn().mockResolvedValue({ ok: true }),
+    triggerAudit: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -151,13 +154,10 @@ function makeCtx(
   cwdByKey?: ReadonlyMap<string, string>,
 ): AutofixPrContextValue {
   return {
-    available: true,
     lists,
     watchIndex: indexAutofixPrWatches(lists, cwdByKey),
     loaded: true,
     error: null,
-    failedWorkspaceKeys: new Set(),
-    workspaceErrors: new Map(),
     refreshing: false,
     lastSyncedAt: Date.now(),
     reload: vi.fn().mockResolvedValue(undefined),
@@ -165,6 +165,9 @@ function makeCtx(
     canStartInWorkspace: () => true,
     locallyStartedPrKeys: new Set(),
     markLocallyStarted: vi.fn(),
+    startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
+    openWatch: vi.fn().mockResolvedValue(undefined),
     fleet: makeFleet(),
     ...overrides,
   };
@@ -175,6 +178,7 @@ function makeTask(
 ): DaemonScheduledTask {
   return {
     id: 'abcdef012345',
+    name: null,
     cron: '*/2 * * * *',
     prompt: 'Run /autofix-pr tick o/r#12 --task abcdef012345',
     recurring: true,
@@ -182,6 +186,8 @@ function makeTask(
     sessionId: 'sess-1',
     createdAt: 0,
     lastFiredAt: null,
+    nextRunAt: null,
+    runs: [],
     ...overrides,
   };
 }
@@ -304,7 +310,7 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     hoisted.actions.listScheduledTasks
       .mockResolvedValueOnce([verifyTask])
       .mockRejectedValueOnce(new Error('temporary timeout'))
-      .mockResolvedValueOnce([verifyTask]);
+      .mockResolvedValueOnce([]);
 
     const lists = new Map([
       ['', { available: true, root: '/repo', watches: [] }],
@@ -334,7 +340,8 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
     ).not.toBeNull();
 
-    // Next refresh recovers and clears the error banner.
+    // Next refresh recovers with an empty task list and clears the error
+    // banner, replacing the retained snapshot instead of merging it.
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
@@ -344,6 +351,9 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     });
     expect(
       container.querySelector('[data-testid="autofix-pr-tasks-error"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
     ).toBeNull();
   });
 
@@ -470,7 +480,11 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     await act(async () => {
       await loadSessionCatalogOnce(
         hoisted.client,
-        { workspaceCwd: '/repo' },
+        {
+          routeKind: 'legacy',
+          workspaceCwd: '/repo',
+          options: { pageSize: 1000, archiveState: 'active' },
+        },
         { fresh: true },
       );
     });
@@ -515,7 +529,11 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     });
     await loadSessionCatalogOnce(
       hoisted.client,
-      { workspaceCwd: '/repo' },
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/repo',
+        options: { pageSize: 1000, archiveState: 'active' },
+      },
       { fresh: true },
     );
     const endedWatch = makeWatch({
@@ -626,6 +644,18 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     );
     expect(inline).not.toBeNull();
     expect(inline!.textContent).toContain('verify-12');
+    const inlineOpenBtn = Array.from(inline!.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Open session',
+    );
+    expect(inlineOpenBtn).toBeDefined();
+    expect(inlineOpenBtn!.getAttribute('aria-label')).toBe(
+      'Open session verify-12',
+    );
+    act(() => inlineOpenBtn!.click());
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'sess-verify-12',
+      '/Users/dev/alpha',
+    );
   });
 
   it('keeps ambiguous multi-host verify tasks standalone instead of attaching to the wrong host', () => {
@@ -636,7 +666,13 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       repoPrKey: 'o/r#7',
       task: makeTask({
         id: 't1',
-        lifecycle: { role: 'verify', repo: 'o/r', pr: 7, state: 'active' },
+        lifecycle: {
+          role: 'verify',
+          repo: 'o/r',
+          pr: 7,
+          state: 'active',
+          revision: 'r1',
+        },
       }),
     };
     const both = new Set(['github.com/o/r#7', 'ghe.corp/o/r#7']);
@@ -647,17 +683,10 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       new Set(['ghe.corp/o/r#7']),
       both,
       'ghe.corp',
-      true,
     );
     expect(ambiguous.byCardKey.size).toBe(0);
     expect(ambiguous.standalone).toHaveLength(0);
-    const unfiltered = partitionVerifyLifecycleItems(
-      [base],
-      both,
-      both,
-      '',
-      true,
-    );
+    const unfiltered = partitionVerifyLifecycleItems([base], both, both, '');
     expect(unfiltered.byCardKey.size).toBe(0);
     expect(unfiltered.standalone).toHaveLength(1);
     // Without a confirmed key, a single host in the full set can still match.
@@ -674,6 +703,7 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
               repo: 'o/unique',
               pr: 8,
               state: 'active',
+              revision: 'r1',
             },
           }),
         },
@@ -681,7 +711,6 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       new Set(['github.com/o/unique#8']),
       new Set(['github.com/o/unique#8']),
       '',
-      true,
     );
     expect(singleHost.byCardKey.get('github.com/o/unique#8')).toHaveLength(1);
     // A confirmed full PR key only attaches to that exact host's card.
@@ -691,17 +720,10 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
       new Set(['ghe.corp/o/r#7']),
       both,
       '',
-      true,
     );
     expect(filteredOther.byCardKey.size).toBe(0);
     expect(filteredOther.standalone).toHaveLength(1);
-    const exact = partitionVerifyLifecycleItems(
-      [confirmed],
-      both,
-      both,
-      '',
-      true,
-    );
+    const exact = partitionVerifyLifecycleItems([confirmed], both, both, '');
     expect(exact.byCardKey.get('github.com/o/r#7')).toHaveLength(1);
     expect(exact.standalone).toHaveLength(0);
   });
@@ -780,13 +802,18 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
   });
 
   it('uses consistent zh-CN terminology ("监视") across refresh, diagnostics, reliability, and health labels', () => {
+    const zhSample = (key: string) => {
+      const value = ZH[key];
+      expect(typeof value).toBe('string');
+      return String(value);
+    };
     const samples = [
-      String(ZH['autofixPrWatches.title']),
-      String(ZH['autofixPrWatches.description']),
-      String(ZH['prLinks.verify']),
-      String(ZH['autofixPrWatches.health.watching']),
-      String(ZH['autofixPrWatches.health.stalled']),
-      String(ZH['autofixPrWatches.health.degraded']),
+      zhSample('autofixPrWatches.title'),
+      zhSample('autofixPrWatches.description'),
+      zhSample('prLinks.verify'),
+      zhSample('autofixPrWatches.health.watching'),
+      zhSample('autofixPrWatches.health.stalled'),
+      zhSample('autofixPrWatches.health.degraded'),
       ...Object.values(watchRefresh['zh-CN']),
       ...Object.values(watchDiagnostics['zh-CN']),
       ...Object.values(watchReliability['zh-CN']),
@@ -797,5 +824,14 @@ describe('AutofixPrWatchesDialog reliability and UX improvements', () => {
     }
     expect(watchDiagnostics['zh-CN'].summaryPrefix).toBe('监视诊断：');
     expect(watchRefresh['zh-CN'].refreshAria).toBe('刷新 PR 监视列表');
+  });
+
+  it('rejects a missing zh-CN sample key instead of scanning the string "undefined"', () => {
+    const zhSample = (key: string) => {
+      const value = ZH[key];
+      expect(typeof value).toBe('string');
+      return String(value);
+    };
+    expect(() => zhSample('autofixPrWatches.missingKey')).toThrow();
   });
 });

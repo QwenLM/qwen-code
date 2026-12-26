@@ -58,7 +58,7 @@ function makeWorkspace(
   cwd: string,
   primary = false,
 ): DaemonWorkspaceCapability {
-  return { id, cwd, primary, trusted: true, kind: 'ordinary' };
+  return { id, cwd, primary, trusted: true };
 }
 
 function makeWatch(
@@ -70,8 +70,10 @@ function makeWatch(
     host: 'github.com',
     url: 'https://github.com/o/r/pull/12',
     session: 'sess-1',
-    worktree: null,
+    headRefName: 'feat/test',
     headSha: 'a'.repeat(40),
+    preparedAt: null,
+    worktreeExists: true,
     stopped: null,
     ended: null,
     watch: {
@@ -96,7 +98,6 @@ function makeFleet(
 ): AutofixPrFleetContextValue {
   return {
     snapshot: {
-      v: 1,
       paused: false,
       running: 0,
       queued: 0,
@@ -123,7 +124,9 @@ function makeFleet(
     reloadFleet: vi.fn().mockResolvedValue(undefined),
     pauseFleet: vi.fn().mockResolvedValue(undefined),
     resumeFleet: vi.fn().mockResolvedValue(undefined),
-    startSingleWatch: vi.fn().mockResolvedValue({ ok: true }),
+    startWatchNonPreemptive: vi
+      .fn()
+      .mockResolvedValue({ ok: true, transport: 'rest' }),
     startBatchWatch: vi.fn().mockResolvedValue({
       total: 0,
       started: 0,
@@ -131,7 +134,7 @@ function makeFleet(
       failed: [],
       results: [],
     }),
-    triggerAudit: vi.fn().mockResolvedValue({ ok: true }),
+    triggerAudit: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -142,13 +145,10 @@ function makeCtx(
   cwdByKey?: ReadonlyMap<string, string>,
 ): AutofixPrContextValue {
   return {
-    available: true,
     lists,
     watchIndex: indexAutofixPrWatches(lists, cwdByKey),
     loaded: true,
     error: null,
-    failedWorkspaceKeys: new Set(),
-    workspaceErrors: new Map(),
     refreshing: false,
     lastSyncedAt: Date.now(),
     reload: vi.fn().mockResolvedValue(undefined),
@@ -156,6 +156,9 @@ function makeCtx(
     canStartInWorkspace: () => true,
     locallyStartedPrKeys: new Set(),
     markLocallyStarted: vi.fn(),
+    startInNewSession: vi.fn().mockResolvedValue(undefined),
+    startInSession: vi.fn().mockResolvedValue(undefined),
+    openWatch: vi.fn().mockResolvedValue(undefined),
     fleet: makeFleet(),
     ...overrides,
   };
@@ -166,6 +169,7 @@ function makeTask(
 ): DaemonScheduledTask {
   return {
     id: 'abcdef012345',
+    name: null,
     cron: '*/2 * * * *',
     prompt: 'Run /autofix-pr tick o/r#12 --task abcdef012345',
     recurring: true,
@@ -173,6 +177,8 @@ function makeTask(
     sessionId: 'sess-1',
     createdAt: 0,
     lastFiredAt: null,
+    nextRunAt: null,
+    runs: [],
     ...overrides,
   };
 }
@@ -511,7 +517,11 @@ describe('AutofixPrWatchesDialog reliability regressions', () => {
     await act(async () => {
       await loadSessionCatalogOnce(
         hoisted.client,
-        { workspaceCwd: '/beta' },
+        {
+          routeKind: 'legacy',
+          workspaceCwd: '/beta',
+          options: { pageSize: 1000, archiveState: 'active' },
+        },
         { fresh: true },
       );
     });
@@ -597,7 +607,11 @@ describe('AutofixPrWatchesDialog reliability regressions', () => {
     await act(async () => {
       await loadSessionCatalogOnce(
         hoisted.client,
-        { workspaceCwd: '/beta' },
+        {
+          routeKind: 'legacy',
+          workspaceCwd: '/beta',
+          options: { pageSize: 1000, archiveState: 'active' },
+        },
         { fresh: true },
       );
     });
@@ -623,5 +637,243 @@ describe('AutofixPrWatchesDialog reliability regressions', () => {
       container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
     ).toBeNull();
     expect(buttonLabels(corpRow)).not.toContain('Disable and unlink');
+  });
+
+  it('keeps the non-Git unavailable explanation visible even when a PR-link card renders', async () => {
+    hoisted.actions.listPrLinks.mockResolvedValueOnce({
+      links: [
+        {
+          kind: 'binding' as const,
+          sessionId: 'sess-1',
+          url: 'https://github.com/o/r/pull/9',
+        },
+      ],
+      partial: false,
+    });
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: false, reason: 'not-a-repository', watches: [] }],
+    ]);
+    await renderDialog(makeCtx(lists));
+    expect(
+      container.querySelector('[data-pr-key="github.com/o/r#9"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="autofix-pr-unavailable-message"]')
+        ?.textContent,
+    ).toContain('not a Git repository');
+    expect(
+      container.querySelector('[data-testid="autofix-pr-add-watch"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="autofix-pr-empty-message"]'),
+    ).toBeNull();
+  });
+
+  it('keeps standalone verify controls reachable under decision filters and workspace-label or role search', async () => {
+    const verify = makeTask({
+      id: 'verify-88',
+      sessionId: 'sess-88',
+      prompt: 'verify',
+      lifecycle: {
+        role: 'verify',
+        repo: 'o/other',
+        pr: 88,
+        state: 'active',
+        revision: 'r1',
+      },
+    });
+    hoisted.actions.listScheduledTasks.mockImplementation(
+      async (wsId?: string) => (wsId === 'w2' ? [verify] : []),
+    );
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/alpha', watches: [makeWatch()] }],
+      ['w2', { available: true, root: '/beta', watches: [] }],
+    ]);
+    await renderDialog(makeCtx(lists), {
+      workspaces: [
+        makeWorkspace('w1', '/Users/dev/alpha', true),
+        makeWorkspace('w2', '/Users/dev/beta'),
+      ],
+    });
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
+    ).not.toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-unwatched"]',
+        )!
+        .click(),
+    );
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
+    ).not.toBeNull();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-all"]',
+        )!
+        .click(),
+    );
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const setSearch = (value: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    setSearch('beta');
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
+    ).not.toBeNull();
+    setSearch('verify');
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
+    ).not.toBeNull();
+  });
+
+  it('ignores disabled verify tasks and keeps the empty state', async () => {
+    const disabled = makeTask({
+      id: 'verify-off',
+      sessionId: 'sess-off',
+      prompt: 'verify',
+      enabled: false,
+      lifecycle: {
+        role: 'verify',
+        repo: 'o/r',
+        pr: 88,
+        state: 'active',
+        revision: 'r1',
+      },
+    });
+    hoisted.actions.listScheduledTasks.mockResolvedValue([disabled]);
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/repo', watches: [] }],
+    ]);
+    await renderDialog(makeCtx(lists));
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="autofix-pr-empty-message"]'),
+    ).not.toBeNull();
+  });
+
+  it('recognizes a sibling task as owner when its listing failed and hides the external-owner label', async () => {
+    const watch = makeWatch();
+    hoisted.actions.listScheduledTasks.mockImplementation(
+      async (wsId?: string) => (wsId === 'w2' ? [makeTask()] : []),
+    );
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/clone-a', watches: [watch] }],
+    ]);
+    await renderDialog(makeCtx(lists), {
+      workspaces: [
+        makeWorkspace('w1', '/clone-a', true),
+        makeWorkspace('w2', '/clone-a-wt'),
+      ],
+    });
+    const rowElement = row('github.com/o/r#12');
+    expand(rowElement);
+    expect(
+      rowElement.querySelector('[data-testid="autofix-pr-owner-unknown"]'),
+    ).toBeNull();
+    expect(rowElement.textContent).not.toContain('outside this Web Shell');
+    expect(buttonLabels(rowElement)).toContain('Stop watch');
+  });
+
+  it('marks ownership unknown when a sibling listing is missing and its task read fails', async () => {
+    const watch = makeWatch();
+    hoisted.actions.listScheduledTasks.mockImplementation(
+      async (wsId?: string) => {
+        if (wsId === 'w2') throw new Error('w2 tasks failed');
+        return [];
+      },
+    );
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/clone-a', watches: [watch] }],
+    ]);
+    await renderDialog(makeCtx(lists), {
+      workspaces: [
+        makeWorkspace('w1', '/clone-a', true),
+        makeWorkspace('w2', '/clone-a-wt'),
+      ],
+    });
+    const rowElement = row('github.com/o/r#12');
+    expand(rowElement);
+    expect(
+      rowElement.querySelector('[data-testid="autofix-pr-owner-unknown"]'),
+    ).not.toBeNull();
+    expect(rowElement.textContent).not.toContain('outside this Web Shell');
+    expect(buttonLabels(rowElement)).not.toContain('Stop watch');
+  });
+
+  it('suppresses manual recovery copy when ownership is unknown for a stalled watch', async () => {
+    hoisted.actions.listScheduledTasks.mockRejectedValue(
+      new Error('tasks down'),
+    );
+    const stalled = makeWatch({
+      health: 'stalled',
+      checkedRecently: false,
+      session: 'sess-missing',
+    });
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/repo', watches: [stalled] }],
+    ]);
+    await renderDialog(makeCtx(lists));
+    const rowElement = row('github.com/o/r#12');
+    expand(rowElement);
+    expect(
+      rowElement.querySelector('[data-testid="autofix-pr-owner-unknown"]'),
+    ).not.toBeNull();
+    expect(rowElement.textContent).not.toContain('Cannot resume here');
+  });
+
+  it('drops retained scheduled-task snapshot when workspace actions identity changes', async () => {
+    const verify = makeTask({
+      id: 'verify-1',
+      sessionId: 'sess-v1',
+      prompt: 'verify',
+      lifecycle: {
+        role: 'verify',
+        repo: 'o/r',
+        pr: 77,
+        state: 'active',
+        revision: 'r1',
+      },
+    });
+    hoisted.actions.listScheduledTasks.mockResolvedValueOnce([verify]);
+    const lists = new Map<string, DaemonAutofixPrWatchList>([
+      ['', { available: true, root: '/repo', watches: [] }],
+    ]);
+    await renderDialog(makeCtx(lists));
+    expect(
+      container.querySelector('[data-testid="pr-verify-lifecycle-standalone"]'),
+    ).not.toBeNull();
+
+    const previousActions = hoisted.actions;
+    const nextListScheduledTasks = vi.fn(
+      () => new Promise<DaemonScheduledTask[]>(() => undefined),
+    );
+    hoisted.actions = {
+      ...previousActions,
+      listScheduledTasks: nextListScheduledTasks,
+    };
+    try {
+      await renderDialog(makeCtx(lists));
+      expect(
+        container.querySelector(
+          '[data-testid="pr-verify-lifecycle-standalone"]',
+        ),
+      ).toBeNull();
+      expect(nextListScheduledTasks).toHaveBeenCalledTimes(1);
+    } finally {
+      hoisted.actions = previousActions;
+    }
   });
 });

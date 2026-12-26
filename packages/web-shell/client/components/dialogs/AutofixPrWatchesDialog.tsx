@@ -454,8 +454,21 @@ export function AutofixPrWatchesDialog({
     targetUrl,
   );
   const verifyLifecycleItems = useMemo(
-    () => collectVerifyLifecycleItems(workspaceIds, operable, tasks, prGroups),
-    [operable, prGroups, tasks, workspaceIds],
+    () =>
+      collectVerifyLifecycleItems(workspaceIds, operable, tasks, prGroups).map(
+        (item) => ({
+          ...item,
+          ...(item.workspaceCwd
+            ? {
+                workspaceLabel: workspaceLabelForCwd(
+                  item.workspaceCwd,
+                  workspaceList,
+                ),
+              }
+            : {}),
+        }),
+      ),
+    [operable, prGroups, tasks, workspaceIds, workspaceList],
   );
   const localFleet = useAutofixPrFleet({
     strictUnavailableMessage: t('watchFleet.option.strictUnavailable'),
@@ -1051,35 +1064,29 @@ export function AutofixPrWatchesDialog({
       (id) => lists.get(autofixPrWatchesKey(id))?.reason === 'not-a-repository',
     );
   const unavailableReason: 'not-git' | 'generic' | null =
-    allWorkspacesUnavailable &&
-    rows.length === 0 &&
-    prGroups.length === 0 &&
-    classifiedFleet.length === 0 &&
-    verifyLifecycleItems.length === 0 &&
-    failedTaskKeys.size === 0
+    allWorkspacesUnavailable
       ? allWorkspacesNotGit
         ? 'not-git'
         : 'generic'
       : null;
-  const isInitialLoading =
-    unavailableReason === null &&
-    (!loaded || loading || pendingTaskKeys.size > 0) &&
-    error === null &&
+  const hasNoContent =
     rows.length === 0 &&
     prGroups.length === 0 &&
     classifiedFleet.length === 0 &&
     verifyLifecycleItems.length === 0 &&
     failedTaskKeys.size === 0;
+  const isInitialLoading =
+    unavailableReason === null &&
+    (!loaded || loading || pendingTaskKeys.size > 0) &&
+    error === null &&
+    hasNoContent;
   const isEmpty =
     loaded &&
     !loading &&
     !partial &&
     (error === null || hasReadyStartableWorkspace) &&
-    prGroups.length === 0 &&
-    classifiedFleet.length === 0 &&
+    hasNoContent &&
     unreadable.length === 0 &&
-    verifyLifecycleItems.length === 0 &&
-    failedTaskKeys.size === 0 &&
     pendingTaskKeys.size === 0;
   const needle = query.trim().toLowerCase();
   const effectiveFilter = rows.length > 0 ? filter : 'all';
@@ -1326,7 +1333,6 @@ export function AutofixPrWatchesDialog({
     new Set(firstCard.keys()),
     allCardKeys,
     needle,
-    decisionFilter === 'all' && effectiveFilter === 'all',
   );
   const standaloneVerifyControls = partitionedVerify.standalone.map((item) => (
     <PrWatchVerifyControlItem

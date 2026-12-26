@@ -68,6 +68,14 @@ async function assertNoHorizontalOverflow(page: Page): Promise<void> {
       document.documentElement.clientWidth,
   );
   expect(overflow).toBeLessThanOrEqual(1);
+  const body = page
+    .locator('[data-testid="pr-watches-page"] [class*="fullPageBody"]')
+    .first();
+  await expect(body).toBeVisible();
+  const bodyOverflow = await body.evaluate(
+    (element) => element.scrollWidth - element.clientWidth,
+  );
+  expect(bodyOverflow).toBeLessThanOrEqual(1);
 }
 
 async function setupReliabilityScenario(
@@ -315,7 +323,21 @@ async function setupReliabilityScenario(
       url.pathname === '/pr-links' ||
       /^\/workspaces\/[^/]+\/pr-links$/.test(url.pathname),
     async (route) =>
-      route.fulfill({ status: 200, json: { links: [], partial: false } }),
+      route.fulfill({
+        status: 200,
+        json: {
+          links: options.unavailable
+            ? [
+                {
+                  kind: 'binding',
+                  sessionId: 'sess-linked-599',
+                  url: 'https://github.com/acme/widgets/pull/599',
+                },
+              ]
+            : [],
+          partial: false,
+        },
+      }),
   );
 
   await page.route(
@@ -366,6 +388,10 @@ test('protects unknown ownership on task error, recovers via coordinated refresh
   const before = env.counts();
   await page.getByTestId('watch-refresh-button').click();
   await expect(page.getByTestId('autofix-pr-tasks-error')).toHaveCount(0);
+  await expect(row501.getByTestId('autofix-pr-owner-unknown')).toHaveCount(0);
+  await expect(
+    row501.getByRole('button', { name: 'Stop watch' }),
+  ).toBeVisible();
   expect(env.counts().fleetGets).toBeGreaterThan(before.fleetGets);
   expect(env.counts().taskGets).toBeGreaterThan(before.taskGets);
 
@@ -405,6 +431,11 @@ test('renders non-git unavailable state cleanly without misleading add-watch but
   });
   await openPrWatches(page, env.scenario, env.daemon);
 
+  // A PR-link card is present content, yet the workspace-wide unavailable
+  // explanation must still render while add-watch stays hidden.
+  await expect(
+    page.locator('[data-pr-key="github.com/acme/widgets#599"]'),
+  ).toBeVisible();
   const message = page.getByTestId('autofix-pr-unavailable-message');
   await expect(message).toBeVisible();
   await expect(message).toContainText('not a Git repository');
@@ -430,12 +461,35 @@ test('renders generic unavailable state when the non-Git reason is missing', asy
   });
   await openPrWatches(page, env.scenario, env.daemon);
 
+  await expect(
+    page.locator('[data-pr-key="github.com/acme/widgets#599"]'),
+  ).toBeVisible();
   const message = page.getByTestId('autofix-pr-unavailable-message');
   await expect(message).toBeVisible();
   await expect(message).toContainText('temporarily unavailable');
   await expect(message).not.toContainText('not a Git repository');
   await expect(page.getByTestId('autofix-pr-add-watch')).toHaveCount(0);
   await assertNoHorizontalOverflow(page);
+});
+
+test('overflow probe detects horizontal overflow inside the PR watches scroll body', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const env = await setupReliabilityScenario(page, testInfo);
+  await openPrWatches(page, env.scenario, env.daemon);
+  const overflow = await page.evaluate(() => {
+    const body = document.querySelector<HTMLElement>(
+      '[data-testid="pr-watches-page"] [class*="fullPageBody"]',
+    );
+    if (!body) return -1;
+    const probe = document.createElement('div');
+    probe.style.width = '2000px';
+    probe.style.height = '1px';
+    body.appendChild(probe);
+    return body.scrollWidth - body.clientWidth;
+  });
+  expect(overflow).toBeGreaterThan(1);
 });
 
 test('iPad and iPhone touch viewports render merged verify controls, catalog open-session, and >=44px targets with zero overflow', async ({

@@ -21,14 +21,12 @@ export interface PrWatchTasksState {
   failedKeys: ReadonlySet<string>;
   /** Keys whose first task read for the current workspace set has not settled. */
   pendingKeys: ReadonlySet<string>;
-  errors: ReadonlyMap<string, string>;
   reloadTasks: () => void;
 }
 
 interface TaskSlot {
   tasks?: DaemonScheduledTask[];
   failed: boolean;
-  error?: string;
   settled: boolean;
 }
 
@@ -49,7 +47,9 @@ function cloneSharesTaskKey(
   if (!cloneRoot) return false;
   for (const id of workspaceIds) {
     const candidateKey = autofixPrWatchesKey(id);
-    if (keys.has(candidateKey) && lists.get(candidateKey)?.root === cloneRoot) {
+    if (!keys.has(candidateKey)) continue;
+    const candidateList = lists.get(candidateKey);
+    if (candidateList === undefined || candidateList.root === cloneRoot) {
       return true;
     }
   }
@@ -115,9 +115,7 @@ export function usePrWatchTasks(
     }
     const settle = (
       key: string,
-      outcome:
-        | { ok: true; items: DaemonScheduledTask[] }
-        | { ok: false; error: string },
+      outcome: { ok: true; items: DaemonScheduledTask[] } | { ok: false },
     ) => {
       if (!mountedRef.current || epochRef.current !== epoch) return;
       if (
@@ -141,7 +139,6 @@ export function usePrWatchTasks(
           slots.set(key, {
             ...(prior?.tasks !== undefined ? { tasks: prior.tasks } : {}),
             failed: true,
-            error: outcome.error,
             settled: true,
           });
         }
@@ -159,11 +156,8 @@ export function usePrWatchTasks(
             key === '' ? undefined : key,
           );
           settle(key, { ok: true, items });
-        } catch (err) {
-          settle(key, {
-            ok: false,
-            error: err instanceof Error ? err.message : String(err),
-          });
+        } catch {
+          settle(key, { ok: false });
         } finally {
           if (inFlight.get(key) === entry) inFlight.delete(key);
         }
@@ -179,7 +173,6 @@ export function usePrWatchTasks(
     const tasks = new Map<string, DaemonScheduledTask[]>();
     const failedKeys = new Set<string>();
     const pendingKeys = new Set<string>();
-    const errors = new Map<string, string>();
     for (const key of ids) {
       const slot = current?.slots.get(key);
       if (!slot) {
@@ -187,13 +180,10 @@ export function usePrWatchTasks(
         continue;
       }
       if (slot.tasks !== undefined) tasks.set(key, slot.tasks);
-      if (slot.failed) {
-        failedKeys.add(key);
-        if (slot.error !== undefined) errors.set(key, slot.error);
-      }
+      if (slot.failed) failedKeys.add(key);
       if (!slot.settled) pendingKeys.add(key);
     }
-    return { tasks, failedKeys, pendingKeys, errors, reloadTasks };
+    return { tasks, failedKeys, pendingKeys, reloadTasks };
   }, [actions, ids, reloadTasks, state, workspaceIdsKey]);
 }
 

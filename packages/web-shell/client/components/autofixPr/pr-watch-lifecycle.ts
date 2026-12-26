@@ -17,6 +17,8 @@ export interface VerifyLifecycleItem {
   task: DaemonScheduledTask;
   workspaceId?: string;
   workspaceCwd?: string;
+  /** Friendly workspace label shown on standalone cards, also searchable. */
+  workspaceLabel?: string;
 }
 
 export interface VerifyLifecycleLinkSource {
@@ -63,6 +65,8 @@ export function collectVerifyLifecycleItems(
     const workspaceCwd = operable[index]?.cwd;
     for (const task of wsTasks) {
       if (task.lifecycle?.role !== 'verify') continue;
+      // Pause disables the task while keeping its Resume/Stop controls.
+      if (task.enabled === false && task.lifecycle.state !== 'paused') continue;
       const repoPrKey = `${task.lifecycle.repo.toLowerCase()}#${task.lifecycle.pr}`;
       let fullPrKey: string | undefined;
       if (task.sessionId) {
@@ -98,7 +102,6 @@ export function partitionVerifyLifecycleItems(
   renderedCardKeys: ReadonlySet<string>,
   allCardKeys: ReadonlySet<string>,
   needle: string,
-  includeStandalone: boolean,
 ): PartitionedVerifyLifecycles {
   const byCardKey = new Map<string, VerifyLifecycleItem[]>();
   const standalone: VerifyLifecycleItem[] = [];
@@ -133,9 +136,8 @@ export function partitionVerifyLifecycleItems(
       byCardKey.set(targetCardKey, bucket);
       continue;
     }
-    if (!includeStandalone) continue;
     const haystack =
-      `${item.repoPrKey} ${item.fullPrKey ?? ''} ${item.task.id}`.toLowerCase();
+      `${item.repoPrKey} ${item.fullPrKey ?? ''} ${item.task.id} ${item.workspaceLabel ?? ''} ${item.workspaceCwd ?? ''} ${item.task.lifecycle?.role ?? 'verify'}`.toLowerCase();
     if (needle && !haystack.includes(needle)) continue;
     standalone.push(item);
   }
