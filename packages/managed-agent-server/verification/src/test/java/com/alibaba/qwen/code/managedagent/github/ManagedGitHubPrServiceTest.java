@@ -882,16 +882,61 @@ class ManagedGitHubPrServiceTest {
                         false, "dirty", "manual", "author", olderActivity)));
 
         var merged = refreshed.getFirst().activity();
-        assertThat(merged.path("checks").asText()).isEqualTo("failing");
+        assertThat(refreshed.getFirst().mergeStateStatus()).isEqualTo("clean");
+        assertThat(merged.path("observedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(merged.path("checks").asText()).isEqualTo("passing");
         assertThat(merged.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
         assertThat(merged.path("latestComment").path("author").asText()).isEqualTo("t2");
         assertThat(merged.path("unresolvedReviewThreads").asInt()).isEqualTo(3);
         assertThat(merged.path("approvedBy").get(0).asText()).isEqualTo("alice");
         assertThat(merged.path("reviewDecision").asText()).isEqualTo("approved");
         assertThat(merged.has("changesRequestedBy")).isFalse();
-        var persisted = prStore.findSessionPrs(TENANT, SESSION).getFirst().activity();
-        assertThat(persisted.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
-        assertThat(persisted.path("latestComment").path("author").asText()).isEqualTo("t2");
+        var persisted = prStore.findSessionPrs(TENANT, SESSION).getFirst();
+        assertThat(persisted.mergeStateStatus()).isEqualTo("clean");
+        assertThat(persisted.activity().path("observedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(persisted.activity().path("checks").asText()).isEqualTo("passing");
+        assertThat(persisted.activity().path("commentsObservedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(persisted.activity().path("latestComment").path("author").asText()).isEqualTo("t2");
+    }
+
+    @Test
+    void storeRejectsOlderCrossHeadRefreshWithoutMixedApprovals() throws Exception {
+        String prUrl = "https://github.com/org/repo/pull/62";
+        var newerActivity = json.readTree("""
+                {"observedAt":"2026-12-20T02:00:00Z","commentsObservedAt":"2026-12-20T02:00:00Z",
+                 "headSha":"BBBB2222","checks":"failing","mergeStateStatus":"blocked",
+                 "reviewDecision":"approved","approvedBy":["alice"],"approvedByTotal":1,
+                 "unresolvedReviewThreads":0}""");
+        WebShellSessionPr initial = new WebShellSessionPr(
+                62, prUrl, "2026-12-20T00:00:00Z",
+                "open", "feat/62", "main", false, "blocked", "manual", "author", newerActivity);
+        prStore.upsertPrs(TENANT, SESSION, WORKSPACE, List.of(initial));
+
+        var olderActivity = json.readTree("""
+                {"observedAt":"2026-12-20T01:00:00Z","commentsObservedAt":"2026-12-20T01:00:00Z",
+                 "headSha":"AAAA1111","checks":"passing","mergeStateStatus":"clean",
+                 "reviewDecision":"review_required","unresolvedReviewThreads":0}""");
+        List<WebShellSessionPr> refreshed = prStore.applyRefreshUpdates(
+                TENANT, SESSION, WORKSPACE,
+                Map.of(prUrl, new WebShellSessionPr(
+                        62, prUrl, initial.createdAt(), "open", "feat/62", "main",
+                        false, "clean", "manual", "author", olderActivity)));
+
+        assertThat(refreshed.getFirst().mergeStateStatus()).isEqualTo("blocked");
+        var merged = refreshed.getFirst().activity();
+        assertThat(merged.path("observedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(merged.path("headSha").asText()).isEqualTo("BBBB2222");
+        assertThat(merged.path("checks").asText()).isEqualTo("failing");
+        assertThat(merged.path("mergeStateStatus").asText()).isEqualTo("blocked");
+        assertThat(merged.path("commentsObservedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(merged.has("approvedBy")).isFalse();
+        assertThat(merged.has("approvedByTotal")).isFalse();
+        assertThat(merged.path("reviewDecision").asText()).isEqualTo("review_required");
+        var persisted = prStore.findSessionPrs(TENANT, SESSION).getFirst();
+        assertThat(persisted.mergeStateStatus()).isEqualTo("blocked");
+        assertThat(persisted.activity().path("observedAt").asText()).isEqualTo("2026-12-20T02:00:00Z");
+        assertThat(persisted.activity().path("checks").asText()).isEqualTo("failing");
+        assertThat(persisted.activity().has("approvedBy")).isFalse();
     }
 
     @Test

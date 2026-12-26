@@ -2153,6 +2153,16 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession
                         + "\",\"ref\":null,\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
+        String emptyRefBody = exchange(drift, "bindWebShellSessionPr", 400,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, workspaceTenant).principal(actor),
+                "{\"sessionId\":\"" + publicBoundId + "\",\"ref\":\"\","
+                        + "\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
+        assertThat(json(emptyRefBody).at("/error/message").asText()).contains("ref");
+        String fractionalNumberBind = exchange(drift, "bindWebShellSessionPr", 200,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, workspaceTenant).principal(actor),
+                "{\"sessionId\":\"" + publicBoundId + "\","
+                        + "\"url\":\"https://github.com/o/r/pull/46\",\"number\":46.0}");
+        assertThat(json(fractionalNumberBind).path("prs").size()).isEqualTo(1);
         exchange(drift, "unbindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/unbind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"number\":1}");

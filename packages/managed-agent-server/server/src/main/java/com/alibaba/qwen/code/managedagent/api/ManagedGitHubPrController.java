@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.math.BigDecimal;
 import java.util.Map;
 
 /**
@@ -100,11 +101,18 @@ public class ManagedGitHubPrController {
         if (value.isNull()) {
             throw new ManagedAgentException(400, "invalid_request", field + " must not be null.");
         }
-        if (!value.isTextual() || value.textValue().length() > maxLength) {
+        if (!value.isTextual()) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must be a string.");
+        }
+        String text = value.textValue();
+        if (text.isEmpty()) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must not be empty.");
+        }
+        if (text.length() > maxLength) {
             throw new ManagedAgentException(400, "invalid_request",
                     field + " must be a string of at most " + maxLength + " characters.");
         }
-        return value.textValue();
+        return text;
     }
 
     private static Integer optionalIntegerIdentifier(JsonNode value, String field, int maximum) {
@@ -114,10 +122,26 @@ public class ManagedGitHubPrController {
         if (value.isNull()) {
             throw new ManagedAgentException(400, "invalid_request", field + " must not be null.");
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isNumber()) {
             throw new ManagedAgentException(400, "invalid_request", field + " must be an integer.");
         }
-        int number = value.intValue();
+        BigDecimal decimal;
+        try {
+            decimal = value.decimalValue();
+        } catch (NumberFormatException error) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must be an integer.");
+        }
+        BigDecimal normalized = decimal.stripTrailingZeros();
+        if (normalized.scale() > 0) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must be an integer.");
+        }
+        int number;
+        try {
+            number = normalized.intValueExact();
+        } catch (ArithmeticException error) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    field + " must be between 1 and " + maximum + ".");
+        }
         if (number < 1 || number > maximum) {
             throw new ManagedAgentException(400, "invalid_request",
                     field + " must be between 1 and " + maximum + ".");

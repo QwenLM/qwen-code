@@ -436,15 +436,17 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     }
 
     private static WebShellSessionPr mergeRefresh(WebShellSessionPr existing, WebShellSessionPr update) {
+        boolean staleView = isOlderField(existing.activity(), update.activity(), "observedAt");
+        WebShellSessionPr viewSource = staleView ? existing : update;
         return new WebShellSessionPr(
                 existing.number(),
                 update.url() != null && !update.url().isBlank() ? update.url() : existing.url(),
                 existing.createdAt(),
-                update.state() != null ? update.state() : existing.state(),
-                update.headRefName() != null ? update.headRefName() : existing.headRefName(),
-                update.baseRefName() != null ? update.baseRefName() : existing.baseRefName(),
-                update.isDraft() != null ? update.isDraft() : existing.isDraft(),
-                update.mergeStateStatus() != null ? update.mergeStateStatus() : existing.mergeStateStatus(),
+                viewSource.state() != null ? viewSource.state() : existing.state(),
+                viewSource.headRefName() != null ? viewSource.headRefName() : existing.headRefName(),
+                viewSource.baseRefName() != null ? viewSource.baseRefName() : existing.baseRefName(),
+                viewSource.isDraft() != null ? viewSource.isDraft() : existing.isDraft(),
+                viewSource.mergeStateStatus() != null ? viewSource.mergeStateStatus() : existing.mergeStateStatus(),
                 existing.source(),
                 existing.role(),
                 mergeRefreshActivity(existing.activity(), update.activity()));
@@ -459,35 +461,73 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         }
         JsonNode incomingCommentsAt = incoming.get("commentsObservedAt");
         boolean incomingHasComments = isNonBlankText(incomingCommentsAt);
-        JsonNode existingCommentsAt = existing.get("commentsObservedAt");
-        boolean staleObservation = incomingHasComments
-                && isNonBlankText(existingCommentsAt)
-                && isOlderObservation(incomingCommentsAt.asText(), existingCommentsAt.asText());
-        if (incomingHasComments && !staleObservation) {
+        boolean staleView = isOlderField(existing, incoming, "observedAt");
+        boolean staleComments = incomingHasComments
+                && isOlderField(existing, incoming, "commentsObservedAt");
+        boolean headMoved = headChanged(existing, incoming);
+        if (incomingHasComments && !staleComments && !staleView) {
             return incoming;
         }
-        ObjectNode merged = ((ObjectNode) incoming).deepCopy();
-        if (staleObservation) {
-            for (String field : COMMENT_ACTIVITY_FIELDS) {
-                if (existing.has(field) && !existing.get(field).isNull()) {
-                    merged.set(field, existing.get(field).deepCopy());
-                } else {
-                    merged.remove(field);
+        ObjectNode merged;
+        if (staleView) {
+            merged = ((ObjectNode) existing).deepCopy();
+            if (incomingHasComments && !staleComments) {
+                for (String field : COMMENT_ACTIVITY_FIELDS) {
+                    if (incoming.has(field) && !incoming.get(field).isNull()) {
+                        merged.set(field, incoming.get(field).deepCopy());
+                    } else {
+                        merged.remove(field);
+                    }
                 }
             }
-            return merged;
-        }
-        boolean headChanged = headChanged(existing, incoming);
-        for (String field : COMMENT_ACTIVITY_FIELDS) {
-            if (headChanged && HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS.contains(field)) {
-                continue;
+        } else {
+            merged = ((ObjectNode) incoming).deepCopy();
+            if (incomingHasComments) {
+                for (String field : COMMENT_ACTIVITY_FIELDS) {
+                    if (headMoved && HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS.contains(field)) {
+                        continue;
+                    }
+                    if (existing.has(field) && !existing.get(field).isNull()) {
+                        merged.set(field, existing.get(field).deepCopy());
+                    } else {
+                        merged.remove(field);
+                    }
+                }
+            } else {
+                for (String field : COMMENT_ACTIVITY_FIELDS) {
+                    if (headMoved && HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS.contains(field)) {
+                        continue;
+                    }
+                    if ((!merged.has(field) || merged.get(field).isNull())
+                            && existing.has(field) && !existing.get(field).isNull()) {
+                        merged.set(field, existing.get(field).deepCopy());
+                    }
+                }
             }
-            if ((!merged.has(field) || merged.get(field).isNull())
-                    && existing.has(field) && !existing.get(field).isNull()) {
-                merged.set(field, existing.get(field).deepCopy());
+        }
+        if (headMoved) {
+            merged.remove("approvedBy");
+            merged.remove("approvedByTotal");
+            if (staleView) {
+                JsonNode decision = merged.get("reviewDecision");
+                if (decision == null || decision.isNull()
+                        || "approved".equals(decision.asText())) {
+                    merged.put("reviewDecision", "review_required");
+                }
             }
         }
         return merged;
+    }
+
+    private static boolean isOlderField(JsonNode existing, JsonNode incoming, String field) {
+        if (existing == null || existing.isNull() || incoming == null || incoming.isNull()) {
+            return false;
+        }
+        JsonNode existingValue = existing.get(field);
+        JsonNode incomingValue = incoming.get(field);
+        return isNonBlankText(existingValue)
+                && isNonBlankText(incomingValue)
+                && isOlderObservation(incomingValue.asText(), existingValue.asText());
     }
 
     private static boolean isNonBlankText(JsonNode node) {
