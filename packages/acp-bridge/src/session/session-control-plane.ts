@@ -64,6 +64,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
+import { requestChild } from '../channel/request-child.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
@@ -202,6 +203,7 @@ import {
   META_KEYS,
   QWEN_AGENT_MESSAGE_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
   createSessionStatusReadCoordinator,
   isWorkspaceContextInvalidatingMethod,
@@ -3554,7 +3556,7 @@ export function createSessionControlPlane(
     }
     try {
       const response = await withTimeout(
-        entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
+        requestChild(entry.connection, SERVE_CONTROL_EXT_METHODS.sessionClose, {
           sessionId: entry.sessionId,
           [ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM]: true,
           drainTimeoutMs: sessionCloseDrainBudgetMs(
@@ -3570,13 +3572,13 @@ export function createSessionControlPlane(
       // usable, and it must not carry a stale count into the next probe.
       entry.activeWorkCloseFailures = 0;
       entry.activeWorkCloseRetryAt = null;
-      if (response['closed'] === true) {
+      if (response.closed === true) {
         // The child is done with it; only local teardown remains.
         return true;
       }
       // Refused: adopt a bounded hold set so the cache reflects the reason we
       // are backing off rather than the stale set that sent us here.
-      const holds = response['holds'];
+      const holds: unknown = response.holds;
       if (
         Array.isArray(holds) &&
         holds.length <= ACTIVE_WORK_MAX_SESSION_HOLDS
@@ -4247,12 +4249,7 @@ export function createSessionControlPlane(
   }
 
   interface WorkspaceChange {
-    kind:
-      | 'permissions'
-      | 'settings'
-      | 'sessionWorkflow'
-      | 'modelProviders'
-      | 'skills';
+    kind: Exclude<WorkspaceChangeParams['kind'], 'directories' | 'mcpManage'>;
     tightening: boolean;
     /** Only the workspace-control engine persists it. */
     persistedByControl: boolean;
@@ -4361,7 +4358,7 @@ export function createSessionControlPlane(
       tightening: change.tightening,
       cwd: boundWorkspace,
       ...change.payload,
-    };
+    } as WorkspaceChangeParams;
     const acknowledges = (response: unknown): boolean =>
       isRecord(response) &&
       response['v'] === 1 &&
@@ -4375,7 +4372,8 @@ export function createSessionControlPlane(
           // Sent outside workspace control, like a Managed resource read: a slow
           // answer quarantines the channel rather than retiring it, so a late
           // acknowledgement can still end that quarantine.
-          const request = ci.connection.extMethod(
+          const request = requestChild(
+            ci.connection,
             SERVE_CONTROL_EXT_METHODS.workspaceChange,
             params,
           );
@@ -4392,9 +4390,8 @@ export function createSessionControlPlane(
               if (
                 change.kind === 'skills' &&
                 change.payload['includeUserSettings'] === true &&
-                isRecord(response) &&
-                (Number(response['sessionsFailed'] ?? 0) > 0 ||
-                  Number(response['configsFailed'] ?? 0) > 0)
+                (Number(response.sessionsFailed ?? 0) > 0 ||
+                  Number(response.configsFailed ?? 0) > 0)
               ) {
                 skillsRefreshFailed = true;
               }
@@ -5632,10 +5629,14 @@ export function createSessionControlPlane(
       try {
         const closeResult = await raceLongLived(
           withTimeout(
-            ci.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
-              sessionId: lateSessionId,
-              drainTimeoutMs: sessionCloseDrainBudgetMs(initTimeoutMs),
-            }),
+            requestChild(
+              ci.connection,
+              SERVE_CONTROL_EXT_METHODS.sessionClose,
+              {
+                sessionId: lateSessionId,
+                drainTimeoutMs: sessionCloseDrainBudgetMs(initTimeoutMs),
+              },
+            ),
             initTimeoutMs,
             'abandonedNewSessionClose',
           ),
@@ -5755,10 +5756,14 @@ export function createSessionControlPlane(
         try {
           const result = await raceLongLived(
             withTimeout(
-              ci.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionClose, {
-                sessionId,
-                drainTimeoutMs: sessionCloseDrainBudgetMs(initTimeoutMs),
-              }),
+              requestChild(
+                ci.connection,
+                SERVE_CONTROL_EXT_METHODS.sessionClose,
+                {
+                  sessionId,
+                  drainTimeoutMs: sessionCloseDrainBudgetMs(initTimeoutMs),
+                },
+              ),
               initTimeoutMs,
               'rejected session close',
             ),
@@ -6199,7 +6204,8 @@ export function createSessionControlPlane(
           try {
             const parentResult = await raceLongLived(
               withTimeout(
-                entry.connection.extMethod(
+                requestChild(
+                  entry.connection,
                   SERVE_CONTROL_EXT_METHODS.sessionParent,
                   {
                     sessionId: entry.sessionId,
@@ -6213,9 +6219,7 @@ export function createSessionControlPlane(
             );
             // A reachable child gives a definitive answer — do not retry a
             // `persisted: false` (recording service off; a retry can't fix it).
-            parentSessionPersisted =
-              (parentResult as { persisted?: boolean } | undefined)
-                ?.persisted === true;
+            parentSessionPersisted = parentResult?.persisted === true;
             break;
           } catch (err) {
             lastParentErr = err instanceof Error ? err.message : String(err);
@@ -7214,7 +7218,8 @@ export function createSessionControlPlane(
       return 'unknown';
     }
     try {
-      const closeRequest = entry.connection.extMethod(
+      const closeRequest = requestChild(
+        entry.connection,
         SERVE_CONTROL_EXT_METHODS.sessionClose,
         {
           sessionId: entry.sessionId,
@@ -7247,26 +7252,26 @@ export function createSessionControlPlane(
       );
       if (
         opts?.retirement &&
-        (response['sessionId'] !== entry.sessionId ||
-          response['retirementOperationId'] !== opts.retirement.operationId ||
-          typeof response['closed'] !== 'boolean')
+        (response.sessionId !== entry.sessionId ||
+          response.retirementOperationId !== opts.retirement.operationId ||
+          typeof response.closed !== 'boolean')
       )
         throw new Error('Missing native retirement acknowledgement');
       if (
         opts?.retirement &&
-        response['closed'] === false &&
-        response['retirementUnavailable'] === true
+        response.closed === false &&
+        response.retirementUnavailable === true
       )
         throw new SessionRetirementError(
           'session_retire_unavailable',
           'The native session cannot provide a strict recorder receipt',
           opts.retirement,
         );
-      if (response['closed'] === true) return 'closed';
+      if (response.closed === true) return 'closed';
       // The child can acquire a hold after the last idle heartbeat.
-      return response['closed'] === false &&
-        Array.isArray(response['holds']) &&
-        response['holds'].length > 0
+      return response.closed === false &&
+        Array.isArray(response.holds) &&
+        response.holds.length > 0
         ? 'active'
         : 'unknown';
     } catch (err) {
@@ -7741,26 +7746,25 @@ export function createSessionControlPlane(
   ): Promise<boolean> {
     let reason = 'unknown';
     try {
-      const sourceResult = await raceLongLived(
+      const acknowledgement = await raceLongLived(
         withTimeout(
-          entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionSource, {
-            sessionId: entry.sessionId,
-            sourceType: entry.sourceType,
-            ...(entry.sourceId !== undefined
-              ? { sourceId: entry.sourceId }
-              : {}),
-            ...(daemonOwnedStandaloneCreation
-              ? { [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true }
-              : {}),
-          }),
+          requestChild(
+            entry.connection,
+            SERVE_CONTROL_EXT_METHODS.sessionSource,
+            {
+              sessionId: entry.sessionId,
+              sourceType: entry.sourceType!,
+              sourceId: entry.sourceId,
+              ...(daemonOwnedStandaloneCreation
+                ? { [DAEMON_OWNED_STANDALONE_CREATION_KEY]: true }
+                : {}),
+            },
+          ),
           initTimeoutMs,
           'sessionSource',
         ),
         getTransportClosedReject(entry),
       );
-      const acknowledgement = sourceResult as
-        | { persisted?: unknown; reason?: unknown }
-        | undefined;
       if (acknowledgement?.persisted === true) return true;
       reason =
         acknowledgement?.persisted !== false
@@ -9268,7 +9272,8 @@ export function createSessionControlPlane(
         try {
           const closeResult = await raceLongLived(
             withTimeout(
-              channel.connection.extMethod(
+              requestChild(
+                channel.connection,
                 SERVE_CONTROL_EXT_METHODS.sessionClose,
                 {
                   sessionId: req.sessionId,
@@ -13540,7 +13545,8 @@ export function createSessionControlPlane(
                       withTimeout(
                         raceChannelUnavailable(
                           cleanupChannel.channel,
-                          cleanupChannel.connection.extMethod(
+                          requestChild(
+                            cleanupChannel.connection,
                             SERVE_CONTROL_EXT_METHODS.sessionClose,
                             {
                               sessionId: result.newSessionId,
@@ -13584,22 +13590,19 @@ export function createSessionControlPlane(
             if (newEntry?.sourceType) {
               try {
                 const sourceResult = await withTimeout(
-                  newEntry.connection.extMethod(
+                  requestChild(
+                    newEntry.connection,
                     SERVE_CONTROL_EXT_METHODS.sessionSource,
                     {
                       sessionId: newEntry.sessionId,
                       sourceType: newEntry.sourceType,
-                      ...(newEntry.sourceId !== undefined
-                        ? { sourceId: newEntry.sourceId }
-                        : {}),
+                      sourceId: newEntry.sourceId,
                     },
                   ),
                   initTimeoutMs,
                   'sessionSource',
                 );
-                sourcePersisted =
-                  (sourceResult as { persisted?: boolean } | undefined)
-                    ?.persisted === true;
+                sourcePersisted = sourceResult?.persisted === true;
               } catch (error) {
                 sourcePersisted = false;
                 writeStderrLine(
@@ -13705,24 +13708,19 @@ export function createSessionControlPlane(
             throw new CdWhilePromptActiveError(sessionId);
           }
           statusCache.invalidate(entry.events, 'context');
-          const raw = await harness.withWorkspaceControl(ci.harness, () =>
+          const extResult = await harness.withWorkspaceControl(ci.harness, () =>
             raceLongLived(
               harness.changeSessionCwd(ci.harness, sessionId, req),
               getTransportClosedReject(entry),
             ),
           );
-          const extResult = raw as {
-            previousCwd: string;
-            newCwd: string;
-            warnings: string[];
-          };
           if (
             typeof extResult?.previousCwd !== 'string' ||
             typeof extResult?.newCwd !== 'string' ||
             !Array.isArray(extResult?.warnings)
           ) {
             throw new Error(
-              `changeSessionCwd: unexpected response shape from agent: ${JSON.stringify(raw)}`,
+              `changeSessionCwd: unexpected response shape from agent: ${JSON.stringify(extResult)}`,
             );
           }
 
@@ -14180,17 +14178,18 @@ export function createSessionControlPlane(
     async ensureDefaultSessionPersisted(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      const result = (await withTimeout(
+      const result = await withTimeout(
         raceLongLived(
-          entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionSource, {
-            sessionId,
-            sourceType: 'default',
-          }),
+          requestChild(
+            entry.connection,
+            SERVE_CONTROL_EXT_METHODS.sessionSource,
+            { sessionId, sourceType: 'default' },
+          ),
           getTransportClosedReject(entry),
         ),
         initTimeoutMs,
         'ensureDefaultSessionPersisted',
-      )) as { persisted?: unknown };
+      );
       if (result?.persisted !== true) {
         throw new Error(`Session '${sessionId}' could not be persisted`);
       }
@@ -18034,7 +18033,7 @@ export function createSessionControlPlane(
                   cwd: boundWorkspace,
                   serverName,
                   action,
-                },
+                } satisfies WorkspaceChangeParams,
                 timeout,
                 { kind: 'mcpManage', result: response },
               );

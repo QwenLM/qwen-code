@@ -133,10 +133,12 @@ export interface WorkspaceGenerationGuard {
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
+  onClose?(listener: () => void): () => void;
 }
 
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
+  const listeners = new Set<() => void>();
   return {
     id: randomUUID(),
     get closed() {
@@ -146,7 +148,26 @@ export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
       if (closed) throw new WorkspaceGenerationClosedError();
     },
     close() {
+      if (closed) return;
       closed = true;
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch {
+          // Guard listeners must not interrupt workspace teardown.
+        }
+      }
+      listeners.clear();
+    },
+    onClose(listener) {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   };
 }
