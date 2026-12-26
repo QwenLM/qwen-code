@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   inboxAgentActionSchema,
@@ -49,6 +55,10 @@ import {
   captureInboxKnowledge,
   knowledgePreviewSchema,
 } from './knowledge-capture.js';
+import {
+  knowledgePreferenceSchema,
+  type InboxKnowledgePreferenceStore,
+} from './knowledge-preference-store.js';
 import {
   InboxProposalError,
   SUPPORTED_PROPOSAL_BASE_ACTIONS,
@@ -185,6 +195,7 @@ export type InboxManageModelCompleter = (input: {
 }) => Promise<string>;
 
 export interface InboxManageAgentDeps {
+  knowledgeStore?: InboxKnowledgePreferenceStore;
   isWorkspaceVisible: (workspaceId: string) => boolean;
   settingsService: Pick<InboxAgentSettingsService, 'current' | 'update'>;
   caseStore: Pick<InboxCaseStore, 'list'>;
@@ -1821,23 +1832,105 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
     };
   }
 
+  const previewKey = randomBytes(32);
+  function knowledgeAccess(workspaceId: string) {
+    const view = readLiveView();
+    deny(
+      resolveInboxAgentLearningSettings(view.settings).enabled,
+      'Learning disabled',
+    );
+    deny(
+      authorizedWorkspacesFor(view).includes(workspaceId),
+      'Workspace not authorized',
+    );
+    unavail(deps.knowledgeStore);
+    return { store: deps.knowledgeStore, settingsRevision: view.revision };
+  }
+
+  function prepareKnowledge(input: z.infer<typeof knowledgePreviewSchema>) {
+    const { store, settingsRevision } = knowledgeAccess(input.workspaceId);
+    // Episodes record action/session choices, not explicit model preferences.
+    const drafts = captureInboxKnowledge({ ...input, evidence: [] });
+    const { revision } = store.list(input.workspaceId);
+    const choices = drafts.flatMap(
+      ({
+        workspaceId,
+        eventKind,
+        prSignal,
+        routine,
+        preference,
+        reviewReason,
+        confidence,
+      }) =>
+        routine && preference && !reviewReason && confidence === 'explicit'
+          ? [{ workspaceId, eventKind, prSignal, routine, preference }]
+          : [],
+    );
+    const token =
+      choices.length && choices.length === drafts.length
+        ? createHmac('sha256', previewKey)
+            .update(JSON.stringify([input, drafts, settingsRevision, revision]))
+            .digest('hex')
+        : undefined;
+    return { drafts, token, choices, store, revision };
+  }
+
   return {
     previewKnowledge(input: unknown) {
       const parsed = knowledgePreviewSchema.safeParse(input);
       bad(parsed.success, 'Invalid knowledge preview request');
-      const view = readLiveView();
-      deny(
-        resolveInboxAgentLearningSettings(view.settings).enabled,
-        'Learning disabled',
+      const { drafts, token } = prepareKnowledge(parsed.data);
+      return { drafts, token };
+    },
+    saveKnowledge(input: unknown) {
+      const parsed = z
+        .strictObject({
+          preview: knowledgePreviewSchema,
+          token: z.string().regex(/^[a-f0-9]{64}$/),
+          confirmed: z.literal(true),
+        })
+        .safeParse(input);
+      bad(parsed.success, 'Invalid knowledge confirmation');
+      const { preview, token } = parsed.data;
+      const current = prepareKnowledge(preview);
+      conflict(
+        current.token &&
+          timingSafeEqual(Buffer.from(token), Buffer.from(current.token)),
+        'Refresh knowledge preview',
       );
-      deny(
-        authorizedWorkspacesFor(view).includes(parsed.data.workspaceId),
-        'Workspace not authorized',
+      conflict(
+        current.store.save(
+          preview.workspaceId,
+          current.choices,
+          current.revision,
+        ),
+        'Conflicting knowledge preference',
       );
-      // Episodes record action/session choices, not explicit model preferences.
-      return {
-        drafts: captureInboxKnowledge({ ...parsed.data, evidence: [] }),
-      };
+      return { saved: true };
+    },
+    listKnowledge(input: unknown) {
+      const parsed = z
+        .strictObject({ workspaceId: knowledgePreviewSchema.shape.workspaceId })
+        .safeParse(input);
+      bad(parsed.success, 'Invalid knowledge list request');
+      const { workspaceId } = parsed.data;
+      return knowledgeAccess(workspaceId).store.list(workspaceId);
+    },
+    revokeKnowledge(input: unknown) {
+      const parsed = z
+        .strictObject({
+          item: knowledgePreferenceSchema,
+          revision: z.uuid(),
+          confirmed: z.literal(true),
+        })
+        .safeParse(input);
+      bad(parsed.success, 'Invalid knowledge revocation');
+      const { item, revision } = parsed.data;
+      conflict(
+        knowledgeAccess(item.workspaceId).store.revoke(item, revision),
+        'Refresh knowledge preferences',
+      );
+      return { revoked: true };
     },
 
     async manage(
