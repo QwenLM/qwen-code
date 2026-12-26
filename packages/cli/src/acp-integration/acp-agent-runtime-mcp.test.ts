@@ -26,6 +26,7 @@ import {
   MCPDiscoveryState,
   MCPServerStatus,
   getMCPServerStatus,
+  InvalidMcpConfigError,
   McpBudgetWouldExceedError,
   sessionIdContext,
   type Config,
@@ -1118,6 +1119,35 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
     mockConnectionState.resolve();
     await agentPromise;
   });
+
+  it.each([
+    ['invalid_config', new InvalidMcpConfigError('my-srv', 'not allowed')],
+    ['mcp_budget_would_exceed', new McpBudgetWouldExceedError('my-srv')],
+  ] as const)(
+    'session runtime-add preserves %s for sender rollback',
+    async (errorKind, error) => {
+      const { agent, agentPromise } = await getAgent();
+      const { sessions } = agent as unknown as {
+        sessions: Map<string, { getConfig: () => Config }>;
+      };
+      mockConfig.getSessionId = () => 'session-a';
+      sessions.set('session-a', { getConfig: () => mockConfig });
+      mockManager.addRuntimeMcpServer.mockRejectedValueOnce(error);
+      try {
+        await expect(
+          agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
+            sessionId: 'session-a',
+            name: 'my-srv',
+            config: { command: 'node', args: ['server.js'] },
+            originatorClientId: 'client-1',
+          }),
+        ).rejects.toMatchObject({ data: { errorKind, serverName: 'my-srv' } });
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it('runtime-add propagates McpBudgetWouldExceedError with code field', async () => {
     // Use the actual mocked class so instanceof checks pass
