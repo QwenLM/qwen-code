@@ -9363,6 +9363,7 @@ export class Config {
 
   private getMcpServersWithSettings(
     settingsServers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined = this.allowedMcpServers,
   ): Record<string, MCPServerConfig> | undefined {
     if (
       this.executionEnvironment ||
@@ -9390,8 +9391,8 @@ export class Config {
       mcpServers = { ...mcpServers };
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];
     }
-    if (this.allowedMcpServers) {
-      const allowed = this.allowedMcpServers;
+    if (allowedMcpServers) {
+      const allowed = allowedMcpServers;
       mcpServers = Object.fromEntries(
         Object.entries(mcpServers).filter(([key]) =>
           matchesAnyServerPattern(key, allowed),
@@ -9676,11 +9677,12 @@ export class Config {
    */
   async prepareMcpServersReload(
     servers: Record<string, MCPServerConfig> | undefined,
+    allowedMcpServers: string[] | undefined = this.allowedMcpServers,
   ): Promise<void> {
     if (!this.initialized) return;
     await materializeLazyWorktreeForMcpIfNeeded(
       this.getWorkingDir(),
-      this.getMcpServersWithSettings(servers),
+      this.getMcpServersWithSettings(servers, allowedMcpServers),
       this.bundledGeneratedUiActive,
       Boolean(this.getMcpServerCommand()),
     );

@@ -74,6 +74,32 @@ describe('Config lazy MCP reload preparation', () => {
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
   });
 
+  it('applies the prospective allow-list to the materialization decision', async () => {
+    const allowConfig = new Config({
+      cwd: worktree,
+      targetDir: worktree,
+      debugMode: false,
+      model: 'test-model',
+      usageStatisticsEnabled: false,
+      bareMode: false,
+      allowedMcpServers: ['other'],
+      mcpServers: { local: { command: 'node' } },
+    });
+    (allowConfig as unknown as { initialized: boolean }).initialized = true;
+
+    await allowConfig.prepareMcpServersReload(
+      { local: { command: 'node' } } as Record<string, MCPServerConfig>,
+      ['other'],
+    );
+    expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+
+    await allowConfig.prepareMcpServersReload(
+      { local: { command: 'node' } } as Record<string, MCPServerConfig>,
+      ['local'],
+    );
+    expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+  });
+
   it('leaves the settings layer untouched when reinitialize materialization fails', async () => {
     const before = config.getSettingsMcpServers();
     materializeLazyWorktreeMock.mockRejectedValueOnce(
