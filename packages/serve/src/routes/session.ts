@@ -353,7 +353,6 @@ import {
   MAX_BATCH_WORKSPACES,
   MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
   canonicalizeExistingAncestorAsync,
-  canonicalizeIfPresentAsync,
   MAX_MEMBER_BYTES,
   MAX_SELECTOR_CHARS,
   realpathAsync,
@@ -366,6 +365,7 @@ import {
   sendWorkspaceMismatch as sendWorkspaceMismatchWithoutPaths,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
+import { isReservedConversationWorkspacePath } from '../serve-option-validation.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -888,21 +888,18 @@ export function registerSessionRoutes(
       sendBridgeError(res, err, { route: 'POST /session' });
       return undefined;
     }
-    const liveRoots = [
-      ...workspaceRegistry
-        .listAllEntries()
-        .filter((entry) => entry.internal)
-        .map((entry) => entry.workspaceCwd),
-      ...(deps.liveConversationRootPath
-        ? [
-            path.resolve(deps.liveConversationRootPath),
-            await canonicalizeIfPresentAsync(deps.liveConversationRootPath),
-          ]
-        : []),
-    ];
+    const liveInternalRoots = workspaceRegistry
+      .listAllEntries()
+      .filter((entry) => entry.internal)
+      .map((entry) => entry.workspaceCwd);
     if (
       'cwd' in body &&
-      liveRoots.some((root) => isWithinRoot(reservedCheckKey, root))
+      ((deps.liveConversationRootPath !== undefined &&
+        isReservedConversationWorkspacePath(
+          reservedCheckKey,
+          deps.liveConversationRootPath,
+        )) ||
+        liveInternalRoots.some((root) => isWithinRoot(reservedCheckKey, root)))
     ) {
       return rejectReservedConversationRoot();
     }
