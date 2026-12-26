@@ -1919,7 +1919,13 @@ function probeTcpPort(port: number): Promise<boolean> {
 
 async function assertNoLiveDatabaseUser(
   canonicalDir: string,
-  options?: { validatedPorts?: { javaPort: number; harnessPort: number } },
+  options?: {
+    validatedPorts?: {
+      javaPort: number;
+      harnessPort: number;
+      internalPort?: number;
+    };
+  },
 ): Promise<void> {
   const dbDir = path.join(canonicalDir, 'database');
   if (await assertNotSymlinkIfExists(dbDir)) {
@@ -1937,6 +1943,12 @@ async function assertNoLiveDatabaseUser(
       { port: options.validatedPorts.javaPort, label: 'control plane' },
       { port: options.validatedPorts.harnessPort, label: 'hosted harness' },
     );
+    if (options.validatedPorts.internalPort !== undefined) {
+      portsToProbe.push({
+        port: options.validatedPorts.internalPort,
+        label: 'channels internal server',
+      });
+    }
   } else {
     const statePath = path.join(canonicalDir, 'state.json');
     if (!(await assertNotSymlinkIfExists(statePath))) {
@@ -1964,6 +1976,7 @@ async function assertNoLiveDatabaseUser(
     for (const [portKey, label] of [
       ['javaPort', 'control plane'],
       ['harnessPort', 'hosted harness'],
+      ['internalPort', 'channels internal server'],
     ] as const) {
       const port = parsed[portKey];
       if (port === undefined) {
@@ -2155,8 +2168,11 @@ async function* portableSnapshot(
   try {
     await assertNoLiveDatabaseUser(canonical);
     const { meta } = await readManagedLocalStorageMeta(canonical);
-    if (!meta || meta.databaseEngine === 'mysql' || meta.databaseTarget) {
+    if (meta?.databaseEngine === 'mysql' || meta?.databaseTarget) {
       throw new Error('Managed backup requires H2 storage metadata, not MySQL');
+    }
+    if (!meta) {
+      throw new Error('Managed backup requires existing H2 storage metadata');
     }
     if (
       await assertNotSymlinkIfExists(
@@ -2317,7 +2333,9 @@ function validatePortableControls(
   const parse = (name: string): unknown => {
     try {
       return JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(files.get(name)),
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+          files.get(name),
+        ),
       );
     } catch {
       throw new Error(`Invalid managed backup JSON: ${name}`);
@@ -2360,6 +2378,7 @@ export async function restorePortableManagedH2(
   dataDirectory: string,
   files: ReadonlyMap<string, Uint8Array>,
   validateState: (state: unknown) => void,
+  validateTargetDirectory: (canonical: string) => Promise<void>,
 ) {
   validateState(validatePortableManagedH2(files));
   // Pin the verified manifest across async writes; staged files are rehashed.
@@ -2377,13 +2396,19 @@ export async function restorePortableManagedH2(
       };
     }
   }
-  await restorePortableManagedH2Stream(dataDirectory, entries(), validateState);
+  await restorePortableManagedH2Stream(
+    dataDirectory,
+    entries(),
+    validateState,
+    validateTargetDirectory,
+  );
 }
 
 export async function restorePortableManagedH2Stream(
   dataDirectory: string,
   files: AsyncIterable<BackupStreamFile>,
   validateState: (state: unknown) => void,
+  validateTargetDirectory: (canonical: string) => Promise<void>,
 ) {
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const lock = await acquireExclusiveLauncherLock(canonical);
@@ -2391,6 +2416,7 @@ export async function restorePortableManagedH2Stream(
     if ((await readdir(canonical)).some((name) => name !== '.launcher.lock')) {
       throw new Error('Managed restore requires an empty directory');
     }
+    await validateTargetDirectory(canonical);
     const backups = path.join(canonical, BACKUPS_DIR);
     await mkdir(backups, { mode: OWNER_DIRECTORY });
     const staging = path.join(backups, `.tmp-portable-${randomUUID()}`);
@@ -2675,9 +2701,11 @@ export async function archiveAndResetManagedLocalDatabase(
   options?: {
     reasonNote?: string;
     now?: () => Date;
-    validateStateBeforeReset?: (
-      canonicalDir: string,
-    ) => Promise<{ javaPort: number; harnessPort: number }>;
+    validateStateBeforeReset?: (canonicalDir: string) => Promise<{
+      javaPort: number;
+      harnessPort: number;
+      internalPort?: number;
+    }>;
   },
 ): Promise<ArchiveAndResetManagedLocalDatabaseResult> {
   const canonical = await resolveSafeDataDirectory(dataDirectory);

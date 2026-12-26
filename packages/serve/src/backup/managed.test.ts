@@ -1,12 +1,15 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
   readdir,
   realpath,
   rm,
+  stat,
   symlink,
   truncate,
   writeFile,
@@ -57,6 +60,19 @@ beforeEach(async () => {
     await handle.release();
   }
 });
+
+async function listen(port = 0) {
+  const server = createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) =>
+    server.listen(port, '127.0.0.1', resolve),
+  );
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing port');
+  return {
+    port: address.port,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
 
 afterEach(async () => {
   fault.target = '';
@@ -326,6 +342,140 @@ it('rejects altered, short or oversized streams and changed sources', async () =
   );
   expect(await readdir(target)).toEqual([]);
 });
+
+it('rejects unsafe restore target directories before writing and keeps compliant ones private', async () => {
+  const files = await exportManagedBackup(source);
+  const repo = join(root, 'repo');
+  await mkdir(repo);
+  execFileSync('git', ['init', '-q', repo]);
+  const inGit = join(repo, 'managed');
+  await mkdir(inGit, { mode: 0o700 });
+  await expect(importManagedBackup(inGit, files)).rejects.toThrow(
+    /outside every Git worktree/,
+  );
+  expect(await readdir(inGit)).toEqual([]);
+  await expect(
+    importManagedBackupStream(inGit, streamBuffered(files)),
+  ).rejects.toThrow(/outside every Git worktree/);
+  expect(await readdir(inGit)).toEqual([]);
+
+  const semicolonDir = join(root, 'managed;db');
+  await mkdir(semicolonDir, { mode: 0o700 });
+  await expect(importManagedBackup(semicolonDir, files)).rejects.toThrow(/;/);
+  expect(await readdir(semicolonDir)).toEqual([]);
+
+  await chmod(target, 0o777);
+  await importManagedBackup(target, files);
+  expect((await stat(target)).mode & 0o777).toBe(0o700);
+  const handle = await openManagedLocalState(target, options);
+  await handle.release();
+});
+
+it('refuses exports when only the persisted internalPort is listening, including mid-stream', async () => {
+  const opened = await openManagedLocalState(source, {
+    ...options,
+    requireInternalPort: true,
+  });
+  const internalPort = opened.state.internalPort!;
+  await opened.release();
+
+  const before = await listen(internalPort);
+  try {
+    await expect(exportManagedBackup(source)).rejects.toThrow(
+      /appears to be running/,
+    );
+  } finally {
+    await before.close();
+  }
+
+  let midStream: Awaited<ReturnType<typeof listen>> | undefined;
+  try {
+    const consume = (async () => {
+      for await (const file of exportManagedBackupStream(source)) {
+        for await (const chunk of file.chunks) {
+          void chunk;
+          if (file.path === `managed/${db}` && !midStream) {
+            midStream = await listen(internalPort);
+          }
+        }
+      }
+    })();
+    await expect(consume).rejects.toThrow(/appears to be running/);
+    expect(midStream).toBeDefined();
+  } finally {
+    await midStream?.close();
+  }
+});
+
+it('rejects state.json with a UTF-8 BOM on export and before publishing an import', async () => {
+  const files = await exportManagedBackup(source);
+  const withBom = (entry: (typeof files)[number]) =>
+    entry.path.endsWith('state.json')
+      ? {
+          ...entry,
+          data: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), entry.data]),
+        }
+      : entry;
+  const alteredState = withBom(
+    files.find((f) => f.path.endsWith('state.json'))!,
+  );
+  const manifestEntry = files.find((f) =>
+    f.path.endsWith('backup-manifest.json'),
+  )!;
+  const manifest = JSON.parse(Buffer.from(manifestEntry.data).toString());
+  const stateMeta = manifest.files.find(
+    (entry: { relativePath: string }) => entry.relativePath === 'state.json',
+  );
+  stateMeta.bytes = alteredState.data.byteLength;
+  stateMeta.sha256 = createHash('sha256')
+    .update(alteredState.data)
+    .digest('hex');
+  const patched = files.map((file) =>
+    file.path.endsWith('state.json')
+      ? alteredState
+      : file.path.endsWith('backup-manifest.json')
+        ? { ...file, data: Buffer.from(JSON.stringify(manifest)) }
+        : file,
+  );
+
+  await expect(importManagedBackup(target, patched)).rejects.toThrow(/JSON/);
+  expect(await readdir(target)).toEqual([]);
+  const repositoryId = randomBytes(16).toString('hex');
+  const service = await BackupService.initialize(
+    await DirectoryBackupStorage.create({
+      directory: await mkdtemp(join(root, 'bom-repository-')),
+      repositoryId,
+      protectedRoots: [source, target],
+    }),
+    repositoryId,
+    randomBytes(32),
+  );
+  const { snapshotId } = await service.createStream(streamBuffered(patched));
+  await expect(
+    importManagedBackupStream(target, service.restoreStream(snapshotId)),
+  ).rejects.toThrow(/JSON/);
+  expect(await readdir(target)).toEqual([]);
+
+  await writeFile(join(source, 'state.json'), alteredState.data);
+  await expect(exportManagedBackup(source)).rejects.toThrow(
+    /corrupt or unreadable/,
+  );
+});
+
+async function* streamBuffered(
+  files: readonly { source: string; path: string; data: Uint8Array }[],
+) {
+  for (const file of files) {
+    yield {
+      source: file.source,
+      path: file.path,
+      size: file.data.byteLength,
+      chunks: (async function* () {
+        yield file.data;
+      })(),
+    };
+  }
+}
 
 it('rolls back the database and keys when the metadata commit fails', async () => {
   const files = await exportManagedBackup(source);

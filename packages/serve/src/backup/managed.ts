@@ -1,4 +1,7 @@
-import { validateManagedLocalState } from '../managed-local-state.js';
+import {
+  validateManagedLocalH2RestoreTarget,
+  validateManagedLocalState,
+} from '../managed-local-state.js';
 import {
   restorePortableManagedH2,
   restorePortableManagedH2Stream,
@@ -6,7 +9,7 @@ import {
   streamPortableManagedH2,
   validatePortableManagedH2,
 } from '../managed-local-storage-doctor.js';
-import type { BackupStreamFile } from './engine.js';
+import type { BackupFile, BackupStreamFile } from './engine.js';
 
 export async function* exportManagedBackupStream(
   dataDirectory: string,
@@ -27,18 +30,13 @@ export function importManagedBackupStream(
     dataDirectory,
     files,
     validateManagedLocalState,
+    validateManagedLocalH2RestoreTarget,
   );
-}
-
-interface ManagedFile {
-  source: string;
-  path: string;
-  data: Uint8Array;
 }
 
 export async function exportManagedBackup(
   dataDirectory: string,
-): Promise<ManagedFile[]> {
+): Promise<BackupFile[]> {
   const files = await snapshotManagedLocalH2(dataDirectory);
   validateManagedLocalState(validatePortableManagedH2(files));
   return Array.from(files, ([name, data]) => ({
@@ -50,9 +48,8 @@ export async function exportManagedBackup(
 
 export async function importManagedBackup(
   dataDirectory: string,
-  files: readonly ManagedFile[],
+  files: readonly BackupFile[],
 ): Promise<void> {
-  if (files.length !== 4) throw new Error('Expected four managed backup files');
   const snapshot = new Map<string, Uint8Array>();
   for (const { source, path, data } of files) {
     if (source !== 'managed' || !path.startsWith('managed/')) {
@@ -66,5 +63,6 @@ export async function importManagedBackup(
     dataDirectory,
     snapshot,
     validateManagedLocalState,
+    validateManagedLocalH2RestoreTarget,
   );
 }
