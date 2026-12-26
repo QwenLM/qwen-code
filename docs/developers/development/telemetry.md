@@ -770,7 +770,7 @@ The following events are logged:
 #### Other Events
 
 - `qwen-code.chat_compression`: Chat context compressed.
-  - **Attributes**: `tokens_before` (int), `tokens_after` (int), `compression_input_token_count` (int, optional), `compression_output_token_count` (int, optional)
+  - **Attributes**: `tokens_before` (int), `tokens_after` (int), `compression_input_token_count` (int, optional), `compression_output_token_count` (int, optional), `staged_attempted` (boolean, optional), `staged_used` (boolean, optional)
 
 - `qwen-code.next_speaker_check`: Next speaker determination.
   - **Attributes**: `prompt_id` (string), `finish_reason` (string), `result` (string)

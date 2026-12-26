@@ -9,8 +9,10 @@ import type { Content } from '@google/genai';
 import { ChatCompressionService } from './chatCompressionService.js';
 import type { CompressOptions } from './chatCompressionService.js';
 import { CompressionStatus } from '../core/turn.js';
+import { logChatCompression } from '../telemetry/loggers.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { tokenLimit } from '../core/tokenLimits.js';
+import { AuthType } from '../core/contentGenerator.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import type { Config } from '../config/config.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
@@ -23,6 +25,11 @@ import {
 vi.mock('../telemetry/uiTelemetry.js');
 vi.mock('../core/tokenLimits.js');
 vi.mock('../telemetry/loggers.js');
+
+const REPETITIVE_TOOL_CALLS_REJECTION =
+  '400 Repetitive tool calls detected in the conversation history. The same ' +
+  'tool call with identical name and arguments has been repeated across ' +
+  'multiple consecutive rounds.';
 
 type CompressResult = Awaited<ReturnType<ChatCompressionService['compress']>>;
 
@@ -47,6 +54,13 @@ function expectNoNewHistory(result: CompressResult, status: CompressionStatus) {
 function expectCompressed(result: CompressResult) {
   expect(result.info.compressionStatus).toBe(CompressionStatus.COMPRESSED);
   expect(result.newHistory).not.toBeNull();
+}
+
+function expectStagedLog(attempted: boolean, used: boolean) {
+  expect(logChatCompression).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ staged_attempted: attempted, staged_used: used }),
+  );
 }
 
 let service: ChatCompressionService;
@@ -175,6 +189,7 @@ describe('staged compaction (#21805)', () => {
       '<state_snapshot>',
     );
     expect(result.info.newTokenCount).toBeLessThan(40_000);
+    expectStagedLog(true, true);
   });
 
   it('retries a notes pass that hits its cap and uses the clean retry', async () => {
@@ -331,6 +346,37 @@ describe('staged compaction (#21805)', () => {
     expectCompressed(result);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(isNotesPass(spy.mock.calls[0][1])).toBe(false);
+    expectStagedLog(false, false);
+  });
+
+  it('does not stage a DeepSeek Messages history that fits once its thought signatures are dropped', async () => {
+    // ~3K tokens of visible text plus ~60K of signatures on a 40K window. The
+    // route drops the signatures (#22181), so the one-pass request fits.
+    vi.mocked(mockChat.getHistory).mockReturnValue(
+      Array.from({ length: 12 }, (_, i) => ({
+        role: i % 2 ? 'model' : 'user',
+        parts: [
+          {
+            text: `turn-${i} ` + 'x'.repeat(1_000),
+            ...(i % 2 ? { thoughtSignature: 's'.repeat(40_000) } : {}),
+          },
+        ],
+      })) as Content[],
+    );
+    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+      model: 'test-model',
+      authType: AuthType.USE_ANTHROPIC,
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      contextWindowSize: 40_000,
+    } as unknown as ReturnType<typeof mockConfig.getContentGeneratorConfig>);
+    const spy = spyChunkedSideQuery();
+
+    const result = await run({ force: true, originalTokenCount: 63_000 });
+
+    expectCompressed(result);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(isNotesPass(spy.mock.calls[0][1])).toBe(false);
+    expectStagedLog(false, false);
   });
 
   it('stages instead of cutting when the server rejects a request the estimate fit', async () => {
@@ -371,6 +417,84 @@ describe('staged compaction (#21805)', () => {
     expect(calls[1].contents.slice(0, -1)).toEqual(history.slice(0, 5));
     expect(JSON.stringify(calls[4].contents)).toContain('<segment_notes');
     expect(calls[4].contents.slice(-2, -1)).toEqual(history.slice(11));
+  });
+
+  /** The first notes pass succeeds, the second runs `onSecond`. */
+  function spySecondNotesPass(onSecond: () => never) {
+    let notesCalls = 0;
+    return vi.spyOn(sideQueryModule, 'runSideQuery').mockImplementation((async (
+      _config: Config,
+      options: { contents: Content[] },
+    ) => {
+      if (!isNotesPass(options)) {
+        return {
+          text: '<state_snapshot>final</state_snapshot>',
+          usage: usage(16_000, 400),
+        };
+      }
+      if (++notesCalls === 2) onSecond();
+      return { text: 'notes', usage: usage(15_000, 300) };
+    }) as never);
+  }
+
+  it.each([
+    [
+      'context length',
+      '400 request (51774 tokens) exceeds the available context size ' +
+        '(31000 tokens), try increasing it',
+    ],
+    ['repetitive tool calls', REPETITIVE_TOOL_CALLS_REJECTION],
+  ])(
+    'continues on the one-pass path when a notes pass is rejected for %s',
+    async (_reason, message) => {
+      arrangeMainRoute(31_000);
+      const spy = spySecondNotesPass(() => {
+        throw Object.assign(new Error(message), { status: 400 });
+      });
+
+      const result = await run({ force: true, originalTokenCount: 40_000 });
+
+      expectCompressed(result);
+      // Two notes passes, then the one-pass request.
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(isNotesPass(spy.mock.calls[2][1])).toBe(false);
+      expect(JSON.stringify(spy.mock.calls[2][1])).not.toContain(
+        '<segment_notes',
+      );
+      expectStagedLog(true, false);
+    },
+  );
+
+  it('fails once and leaves the history untouched when a later notes pass fails', async () => {
+    arrangeMainRoute(31_000);
+    const spy = spySecondNotesPass(() => {
+      throw new Error('503 upstream unavailable');
+    });
+
+    const result = await run({ force: true, originalTokenCount: 40_000 });
+
+    expectNoNewHistory(result, CompressionStatus.COMPRESSION_FAILED_API_ERROR);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops without a result when cancelled between chunks', async () => {
+    arrangeMainRoute(31_000);
+    const controller = new AbortController();
+    const spy = vi
+      .spyOn(sideQueryModule, 'runSideQuery')
+      .mockImplementation((async () => {
+        controller.abort();
+        return { text: 'notes', usage: usage(15_000, 300) };
+      }) as never);
+
+    await expect(
+      run({
+        force: true,
+        originalTokenCount: 40_000,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/abort/i);
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 
   it('continues on the one-pass path when the notes are too large for the snapshot', async () => {

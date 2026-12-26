@@ -1411,6 +1411,7 @@ export class ChatCompressionService {
     // the caller then continues on the one-pass path. Nothing is applied
     // until the snapshot passes the same checks as a one-pass summary, so a
     // failed or cancelled stage leaves the history untouched.
+    let stagedAttempted = false;
     let usedChunkedCompaction = false;
     const runChunkedCompression = async (
       plan: ChunkedCompactionPlan,
@@ -1475,8 +1476,10 @@ export class ChatCompressionService {
       return snapshot;
     };
     // Runs a staged plan and maps a failed stage to the result to return; a
-    // cancellation propagates. `summary` is undefined when the notes are too
-    // large for the snapshot request and the one-pass path should continue.
+    // cancellation propagates. `summary` is undefined when the one-pass path
+    // should continue: the notes are too large for the snapshot request, or a
+    // stage was rejected for a reason that path recovers from by cutting text
+    // or folding tool calls.
     const runStagedOrFail = async (
       plan: ChunkedCompactionPlan,
       window: number,
@@ -1485,10 +1488,23 @@ export class ChatCompressionService {
       failed?: { newHistory: null; info: ChatCompressionInfo };
     }> => {
       abortSignal.throwIfAborted();
+      stagedAttempted = true;
       try {
         return { summary: await runChunkedCompression(plan, window) };
       } catch (error) {
         if (abortSignal.aborted) throw error;
+        if (
+          isContextLengthExceededError(error) ||
+          getRepetitiveToolCallsErrorInfo(error).isRepetitiveToolCalls
+        ) {
+          config
+            .getDebugLogger()
+            .warn(
+              `[chat-compression] staged compaction request rejected; ` +
+                `continuing on the one-pass path: ${String(error)}`,
+            );
+          return {};
+        }
         const stageError = error instanceof ChunkedCompactionStageError;
         const apiErrorDetail = stageError
           ? undefined
@@ -1750,6 +1766,27 @@ export class ChatCompressionService {
       return undefined;
     };
 
+    if (!summaryResult) {
+      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
+      // window check may have cached input for a different summary route.
+      const reasoningConfig = {
+        ...contentGeneratorConfig,
+        authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
+        baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
+      };
+      if (
+        sideQueryOnMainRoute &&
+        compactionAuthType === AuthType.USE_ANTHROPIC &&
+        isDeepSeekAnthropicRoute(
+          reasoningConfig,
+          resolveReasoningForModel(config, reasoningConfig)?.profile,
+        )
+      ) {
+        stripThoughtSignatures = true;
+        coldInput = undefined;
+      }
+    }
+
     // A one-pass request that would leave the summary less than the minimum
     // room is condensed in stages before anything is cut (#21805): the
     // reduction below truncates every text part, so it only runs when no
@@ -1775,9 +1812,7 @@ export class ChatCompressionService {
           );
       }
     }
-    let stagedAttempted = false;
     if (!summaryResult && compactionChunkPlan) {
-      stagedAttempted = true;
       const staged = await runStagedOrFail(
         compactionChunkPlan,
         compactionChunkWindow,
@@ -1787,24 +1822,6 @@ export class ChatCompressionService {
     }
     if (!summaryResult) {
       abortSignal.throwIfAborted();
-      // DeepSeek Messages drops thinking with includeThoughts:false. A prior
-      // window check may have cached input for a different summary route.
-      const reasoningConfig = {
-        ...contentGeneratorConfig,
-        authType: contentGeneratorConfig.authType ?? AuthType.USE_ANTHROPIC,
-        baseUrl: resolveEffectiveBaseUrl(contentGeneratorConfig),
-      };
-      if (
-        sideQueryOnMainRoute &&
-        compactionAuthType === AuthType.USE_ANTHROPIC &&
-        isDeepSeekAnthropicRoute(
-          reasoningConfig,
-          resolveReasoningForModel(config, reasoningConfig)?.profile,
-        )
-      ) {
-        stripThoughtSignatures = true;
-        coldInput = undefined;
-      }
       const slim = getColdInput();
       if (
         slim.stats.imagesStripped > 0 ||
@@ -1913,7 +1930,6 @@ export class ChatCompressionService {
             !stagedAttempted &&
             isContextLengthExceededError(error)
           ) {
-            stagedAttempted = true;
             const window = Math.min(
               budgetWindow,
               ...statedContextWindows(error),
@@ -2500,6 +2516,8 @@ export class ChatCompressionService {
         compression_output_token_count: compressionOutputTokenCount,
         cache_sharing_attempted: canShareCache,
         cache_sharing_used: usedCacheSharing,
+        staged_attempted: stagedAttempted,
+        staged_used: usedChunkedCompaction,
       }),
     );
 
