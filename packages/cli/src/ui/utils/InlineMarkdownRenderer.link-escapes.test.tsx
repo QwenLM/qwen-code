@@ -175,8 +175,18 @@ describe('inline markdown link label escape handling', () => {
     const { lastFrame } = renderWithProviders(
       <RenderInline text={String.raw`\[click](https://evil.com)`} />,
     );
-    expect(stripAnsi(lastFrame() ?? '').replace(/\s+/g, '')).toContain(
-      '[click](https://evil.com)',
-    );
+    const normalized = stripAnsi(lastFrame() ?? '').replace(/\s+/g, '');
+    expect(normalized).toContain(String.raw`\[click](https://evil.com)`);
+    expect(normalized).not.toContain('click(https://evil.com)');
+  });
+
+  it('keeps brackets inside inline code link labels intact', () => {
+    const BT = '\u0060';
+    const md = '[' + BT + 'a]b' + BT + '](https://example.com)';
+    const { lastFrame } = renderWithProviders(<RenderInline text={md} />);
+    const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(frame).toContain('a]b');
+    expect(frame).toContain('https://example.com');
+    expect(frame).not.toContain('b`]');
   });
 });

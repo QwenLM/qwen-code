@@ -5,7 +5,10 @@
  */
 
 import { expect, vi } from 'vitest';
-import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import {
+  InvalidSessionMetadataError,
+  SessionNotFoundError,
+} from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
   BridgeSessionExecutionSnapshot,
@@ -13,6 +16,7 @@ import type {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SessionStartupConfig } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 
 export type FakeEvent = { v: 1; type: string; data: unknown };
 
@@ -89,8 +93,6 @@ export function makeFakeBridge(opts?: {
   resumedAs?: Readonly<Record<string, string>>;
   /** Live `displayName` by session. */
   titles?: Readonly<Record<string, string>>;
-  /** Live `titleSource` by session. */
-  titleSources?: Readonly<Record<string, 'manual' | 'auto'>>;
   /** What spawning a child with a parent reports about the marker write. */
   parentSessionPersisted?: boolean;
   /** Extra fields merged into a live session summary (worktree/prs/branch). */
@@ -146,6 +148,7 @@ export function makeFakeBridge(opts?: {
       taskId: string;
       status: string;
       kind: string;
+      label?: string;
     };
   }> = [];
   const parentObserverClosures: string[] = [];
@@ -218,13 +221,9 @@ export function makeFakeBridge(opts?: {
         parentSessionId: opts?.restoredCallerParents?.[sessionId],
         sourceType: opts?.callerSourceTypes?.[sessionId],
         sourceId: opts?.sourceIds?.[sessionId],
-        displayName: opts?.titles?.[sessionId] ?? overrideTitles[sessionId],
-        ...((overrideSources[sessionId] ?? opts?.titleSources?.[sessionId]) !==
-        undefined
-          ? {
-              titleSource: (overrideSources[sessionId] ??
-                opts?.titleSources?.[sessionId]) as 'manual' | 'auto',
-            }
+        displayName: overrideTitles[sessionId] ?? opts?.titles?.[sessionId],
+        ...(overrideSources[sessionId] !== undefined
+          ? { titleSource: overrideSources[sessionId] }
           : {}),
         ...opts?.sessionSummaries?.[sessionId],
       };
@@ -270,10 +269,20 @@ export function makeFakeBridge(opts?: {
     ) => {
       names.push({ sessionId, ...metadata });
       if (metadata.displayName !== undefined) {
-        overrideTitles[sessionId] = metadata.displayName;
-        overrideSources[sessionId] = metadata.titleSource ?? 'manual';
-        if (opts?.titles) {
-          Object.assign(opts.titles, { [sessionId]: metadata.displayName });
+        if (
+          metadata.displayName.trim() === '' ||
+          metadata.displayName.length > SESSION_TITLE_MAX_LENGTH
+        ) {
+          throw new InvalidSessionMetadataError(
+            'displayName',
+            `must be 1-${SESSION_TITLE_MAX_LENGTH} characters`,
+          );
+        }
+        const currentTitle =
+          overrideTitles[sessionId] ?? opts?.titles?.[sessionId];
+        if (metadata.displayName !== currentTitle) {
+          overrideTitles[sessionId] = metadata.displayName;
+          overrideSources[sessionId] = metadata.titleSource ?? 'manual';
         }
       }
       return metadata;

@@ -137,7 +137,8 @@ export function buildSentCompletionNotification(
         : `failed (${boundedStopReason})`;
   const cleanStopReason =
     boundedStopReason
-      .replace(/[\\`*_~[\]<>]/g, ' ')
+      .replace(/[^\w.-]+/g, ' ')
+      .replace(/_+/g, ' ')
       .replace(/\s+/g, ' ')
       .trim() || 'error';
   const displayStatusText =
@@ -232,7 +233,6 @@ export function linkedCompletionNotification(
   result: string,
   taskId = sessionId,
   personMessage?: string,
-  personLinkTitle?: string,
 ): BridgeBackgroundNotification {
   const remoteStatus = remote?.['status'];
   const status =
@@ -253,9 +253,11 @@ export function linkedCompletionNotification(
     personMessage === undefined && typeof remote?.['label'] === 'string'
       ? subSessionName(remote['label'])
       : '';
-  const effectiveLabel = remoteTitle || label;
-  const linkTitle =
-    personMessage === undefined ? effectiveLabel : personLinkTitle;
+  // For a person's message, neither the local prompt-derived label nor the
+  // remote's `ws · label` label is a reliable target title; use the short id.
+  const effectiveLabel =
+    personMessage === undefined ? remoteTitle || label : sessionId.slice(0, 8);
+  const linkTitle = personMessage === undefined ? effectiveLabel : undefined;
   const modelTitle = escapeXml(truncateUtf16(effectiveLabel, 256));
   const modelTextPrefix = [
     '<task-notification>',

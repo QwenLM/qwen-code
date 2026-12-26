@@ -34,6 +34,8 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import type { HistoryItem, HistoryItemWithoutId } from '../types.js';
 import { isCollapsibleTool } from '../utils/tool-group-summary.js';
+import { unescapeMarkdownLinkLabel } from '../utils/inline-math.js';
+import { MD_LINK_CAPTURE, MD_LINK_PATTERN } from '../utils/osc8.js';
 import { ToolCallStatus } from '../types.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
 import {
@@ -1201,7 +1203,17 @@ export function projectItemToStreamEvent(
     // ink draws a notice (a Mod's own prompt, a background agent that
     // finished, a cron that fired) as an info row.
     case 'notification':
-      return { type: 'info', text: item.text };
+      // OpenTUI renders info rows as plain text, so fold Markdown session
+      // links into the same `label (url)` text Ink prints on non-OSC 8 terminals.
+      return {
+        type: 'info',
+        text: item.text.replace(new RegExp(MD_LINK_PATTERN, 'g'), (token) => {
+          const captured = token.match(MD_LINK_CAPTURE);
+          return captured
+            ? `${unescapeMarkdownLinkLabel(captured[1])} (${captured[2]})`
+            : token;
+        }),
+      };
     case 'warning':
       return { type: 'warning', text: item.text };
     // No success row in the live model yet; ink's green SuccessMessage

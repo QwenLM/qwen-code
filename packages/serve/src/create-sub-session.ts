@@ -3026,15 +3026,17 @@ export function createSubSessionLauncher(
         const resolveCompletionTitles = () => {
           const live = cleanedSessionTitleInfo(bridge, sessionId);
           const liveTitle = live?.title;
-          // A fresh /send target gets a prompt-derived auto title from the
+          // A fresh /send spawn gets a prompt-derived auto title from the
           // launcher; showing it as the target's name echoes the sender's text.
+          // On an existing session the pre-existing title (or a manual rename)
+          // belongs to the target, so show it when present.
           const displayTitle = byPerson
-            ? liveTitle && live?.titleSource !== 'auto'
+            ? liveTitle && (reusing || live?.titleSource !== 'auto')
               ? liveTitle
               : undefined
             : (liveTitle ?? label);
           const completionLabel = byPerson
-            ? `${basename(boundWorkspace)} · ${label}`
+            ? `${basename(boundWorkspace)} · ${displayTitle ?? sessionId.slice(0, 8)}`
             : (displayTitle ?? label);
           return { displayTitle, completionLabel };
         };
@@ -4555,7 +4557,6 @@ export function createSubSessionLauncher(
                 'The linked daemon did not provide a readable result.'),
           taskId,
           byPerson ? local.prompt : undefined,
-          name || undefined,
         );
         deliveredStatus = notification.status;
         record?.pendingNotification?.(notification);

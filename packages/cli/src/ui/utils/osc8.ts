@@ -189,14 +189,30 @@ export function trimTrailingUrlPunctuation(
  * on unclosed `\[…` runs. Exposed for both the React markdown renderer and
  * the ANSI table renderer to keep them in lockstep.
  */
-export const MD_LINK_PATTERN = String.raw`(?<!(?:^|[^\\])(?:\\\\)*\\)\[(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*?\]\((?:[^()]|\([^()]*\))*\)`;
+const MD_LINK_LABEL_BODY = String.raw`(?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\]|\](?!\())`;
+const MD_LINK_URL_BODY = String.raw`(?:[^()]|\([^()]*\))*`;
+
+export const MD_LINK_PATTERN =
+  String.raw`(?<!(?:^|[^\\])(?:\\\\)*\\)\[` +
+  MD_LINK_LABEL_BODY +
+  String.raw`*\]\(` +
+  MD_LINK_URL_BODY +
+  String.raw`\)`;
 
 /**
  * Capture the label and URL out of a single matched link token. Anchored
- * with `^...$` because callers pass the whole match string.
+ * with `^...$` because callers pass the whole match string. Shares the label
+ * and URL grammar with `MD_LINK_PATTERN` so capture never drifts.
  */
-export const MD_LINK_CAPTURE =
-  /^\[((?:\\.|[^[\]\\]|\[(?:\\.|[^[\]\\])*\])*)\]\(((?:[^()]|\([^()]*\))*)\)$/;
+export const MD_LINK_CAPTURE = new RegExp(
+  String.raw`^\[(` +
+    MD_LINK_LABEL_BODY +
+    String.raw`*)` +
+    String.raw`\]\(` +
+    String.raw`(` +
+    MD_LINK_URL_BODY +
+    String.raw`)\)$`,
+);
 
 /**
  * Bare-URL pattern shared between the React and ANSI renderers. Unlike a

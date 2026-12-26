@@ -36,19 +36,26 @@ describe('linkedCompletionNotification title handling', () => {
     expect(notification.modelText).toContain('&lt;b&gt;');
   });
 
-  it('ignores remote label for person /send messages and keeps the local label', () => {
+  it('ignores remote label for person /send messages and uses short id for label and link', () => {
     const notification = linkedCompletionNotification(
       'devbox',
       binding,
       '12345678-aaaa',
-      'local label',
+      'please review SECRET_TOKEN_xyz',
       { status: 'completed', label: 'ws-b · remote title' },
       'ok',
       '12345678-aaaa',
-      'please check',
+      'please review SECRET_TOKEN_xyz in the diff',
     );
-    expect(notification.label).toBe('local label');
-    expect(notification.modelText).toContain('<message>please check</message>');
+    expect(notification.label).toBe('12345678');
+    expect(notification).toHaveProperty('label');
+    expect(notification.displayText).toBe(
+      'Sub-session [12345678](qwen-remote-session://devbox/12345678-aaaa?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.',
+    );
+    expect(notification.displayText).not.toContain('SECRET_TOKEN');
+    expect(notification.modelText).toContain(
+      '<message>please review SECRET_TOKEN_xyz in the diff</message>',
+    );
   });
 
   it('falls back to local label when remote label is blank or remote is missing', () => {
@@ -75,18 +82,31 @@ describe('linkedCompletionNotification title handling', () => {
     expect(lost.displayText).toContain('lost contact.');
   });
 
-  it('strips markdown delimiters in abnormal stopReason for displayText only', () => {
+  it('strips links, URLs, math and markdown delimiters from abnormal stopReason for displayText only', () => {
     const n = buildSentCompletionNotification(
       'sub-1',
       'worker',
       'partial result',
-      'stop [link](https://evil.com) `x` *bad* _under_',
+      'stop [link](https://evil.com) `x` *bad* _under_ $x^2$ https://evil.com',
     );
     expect(n.status).toBe('failed');
     expect(n.displayText).toBe(
-      'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (stop link (https://evil.com) x bad under).',
+      'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (stop link https evil.com x bad under x 2 https evil.com).',
     );
     expect(n.displayText).not.toContain('\\');
     expect(n.modelText).toContain('<status>failed</status>');
+  });
+
+  it('keeps ordinary stopReason tokens unchanged in displayText', () => {
+    const n = buildSentCompletionNotification(
+      'sub-1',
+      'worker',
+      'partial result',
+      'max_tokens',
+    );
+    expect(n.displayText).toBe(
+      'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (max tokens).',
+    );
+    expect(n.modelText).toContain('max_tokens');
   });
 });

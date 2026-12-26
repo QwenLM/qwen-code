@@ -102,7 +102,10 @@ describe('sub-session completion notification titles', () => {
       prompt: 'long initial prompt that gets replaced by auto title later',
       completion: 'sent',
     });
-    titles[launched.sessionId] = 'PR 5 · Managed H2 停机快照后端';
+    fake.bridge.updateSessionMetadata(launched.sessionId, {
+      displayName: 'PR 5 · Managed H2 停机快照后端',
+      titleSource: 'auto',
+    });
     releaseTurn();
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     expect(fake.notifications[0]!.notification).toMatchObject({
@@ -156,7 +159,7 @@ describe('sub-session completion notification titles', () => {
     launcher.stop();
   });
 
-  it('includes the latest title on failed and catch-path cancelled completion notifications', async () => {
+  it('includes the latest title on failed and normal shutdown completion notifications', async () => {
     const childId = '48973a21-b574-4869-af3d-7e2ca6ab7e81';
     const fake = makeFakeBridge({
       defaultMode: 'yolo',
@@ -218,7 +221,10 @@ describe('sub-session completion notification titles', () => {
       callerSessionId: 'caller',
     });
     await vi.waitFor(() => expect(b.subscriptions).toHaveLength(1));
-    titlesB[launched.sessionId] = 'Cross-WS Worker';
+    b.bridge.updateSessionMetadata(launched.sessionId, {
+      displayName: 'Cross-WS Worker',
+      titleSource: 'manual',
+    });
     launcherB.stop('workspace_stopped');
     await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
     expect(a.notifications[0]!.notification).toMatchObject({
@@ -284,6 +290,9 @@ describe('sub-session completion notification titles', () => {
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     expect(fake.notifications[0]!.notification.displayText).toBe(
       `Sub-session [Fix \\[bug\\] \\<https://evil.com\\> \\\`x\\\` \\$y\\$ \\*a\\* \\~b\\~ \\\\z next (${launched.sessionId.slice(0, 8)})](qwen-session://${launched.sessionId}) completed.`,
+    );
+    expect(fake.notifications[0]!.notification.label).toBe(
+      'Fix [bug] <https://evil.com> `x` $y$ *a* ~b~ \\z next',
     );
 
     const longTitle = await launcher.launch({
@@ -367,9 +376,38 @@ describe('sub-session completion notification titles', () => {
     releaseTurn();
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     expect(fake.notifications[0]!.notification).toMatchObject({
-      label: 'ws · Original title',
+      label: 'ws · Renamed worker',
       displayText:
         'Session [Renamed worker (kid)](qwen-session://kid?workspace=%2Ftmp%2Fws) replied (completed).',
+    });
+    launcher.stop();
+  });
+
+  it('shows the existing auto title for person /send to an already titled session', async () => {
+    const fake = makeFakeBridge({
+      resumable: ['kid'],
+      restoredCallerParents: { kid: 'parent-1' },
+      events: (pid) => [chunk('reply'), turnComplete(pid)],
+    });
+    await fake.bridge.updateSessionMetadata('kid', {
+      displayName: 'Refactor parser',
+      titleSource: 'auto',
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getArchiveCoordinator: () => new SessionArchiveCoordinator(),
+      boundWorkspace: WS,
+    });
+    await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      sessionId: 'kid',
+      prompt: 'please also handle edge cases',
+    });
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    expect(fake.notifications[0]!.notification).toMatchObject({
+      label: 'ws · Refactor parser',
+      displayText:
+        'Session [Refactor parser (kid)](qwen-session://kid?workspace=%2Ftmp%2Fws) replied (completed).',
     });
     launcher.stop();
   });
@@ -437,13 +475,19 @@ describe('sub-session completion notification titles', () => {
       });
       await vi.waitFor(() => expect(a.notifications).toHaveLength(1));
       launcherA.stop();
-      return a.notifications[0]!.notification.displayText;
+      return a.notifications[0]!.notification;
     };
 
-    expect(await runLinkedCase('Remote [CI] Check')).toBe(
-      'Sub-session [Remote \\[CI\\] Check (12345678)](qwen-remote-session://devbox/12345678-aaaa-bbbb-cccc-1234567890ab?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.',
+    expect(await runLinkedCase('Remote [CI] Check')).toEqual(
+      expect.objectContaining({
+        label: 'Remote [CI] Check',
+        displayText:
+          'Sub-session [Remote \\[CI\\] Check (12345678)](qwen-remote-session://devbox/12345678-aaaa-bbbb-cccc-1234567890ab?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.',
+      }),
     );
-    expect(await runLinkedCase('   ')).toBe(
+    const blank = await runLinkedCase('   ');
+    expect(blank).not.toHaveProperty('label');
+    expect(blank.displayText).toBe(
       'Sub-session [12345678](qwen-remote-session://devbox/12345678-aaaa-bbbb-cccc-1234567890ab?workspace=ws-b&generation=gen-1) on daemon "devbox": completed.',
     );
   });
@@ -528,7 +572,6 @@ describe('sub-session completion notification titles', () => {
       defaultMode: 'yolo',
       resumable: [childId],
       restoredCallerParents: { [childId]: 'parent-1' },
-      titles: { [childId]: promptDerivedTitle },
       events: (pid) => [chunk('done'), turnComplete(pid)],
     });
     const workspaceId = createFileSubSessionTaskRegistry({
@@ -541,6 +584,11 @@ describe('sub-session completion notification titles', () => {
       'sub-session-tasks',
       workspaceId,
     );
+    // Stamp 'auto' source via updateSessionMetadata like the real launcher does.
+    await fake.bridge.updateSessionMetadata(childId, {
+      displayName: promptDerivedTitle,
+      titleSource: 'auto',
+    });
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
       getArchiveCoordinator: () => new SessionArchiveCoordinator(),
@@ -551,7 +599,7 @@ describe('sub-session completion notification titles', () => {
       await launcher.launch({
         callerSessionId: 'parent-1',
         sessionId: childId,
-        prompt: '用户授权跟进，子会话当前标题来源于初始 prompt',
+        prompt: 'follow-up with prompt-derived title',
         completion: 'sent',
       });
       expect(launcher.listOutgoing('parent-1')[0]?.label).toBe(expectedTitle);
@@ -594,17 +642,28 @@ describe('sub-session completion notification titles', () => {
         prompt: 'another follow-up',
         completion: 'sent',
       });
+      await launcher.launch({
+        callerSessionId: 'parent-1',
+        sessionId: childId,
+        prompt: 'manual title first-turn follow-up',
+        completion: 'first-turn',
+      });
       await vi.waitFor(() => expect(fake.notifications).toHaveLength(2));
       const afterManual = fs
         .readdirSync(registryDirPath)
         .map((f) =>
           JSON.parse(fs.readFileSync(path.join(registryDirPath, f), 'utf8')),
         )
-        .find((r) => (r.tasks ?? []).length === 3) as
+        .find((r) => (r.tasks ?? []).length === 4) as
         | { tasks: Array<{ label: string }> }
         | undefined;
       expect(afterManual?.tasks.map((t) => t.label).sort()).toEqual(
-        ['03a290c7', '03a290c7', 'Manual Title Persisted'].sort(),
+        [
+          '03a290c7',
+          '03a290c7',
+          'Manual Title Persisted',
+          'Manual Title Persisted',
+        ].sort(),
       );
     } finally {
       launcher.stop();
@@ -629,9 +688,11 @@ describe('sub-session completion notification titles', () => {
       prompt: 'please check the CI status',
     });
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
-    expect(fake.notifications[0]!.notification.displayText).toBe(
-      'Session [kid](qwen-session://kid?workspace=%2Ftmp%2Fws) replied (completed).',
-    );
+    expect(fake.notifications[0]!.notification).toMatchObject({
+      displayText:
+        'Session [kid](qwen-session://kid?workspace=%2Ftmp%2Fws) replied (completed).',
+      label: 'ws · kid',
+    });
     expect(fake.notifications[0]!.notification.displayText).not.toContain(
       'please check',
     );
@@ -657,6 +718,9 @@ describe('sub-session completion notification titles', () => {
     expect(fake.notifications[0]!.notification.displayText).toBe(
       `Sub-session [PR \\_urgent\\_ \\&amp; \\<fix\\> (${launched.sessionId.slice(0, 8)})](qwen-session://${launched.sessionId}) completed.`,
     );
+    expect(fake.notifications[0]!.notification.label).toBe(
+      'PR _urgent_ &amp; <fix>',
+    );
     launcher.stop();
   });
 
@@ -674,9 +738,11 @@ describe('sub-session completion notification titles', () => {
       prompt: promptText,
     });
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
-    expect(fake.notifications[0]!.notification.displayText).toMatch(
-      /^Session \[[^\]]+\]\(qwen-session:\/\/[^)]+\) replied \(completed\)\.$/,
-    );
+    expect(fake.notifications[0]!.notification).toMatchObject({
+      displayText:
+        'Session [sub-1](qwen-session://sub-1?workspace=%2Ftmp%2Fws) replied (completed).',
+      label: 'ws · sub-1',
+    });
     expect(fake.notifications[0]!.notification.displayText).not.toContain(
       'SECRET_TOKEN',
     );

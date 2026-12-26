@@ -114,4 +114,43 @@ describe('hydrateRestoredTitle', () => {
       spy.mockRestore();
     }
   });
+
+  it('leaves the entry unnamed when the title read throws', () => {
+    const spy = vi
+      .spyOn(SessionService.prototype, 'getSessionTitleInfo')
+      .mockImplementation(() => {
+        throw new Error('unreadable transcript');
+      });
+    try {
+      const entry: {
+        displayName?: string;
+        displayNameSource?: 'auto' | 'manual';
+      } = {};
+      expect(() =>
+        hydrateRestoredTitle(WORKSPACE, 'sid', {}, entry),
+      ).not.toThrow();
+      expect(entry).toEqual({});
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('records auto source for restored auto titles', () => {
+    const spy = vi
+      .spyOn(SessionService.prototype, 'getSessionTitleInfo')
+      .mockReturnValue({ title: 'Auto title', source: 'auto' });
+    try {
+      const entry: {
+        displayName?: string;
+        displayNameSource?: 'auto' | 'manual';
+      } = {};
+      hydrateRestoredTitle(WORKSPACE, 'auto-sid', {}, entry);
+      expect(entry).toEqual({
+        displayName: 'Auto title',
+        displayNameSource: 'auto',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
