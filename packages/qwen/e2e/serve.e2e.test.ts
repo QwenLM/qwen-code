@@ -942,7 +942,7 @@ rl.on('line', (line) => {
   const { clientId } = (await sessionRes.json()) as { clientId: string };
   expect(typeof clientId).toBe('string');
 
-  // Wait for demo MCP server to connect
+  // Wait for demo MCP server to connect and expose its tool
   await until('demo MCP server connected', async () => {
     const res = await fetch(`${url}/workspace/mcp`);
     if (!res.ok) return undefined;
@@ -955,6 +955,16 @@ rl.on('line', (line) => {
       ? body
       : undefined;
   });
+  await until('demo MCP tool discovered', async () => {
+    const res = await fetch(`${url}/workspace/mcp/demo/tools`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      tools: Array<{ serverToolName?: string }>;
+    };
+    return body.tools.some((t) => t.serverToolName === 'ping_demo')
+      ? body
+      : undefined;
+  });
 
   // Restart
   const restartRes = await request(`${url}/workspace/mcp/demo/restart`, 'POST');
@@ -964,7 +974,7 @@ rl.on('line', (line) => {
     restarted: true,
   });
 
-  // Disable -> persists to 0.28 mcp.excluded and updates live status
+  // Disable -> persists to 0.28 mcp.excluded, updates live status, and clears tools
   const disableRes = await request(`${url}/workspace/mcp/demo/disable`, 'POST');
   expect(disableRes.status).toBe(200);
   expect(await disableRes.json()).toMatchObject({
@@ -987,8 +997,11 @@ rl.on('line', (line) => {
       ? body
       : undefined;
   });
+  const disabledToolsRes = await fetch(`${url}/workspace/mcp/demo/tools`);
+  expect(disabledToolsRes.status).toBe(200);
+  expect(await disabledToolsRes.json()).toMatchObject({ tools: [] });
 
-  // Enable -> removes from 0.28 mcp.excluded and reconnects
+  // Enable -> removes from 0.28 mcp.excluded, reconnects, and restores tools
   const enableRes = await request(`${url}/workspace/mcp/demo/enable`, 'POST');
   expect(enableRes.status).toBe(200);
   expect(await enableRes.json()).toMatchObject({
@@ -1013,16 +1026,95 @@ rl.on('line', (line) => {
       ? body
       : undefined;
   });
+  await until('demo MCP tool restored after enable', async () => {
+    const res = await fetch(`${url}/workspace/mcp/demo/tools`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      tools: Array<{ serverToolName?: string }>;
+    };
+    return body.tools.some((t) => t.serverToolName === 'ping_demo')
+      ? body
+      : undefined;
+  });
 
-  // Reload
+  // External 0.28 mcp.excluded disk edit + reload (no toggleMcp): proves live
+  // session gate actually disconnects demo and drops its tools.
+  const userSettingsFile = path.join(sandbox.home, '.qwen', 'settings.json');
+  const rawSettings = JSON.parse(
+    readFileSync(userSettingsFile, 'utf8'),
+  ) as Record<string, unknown>;
+  await fs.writeFile(
+    userSettingsFile,
+    JSON.stringify({ ...rawSettings, mcp: { excluded: ['demo'] } }, null, 2),
+  );
+  const reloadExcludeRes = await request(
+    `${url}/workspace/mcp/reload`,
+    'POST',
+    {},
+  );
+  expect(reloadExcludeRes.status).toBe(202);
+  expect(await reloadExcludeRes.json()).toEqual({ accepted: true });
+  await until('reload completed after disk exclude', async () => {
+    const res = await fetch(`${url}/workspace/mcp`);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as {
+      discoveryState?: string;
+      servers: Array<{ name: string; disabled: boolean }>;
+    };
+    return body.discoveryState === 'completed' &&
+      body.servers.some((s) => s.name === 'demo' && s.disabled)
+      ? body
+      : undefined;
+  });
+  // Clear mcp.excluded on disk WITHOUT reloading yet so status/tools reflect
+  // the live SessionMcpManager state rather than the disk exclusion overlay.
+  await fs.writeFile(
+    userSettingsFile,
+    JSON.stringify({ ...rawSettings, mcp: { excluded: [] } }, null, 2),
+  );
+  const unmaskedStatus = (await (
+    await fetch(`${url}/workspace/mcp`)
+  ).json()) as {
+    servers: Array<{ name: string; mcpStatus?: string; disabled: boolean }>;
+  };
+  expect(unmaskedStatus.servers.find((s) => s.name === 'demo')?.mcpStatus).toBe(
+    'disconnected',
+  );
+  expect(
+    await (await fetch(`${url}/workspace/mcp/demo/tools`)).json(),
+  ).toMatchObject({ tools: [] });
+
+  // Reload with cleared disk mcp.excluded -> reconnects and restores tool
   const reloadRes = await request(`${url}/workspace/mcp/reload`, 'POST', {});
   expect(reloadRes.status).toBe(202);
   expect(await reloadRes.json()).toEqual({ accepted: true });
-  await until('MCP discovery completed after reload', async () => {
-    const res = await fetch(`${url}/workspace/mcp`);
+  await until(
+    'demo reconnected after clearing disk exclude + reload',
+    async () => {
+      const res = await fetch(`${url}/workspace/mcp`);
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as {
+        discoveryState?: string;
+        servers: Array<{ name: string; mcpStatus?: string; disabled: boolean }>;
+      };
+      return body.discoveryState === 'completed' &&
+        body.servers.some(
+          (s) =>
+            s.name === 'demo' && s.mcpStatus === 'connected' && !s.disabled,
+        )
+        ? body
+        : undefined;
+    },
+  );
+  await until('demo MCP tool restored after reload', async () => {
+    const res = await fetch(`${url}/workspace/mcp/demo/tools`);
     if (!res.ok) return undefined;
-    const body = (await res.json()) as { discoveryState?: string };
-    return body.discoveryState === 'completed' ? body : undefined;
+    const body = (await res.json()) as {
+      tools: Array<{ serverToolName?: string }>;
+    };
+    return body.tools.some((t) => t.serverToolName === 'ping_demo')
+      ? body
+      : undefined;
   });
 
   // Runtime add and remove

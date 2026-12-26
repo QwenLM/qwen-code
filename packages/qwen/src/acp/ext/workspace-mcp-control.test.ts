@@ -7,7 +7,14 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { MCPServerConfig, MCPServerStatus, type Config } from '@qwen-code/core';
+import {
+  Config,
+  MCPServerConfig,
+  MCPServerStatus,
+  McpSettingsGate,
+  ModelTransportManager,
+} from '@qwen-code/core';
+import { LoadedSettings, type MergedSettings } from '@qwen-code/resource';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createWorkspaceMcpDiscoveryTracker,
@@ -576,15 +583,80 @@ describe('workspace MCP control handlers', () => {
     expect(emitSessionMcpChanged).toHaveBeenCalledWith('s1');
   });
 
-  it('syncs blockedMcpServers in place without replacing array identity', () => {
-    const backing = ['a'];
-    const cfg = {
-      getBlockedMcpServers: () => backing,
-    } as unknown as Config;
+  it('syncs blockedMcpServers in place on a real Harness Config so McpSettingsGate observes the change', async () => {
+    const { workspaceCwd } = await makeTempWorkspace();
+    const emptyFile = () => ({
+      path: '',
+      settings: {},
+      originalSettings: {},
+      readOnly: true,
+    });
+    const loadedSettings = new LoadedSettings(
+      {
+        merge: (user, project, trusted, local, flag) =>
+          ({
+            ...user,
+            ...(trusted ? project : {}),
+            ...(trusted ? local : {}),
+            ...flag,
+          }) as MergedSettings,
+        runtimeValues: (value) => value,
+        normalizeOriginal: () => {},
+        resolveEnvironment: (value) => value,
+        normalizeDisplaySettings: () => {},
+        readFile: () => ({ settings: {}, originalSettings: {} }),
+      },
+      emptyFile(),
+      emptyFile(),
+      emptyFile(),
+      false,
+    );
+    const realConfig = new Config({
+      modelTransportManager: new ModelTransportManager([]),
+      loadedSettings,
+      cwd: workspaceCwd,
+      embeddingModel: 'test-embedding',
+      targetDir: workspaceCwd,
+      debugMode: false,
+      question: '',
+      userMemory: '',
+      sessionId: 'real-config-blocked-sync-test',
+      model: 'test-model',
+      usageStatisticsEnabled: false,
+      blockedMcpServers: ['initial'],
+    });
+    const gate = new McpSettingsGate();
+    const serverCfg = new MCPServerConfig('node', ['srv.js']);
 
-    expect(syncSessionBlockedMcpServers(cfg, ['a'])).toBe(false);
-    expect(syncSessionBlockedMcpServers(cfg, ['b', 'c'])).toBe(true);
-    expect(backing).toEqual(['b', 'c']);
+    expect(
+      gate.evaluate({
+        config: serverCfg,
+        serverName: 'initial',
+        allowList: [],
+        excludeList: realConfig.getBlockedMcpServers() ?? [],
+      }).allowed,
+    ).toBe(false);
+
+    expect(syncSessionBlockedMcpServers(realConfig, ['initial'])).toBe(false);
+    expect(syncSessionBlockedMcpServers(realConfig, ['updated'])).toBe(true);
+    expect(realConfig.getBlockedMcpServers()).toEqual(['updated']);
+
+    expect(
+      gate.evaluate({
+        config: serverCfg,
+        serverName: 'initial',
+        allowList: [],
+        excludeList: realConfig.getBlockedMcpServers() ?? [],
+      }).allowed,
+    ).toBe(true);
+    expect(
+      gate.evaluate({
+        config: serverCfg,
+        serverName: 'updated',
+        allowList: [],
+        excludeList: realConfig.getBlockedMcpServers() ?? [],
+      }).allowed,
+    ).toBe(false);
   });
 
   it('does not leak workspace-scoped reload or restart to sessions in another cwd', async () => {
