@@ -21,8 +21,8 @@ import java.util.function.Function;
  */
 public final class StoreFaultGate {
     public enum Phase {
-        INTENT, CONFIGURE_DISPATCH, OPERATION_DISPATCH, SETTLED, RELEASING,
-        DRAINED, RELEASED,
+        INTENT, CONFIGURE_DISPATCH, CONFIGURE_SETTLED, OPERATION_DISPATCH,
+        SETTLED, RELEASING, DRAINED, RELEASED,
         HOOK_INTENT, HOOK_DISPATCH_STARTED, HOOK_SETTLED, HOOK_PLAN_SETTLED,
         HOOK_REGISTRATION_SETTLED
     }
@@ -136,6 +136,11 @@ public final class StoreFaultGate {
                     && "intent".equals(execution);
             case CONFIGURE_DISPATCH -> "mcp_configuration".equals(domain)
                     && "dispatch_started".equals(execution);
+            case CONFIGURE_SETTLED -> "mcp_configuration".equals(domain)
+                    && "settled".equals(execution)
+                    && !record.path("catalogRef").isNull()
+                    && !record.path("catalogRef").isMissingNode()
+                    && "active".equals(record.path("releaseState").asText());
             case OPERATION_DISPATCH -> "mcp_operation".equals(domain)
                     && "dispatch_started".equals(execution);
             case SETTLED -> "mcp_operation".equals(domain)
