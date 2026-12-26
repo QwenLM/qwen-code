@@ -61,6 +61,7 @@ import {
   SessionTurnLedger,
   truncateTurnText,
 } from './ext/session-turn-status.js';
+import { createWorkspaceRefreshHandlers } from './ext/workspace-refresh-control.js';
 import { createWorkspaceResourceHandler } from './ext/workspace-resource.js';
 import { createWorkspaceStatusHandlers } from './ext/workspace-status.js';
 import {
@@ -359,6 +360,74 @@ export class QwenAcpServer extends AcpServer {
           typeof this.manager.listMcpServerResources === 'function'
             ? (serverId) => this.manager.listMcpServerResources(serverId)
             : undefined,
+      }),
+      ...createWorkspaceRefreshHandlers({
+        getActiveSessionIds: () => this.manager.getActiveSessionIds?.() ?? [],
+        isLive: (sessionId) => this.manager.isLive(sessionId),
+        getSessionConfig: (sessionId) =>
+          this.manager.get?.(sessionId)?.requireConfig?.(),
+        reloadSkills: (sessionId) =>
+          this.manager.reloadSkills(this.getCallContext(sessionId), sessionId),
+        reloadPlugins: (sessionId) =>
+          this.manager.reloadPlugins(this.getCallContext(sessionId), sessionId),
+        cancelActiveTurn: async (sessionId) => {
+          const active = this.activePrompts.get(normalizeSessionId(sessionId));
+          if (!active || active.size === 0) return;
+          const targeted = [...active];
+          const cancelledAt = Date.now();
+          for (const prompt of targeted) {
+            prompt.markCancelled(cancelledAt);
+          }
+          await this.cancel({ sessionId });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.allSettled(targeted.map((prompt) => prompt.settled)),
+              new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 5_000);
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        },
+        stopBackgroundTasks: async (sessionId) => {
+          try {
+            const session = this.manager.get?.(sessionId);
+            const tasks = session?.taskRegistry?.all?.() ?? [];
+            const activeTasks = tasks.filter(
+              (task) => task.status === 'running' || task.status === 'pending',
+            );
+            if (activeTasks.length === 0) return;
+            const ctx = this.getCallContext(sessionId);
+            await Promise.allSettled(
+              activeTasks.map((task) =>
+                this.manager.stopTask(ctx, sessionId, task.id),
+              ),
+            );
+          } catch {
+            // Best-effort: an uninitialized taskRegistry or closing session
+            // must not block model-provider reload on subscription sign-out.
+          }
+        },
+        emitModelUpdate: (sessionId, payload) => {
+          const sessionKey = normalizeSessionId(sessionId);
+          if (payload.currentModelId) {
+            this.reportedModels.set(sessionKey, payload.currentModelId);
+          }
+          if (this.options.parentCapability === undefined) return;
+          void this.connection
+            .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
+              v: 1,
+              sessionId,
+              currentModelId: payload.currentModelId,
+              ...(payload.subscriptionSignedOut
+                ? { subscriptionSignedOut: true }
+                : {}),
+            })
+            .catch(() => {});
+        },
       }),
     ]);
   }
