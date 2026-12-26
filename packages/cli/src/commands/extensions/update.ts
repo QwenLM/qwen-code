@@ -114,6 +114,7 @@ export async function handleUpdate(args: UpdateArgs) {
       if (warnings) writeStderrLine(warnings);
     } catch (error) {
       writeStderrLine(getErrorMessage(error));
+      process.exit(1);
     }
   }
   if (args.all) {
@@ -149,6 +150,7 @@ export async function handleUpdate(args: UpdateArgs) {
       if (warnings) writeStderrLine(warnings);
     } catch (error) {
       writeStderrLine(getErrorMessage(error));
+      process.exit(1);
     }
   }
 }

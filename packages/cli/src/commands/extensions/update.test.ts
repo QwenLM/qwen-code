@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { updateCommand, handleUpdate } from './update.js';
 import yargs from 'yargs';
 import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
@@ -16,6 +16,7 @@ const mockUpdateAllUpdatableExtensions = vi.hoisted(() => vi.fn());
 const mockCheckForExtensionUpdate = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
+let processExitSpy: ReturnType<typeof vi.spyOn>;
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
@@ -48,6 +49,16 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
 }));
+
+beforeEach(() => {
+  processExitSpy = vi
+    .spyOn(process, 'exit')
+    .mockImplementation(() => undefined as never);
+});
+
+afterEach(() => {
+  processExitSpy.mockRestore();
+});
 
 describe('extensions update command', () => {
   it('should fail if neither name nor --all is provided', () => {
@@ -235,6 +246,7 @@ describe('handleUpdate', () => {
       await handleUpdate({ name: 'test-extension' });
 
       expect(mockWriteStderrLine).toHaveBeenCalledWith('Update check failed');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
     });
   });
 
@@ -303,6 +315,7 @@ describe('handleUpdate', () => {
       await handleUpdate({ all: true });
 
       expect(mockWriteStderrLine).toHaveBeenCalledWith('Update all failed');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
     });
   });
 });
