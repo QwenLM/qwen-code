@@ -501,6 +501,27 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       expect(plain.keptSends[0]!.maxOutputTokens).toBe(6_459);
     });
 
+    it.each([1, 10, MARKER.length])(
+      'keeps typed text %i characters over the cap, which the plain cut and its marker do not shorten',
+      async (over) => {
+        const typed = 'a'.repeat(PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP + over);
+        expect(plainCut(typed).length).toBeGreaterThanOrEqual(typed.length);
+        const { kept, plainSends, keptSends } = await compare(
+          typed,
+          12,
+          20_000,
+        );
+        expectCompressed(kept);
+        expect(keptSends).toHaveLength(1);
+        expect(requestText(plainSends[0]!)).toBe(plainCut(typed));
+        expect(requestText(keptSends[0]!)).toBe(typed);
+        // Nothing is added to the budget for the characters saved.
+        expect(keptSends[0]!.maxOutputTokens).toBe(
+          plainSends[0]!.maxOutputTokens,
+        );
+      },
+    );
+
     it('keeps dense CJK text without the request being rejected', async () => {
       const typed = CJK.repeat(600);
       const { kept, keptSends } = await compare(typed, 12, 20_000, {

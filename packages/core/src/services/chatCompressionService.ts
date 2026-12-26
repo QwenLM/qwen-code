@@ -1311,8 +1311,10 @@ export class ChatCompressionService {
       plain: Content[],
     ): { history: Content[]; sizing: ColdRequestSizing } | undefined => {
       const kept = slimColdInput(KEPT_SLIM_OPTIONS).slimmedHistory;
-      const keptChars = historyChars(kept) - historyChars(plain);
-      if (keptChars <= 0) return undefined;
+      if (isDeepStrictEqual(kept, plain)) return undefined;
+      // The plain cut adds a marker, so for text just past the cap it can be
+      // the longer of the two: keeping the text then costs no budget.
+      const keptChars = Math.max(0, historyChars(kept) - historyChars(plain));
       const plainBudget = coldBudgetFor(plain);
       const outputTokens = plainBudget - keptChars;
       if (
