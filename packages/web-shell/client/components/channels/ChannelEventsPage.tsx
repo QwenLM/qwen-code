@@ -166,6 +166,7 @@ const HINTS = new Map([
   ['group_mention_required', 'mention'],
   ['message_route', 'route'],
   ['github_api_error', 'github'],
+  ['dead_letter_write_failed', 'github'],
   ['bindings_cold_empty', 'bindings'],
   ['bindings_partial', 'bindings'],
   ['bindings_unreachable', 'bindings'],
@@ -496,7 +497,7 @@ export function ChannelEventsPage({
               </Empty>
             ) : null}
 
-            {data ? (
+            {data && (data.truncated || result !== 'all') ? (
               <p className={styles.truncated}>
                 {t('channelEvents.window')}{' '}
                 {data.truncated && <span>{t('channelEvents.truncated')}</span>}

@@ -216,19 +216,19 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.window': '结果筛选仅限本次加载的事件（最多 200 条）。',
     'channelEvents.noMatch': '本次加载的事件中没有匹配的结果。',
     'channelEvents.truncatedEmpty': '本次加载窗口中没有事件。',
-    'channelEvents.hint.sender': '请对照渠道的发送者白名单核对发送者 ID。',
+    'channelEvents.hint.sender': '请对照频道的发信人白名单核对发信人 ID。',
     'channelEvents.hint.groupSender':
-      '请对照群组或仓库的成员白名单核对发送者 ID。',
-    'channelEvents.hint.senderPolicy': '请检查渠道的发送者策略和白名单。',
-    'channelEvents.hint.group': '请检查该群组是否在渠道白名单中。',
-    'channelEvents.hint.policy': '请检查渠道的群组和私聊策略。',
+      '请对照群组或仓库的成员白名单核对发信人 ID。',
+    'channelEvents.hint.senderPolicy': '请检查频道的发信人策略和白名单。',
+    'channelEvents.hint.group': '请检查该群组是否在频道白名单中。',
+    'channelEvents.hint.policy': '请检查频道的群组和私聊策略。',
     'channelEvents.hint.bindings':
       '请检查守护进程的 PR 绑定、会话访问权限及 Worker 凭据。',
-    'channelEvents.hint.pairing': '请在渠道设置中查看配对请求。',
+    'channelEvents.hint.pairing': '请在频道设置中查看配对请求。',
     'channelEvents.hint.mention': '请 @ 机器人以触发回复。',
-    'channelEvents.hint.route': '请检查渠道配置的消息路由。',
+    'channelEvents.hint.route': '请检查频道配置的消息路由。',
     'channelEvents.hint.github':
-      '请检查 GitHub API 限额、仓库访问权限及渠道本地状态文件。',
+      '请检查 GitHub API 限额、仓库访问权限及频道本地状态文件。',
     'channelEvents.hint.budget':
       '请等待 GitHub API 配额重置，再查看下一次轮询结果。',
     'channelEvents.hint.ambiguous': '重试前请先检查目标位置是否已有回复。',

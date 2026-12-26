@@ -8,7 +8,7 @@ Activity logs mix routine skips with delivery and polling problems. Users can na
 
 ## Decisions
 
-Filter individual events, not final task states. Keep the existing query and channel choices. Apply the result selector to each loaded window (at most 200 events); a read budget can truncate even smaller windows. Keep the truncation notice even with no matches, show a loaded-window message instead of the empty-journal state when a truncated window has no events, and retain these window messages when stale events remain after a refresh error.
+Filter individual events, not final task states. Keep the existing query and channel choices. Apply the result selector to each loaded window (at most 200 events); a read budget can truncate even smaller windows. Keep the truncation notice even with no matches, show a loaded-window message instead of the empty-journal state when a truncated window has no events, and retain these window messages when stale events remain after a refresh error. Do not show the loaded-window caption for a genuinely empty journal unless a result filter is active.
 
 - All retains unfamiliar outcomes and neutral cancellations or retirements.
 - Failed includes failed or ambiguous writes, degradation, repository poll failures, cursor data loss and dead letters. Watch recovery reasons only override a degraded outcome and count as successful.

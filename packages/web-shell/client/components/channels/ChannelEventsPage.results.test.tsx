@@ -9,6 +9,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import styles from './ChannelEventsPage.module.css';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -190,6 +191,7 @@ describe('event guidance mapping', () => {
     ['skipped', 'group_mention_required', 'mention'],
     ['skipped', 'message_route', 'route'],
     ['skipped', 'github_api_error', 'github'],
+    ['failed', 'dead_letter_write_failed', 'github'],
     ['degraded', 'bindings_cold_empty', 'bindings'],
     ['degraded', 'bindings_partial', 'bindings'],
     ['degraded', 'bindings_unreachable', 'bindings'],
@@ -204,6 +206,95 @@ describe('event guidance mapping', () => {
 });
 
 describe('channel event window states', () => {
+  it('omits the loaded-window caption on a genuinely empty journal', async () => {
+    eventsState.current.data = { events: [], truncated: false };
+    await renderPage();
+    const text = container.textContent ?? '';
+    expect(text).toContain('No events yet');
+    expect(text).not.toContain(
+      'Result filters apply only to loaded events (up to 200).',
+    );
+
+    await selectResult('Failed');
+    expect(container.textContent).toContain('No events yet');
+    expect(container.textContent).toContain(
+      'Result filters apply only to loaded events (up to 200).',
+    );
+    expect(container.textContent).not.toContain('Older events are not shown.');
+  });
+
+  it('shows the loaded-window caption for a result filter over non-truncated data', async () => {
+    eventsState.current.data = {
+      events: [event({ outcome: 'ok', type: 'poll' })],
+      truncated: false,
+    };
+    await renderPage();
+    expect(container.textContent).not.toContain(
+      'Result filters apply only to loaded events (up to 200).',
+    );
+
+    await selectResult('Failed');
+    const text = container.textContent ?? '';
+    expect(text).toContain(
+      'Result filters apply only to loaded events (up to 200).',
+    );
+    expect(text).not.toContain('Older events are not shown.');
+  });
+
+  it('caps actor width only when the row has a target', async () => {
+    eventsState.current.data = {
+      events: [
+        event({
+          outcome: 'skipped',
+          reason: 'sender_denied',
+          actor: 'with-target',
+          repository: 'owner/repo',
+          at: '2026-11-02T02:00:00.000Z',
+        }),
+        event({
+          outcome: 'skipped',
+          reason: 'sender_denied',
+          actor: 'without-target',
+          at: '2026-11-02T02:01:00.000Z',
+        }),
+      ],
+      truncated: false,
+    };
+    await renderPage();
+    const actors = Array.from(container.querySelectorAll('li span')).filter(
+      (span) => span.classList.contains(styles.actor),
+    );
+    const withTarget = actors.find(
+      (span) => span.textContent === '@with-target',
+    );
+    const withoutTarget = actors.find(
+      (span) => span.textContent === '@without-target',
+    );
+    expect(withTarget).toBeDefined();
+    expect(withoutTarget).toBeDefined();
+    expect(withTarget?.classList.contains(styles.actorWithTarget)).toBe(true);
+    expect(withoutTarget?.classList.contains(styles.actorWithTarget)).toBe(
+      false,
+    );
+  });
+
+  it('labels a non-degraded outcome with a recovery reason as failed', async () => {
+    eventsState.current.data = {
+      events: [
+        event({
+          type: 'poll',
+          outcome: 'failed',
+          reason: 'watch_budget_recovered',
+        }),
+      ],
+      truncated: false,
+    };
+    await renderPage();
+    const row = container.querySelector('li');
+    expect(row?.textContent).toContain('Failed');
+    expect(row?.textContent).not.toContain('Recovered');
+  });
+
   it('distinguishes a truncated empty window from an empty journal', async () => {
     eventsState.current.data = { events: [], truncated: true };
     await renderPage();
@@ -352,6 +443,11 @@ describe('channel event window states', () => {
           reason: 'bindings_unreachable',
           at: '2026-11-02T02:09:00.000Z',
         }),
+        event({
+          outcome: 'failed',
+          reason: 'dead_letter_write_failed',
+          at: '2026-11-02T02:10:00.000Z',
+        }),
       ],
       truncated: false,
     };
@@ -391,6 +487,10 @@ describe('channel event window states', () => {
       [
         'bindings_unreachable',
         'Check the daemon’s PR bindings, session access, and worker credentials.',
+      ],
+      [
+        'dead_letter_write_failed',
+        'Check GitHub API limits, repository permissions, and the channel’s local state files.',
       ],
     ] as const;
     for (const [reason, hint] of expected) {

@@ -4831,10 +4831,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channelEvents.window': '結果篩選僅限本次載入的事件（最多 200 筆）。',
   'channelEvents.noMatch': '本次載入的事件中沒有相符的結果。',
   'channelEvents.truncatedEmpty': '本次載入視窗中沒有事件。',
-  'channelEvents.hint.sender': '請對照頻道的傳送者允許清單核對傳送者 ID。',
+  'channelEvents.hint.sender': '請對照頻道的發信人允許清單核對發信人 ID。',
   'channelEvents.hint.groupSender':
-    '請對照群組或儲存庫的成員允許清單核對傳送者 ID。',
-  'channelEvents.hint.senderPolicy': '請檢查頻道的傳送者政策與允許清單。',
+    '請對照群組或儲存庫的成員允許清單核對發信人 ID。',
+  'channelEvents.hint.senderPolicy': '請檢查頻道的發信人政策與允許清單。',
   'channelEvents.hint.group': '請檢查該群組是否在頻道允許清單中。',
   'channelEvents.hint.policy': '請檢查頻道的群組與私訊政策。',
   'channelEvents.hint.bindings':
