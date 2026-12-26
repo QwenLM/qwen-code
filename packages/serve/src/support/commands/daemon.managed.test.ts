@@ -192,6 +192,15 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       if (process.platform !== 'win32') {
         fs.mkdirSync(`${a} `);
         invalidPaths.push(`${a} /`);
+        fs.mkdirSync(path.join(a, 'sub'));
+        fs.mkdirSync(path.join(a, 'b'));
+        fs.symlinkSync(path.join(a, 'sub'), path.join(root, 'link'));
+        const ambiguous = await runDaemonCli([
+          ...start,
+          '--workspace',
+          `${root}/link/../b`,
+        ]);
+        expect(ambiguous.stderr).toContain('different directory');
       }
       for (const input of invalidPaths) {
         const invalid = await runDaemonCli([...start, '--workspace', input]);

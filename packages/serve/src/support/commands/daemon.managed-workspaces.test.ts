@@ -69,10 +69,13 @@ it('replays only explicit Managed paths and refuses missing or redirected direct
         fs.renameSync(parent, path.join(root, 'moved'));
       }),
     ).toBe(1);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining(b));
     expect(run).not.toHaveBeenCalled();
+    stderr.mockClear();
     expect(await restart()).toBe(1);
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining(b));
     expect(run).not.toHaveBeenCalled();
+    stderr.mockClear();
     fs.symlinkSync(path.join(root, 'moved'), parent, 'junction');
     expect(await restart()).toBe(1);
     expect(stderr).toHaveBeenCalledWith(

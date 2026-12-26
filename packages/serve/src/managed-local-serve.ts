@@ -12,6 +12,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -460,19 +461,25 @@ export function validateManagedWorkspaces(
 ): string[] {
   const canonical = entries.map((entry) => {
     const cwd = validateAndCanonicalizeWorkspaceInput(entry);
+    if (!managedOnly) return cwd;
     // A trailing separator can hide whitespace until the child trims the canonical path.
-    if (managedOnly && cwd !== cwd.trim()) {
+    if (cwd !== cwd.trim()) {
       throw new Error(
         '--workspace must not have leading or trailing whitespace.',
       );
     }
-    // Java rejects a final symlink, which realpath would otherwise hide.
+    const input = translateWindowsWorkspaceForPosixSandbox(entry);
+    // path.resolve collapses `link/..` before the filesystem follows the link.
     if (
-      managedOnly &&
-      lstatSync(
-        path.resolve(translateWindowsWorkspaceForPosixSandbox(entry)),
-      ).isSymbolicLink()
+      input.split(path.sep).includes('..') &&
+      realpathSync.native(input) !== cwd
     ) {
+      throw new Error(
+        `Invalid --workspace "${entry}": resolves to a different directory.`,
+      );
+    }
+    // Java rejects a final symlink, which realpath would otherwise hide.
+    if (lstatSync(path.resolve(input)).isSymbolicLink()) {
       throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
     }
     return cwd;
