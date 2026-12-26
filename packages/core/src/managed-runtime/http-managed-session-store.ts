@@ -943,6 +943,10 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.sendHeldCommits();
   }
 
+  durableSequence(): number | undefined {
+    return this.client.grant?.committedSequence;
+  }
+
   async appendTransaction(
     records: readonly unknown[],
     parsed?: ManagedSessionParsedTransaction,

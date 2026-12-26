@@ -198,13 +198,14 @@ pull-held Session 永不打开 Harness 事件流。
 
   **2026-12-24 修订（#22357）。** 已阻塞的 Turn 不再用上述交接做复查。交接只会让 Harness 重复它的上报：没有人去查找新证据，而那个 Harness 一旦不在，就再也没有人能上报。现在每次复查都是普通的接管加载，等同于 Harness 恰好在上报之前死亡。加载不使用缓存的 attachment，也不预热 Workspace Runtime。
   - **没有存活的持有者，或者 Session 由另一个 boot 持有。** 加载会登记需求，执行现有的全部恢复检查，并绑定新的 boot。恢复受理会清除旧的阻塞。
-  - **上报阻塞的 Harness 仍持有一个带 Hook 的 Session。** 它查询每个未决 Hook 操作的结果，总共最多 5 秒。如果仍有结果未知，或者它的日志不再接受写入，它不做任何改动，只返回普通的 attachment。否则，它在本地关闭 Session 但不封存，并在同一个请求中从日志重新打开 Session，与崩溃之后相同。
-  - **它仍持有一个不带 Hook 的 Session。** 驻留恢复本来就负责应答重复的接管加载，现在由它在原地继续 Turn。它无法继续从未到达模型的 Turn，也无法继续只等待 Skill 调用的 Turn；对这两种 Turn 它会拒绝，而拒绝会结束 Turn。因此 Harness 改为从日志重新打开这样的 Session。如果日志不再接受写入，加载以 `writes_stopped` 被拒绝并可重试，而不是终局拒绝，因为已停止的写入者不能证明任何事。
-  - **反复出现的阻塞。** 只有当 Turn 自上次被恢复接手以来提交过消息、工具结果或 Hook 结果时，Harness 才会重复已保存的模型请求，或重新打开带 Hook 的 Session。因此反复出现的阻塞不会无休止地重复模型调用。
+  - **上报阻塞的 Harness 仍持有一个带 Hook 的 Session。** 它查询每个未决 Hook 操作的结果，总共最多 5 秒。如果仍有结果未知，它不做任何改动，只返回普通的 attachment。否则，它在本地关闭 Session 但不封存，并在同一个请求中从日志重新打开 Session，与崩溃之后相同。
+  - **它仍持有一个不带 Hook 的 Session。** 驻留恢复本来就负责应答重复的接管加载，现在由它在原地继续 Turn。它无法继续从未到达模型的 Turn，也无法继续只等待 Skill 调用的 Turn；对这两种 Turn 它会拒绝，而拒绝会结束 Turn。因此 Harness 改为从日志重新打开这样的 Session。
+  - **它的写入者已经停止。** 一次提交被 Store 明确拒绝之后，写入者不再接受任何写入，尽管 Store 可能会接受新的写入者。无论是否带 Hook，Harness 都从日志重新打开 Session，并由此重新获取写入者。取消的接管加载也这样做，否则取消永远无法结算。如果旧的 Session 还在上报这个 Turn 的事件，重新打开的 Session 会从同一个游标继续上报，因此取消的结果不必等到 Turn 的租约过期。带 MCP 但不带 Hook 的 Session 是例外：冷加载无法重复它的模型调用，反而会结束 Turn，所以这个 Turn 保持阻塞，直到用户取消。
+  - **反复出现的阻塞。** 只有当这个 Turn 自上次被恢复接手以来提交过消息、工具结果或 Hook 结果时，Harness 才会重复已保存的模型请求，或重新打开带 Hook 的 Session。没有这样的进展时，已停止的写入者也可以被替换一次，因为单次拒绝可能只是暂时的。如果上次接手这个 Turn 的恢复已经替换过一个，则仍然要求有进展。即使第一次重新打开 Session 失败，或者替换是由取消引起的，也算替换过。因此反复出现的阻塞不会无休止地重复模型调用。只有 Store 确认过的内容才算数：被拒绝的批次中的消息在内存里，但不在日志里。取消不要求有进展。
 
   得到普通的 attachment 之后，协调器按上面的方式把 Turn 交给上报器。阻塞仍在时，上报器会再次上报，15 秒后进行下一次复查。Turn 的下一个事件会清除阻塞。运维人员可以通过恢复复查接口让下一次复查提前。
 
-  没有 Harness 或加载失败只会推迟下一次复查（最多 1 分钟），不消耗重试预算，因为两者都不能证明 Turn 如何结束。加载本身给出的判定则沿用 Harness 崩溃时的规则。在用户取消之前，一直阻塞的 Turn 会在每个持有它的 Harness 中占一个位置，并使该 Harness 的 drain 等满时限。日志不再接受写入的 Session 会一直阻塞，直到它的 Harness 退出。
+  没有 Harness 或加载失败只会推迟下一次复查（最多 1 分钟），不消耗重试预算，因为两者都不能证明 Turn 如何结束。加载本身给出的判定则沿用 Harness 崩溃时的规则。在用户取消之前，一直阻塞的 Turn 会在每个持有它的 Harness 中占一个位置，并使该 Harness 的 drain 等满时限。如果新的写入者在 Turn 有进展之前也被拒绝，Turn 同样会一直阻塞到用户取消。
 
 - **取消。** P1.2 收窄 #18557 在 `findDispatchable` 和 `claimTurn` 中加入的收回条件（`AgentTurnHandOff.HARNESS_HELD_CANCEL`），使其排除 pull-held Session。对于 pull-held Session 上由 Harness 持有的 Turn，`HarnessCoordinator.cancel` 和一个每秒一次的扫描经通道投递 `cancelOriginalTurn`，但不收回 Turn。扫描通过 `retry_after` 为每个 Turn 控制节奏，Harness 的租约续期不会改动它。投递的取消总是指向该 Turn 的 prompt，因此在队列中等待的请求项不会停掉后来的 Turn。`retry_after` 上的 CAS 让各 Java 实例合计每 5 秒最多投递一次。取消只投递给存活且其 boot 持有该 Turn 的持有者；Turn 的租约过期后，派发扫描按现有方式恢复它。Harness 中止该 Turn，其上报器写入终态。如果 Harness 因为 Turn 的执行处于停放而非运行状态而无法中止，会返回 409 `hosted_turn_recovery_required`；协调器随后经通道用现有的、有节奏的取消接管加载来完成它，由上报器写入结果。派发器自己在 `runClaimed` 中投递的取消，按上面的方式把 Turn 交还，所以事件流位置的交接允许 `CANCELLING`。如果只有 #18557 的 `RUNNING` 条件，这样的 Turn 会一直等到 60 秒租约过期。
 

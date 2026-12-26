@@ -758,8 +758,14 @@ export class LocalManagedSessionAuthority {
     Omit<ManagedSessionExtensionReceipt, 'receipt'>
   >();
 
+  /** Goes back to what the journal holds once a refusal stopped the writes. */
   get committedSequence(): number {
-    return this.committed;
+    return this.writesStopped ? this.durableSequence : this.committed;
+  }
+
+  /** What the journal is known to hold; held commits are past it. */
+  get durableSequence(): number {
+    return this.journal.durableSequence?.() ?? this.committed;
   }
 
   /**
@@ -1263,7 +1269,7 @@ export class LocalManagedSessionAuthority {
       throw new ManagedSessionRecordError('readEvents limit must be positive.');
     }
     const startSeq = Math.max(1, (Math.floor(after) || 0) + 1);
-    const endSeq = Math.min(this.committed, startSeq + limit - 1);
+    const endSeq = Math.min(this.committedSequence, startSeq + limit - 1);
     if (startSeq > endSeq) return [];
     const expectedCount = endSeq - startSeq + 1;
     const inMemory = this.log.range(startSeq, endSeq);
