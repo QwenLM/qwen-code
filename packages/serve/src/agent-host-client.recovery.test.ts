@@ -152,6 +152,108 @@ it('keeps retrying a result across a heartbeat that omits a recovering lease', a
   }
 }, 15_000);
 
+it('gives up a result upload after a full lease term of coordinator errors', async () => {
+  const realNow = Date.now.bind(Date);
+  let offset = 0;
+  const nowSpy = vi
+    .spyOn(Date, 'now')
+    .mockImplementation(() => realNow() + offset);
+  const queue: HostTurnAssignment[] = [assignment('run-1')];
+  let resultAttempts = 0;
+  const heartbeatsAfterResult: Array<Record<string, unknown>> = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(init.body as string) : {};
+    if (url.endsWith('/enroll')) {
+      return Response.json({ host: { id: 'host-1' }, secret: 's'.repeat(43) });
+    }
+    if (url.endsWith('/heartbeat')) {
+      if (resultAttempts > 0) heartbeatsAfterResult.push(body);
+      return Response.json({
+        host: { id: 'host-1' },
+        leases: (body.runs ?? []).map((run: { runId: string }) => ({
+          runId: run.runId,
+          ok: true,
+        })),
+        decisions: [],
+      });
+    }
+    if (url.endsWith('/decisions')) {
+      return Response.json({ decisions: [] });
+    }
+    if (url.endsWith('/pickup')) {
+      const next = queue.shift();
+      if (next) return Response.json({ assignment: next });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return new Response(null, { status: 204 });
+    }
+    if (url.endsWith('/events')) {
+      return Response.json({ ok: true, decisions: [] });
+    }
+    if (url.endsWith('/result')) {
+      resultAttempts++;
+      return Response.json(
+        { error: 'Agent Host result not applied.' },
+        { status: 503 },
+      );
+    }
+    return Response.json({ error: 'unexpected' }, { status: 500 });
+  });
+
+  const qwenHome = await fs.mkdtemp(path.join(os.tmpdir(), 'host-result-'));
+  vi.stubEnv('QWEN_HOME', qwenHome);
+  vi.stubGlobal('fetch', fetchMock);
+  const target = {
+    serverUrl: 'http://127.0.0.1:18590',
+    workspaceId: 'ws-test',
+    workspaceCwd: qwenHome,
+  };
+  openRelay.mockReturnValue({
+    url: 'http://127.0.0.1:1/agent-host-relay/runs/run-1/send',
+    token: 'tok',
+    close: () => {},
+  });
+  getAdapter.mockReturnValue({
+    program: 'claude',
+    async runTurn() {
+      return { status: 'completed', outputText: 'done' };
+    },
+  });
+  try {
+    await startAgentHostConnection({
+      ...target,
+      bridge: {} as AcpSessionBridge,
+      enrollmentToken: 'join-token',
+    });
+    await vi.waitFor(() => expect(resultAttempts).toBeGreaterThanOrEqual(1), {
+      timeout: 8_000,
+    });
+    offset = 90_000;
+    await vi.waitFor(
+      () =>
+        expect(
+          heartbeatsAfterResult.some(
+            (body) =>
+              !(body['runs'] as Array<{ runId: string }> | undefined)?.some(
+                (run) => run.runId === 'run-1',
+              ),
+          ),
+        ).toBe(true),
+      { timeout: 12_000 },
+    );
+    const attempts = resultAttempts;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(resultAttempts).toBe(attempts);
+  } finally {
+    stopAgentHostConnection(target);
+    nowSpy.mockRestore();
+    getAdapter.mockReset();
+    openRelay.mockReset();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await fs.rm(qwenHome, { recursive: true, force: true });
+  }
+}, 20_000);
+
 it('stops a turn when successful heartbeats stop renewing its lease', async () => {
   const realNow = Date.now.bind(Date);
   let offset = 0;

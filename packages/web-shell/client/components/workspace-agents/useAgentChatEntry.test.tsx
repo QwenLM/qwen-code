@@ -151,6 +151,70 @@ describe('built-in Codex', () => {
     expect(onError).toHaveBeenCalledWith('collab.codex.invalid');
   });
 
+  it('keeps @-prefixed technical terms as Codex request text when they name no roster recipient', async () => {
+    const mentionCodex = vi.fn().mockResolvedValue({ runs: [] });
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockResolvedValue({ agents: [agent('alice')] }),
+    });
+    mount({
+      enabled: true,
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    const tag = item!.composerTag!;
+    const withOffset = {
+      codexTags: [tag],
+      inputAnnotations: [
+        {
+          type: 'reference',
+          reference: tag,
+          text: '@codex',
+          start: 0,
+          end: 6,
+        },
+      ],
+    };
+    for (const body of [
+      '@media rules are ignored in Safari',
+      '@Override on an interface method errors',
+    ]) {
+      const text = `@codex ${body}`;
+      act(() => {
+        expect(
+          latestEntry.submit(text, undefined, undefined, undefined, withOffset),
+        ).toBe(false);
+      });
+      await settle();
+      expect(mentionCodex).toHaveBeenLastCalledWith(
+        'chat',
+        expect.objectContaining({ text, codexOffset: 0 }),
+      );
+    }
+    expect(onError).not.toHaveBeenCalled();
+    act(() => {
+      latestEntry.submit('@alice @codex hi', undefined, undefined, undefined, {
+        codexTags: [tag],
+      });
+    });
+    await settle();
+    expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+    expect(mentionCodex).toHaveBeenCalledTimes(2);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {
     const onSubmit = vi.fn(),
       onError = vi.fn(),
@@ -224,8 +288,11 @@ describe('built-in Codex', () => {
       .mockResolvedValue({ runs: [] });
     const onSubmit = vi.fn();
     const onError = vi.fn();
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockResolvedValue({ agents: [agent('alice')] }),
+    });
     mount({
-      enabled: false,
+      enabled: true,
       api: {
         ...api,
         codexAvailable: async () => ({ available: true }),
@@ -242,6 +309,7 @@ describe('built-in Codex', () => {
     });
     const metadata = { codexTags: [item!.composerTag!] };
     latestEntry.submit('@codex hi');
+    await settle();
     expect(onSubmit).toHaveBeenCalledTimes(1);
     const commit = vi.fn();
     for (let i = 0; i < 2; i++) {

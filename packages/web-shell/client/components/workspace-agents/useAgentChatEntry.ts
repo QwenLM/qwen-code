@@ -80,14 +80,10 @@ export function resolveMentionedAgents(
 
 const CODEX_NAME_LENGTH = 'codex'.length;
 
-/** Whether the text addresses Codex and carries a non-empty request. */
-export function hasCodexRequestBody(
-  text: string,
-  codexOffset?: number,
-): boolean {
+function codexRequestParts(text: string, codexOffset?: number) {
   let selected: number | undefined;
+  const otherRecipients: string[] = [];
   let recipientEnd = 0;
-  let otherRecipient = false;
   for (const match of text.matchAll(MENTION_PATTERN)) {
     const [token, name] = match;
     const start = match.index;
@@ -110,17 +106,35 @@ export function hasCodexRequestBody(
       /^[\s,，、]*$/u.test(text.slice(recipientEnd, start))
     ) {
       recipientEnd = codex ? start + 1 + CODEX_NAME_LENGTH : end;
-      if (!codex) otherRecipient = true;
-      if (selected !== undefined && otherRecipient) return false;
+      if (!codex) otherRecipients.push(name.toLowerCase());
     } else {
       recipientEnd = -1;
       if (selected !== undefined) break;
     }
   }
-  if (selected === undefined || otherRecipient) return false;
-  return Boolean(
-    text.slice(0, selected).trim() ||
-      text.slice(selected + 1 + CODEX_NAME_LENGTH).trim(),
+  return {
+    selected,
+    otherRecipients,
+    hasBody:
+      selected !== undefined &&
+      Boolean(
+        text.slice(0, selected).trim() ||
+          text.slice(selected + 1 + CODEX_NAME_LENGTH).trim(),
+      ),
+  };
+}
+
+/** Whether the text addresses Codex and carries a non-empty request. */
+export function hasCodexRequestBody(
+  text: string,
+  codexOffset?: number,
+  isOtherRecipient: (token: string) => boolean = () => true,
+): boolean {
+  const parts = codexRequestParts(text, codexOffset);
+  return (
+    parts.selected !== undefined &&
+    parts.hasBody &&
+    !parts.otherRecipients.some(isOtherRecipient)
   );
 }
 
@@ -592,7 +606,7 @@ export function useAgentChatEntry({
               ({ reference }) => reference.id !== chip.id,
             ) ||
             metadata.shellMode ||
-            !hasCodexRequestBody(text, codexOffset)))
+            !hasCodexRequestBody(text, codexOffset, () => false)))
       ) {
         onErrorRef.current(t('collab.codex.invalid'));
         return false;
@@ -606,14 +620,25 @@ export function useAgentChatEntry({
         try {
           // No roster (collaboration off here, or the daemon unreachable)
           // means no agent can be addressed: send it as an ordinary message.
-          const [agents, squads] = chip
-            ? [[], []]
-            : await Promise.all([
-                listAgents().catch((): WorkspaceAgentSummaryView[] => []),
-                listSquads(),
-              ]);
+          const [agents, squads] = await Promise.all([
+            listAgents().catch((): WorkspaceAgentSummaryView[] => []),
+            listSquads(),
+          ]);
           if (activeApi.current !== api || submission.current !== submissionId)
             return;
+          if (
+            chip &&
+            !hasCodexRequestBody(
+              text,
+              codexOffset,
+              (token) =>
+                resolveMentionedAgents([token], agents).length > 0 ||
+                resolveMentionedSquads([token], squads).length > 0,
+            )
+          ) {
+            onErrorRef.current(t('collab.codex.invalid'));
+            return;
+          }
           if (
             !chip &&
             resolveMentionedAgents(tokens, agents).length === 0 &&

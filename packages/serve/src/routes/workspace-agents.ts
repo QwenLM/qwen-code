@@ -133,7 +133,11 @@ async function liveRunsForRosterChange(
     }
     throw error;
   });
-  if (orchestrator.hasPendingCollaborationRecovery?.()) {
+  const globalRecovery =
+    typeof orchestrator.hasGlobalCollaborationRecovery === 'function'
+      ? orchestrator.hasGlobalCollaborationRecovery()
+      : orchestrator.hasPendingCollaborationRecovery?.() === true;
+  if (globalRecovery) {
     throw new Error('Session agents are still recovering.');
   }
   return runs;
@@ -560,8 +564,16 @@ export function registerWorkspaceAgentRoutes(
           ensureSessionAgentOrchestratorForRuntime(runtime);
         // Adopt preserved Host runs before the roster changes, so this
         // Host's runs are live and end below instead of being re-adopted
-        // against the post-removal roster.
-        await orchestrator?.ready();
+        // against the post-removal roster. Revoking a credential must not
+        // wait on an unavailable recovery.
+        try {
+          await orchestrator?.ready();
+        } catch (error) {
+          writeStderrLine(
+            `qwen serve: removing a Host while session agent recovery is unavailable: ` +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        }
         const activeRecovery =
           typeof orchestrator?.hasActiveCollaborationRecovery === 'function'
             ? orchestrator.hasActiveCollaborationRecovery()

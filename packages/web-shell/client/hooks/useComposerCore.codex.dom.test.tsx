@@ -8,6 +8,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { replyQuote } from '../test/replyQuoteHelper';
+import { normalizeDraftTags } from './composer-codex-tags';
 import {
   getInlineComposerTags,
   type UseComposerCoreReturn,
@@ -71,6 +72,26 @@ it.each(['inline', 'top'] as const)(
     });
   },
 );
+
+it('drops non-file reference tags from a draft without Codex', () => {
+  const other = {
+    id: 'ext:example',
+    kind: 'extension' as const,
+    label: '@ext',
+    value: 'ext',
+    serialized: '@ext',
+    metadata: { command: 'ext' },
+  };
+  expect(
+    normalizeDraftTags(
+      {
+        tags: [other],
+        inlineTags: [{ start: 0, end: 4, text: '@ext', tag: other }],
+      },
+      false,
+    ),
+  ).toEqual({ tags: [], inlineTags: [] });
+});
 
 it('keeps the source quote visible to the Codex submit gate after reload', async () => {
   const quote = replyQuote('quoted', 'Earlier reply');

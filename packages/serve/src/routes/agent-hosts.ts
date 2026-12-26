@@ -49,7 +49,10 @@ import {
   type SessionAgentProgram,
   type SessionAgentStep,
 } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
-import { isTerminalSessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import {
+  isTerminalSessionAgentRunStatus,
+  isValidSessionAgentsSessionId,
+} from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -477,21 +480,44 @@ export function readHostTurnResult(
   return { sessionId, runId, attempt, leaseId, result: turn };
 }
 
-function readLeaseRefs(
-  value: unknown,
-): Array<{ runId: string; attempt: number; leaseId: string }> | undefined {
+function readLeaseRefs(value: unknown):
+  | Array<{
+      runId: string;
+      attempt: number;
+      leaseId: string;
+      sessionId?: string;
+    }>
+  | undefined {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_RUNS_PER_HEARTBEAT) {
     return undefined;
   }
-  const refs: Array<{ runId: string; attempt: number; leaseId: string }> = [];
+  const refs: Array<{
+    runId: string;
+    attempt: number;
+    leaseId: string;
+    sessionId?: string;
+  }> = [];
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return undefined;
-    const { runId, attempt, leaseId } = entry as Record<string, unknown>;
-    if (!isId(runId) || !isAttempt(attempt) || !isId(leaseId)) {
+    const { runId, attempt, leaseId, sessionId } = entry as Record<
+      string,
+      unknown
+    >;
+    if (
+      !isId(runId) ||
+      !isAttempt(attempt) ||
+      !isId(leaseId) ||
+      (sessionId !== undefined && !isValidSessionAgentsSessionId(sessionId))
+    ) {
       return undefined;
     }
-    refs.push({ runId, attempt, leaseId });
+    refs.push({
+      runId,
+      attempt,
+      leaseId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+    });
   }
   return refs;
 }
@@ -836,9 +862,13 @@ export function registerAgentHostTransportRoutes(
           debugLogger.warn('Agent Host heartbeat awaiting recovery:', error);
           readyFailed = true;
         }
-        const pendingRecovery =
+        const pendingRecovery = (sessionId: string | undefined): boolean =>
           readyFailed ||
-          orchestrator?.hasPendingCollaborationRecovery?.() === true;
+          (sessionId !== undefined &&
+          typeof orchestrator?.hasPendingCollaborationRecoveryForSession ===
+            'function'
+            ? orchestrator.hasPendingCollaborationRecoveryForSession(sessionId)
+            : orchestrator?.hasPendingCollaborationRecovery?.() === true);
         const leases = runs.flatMap((run): HostLeaseStatus[] => {
           const ack = readHostAck(
             orchestrator?.renewLease(
@@ -848,7 +878,17 @@ export function registerAgentHostTransportRoutes(
               run.leaseId,
             ),
           );
-          if (!ack.ok && ack.reason === 'unknown_run' && pendingRecovery) {
+          if (ack.ok && readyFailed) {
+            // The write path answers 503 until recovery completes; do not
+            // confirm the renewal, so the Host keeps retrying only for one
+            // lease term instead of forever.
+            return [];
+          }
+          if (
+            !ack.ok &&
+            ack.reason === 'unknown_run' &&
+            pendingRecovery(run.sessionId)
+          ) {
             // Recovery cannot tell yet whether this run still exists: leave
             // the lease out of this heartbeat so the Host keeps the turn and
             // its original lease window while results retry.

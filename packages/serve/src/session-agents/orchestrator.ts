@@ -823,8 +823,13 @@ export class SessionAgentOrchestrator {
   private readonly collaborationEnabled: () => boolean;
   private collaborationRecovered = false;
   private collaborationRecovery: Promise<void> | undefined;
+  private collaborationStopEpoch = 0;
   private startupScanIncomplete = false;
   private readonly unrecoveredSessions = new Set<string>();
+  private readonly stopEpochs = new Map<
+    string,
+    { named: number; codex: number }
+  >();
   /** Squad names by id, as last read (frames carry them). */
   private readonly squadNames = new Map<string, string>();
   private readonly loadRecords: (
@@ -1003,6 +1008,11 @@ export class SessionAgentOrchestrator {
         'invalid_codex_request',
         'Select @codex and enter a request.',
       );
+    const stopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    const collaborationStopEpoch = this.collaborationStopEpoch;
     const roster = builtin
       ? [BUILTIN_CODEX]
       : await this.readAgents(this.workspaceCwd);
@@ -1081,40 +1091,50 @@ export class SessionAgentOrchestrator {
       throw recordWriteError(error);
     }
     const triggerId = triggerIdFor(record, recordKey);
-    if (!record.created) {
-      // A replayed request: the first one already queued its runs. A run
-      // queued while the record was deferred keeps the `pending:` trigger id.
-      const triggerIds = new Set([triggerId, `pending:${recordKey}`]);
-      return {
-        recordId: record.recordId,
-        ...(record.deferred ? { deferred: true } : {}),
-        runs: state.file.runs
-          .filter((run) =>
-            run.triggerRecordIds.some((id) => triggerIds.has(id)),
-          )
-          .map((run) => ({
-            runId: run.id,
-            agentId: run.agentId,
-            status: run.status,
-          })),
-      };
-    }
-    // The child keeps reporting `created: true, deferred: true` for a
-    // record that has not landed yet, so a replayed request can arrive
-    // after its runs already finished. Reuse them instead of running twice.
-    const priorRuns = state.file.runs.filter((run) =>
-      run.triggerRecordIds.includes(triggerId),
+    // A replayed request whose first one queued its runs returns them; when
+    // it stopped before enqueueing (or the daemon died in between), fall
+    // through so the retry can start them from the existing record.
+    const triggerIds = new Set([triggerId, `pending:${recordKey}`]);
+    const existingRuns = state.file.runs.filter((run) =>
+      run.triggerRecordIds.some((id) => triggerIds.has(id)),
     );
-    if (priorRuns.length > 0) {
+    if (existingRuns.length > 0) {
       return {
         recordId: record.recordId,
         ...(record.deferred ? { deferred: true } : {}),
-        runs: priorRuns.map((run) => ({
+        runs: existingRuns.map((run) => ({
           runId: run.id,
           agentId: run.agentId,
           status: run.status,
         })),
       };
+    }
+    this.assertRunning();
+    const currentStopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    if (
+      builtin
+        ? currentStopEpoch.codex !== stopEpoch.codex
+        : currentStopEpoch.named !== stopEpoch.named
+    ) {
+      throw new SessionAgentError(
+        503,
+        'mention_stopped',
+        'The agent request was stopped before it started.',
+      );
+    }
+    if (
+      !builtin &&
+      (!this.collaborationEnabled() ||
+        this.collaborationStopEpoch !== collaborationStopEpoch)
+    ) {
+      throw new SessionAgentError(
+        503,
+        'agent_collaboration_disabled',
+        SESSION_AGENT_STOPPED_ERRORS.collaboration_disabled,
+      );
     }
     if (record.deferred) {
       this.addPendingPost({
@@ -1350,6 +1370,13 @@ export class SessionAgentOrchestrator {
   ): Promise<string[]> {
     await this.ready();
     this.assertSessionRecovered(sessionId);
+    const stopEpoch = this.stopEpochs.get(sessionId) ?? {
+      named: 0,
+      codex: 0,
+    };
+    if (scope !== 'codex') stopEpoch.named += 1;
+    if (scope !== 'roster') stopEpoch.codex += 1;
+    this.stopEpochs.set(sessionId, stopEpoch);
     // A member reply still being recorded no longer wakes its leader.
     if (scope !== 'codex') {
       for (const settled of this.settled.values()) {
@@ -1575,28 +1602,11 @@ export class SessionAgentOrchestrator {
   }
 
   /**
-   * Named-collaboration recovery still has sessions it could not read (or
-   * has not finished adopting). Callers that cannot tell whether a run is
-   * gone from an empty live map should fail retryably.
+   * Workspace-wide recovery work (a running pass, an incomplete scan, or a
+   * recovery that has not settled any session state yet). Per-session
+   * unrecovered files and transcript reads are excluded.
    */
-  hasPendingCollaborationRecovery(): boolean {
-    return (
-      this.collaborationRecovery !== undefined ||
-      this.startupScanIncomplete ||
-      this.unrecoveredSessions.size > 0 ||
-      (this.collaborationEnabled() &&
-        (!this.collaborationRecovered ||
-          this.recordedWakeRestorePending.size > 0))
-    );
-  }
-
-  /**
-   * Whether recovery blocks roster removals that must act on adopted runs
-   * now. A session file that merely stays unreadable, or a squad wake whose
-   * transcript could not be read, does not: revoking a Host's credential
-   * must not wait on it.
-   */
-  hasActiveCollaborationRecovery(): boolean {
+  hasGlobalCollaborationRecovery(): boolean {
     return (
       this.collaborationRecovery !== undefined ||
       this.startupScanIncomplete ||
@@ -1605,6 +1615,36 @@ export class SessionAgentOrchestrator {
         this.unrecoveredSessions.size === 0 &&
         this.recordedWakeRestorePending.size === 0)
     );
+  }
+
+  /**
+   * Named-collaboration recovery still has sessions it could not read (or
+   * has not finished adopting). Callers that cannot tell whether a run is
+   * gone from an empty live map should fail retryably.
+   */
+  hasPendingCollaborationRecovery(): boolean {
+    return (
+      this.hasGlobalCollaborationRecovery() ||
+      this.unrecoveredSessions.size > 0 ||
+      (this.collaborationEnabled() && this.recordedWakeRestorePending.size > 0)
+    );
+  }
+
+  hasPendingCollaborationRecoveryForSession(sessionId: string): boolean {
+    return (
+      this.hasGlobalCollaborationRecovery() ||
+      this.unrecoveredSessions.has(sessionId) ||
+      (this.collaborationEnabled() &&
+        this.recordedWakeRestorePending.has(sessionId))
+    );
+  }
+
+  /**
+   * Whether a recovery pass is running right now. Persistent per-session
+   * failures must not hold up revoking a Host's credential.
+   */
+  hasActiveCollaborationRecovery(): boolean {
+    return this.collaborationRecovery !== undefined;
   }
 
   hasUnrecoveredSession(sessionId: string): boolean {
@@ -1644,6 +1684,7 @@ export class SessionAgentOrchestrator {
    */
   async stopCollaborationRuns(): Promise<void> {
     if (this.stopped) return;
+    this.collaborationStopEpoch += 1;
     const named = [...this.live.values()].filter(
       (live) => live.run.agentId !== BUILTIN_CODEX.id,
     );
@@ -2471,7 +2512,16 @@ export class SessionAgentOrchestrator {
       }
       return;
     }
-    const roster = await this.readAgents(this.workspaceCwd);
+    let roster: WorkspaceAgent[];
+    try {
+      roster = await this.readAgents(this.workspaceCwd);
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: session agent roster read failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+      );
+      this.startupScanIncomplete = true;
+      return;
+    }
     if (!this.collaborationEnabled()) {
       this.startupScanIncomplete = true;
       this.collaborationRecoveryRerun = true;
@@ -2485,7 +2535,7 @@ export class SessionAgentOrchestrator {
         changed.add(state);
       }
     }
-    await this.flushPausedWakes();
+    const wakesFlushed = await this.flushPausedWakes();
     for (const state of this.states.values()) {
       if (this.settleEngagements(state, true)) changed.add(state);
     }
@@ -2528,12 +2578,15 @@ export class SessionAgentOrchestrator {
       await this.restoreRecordedPendingWakes(state, roster);
       changed.add(state);
     }
-    await this.flushPausedWakes();
+    const afterScanFlushed = await this.flushPausedWakes();
     for (const state of changed) {
       await this.persist(state).catch(() => {});
     }
+    if (!wakesFlushed || !afterScanFlushed) this.startupScanIncomplete = true;
     this.collaborationRecovered =
       recoveredAll &&
+      wakesFlushed &&
+      afterScanFlushed &&
       this.collaborationEnabled() &&
       this.unrecoveredSessions.size === 0 &&
       !this.startupScanIncomplete &&
@@ -3946,15 +3999,25 @@ export class SessionAgentOrchestrator {
    * off or its leader was unavailable. Wakes with no addressable leader stay
    * parked (logged once) while their persisted pending ids remain.
    */
-  private async flushPausedWakes(): Promise<void> {
-    if (!this.collaborationEnabled() || this.pausedWakes.length === 0) return;
-    const roster = await this.readAgents(this.workspaceCwd);
-    for (const pending of this.pausedWakes.splice(0)) {
+  private async flushPausedWakes(): Promise<boolean> {
+    if (!this.collaborationEnabled() || this.pausedWakes.length === 0)
+      return true;
+    let roster: WorkspaceAgent[];
+    try {
+      roster = await this.readAgents(this.workspaceCwd);
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: session agent roster read failed in ${this.workspaceCwd}: ${getErrorMessage(error)}`,
+      );
+      this.startupScanIncomplete = true;
+      return false;
+    }
+    for (const pending of [...this.pausedWakes]) {
       if (
         !this.collaborationEnabled() ||
-        this.unrecoveredSessions.has(pending.sessionId)
+        this.unrecoveredSessions.has(pending.sessionId) ||
+        !this.pausedWakes.includes(pending)
       ) {
-        this.pausedWakes.push(pending);
         continue;
       }
       const deliverable: PendingWake[] = [];
@@ -3975,12 +4038,15 @@ export class SessionAgentOrchestrator {
       }
       if (undeliverable.length > 0) {
         pending.wakes = undeliverable;
-        this.pausedWakes.push(pending);
+      } else {
+        const index = this.pausedWakes.indexOf(pending);
+        if (index >= 0) this.pausedWakes.splice(index, 1);
       }
       if (deliverable.length > 0) {
         this.wakeLeaders(pending.sessionId, deliverable, pending.triggerId);
       }
     }
+    return true;
   }
 
   /**

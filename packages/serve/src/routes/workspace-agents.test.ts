@@ -333,7 +333,7 @@ it('disables an agent and reports it offline', async () => {
   });
 });
 
-it('keeps a Host when recovery fails and removes it after a retry', async () => {
+it('removes a Host even when recovery fails, then cleans up its runs', async () => {
   const workspaceCwd = path.join(runtimeDir, 'remove-host-busy');
   const { token } = await issueAgentHostEnrollment(workspaceCwd);
   const { host } = await enrollAgentHost(workspaceCwd, {
@@ -357,25 +357,17 @@ it('keeps a Host when recovery fails and removes it after a retry', async () => 
     new Error('Lock file is already being held'),
   );
   const app = await appFor(runtimeAt(workspaceCwd));
-  const first = await request(app).delete(
-    `/workspaces/workspace/agent/hosts/${host.id}`,
-  );
-  expect(first.status).toBe(503);
-  expect(first.headers['retry-after']).toBe('11');
-  expect(first.body).toEqual({ error: 'workspace_busy' });
-  expect(liveRuns.endRunsForRemovedHost).not.toHaveBeenCalled();
-  expect(
-    (await readAgentHosts(workspaceCwd)).some(
-      (candidate) => candidate.id === host.id,
-    ),
-  ).toBe(true);
-
   await request(app)
     .delete(`/workspaces/workspace/agent/hosts/${host.id}`)
     .expect(200, { agentsMadeLocal: ['ag_alice'] });
   expect(liveRuns.endRunsForRemovedHost).toHaveBeenCalledWith(host.id, [
     'ag_alice',
   ]);
+  expect(
+    (await readAgentHosts(workspaceCwd)).some(
+      (candidate) => candidate.id === host.id,
+    ),
+  ).toBe(false);
 });
 
 it('waits for orchestrator recovery before removing a Host', async () => {
@@ -514,7 +506,7 @@ it('answers 409 with retry guidance for a staged Host replacement', async () => 
   });
 });
 
-it('maps a recovery error while removing a Host without leaking details', async () => {
+it('revokes a Host while recovery is unavailable without leaking details', async () => {
   const workspaceCwd = path.join(runtimeDir, 'remove-host-recovering-error');
   const { token } = await issueAgentHostEnrollment(workspaceCwd);
   const { host } = await enrollAgentHost(workspaceCwd, {
@@ -534,16 +526,15 @@ it('maps a recovery error while removing a Host without leaking details', async 
   const response = await request(await appFor(runtimeAt(workspaceCwd))).delete(
     `/workspaces/workspace/agent/hosts/${host.id}`,
   );
-  expect(response.status).toBe(503);
-  expect(response.headers['retry-after']).toBe('11');
-  expect(response.body).toEqual({ error: 'session_agents_recovering' });
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ agentsMadeLocal: [] });
   expect(response.text).not.toContain('still recovering');
-  expect(liveRuns.endRunsForRemovedHost).not.toHaveBeenCalled();
+  expect(liveRuns.endRunsForRemovedHost).toHaveBeenCalledWith(host.id, []);
   expect(
     (await readAgentHosts(workspaceCwd)).some(
       (candidate) => candidate.id === host.id,
     ),
-  ).toBe(true);
+  ).toBe(false);
 });
 
 it('refuses roster changes while collaboration recovery is incomplete', async () => {

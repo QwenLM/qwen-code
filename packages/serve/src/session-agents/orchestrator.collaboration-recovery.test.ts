@@ -23,6 +23,7 @@ import {
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { SessionAgentEventHub } from './events.js';
 import {
+  RECORD_WATCH_MAX_MS,
   SESSION_AGENT_HOST_REMOVED_ERROR,
   SessionAgentOrchestrator,
   type SessionAgentBridge,
@@ -153,6 +154,12 @@ it('settles an intact session squad while another session stays unreadable', asy
     await orchestrator.ready();
     expect(orchestrator.hasUnrecoveredSession(OTHER_SESSION)).toBe(true);
     expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+    expect(
+      orchestrator.hasPendingCollaborationRecoveryForSession(OTHER_SESSION),
+    ).toBe(true);
+    expect(
+      orchestrator.hasPendingCollaborationRecoveryForSession(SESSION),
+    ).toBe(false);
     expect(orchestrator.hasActiveCollaborationRecovery()).toBe(false);
 
     const result = await orchestrator.mention(SESSION, {
@@ -1188,11 +1195,12 @@ it('keeps builtin Codex recoverable when the startup roster read fails', async (
       attempts: 1,
     });
   });
-  let collaboration = true;
+  let now = 1_000_000;
   let rosterReadable = false;
-  const { orchestrator } = harness({
+  const { orchestrator, turns } = harness({
+    now: () => now,
     codexCwd: () => projectRoot,
-    collaborationEnabled: () => collaboration,
+    collaborationEnabled: () => true,
     readAgents: async () => {
       if (!rosterReadable) throw new Error('roster busy');
       return [];
@@ -1201,15 +1209,7 @@ it('keeps builtin Codex recoverable when the startup roster read fails', async (
   const stdio = await import('../support/utils/stdioHelpers.js');
   const write = vi.spyOn(stdio, 'writeStderrLine').mockImplementation(() => {});
   try {
-    await expect(orchestrator.ready()).rejects.toThrow('roster busy');
-    collaboration = false;
-    rosterReadable = true;
-    await orchestrator.mention(OTHER_SESSION, {
-      text: '@codex hi',
-      clientMessageId: 'm-other',
-      builtinCodex: true,
-    });
-    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+    await expect(orchestrator.ready()).resolves.toBeUndefined();
     await expect(orchestrator.snapshot(SESSION)).resolves.toEqual([
       expect.objectContaining({
         runId: 'sr_codex_roster',
@@ -1217,6 +1217,22 @@ it('keeps builtin Codex recoverable when the startup roster read fails', async (
         retryable: true,
       }),
     ]);
+    await expect(orchestrator.cancel(SESSION, 'sr_codex_roster')).resolves.toBe(
+      true,
+    );
+    await expect(orchestrator.stopAll(SESSION, 'all')).resolves.toEqual([]);
+    const mentioned = await orchestrator.mention(SESSION, {
+      text: '@codex hi',
+      clientMessageId: 'm-retry',
+      builtinCodex: true,
+    });
+    expect(mentioned.runs).toHaveLength(1);
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+    rosterReadable = true;
+    now += 1001;
+    await expect(orchestrator.ready()).resolves.toBeUndefined();
+    expect(orchestrator.hasPendingCollaborationRecovery()).toBe(false);
   } finally {
     write.mockRestore();
   }
@@ -1837,6 +1853,213 @@ it.each(['stop leader', 'stop member', 'disable', 'concurrent Codex'] as const)(
     }
   },
 );
+
+it('drains two parked wakes in one session without closing the second squad', async () => {
+  const other = { ...lead, id: 'ag_other', name: 'other' };
+  const bob = { ...alice, id: 'ag_bob', name: 'bob' };
+  const secondSquad = {
+    ...squad,
+    id: 'sq_two',
+    name: 'two',
+    leaderAgentId: other.id,
+    members: [{ agentId: bob.id }],
+  };
+  const bridge = new FakeBridge();
+  let now = 0;
+  const control = { collaboration: true, failWrites: true };
+  const { orchestrator, turns } = harness(
+    {
+      codexCwd: () => projectRoot,
+      readAgents: async () => [lead, alice, other, bob],
+      readSquads: async () => [squad, secondSquad],
+      recordWatchMs: 10,
+      now: () => now,
+      collaborationEnabled: () => control.collaboration,
+    },
+    bridge,
+  );
+  const original = bridge.appendExternalRecord.getMockImplementation()!;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (
+      control.failWrites &&
+      request.kind === 'agent_message' &&
+      (request.payload.author.agentId === alice.id ||
+        request.payload.author.agentId === bob.id)
+    ) {
+      throw new Error('disk full');
+    }
+    return original(sessionId, request);
+  });
+  const turnFor = async (agentId: string) => {
+    await vi.waitFor(() =>
+      expect(turns.some((turn) => turn.context.agentId === agentId)).toBe(true),
+    );
+    return turns.filter((turn) => turn.context.agentId === agentId).at(-1)!;
+  };
+  await orchestrator.ready();
+  await orchestrator.mention(SESSION, {
+    text: '@crew fix',
+    clientMessageId: 'm-crew-two',
+  });
+  (await turnFor(lead.id)).finish({ outputText: '@alice fix' });
+  (await turnFor(alice.id)).finish({ outputText: 'alice done' });
+  await orchestrator.mention(SESSION, {
+    text: '@two fix',
+    clientMessageId: 'm-two',
+  });
+  (await turnFor(other.id)).finish({ outputText: '@bob fix' });
+  (await turnFor(bob.id)).finish({ outputText: 'bob done' });
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toHaveLength(1);
+    expect(file.squads?.['sq_two']?.pendingWakeRunIds).toHaveLength(1);
+  });
+  control.collaboration = false;
+  now = RECORD_WATCH_MAX_MS + 1;
+  const pausedWakes = (orchestrator as unknown as { pausedWakes: unknown[] })
+    .pausedWakes;
+  await vi.waitFor(() => expect(pausedWakes).toHaveLength(2));
+  control.collaboration = true;
+  await orchestrator.ready();
+  await vi.waitFor(() => {
+    expect(
+      turns.filter((turn) => turn.context.agentId === lead.id),
+    ).toHaveLength(2);
+    expect(
+      turns.filter((turn) => turn.context.agentId === other.id),
+    ).toHaveLength(2);
+  });
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+    expect(file.squads?.['sq_two']?.pendingWakeRunIds).toBeUndefined();
+  });
+});
+
+it('does not start a mentioned agent after stopAll during its record write', async () => {
+  const { orchestrator, bridge, turns } = harness({
+    ...crewOptions,
+    collaborationEnabled: () => true,
+  });
+  const append = bridge.appendExternalRecord.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  let holding = false;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (!holding && request.kind === 'agent_mention') {
+      holding = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return append(sessionId, request);
+  });
+  const mention = orchestrator.mention(SESSION, {
+    text: '@alice do it',
+    clientMessageId: 'm-stop',
+  });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  expect(await orchestrator.stopAll(SESSION, 'all')).toEqual([]);
+  release!();
+  await expect(mention).rejects.toMatchObject({
+    status: 503,
+    code: 'mention_stopped',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(turns).toHaveLength(0);
+  expect((await readSessionAgents(projectRoot, SESSION)).runs).toHaveLength(0);
+  const retried = await orchestrator.mention(SESSION, {
+    text: '@alice do it',
+    clientMessageId: 'm-stop',
+  });
+  expect(retried.runs).toHaveLength(1);
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+});
+
+it('does not start a mentioned agent when collaboration turns off during its record write', async () => {
+  let enabled = true;
+  const { orchestrator, bridge, turns } = harness({
+    ...crewOptions,
+    collaborationEnabled: () => enabled,
+    readAgents: async () => (enabled ? [lead, alice] : []),
+  });
+  const append = bridge.appendExternalRecord.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  let holding = false;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (!holding && request.kind === 'agent_mention') {
+      holding = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return append(sessionId, request);
+  });
+  const mention = orchestrator.mention(SESSION, {
+    text: '@alice do it',
+    clientMessageId: 'm-stop-off',
+  });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  enabled = false;
+  await orchestrator.stopCollaborationRuns();
+  enabled = true;
+  release!();
+  await expect(mention).rejects.toMatchObject({
+    status: 503,
+    code: 'agent_collaboration_disabled',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(turns).toHaveLength(0);
+  expect((await readSessionAgents(projectRoot, SESSION)).runs).toHaveLength(0);
+});
+
+it('does not dispatch a stopped reply mention after collaboration is re-enabled', async () => {
+  let enabled = true;
+  const { orchestrator, bridge, turns } = harness({
+    ...crewOptions,
+    collaborationEnabled: () => enabled,
+    readAgents: async () => (enabled ? [lead, alice] : []),
+  });
+  const append = bridge.appendExternalRecord.getMockImplementation()!;
+  let release: (() => void) | undefined;
+  let holding = false;
+  bridge.appendExternalRecord.mockImplementation(async (sessionId, request) => {
+    if (
+      !holding &&
+      request.kind === 'agent_message' &&
+      request.payload.author.agentId === lead.id
+    ) {
+      holding = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    return append(sessionId, request);
+  });
+  await orchestrator.mention(SESSION, {
+    text: '@crew work',
+    clientMessageId: 'm',
+  });
+  await vi.waitFor(() => expect(turns).toHaveLength(1));
+  turns[0]!.finish({ outputText: '@alice work' });
+  await vi.waitFor(() => expect(release).toBeDefined());
+  enabled = false;
+  await orchestrator.stopCollaborationRuns();
+  enabled = true;
+  release!();
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.runs.find((run) => run.agentId === lead.id)?.recorded).toBe(
+      true,
+    );
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(turns).toHaveLength(1);
+  expect(
+    (await readSessionAgents(projectRoot, SESSION)).runs.some(
+      (run) => run.agentId === alice.id,
+    ),
+  ).toBe(false);
+});
 
 it('settles an independent squad even with a wake parked in the same session', async () => {
   // A later recovery tick force-settles all squads. Keep the backoff in

@@ -593,7 +593,7 @@ it('keeps a waiting squad intact when Codex finishes while collaboration is off'
   expect(turns[1]!.input.prompt).toContain('member done');
 });
 
-it('propagates collaboration recovery failures and retries after the lock clears', async () => {
+it('survives a failing collaboration roster read and retries after the lock clears', async () => {
   let collaboration = false;
   let locked = true;
   await updateSessionAgents(projectRoot, SESSION, (file) => {
@@ -626,7 +626,7 @@ it('propagates collaboration recovery failures and retries after the lock clears
       code: 'ELOCKED',
     },
   );
-  let now = Date.now();
+  let now = 1_000_000;
   let rosterReads = 0;
   const { orchestrator } = harness({
     now: () => now,
@@ -639,17 +639,15 @@ it('propagates collaboration recovery failures and retries after the lock clears
   });
   await orchestrator.ready();
   collaboration = true;
-  await expect(orchestrator.ready()).rejects.toThrow('Lock file');
-  await expect(orchestrator.stopAll(SESSION, 'all')).rejects.toThrow(
-    'Lock file',
+  await expect(orchestrator.ready()).resolves.toBeUndefined();
+  expect(rosterReads).toBe(1);
+  await expect(orchestrator.ready()).resolves.toBeUndefined();
+  expect(rosterReads).toBe(2);
+  await expect(orchestrator.stopAll(SESSION, 'all')).resolves.toEqual([]);
+  await expect(orchestrator.cancel(SESSION, 'sr_lock_running')).resolves.toBe(
+    false,
   );
-  const recovering = { status: 503, code: 'session_agents_recovering' };
-  await expect(
-    orchestrator.cancel(SESSION, 'sr_lock_running'),
-  ).rejects.toMatchObject(recovering);
-  await expect(orchestrator.snapshot(SESSION)).rejects.toMatchObject(
-    recovering,
-  );
+  await expect(orchestrator.snapshot(SESSION)).resolves.toEqual([]);
   expect(rosterReads).toBe(2);
   const disk = await readSessionAgents(projectRoot, SESSION);
   expect(disk.runs.find((run) => run.id === 'sr_lock_queued')?.status).toBe(
@@ -707,7 +705,7 @@ it('adopts preserved runs missing from the first startup scan after a roster rea
     },
     collaborationEnabled: () => true,
   });
-  await expect(orchestrator.ready()).rejects.toThrow('Lock file');
+  await expect(orchestrator.ready()).resolves.toBeUndefined();
   const disk = await readSessionAgents(projectRoot, SESSION);
   expect(
     disk.runs.find((run) => run.id === 'sr_scan_retry_queued')?.status,

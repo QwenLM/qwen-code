@@ -966,6 +966,7 @@ async function connectAgentHost(
             runId: turn.assignment.runId,
             attempt: turn.assignment.attempt,
             leaseId: turn.assignment.leaseId,
+            sessionId: turn.assignment.sessionId,
           })),
         ...(enrollmentToken ? { enrollmentToken } : {}),
       }),
@@ -1442,10 +1443,17 @@ async function connectAgentHost(
 
   const returnResult = async (turn: HostTurn, initial: HostTurnResult) => {
     let result = initial;
+    const deadline = Date.now() + TURN_LEASE_MS;
     for (;;) {
       options.generationGuard?.assertOpen();
       stop.signal.throwIfAborted();
       if (turn.lost) return;
+      if (Date.now() >= deadline) {
+        writeStderrLine(
+          `qwen serve: agent turn result upload failed for a full lease term; giving up for run ${turn.assignment.runId}.`,
+        );
+        return;
+      }
       try {
         await requestJson(hostUrl(activeCredential, 'result'), {
           method: 'POST',
@@ -1453,7 +1461,9 @@ async function connectAgentHost(
           body: JSON.stringify(result),
           signal: AbortSignal.any([
             stop.signal,
-            AbortSignal.timeout(TURN_LEASE_MS),
+            AbortSignal.timeout(
+              Math.min(TURN_LEASE_MS, Math.max(1, deadline - Date.now())),
+            ),
           ]),
         });
         return;
@@ -1499,6 +1509,12 @@ async function connectAgentHost(
             },
           };
           continue;
+        }
+        if (Date.now() >= deadline) {
+          writeStderrLine(
+            `qwen serve: agent turn result upload failed for a full lease term; giving up for run ${turn.assignment.runId}: ${message}`,
+          );
+          return;
         }
         writeStderrLine(
           `qwen serve: agent turn result upload failed; retrying: ${message}`,

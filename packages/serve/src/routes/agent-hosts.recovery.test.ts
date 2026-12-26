@@ -37,6 +37,9 @@ const {
     releaseHostAssignment: vi.fn<(...args: unknown[]) => boolean>(),
     ready: vi.fn(async () => {}),
     hasPendingCollaborationRecovery: vi.fn(() => false),
+    hasPendingCollaborationRecoveryForSession: vi.fn(
+      (_sessionId: string) => false,
+    ),
     hasUnrecoveredSession: vi.fn((_sessionId: string) => false),
   };
   return {
@@ -172,6 +175,64 @@ it('keeps heartbeat successful while recovery is still failing', async () => {
   expect(response.status).toBe(200);
   expect(response.body.leases).toEqual([]);
   expect(orchestrator.renewLease).toHaveBeenCalledOnce();
+});
+
+it('does not confirm lease renewals while recovery fails the write path', async () => {
+  orchestrator.ready.mockRejectedValueOnce(
+    new Error('Lock file is already being held'),
+  );
+  orchestrator.renewLease.mockReturnValue({
+    ok: true,
+  });
+  const { beat } = await setup();
+  const response = await beat({
+    workspaceCwd: '/remote',
+    protocol: 2,
+    providers: ['qwen'],
+    runs: [
+      {
+        runId: 'run-1',
+        attempt: 1,
+        leaseId: 'lease-1',
+        sessionId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+      },
+    ],
+  });
+  expect(response.status).toBe(200);
+  expect(response.body.leases).toEqual([]);
+});
+
+it('suppresses unresolved leases only for their unrecovered session', async () => {
+  orchestrator.hasPendingCollaborationRecovery.mockReturnValue(true);
+  orchestrator.hasPendingCollaborationRecoveryForSession.mockImplementation(
+    (sessionId) => sessionId === '0f8fad5b-d9cb-469f-a165-70867728950e',
+  );
+  orchestrator.renewLease.mockReturnValue({
+    ok: false,
+    reason: 'unknown_run',
+  });
+  const { beat } = await setup();
+  const response = await beat({
+    workspaceCwd: '/remote',
+    protocol: 2,
+    providers: ['qwen'],
+    runs: [
+      {
+        runId: 'run-1',
+        attempt: 1,
+        leaseId: 'lease-1',
+        sessionId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+      },
+      {
+        runId: 'run-2',
+        attempt: 1,
+        leaseId: 'lease-2',
+        sessionId: '1f8fad5b-d9cb-469f-a165-70867728950e',
+      },
+    ],
+  });
+  expect(response.status).toBe(200);
+  expect(response.body.leases).toEqual([{ runId: 'run-2', ok: false }]);
 });
 
 it('keeps unknown results and events retryable only for unrecovered sessions', async () => {
