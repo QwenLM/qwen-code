@@ -354,11 +354,12 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
         'sess-1',
       );
       result.current.recordBoundSession(
-        'https://github.com/org/repo/pull/77/files',
+        'https://GitHub.com/org/repo/pull/77/',
         'sess-1',
       );
     });
 
+    expect(result.current.linksByPrUrl.size).toBe(1);
     expect(
       result.current.linksByPrUrl.get('https://github.com/org/repo/pull/77'),
     ).toEqual([{ sessionId: 'sess-1', label: 'Primary task' }]);

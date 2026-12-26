@@ -13,6 +13,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import { useState } from 'react';
 import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
 import { ManagedSessionActions } from './ManagedSessionActions';
 import { I18nProvider } from '../../i18n';
@@ -307,5 +308,66 @@ describe('useManagedGitHubPrs', () => {
       result.current.closeWorkspace();
     });
     expect(result.current.githubPrsWorkspace).toBeUndefined();
+  });
+
+  it('clears the target row badges when a refresh returns no pull requests', async () => {
+    const refreshSessionPrs = vi
+      .fn()
+      .mockResolvedValue({ sessionId: 'sess-a', prs: [] });
+    const provider = makeProvider(makeGitHubPrs({ refreshSessionPrs }));
+    const applyOpenSessionPrs = vi.fn();
+    const initialSessions: ManagedAgentSessionSummary[] = [
+      {
+        ...session('sess-a'),
+        prs: [
+          {
+            number: 88,
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+          },
+        ],
+      },
+      {
+        ...session('sess-b'),
+        prs: [
+          {
+            number: 9,
+            url: 'https://github.com/org/repo/pull/9',
+            state: 'open',
+          },
+        ],
+      },
+    ];
+
+    const { result } = renderHook(() => {
+      const [sessions, setSessions] = useState(initialSessions);
+      const [listRevision, setListRevision] = useState(0);
+      const controller = useManagedGitHubPrs({
+        provider,
+        interactive: true,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions,
+        setListRevision,
+        applyOpenSessionPrs,
+      });
+      return { controller, sessions, listRevision };
+    });
+
+    const actions = result.current.controller.sessionActions(
+      initialSessions[0]!,
+    );
+    await act(async () => {
+      actions.onRefreshPrs?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(refreshSessionPrs).toHaveBeenCalledWith('sess-a', {
+      clientId: 'client-1',
+    });
+    expect(applyOpenSessionPrs).toHaveBeenCalledWith('sess-a', []);
+    expect(result.current.sessions[0]?.prs).toBeUndefined();
+    expect(result.current.sessions[1]?.prs).toEqual(initialSessions[1]!.prs);
+    expect(result.current.listRevision).toBe(1);
   });
 });

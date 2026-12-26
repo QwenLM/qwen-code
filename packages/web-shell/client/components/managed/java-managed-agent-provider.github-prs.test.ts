@@ -130,6 +130,29 @@ describe('createJavaManagedAgentProvider.githubPrs', () => {
     });
   });
 
+  it('keeps the generic localized failure when an HTTP error carries no server message', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response('<html>Bad Gateway</html>', {
+        status: 502,
+        headers: { 'content-type': 'text/html' },
+      }),
+    );
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+    const api = provider.githubPrs!;
+
+    let caught: unknown;
+    try {
+      await api.listWorkspacePrs('ws-1');
+    } catch (err) {
+      caught = err;
+    }
+    expect(parsePrsLoadError(caught)).toEqual({ kind: 'failed' });
+    expect((caught as { body?: unknown }).body).toEqual({ code: 'http_502' });
+  });
+
   it('maps listWorkspacePrFiles ok/error and forwards bindSessionPr payload', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

@@ -65,7 +65,10 @@ function rethrowGitHubPrError(err: unknown): never {
     throw Object.assign(new Error(message, { cause: err }), {
       status: err.status,
       code: err.code,
-      body: { code: err.code, error: message },
+      body: {
+        code: err.code,
+        ...(err.serverMessage ? { error: err.serverMessage } : {}),
+      },
     });
   }
   throw err;
