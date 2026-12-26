@@ -440,6 +440,18 @@ export class ToolRegistry {
     }));
   }
 
+  private mcpToolsVersion = 0;
+
+  /**
+   * Counts changes to the set of MCP tools in this registry, whatever path made
+   * them (discovery, a pool replay, a runtime add, a disconnect). A caller that
+   * remembers the value can tell whether the tools changed since it last
+   * looked without being told by whoever changed them.
+   */
+  getMcpToolsVersion(): number {
+    return this.mcpToolsVersion;
+  }
+
   /**
    * Registers a tool definition.
    * @param tool - The tool object containing schema and execution logic.
@@ -516,6 +528,12 @@ export class ToolRegistry {
       }
       if (!tool.isModelVisible) return;
     }
+    if (
+      tool instanceof DiscoveredMCPTool ||
+      this.tools.get(tool.name) instanceof DiscoveredMCPTool
+    ) {
+      this.mcpToolsVersion++;
+    }
     this.tools.set(tool.name, tool);
   }
 
@@ -574,10 +592,12 @@ export class ToolRegistry {
   }
 
   unregisterTool(name: string): void {
+    const removed = this.tools.get(name);
     this.tools.delete(name);
     this.factories.delete(name);
     this.permissionDeferred.delete(name);
     this.revealedDeferred.delete(name);
+    if (removed instanceof DiscoveredMCPTool) this.mcpToolsVersion++;
   }
 
   /**
@@ -723,6 +743,7 @@ export class ToolRegistry {
         (tool instanceof DiscoveredTool || tool instanceof DiscoveredMCPTool) &&
         !this.tools.has(tool.name)
       ) {
+        if (tool instanceof DiscoveredMCPTool) this.mcpToolsVersion++;
         this.tools.set(tool.name, tool);
         if (source.isPermissionDeferred(tool.name)) {
           this.permissionDeferred.add(tool.name);
@@ -733,8 +754,10 @@ export class ToolRegistry {
 
   private removeDiscoveredTools(): void {
     this.mcpAppTools.clear();
+    let removedMcpTool = false;
     for (const tool of this.tools.values()) {
       if (tool instanceof DiscoveredTool || tool instanceof DiscoveredMCPTool) {
+        removedMcpTool ||= tool instanceof DiscoveredMCPTool;
         this.tools.delete(tool.name);
         // Drop reveal state too — see `removeMcpToolsByServer`. Without
         // this a re-discovered tool of the same name would inherit
@@ -742,6 +765,7 @@ export class ToolRegistry {
         this.revealedDeferred.delete(tool.name);
       }
     }
+    if (removedMcpTool) this.mcpToolsVersion++;
   }
 
   /**
@@ -752,8 +776,10 @@ export class ToolRegistry {
     for (const [key, tool] of this.mcpAppTools) {
       if (tool.serverName === serverName) this.mcpAppTools.delete(key);
     }
+    let removedTool = false;
     for (const [name, tool] of this.tools.entries()) {
       if (tool instanceof DiscoveredMCPTool && tool.serverName === serverName) {
+        removedTool = true;
         this.tools.delete(name);
         // Drop reveal state for the removed tool. Otherwise a server
         // disconnect → reconnect cycle that re-registers a tool of
@@ -765,6 +791,7 @@ export class ToolRegistry {
         this.revealedDeferred.delete(name);
       }
     }
+    if (removedTool) this.mcpToolsVersion++;
   }
 
   /**
