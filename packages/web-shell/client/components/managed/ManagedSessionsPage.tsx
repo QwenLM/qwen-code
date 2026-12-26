@@ -6,6 +6,7 @@ import {
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
+import { startsWithShellBang } from '../composer/shell-mode-input';
 import { managedSideQueryCommand } from './managed-side-query-command';
 import {
   useCallback,
@@ -126,6 +127,8 @@ import {
 import { ListLoadMore } from '../../sidebar-core/AsyncListFeedback';
 import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
 import { ManagedSessionNavigationRow } from './ManagedSessionNavigationRow';
+import { ManagedGitHubPrsDialogs } from './ManagedGitHubPrsDialogs';
+import { useManagedGitHubPrs } from './use-managed-github-prs';
 import {
   ManagedArchivedSessions,
   type ManagedArchivedSessionsStatus,
@@ -1176,6 +1179,15 @@ function ManagedSessionsContent({
     label: string;
   }>();
   useEffect(() => setArtifactLibraryWorkspace(undefined), [provider]);
+  const githubPrs = useManagedGitHubPrs({
+    provider,
+    interactive,
+    clientId,
+    t,
+    setSessions,
+    setListRevision,
+    applyOpenSessionPrs: detail.applyPrs,
+  });
   const loadToolDetails = useMemo<ToolDetailsLoader | undefined>(() => {
     const reader = provider.toolDetails;
     if (!sessionId || !reader) return undefined;
@@ -1355,6 +1367,7 @@ function ManagedSessionsContent({
       onHooks={
         provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
+      {...githubPrs.sessionActions(session)}
       onExport={
         provider.exportSnapshot
           ? (id, format) => void exportSession(id, format)
@@ -2353,7 +2366,7 @@ function ManagedSessionsContent({
     metadata?: ComposerSubmitMetadata,
   ) {
     if (
-      submittedText.startsWith('!') &&
+      startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
     ) {
       await runUserShellCommand(
@@ -3200,6 +3213,7 @@ function ManagedSessionsContent({
                   setArtifactLibraryWorkspace({ workspaceId, label })
               : undefined
           }
+          onOpenGitHubPrs={githubPrs.openWorkspace}
         />
       ) : (
         (gateway ? unfilteredSessions : sessions)
@@ -4809,6 +4823,11 @@ function ManagedSessionsContent({
                 onClose={() => setArtifactLibraryWorkspace(undefined)}
               />
             )}
+          <ManagedGitHubPrsDialogs
+            controller={githubPrs}
+            sessions={lifecycleSummaries}
+            onOpenSession={openSession}
+          />
         </section>
         {deliverablePanel &&
           (deliverablePanelDocked ? (
