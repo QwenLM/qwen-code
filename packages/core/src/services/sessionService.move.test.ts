@@ -20,6 +20,7 @@ import fs, {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import { writeRuntimeStatus } from '../utils/runtimeStatus.js';
 import {
@@ -194,6 +195,22 @@ describe('SessionService.moveSessionToProject', () => {
         customTitle: 'Child title',
       }),
     );
+  });
+
+  it('reports surviving targets when both the move and its rollback fail', async () => {
+    const original = writeTranscript();
+    const published = target.getSessionTranscriptPath(SESSION_ID);
+    const unlink = fs.unlinkSync;
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+      if (file === original || file === published) throw new Error('unlink');
+      unlink(file);
+    });
+    const onPublished = vi.fn();
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target, { onPublished }),
+    ).rejects.toThrow('Failed to move');
+    expect(existsSync(published)).toBe(true);
+    expect(onPublished).toHaveBeenCalledOnce();
   });
 
   it.each(['publish', 'unlink'])(
@@ -380,9 +397,13 @@ describe('SessionService.moveSessionToProject', () => {
         if (to === child || to === status) throw new Error('cannot rename');
         renameSync(from, to);
       });
+      const onPublished = vi.fn();
       await expect(
-        source.moveSessionsToProject([SESSION_ID, CHILD_ID], target),
+        source.moveSessionsToProject([SESSION_ID, CHILD_ID], target, {
+          onPublished,
+        }),
       ).rejects.toThrow('cannot rename');
+      expect(onPublished).toHaveBeenCalledOnce();
       expect(await listedIds(source)).toEqual([CHILD_ID]);
       expect(await listedIds(target)).toEqual([SESSION_ID]);
       const names = fs.readdirSync(chats);
@@ -989,9 +1010,7 @@ describe('SessionService.moveSessionToProject', () => {
           getModel: () => 'test',
           getAuthType: () => 'test',
           getApprovalMode: () => 'default',
-          storage: {
-            getProjectDir: () => path.dirname(path.dirname(stalePath)),
-          },
+          storage: new Storage(staleService.getProjectRoot(), runtimeBaseDir),
         } as unknown as ConstructorParameters<typeof ChatRecordingService>[0],
         undefined,
         false,
@@ -1057,5 +1076,110 @@ describe('SessionService.moveSessionToProject', () => {
     expect(() =>
       source.assertSessionMoveStorageCompatible('not-a-session', target),
     ).toThrow(expect.objectContaining({ reason: 'not_found' }));
+  });
+
+  it('migrates session-owned workflow snapshots, journals, and inline scripts alongside moved sessions', async () => {
+    writeTranscript(SESSION_ID);
+    writeTranscript(CHILD_ID);
+    const otherSessionId = '550e8400-e29b-41d4-a716-446655440099';
+    const sourceProjectDir = path.dirname(
+      path.dirname(source.getSessionTranscriptPath(SESSION_ID)),
+    );
+    const targetProjectDir = path.dirname(
+      path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+    );
+    const makeSnapshot = (
+      runId: string,
+      parentSessionId: string,
+      scriptPath?: string,
+    ) => ({
+      runId,
+      parentSessionId,
+      meta: null,
+      status: 'completed',
+      script: 'export default async function () {}',
+      ...(scriptPath ? { scriptPath } : {}),
+      phases: [],
+      agentsDispatched: 0,
+      agentsCompleted: 0,
+      tokensSpent: 0,
+      tokenBudgetTotal: null,
+      perPhaseTokens: [],
+      recentLogs: [],
+      startTime: 1_700_000_000_000,
+      endTime: 1_700_000_001_000,
+    });
+
+    const parentRunId = 'wf_1111111111111111';
+    const childRunId = 'wf_2222222222222222';
+    const otherRunId = 'wf_3333333333333333';
+    const sourceWorkflowsDir = path.join(sourceProjectDir, 'workflows');
+    const sourceInlinePath = path.join(
+      sourceWorkflowsDir,
+      'generated',
+      'inline',
+      `${parentRunId}.js`,
+    );
+    mkdirSync(path.dirname(sourceInlinePath), { recursive: true });
+    writeFileSync(sourceInlinePath, 'export default async () => "parent";\n');
+    mkdirSync(path.join(sourceWorkflowsDir, parentRunId), { recursive: true });
+    writeFileSync(
+      path.join(sourceWorkflowsDir, parentRunId, 'journal.jsonl'),
+      '{"step":1}\n',
+    );
+    writeFileSync(
+      path.join(sourceWorkflowsDir, `${parentRunId}.json`),
+      JSON.stringify(makeSnapshot(parentRunId, SESSION_ID, sourceInlinePath)),
+    );
+    writeFileSync(
+      path.join(sourceWorkflowsDir, `${childRunId}.json`),
+      JSON.stringify(makeSnapshot(childRunId, CHILD_ID)),
+    );
+    writeFileSync(
+      path.join(sourceWorkflowsDir, `${otherRunId}.json`),
+      JSON.stringify(makeSnapshot(otherRunId, otherSessionId)),
+    );
+
+    await source.moveSessionsToProject([SESSION_ID, CHILD_ID], target);
+
+    const targetWorkflowsDir = path.join(targetProjectDir, 'workflows');
+    const targetInlinePath = path.join(
+      targetWorkflowsDir,
+      'generated',
+      'inline',
+      `${parentRunId}.js`,
+    );
+    expect(
+      existsSync(path.join(sourceWorkflowsDir, `${parentRunId}.json`)),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(sourceWorkflowsDir, `${childRunId}.json`)),
+    ).toBe(false);
+    expect(existsSync(sourceInlinePath)).toBe(false);
+    expect(existsSync(path.join(sourceWorkflowsDir, parentRunId))).toBe(false);
+
+    const movedParent = JSON.parse(
+      readFileSync(
+        path.join(targetWorkflowsDir, `${parentRunId}.json`),
+        'utf8',
+      ),
+    ) as { parentSessionId?: string; scriptPath?: string };
+    expect(movedParent.parentSessionId).toBe(SESSION_ID);
+    expect(movedParent.scriptPath).toBe(targetInlinePath);
+    expect(existsSync(targetInlinePath)).toBe(true);
+    expect(
+      existsSync(path.join(targetWorkflowsDir, parentRunId, 'journal.jsonl')),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(targetWorkflowsDir, `${childRunId}.json`)),
+    ).toBe(true);
+
+    // Another session's workflow stays in the source project
+    expect(
+      existsSync(path.join(sourceWorkflowsDir, `${otherRunId}.json`)),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(targetWorkflowsDir, `${otherRunId}.json`)),
+    ).toBe(false);
   });
 });

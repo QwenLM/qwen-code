@@ -21,11 +21,13 @@ export class CustomRequestBuilder {
   protected _origin?: string;
   protected _ips?: readonly ResolvedIp[];
   protected _ip?: string;
+  protected _skipTlsVerify = false;
   protected _path?: string;
   protected _query?: Record<string, string>;
   protected _bearerLiteral?: string;
   protected _requestId?: string;
   protected _resetTimeoutOnStreamActivity?: boolean;
+  protected _enterIdleOnStreamActivity?: boolean;
   protected _captureErrorBody = false;
   protected _maxResponseBytes?: number;
   protected _idempotent?: boolean;
@@ -194,6 +196,11 @@ export class CustomRequestBuilder {
     return this;
   }
 
+  skipTlsVerify(enabled: boolean): this {
+    this._skipTlsVerify = enabled;
+    return this;
+  }
+
   path(path: string): this {
     this._path = path;
     return this;
@@ -228,6 +235,11 @@ export class CustomRequestBuilder {
 
   resetTimeoutOnStreamActivity(enabled: boolean): this {
     this._resetTimeoutOnStreamActivity = enabled;
+    return this;
+  }
+
+  enterIdleOnStreamActivity(enabled: boolean): this {
+    this._enterIdleOnStreamActivity = enabled;
     return this;
   }
 
@@ -294,6 +306,7 @@ export class CustomRequestBuilder {
       origin: this._origin,
       ips: this._ips,
       ip: this._ip,
+      skipTlsVerify: this._skipTlsVerify,
       path: this._path,
       query: this._query,
       body: this._body,
@@ -304,6 +317,7 @@ export class CustomRequestBuilder {
       requestTimeoutMs: this._requestTimeoutMs,
       bodyIdleTimeoutMs: this._bodyIdleTimeoutMs,
       resetTimeoutOnStreamActivity: this._resetTimeoutOnStreamActivity,
+      enterIdleOnStreamActivity: this._enterIdleOnStreamActivity,
       signal: this._signal,
       streamResponse: this._streamResponse,
       captureErrorBody: this._captureErrorBody,

@@ -55,10 +55,15 @@ import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
 import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
+import {
+  formatMessageWithReplyQuotesForPlainCopy,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 
 interface MessageItemProps {
   hookTurn?: HookStatisticsTurn;
   message: Message;
+  overflowKey?: object;
   /** Owning transcript key that qualifies read-aloud playback identity. */
   sessionKey?: string;
   pendingApproval?: PermissionRequest | null;
@@ -118,10 +123,13 @@ interface MessageItemProps {
   turnSources?: readonly WebShellSource[];
   onSourceOpen?: (source: WebShellSource) => void;
   generateContent?: SessionContentGenerator;
+  onQuoteReply?: (quote: ReplyQuote) => void;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 export const MessageItem = memo(function MessageItem({
   message,
+  overflowKey,
   sessionKey,
   pendingApproval,
   onShowContextDetail,
@@ -159,6 +167,8 @@ export const MessageItem = memo(function MessageItem({
   turnSources,
   onSourceOpen,
   generateContent,
+  onQuoteReply,
+  onLocateReplyQuote,
 }: MessageItemProps) {
   const { t } = useI18n();
   // The inline editor is owned here because the toggle (in the timestamp row)
@@ -240,6 +250,8 @@ export const MessageItem = memo(function MessageItem({
         return (
           <UserMessage
             content={message.content}
+            overflowKey={overflowKey ?? message}
+            measureBeforePaint={!!overflowKey}
             source={message.source}
             images={message.images}
             files={message.files}
@@ -258,6 +270,7 @@ export const MessageItem = memo(function MessageItem({
             author={message.author}
             sentFrom={message.sentFrom}
             sentTo={message.agentMessage?.sentTo}
+            onLocateReplyQuote={onLocateReplyQuote}
           />
         );
       case 'assistant':
@@ -284,6 +297,7 @@ export const MessageItem = memo(function MessageItem({
             customFooterInfo={assistantTurnFooterInfo}
             turnSources={turnSources}
             onSourceOpen={onSourceOpen}
+            onQuoteReply={onQuoteReply}
           />
         );
       case 'thinking':
@@ -351,6 +365,7 @@ export const MessageItem = memo(function MessageItem({
             onShowContextDetail={onShowContextDetail}
             onOpenMemoryFile={onOpenMemoryFile}
             onLocateBackgroundSource={onLocateBackgroundSource}
+            onLocateReplyQuote={onLocateReplyQuote}
             onImagePreview={onImagePreview}
             onAttachmentPreview={onAttachmentPreview}
             showRetryHint={showRetryHint && message.retryable === true}
@@ -447,7 +462,7 @@ export const MessageItem = memo(function MessageItem({
     <div data-user-selectable="true" style={{ display: 'contents' }}>
       {safeBody}
       {hookTurn && message.role !== 'assistant' && (
-        <div className="flex items-center pb-6">
+        <div className="flex items-center pb-6 empty:hidden">
           <HookStatistics turn={hookTurn} />
         </div>
       )}
@@ -491,7 +506,9 @@ export const MessageItem = memo(function MessageItem({
       chatMode={isUserStyled}
       toolGroupSpacing={message.role === 'tool_group' && compactMode}
       copyText={
-        isUserStyled && 'content' in message ? message.content : undefined
+        isUserStyled && 'content' in message
+          ? formatMessageWithReplyQuotesForPlainCopy(message.content)
+          : undefined
       }
       copyTitle={t('common.copy')}
       onEdit={
@@ -547,6 +564,7 @@ function areMessageItemPropsEqual(
   prev: MessageItemProps,
   next: MessageItemProps,
 ): boolean {
+  if (prev.overflowKey !== next.overflowKey) return false;
   if (prev.pendingApproval?.id !== next.pendingApproval?.id) return false;
   if (prev.onShowContextDetail !== next.onShowContextDetail) return false;
   if (prev.onOpenMemoryFile !== next.onOpenMemoryFile) return false;
@@ -592,6 +610,8 @@ function areMessageItemPropsEqual(
   if (prev.isLocateFlashing !== next.isLocateFlashing) return false;
   if (prev.expandOnSearch !== next.expandOnSearch) return false;
   if (prev.generateContent !== next.generateContent) return false;
+  if (prev.onQuoteReply !== next.onQuoteReply) return false;
+  if (prev.onLocateReplyQuote !== next.onLocateReplyQuote) return false;
   if (
     prev.turnSources !== next.turnSources ||
     prev.onSourceOpen !== next.onSourceOpen

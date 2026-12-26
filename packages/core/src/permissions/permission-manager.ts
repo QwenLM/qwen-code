@@ -5,8 +5,6 @@
  */
 
 import os from 'node:os';
-import path from 'node:path';
-import { getTurnSkillSourcePath } from '../skills/turn-skill-snapshot.js';
 import {
   partitionDataSinkHeredocs,
   trimBashSpaces,
@@ -782,28 +780,20 @@ export class PermissionManager {
       toolAliases,
       mcpIdentity,
     } = ctx;
-    const sourcePath =
-      filePath &&
-      getTurnSkillSourcePath(
-        path.resolve(pathCtx?.cwd ?? process.cwd(), filePath),
-      );
-    const filePaths = sourcePath ? [filePath, sourcePath] : [filePath];
     return (rule, restrictive = false) =>
-      filePaths.some((permissionPath) =>
-        matchesRule(
-          rule,
-          toolName,
-          command,
-          permissionPath,
-          domain,
-          ctx.cwdUnknown ? undefined : pathCtx,
-          specifier,
-          toolParams,
-          toolAliases,
-          restrictive ? 'canonical' : 'lexical',
-          mcpIdentity,
-          restrictive,
-        ),
+      matchesRule(
+        rule,
+        toolName,
+        command,
+        filePath,
+        domain,
+        ctx.cwdUnknown ? undefined : pathCtx,
+        specifier,
+        toolParams,
+        toolAliases,
+        restrictive ? 'canonical' : 'lexical',
+        mcpIdentity,
+        restrictive,
       );
   }
 

@@ -10,6 +10,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Message } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+} from '../../utils/reply-quote';
 import type { MessageListHandle } from '../MessageList';
 import type {
   ManagedAgentProvider,
@@ -256,6 +260,11 @@ it('renders turn outline on empty query with reverse order, date groups, label f
   expect(Array.from(compacted)).toHaveLength(160);
   expect(compacted.endsWith('…')).toBe(true);
 
+  const quote = createReplyQuote({ messageId: 'a1', text: 'Hi' })!;
+  expect(
+    extractManagedOutlineLabel(expandPromptWithReplyQuotes([quote], 'Why?')),
+  ).toBe('Why?');
+
   await act(async () => {
     options[2]!.click();
   });
@@ -291,6 +300,35 @@ it('renders turn outline on empty query with reverse order, date groups, label f
       .querySelector('[data-outline-ordinal="1"]')
       ?.getAttribute('aria-current'),
   ).toBe('location');
+});
+
+it('groups day headings by local calendar date rather than UTC date', async () => {
+  const previousTz = process.env.TZ;
+  process.env.TZ = 'Asia/Shanghai';
+  try {
+    vi.setSystemTime(new Date(2026, 5, 15, 9, 0, 0));
+    const localBoundary = new Date(2026, 5, 15, 0, 30).getTime();
+    expect(new Date(localBoundary).toISOString()).toBe(
+      '2026-06-14T16:30:00.000Z',
+    );
+
+    await renderSearch({
+      sessionId: 'session-tz',
+      messages: [userMessage('u-tz', 'After local midnight', localBoundary)],
+    });
+    await openDialog();
+
+    const headings = Array.from(
+      getOutlineList()!.querySelectorAll('[aria-hidden="true"]'),
+    ).map((node) => node.textContent);
+    expect(headings).toEqual(['Today']);
+  } finally {
+    if (previousTz === undefined) {
+      delete process.env.TZ;
+    } else {
+      process.env.TZ = previousTz;
+    }
+  }
 });
 
 it('paginates outlines above 25 turns and supports keyboard navigation and scrollIntoView', async () => {
@@ -752,6 +790,38 @@ it('keeps loaded turns on scan failure with non-destructive retry, and bounds pa
   expect(
     document.querySelector('[data-managed-outline-partial]'),
   ).not.toBeNull();
+});
+
+it('clears a stale outline scan alert when host history finishes loading', async () => {
+  getTranscript.mockRejectedValueOnce(new Error('offline'));
+  const messages = [userMessage('live-stale', 'Still loaded turn')];
+  await renderSearch({
+    sessionId: 'session-stale-alert',
+    messages,
+    olderCursor: 'cursor-stale',
+  });
+  await openDialog();
+  await flushOutlineScan();
+  expect(
+    document.querySelector('[data-conversation-search] [role="alert"]'),
+  ).not.toBeNull();
+  expect(getOutlineOptions().map((el) => el.textContent)).toEqual([
+    expect.stringContaining('Still loaded turn'),
+  ]);
+
+  await renderSearch({
+    sessionId: 'session-stale-alert',
+    messages,
+    olderCursor: undefined,
+  });
+  expect(getSearchInput()).not.toBeNull();
+  expect(
+    document.querySelector('[data-conversation-search] [role="alert"]'),
+  ).toBeNull();
+  expect(getOutlineOptions().map((el) => el.textContent)).toEqual([
+    expect.stringContaining('Still loaded turn'),
+  ]);
+  expect(getTranscript).toHaveBeenCalledTimes(1);
 });
 
 it('preserves outline page across search toggle and shows hint instead of empty outline when no user turns exist', async () => {

@@ -336,6 +336,40 @@ describe('resolveDefaultInboxModelId', () => {
   });
 });
 
+it('completeInboxDecision extracts only text from completed Anthropic thinking replies', async () => {
+  const srv = await startServer((r) => r.end('{}'));
+  const route = mkRoute('anthropic', 'demo', { endpoint: srv.baseUrl });
+  const decide = (content: unknown[], stopReason?: string | null) => {
+    srv.setHandler((r) =>
+      r.end(
+        JSON.stringify({ role: 'assistant', stop_reason: stopReason, content }),
+      ),
+    );
+    return cm.completeInboxDecision(route, 'decide', sig());
+  };
+  const thinking = { type: 'thinking', thinking: 'ignored' };
+  const redacted = { type: 'redacted_thinking', data: 'opaque' };
+  const text = { type: 'text', text: '{"ok":true}' };
+  for (const block of [thinking, redacted]) {
+    await expect(decide([block, text], 'end_turn')).resolves.toBe(text.text);
+  }
+  const invalid = { code: 'invalid', message: 'Invalid inbox response' };
+  for (const content of [
+    [thinking],
+    [redacted],
+    [thinking, { type: 'text', text: ' ' }],
+    [thinking, text, { type: 'tool_use' }],
+    [thinking, text, { type: 'unknown' }],
+  ]) {
+    await expect(decide(content, 'end_turn')).rejects.toMatchObject(invalid);
+  }
+  for (const reason of [undefined, null, 'max_tokens', 'tool_use']) {
+    await expect(decide([thinking, text], reason)).rejects.toMatchObject(
+      invalid,
+    );
+  }
+});
+
 describe('complete', () => {
   it('verifies OpenAI, Anthropic, and Gemini wire formats, strict roles, and text-only response validation', async () => {
     const m = (c: string, x?: Record<string, unknown>) =>
@@ -416,10 +450,13 @@ describe('complete', () => {
     ];
     expect(await complete(aRoute, stripMsgs, sig())).toBe('hello anthropic');
     const aReq = srv.requests.at(-1)!;
-    expect(aReq.headers['authorization']).toBeUndefined();
+    expect(aReq.headers['x-api-key']).toBeUndefined();
     expect(aReq).toMatchObject({
       url: '/v1/messages',
-      headers: { 'x-api-key': 'ant-token', 'anthropic-version': '2023-06-01' },
+      headers: {
+        authorization: 'Bearer ant-token',
+        'anthropic-version': '2023-06-01',
+      },
       body: { model: 'claude-haiku', max_tokens: 4096, messages: clean },
     });
     run({ role: 'assistant', stop_reason: null, content: [txt('proxy-ok')] });

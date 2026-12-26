@@ -16,8 +16,8 @@ public interface ManagedAgentSettings {
     public boolean isExternalWorkspaceFilesConfigured();
     /** Full execution on a registered external Worker; never inferred from files alone. */
     public default boolean isExternalWorkspaceExecutionConfigured() {
-        return "external-workspace".equals(getRuntimeBroker().getProvisioner())
-                && getRuntimeBroker().isEnabled() && getHarness().isEnabled() && getSessionStore().isEnabled()
+        return getRuntimeBroker().isExternalWorkspaceEnabled()
+                && getHarness().isEnabled() && getSessionStore().isEnabled()
                 && getHarness().isWorkspaceFilesEnabled() && getHarness().isWorkspaceShellEnabled()
                 && getManagedExtensions().isEnabled()
                 && "developer-process-group".equals(getManagedExtensions().getMode())
@@ -110,7 +110,6 @@ public interface ManagedAgentSettings {
         public Duration getLoadTimeout();
         public Duration getConnectTimeout();
         public Duration getRequestTimeout();
-        public Duration getHeartbeatInterval();
         public Duration getTurnDeadline();
         public default Duration getClaimDeadline() {
             return Duration.ofSeconds(120);
@@ -215,7 +214,6 @@ public interface ManagedAgentSettings {
         public Duration getReadGrantRecheckInterval();
         public Duration getHeartbeatInterval();
         public Duration getStreamTimeout();
-        public Duration getBatchInterval();
         public Duration getMaterializeInterval();
         public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
@@ -259,6 +257,27 @@ public interface ManagedAgentSettings {
             return false;
         }
 
+        /** Whether external-workspace is also mounted alongside a local/ssh primary backend. */
+        public default boolean isExternalWorkspaceCompanionEnabled() {
+            return false;
+        }
+
+        /** Whether external-workspace provisioning is active either as primary or as companion. */
+        public default boolean isExternalWorkspaceEnabled() {
+            return isEnabled() && ("external-workspace".equals(getProvisioner())
+                    || isExternalWorkspaceCompanionEnabled());
+        }
+
+        /** Whether external-workspace shell bindings admit interactive WebSocket Web Terminal. */
+        public default boolean isExternalWebTerminal() {
+            return false;
+        }
+
+        /** Deployment gate for owner-confirmed external binding loss recovery (requires storage opt-in too). */
+        public default boolean isExternalOwnerRecoveryEnabled() {
+            return false;
+        }
+
         /**
          * Whether external Shell workers ({@code hosted-workspace-external-shell/1}
          * and developer-capability {@code hosted-workspace-shell/1}) admit direct
@@ -272,6 +291,9 @@ public interface ManagedAgentSettings {
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();
+        public default boolean isLocalGithubAuthEnabled() {
+            return false;
+        }
         public interface WorkspaceMount {
             public String tenantId();
             public String storageId();

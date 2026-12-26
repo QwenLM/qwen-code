@@ -34,10 +34,13 @@ const input = {
     '<label for="rate">Rate</label><input id="rate" value="2">' +
     '<output id="answer"></output><button id="apply">Apply</button>' +
     '<button id="insert">Insert controls</button>' +
+    '<button id="send">Send</button>' +
     '<button id="fail">Fail runtime</button><div id="dynamic"></div>',
   css: 'button { margin: 4px; }',
   javascript:
-    'let rounds = 0;' +
+    'let rounds = 0; const run = Math.random();' +
+    'ui.on("send", "click", () => ui.send(JSON.stringify(' +
+    '{ run, rounds, rate: ui.input("rate").value })));' +
     'ui.text("answer", "0:" + ui.input("rate").value);' +
     'ui.on("apply", "click", () => {' +
     'rounds += 1; ui.text("answer", String(rounds) + ":" + ui.input("rate").value); });' +
@@ -500,10 +503,8 @@ async function openCards(
   };
 }
 
-// Reads the parameters the continue action would send, without sending:
-// the prompt is refused at the daemon boundary, so the card reports that
-// nothing was sent and stays available.
-async function reviewSnapshot(page: Page, app: FrameLocator) {
+/** What the view sends, refused by the daemon so the session stays idle. */
+async function sendFromView(page: Page, app: FrameLocator) {
   let text: string | undefined;
   const capture = async (route: Route) => {
     const body = route.request().postDataJSON() as {
@@ -512,46 +513,23 @@ async function reviewSnapshot(page: Page, app: FrameLocator) {
     text = body.prompt[0].text;
     await route.fulfill({ status: 409, json: { error: 'captured by test' } });
   };
-  // A restored card finishes its first paint asynchronously, and a click that
-  // lands before the host accepts continuations is swallowed with no request
-  // and no error: the nightly run failed on the missing dispatch, not on the
-  // copy below. Wait for the button the app gates continuations on, then give
-  // dispatch a CI-sized budget so a loaded host is not read as a broken card.
-  await expect(app.locator('#continue-analysis')).toBeEnabled();
   await page.route('**/session/*/prompt', capture);
   try {
-    await app.locator('#continue-analysis').click();
-    const deadline = Date.now() + (process.env['CI'] ? 20_000 : 5_000);
-    while (!text && Date.now() < deadline) {
-      await page.waitForTimeout(100);
-    }
-    if (!text) {
-      const cardState = await app
-        .locator('#status')
-        .getAttribute('data-state')
-        .catch(() => null);
-      const status = await app
-        .locator('#continuation-status')
-        .textContent()
-        .catch(() => null);
-      throw new Error(
-        `continue never dispatched a prompt request (card=${cardState}, status=${status})`,
-      );
-    }
-    await expect(app.locator('#continuation-status')).toContainText(
-      'Not sent.',
-    );
+    await app
+      .frameLocator('#view')
+      .getByRole('button', { name: 'Send', exact: true })
+      .click();
+    // An earlier refusal shows the same text until this request is on its way.
+    await expect.poll(() => text).toBeDefined();
+    await expect(app.locator('#message-status')).toContainText('Not sent.');
   } finally {
     await page.unroute('**/session/*/prompt', capture);
   }
-  const payload = JSON.parse(
-    text!.slice(text!.indexOf('{'), text!.lastIndexOf('}') + 1),
-  ) as {
-    snapshot: { documentId: string; activationId: string };
-    rejectedEvents: number;
+  return JSON.parse(text!.slice(text!.indexOf('\n') + 1)) as {
+    run: number;
+    rounds: number;
+    rate: string;
   };
-  await expect(app.locator('#continue-analysis')).toBeEnabled();
-  return { ...payload.snapshot, rejectedEvents: payload.rejectedEvents };
 }
 
 interface HostRpcReply {
@@ -661,10 +639,8 @@ test('retains the actual App and Worker across virtual row unmounts @smoke', asy
   await expect(view.locator('#two')).toBeChecked();
   await expect(view.locator('#one')).not.toBeChecked();
   await expect(view.locator('#choice')).toHaveValue('b');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await apply.press('Enter');
   await expect(view.locator('#answer')).toHaveText('2:9');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await testInfo.attach('retained-runtime-identities', {
     body: JSON.stringify(
       { before, after: await probe.snapshot(app()) },
@@ -682,7 +658,7 @@ for (const { status, failed } of [
   { status: 401, failed: true },
   { status: 503, failed: false },
 ]) {
-  test(`handles retained ${failed ? 'failed ' : ''}App and Worker lifetime after load returns ${status} @smoke`, async ({
+  test(`handles retained ${failed ? 'failed ' : ''}App and Worker lifetime after load returns ${status}`, async ({
     page,
   }, testInfo) => {
     const { app, cards, probe, daemon, scenario } = await openCards(
@@ -827,7 +803,7 @@ for (const { status, failed } of [
   });
 }
 
-test('folding preserves state and returns keyboard focus at narrow width @smoke', async ({
+test('folding preserves state and returns keyboard focus at narrow width', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, scroll, daemon } = await openCards(page, testInfo);
@@ -849,7 +825,6 @@ test('folding preserves state and returns keyboard focus at narrow width @smoke'
   await expect(collapse).toBeFocused();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('6');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   const bounds = await cards.boundingBox();
   expect(bounds).not.toBeNull();
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(375);
@@ -900,7 +875,7 @@ test('New task parks the same App and Worker and revokes host authority @smoke',
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('a missing session leaves the previous App parked without host authority @smoke', async ({
+test('a missing session leaves the previous App parked without host authority', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo);
@@ -936,7 +911,7 @@ test('a missing session leaves the previous App parked without host authority @s
   expect(await probe.snapshot(app())).toEqual(before);
 });
 
-test('a fullscreen artifact panel revokes split-card authority without rebuilding it @smoke', async ({
+test('a fullscreen artifact panel revokes split-card authority without rebuilding it', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon, scenario } = await openCards(
@@ -1023,7 +998,7 @@ test('the reply gate automatically releases before the event watchdog', async ({
   expect(await probe.snapshot(app())).toEqual(before);
 });
 
-test('history navigation rebuilds MessageList without rebuilding the live card @smoke', async ({
+test('history navigation rebuilds MessageList without rebuilding the live card', async ({
   page,
 }, testInfo) => {
   const fixture = await openCards(page, testInfo, { history: true });
@@ -1051,7 +1026,6 @@ test('history navigation rebuilds MessageList without rebuilding the live card @
   await cards.first().scrollIntoViewIfNeeded();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('23');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
@@ -1102,7 +1076,7 @@ test('a real initialization reply can finish while its frame is parked', async (
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('parking with a full queue preserves admitted work and rejected-event count', async ({
+test('parking with a full queue preserves admitted work and the notice', async ({
   page,
 }, testInfo) => {
   const fixture = await openCards(page, testInfo, { virtualized: true });
@@ -1218,17 +1192,16 @@ test('parking with a full queue preserves admitted work and rejected-event count
     '17:2',
   );
   await expect(app().locator('#notice')).toContainText('queue was full');
-  // Values are offered once one changed.
-  await app().frameLocator('#view').locator('#rate').fill('3');
-  const capture = await reviewSnapshot(page, app());
-  expect(capture.rejectedEvents).toBe(deliveredClicks - 17);
+  const capture = await sendFromView(page, app());
+  expect(capture.rounds).toBe(17);
   await fixture.park();
   await fixture.returnToCard();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
     '17:2',
   );
-  const returnedCapture = await reviewSnapshot(page, app());
+  await expect(app().locator('#notice')).toContainText('queue was full');
+  const returnedCapture = await sendFromView(page, app());
   expect(returnedCapture).toEqual(capture);
   await testInfo.attach('retained-queue-captures', {
     body: JSON.stringify({ deliveredClicks, capture, returnedCapture }),
@@ -1258,7 +1231,6 @@ test('retains the opaque data-mode App and its Worker across parking', async ({
   await fixture.returnToCard();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('17');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
@@ -1330,19 +1302,22 @@ test('parking never repeats an accepted request', async ({
       exact: true,
     })
     .click();
-  await app().locator('#continue-analysis').click();
+  await app()
+    .frameLocator('#view')
+    .getByRole('button', { name: 'Send', exact: true })
+    .click();
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   const request = daemon.promptRequests()[0];
   expect(request.path).toBe(`/session/${scenario.sessionId}/prompt`);
   expect(JSON.stringify(request.body)).toContain('\\"12\\"');
-  await expect(app().locator('#continuation-status')).toHaveAttribute(
+  await expect(app().locator('#message-status')).toHaveAttribute(
     'data-state',
     'accepted',
   );
   await fixture.park();
   expect(daemon.promptRequests()).toHaveLength(1);
   await fixture.returnToCard();
-  await expect(app().locator('#continuation-status')).toHaveAttribute(
+  await expect(app().locator('#message-status')).toHaveAttribute(
     'data-state',
     'accepted',
   );
@@ -1350,7 +1325,7 @@ test('parking never repeats an accepted request', async ({
   expect(daemon.promptRequests()).toHaveLength(1);
 });
 
-test('identical content from different tool calls has separate activations and state @smoke', async ({
+test('identical content from different tool calls has separate activations and state', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo, {
@@ -1358,14 +1333,13 @@ test('identical content from different tool calls has separate activations and s
   });
   await cards.nth(0).scrollIntoViewIfNeeded();
   await app(0).frameLocator('#view').locator('#rate').fill('11');
-  const first = await reviewSnapshot(page, app(0));
+  const first = await sendFromView(page, app(0));
   const firstRealm = (await probe.snapshot(app(0))).realm;
   await cards.nth(1).scrollIntoViewIfNeeded();
   await app(1).frameLocator('#view').locator('#rate').fill('12');
-  const second = await reviewSnapshot(page, app(1));
+  const second = await sendFromView(page, app(1));
   const secondRealm = (await probe.snapshot(app(1))).realm;
-  expect(first.documentId).toBe(second.documentId);
-  expect(first.activationId).not.toBe(second.activationId);
+  expect(first.run).not.toBe(second.run);
   expect(firstRealm.id).not.toBe(secondRealm.id);
   expect(new Set(await probe.liveWorkerNonces()).size).toBe(2);
   await expect(app(1).frameLocator('#view').locator('#rate')).toHaveValue('12');
@@ -1401,14 +1375,14 @@ test('the reset menu leaves room for Stop in a saved frame', async ({
   expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
 });
 
-test('a failed card stays failed across parking until an explicit host reset @smoke', async ({
+test('a failed card stays failed across parking until an explicit host reset', async ({
   page,
 }, testInfo) => {
   const fixture = await openCards(page, testInfo, { virtualized: true });
   const { app, cards, probe, daemon } = fixture;
   await cards.first().scrollIntoViewIfNeeded();
   await app().frameLocator('#view').locator('#rate').fill('5');
-  const oldSnapshot = await reviewSnapshot(page, app());
+  const oldSnapshot = await sendFromView(page, app());
   const before = await probe.snapshot(app());
   await app()
     .frameLocator('#view')
@@ -1434,8 +1408,8 @@ test('a failed card stays failed across parking until an explicit host reset @sm
   await cards.first().scrollIntoViewIfNeeded();
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('2');
   await app().frameLocator('#view').locator('#rate').fill('6');
-  const reopened = await reviewSnapshot(page, app());
-  expect(reopened.activationId).not.toBe(oldSnapshot.activationId);
+  const reopened = await sendFromView(page, app());
+  expect(reopened.run).not.toBe(oldSnapshot.run);
   expect((await probe.snapshot(app())).realm.id).not.toBe(before.realm.id);
   await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
     '0:2',
@@ -1534,7 +1508,7 @@ test('epoch reset never reattaches the previous runtime', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('a main card hidden by Settings loses host authority and keeps its runtime @smoke', async ({
+test('a main card hidden by Settings loses host authority and keeps its runtime', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon } = await openCards(page, testInfo);
@@ -1576,7 +1550,6 @@ test('a main card hidden by Settings loses host authority and keeps its runtime 
   await cards.first().scrollIntoViewIfNeeded();
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('29');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await app()
     .frameLocator('#view')
     .getByRole('button', { name: 'Apply', exact: true })
@@ -1584,11 +1557,11 @@ test('a main card hidden by Settings loses host authority and keeps its runtime 
   await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
     '1:29',
   );
-  await reviewSnapshot(page, app());
+  await sendFromView(page, app());
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('entering and leaving Split View hands the same card to the visible surface @smoke', async ({
+test('entering and leaving Split View hands the same card to the visible surface', async ({
   page,
 }, testInfo) => {
   const { app, cards, probe, daemon, scenario } = await openCards(
@@ -1606,7 +1579,6 @@ test('entering and leaving Split View hands the same card to the visible surface
   await expect(cards).toHaveCount(1);
   expect(await probe.snapshot(app())).toEqual(before);
   await expect(app().frameLocator('#view').locator('#rate')).toHaveValue('29');
-  await expect(app().locator('#continue-analysis')).toBeEnabled();
   await cards.first().scrollIntoViewIfNeeded();
   await app()
     .frameLocator('#view')
@@ -1615,7 +1587,7 @@ test('entering and leaving Split View hands the same card to the visible surface
   await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
     '1:29',
   );
-  await reviewSnapshot(page, app());
+  await sendFromView(page, app());
   await page
     .locator('[data-web-shell-navigation-rail]')
     .getByRole('button', { name: 'Home', exact: true })
@@ -1628,7 +1600,7 @@ test('entering and leaving Split View hands the same card to the visible surface
   await expect(app().frameLocator('#view').locator('#answer')).toHaveText(
     '1:29',
   );
-  await reviewSnapshot(page, app());
+  await sendFromView(page, app());
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
@@ -1754,9 +1726,13 @@ test('maximizing another split pane revokes hidden tool RPCs without recreating 
 });
 
 for (const shadowPortals of [false, true]) {
-  test(`retains the subagent App and Worker after panel close with shadow portals ${shadowPortals} @smoke`, async ({
+  test(`retains the subagent App and Worker after panel close with shadow portals ${shadowPortals}`, async ({
     page,
   }, testInfo) => {
+    test.skip(
+      process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1',
+      'Patches unbundled main.tsx source; covered in dev-mode full E2E',
+    );
     let injected = 0;
     await page.route('**/main.tsx', async (route) => {
       const response = await route.fetch();

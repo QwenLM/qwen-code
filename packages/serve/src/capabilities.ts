@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sessionSourceSessionsEnabled } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
@@ -31,7 +32,6 @@ export {
 export interface AdvertiseFeatureToggles {
   hostedHarness?: boolean;
   requireAuth?: boolean;
-  turnSkillFileSnapshotAvailable?: boolean;
   turnExtensionStoreLeaseAvailable?: boolean;
   sessionRetireIfIdleAvailable?: boolean;
   /**
@@ -96,6 +96,7 @@ export interface AdvertiseFeatureToggles {
   workspaceRuntimeAvailable?: boolean;
   workspaceRuntimeStopAvailable?: boolean;
   localPathOpenAvailable?: boolean;
+  localFileOpenAvailable?: boolean;
   localTerminalOpenAvailable?: boolean;
   /**
    * Whether the HTTP ACP surface is enabled (default on; opts out via
@@ -167,12 +168,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['require_auth', (toggles) => toggles.requireAuth === true],
   [
-    'turn_skill_file_snapshot',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
-  ],
-  [
-    'turn_skill_session_effects_check',
-    (toggles) => toggles.turnSkillFileSnapshotAvailable === true,
+    'turn_extension_lease_only',
+    (toggles) => toggles.turnExtensionStoreLeaseAvailable === true,
   ],
   [
     'turn_extension_store_lease',
@@ -196,6 +193,7 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   ['session_pr_actions', (toggles) => toggles.hostedHarness !== true],
   ['session_pr_merge', (toggles) => toggles.hostedHarness !== true],
+  ['scheduled_task_webhooks', (toggles) => toggles.hostedHarness !== true],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [
@@ -255,6 +253,12 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     (toggles) => toggles.sessionArtifactsPersistenceAvailable === true,
   ],
   [
+    'session_source_sessions',
+    (toggles) =>
+      toggles.sessionArtifactsPersistenceAvailable === true &&
+      sessionSourceSessionsEnabled(),
+  ],
+  [
     'generated_ui_state',
     (toggles) => toggles.sessionArtifactsPersistenceAvailable === true,
   ],
@@ -276,6 +280,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   ],
   [
     'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
+  ],
+  [
+    'workspace_github_pr_review_guide',
     (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
@@ -367,6 +375,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'workspace_local_open',
     (toggles) => toggles.localPathOpenAvailable === true,
+  ],
+  [
+    'workspace_local_file_open',
+    (toggles) => toggles.localFileOpenAvailable === true,
   ],
   [
     'workspace_local_terminal',
@@ -479,12 +491,15 @@ const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
     'session_pr_actions',
     'session_pr_merge',
     'workspace_session_bundle_export_v1',
+    'workspace_session_bundle_export_files_v1',
     'workspace_session_import_v1',
+    'workspace_session_import_files_v1',
     'multi_workspace_session_rewind',
     'workspace_qualified_memory',
     'workspace_skills_config_runtime',
     'skill_archive_install',
     'skill_zip_file_source',
+    'scheduled_task_webhooks',
   ]);
 
 function applyExecutionSandboxFeatureToggles(
@@ -493,7 +508,6 @@ function applyExecutionSandboxFeatureToggles(
   if (toggles.executionSandboxEnabled !== true) return toggles;
   return {
     ...toggles,
-    turnSkillFileSnapshotAvailable: false,
     turnExtensionStoreLeaseAvailable: false,
     mcpPoolActive: false,
     externalToolGuardActive: false,
@@ -519,6 +533,7 @@ function applyExecutionSandboxFeatureToggles(
     workspaceDirectoriesAvailable: false,
     nativeDirectoryPickerAvailable: false,
     localPathOpenAvailable: false,
+    localFileOpenAvailable: false,
     localTerminalOpenAvailable: false,
     workspaceTrustHotReloadAvailable: false,
     webTerminalAvailable: false,

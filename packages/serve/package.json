@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/serve",
   "private": true,
-  "version": "0.31.0",
+  "version": "0.32.0",
   "description": "The daemon behind qwen serve",
   "repository": {
     "type": "git",
@@ -25,6 +25,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@opentelemetry/api": "^1.9.0",
     "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/acp-protocol": "file:../acp-protocol",
     "@qwen-code/channel-base": "file:../channels/base",
     "@qwen-code/channel-dingtalk": "file:../channels/dingtalk",
     "@qwen-code/channel-dws": "file:../channels/dws",

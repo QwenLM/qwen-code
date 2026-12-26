@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import * as fsp from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -137,6 +138,12 @@ describe('InboxEvents', () => {
     expect(inbox.current(visible)[0]?.kind).toBe('pr_merged_cleanup');
     inbox.prs('a', 's', [{ ...pr, state: 'closed' }]);
     expect(inbox.current(visible)).toHaveLength(1);
+    expect(inbox.closedIds()).toHaveLength(1);
+    const closedRevision = inbox.revision;
+    inbox.prs('a', 's', [{ ...pr, state: 'closed' }]);
+    expect(inbox.revision).toBe(closedRevision);
+    inbox.prs('a', 's', [pr]);
+    expect(inbox.closedIds()).toEqual([]);
   });
   it('bounds event count and rejects corrupt or oversized snapshots', () => {
     const inbox = new InboxEvents();
@@ -163,17 +170,7 @@ describe('daemon sampling', () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'notify-'));
     const list = vi.fn<() => BridgeSessionSummary[]>(() => []);
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: list },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(list);
     const inbox = startInbox(
       registry,
       root,
@@ -286,6 +283,106 @@ describe('daemon sampling', () => {
     }
   });
 
+  it('persists resolved pr_attention tombstones across daemon restart and clears them on recurrence', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'resolved-pr-'));
+    const { runtime, registry } = makeRegistry(() => []);
+    const start = () =>
+      startInbox(registry, root, 12345, async () => [], vi.fn());
+    const r = runtime as unknown as WorkspaceRuntime;
+    const first = start();
+    try {
+      first.observePrs(r, 's', [pr]);
+      const ref = first.refs()[0]!;
+      expect(first.resolvedPrAttention().size).toBe(0);
+      first.observePrs(r, 's', [
+        {
+          ...pr,
+          activity: {
+            observedAt: '2099-01-01T00:00:01.000Z',
+            commentsObservedAt: '2099-01-01T00:00:01.000Z',
+            checks: 'pending',
+          },
+        },
+      ]);
+      expect(first.current()).toEqual([]);
+      expect(first.resolvedPrAttention().get(ref.id)).toBe(ref.version);
+      await first.stop();
+
+      // Simulate daemon restart before daemon-agent reconcile settled the case.
+      const second = start();
+      expect(second.resolvedPrAttention().get(ref.id)).toBe(ref.version);
+      // New sample of clean CI must not erase the restored tombstone.
+      second.observePrs(r, 's', [
+        {
+          ...pr,
+          activity: {
+            observedAt: '2099-01-01T00:00:02.000Z',
+            commentsObservedAt: '2099-01-01T00:00:02.000Z',
+            checks: 'pending',
+          },
+        },
+      ]);
+      expect(second.resolvedPrAttention().get(ref.id)).toBe(ref.version);
+      // Recurring failure clears the tombstone and persists the clear across another restart.
+      second.observePrs(r, 's', [pr]);
+      expect(second.resolvedPrAttention().size).toBe(0);
+      await second.stop();
+      const third = start();
+      expect(third.resolvedPrAttention().size).toBe(0);
+      await third.stop();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a full 1,000-entry tombstone sidecar above 64 KiB and cleans stale sidecars filtered by live rows', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'resolved-pr-cap-'));
+    const { runtime, registry } = makeRegistry(() => []);
+    const port = 12345;
+    const scope = createHash('sha256')
+      .update(JSON.stringify([runtime.workspaceCwd, port]))
+      .digest('hex');
+    const dir = join(root, 'serve', 'inbox');
+    const sidecarFile = join(dir, `${scope}.json.resolved-pr.json`);
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+
+    const full = Array.from({ length: 1000 }, (_, i) => [
+      createHash('sha256').update(`pr-${i}`).digest('hex'),
+      randomUUID(),
+    ]);
+    const fullJson = JSON.stringify(full);
+    expect(fullJson.length).toBeGreaterThan(64 * 1024);
+    await writeFile(sidecarFile, fullJson, { mode: 0o600 });
+    await fsp.chmod(sidecarFile, 0o600);
+
+    const first = startInbox(registry, root, port, async () => [], vi.fn());
+    expect(first.resolvedPrAttention().size).toBe(1000);
+    await first.stop();
+
+    // Seed a live row X in the main snapshot, then write a stale sidecar tombstone for X on disk.
+    await writeFile(sidecarFile, '[]', { mode: 0o600 });
+    const seed = startInbox(registry, root, port, async () => [], vi.fn());
+    const r = runtime as unknown as WorkspaceRuntime;
+    seed.observePrs(r, 's', [pr]);
+    const ref = seed.refs()[0]!;
+    await seed.stop(); // main snapshot now has row X
+
+    await writeFile(sidecarFile, JSON.stringify([[ref.id, ref.version]]), {
+      mode: 0o600,
+    });
+    await fsp.chmod(sidecarFile, 0o600);
+    const second = startInbox(registry, root, port, async () => [], vi.fn());
+    expect(second.resolvedPrAttention().size).toBe(0); // skipped: row X is still live
+    await second.stop();
+    const onDisk = await readFile(sidecarFile, 'utf8');
+    expect(JSON.parse(onDisk)).toEqual([]); // disk sidecar reconciled to in-memory map
+
+    const third = startInbox(registry, root, port, async () => [], vi.fn());
+    expect(third.resolvedPrAttention().size).toBe(0);
+    await third.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+
   it('prunes archived live rows, expired completed events, and symlink or missing cold sessions on disk', async () => {
     const ev = new InboxEvents();
     ev.session('a', { ...idle, hasActivePrompt: true });
@@ -380,17 +477,7 @@ describe('daemon sampling', () => {
   it('notifies on write failure, trust changes and durable recovery at the same revision', async () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'notify-failure-'));
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: () => [] },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(() => []);
     const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
     const changed = vi.fn();
     const unsubscribe = inbox.subscribe(changed);
@@ -426,17 +513,7 @@ describe('daemon sampling', () => {
   it('defers observePrs snapshot writes until the next sample without subscribers', async () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'notify-batch-'));
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: () => [] },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(() => []);
     const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
     const dir = join(root, 'serve', 'inbox');
     try {
@@ -462,4 +539,130 @@ describe('daemon sampling', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('tracks resolved pr_attention versions when CI clears or PR closes and clears on recurrence', () => {
+    const inbox = new InboxEvents();
+    inbox.prs('a', 's', [pr]);
+    const first = inbox.current(visible)[0]!;
+    expect(first.kind).toBe('pr_attention');
+    expect(inbox.resolvedPrAttention().size).toBe(0);
+
+    // Unfresh check refresh must not falsely clear or mark pr_attention resolved.
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          observedAt: '2026-01-01T00:05:00.000Z',
+          commentsObservedAt: '2026-01-01T00:01:00.000Z',
+          checks: 'pending',
+        },
+      },
+    ]);
+    expect(inbox.current(visible)).toHaveLength(1);
+    expect(inbox.resolvedPrAttention().size).toBe(0);
+
+    // Fresh non-failing observation removes pr_attention and records its version.
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          observedAt: '2026-01-01T00:06:00.000Z',
+          commentsObservedAt: '2026-01-01T00:06:00.000Z',
+          checks: 'pending',
+        },
+      },
+    ]);
+    expect(inbox.current(visible)).toEqual([]);
+    expect(inbox.resolvedPrAttention().get(first.id)).toBe(first.version);
+
+    // A later CI failure on the same PR clears the resolved marker and emits a new version.
+    inbox.prs('a', 's', [
+      {
+        ...pr,
+        activity: {
+          observedAt: '2026-01-01T00:07:00.000Z',
+          headSha: 'new-head-sha',
+          checks: 'failing',
+        },
+      },
+    ]);
+    const second = inbox.current(visible)[0]!;
+    expect(second.kind).toBe('pr_attention');
+    expect(second.version).not.toBe(first.version);
+    expect(inbox.resolvedPrAttention().has(second.id)).toBe(false);
+
+    // Closing the PR while pr_attention is active records the closed version as resolved.
+    inbox.prs('a', 's', [{ ...pr, state: 'closed' }]);
+    expect(inbox.current(visible)).toEqual([]);
+    expect(inbox.resolvedPrAttention().get(second.id)).toBe(second.version);
+  });
+});
+
+const makeRegistry = (list: () => unknown[]) => {
+  const runtime = {
+    workspaceId: 'a',
+    workspaceCwd: idle.workspaceCwd,
+    trusted: true,
+    bridge: { listWorkspaceSessions: list },
+  };
+  const registry = {
+    primary: runtime,
+    list: () => [runtime],
+    getByWorkspaceId: () => runtime,
+  } as unknown as WorkspaceRegistry;
+  return { runtime, registry };
+};
+
+it('livePrAttention reports all live pr_attention rows including roles filtered from evidence, with correlation keys and heads', () => {
+  const inbox = new InboxEvents();
+  const url = 'https://github.com/o/r/pull/7';
+  const prA = {
+    url,
+    number: 7,
+    state: 'open',
+    source: 'create',
+    activity: {
+      observedAt: idle.createdAt,
+      checks: 'failing',
+      headSha: 'a'.repeat(40),
+    },
+  } as SessionPrInfo;
+  const prB = { ...prA, role: 'verify' } as SessionPrInfo;
+  const owner = {};
+  inbox.prs('w', 'sA', [prA], owner);
+  inbox.prs('w', 'sB', [prB], owner);
+  const live = inbox.livePrAttention();
+  expect(live).toHaveLength(2);
+  expect(new Set(live.map((p) => p.correlationKey))).toEqual(
+    new Set([JSON.stringify(['w', 'pr', 'github.com/o/r', 7])]),
+  );
+  expect(live.every((p) => p.headSha === 'a'.repeat(40))).toBe(true);
+
+  const nowIso = '2099-01-01T00:00:01.000Z';
+  inbox.prs(
+    'w',
+    'sA',
+    [
+      {
+        ...prA,
+        activity: {
+          ...prA.activity!,
+          checks: 'passing',
+          observedAt: nowIso,
+          commentsObservedAt: nowIso,
+        },
+      },
+    ],
+    owner,
+  );
+  const remaining = inbox.livePrAttention();
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]?.correlationKey).toBe(live[0]!.correlationKey);
+
+  // After snapshot restore (empty observed WeakMap), headSha is still known from the row.
+  const restored = new InboxEvents(JSON.parse(inbox.serialize()));
+  const restoredLive = restored.livePrAttention();
+  expect(restoredLive).toHaveLength(1);
+  expect(restoredLive[0]?.headSha).toBe('a'.repeat(40));
+  expect(restoredLive[0]?.correlationKey).toBe(live[0]!.correlationKey);
 });

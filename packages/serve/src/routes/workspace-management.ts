@@ -9,16 +9,24 @@ import {
   type WorkspaceRemovalActivity,
 } from '../workspace-activity.js';
 import { prepareSshWorkspace } from '../support/serve/ssh-workspace-store.js';
+import {
+  evaluateDaemonWorkspaceTrust,
+  readDaemonTrustPolicySnapshot,
+} from '../support/config/daemon-trust-policy.js';
 import { readdir, stat } from 'node:fs/promises';
 import {
   translateAndCheckAbsoluteWorkspacePath,
   MAX_WORKSPACE_PATH_LENGTH,
 } from '@qwen-code/acp-bridge/workspacePaths';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
+import {
+  canonicalizePathIfPresent as canonicalizeIfPresent,
+  isReservedConversationWorkspacePath,
+} from '../serve-option-validation.js';
 import { MAX_REGISTERED_WORKSPACES } from '../workspace-inputs.js';
 import {
   DesktopProjectProposalError,
@@ -32,6 +40,7 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { DaemonDrainingError } from '../server/session-archive.js';
 import { getWorkspaceRuntimeCoordinatorIfSupported } from '../workspace-runtime-coordinator.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { AcpHttpHandle } from '../acp-http/index.js';
@@ -233,6 +242,7 @@ async function remoteErrorEnvelope(upstream: globalThis.Response): Promise<{
 }
 
 export interface WorkspaceManagementRouteDeps {
+  historyRoot?: string;
   maxRegisteredWorkspaces?: number;
   workspaceRegistry: WorkspaceRegistry;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
@@ -314,6 +324,7 @@ function toDesktopActiveError(err: unknown): DesktopCommitError {
 }
 
 export interface WorkspaceManagementHandle {
+  historyUnavailable(cwd: string): boolean;
   previewDesktopProject: NonNullable<BridgeOptions['previewDesktopProject']>;
   sealAndWait(): Promise<void>;
   hasPendingForgetClaims?(): boolean;
@@ -380,44 +391,22 @@ export function registerWorkspaceManagementRoutes(
     reservedWorkspaceRoots = [],
     workspaceGitCloner,
   } = deps;
+  const registrationEvidence = (
+    runtime: WorkspaceRuntime,
+    assertReady?: () => void,
+  ): [(() => void)?, string?] => {
+    if (
+      runtime.trusted &&
+      deps.historyRoot &&
+      runtime.sessionRuntimeBaseDir === deps.historyRoot &&
+      !runtime.env?.envFileReadFailed
+    ) {
+      return [assertReady, deps.historyRoot];
+    }
+    return assertReady ? [assertReady] : [];
+  };
   const pickWorkspaceDirectory =
     pickWorkspaceDirectoryOverride ?? pickNativeDirectory;
-  const canonicalizeIfPresent = (
-    candidate: string,
-    seen: ReadonlySet<string> = new Set(),
-  ): string => {
-    const resolved = resolve(candidate);
-    let current = resolved;
-    const missing: string[] = [];
-    for (;;) {
-      try {
-        const canonical = realpathSync.native(current);
-        return missing.length === 0
-          ? canonical
-          : join(canonical, ...missing.reverse());
-      } catch {
-        try {
-          if (!seen.has(current) && lstatSync(current).isSymbolicLink()) {
-            const link = readlinkSync(current);
-            const parent = dirname(current);
-            const destination = isAbsolute(link)
-              ? link
-              : join(canonicalizeIfPresent(parent, seen), link);
-            return canonicalizeIfPresent(
-              join(destination, ...missing.reverse()),
-              new Set([...seen, current]),
-            );
-          }
-        } catch {
-          // Not a symlink (or unreadable); walk to the parent below.
-        }
-        const parent = dirname(current);
-        if (parent === current) return resolved;
-        missing.push(basename(current));
-        current = parent;
-      }
-    }
-  };
   // Case-folded containment is deliberately conservative: on a
   // case-insensitive filesystem `Documents/qwen code` is the physical
   // ancestor of `Documents/Qwen Code/Conversations`, and a clone target there
@@ -427,20 +416,10 @@ export function registerWorkspaceManagementRoutes(
     isWithinRoot(child, parent) ||
     child.toLowerCase() === parent.toLowerCase() ||
     isWithinRoot(child.toLowerCase(), parent.toLowerCase());
-  const isReservedWorkspacePath = (candidate: string): boolean => {
-    const resolvedCandidate = resolve(candidate);
-    const canonicalCandidate = canonicalizeIfPresent(candidate);
-    return reservedWorkspaceRoots.some((configuredRoot) => {
-      const resolvedRoot = resolve(configuredRoot);
-      const canonicalRoot = canonicalizeIfPresent(configuredRoot);
-      return (
-        resolvedCandidate === resolvedRoot ||
-        isWithinRoot(resolvedCandidate, resolvedRoot) ||
-        canonicalCandidate === canonicalRoot ||
-        isWithinRoot(canonicalCandidate, canonicalRoot)
-      );
-    });
-  };
+  const isReservedWorkspacePath = (candidate: string): boolean =>
+    reservedWorkspaceRoots.some((configuredRoot) =>
+      isReservedConversationWorkspacePath(candidate, configuredRoot),
+    );
   // A clone target that contains a reserved root is just as unsafe: the
   // clone's cancel/failure cleanup deletes the target recursively, and a
   // reserved root created inside it while the job runs would go with it.
@@ -1804,6 +1783,29 @@ export function registerWorkspaceManagementRoutes(
           return;
         }
         if (alreadyPersisted) {
+          const [, root] = registrationEvidence(existingRuntime);
+          const id = workspaceRegistrationId(canonical);
+          if (
+            root &&
+            existingRuntime.workspaceId === id &&
+            persistedWorkspaces.length === 1 &&
+            persistedWorkspaces[0] === canonical &&
+            snapshot.historyBindings?.[id] === undefined &&
+            evaluateDaemonWorkspaceTrust(
+              await readDaemonTrustPolicySnapshot(),
+              canonical,
+            ).targetTrusted
+          ) {
+            await workspaceRegistrationStore!.backfillHistoryBinding(
+              canonical,
+              root,
+              () =>
+                !sealed &&
+                workspaceRegistry.getByWorkspaceCwd(canonical) ===
+                  existingRuntime &&
+                registrationEvidence(existingRuntime)[1] === root,
+            );
+          }
           attachRegistrationIds(
             existingRuntime,
             persistedWorkspaces.map(workspaceRegistrationId),
@@ -1829,6 +1831,7 @@ export function registerWorkspaceManagementRoutes(
               canonical,
               persistedDisplayName,
               maxRegisteredWorkspaces,
+              ...registrationEvidence(existingRuntime),
             );
           } catch (err) {
             if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
@@ -2005,7 +2008,7 @@ export function registerWorkspaceManagementRoutes(
                 canonical,
                 displayName,
                 maxRegisteredWorkspaces,
-                ...(assertDesktopReady ? ([assertDesktopReady] as const) : []),
+                ...registrationEvidence(runtime, assertDesktopReady),
               );
             } catch (err) {
               if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
@@ -2998,6 +3001,10 @@ export function registerWorkspaceManagementRoutes(
   );
 
   return {
+    historyUnavailable: (cwd) => {
+      if (sealed) throw new DaemonDrainingError();
+      return inFlight.has(cwd);
+    },
     previewDesktopProject(input) {
       if (sealed || !workspaceRegistrationStore || !createWorkspaceRuntime) {
         throw new Error('Desktop project registration is not available.');

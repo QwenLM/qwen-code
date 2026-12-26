@@ -34,8 +34,10 @@ function nativeHistory(id: string) {
   );
 }
 
-async function bundle() {
+async function bundle(withFile = false) {
   const bytes = nativeHistory(sessionId);
+  const file = Buffer.from('December sales');
+  const entry = 'artifacts/workspace/report.md';
   const zip = new JSZip();
   zip.file(
     'manifest.json',
@@ -49,11 +51,28 @@ async function bundle() {
         sizeBytes: bytes.length,
         digest: createHash('sha256').update(bytes).digest('hex'),
       },
-      artifactMode: 'excluded',
-      artifacts: [],
+      artifactMode: withFile ? 'complete' : 'excluded',
+      artifacts: withFile
+        ? [
+            {
+              artifactId: 'report',
+              kind: 'file',
+              title: 'Report',
+              storage: 'workspace',
+              status: 'included',
+              file: {
+                entry,
+                relativePath: 'report.md',
+                sizeBytes: file.length,
+                digest: createHash('sha256').update(file).digest('hex'),
+              },
+            },
+          ]
+        : [],
     }),
   );
   zip.file('session.jsonl', bytes);
+  if (withFile) zip.file(entry, file, { createFolders: false });
   return zip.generateAsync({ type: 'nodebuffer', compression: 'STORE' });
 }
 
@@ -70,6 +89,8 @@ test.beforeEach(async ({ page }, testInfo) => {
         'workspace_qualified_rest_core',
         'workspace_session_bundle_export_v1',
         'workspace_session_import_v1',
+        'workspace_session_bundle_export_files_v1',
+        'workspace_session_import_files_v1',
       ],
       workspaces: [
         {
@@ -117,7 +138,9 @@ test('keeps HTML export and waits for an explicit bundle download', async ({
   await expect(
     dialog.getByRole('button', { name: 'Download ZIP' }),
   ).toBeVisible();
-  await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+  await expect(
+    dialog.getByRole('checkbox', { name: 'Include session files' }),
+  ).not.toBeChecked();
   const zip = await bundle();
   await page.route('**/workspaces/a/session/*/bundle?*', async (route) => {
     const url = new URL(route.request().url());
@@ -164,7 +187,7 @@ test('imports only to the selected workspace and keeps results readable on narro
     const filename = data?.match(/filename="([^"]+)"/)?.[1] ?? '';
     requests.push(filename);
     expect(data).toContain('"workspaceGeneration":"g2"');
-    expect(data).toContain('"includeArtifacts":false');
+    expect(data).toContain(`"includeArtifacts":${filename === 'report.zip'}`);
     expect(data).toContain('"idPolicy":"preserve"');
     await route.fulfill({
       json: {
@@ -180,7 +203,11 @@ test('imports only to the selected workspace and keeps results readable on narro
     });
   });
   await dialog.locator('input[type="file"]').setInputFiles([
-    { name: 'report.zip', mimeType: 'application/zip', buffer: await bundle() },
+    {
+      name: 'report.zip',
+      mimeType: 'application/zip',
+      buffer: await bundle(true),
+    },
     {
       name: sourceFile,
       mimeType: 'text/plain',
@@ -193,11 +220,14 @@ test('imports only to the selected workspace and keeps results readable on narro
     },
   ]);
   await expect(dialog.getByText('Original report')).toBeVisible();
-  await expect(dialog.getByRole('checkbox')).toHaveCount(1);
+  const files = dialog.getByRole('checkbox', { name: 'Import session files' });
+  await expect(files).not.toBeChecked();
   await expect(
     dialog.getByRole('checkbox', { name: 'Generate new session IDs' }),
   ).not.toBeChecked();
   await page.setViewportSize({ width: 365, height: 710 });
+  await files.check();
+  await expect(dialog.getByText(/Stop if a file already exists/)).toBeVisible();
   await expect(dialog).toBeVisible();
   await expect(
     dialog.getByRole('button', { name: 'Import sessions' }),
@@ -225,14 +255,17 @@ test('imports only to the selected workspace and keeps results readable on narro
   expect(requests).toEqual(['report.zip', sourceFile, replacement + '.jsonl']);
 });
 
-test('replaces only the ZIP rejected after preview and uses a fresh operation', async ({
+test('replaces a rejected ZIP with a fresh operation and file choice', async ({
   page,
 }) => {
   const keys: string[] = [];
-  const zip = await bundle();
+  const zip = await bundle(true);
   await page.route(/\/workspaces\/a\/session-imports$/, async (route) => {
     const operationId = route.request().headers()['idempotency-key'];
     keys.push(operationId);
+    expect(route.request().postData()).toContain(
+      `"includeArtifacts":${keys.length === 1}`,
+    );
     if (keys.length === 1) {
       await route.fulfill({
         status: 422,
@@ -262,11 +295,15 @@ test('replaces only the ZIP rejected after preview and uses a fresh operation', 
     },
   ]);
   await expect(dialog.getByText('Original report')).toBeVisible();
+  const files = dialog.getByRole('checkbox', { name: 'Import session files' });
+  await files.check();
   await dialog.getByRole('button', { name: 'Import sessions' }).click();
   await expect(dialog.getByText('Broken ZIP')).toBeVisible();
   const open = dialog.getByRole('button', { name: 'Open session' });
   await expect(open).toHaveCount(1);
   await dialog.getByLabel('Choose a replacement file').setInputFiles(file);
+  await expect(files).toBeVisible();
+  await expect(files).not.toBeChecked();
   await dialog.getByRole('button', { name: 'Retry report.zip' }).click();
   await expect(open).toHaveCount(2);
   expect(keys).toHaveLength(3);

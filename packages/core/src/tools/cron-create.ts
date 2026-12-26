@@ -24,7 +24,10 @@ import {
   CRON_GATE_TIMEOUT_MS,
   gateCommandError,
 } from '../services/cron-gate.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  todoWorkChainContext,
+} from '../utils/promptIdContext.js';
 import { getErrorMessage } from '../utils/errors.js';
 import {
   buildShellExecWarnings,
@@ -286,6 +289,10 @@ class CronCreateInvocation extends BaseToolInvocation<
         // permissive mode); the runner trusts that until a restart, where a
         // saved rule or the approval mode decides instead.
         if (gate) created.gateApproved = true;
+        // A durable job outlives the run that creates it.
+        if (!durable) {
+          created.createdByWorkChainId = todoWorkChainContext.getStore();
+        }
         job = created;
       }
 
