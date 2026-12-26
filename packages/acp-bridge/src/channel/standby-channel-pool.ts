@@ -29,6 +29,8 @@ import type {
 
 export const PRIVATE_ACP_STANDBY_TOKEN_ENV =
   'QWEN_CODE_PRIVATE_ACP_STANDBY_TOKEN';
+export const PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV =
+  'QWEN_CODE_PRIVATE_RELAUNCH_ENV_PROVENANCE';
 export const ACP_STANDBY_READY_MARKER = 'qwenAcpStandbyReady';
 export const ACP_STANDBY_BIND_MARKER = 'qwenAcpStandbyBind';
 export const ACP_STANDBY_BOUND_MARKER = 'qwenAcpStandbyBound';
@@ -85,6 +87,9 @@ export function isProtectedStandbyEnvKey(key: string): boolean {
     return true;
   }
   const normalized = process.platform === 'win32' ? key.toUpperCase() : key;
+  if (normalized === PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV) {
+    return false;
+  }
   if (
     normalized.startsWith('PRIVATE_') ||
     normalized.startsWith('QWEN_CODE_PRIVATE_') ||

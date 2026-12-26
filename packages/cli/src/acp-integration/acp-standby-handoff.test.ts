@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -19,7 +19,13 @@ import {
   ACP_STANDBY_MAX_CONTROL_LINE_BYTES,
   ACP_STANDBY_READY_MARKER,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
+import {
+  isFileSourcedEnvKey,
+  isWorkspaceSourcedEnvKey,
+  resetEnvironmentTrackingForTesting,
+} from '@qwen-code/settings/config/environment.js';
 import { maybeAwaitAcpStandbyBind } from './acp-standby-handoff.js';
 
 class ExitSent extends Error {
@@ -43,6 +49,9 @@ function collectLines(stream: PassThrough): string[] {
 }
 
 describe('maybeAwaitAcpStandbyBind', () => {
+  afterEach(() => {
+    resetEnvironmentTrackingForTesting();
+  });
   it('returns undefined and scrubs env when standby token is absent or non-ACP/--bare', async () => {
     const env1: NodeJS.ProcessEnv = {};
     expect(
@@ -451,5 +460,158 @@ describe('maybeAwaitAcpStandbyBind', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('re-parses PRIVATE_RELAUNCH_ENV_PROVENANCE from direct-bind envOverrides and fails closed on invalid provenance', async () => {
+    const token = 'p'.repeat(64);
+    const stdin = new PassThrough();
+    const env: NodeJS.ProcessEnv = { [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token };
+    const provenance = JSON.stringify({
+      dotEnv: ['HOME_DOTENV_KEY', 'WS_DOTENV_KEY'],
+      settingsEnv: [],
+      workspace: ['WS_DOTENV_KEY'],
+    });
+    stdin.write(
+      `${JSON.stringify({
+        [ACP_STANDBY_BIND_MARKER]: 1,
+        token,
+        cwd: '/workspace/bound',
+        envOverrides: {
+          WS_DOTENV_KEY: 'repo-secret',
+          [PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV]: provenance,
+          QWEN_CODE_PRIVATE_OTHER: 'blocked',
+        },
+      })}\n`,
+    );
+
+    await maybeAwaitAcpStandbyBind({
+      env,
+      argv: ['node', 'cli', '--acp'],
+      stdin,
+      stdout: new PassThrough(),
+      preloadModules: async () => {},
+      chdir: () => {},
+      resetProfiler: () => {},
+      onSignal: () => () => {},
+      exit: (code) => {
+        throw new ExitSent(code);
+      },
+    });
+
+    expect(env['WS_DOTENV_KEY']).toBe('repo-secret');
+    expect(env['QWEN_CODE_PRIVATE_OTHER']).toBeUndefined();
+    expect(isWorkspaceSourcedEnvKey('WS_DOTENV_KEY')).toBe(true);
+    expect(isFileSourcedEnvKey('HOME_DOTENV_KEY')).toBe(true);
+    expect(isWorkspaceSourcedEnvKey('HOME_DOTENV_KEY')).toBe(false);
+    expect(JSON.parse(env[PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV]!)).toMatchObject(
+      {
+        workspace: ['WS_DOTENV_KEY'],
+      },
+    );
+
+    const badStdin = new PassThrough();
+    const badStdout = new PassThrough();
+    const badLines = collectLines(badStdout);
+    badStdin.write(
+      `${JSON.stringify({
+        [ACP_STANDBY_BIND_MARKER]: 1,
+        token,
+        cwd: '/workspace/bound',
+        envOverrides: {
+          [PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV]: '{invalid-json',
+        },
+      })}\n`,
+    );
+    await expect(
+      maybeAwaitAcpStandbyBind({
+        env: { [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token },
+        argv: ['node', 'cli', '--acp'],
+        stdin: badStdin,
+        stdout: badStdout,
+        preloadModules: async () => {},
+        chdir: () => {},
+        resetProfiler: () => {},
+        onSignal: () => () => {},
+        exit: (code) => {
+          throw new ExitSent(code);
+        },
+      }),
+    ).rejects.toMatchObject({ code: 1 });
+    expect(JSON.parse(badLines[1]!)).toEqual({
+      [ACP_STANDBY_BOUND_MARKER]: 0,
+      error: 'invalid_env_provenance',
+    });
+  });
+
+  it('retries preconnect on bind after park-time failure/rejection, but deduplicates while in flight or fresh', async () => {
+    const url = 'https://api.example.invalid/v1';
+    const runCase = async (
+      parkBehavior: 'false' | 'reject' | 'inflight' | 'fresh' | 'stale',
+    ) => {
+      const token = 'r'.repeat(64);
+      const stdin = new PassThrough();
+      let nowMs = 1_000;
+      let calls = 0;
+      let releasePark!: (ok: boolean) => void;
+      let notifyParkStarted!: () => void;
+      const started = new Promise<void>((r) => (notifyParkStarted = r));
+
+      const done = maybeAwaitAcpStandbyBind({
+        env: {
+          [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+          OPENAI_BASE_URL: url,
+        },
+        argv: ['node', 'cli', '--acp'],
+        stdin,
+        stdout: new PassThrough(),
+        preloadModules: async () => {},
+        preconnectOrigin: async () => {
+          calls += 1;
+          if (calls === 1) {
+            notifyParkStarted();
+            if (parkBehavior === 'false') return false;
+            if (parkBehavior === 'reject') throw new Error('dns fail');
+            if (parkBehavior === 'inflight') {
+              return await new Promise<boolean>((r) => (releasePark = r));
+            }
+            return true;
+          }
+          return true;
+        },
+        now: () => nowMs,
+        chdir: () => {},
+        resetProfiler: () => {},
+        onSignal: () => () => {},
+        exit: (code) => {
+          throw new ExitSent(code);
+        },
+      });
+
+      await started;
+      if (parkBehavior !== 'inflight') {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      if (parkBehavior === 'stale') {
+        nowMs += 60_000;
+      }
+      stdin.write(
+        `${JSON.stringify({
+          [ACP_STANDBY_BIND_MARKER]: 1,
+          token,
+          cwd: '/workspace/bound',
+        })}\n`,
+      );
+      await done;
+      if (parkBehavior === 'inflight') {
+        releasePark(true);
+      }
+      return calls;
+    };
+
+    expect(await runCase('false')).toBe(2);
+    expect(await runCase('reject')).toBe(2);
+    expect(await runCase('inflight')).toBe(1);
+    expect(await runCase('fresh')).toBe(1);
+    expect(await runCase('stale')).toBe(2);
   });
 });

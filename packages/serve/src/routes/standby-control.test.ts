@@ -125,7 +125,12 @@ describe('POST /qwen/control/standby/bind', () => {
       process.env['SANDBOX'] = 'docker';
       _setSandboxMountExistsForTest((p) => p === '/c/work/proj');
       const r2 = await bindCode(app, 'C:\\work\\proj');
-      expect([r1, r2]).toEqual(['INVALID_REQUEST', 'INVALID_WORKSPACE_CWD']);
+      expect([r1, r2]).toEqual([
+        process.platform === 'win32'
+          ? 'INVALID_WORKSPACE_CWD'
+          : 'INVALID_REQUEST',
+        'INVALID_WORKSPACE_CWD',
+      ]);
     } finally {
       _setSandboxMountExistsForTest(undefined);
       if (prev === undefined) delete process.env['SANDBOX'];

@@ -72,6 +72,7 @@ export interface RegisterStandbyControlRoutesDeps {
     canonicalWorkspaceCwd: string,
     request: PendingDirectBindRequest,
   ) => () => void;
+  onPrimaryWorkspaceBound?: (runtime: WorkspaceRuntime) => void;
 }
 
 class StandbyBindHttpError extends Error {
@@ -407,6 +408,22 @@ export function registerStandbyControlRoutes(
     targetCanonical === cwd ||
     targetCanonical === canonicalizeForComparison(cwd);
 
+  const notifyPrimaryWorkspaceBound = (runtime: WorkspaceRuntime): void => {
+    if (!runtime.primary || isClosing()) return;
+    try {
+      deps.onPrimaryWorkspaceBound?.(runtime);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      try {
+        (deps.onDiagnosticLine ?? writeStderrLine)(
+          `qwen serve: primary standby bind hook failed: ${detail}`,
+        );
+      } catch {
+        // Best-effort diagnostics.
+      }
+    }
+  };
+
   const reader: StandbyBindStateReader = {
     isBound: () => state.status === 'bound',
     isBinding: () => state.status === 'binding',
@@ -519,6 +536,7 @@ export function registerStandbyControlRoutes(
             canonicalCwd: canonicalPrimary,
             acpPid: pid,
           };
+          notifyPrimaryWorkspaceBound(currentEntry.current.runtime);
         }
         resolveBind({ acpPid: pid });
       };
@@ -574,6 +592,7 @@ export function registerStandbyControlRoutes(
           canonicalCwd: canonicalPrimary,
           acpPid: rawPid,
         };
+        notifyPrimaryWorkspaceBound(runtime);
         return { acpPid: rawPid };
       };
       const bindPromise = runPrimaryBind().catch((error: unknown) => {
@@ -755,6 +774,7 @@ export function registerStandbyControlRoutes(
             );
           }
           state = { status: 'bound', canonicalCwd, acpPid: rawPid };
+          notifyPrimaryWorkspaceBound(runtime);
           return { acpPid: rawPid };
         }
 

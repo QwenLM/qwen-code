@@ -27,6 +27,7 @@ import {
 const STANDBY_ENSURE_WAIT_TIMEOUT_MS = 30_000;
 
 export interface StandbyPrimaryReadinessProvider {
+  isVirtualActive(workspaceCwd: string): boolean;
   isReady(): boolean;
   waitForReady(timeoutMs: number): Promise<boolean>;
 }
@@ -108,6 +109,7 @@ function registerFor(
     if (
       runtime.primary &&
       standbyPrimaryReadiness &&
+      standbyPrimaryReadiness.isVirtualActive(runtime.workspaceCwd) &&
       !coordinator.status().runtimeLive
     ) {
       try {
@@ -118,6 +120,15 @@ function registerFor(
           )) ||
           standbyPrimaryReadiness.isReady();
         runtime.generationGuard?.assertOpen();
+        if (!standbyPrimaryReadiness.isVirtualActive(runtime.workspaceCwd)) {
+          const liveStatus = coordinator.status();
+          res
+            .status(200)
+            .json(
+              liveStatus.runtimeLive ? liveStatus : await coordinator.ensure(),
+            );
+          return;
+        }
         if (!ready) {
           sendBridgeError(res, new WorkspaceRuntimeStillStartingError(), {
             route,
@@ -147,6 +158,7 @@ function registerFor(
     if (
       runtime.primary &&
       standbyPrimaryReadiness &&
+      standbyPrimaryReadiness.isVirtualActive(runtime.workspaceCwd) &&
       !coordinator.status().runtimeLive
     ) {
       res

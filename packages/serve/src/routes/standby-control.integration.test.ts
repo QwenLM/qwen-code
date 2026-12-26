@@ -476,4 +476,85 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
     expect(await bindCode(ok.app, w2!)).toBe(ALREADY_BOUND);
     expect((await bindCwd(ok.app, p2!)).body.acpPid).toBe(7890);
   });
+
+  it('disables virtual primary readiness after primary itself binds, while preserving virtual readiness when a secondary workspace binds', async () => {
+    const [pDir, pDir2, secDir] = [
+      makeDir('vp-'),
+      makeDir('vp2-'),
+      makeDir('vs-'),
+    ];
+    const readyPool = {
+      snapshot: () => ({ state: 'ready' }),
+      waitForReady: async () => true,
+    } as unknown as StandbyChannelPool;
+
+    // 1. Primary itself binds, then its real child exits -> must report real runtimeLive: false and re-ensure via coordinator.
+    const primaryApp = mkApp(pDir, { standbyPool: readyPool });
+    const pUrl = `/workspaces/${enc(pDir)}`;
+    expect((await bindCwd(primaryApp.app, pDir)).status).toBe(200);
+    expect(primaryApp.primary.bridge.preheat).toHaveBeenCalledTimes(1);
+    expect(
+      (await authed(primaryApp.app, 'get', `${pUrl}/runtime/status`)).body,
+    ).toMatchObject({
+      runtimeLive: true,
+      runtimeEpoch: 1,
+    });
+
+    await primaryApp.primary.bridge.shutdown?.();
+    const afterExit = await authed(
+      primaryApp.app,
+      'get',
+      `${pUrl}/runtime/status`,
+    );
+    expect(afterExit.status).toBe(200);
+    expect(afterExit.body).toMatchObject({
+      state: 'cold',
+      runtimeLive: false,
+      runtimeEpoch: 1,
+    });
+
+    const reEnsure = await authed(
+      primaryApp.app,
+      'post',
+      `${pUrl}/runtime/ensure`,
+    );
+    expect(reEnsure.status).toBe(200);
+    expect(reEnsure.body).toMatchObject({
+      state: 'idle',
+      runtimeLive: true,
+      runtimeEpoch: 2,
+    });
+    expect(primaryApp.primary.bridge.preheat).toHaveBeenCalledTimes(2);
+
+    // 2. Secondary workspace binds (primary NOT bound) -> primary MUST keep virtual runtimeLive: true without preheating primary.
+    const secApp = mkApp(pDir2, {
+      standbyPool: readyPool,
+      createWorkspaceRuntime: runtimeFactory(undefined, 9191),
+    });
+    const p2Url = `/workspaces/${enc(pDir2)}`;
+    expect((await bindCwd(secApp.app, secDir)).status).toBe(200);
+    const secPrimaryStatus = await authed(
+      secApp.app,
+      'get',
+      `${p2Url}/runtime/status`,
+    );
+    expect(secPrimaryStatus.status).toBe(200);
+    expect(secPrimaryStatus.body).toMatchObject({
+      state: 'idle',
+      runtimeLive: true,
+      runtimeEpoch: 1,
+    });
+    const secPrimaryEnsure = await authed(
+      secApp.app,
+      'post',
+      `${p2Url}/runtime/ensure`,
+    );
+    expect(secPrimaryEnsure.status).toBe(200);
+    expect(secPrimaryEnsure.body).toMatchObject({
+      state: 'idle',
+      runtimeLive: true,
+      runtimeEpoch: 1,
+    });
+    expect(secApp.primary.bridge.preheat).not.toHaveBeenCalled();
+  });
 });

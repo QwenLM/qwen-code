@@ -19,6 +19,7 @@ import {
   computeStandbyFingerprint,
   isProtectedStandbyEnvKey,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV,
   StandbyChannelPool,
   type StandbyChannelPoolOptions,
   type StandbyLaunchSpec,
@@ -236,19 +237,44 @@ describe('StandbyChannelPool replenish, capacity, directBind, and eviction', () 
     };
     const { pool, registry } = await readyPool(makeSpec(dir, script, baseEnv));
     const bad =
-      'LD_AUDIT DYLD_FORCE_FLAT_NAMESPACE __proto__ QWEN_SERVER_TOKEN';
+      'LD_AUDIT DYLD_FORCE_FLAT_NAMESPACE __proto__ QWEN_SERVER_TOKEN QWEN_CODE_PRIVATE_OTHER';
     expect(bad.split(' ').every(isProtectedStandbyEnvKey)).toBe(true);
     expect(isProtectedStandbyEnvKey('WORKSPACE_ONLY_VAR')).toBe(false);
+    expect(isProtectedStandbyEnvKey(PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV)).toBe(
+      false,
+    );
     expect(await claim(pool, 'bad', wsDir)).toBeUndefined();
     expect(pool.snapshot().lastClaimResult).toBe('miss_fingerprint');
+
+    const wsProvenance = JSON.stringify({
+      dotEnv: ['EXTRA_WS_VAR'],
+      settingsEnv: [],
+      workspace: ['EXTRA_WS_VAR'],
+    });
+    expect(
+      computeStandbyFingerprint({
+        ...makeSpec(dir, script, baseEnv),
+        childEnv: {
+          ...baseEnv,
+          [PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV]: wsProvenance,
+        },
+      }),
+    ).not.toBe(
+      computeStandbyFingerprint({
+        ...makeSpec(dir, script, baseEnv),
+        childEnv: baseEnv,
+      }),
+    );
 
     const srcEnv: NodeJS.ProcessEnv = {
       ...process.env,
       ...baseEnv,
       EXTRA_WS_VAR: 'ws-val',
+      [PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV]: wsProvenance,
       LD_PRELOAD: '/tmp/b.so',
       NODE_OPTIONS: '--require=blocked',
       PRIVATE_SECRET: 'blocked',
+      QWEN_CODE_PRIVATE_OTHER: 'blocked',
     };
     delete srcEnv['STALE_SB'];
     let consumed = false;
@@ -265,7 +291,11 @@ describe('StandbyChannelPool replenish, capacity, directBind, and eviction', () 
     await waitFor(() => fs.existsSync(rec));
     expect(JSON.parse(fs.readFileSync(rec, 'utf8'))).toEqual({
       cwd: wsDir,
-      envOverrides: { EXTRA_WS_VAR: 'ws-val', STALE_SB: null },
+      envOverrides: {
+        EXTRA_WS_VAR: 'ws-val',
+        [PRIVATE_RELAUNCH_ENV_PROVENANCE_ENV]: wsProvenance,
+        STALE_SB: null,
+      },
       standbyOnlyLightweightBootstrap: true,
     });
     await chDir.kill();

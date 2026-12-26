@@ -21,6 +21,7 @@ import {
   isProtectedStandbyEnvKey,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
+import { applyInheritedEnvProvenanceFromEnv } from '@qwen-code/settings/config/environment.js';
 import {
   getGlobalQwenDirLite,
   getSystemDefaultsPath,
@@ -482,16 +483,32 @@ export async function maybeAwaitAcpStandbyBind(
 
   writeLine(stdout, { [ACP_STANDBY_READY_MARKER]: 1, pid });
 
+  let inFlightPreconnectKey: string | undefined;
   let lastPreconnectAt: number | undefined;
   let lastPreconnectKey: string | undefined;
   const parkPreconnectTarget = resolveStandbyPreconnectTarget(env, argv);
   if (parkPreconnectTarget) {
-    lastPreconnectAt = now();
-    lastPreconnectKey = getPreconnectKey(parkPreconnectTarget, env);
+    const parkPreconnectKey = getPreconnectKey(parkPreconnectTarget, env);
+    inFlightPreconnectKey = parkPreconnectKey;
     void preconnectOrigin(
       parkPreconnectTarget.baseUrl,
       parkPreconnectTarget.proxyUrl,
-    ).catch(() => false);
+    ).then(
+      (ok) => {
+        if (inFlightPreconnectKey === parkPreconnectKey) {
+          inFlightPreconnectKey = undefined;
+        }
+        if (ok === true) {
+          lastPreconnectAt = now();
+          lastPreconnectKey = parkPreconnectKey;
+        }
+      },
+      () => {
+        if (inFlightPreconnectKey === parkPreconnectKey) {
+          inFlightPreconnectKey = undefined;
+        }
+      },
+    );
   }
 
   const frame = await readStandbyBindLine(
@@ -562,14 +579,24 @@ export async function maybeAwaitAcpStandbyBind(
   }
 
   applyStandbyEnvOverrides(env, record['envOverrides']);
+  try {
+    applyInheritedEnvProvenanceFromEnv(env);
+  } catch {
+    writeLine(stdout, {
+      [ACP_STANDBY_BOUND_MARKER]: 0,
+      error: 'invalid_env_provenance',
+    });
+    detachSignals();
+    return exit(1);
+  }
   const bindPreconnectTarget = resolveStandbyPreconnectTarget(env, argv);
   if (bindPreconnectTarget) {
     const bindPreconnectKey = getPreconnectKey(bindPreconnectTarget, env);
-    const stale =
-      lastPreconnectAt === undefined ||
-      now() - lastPreconnectAt > STANDBY_PRECONNECT_STALE_MS ||
-      bindPreconnectKey !== lastPreconnectKey;
-    if (stale) {
+    const freshSuccess =
+      lastPreconnectAt !== undefined &&
+      now() - lastPreconnectAt <= STANDBY_PRECONNECT_STALE_MS &&
+      bindPreconnectKey === lastPreconnectKey;
+    if (inFlightPreconnectKey !== bindPreconnectKey && !freshSuccess) {
       void preconnectOrigin(
         bindPreconnectTarget.baseUrl,
         bindPreconnectTarget.proxyUrl,

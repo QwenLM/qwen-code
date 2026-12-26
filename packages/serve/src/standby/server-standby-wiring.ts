@@ -33,6 +33,7 @@ export interface ServeAppStandbyDeps {
     request: PendingDirectBindRequest,
   ) => () => void;
   onStandbyBindStateReady?: (reader: StandbyBindStateReader) => void;
+  worktreeRetentionInitialDelayMs?: number;
 }
 
 export interface ServerStandbyWiring {
@@ -86,6 +87,8 @@ export function createServerStandbyWiring(params: {
 
   const primaryReadiness: StandbyPrimaryReadinessProvider | undefined = enabled
     ? {
+        isVirtualActive: (workspaceCwd: string) =>
+          !isBoundWorkspace(workspaceCwd),
         isReady: isStandbyPrimaryReady,
         waitForReady: async (timeoutMs: number) => {
           if (isStandbyPrimaryReady()) return true;
@@ -218,6 +221,18 @@ export function createServerStandbyWiring(params: {
         publishStandbyBoundRuntime:
           workspaceManagementHandle.publishStandbyBoundRuntime,
         registerPendingDirectBind: deps.registerPendingDirectBind,
+        onPrimaryWorkspaceBound: (primaryRuntime) => {
+          if (isClosing()) return;
+          const startKeepalive = app.locals[
+            'startScheduledTaskKeepaliveForWorkspace'
+          ] as
+            | ((runtime: WorkspaceRuntime, initialDelayMs?: number) => void)
+            | undefined;
+          startKeepalive?.(
+            primaryRuntime,
+            deps.worktreeRetentionInitialDelayMs,
+          );
+        },
       });
       mountedStandbyBindState = standbyBindState;
       standbyBindStateRef.current = standbyBindState;
