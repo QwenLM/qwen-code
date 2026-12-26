@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
@@ -3242,6 +3243,11 @@ export const ZH: Messages = {
     `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.deleteUnavailable': '不可删除',
+  'sidebar.deleteSkipped': '将跳过',
+  'sidebar.deleteNotDirect': '不直接删除',
+  'sidebar.deleteCascadeNote':
+    '本组中的子会话若在确认时处于空闲状态，仍可能随父会话一同删除。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
@@ -4857,6 +4863,7 @@ export const ZH: Messages = {
   'message.moreActions': '更多操作',
   ...MESSAGE_DELETION_MESSAGES_ZH,
   ...TURN_BOOKMARKS_MESSAGES_ZH,
+  ...REPLY_QUOTE_MESSAGES_ZH,
   'userMessage.editSubmit': '发送',
   'userMessage.editSending': '发送中…',
   'userMessage.editBusy': '请先等待当前轮次结束再编辑。',

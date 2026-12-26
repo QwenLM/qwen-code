@@ -20,7 +20,15 @@ import { sessionCommandId } from '@qwen-code/qwen-code-core/managed-runtime/mana
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { HarnessCommandWaitRun } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-checkpoint.js';
 import { ManagedSessionConflictError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-authority.js';
-import { ManagedSessionAppendUnsettledError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import {
+  ManagedSessionStoreHttpError,
+  ManagedSessionStoreTransportError,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import {
+  ManagedSessionAppendUnsettledError,
+  ManagedSessionJournalFencedError,
+  ManagedSessionWritesStoppedError,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
@@ -780,6 +788,79 @@ it.each(['bob', '*'] as const)(
       expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
       expect((failure as Error).cause).toBe(conflict);
       const record = commands.command(commandIdOf('call-conflict-msg'));
+      expect(record?.kind).toBe('member_message');
+      expect(
+        (await session.sink.project())
+          .slice(recordsBefore)
+          .map((entry) => entry.type),
+      ).toEqual(['assistant']);
+      const checkpoint = await runnableCheckpoint();
+      expect(checkpoint.continuation.phase).toBe('await_command');
+    } finally {
+      run.mockRestore();
+    }
+  },
+);
+
+const MEMBER_MESSAGE_STORE_FAULTS = [
+  [
+    'store-http',
+    () =>
+      new ManagedSessionStoreHttpError(
+        503,
+        'store_unavailable',
+        'store unavailable',
+      ),
+  ],
+  [
+    'store-transport',
+    () => new ManagedSessionStoreTransportError('store unreachable'),
+  ],
+  [
+    'writes-stopped',
+    () =>
+      new ManagedSessionWritesStoppedError(new Error('earlier append failed')),
+  ],
+  [
+    'journal-fenced',
+    () =>
+      new ManagedSessionJournalFencedError('writer fenced by another owner'),
+  ],
+] as const;
+
+it.each(
+  MEMBER_MESSAGE_STORE_FAULTS.flatMap(([label, createFault]) =>
+    (['bob', '*'] as const).map((to) => [label, to, createFault] as const),
+  ),
+)(
+  'propagates %s fault on member send_message (%s) instead of answering the tool call',
+  async (label, to, createFault) => {
+    await seedFirstInput(
+      teamMemberPreamble({ name: 'alice', teamName: 'review' }) +
+        'sync with teammates',
+    );
+    const turn = createTurn();
+    const recordsBefore = (await session.sink.project()).length;
+    const fault = createFault();
+    const callId = `call-${label}-msg`;
+    const realRun = commands.runCommand.bind(commands);
+    const run = vi
+      .spyOn(commands, 'runCommand')
+      .mockImplementationOnce(async (params) => {
+        await realRun(params);
+        throw fault;
+      });
+    try {
+      const running = execute(turn, [
+        call({ to, message: 'sync at noon' }, callId, 'send_message'),
+      ]);
+      const failure = await running.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(failure).toBeInstanceOf(HostedToolRecoveryRequiredError);
+      expect((failure as Error).cause).toBe(fault);
+      const record = commands.command(commandIdOf(callId));
       expect(record?.kind).toBe('member_message');
       expect(
         (await session.sink.project())

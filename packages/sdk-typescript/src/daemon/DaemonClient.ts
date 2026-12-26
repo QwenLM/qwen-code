@@ -28,6 +28,7 @@ import {
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { WorkspacePrViewedNodeIdStore } from './workspace-pr-viewed-node-id.js';
 import { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
@@ -35,6 +36,7 @@ import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
 import {
   requestWorkspaceGitHubPrFileViewed,
+  resolveWorkspacePrFileViewedRepo,
   type DaemonWorkspacePrFileViewedOptions,
   type DaemonWorkspacePrFileViewedRequest,
   type DaemonWorkspacePrFileViewedResult,
@@ -9261,6 +9263,8 @@ export class DaemonClient {
 }
 
 export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
+  private readonly prViewedNodeIds = new WorkspacePrViewedNodeIdStore();
+
   async restoreWorktreeSession(
     sessionId: string,
     req: RestoreWorktreeSessionRequest = {},
@@ -10285,7 +10289,11 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       this.workspaceSelector,
       qs ? `/github/prs?${qs}` : '/github/prs',
       'GET /workspaces/:workspace/github/prs',
-      { mode: 'rest', ...(query?.signal ? { signal: query.signal } : {}) },
+      {
+        mode: 'rest',
+        conditionalGet: true,
+        ...(query?.signal ? { signal: query.signal } : {}),
+      },
     );
   }
 
@@ -10307,11 +10315,12 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     );
   }
 
-  workspaceGitHubPullRequestFiles(
+  async workspaceGitHubPullRequestFiles(
     number: number,
     cwd?: string,
     sessionId?: string,
     repo?: string,
+    refresh?: boolean,
   ): Promise<DaemonGitHubPullRequestFiles> {
     const params = new URLSearchParams();
     if (cwd != null) params.set('cwd', cwd);
@@ -10319,26 +10328,45 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     // An empty repo means "not supplied" (resolve locally); omit it so the
     // route never sees a supplied-but-empty value it must reject.
     if (repo != null && repo !== '') params.set('repo', repo);
+    if (refresh) params.set('refresh', '1');
     const query = params.toString();
     const suffix = `/github/prs/${number}/files${query ? `?${query}` : ''}`;
-    return this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
-      this.workspaceSelector,
-      suffix,
-      'GET /workspaces/:workspace/github/prs/:number/files',
-      { mode: 'rest' },
-    );
+    const files =
+      await this.client.workspaceJsonRequest<DaemonGitHubPullRequestFiles>(
+        this.workspaceSelector,
+        suffix,
+        'GET /workspaces/:workspace/github/prs/:number/files',
+        { mode: 'rest', conditionalGet: true },
+      );
+    this.prViewedNodeIds.recordFilesRead(number, cwd, sessionId, repo, files);
+    return files;
   }
 
-  workspaceGitHubSetPullRequestFileViewed(
+  async workspaceGitHubSetPullRequestFileViewed(
     number: number,
     request: DaemonWorkspacePrFileViewedRequest,
     options?: DaemonWorkspacePrFileViewedOptions,
   ): Promise<DaemonWorkspacePrFileViewedResult> {
+    const repo = resolveWorkspacePrFileViewedRepo(request, options);
+    const expectedPrNodeId =
+      request.expectedPrNodeId ??
+      this.prViewedNodeIds.expectedPrNodeId(number, repo);
+    if (
+      request.expectedPrNodeId === undefined &&
+      repo === undefined &&
+      this.prViewedNodeIds.hasConflict(number)
+    ) {
+      throw new Error(
+        'Multiple pull request targets were read for this workspace; pass `repo` or `expectedPrNodeId` to choose one.',
+      );
+    }
     return requestWorkspaceGitHubPrFileViewed(
       this.client,
       this.workspaceSelector,
       number,
-      request,
+      expectedPrNodeId !== undefined
+        ? { ...request, expectedPrNodeId }
+        : request,
       options,
     );
   }

@@ -4,6 +4,7 @@ import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_EN } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
@@ -3396,6 +3397,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       : `${v?.count ?? 0} selected sessions and their conversation history will be permanently deleted. This cannot be undone.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'Includes the current conversation, which will be closed after deletion.',
+  'sidebar.deleteUnavailable': 'Cannot delete',
+  'sidebar.deleteSkipped': 'Skipped',
+  'sidebar.deleteNotDirect': 'Not selected for direct deletion',
+  'sidebar.deleteCascadeNote':
+    'Sub-sessions in this group may still be deleted with their parent if idle at confirmation.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '1 selected session is running or cannot be deleted and will be skipped.'
@@ -5154,6 +5160,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
   ...TURN_BOOKMARKS_MESSAGES_EN,
+  ...REPLY_QUOTE_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',
