@@ -303,7 +303,7 @@ for (const language of ['ru', 'ar']) {
   });
 }
 
-test('composer usage reading stays hidden and silent when stats fail @smoke', async ({
+test('composer usage reading stays hidden and silent when stats fail', async ({
   page,
 }, testInfo) => {
   await page.clock.install({ time: new Date('2026-11-10T00:00:00Z') });
@@ -339,7 +339,7 @@ test('composer usage reading stays hidden and silent when stats fail @smoke', as
   expect(await page.getByText(/Load stats failed/).count()).toBe(0);
 });
 
-test('composer usage follows background work and refreshes when it settles @smoke', async ({
+test('composer usage follows background work and refreshes when it settles', async ({
   page,
 }, testInfo) => {
   await page.clock.install({ time: new Date('2026-11-10T00:00:00Z') });
@@ -442,7 +442,7 @@ test('composer usage follows background work and refreshes when it settles @smok
   expect(reads).toBe(settledReads);
 });
 
-test('composer usage waits for a historical session to finish loading @smoke', async ({
+test('composer usage waits for a historical session to finish loading', async ({
   page,
 }, testInfo) => {
   await page.clock.install({ time: new Date('2026-11-10T00:00:00Z') });

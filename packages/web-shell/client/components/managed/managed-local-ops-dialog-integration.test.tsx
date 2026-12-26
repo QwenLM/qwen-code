@@ -421,7 +421,13 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
             headers: { 'content-type': 'application/json' },
           });
         if (url.endsWith('/managed/local/ops/status')) {
-          return json(makeDegradedOps());
+          return json({
+            ...makeDegradedOps(),
+            workerGateway: {
+              enabled: true,
+              publicUrl: 'http://127.0.0.1:8780',
+            },
+          });
         }
         if (url.endsWith('/v1/personal-workers/nodes')) {
           proxyCalls.push({
@@ -542,14 +548,15 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
       document.querySelector('[data-testid="worker-pairing-dialog"]') ??
       container.querySelector('[data-testid="worker-pairing-dialog"]');
     expect(dialog).not.toBeNull();
-    const enrollTab = Array.from(
-      dialog!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).find((tab) => tab.textContent?.trim() === 'Enrollment token')!;
+    const rootInput = dialog!.querySelector<HTMLInputElement>(
+      '#worker-enrollment-root',
+    )!;
     await act(async () => {
-      enrollTab.dispatchEvent(
-        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
-      );
-      enrollTab.click();
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(rootInput, '/srv/ops');
+      rootInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await vi.waitFor(() => {
       expect(
@@ -568,7 +575,7 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker connect --server http://localhost:4170 --token proxy-token-123 --root <path> --start',
+      'qwen worker connect --server http://127.0.0.1:8780 --token proxy-token-123 --root /srv/ops --start',
     );
   });
 

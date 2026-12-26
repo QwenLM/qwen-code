@@ -340,7 +340,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'Managed Runtime startup selects its deployment-owned MCP and Hook manifests and the delegated cgroup root for process isolation from the process environment; definitions are then scoped by tenant and workspace. Extension preflight and Shell children copy only the target Runtime environment allowlist through managedExtensionEnvironment, with settings from the selected extension.',
       accesses: {
         whole: 1,
-        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 1,
+        'key:QWEN_MANAGED_HOOK_CGROUP_ROOT': 2,
         'key:QWEN_MANAGED_HOOK_CONFIG': 1,
         'key:QWEN_MANAGED_MCP_CONFIG': 1,
       },
@@ -476,6 +476,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/managed-workspace-github.ts',
+    {
+      reason:
+        'The shared Workspace GitHub worker defaults its env argument to process.env so local_gh mode passes the daemon ambient environment through to gh; token mode instead builds an isolated env from a safe passthrough subset and never reads the whole environment for the token path.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/session-agents/adapters/claude-cli.ts',
     {
       reason:
@@ -529,6 +537,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/__tests__/hosted-workspace-tool-turn-fixture.ts',
+    {
+      reason:
+        'The fixture sizes its approval wait budget from the runner name, as the *.test.ts monolith it was extracted from did; unlike that file, this one is inside the scanned roots.',
+      accesses: { 'key:RUNNER_NAME': 1 },
+    },
+  ],
+  [
     'packages/serve/src/__tests__/managed-runtime-session-worker-fixture.ts',
     {
       reason:
@@ -554,6 +570,22 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_RUNTIME_DIR': 2,
         'computed:key': 2,
       },
+    },
+  ],
+  [
+    'packages/serve/src/server/__tests__/worktree-retention-fixture.ts',
+    {
+      reason:
+        'The fixture drives real git with a cleared environment that inherits only PATH, as the *.test.ts case it was extracted from did; unlike that file, this one is inside the scanned roots.',
+      accesses: { 'key:PATH': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/server/__tests__/worktree-retention-mocks.ts',
+    {
+      reason:
+        'The mock clones a bare object store with real git under a cleared environment that inherits only PATH; unlike the *.test.ts case it was extracted from, this file is inside the scanned roots.',
+      accesses: { 'key:PATH': 1 },
     },
   ],
   [
@@ -611,7 +643,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
         'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
-        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload.',
+        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload. ' +
+        'One more whole-object read hands the loaded daemon environment to snapshotGeneratedUiModelEnv, which copies it ' +
+        'minus workspace-sourced keys so a project .env cannot redirect the usage model endpoint or inject credentials.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -629,7 +663,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
-        whole: 8,
+        whole: 9,
       },
     },
   ],
@@ -838,8 +872,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/serve/src/daemon-identity.ts',
     {
       reason:
-        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
-      accesses: { whole: 1 },
+        'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; consumeExecveProcessStartedAt also defaults to process.env to read and delete the one-shot execve process start marker once at boot. No workspace overlay applies to process-identity helpers.',
+      accesses: { whole: 2 },
     },
   ],
   // The serve package; most of these modules moved here from the CLI.

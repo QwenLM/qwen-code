@@ -37,6 +37,7 @@ import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_ZH } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
@@ -61,6 +62,7 @@ import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_ZH } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_ZH } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_ZH } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_ZH } from './components/new-session-policy-messages.js';
@@ -2084,7 +2086,7 @@ export const ZH: Messages = {
   'daemon.usage.loading': '加载用量中…',
   'daemon.usage.failed': '加载用量失败',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': '今日',
   'daemon.usage.rangeWordWeek': '7 天',
   'daemon.usage.rangeWordMonth': '30 天',
@@ -4833,6 +4835,9 @@ export const ZH: Messages = {
   'sources.attachmentsLoadFailed': (v) =>
     `上传文件加载失败：${v?.error ?? '未知错误'}`,
   'sources.openOriginal': '打开原链接',
+  'sources.openSession': '打开会话',
+  'sources.displayOnly': '仅展示',
+  'sources.details': '来源详情',
   'sources.unavailable': '此引用在当前工作区中不可用。',
   'environment.attachments': '附件',
   'environment.artifacts': '产物',
@@ -4910,6 +4915,7 @@ export const ZH: Messages = {
   'tasks.failed': '失败',
   'tasks.cancelled': '已停止',
   'tasks.paused': '已暂停',
+  'tasks.starting': '启动中',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
   'tasks.kind.mcpEvents': 'MCP 事件',
@@ -5186,6 +5192,12 @@ export const ZH: Messages = {
   'sessionsOverview.empty': '发送消息开始会话，在这里查看会话状态。',
   'changeOverview.emptyUncommitted':
     '修改工作区文件后，刷新即可查看未提交的变更。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': '本轮',
+        'changes.unifiedDescription': '查看本轮差异、未提交变更与 PR。',
+      }),
   'sessionsOverview.loadFailed': '加载会话失败',
   'sessionsOverview.loading': '正在加载会话…',
   'sessionsOverview.noData': '没有匹配的会话',
@@ -5938,6 +5950,7 @@ export const ZH: Messages = {
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
+  ...WORKING_FOLD_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
@@ -5962,6 +5975,7 @@ export const ZH: Messages = {
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,
   ...MONITOR_MESSAGES_ZH,
   ...WORKTREE_LOCK_MESSAGES_ZH,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_ZH,
   ...LIVE_COMMAND_MESSAGES['zh-CN'],
   ...TASK_OBSERVABILITY_MESSAGES_ZH,
   ...NEW_SESSION_POLICY_MESSAGES_ZH,

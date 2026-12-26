@@ -32,6 +32,7 @@ import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-li
 import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
+import { WORKING_FOLD_MESSAGES_EN } from './components/sidebar/working-fold-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
@@ -55,6 +56,7 @@ import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_EN } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-messages.js';
@@ -2088,7 +2090,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.usage.loading': 'Loading usage…',
   'daemon.usage.failed': 'Failed to load usage',
   'daemon.usage.cellTokens': (v) =>
-    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache ?? 0}%`,
+    `${v?.date ?? ''} · Tokens: ${v?.tokens ?? '0'} · Cache: ${v?.cache == null ? '—' : `${v.cache}%`}`,
   'daemon.usage.rangeWordToday': 'Today',
   'daemon.usage.rangeWordWeek': '7 days',
   'daemon.usage.rangeWordMonth': '30 days',
@@ -5126,6 +5128,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sources.attachmentsLoadFailed': (v) =>
     `Failed to load uploaded files: ${v?.error ?? 'Unknown error'}`,
   'sources.openOriginal': 'Open original',
+  'sources.openSession': 'Open session',
+  'sources.displayOnly': 'Display only',
+  'sources.details': 'Source details',
   'sources.unavailable':
     'This reference is no longer available in this workspace.',
   'environment.attachments': 'Attachments',
@@ -5223,6 +5228,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.failed': 'Failed',
   'tasks.cancelled': 'Stopped',
   'tasks.paused': 'Paused',
+  'tasks.starting': 'Starting',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
   'tasks.kind.mcpEvents': 'MCP events',
@@ -5496,6 +5502,13 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Send a message to start a session and track its status here.',
   'changeOverview.emptyUncommitted':
     'After editing a workspace file, refresh to see uncommitted changes.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'changes.scopeTurn': 'Turn',
+        'changes.unifiedDescription':
+          'View turn diffs, uncommitted changes, and PRs.',
+      }),
   'sessionsOverview.loadFailed': 'Failed to load sessions',
   'sessionsOverview.loading': 'Loading sessions…',
   'sessionsOverview.noData': 'No matching sessions',
@@ -6288,6 +6301,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     ? {}
     : REMOTE_ACCESS_APPROVAL_MESSAGES_EN),
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
+  ...WORKING_FOLD_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
@@ -6312,6 +6326,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...NEW_SESSION_POLICY_MESSAGES_EN,

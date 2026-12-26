@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -27,6 +28,9 @@ export const DEFAULT_WORKER_GATEWAY_POLL_INTERVAL_MS = 150;
 export const DEFAULT_WORKER_GATEWAY_STOP_GRACE_MS = 5_000;
 export const MAX_WORKER_GATEWAY_HEALTH_BODY_BYTES = 64 * 1024;
 const MAX_DIAGNOSTIC_TAIL_CHARS = 4_000;
+// Keep in sync with REPLY_ENVELOPE_OVERHEAD_BYTES (64 KiB) and the ws
+// signed 32-bit maxPayload ceiling in packages/worker-gateway/src/gateway-server.ts.
+const MAX_MANAGED_WORKER_GATEWAY_PAYLOAD_BYTES = 2 ** 31 - 1 - 65_536;
 
 export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
   enabled: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY',
@@ -44,9 +48,21 @@ export const MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS = Object.freeze({
   proxyHost: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_HOST',
   proxyPort: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT',
   dbPath: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_DB_PATH',
+  allowAnonymousDevicePairing:
+    'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ALLOW_ANONYMOUS_PAIRING',
+  minProtocolVersion: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_PROTOCOL_VERSION',
+  minClientVersion: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MIN_CLIENT_VERSION',
+  maxPayloadBytes: 'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MAX_PAYLOAD_BYTES',
 } as const);
 
-export interface ManagedLocalWorkerGatewayInput {
+interface GatewaySpawnOptions {
+  readonly allowAnonymousDevicePairing?: boolean;
+  readonly minProtocolVersion?: number;
+  readonly minClientVersion?: string;
+  readonly maxPayloadBytes?: number;
+}
+
+export interface ManagedLocalWorkerGatewayInput extends GatewaySpawnOptions {
   readonly enabled?: boolean;
   readonly url?: string;
   readonly providerUrl?: string;
@@ -83,11 +99,14 @@ export interface ManagedLocalWorkerGatewayExternalConfig {
   readonly providerUrl?: string;
   readonly proxyOrigin?: string;
   readonly providerToken?: string;
+  readonly managementToken?: string;
+  readonly managementTokenExplicit?: boolean;
   readonly providerId: string;
   readonly healthPath: string;
 }
 
-export interface ManagedLocalWorkerGatewaySpawnConfig {
+export interface ManagedLocalWorkerGatewaySpawnConfig
+  extends GatewaySpawnOptions {
   readonly mode: 'spawn';
   readonly enabled: true;
   readonly command: string;
@@ -103,6 +122,7 @@ export interface ManagedLocalWorkerGatewaySpawnConfig {
   readonly proxyOrigin: string;
   readonly providerToken: string;
   readonly managementToken?: string;
+  readonly managementTokenExplicit?: boolean;
   readonly providerId: string;
   readonly dbPath: string;
   readonly healthPath: string;
@@ -191,6 +211,26 @@ function parseBooleanFlag(
   throw new Error(
     `Invalid boolean value "${raw}" for ${envKey}: expected true/false or 1/0.`,
   );
+}
+
+function optionalPositiveInteger(
+  explicit: number | undefined,
+  env: NodeJS.ProcessEnv,
+  key: string,
+  maxValue: number = Number.MAX_SAFE_INTEGER,
+): number | undefined {
+  const raw = explicit ?? readTrimmed(env[key]);
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (
+    !/^\d+$/.test(String(raw)) ||
+    !Number.isSafeInteger(value) ||
+    value <= 0 ||
+    value > maxValue
+  ) {
+    throw new Error(`Invalid positive integer for ${key}: "${raw}".`);
+  }
+  return value;
 }
 
 function parsePort(
@@ -719,6 +759,9 @@ export function resolveManagedLocalWorkerGatewayConfig(
     readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerId]) ??
     'worker-gateway';
   const healthPath = normalizeHealthPath(input.healthPath);
+  const managementToken =
+    readTrimmed(input.managementToken) ??
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken]);
 
   if (resolvedUrl !== undefined) {
     const publicUrl = validateManagedLocalWorkerGatewayUrl(
@@ -738,6 +781,12 @@ export function resolveManagedLocalWorkerGatewayConfig(
       mode: 'external',
       enabled: true,
       publicUrl,
+      ...(managementToken &&
+      (publicUrl.startsWith('https://') ||
+        isLoopbackGatewayHost(new URL(publicUrl).hostname))
+        ? { managementToken }
+        : {}),
+      managementTokenExplicit: Boolean(managementToken),
       ...(rawProviderUrl
         ? {
             providerUrl: validateManagedLocalWorkerGatewayUrl(
@@ -878,18 +927,51 @@ export function resolveManagedLocalWorkerGatewayConfig(
       readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.providerToken]) ??
       `wg_prov_${randomBytes(24).toString('hex')}`,
   );
-  const managementToken =
-    readTrimmed(input.managementToken) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken]);
   if (!isLoopbackGatewayHost(publicHost) && !managementToken) {
     throw new Error(
       `Worker gateway managementToken (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken}) is required when publicHost "${publicHost}" is not a loopback address.`,
     );
   }
 
+  const keys = MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS;
+  const minClientVersion =
+    readTrimmed(input.minClientVersion) ??
+    readTrimmed(env[keys.minClientVersion]);
+  if (minClientVersion) {
+    const core = /^v?(\d+\.\d+(?:\.\d+)?)(?:-[\w.-]+)?(?:\+[\w.-]+)?$/i.exec(
+      minClientVersion,
+    )?.[1];
+    if (
+      !core ||
+      !core.split('.').every((part) => Number.isSafeInteger(Number(part)))
+    ) {
+      throw new Error(
+        `Invalid client version for ${keys.minClientVersion}: "${minClientVersion}".`,
+      );
+    }
+  }
+
   return {
     mode: 'spawn',
     enabled: true,
+    allowAnonymousDevicePairing:
+      input.allowAnonymousDevicePairing ??
+      parseBooleanFlag(
+        env[keys.allowAnonymousDevicePairing],
+        keys.allowAnonymousDevicePairing,
+      ),
+    minProtocolVersion: optionalPositiveInteger(
+      input.minProtocolVersion,
+      env,
+      keys.minProtocolVersion,
+    ),
+    minClientVersion,
+    maxPayloadBytes: optionalPositiveInteger(
+      input.maxPayloadBytes,
+      env,
+      keys.maxPayloadBytes,
+      MAX_MANAGED_WORKER_GATEWAY_PAYLOAD_BYTES,
+    ),
     command,
     args,
     publicHost,
@@ -903,6 +985,7 @@ export function resolveManagedLocalWorkerGatewayConfig(
     proxyOrigin,
     providerToken,
     ...(managementToken ? { managementToken } : {}),
+    managementTokenExplicit: Boolean(managementToken),
     providerId,
     dbPath,
     healthPath,
@@ -916,6 +999,26 @@ export function resolveManagedLocalWorkerGatewayConfig(
       ? { javaOperatorHeader: readTrimmed(input.javaOperatorHeader) }
       : {}),
   };
+}
+
+export function isManagedWorkerGatewayEntry(
+  config: ManagedLocalWorkerGatewaySpawnConfig,
+): boolean {
+  // ENTRY can point to any script. Anchor trust to this installation, never cwd.
+  const dir = resolveBundleDir(import.meta.url);
+  const packages =
+    path.basename(path.dirname(dir)) === 'serve' &&
+    path.basename(path.dirname(path.dirname(dir))) === 'packages'
+      ? path.resolve(dir, '../..')
+      : path.resolve(dir, '../packages');
+  const entry = path.join(packages, 'worker-gateway', 'dist', 'cli.js');
+  return (
+    config.command === process.execPath &&
+    config.args.length === 1 &&
+    path.resolve(config.args[0]) === entry &&
+    realpathSync(entry) === entry &&
+    isLoopbackGatewayHost(new URL(config.publicUrl).hostname)
+  );
 }
 
 export function assertWorkerGatewaySpawnPortsAvailable(
@@ -961,6 +1064,26 @@ export function buildManagedLocalWorkerGatewaySpawnEnv(
     WORKER_GATEWAY_PROXY_HOST: config.proxyHost,
     WORKER_GATEWAY_PROXY_PORT: String(config.proxyPort),
     WORKER_GATEWAY_PROXY_PUBLIC_ORIGIN: config.proxyOrigin,
+    ...(config.allowAnonymousDevicePairing !== undefined
+      ? {
+          WORKER_GATEWAY_ALLOW_ANONYMOUS_PAIRING: String(
+            config.allowAnonymousDevicePairing,
+          ),
+        }
+      : {}),
+    ...(config.minProtocolVersion !== undefined
+      ? {
+          WORKER_GATEWAY_MIN_PROTOCOL_VERSION: String(
+            config.minProtocolVersion,
+          ),
+        }
+      : {}),
+    ...(config.minClientVersion
+      ? { WORKER_GATEWAY_MIN_CLIENT_VERSION: config.minClientVersion }
+      : {}),
+    ...(config.maxPayloadBytes !== undefined
+      ? { WORKER_GATEWAY_MAX_PAYLOAD_BYTES: String(config.maxPayloadBytes) }
+      : {}),
     ...(config.managementToken
       ? { WORKER_GATEWAY_MANAGEMENT_TOKEN: config.managementToken }
       : {}),

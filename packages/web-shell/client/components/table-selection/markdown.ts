@@ -12,7 +12,73 @@ import type {
 } from '../messages/EnhancedMarkdownTable';
 import { excelColumnLabel } from '../artifacts/excel-preview-types';
 import type { SelectionRange } from '../messages/table-value-format';
-import type { TableSelection } from './selection';
+import { isChartEligible, type TableSelection } from './selection';
+
+const contentRevisions = new WeakMap<EnhancedTableData, string>();
+const rowIndexes = new WeakMap<
+  EnhancedTableData,
+  Map<EnhancedTableRow, number>
+>();
+const visibleRevisions = new WeakMap<
+  EnhancedTableData,
+  WeakMap<EnhancedTableRow[], string>
+>();
+
+function visibleRevision(
+  table: EnhancedTableData,
+  rows: EnhancedTableRow[],
+): string {
+  let cache = visibleRevisions.get(table);
+  if (!cache) {
+    cache = new WeakMap();
+    visibleRevisions.set(table, cache);
+  }
+  const cached = cache.get(rows);
+  if (cached !== undefined) return cached;
+  let indexes = rowIndexes.get(table);
+  if (!indexes) {
+    indexes = new Map(table.rows.map((row, index) => [row, index]));
+    rowIndexes.set(table, indexes);
+  }
+  const signature = `${rows.length}:${rows.map((row) => indexes!.get(row) ?? -1).join(',')}`;
+  cache.set(rows, signature);
+  return signature;
+}
+
+function contentRevision(table: EnhancedTableData): string {
+  const cached = contentRevisions.get(table);
+  if (cached) return cached;
+  let first = 2166136261;
+  let second = 374761393;
+  const mix = (text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      first = Math.imul(first ^ code, 16777619);
+      second = Math.imul(second ^ code, 2246822519);
+    }
+  };
+  const mixText = (text: string) => {
+    mix(String(text.length));
+    mix(':');
+    mix(text);
+  };
+  for (const header of table.headers) {
+    mixText(header.text);
+    mix('\0');
+  }
+  table.rows.forEach((row, index) => {
+    mixText(String(index));
+    mix('\0');
+    for (const cell of row.cells) {
+      mixText(cell.text);
+      mix('\0');
+    }
+    mix('\0');
+  });
+  const revision = `${table.columnCount}:${table.rows.length}:${first >>> 0}:${second >>> 0}`;
+  contentRevisions.set(table, revision);
+  return revision;
+}
 
 export function markdownSelection(
   table: EnhancedTableData,
@@ -29,9 +95,12 @@ export function markdownSelection(
   )
     return undefined;
   const start = bounds?.minRow ?? 0;
+  const filtered = !bounds;
+  const rowCount = bounds ? bounds.maxRow - start + 1 : rows.length;
+  const chartEligible = isChartEligible({ rowCount, columns, filtered });
   return {
     source: 'Markdown',
-    filtered: !bounds,
+    filtered,
     search: search.trim() || undefined,
     filters: Object.entries(filters).map(([index, f]) => {
       const rules = [
@@ -45,8 +114,11 @@ export function markdownSelection(
     sort: sort
       ? `${excelColumnLabel(sort.columnIndex)} ${sort.direction}`
       : undefined,
-    rowCount: bounds ? bounds.maxRow - start + 1 : rows.length,
+    rowCount,
     columns,
+    dataRevision: chartEligible
+      ? `${contentRevision(table)}:${visibleRevision(table, rows)}:${bounds?.minRow ?? ''}:${bounds?.maxRow ?? ''}`
+      : undefined,
     heading: (col) => table.headers[col]?.text ?? '',
     sourceRow: (i) => table.rows.indexOf(rows[start + i]!) + 1,
     value: (i, col) => rows[start + i]!.cells[col]?.text ?? '',
