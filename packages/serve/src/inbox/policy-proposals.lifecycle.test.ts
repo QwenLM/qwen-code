@@ -999,6 +999,43 @@ describe('Proposal lifecycle: snooze, CAS decide, concurrent-safe rollback, scop
     });
     expect((await multi.service.mine()).created).toHaveLength(0);
   });
+  it.each(['distinct', 'same', 'mixed', 'accepted', 'policy'])(
+    'learns developer redirects only from independent consistent feedback: %s',
+    async (scenario) => {
+      const h =
+        scenario === 'policy' ? harnessWith([makePolicy()]) : createHarness();
+      const redirect = {
+        ...rejectCi,
+        policyIds: scenario === 'policy' ? ['p-ci'] : [],
+        humanAction: 'redirect' as const,
+        selectedTargetKind: 'existing_developer' as const,
+        summary: 'private details',
+      };
+      h.addEpisodes(1, { ...redirect, caseId: 'first' });
+      h.addEpisodes(
+        1,
+        {
+          ...(scenario === 'mixed' ? rejectCi : redirect),
+          caseId: scenario === 'same' ? 'first' : 'second',
+        },
+        2000,
+      );
+      if (scenario === 'accepted')
+        h.addEpisodes(
+          1,
+          { ...rejectCi, humanAction: 'accept', outcome: 'completed' },
+          3000,
+        );
+      const [proposal] = (await h.service.mine()).created;
+      expect(proposal.kind).toBe('experience_candidate');
+      const guidance = proposal.draftExperience!.guidance;
+      expect(guidance.includes('existing developer sessions')).toBe(
+        scenario === 'distinct' || scenario === 'policy',
+      );
+      expect(guidance).not.toContain('private details');
+      expect(h.experienceStore.list()).toEqual([]);
+    },
+  );
   it('keeps adopted experience idempotent and reevaluates after new or deleted evidence', async () => {
     const h = createHarness();
     h.addEpisodes(2, { ...rejectCi, policyIds: [] });
