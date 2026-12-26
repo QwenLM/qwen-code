@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { ManagedModelPreferences } from './ManagedModelPreferences';
+import { ManagedSettingsDraftContext } from './managed-settings-draft';
 
 const models = [
   { modelId: 'a', label: 'Alpha', reasoningEfforts: ['high', 'low'] },
@@ -18,7 +19,11 @@ afterEach(() => {
   container.remove();
 });
 
-async function mount(fetch: typeof globalThis.fetch, query = '') {
+async function mount(
+  fetch: typeof globalThis.fetch,
+  query = '',
+  guardNavigation: (action: () => void) => void = (action) => action(),
+) {
   const provider = createJavaManagedAgentProvider({
     baseUrl: 'https://example.test',
     productScope: 'actor-a',
@@ -30,7 +35,11 @@ async function mount(fetch: typeof globalThis.fetch, query = '') {
   await act(async () =>
     root.render(
       <I18nProvider language="en">
-        <ManagedModelPreferences provider={provider} query={query} />
+        <ManagedSettingsDraftContext.Provider
+          value={{ dirty: false, setDirty: () => undefined, guardNavigation }}
+        >
+          <ManagedModelPreferences provider={provider} query={query} />
+        </ManagedSettingsDraftContext.Provider>
       </I18nProvider>,
     ),
   );
@@ -65,6 +74,40 @@ it.each(['serve.newSessionModel', 'serve.newSessionEffort'])(
     expect(container.textContent).toContain('Alpha');
   },
 );
+
+it('guards switching scope while a managed default draft is unsaved', async () => {
+  const guardNavigation = vi.fn<(action: () => void) => void>();
+  const bodies: Array<Record<string, unknown>> = [];
+  await mount(
+    async (url, init) => {
+      if (String(url).endsWith('/workspaces/query'))
+        return Response.json({
+          capabilities: { workspaceBinding: true },
+          data: [
+            {
+              workspaceId: 'w',
+              displayName: 'Project',
+              canCreateSession: true,
+            },
+          ],
+        });
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      bodies.push(body);
+      return Response.json({ models, user });
+    },
+    '',
+    guardNavigation,
+  );
+  await choose(1, 'Beta');
+  await choose(0, 'Workspace · Project');
+  expect(guardNavigation).toHaveBeenCalledTimes(1);
+  expect(bodies).toEqual([{}]);
+  expect(
+    container.querySelector('[aria-label="New session model"]')?.textContent,
+  ).toContain('Beta');
+  await act(async () => guardNavigation.mock.calls[0][0]());
+  expect(bodies).toEqual([{}, { workspaceId: 'w' }]);
+});
 
 it('ignores a late workspace response after switching back to personal settings', async () => {
   const pending = Promise.withResolvers<Response>();

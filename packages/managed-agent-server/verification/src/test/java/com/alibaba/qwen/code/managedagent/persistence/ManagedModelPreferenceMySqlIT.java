@@ -27,6 +27,9 @@ class ManagedModelPreferenceMySqlIT {
             assertThat(reader.read("tenant", "actor", "ws"))
                     .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "high"))
                     .containsEntry("workspace", Map.of("modelId", "b"));
+            assertThat(reader.read("tenant", "actor", null))
+                    .containsOnlyKeys("user")
+                    .containsEntry("user", Map.of("modelId", "a", "reasoningEffort", "high"));
             assertThat(reader.read("tenant", "Actor", "ws")).isEmpty();
             assertThat(reader.read("Tenant", "actor", "ws")).isEmpty();
             assertThat(reader.read("tenant", "other", "ws"))
@@ -40,6 +43,7 @@ class ManagedModelPreferenceMySqlIT {
             writer.update("tenant", "actor", null, null, null);
             writer.update("tenant", "actor", "ws", null, null);
             assertThat(reader.read("tenant", "actor", "ws")).isEmpty();
+            assertThat(reader.read("tenant", "actor", null)).isEmpty();
             assertThat(reader.read("tenant", "other", "ws"))
                     .containsEntry("user", Map.of("modelId", "c"))
                     .containsEntry("workspace", Map.of("modelId", "d"));

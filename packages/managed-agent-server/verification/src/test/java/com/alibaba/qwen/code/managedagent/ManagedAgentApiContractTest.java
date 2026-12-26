@@ -1876,6 +1876,20 @@ class ManagedAgentApiContractTest {
                     "{\"workspaceId\":\"missing\"}");
             exchange(drift, operation, 200, post(path).header(TENANT, workspaceTenant).principal(actor),
                     "{\"workspaceId\":\"ws-default\"}");
+            for (String malformed : List.of(
+                    "[]", "\"text\"", "null", "{\"selection\":null}",
+                    "{\"workspaceId\":null,\"selection\":null}",
+                    "{\"workspaceId\":123}", "{\"workspaceId\":\"../escape\"}",
+                    "{\"workspaceId\":\"" + "a".repeat(129) + "\"}",
+                    "{\"workspaceId\":\"ws-default\",\"extra\":true}",
+                    "{\"selection\":\"bad\"}",
+                    "{\"selection\":{\"modelId\":123}}",
+                    "{\"selection\":{\"modelId\":\"a\",\"unknown\":true}}",
+                    "{\"selection\":{\"modelId\":\"a\",\"reasoningEffort\":123}}")) {
+                exchange(drift, operation, 400,
+                        post(path).header(TENANT, workspaceTenant).principal(actor),
+                        malformed);
+            }
         }
         exchange(drift, "webShellCreateWorkspace", 409,
                 post(WEB_SHELL + "/workspaces/create")

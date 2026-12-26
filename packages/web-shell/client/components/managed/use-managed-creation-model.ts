@@ -203,7 +203,10 @@ export function useManagedCreationModel(
     availableModels: models,
     selectedPreset,
     selectedModel: selectedPreset.key,
-    setSelectedModel: select,
+    setSelectedModel: (key: string) => {
+      if (key === selectedPreset.key && !manualUnresolved) return;
+      select(key);
+    },
     reasoningEffort: inherited?.reasoningEffort,
     loading,
     failed,

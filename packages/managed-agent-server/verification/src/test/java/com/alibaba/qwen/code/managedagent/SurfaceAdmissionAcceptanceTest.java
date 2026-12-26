@@ -452,6 +452,12 @@ public class SurfaceAdmissionAcceptanceTest {
                 expect(entry, READER, 403, "workspace_forbidden");
                 expectAdmitted(entry, OPERATOR);
             }
+            case WORKSPACE_MODEL_PREFERENCES -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 404, "workspace_not_found");
+                expect(entry, READER, 403, "workspace_forbidden");
+                expectAdmitted(entry, OPERATOR);
+            }
             case SESSION_WORKTREE -> {
                 expect(entry, null, 401, "actor_required");
                 if (entry.template().endsWith("/options")) {
@@ -2222,7 +2228,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     """.formatted("a".repeat(64), "b".repeat(64));
             case WORKSPACE_FILES_UPLOAD_QUERY -> "{\"uploadId\":\"11111111-1111-4111-8111-111111111111\"}";
             case WORKSPACE_DIRECTORIES -> "{\"workspaceId\":\"workspace\",\"cwdRelative\":\".\"}";
-            case MODEL_PREFERENCES_QUERY, MODEL_PREFERENCES_UPDATE -> "{}";
+            case MODEL_PREFERENCES_QUERY, MODEL_PREFERENCES_UPDATE ->
+                    "{\"workspaceId\":\"ws\"}";
             case SESSION_OPTIONS -> "{\"agentId\":\"qwen-code\"}";
             case SESSION_APPROVAL, SESSION_MODELS, SESSION_SKILLS, SESSION_MCP,
                     SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,

@@ -42,6 +42,7 @@ import {
   ManagedModelPreferences,
   matchesManagedDefaults,
 } from '../managed/ManagedModelPreferences';
+import { ManagedSettingsDraftContext } from '../managed/managed-settings-draft';
 import { hasAutofixPrSettingsDescriptors } from './autofix-pr-settings-model';
 import { Alert, AlertAction, AlertDescription } from '../ui/alert';
 import { Button } from '../ui/button';
@@ -352,6 +353,21 @@ export function SettingsMessage({
     () => buildCategories(scope),
     [buildCategories, scope],
   );
+  const [managedDraftDirty, setManagedDraftDirty] = useState(false);
+  const [managedDraftSaving, setManagedDraftSaving] = useState(false);
+  const [managedDraftReset, setManagedDraftReset] = useState(0);
+  const discardManagedDraft = useCallback(
+    () => setManagedDraftReset((value) => value + 1),
+    [],
+  );
+  const managedExtraDraft = useMemo(
+    () => ({
+      dirty: managedDraftDirty,
+      saving: managedDraftSaving,
+      discard: discardManagedDraft,
+    }),
+    [discardManagedDraft, managedDraftDirty, managedDraftSaving],
+  );
   const modelDefaults = useSettingsModelDefaults({
     enabled:
       Boolean(modelManagementSectionProps) &&
@@ -365,7 +381,22 @@ export function SettingsMessage({
     isFiltering,
     normalizedQuery,
     modifiedOnly,
+    extraDraft: managedExtraDraft,
   });
+  const managedDraftContext = useMemo(
+    () => ({
+      dirty: managedDraftDirty,
+      setDirty: setManagedDraftDirty,
+      setSaving: setManagedDraftSaving,
+      resetToken: managedDraftReset,
+      guardNavigation: modelDefaults.leaveGuard.guardNavigation,
+    }),
+    [
+      managedDraftDirty,
+      managedDraftReset,
+      modelDefaults.leaveGuard.guardNavigation,
+    ],
+  );
 
   const hasConnectionsCategory = categories.some(
     (category) => category.id === 'Connections',
@@ -746,6 +777,66 @@ export function SettingsMessage({
     activeGroup && isFiltering && showFilterToolbar,
   );
 
+  const managedCardShown = useCallback(
+    (nextSearch: string, nextModifiedOnly: boolean) => {
+      if (!managedProvider?.modelPreferences) return false;
+      const query = nextSearch.trim().toLowerCase();
+      const filtered = Boolean(
+        activeGroup &&
+          (query.length > 0 || nextModifiedOnly) &&
+          showFilterToolbar,
+      );
+      if (!filtered) return showModelManagement;
+      return (
+        !nextModifiedOnly &&
+        Boolean(query) &&
+        categories.some((group) =>
+          group.items.some((item) => item.type === 'model-management'),
+        ) &&
+        matchesManagedDefaults(query, t)
+      );
+    },
+    [
+      activeGroup,
+      categories,
+      managedProvider,
+      showFilterToolbar,
+      showModelManagement,
+      t,
+    ],
+  );
+  const guardManagedCardChange = useCallback(
+    (nextSearch: string, nextModifiedOnly: boolean, apply: () => void) => {
+      if (
+        managedDraftDirty &&
+        !managedCardShown(nextSearch, nextModifiedOnly)
+      ) {
+        guardNavigation(apply);
+      } else {
+        apply();
+      }
+    },
+    [guardNavigation, managedCardShown, managedDraftDirty],
+  );
+  const changeSearchQuery = useCallback(
+    (next: string) =>
+      guardManagedCardChange(next, modifiedOnly, () => setSearchQuery(next)),
+    [guardManagedCardChange, modifiedOnly],
+  );
+  const changeModifiedOnly = useCallback(
+    (next: boolean) =>
+      guardManagedCardChange(searchQuery, next, () => setModifiedOnly(next)),
+    [guardManagedCardChange, searchQuery],
+  );
+  const clearFilters = useCallback(
+    () =>
+      guardManagedCardChange('', false, () => {
+        setSearchQuery('');
+        setModifiedOnly(false);
+      }),
+    [guardManagedCardChange],
+  );
+
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
       // Mark the user-chosen scope as applied so echoing it back through
@@ -1054,9 +1145,9 @@ export function SettingsMessage({
           selectedLanguage={selectedLanguage}
           showFilterToolbar={showFilterToolbar}
           searchQuery={searchQuery}
-          onSearchQueryChange={setSearchQuery}
+          onSearchQueryChange={changeSearchQuery}
           modifiedOnly={modifiedOnly}
-          onToggleModifiedOnly={() => setModifiedOnly((current) => !current)}
+          onToggleModifiedOnly={() => changeModifiedOnly(!modifiedOnly)}
           modifiedCount={modifiedCount}
           presentation={presentation}
         />
@@ -1072,7 +1163,9 @@ export function SettingsMessage({
             isFiltering={isFiltering}
             scope={scope}
             workspaceSettingsWritable={workspaceSettingsWritable}
-            hasDirtyModelDefaults={modelDefaults.controller.totalDirty > 0}
+            hasDirtyModelDefaults={
+              modelDefaults.controller.totalDirty > 0 || managedDraftDirty
+            }
             onSelectCategory={selectCategory}
             categoryButtonRefs={categoryButtonRefs}
           />
@@ -1101,10 +1194,7 @@ export function SettingsMessage({
                     variant="ghost"
                     size="sm"
                     className="h-7 px-2 text-xs"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setModifiedOnly(false);
-                    }}
+                    onClick={clearFilters}
                   >
                     {t('settings.search.clearFilters')}
                   </Button>
@@ -1128,10 +1218,14 @@ export function SettingsMessage({
                 ? managedSearchMatch
                 : showModelManagement) && (
                 <div className="mx-auto w-full max-w-5xl not-empty:mb-4">
-                  <ManagedModelPreferences
-                    provider={managedProvider}
-                    query={normalizedQuery}
-                  />
+                  <ManagedSettingsDraftContext.Provider
+                    value={managedDraftContext}
+                  >
+                    <ManagedModelPreferences
+                      provider={managedProvider}
+                      query={normalizedQuery}
+                    />
+                  </ManagedSettingsDraftContext.Provider>
                 </div>
               )}
             {showFilteredResults && (
@@ -1159,10 +1253,7 @@ export function SettingsMessage({
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => {
-                          setSearchQuery('');
-                          setModifiedOnly(false);
-                        }}
+                        onClick={clearFilters}
                       >
                         {t('settings.search.clearFilters')}
                       </Button>

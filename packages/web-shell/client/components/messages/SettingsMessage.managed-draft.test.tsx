@@ -1,0 +1,270 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import { createJavaManagedAgentProvider } from '../managed/java-managed-agent-provider';
+import { SettingsMessage } from './SettingsMessage';
+import {
+  boolSetting,
+  makeState,
+  noop,
+  subDialogSetting,
+} from '../../test/settingsMessageHarness';
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/web-shell/daemon-react-sdk')
+  >()),
+  useWorkspace: () => ({
+    baseUrl: 'http://127.0.0.1:8080/',
+    token: 'test-token',
+    client: {
+      workspaceByCwd: () => ({
+        modelPreferences: vi.fn(),
+        updateModelPreferences: vi.fn(),
+      }),
+    },
+  }),
+}));
+
+vi.mock('../../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonWorkspaceEventSignals: () => undefined,
+}));
+
+const models = [
+  { modelId: 'a', label: 'Alpha', reasoningEfforts: ['high', 'low'] },
+  { modelId: 'b', label: 'Beta' },
+];
+const user = { modelId: 'a', reasoningEffort: 'high' };
+const workspace = { modelId: 'a', reasoningEffort: 'low' };
+
+const mounted: Array<{ root: Root; container: HTMLElement }> = [];
+afterEach(() => {
+  for (const { root, container } of mounted.splice(0)) {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function renderManagedSettings() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  const fetchMock = vi.fn(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const href = String(url);
+      if (href.endsWith('/workspaces/query')) {
+        return Response.json({
+          capabilities: { workspaceBinding: true },
+          data: [
+            {
+              workspaceId: 'w',
+              displayName: 'Project',
+              canCreateSession: true,
+            },
+          ],
+        });
+      }
+      if (href.endsWith('/model-preferences/query')) {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return Response.json({
+          models,
+          user,
+          ...(body.workspaceId ? { workspace } : {}),
+        });
+      }
+      if (href.endsWith('/model-preferences/update')) {
+        const body = JSON.parse(String(init?.body ?? '{}'));
+        return Response.json({
+          models,
+          user: body.selection ?? user,
+          ...(body.workspaceId
+            ? { workspace: body.selection ?? workspace }
+            : {}),
+        });
+      }
+      throw new Error(`Unexpected fetch ${href}`);
+    },
+  );
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://example.test',
+    productScope: 'actor-a',
+    enableWorkspaceBinding: true,
+    fetch: fetchMock as unknown as typeof fetch,
+  });
+  const state = makeState([boolSetting(), subDialogSetting()], vi.fn());
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <SettingsMessage
+          managedProvider={provider}
+          settingsState={state}
+          embedded
+          initialCategory="Model"
+          onLanguageChange={noop}
+          onOutputLanguageChange={noop}
+          onThemeChange={noop}
+          onSubDialog={noop}
+          chatWidthMode="1000"
+          onChatWidthModeChange={noop}
+        />
+      </I18nProvider>,
+    );
+  });
+  await flush();
+  return { container, fetchMock };
+}
+
+async function choose(container: HTMLElement, index: number, label: string) {
+  const trigger =
+    container.querySelectorAll<HTMLButtonElement>('[role=combobox]')[index];
+  await act(async () => {
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+  const item = Array.from(
+    document.querySelectorAll<HTMLElement>('[role=option]'),
+  ).find((element) => element.textContent === label);
+  expect(item).toBeDefined();
+  await act(async () => {
+    item!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+  });
+}
+
+function setSearchValue(container: HTMLElement, value: string) {
+  const input = container.querySelector<HTMLInputElement>(
+    'input[role="searchbox"]',
+  );
+  if (!input) throw new Error('searchbox not found');
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function clickCategory(container: HTMLElement, label: string) {
+  const button = Array.from(
+    container.querySelectorAll<HTMLButtonElement>('nav button'),
+  ).find((candidate) => candidate.textContent?.includes(label));
+  if (!button) throw new Error(`category ${label} not found`);
+  act(() => button.click());
+}
+
+function buttonIn(root: ParentNode, text: string): HTMLButtonElement {
+  const button = Array.from(
+    root.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((candidate) => candidate.textContent?.trim() === text);
+  if (!button) throw new Error(`button "${text}" not found`);
+  return button;
+}
+
+const alertDialog = () =>
+  document.querySelector<HTMLElement>('[role="alertdialog"]');
+const indicator = (container: HTMLElement) =>
+  container.querySelector('[data-unsaved-indicator="model-category"]');
+const modelSelect = (container: HTMLElement) =>
+  container.querySelector<HTMLElement>('[aria-label="New session model"]');
+const modifiedButton = (container: HTMLElement) =>
+  container.querySelector<HTMLButtonElement>('[data-filter-modified-only]')!;
+
+describe('SettingsMessage managed model default draft guard', () => {
+  it('tracks Managed defaults and guards category, search, and scope changes', async () => {
+    const { container, fetchMock } = await renderManagedSettings();
+    expect(modelSelect(container)).not.toBeNull();
+    expect(indicator(container)).toBeNull();
+
+    await choose(container, 1, 'Beta');
+    expect(indicator(container)).not.toBeNull();
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    clickCategory(container, 'General');
+    let dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain('Unsaved model default changes');
+    act(() => buttonIn(dialog!, 'Continue editing').click());
+    expect(alertDialog()).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+
+    setSearchValue(container, 'zzz-missing');
+    dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    act(() => buttonIn(dialog!, 'Discard changes').click());
+    await flush();
+    expect(alertDialog()).toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
+        ?.value,
+    ).toBe('zzz-missing');
+    expect(indicator(container)).toBeNull();
+    expect(modelSelect(container)).toBeNull();
+    const cleanUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+
+    setSearchValue(container, '');
+    await flush();
+    expect(modelSelect(container)?.textContent).toContain('Alpha');
+    expect(indicator(container)).toBeNull();
+
+    await choose(container, 1, 'Beta');
+    await choose(container, 0, 'Workspace · Project');
+    dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    act(() => buttonIn(dialog!, 'Continue editing').click());
+    expect(alertDialog()).toBeNull();
+    const queriesBefore = fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith('/model-preferences/query'),
+    ).length;
+    await choose(container, 0, 'Workspace · Project');
+    dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    act(() => buttonIn(dialog!, 'Discard changes').click());
+    await flush();
+    expect(alertDialog()).toBeNull();
+    expect(indicator(container)).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Alpha');
+    expect(container.textContent).toContain('Low');
+    expect(
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith('/model-preferences/query'),
+      ).length,
+    ).toBeGreaterThan(queriesBefore);
+  });
+
+  it('guards the Modified only filter while a Managed draft is unsaved', async () => {
+    const { container } = await renderManagedSettings();
+    await choose(container, 1, 'Beta');
+    expect(indicator(container)).not.toBeNull();
+
+    act(() => modifiedButton(container).click());
+    const dialog = alertDialog();
+    expect(dialog).not.toBeNull();
+    act(() => buttonIn(dialog!, 'Discard changes').click());
+    await flush();
+    expect(alertDialog()).toBeNull();
+    expect(modifiedButton(container).getAttribute('aria-pressed')).toBe('true');
+    expect(indicator(container)).toBeNull();
+    expect(modelSelect(container)).toBeNull();
+
+    act(() => modifiedButton(container).click());
+    await flush();
+    expect(modelSelect(container)?.textContent).toContain('Alpha');
+    expect(indicator(container)).toBeNull();
+  });
+});

@@ -266,13 +266,46 @@ describe('Managed creation defaults', () => {
   });
 
   it('keeps the host default when an older server rejects the query', async () => {
-    query.mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
+    query.mockRejectedValue(
+      Object.assign(new Error('404'), { status: 404, code: 'not_found' }),
+    );
     await render();
     await flush();
     expect(alertText()).toBe('');
     await send();
     expect(create.mock.calls[0][0]).not.toHaveProperty('modelId');
     expect(create.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+  });
+
+  it('treats a coded workspace 404 as a failure instead of an unsupported server', async () => {
+    query.mockRejectedValueOnce(
+      Object.assign(new Error('missing'), {
+        status: 404,
+        code: 'workspace_not_found',
+      }),
+    );
+    await render();
+    await flush();
+    expect(alertText()).toContain('Could not load available models.');
+    await send();
+    expect(create).not.toHaveBeenCalled();
+    query.mockResolvedValueOnce({ models, user, workspace });
+    await reloadModels();
+    expect(alertText()).toBe('');
+    expect(editor.currentModel).toBe(keyB);
+  });
+
+  it('keeps the inherited effort when the shown model is picked again', async () => {
+    await render('one', true);
+    await flush();
+    expect(editor.currentModel).toBe(keyB);
+    await act(async () => editor.onSelectModel!(keyB));
+    expect(editor.currentModel).toBe(keyB);
+    await send();
+    expect(create.mock.calls[0][0]).toMatchObject({
+      ...workspace,
+      workspaceId: 'one',
+    });
   });
 
   it('keeps a manual model when a save-triggered refresh fails and clears the error on reload', async () => {

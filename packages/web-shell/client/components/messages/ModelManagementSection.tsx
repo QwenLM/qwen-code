@@ -510,6 +510,7 @@ export function useSettingsModelDefaults({
   isFiltering,
   normalizedQuery,
   modifiedOnly,
+  extraDraft,
 }: {
   enabled: boolean;
   props: ModelManagementProps | undefined;
@@ -519,6 +520,11 @@ export function useSettingsModelDefaults({
   isFiltering: boolean;
   normalizedQuery: string;
   modifiedOnly: boolean;
+  extraDraft?: {
+    dirty: boolean;
+    saving?: boolean;
+    discard: () => void;
+  };
 }) {
   const { t } = useI18n();
   const [workspaceDefaults, setWorkspaceDefaults] = useState<
@@ -596,10 +602,15 @@ export function useSettingsModelDefaults({
     prevStorageKeyRef.current = activeStorageKey;
   }, [activeStorageKey, canLoadBridge, discardAll]);
 
+  const extraDiscard = extraDraft?.discard;
+  const discardAllDrafts = useCallback(() => {
+    discardAll();
+    extraDiscard?.();
+  }, [discardAll, extraDiscard]);
   const leaveGuard = useModelDraftLeaveGuard(
-    controller.totalDirty > 0,
-    controller.discardAll,
-    controller.saving,
+    controller.totalDirty > 0 || Boolean(extraDraft?.dirty),
+    discardAllDrafts,
+    controller.saving || Boolean(extraDraft?.saving),
   );
   const searchableEntries = useMemo<SearchableModelEntry[]>(
     () =>

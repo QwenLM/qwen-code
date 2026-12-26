@@ -358,8 +358,10 @@ export function isUnsupportedModelPreferencesError(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('status' in error)) {
     return false;
   }
-  const status = (error as { status?: unknown }).status;
-  return status === 404 || status === 405 || status === 501;
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  if (status === 405 || status === 501) return true;
+  if (status !== 404) return false;
+  return code === undefined || code === 'not_found' || code === 'http_404';
 }
 
 export interface ManagedSessionModels {

@@ -75,9 +75,15 @@ function Preferences({
   const draftController = useContext(ManagedSettingsDraftContext);
   const setDraftDirty = draftController?.setDirty;
   const setSavingDraft = draftController?.setSaving;
+  const resetToken = draftController?.resetToken;
   useEffect(() => {
     setDraftDirty?.(Boolean(draft));
   }, [draft, setDraftDirty]);
+  useEffect(() => {
+    if (resetToken === undefined) return;
+    setDraft(undefined);
+    setStatus((current) => (current === 'error' ? 'ready' : current));
+  }, [resetToken]);
   useEffect(
     () => () => {
       setDraftDirty?.(false);
@@ -200,11 +206,17 @@ function Preferences({
             ariaLabel={t('settings.models.scope')}
             disabled={saving}
             value={workspaceId ? `workspace:${workspaceId}` : 'user'}
-            onChange={(value) =>
-              setWorkspaceId(
-                value === 'user' ? '' : value.slice('workspace:'.length),
-              )
-            }
+            onChange={(value) => {
+              const next =
+                value === 'user' ? '' : value.slice('workspace:'.length);
+              if (next === workspaceId) return;
+              const selectScope = () => setWorkspaceId(next);
+              if (draft && draftController) {
+                draftController.guardNavigation(selectScope);
+              } else {
+                selectScope();
+              }
+            }}
             options={[
               { value: 'user', label: t('settings.scope.user') },
               ...workspaces.map((item) => ({

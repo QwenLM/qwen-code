@@ -739,11 +739,11 @@ public enum SurfaceRegistry {
             EnumSet.of(Capability.WORKSPACE_FILES_UPLOAD_QUERY)),
     WEBSHELL_MODEL_PREFERENCES_QUERY(Method.POST,
             "/api/agent/web-shell/v1/model-preferences/query",
-            Surface.WEBSHELL, RuleClass.SESSION_OPTIONS,
+            Surface.WEBSHELL, RuleClass.WORKSPACE_MODEL_PREFERENCES,
             EnumSet.of(Capability.MODEL_PREFERENCES_QUERY)),
     WEBSHELL_MODEL_PREFERENCES_UPDATE(Method.POST,
             "/api/agent/web-shell/v1/model-preferences/update",
-            Surface.WEBSHELL, RuleClass.SESSION_OPTIONS,
+            Surface.WEBSHELL, RuleClass.WORKSPACE_MODEL_PREFERENCES,
             EnumSet.of(Capability.MODEL_PREFERENCES_UPDATE)),
     WEBSHELL_SESSION_OPTIONS(Method.POST,
             "/api/agent/web-shell/v1/session-options/query",
@@ -1529,6 +1529,14 @@ public enum SurfaceRegistry {
         WORKSPACE_FILES,
         /** A trusted tenant actor may inspect effective creation policy for a tenant Agent. */
         SESSION_OPTIONS,
+        /**
+         * New-session model defaults: a trusted actor reads and writes the
+         * caller's personal layer ({@code 401 actor_required} without one).
+         * Supplying a Workspace requires a readable ACTIVE Workspace
+         * ({@code 404 workspace_not_found}, {@code 403 workspace_forbidden})
+         * that admits creation before its layer is read or written.
+         */
+        WORKSPACE_MODEL_PREFERENCES,
         /**
          * SSH node discovery and fresh directory registration require a
          * trusted actor ({@code 401 actor_required} without one). The
