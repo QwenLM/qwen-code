@@ -3380,6 +3380,8 @@ ${v.url}`
       : `${v?.count ?? 0} 件の選択したセッションとその会話履歴が完全に削除されます。この操作は元に戻せません。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '現在の会話も含まれており、削除後に閉じられます。',
+  'sidebar.deleteUnavailable': '削除不可',
+  'sidebar.deleteSkipped': 'スキップ予定',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '選択したセッションのうち 1 件は実行中または削除できないため、スキップされます。'

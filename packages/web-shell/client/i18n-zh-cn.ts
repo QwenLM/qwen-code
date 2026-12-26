@@ -3241,6 +3241,8 @@ export const ZH: Messages = {
     `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.deleteUnavailable': '不可删除',
+  'sidebar.deleteSkipped': '将跳过',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
