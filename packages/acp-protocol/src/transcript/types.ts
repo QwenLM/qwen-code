@@ -72,6 +72,7 @@ export interface ProjectedChatRecord {
   version: string;
   gitBranch?: string;
   promptId?: string;
+  daemonPromptId?: string;
   model?: string;
   isSidechain?: boolean;
   agentId?: string;
