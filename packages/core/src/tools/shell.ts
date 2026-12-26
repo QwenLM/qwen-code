@@ -12,8 +12,16 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
-import { goalTurnContext } from '../goals/goal-turn-context.js';
+import { isTopLevelSession } from '../agents/runtime/agent-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
+import {
+  shellOwnerIdentity,
+  shellOwnerIdentityBase,
+} from './shell-owner-identity.js';
+import {
+  runningShellGuidance,
+  statusFileGuidance,
+} from './shell-background-guidance.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -148,19 +156,6 @@ function getShellOutputThreshold(config: Config): number {
   return config.isTruncateToolOutputThresholdExplicit()
     ? config.getTruncateToolOutputThreshold()
     : DEFAULT_SHELL_OUTPUT_THRESHOLD;
-}
-
-/**
- * Model-facing liveness guidance shared verbatim by both background
- * launch paths (`executeBackground` and the foreground→background
- * promote), so the two copies cannot drift (#7626).
- */
-function statusFileGuidance(statusPath: string): string {
-  return (
-    `status file: ${statusPath}\n` +
-    `To check whether this process is still running, Read the status file (status: running|completed|failed|cancelled). ` +
-    `Do NOT infer liveness from the output file: programs often block-buffer stdout when not attached to a TTY, so an empty output file is normal while the process is alive (for live output, re-run with e.g. \`python -u\` or \`stdbuf -oL\`).`
-  );
 }
 
 /**
@@ -2283,17 +2278,18 @@ const OUTPUT_FLUSH_TIMEOUT_MS = 10_000;
 function endStreamThenSettle(
   stream: fs.WriteStream,
   origin: 'promote' | 'background',
-  shellId: string,
+  entry: ShellTaskRegistration,
   settle: () => void,
 ): void {
-  let settled = false;
+  const { shellId } = entry;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   const runOnce = () => {
-    if (settled) return;
-    settled = true;
+    if (!entry.settlePendingExit) return;
+    delete entry.settlePendingExit;
     if (flushTimer !== null) clearTimeout(flushTimer);
     settle();
   };
+  entry.settlePendingExit = runOnce;
   // A destroyed or already-finished stream emits neither 'finish' nor
   // 'error' — `.end()` on it is a silent no-op (Node only delivers
   // ERR_STREAM_DESTROYED to an `end()` callback), so waiting would
@@ -2489,11 +2485,13 @@ type BlockedSleepPatternDetails = {
   description: string;
   isStandalone: boolean;
   intentionalSleepRejection?: string;
+  runningShellId?: string;
 };
 
 function detectBlockedSleepPatternDetails(
   command: string,
   monitorAvailable: boolean,
+  config?: Config,
 ): BlockedSleepPatternDetails | null {
   // Strip trailing shell comments first; otherwise `sleep 5 # wait` would
   // present `# wait` as the suffix, which `getSleepSequentialSeparator`
@@ -2556,6 +2554,13 @@ function detectBlockedSleepPatternDetails(
           (monitorAvailable ? ' or Monitor' : '') +
           ' for longer waits.',
       };
+    }
+    if (isTopLevelSession()) {
+      const registry = config?.getBackgroundShellRegistry();
+      const runningShellId = reason
+        .split(/[^\w-]+/)
+        .find((id) => registry?.get(id)?.status === 'running');
+      if (runningShellId) return { description, isStandalone, runningShellId };
     }
     debugLogger.debug('intentional sleep allowed', {
       durationSeconds: secs,
@@ -5002,6 +5007,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
+    const owner = shellOwnerIdentityBase(this.config);
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5013,6 +5019,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...owner,
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5143,7 +5150,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
       if (cls.status === 'completed') {
         registry.complete(shellId, info.exitCode as number, info.endTime);
       } else {
-        registry.fail(shellId, cls.failMsg as string, info.endTime);
+        registry.fail(shellId, cls.failMsg as string, info.endTime, {
+          exitCode: info.exitCode,
+          signal: info.signal,
+        });
       }
     };
     promoteArtifacts.onSettleWired = (info) => {
@@ -5195,7 +5205,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         transitionRegistry(info);
         return;
       }
-      endStreamThenSettle(stream, 'promote', shellId, () =>
+      endStreamThenSettle(stream, 'promote', entry, () =>
         transitionRegistry(info),
       );
     };
@@ -5213,6 +5223,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     }
     promoteReason?.onRegistered?.(shellId);
 
+    const resolvedOwner = await shellOwnerIdentity(this.config, owner);
+    if (resolvedOwner.ownerRecordUuid && !owner.ownerRecordUuid) {
+      registry.setOwnerIdentity(shellId, resolvedOwner);
+    }
+
     // Build the model-facing status line based on whether the settle
     // was observed synchronously (i.e. the child has exited). Branch
     // on `postPromoteSettleObserved` rather than the post-flush latch
@@ -5221,19 +5236,16 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ? `Status: ${postPromoteFinalStatus ?? 'settled'}. PID: ${result.pid ?? '(unknown)'}.`
       : `Status: running. PID: ${result.pid ?? '(unknown)'}.`;
     const statusPath = statusFilePathFor(outputPath);
-    const inspectLine = `To inspect: \`/tasks\` (text), the Background tasks dialog (↓ + Enter on the footer pill), or \`Read\` the output file directly.`;
-    const stopLine = postPromoteSettleObserved
-      ? `Process has already exited; no \`task_stop\` needed (the entry is observable in \`/tasks\` for inspection).`
-      : `To stop the now-background process: \`task_stop({ task_id: '${shellId}' })\`.`;
     const llmContent = [
       promoteReason?.forUserMessage === true
         ? `Foreground command "${commandToExecute}" was moved to the background as ${shellId}, without being interrupted, so that a message from the user could reach you.`
         : `Foreground command "${commandToExecute}" promoted to background as ${shellId}.`,
       statusLine,
       `Output snapshot at promote time saved to: ${outputPath}`,
-      statusFileGuidance(statusPath),
-      inspectLine,
-      stopLine,
+      statusFileGuidance(this.config, statusPath),
+      postPromoteSettleObserved
+        ? 'Process has already exited.'
+        : runningShellGuidance(this.config, shellId),
     ].join('\n');
 
     debugLogger.debug(
@@ -5324,6 +5336,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ? noTrailingAmp
       : this.addAttributionToPR(this.addCoAuthorToGitCommit(noTrailingAmp));
     const cwd = this.params.directory || this.config.getTargetDir();
+    const owner = await shellOwnerIdentity(this.config);
+    if (signal.aborted) {
+      return {
+        llmContent: 'Command was cancelled by user before it could start.',
+        returnDisplay: 'Command cancelled by user.',
+      };
+    }
 
     // Output goes under the project temp dir (which `ReadFileTool`
     // auto-allows by default), so the LLM can `Read` the captured output
@@ -5368,6 +5387,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
+      ...owner,
       cwd,
       status: 'running',
       startTime,
@@ -5458,7 +5478,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
     void resultPromise.then(
       (result) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', shellId, () => {
+        endStreamThenSettle(outputStream, 'background', registration, () => {
           if (entryAc.signal.aborted) {
             if (registry.get(shellId)?.status === 'running') {
               registry.cancel(shellId, endTime);
@@ -5477,7 +5497,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
               : isSignalTermination(result.signal)
                 ? `terminated by signal ${result.signal}`
                 : `exited with code ${result.exitCode}`;
-            registry.fail(shellId, reason, endTime);
+            registry.fail(shellId, reason, endTime, {
+              exitCode: result.exitCode,
+              signal: result.signal,
+            });
           } else {
             registry.complete(shellId, result.exitCode ?? 0, endTime);
           }
@@ -5485,7 +5508,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       },
       (err) => {
         const endTime = Date.now();
-        endStreamThenSettle(outputStream, 'background', shellId, () =>
+        endStreamThenSettle(outputStream, 'background', registration, () =>
           registry.fail(shellId, getErrorMessage(err), endTime),
         );
       },
@@ -5498,10 +5521,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       `id: ${shellId}\n` +
       pidLine +
       `output file: ${outputPath}\n` +
-      (goalTurnContext.getStore() && this.config.isInteractive()
-        ? `status file: ${statusPath}\nIf nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${shellId}" and a reason. This is how to wait for the completion notification. A plain reply triggers another Goal turn. Do not poll. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.\n`
-        : `${statusFileGuidance(statusPath)}\n`) +
-      `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
+      `${statusFileGuidance(this.config, statusPath)}\n` +
+      runningShellGuidance(this.config, shellId);
     return {
       llmContent,
       ...(getCurrentToolCallSource()?.kind === 'code_mode' && {
@@ -6863,8 +6884,12 @@ export class ShellTool extends BaseDeclarativeTool<
       const sleepPattern = detectBlockedSleepPatternDetails(
         strippedCommand,
         monitorAvailable,
+        this.config,
       );
       if (sleepPattern !== null) {
+        if (sleepPattern.runningShellId) {
+          return `Blocked: ${sleepPattern.description}. ${runningShellGuidance(this.config, sleepPattern.runningShellId)}`;
+        }
         const intentionalSleepGuidance =
           sleepPattern.intentionalSleepRejection ??
           (sleepPattern.isStandalone

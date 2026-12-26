@@ -209,8 +209,12 @@ export interface ShellTask extends TaskBase {
   /** OS pid once spawned; absent if registration happens before spawn. */
   pid?: number;
   status: BackgroundShellStatus;
-  /** Exit code on `completed`. */
+  interruptedBy?: 'daemon_shutdown' | 'session_dispose';
+  /** The child exited, but its output stream has not finished flushing. */
+  settlePendingExit?: () => void;
+  /** Process exit code when available, including non-zero exits. */
   exitCode?: number;
+  signal?: string | number;
   /** Error message on `failed`. */
   error?: string;
   /**
@@ -220,6 +224,14 @@ export interface ShellTask extends TaskBase {
   outputPath: string;
   /** Tool call ID that launched or promoted this background shell. */
   toolUseId?: string;
+  /** Subagent that launched or promoted this shell; absent for the main session. */
+  ownerAgentId?: string;
+  /** Root user turn that launched the owning subagent. */
+  ownerPromptId?: string;
+  /** Root delegating agent/call id in the main session that launched the owner. */
+  ownerCallId?: string;
+  /** Transcript record uuid of that delegating call's assistant record. */
+  ownerRecordUuid?: string;
 }
 
 /**
@@ -260,6 +272,7 @@ export function statusFilePathFor(outputFile: string): string {
 export interface PersistedShellTaskSidecar {
   id: string;
   status: Exclude<BackgroundShellStatus, 'running'>;
+  interruptedBy?: ShellTask['interruptedBy'];
   command: string;
   description: string;
   cwd: string;
@@ -267,8 +280,13 @@ export interface PersistedShellTaskSidecar {
   endTime?: number;
   pid?: number;
   exitCode?: number;
+  signal?: string | number;
   error?: string;
   toolUseId?: string;
+  ownerAgentId?: string;
+  ownerPromptId?: string;
+  ownerCallId?: string;
+  ownerRecordUuid?: string;
   outputFile: string;
 }
 
@@ -405,6 +423,11 @@ export function readEvictedShellTaskFromDisk(
     return {
       id: shellId,
       status,
+      ...(status === 'cancelled' &&
+      (parsed['interruptedBy'] === 'daemon_shutdown' ||
+        parsed['interruptedBy'] === 'session_dispose')
+        ? { interruptedBy: parsed['interruptedBy'] }
+        : {}),
       command,
       description: rawDescription || command,
       cwd,
@@ -417,11 +440,28 @@ export function readEvictedShellTaskFromDisk(
       Number.isFinite(parsed['exitCode'])
         ? { exitCode: parsed['exitCode'] }
         : {}),
+      ...(typeof parsed['signal'] === 'string' ||
+      (typeof parsed['signal'] === 'number' && parsed['signal'] > 0)
+        ? { signal: parsed['signal'] }
+        : {}),
       ...(typeof parsed['error'] === 'string'
         ? { error: parsed['error'] }
         : {}),
       ...(typeof parsed['toolUseId'] === 'string' && parsed['toolUseId']
         ? { toolUseId: parsed['toolUseId'] }
+        : {}),
+      ...(typeof parsed['ownerAgentId'] === 'string' && parsed['ownerAgentId']
+        ? { ownerAgentId: parsed['ownerAgentId'] }
+        : {}),
+      ...(typeof parsed['ownerPromptId'] === 'string' && parsed['ownerPromptId']
+        ? { ownerPromptId: parsed['ownerPromptId'] }
+        : {}),
+      ...(typeof parsed['ownerCallId'] === 'string' && parsed['ownerCallId']
+        ? { ownerCallId: parsed['ownerCallId'] }
+        : {}),
+      ...(typeof parsed['ownerRecordUuid'] === 'string' &&
+      parsed['ownerRecordUuid']
+        ? { ownerRecordUuid: parsed['ownerRecordUuid'] }
         : {}),
       outputFile,
     };
@@ -478,6 +518,10 @@ export class BackgroundShellRegistry {
    */
   setRegisterCallback(cb: BackgroundShellRegisterCallback | undefined): void {
     this.registerCallback = cb;
+  }
+
+  get hasNotificationCallback(): boolean {
+    return this.notificationCallback !== undefined;
   }
 
   setNotificationCallback(
@@ -556,6 +600,19 @@ export class BackgroundShellRegistry {
     return entry;
   }
 
+  setOwnerIdentity(
+    shellId: string,
+    owner: Pick<
+      ShellTask,
+      'ownerAgentId' | 'ownerPromptId' | 'ownerCallId' | 'ownerRecordUuid'
+    >,
+  ): void {
+    const entry = this.entries.get(shellId);
+    if (!entry) return;
+    Object.assign(entry, owner);
+    this.writeStatusFile(entry);
+  }
+
   get(shellId: string): ShellTask | undefined {
     return this.entries.get(shellId);
   }
@@ -583,11 +640,21 @@ export class BackgroundShellRegistry {
     this.fireStatusChange(entry);
   }
 
-  fail(shellId: string, error: string, endTime: number): void {
+  fail(
+    shellId: string,
+    error: string,
+    endTime: number,
+    outcome?: {
+      exitCode: number | null;
+      signal: number | NodeJS.Signals | null;
+    },
+  ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
     entry.status = 'failed';
     entry.error = error;
+    if (outcome?.exitCode != null) entry.exitCode = outcome.exitCode;
+    if (outcome?.signal) entry.signal = outcome.signal;
     entry.endTime = endTime;
     this.writeStatusFile(entry);
     this.emitNotification(entry);
@@ -688,11 +755,21 @@ export class BackgroundShellRegistry {
       );
     }
     if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
+    if (entry.ownerAgentId !== undefined)
+      payload['ownerAgentId'] = entry.ownerAgentId;
+    if (entry.ownerPromptId !== undefined)
+      payload['ownerPromptId'] = entry.ownerPromptId;
+    if (entry.ownerCallId !== undefined)
+      payload['ownerCallId'] = entry.ownerCallId;
+    if (entry.ownerRecordUuid !== undefined)
+      payload['ownerRecordUuid'] = entry.ownerRecordUuid;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();
     }
     if (entry.exitCode !== undefined) payload['exitCode'] = entry.exitCode;
+    if (entry.signal !== undefined) payload['signal'] = entry.signal;
+    if (entry.interruptedBy) payload['interruptedBy'] = entry.interruptedBy;
     if (entry.error !== undefined) payload['error'] = entry.error;
     try {
       // 0o600 + forceMode + noFollow: the sidecar embeds the full
@@ -776,6 +853,14 @@ export class BackgroundShellRegistry {
     if (entry.exitCode !== undefined) {
       xmlParts.push(`<exit-code>${entry.exitCode}</exit-code>`);
     }
+    if (entry.signal !== undefined) {
+      xmlParts.push(`<signal>${escapeXml(String(entry.signal))}</signal>`);
+    }
+    if (entry.endTime !== undefined) {
+      xmlParts.push(
+        `<completed-at>${new Date(entry.endTime).toISOString()}</completed-at>`,
+      );
+    }
     if (entry.error) {
       xmlParts.push(
         `<result>${escapeXml(stripDisplayControlChars(entry.error))}</result>`,
@@ -832,9 +917,22 @@ export class BackgroundShellRegistry {
    *
    * Idempotent: no-op on entries that aren't `running`.
    */
-  requestCancel(shellId: string): void {
+  requestCancel(
+    shellId: string,
+    interruptedBy?: ShellTask['interruptedBy'],
+  ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    if (entry.settlePendingExit) {
+      // The child already exited and only stream flush remains. Keep the
+      // observed outcome instead of aborting into a cancelled status.
+      return;
+    }
+    if (interruptedBy && !entry.abortController.signal.aborted) {
+      entry.interruptedBy = interruptedBy;
+      // The recovery notice replaces the generic cancellation notification.
+      entry.notified = true;
+    }
     entry.abortController.abort();
   }
 
@@ -866,11 +964,18 @@ export class BackgroundShellRegistry {
    * current subscriber just re-pulls the registry regardless of the entry
    * argument.
    */
-  abortAll(): void {
+  abortAll(reason?: ShellTask['interruptedBy']): void {
     const endTime = Date.now();
     let lastCancelled: BackgroundShellEntry | undefined;
     for (const entry of Array.from(this.entries.values())) {
       if (entry.status !== 'running') continue;
+      if (entry.settlePendingExit) {
+        entry.settlePendingExit();
+        continue;
+      }
+      if (reason && !entry.abortController.signal.aborted) {
+        entry.interruptedBy = reason;
+      }
       this.settleAsCancelled(entry, endTime);
       // Suppressed, not deferred: marking the entry notified is what keeps a
       // later rebind from replaying a shutdown cancellation, and matches the

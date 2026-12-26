@@ -434,6 +434,12 @@ export function ShellTaskDetail({
   const displayOutputFile = currentTask.outputFile
     ? sanitizeControlChars(currentTask.outputFile)
     : undefined;
+  const trimmedSignal =
+    currentTask.signal !== undefined && currentTask.signal !== 0
+      ? String(currentTask.signal).trim()
+      : '';
+  const displaySignal =
+    trimmedSignal !== '' ? sanitizeControlChars(trimmedSignal) : '';
 
   return (
     <div className={styles.detailRoot}>
@@ -514,6 +520,7 @@ export function ShellTaskDetail({
         </div>
         {(currentTask.pid !== undefined ||
           currentTask.exitCode !== undefined ||
+          displaySignal !== '' ||
           (isRunning && runtime?.memoryBytes !== undefined)) && (
           <div className={styles.inlineMetrics}>
             {currentTask.pid !== undefined && (
@@ -533,6 +540,16 @@ export function ShellTaskDetail({
                 </span>
                 <span className={styles.inlineValue}>
                   {String(currentTask.exitCode)}
+                </span>
+              </span>
+            )}
+            {displaySignal !== '' && (
+              <span className={styles.inlineMetric}>
+                <span className={styles.inlineLabel}>
+                  {t('tasks.detail.signal')}
+                </span>
+                <span className={styles.inlineValue} dir="ltr">
+                  {displaySignal}
                 </span>
               </span>
             )}

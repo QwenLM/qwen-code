@@ -183,6 +183,7 @@ const RESIDENT: ReadonlyArray<[name: string, build: Build, budget: number]> = [
   ['manage_memory', (c) => new ManageMemoryTool(c), 600],
   ['display_image', (c) => new DisplayImageTool(c), 550],
   ['task_list', (c) => new TaskListTool(c), 500],
+  ['task_stop', (c) => new TaskStopTool(c), 450],
   ['wait_for_user_input', (c) => new WaitForUserInputTool(c), 350],
   ['team_delete', (c) => new TeamDeleteTool(c), 300],
 ];
@@ -217,7 +218,6 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['report_findings', () => new ReportFindingsTool()],
   ['request_shutdown', (c) => new RequestShutdownTool(c)],
   ['send_message', (c) => new SendMessageTool(c)],
-  ['task_stop', (c) => new TaskStopTool(c)],
   ['web_fetch', (c) => new WebFetchTool(c)],
   ['web_search', (c) => new WebSearchTool(c)],
   ['zoom_image', (c) => new ZoomImageTool(c)],

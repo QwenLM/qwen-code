@@ -155,6 +155,13 @@ import {
   type JournalGrowthSessionLimit,
 } from '../replay/compactionEngine.js';
 import { buildSessionEventBus } from './session-event-bus.js';
+import { entryBus, transferRacedEvents } from './raced-restore-events.js';
+import {
+  ackDeferredShells,
+  ackLoadedShells,
+  ackShellsOnSubscribe,
+  includeRecoveredShellNotices,
+} from './recovered-shell-ack.js';
 import {
   attachPromptTerminalReconciliation,
   createPromptSettledCloseController,
@@ -1186,6 +1193,7 @@ interface SessionEntry {
   automaticMemoryOptOut?: boolean;
   /** Response-mode `session/load` can return a partial replay prefix. */
   restoreReplayPartial?: true;
+  resumeFromZero?: boolean;
   restoreReplayError?: string;
   restoreHistoryHasMore?: true;
   restoreHistoryAnchorRecordId?: string;
@@ -7662,7 +7670,7 @@ export function createSessionControlPlane(
     ci: ChannelInfo,
     sessionId: string,
     workspaceCwd: string,
-    events = createSessionEventBus(sessionId),
+    events = entryBus(sessionId, pendingRestoreEvents, createSessionEventBus),
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
@@ -8187,10 +8195,12 @@ export function createSessionControlPlane(
       | 'restoreReplayError'
       | 'restoreHistoryHasMore'
       | 'restoreHistoryAnchorRecordId'
+      | 'resumeFromZero'
       | 'activePromptId'
     >,
     action: 'load' | 'resume',
     liveReplayMode: 'full' | 'summary' = 'full',
+    freshResume = false,
   ): Pick<
     BridgeRestoredSession,
     | 'compactedReplay'
@@ -8220,9 +8230,10 @@ export function createSessionControlPlane(
     // and the first subscribe is detected (stale cursor + dead epoch).
     const eventEpoch = entry.events.epoch;
     const snapshot = entry.events.snapshotReplay(liveReplayMode);
+    const resumeCursor = freshResume || entry.resumeFromZero ? 0 : undefined;
     if (!snapshot) {
       return {
-        lastEventId: entry.events.lastEventId,
+        lastEventId: resumeCursor ?? entry.events.lastEventId,
         eventEpoch,
         ...replayStatus,
         ...(action === 'load' &&
@@ -8262,7 +8273,8 @@ export function createSessionControlPlane(
           : {}),
       };
     }
-    return { lastEventId: snapshot.lastEventId, eventEpoch, ...replayStatus };
+    const lastEventId = resumeCursor ?? snapshot.lastEventId;
+    return { lastEventId, eventEpoch, ...replayStatus };
   };
 
   const restoredArtifactSnapshotFromState = (
@@ -8493,11 +8505,13 @@ export function createSessionControlPlane(
               compactedReplay = [...compactedReplay, turnErrorEvent];
             }
           }
-          const liveJournal = (
+          const liveJournal = includeRecoveredShellNotices(
             liveReplayMode === 'summary'
               ? entry.events.liveJournalSnapshot('summary')
-              : lifecycleSnapshot?.liveJournal
-          )?.filter((event) => event.type === 'mod_log');
+              : lifecycleSnapshot?.liveJournal,
+            compactedReplay,
+            lifecycleSnapshot?.compactedTurns,
+          );
           const lifecycleReplay: BridgeEvent[] = [];
           let lifecycleReplayIncomplete =
             lifecycleSnapshot === undefined ||
@@ -8549,7 +8563,7 @@ export function createSessionControlPlane(
           return attachFastPath.markCacheableReplay(
             {
               compactedReplay,
-              liveJournal: liveJournal ?? [],
+              liveJournal,
               lifecycleReplay,
               lifecycleReplayIncomplete,
               lastEventId,
@@ -8921,6 +8935,7 @@ export function createSessionControlPlane(
         `Invalid approvalMode: ${JSON.stringify(req.approvalMode)}`,
       );
     }
+    const resume = action === 'resume';
     const historyReplay =
       action === 'load' ? (req.historyReplay ?? 'stream') : 'stream';
     const historyPageSize =
@@ -9014,6 +9029,7 @@ export function createSessionControlPlane(
         throw error;
       }
       const { artifacts: existingArtifacts, historyAnchorRecordId } = tail;
+      await ackLoadedShells(existing, action, replayFields, req);
       return {
         sessionId: existing.sessionId,
         workspaceCwd: existing.workspaceCwd,
@@ -9788,8 +9804,10 @@ export function createSessionControlPlane(
       }
       const racedEntry = byId.get(req.sessionId);
       if (racedEntry) {
-        restoreEvents.close();
         assertAttachableSessionEntry(req.sessionId, racedEntry);
+        transferRacedEvents(restoreEvents, racedEntry, action, historyReplay);
+        racedEntry.resumeFromZero ||= resume;
+        restoreEvents.close();
         // Self + any coalescers we accumulated while the restore was
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
@@ -9874,7 +9892,7 @@ export function createSessionControlPlane(
         // A restore that raced another registration attaches to the live
         // entry; carry the same early artifact snapshot as a fresh restore.
         const racedArtifacts = await racedEntry.artifacts.listRestored();
-        return {
+        const raced = {
           sessionId: racedEntry.sessionId,
           workspaceCwd: racedEntry.workspaceCwd,
           ...(racedEntry.effectiveCwd !== racedEntry.workspaceCwd
@@ -9896,8 +9914,10 @@ export function createSessionControlPlane(
             ? { backgroundTurn: racedEntry.backgroundTurn }
             : {}),
           ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
-          ...replayFieldsFor(racedEntry, action, liveReplayMode),
+          ...replayFieldsFor(racedEntry, action, liveReplayMode, resume),
         };
+        await ackLoadedShells(racedEntry, action, raced, req, ci?.connection);
+        return raced;
       }
 
       const entry = createSessionEntry(
@@ -9936,6 +9956,7 @@ export function createSessionControlPlane(
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
       hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      entry.resumeFromZero = resume;
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -9990,11 +10011,14 @@ export function createSessionControlPlane(
         };
       }
       if (replayUpdates.length > 0) {
-        await ci.client.seedSessionUpdates(entry, replayUpdates, {
+        const pendingLiveEvents = entry.events.retainedEventsForReseed();
+        const seedUpdates = ci.client.seedSessionUpdates(entry, replayUpdates, {
           ingestArtifacts:
             !deferArtifactWorkspace &&
             (restoredArtifactSnapshot === undefined || artifactRestoreFailed),
         });
+        for (const event of pendingLiveEvents) entry.events.publish(event);
+        await seedUpdates;
         if (
           historyPageSize !== undefined &&
           entry.events
@@ -10095,8 +10119,9 @@ export function createSessionControlPlane(
         ...(entry.backgroundTurn
           ? { backgroundTurn: entry.backgroundTurn }
           : {}),
-        ...replayFieldsFor(entry, action, liveReplayMode),
+        ...replayFieldsFor(entry, action, liveReplayMode, resume),
       };
+      await ackLoadedShells(entry, action, restored, req);
       return attachPromptTerminalReconciliation(
         restored,
         promptTerminalReconciliation,
@@ -13081,6 +13106,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       const raw = entry.events.subscribe(subOpts);
+      ackShellsOnSubscribe(entry, subOpts);
       // DAEMON-005: a reconnecting poll-based client stops the deferred timer
       // but keeps the grace-hold stamp alive so the session survives the
       // subscribe → drain → detach cycle. `detachClient` re-arms the timer
@@ -13146,6 +13172,7 @@ export function createSessionControlPlane(
       return [...entry.pendingPermissionIds];
     },
 
+    ackRecoveredShells: (sessionId) => ackDeferredShells(byId.get(sessionId)),
     getSessionEventEpoch(sessionId) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
@@ -18797,6 +18824,7 @@ export function createSessionControlPlane(
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
+      const daemonShutdown = shutdownReason === 'daemon_shutdown';
       const promptMessage = {
         daemon_shutdown: 'daemon shut down before the prompt completed',
         workspace_removed: 'workspace was removed before the prompt completed',
@@ -18914,7 +18942,7 @@ export function createSessionControlPlane(
           ),
         );
         const teardownResults = await Promise.allSettled([
-          ...channels.map((ci) => harness.terminate(ci)),
+          ...channels.map((ci) => harness.terminate(ci, daemonShutdown)),
           ...entries.map((entry) => entry.attachments.close()),
           ...inFlightSessionAwaits,
           ...inFlightRestoreAwaits,

@@ -11,11 +11,19 @@
  * status sidecar is what tells the model the process is still alive.
  */
 
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
+import {
+  getAgentMetaPath,
+  writeAgentMeta,
+} from '../agents/agent-transcript.js';
+import {
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from '../agents/runtime/agent-context.js';
 import { BackgroundShellRegistry } from '../services/backgroundShellRegistry.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { ShellTool } from './shell.js';
@@ -70,6 +78,7 @@ function isProcessRunning(pid: number | undefined): boolean {
 describe('background shell status sidecar (integration, real spawn)', () => {
   let shellTool: ShellTool;
   let registry: BackgroundShellRegistry;
+  let mockConfig: Config;
   let cwd: string;
 
   beforeEach(() => {
@@ -77,8 +86,9 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     const projectTempDir = makeTempDir('qwen-bg-status-tmp-');
     registry = new BackgroundShellRegistry();
 
-    const mockConfig = {
+    mockConfig = {
       getCoreTools: vi.fn().mockReturnValue([]),
+      getDisabledTools: () => new Set(),
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
@@ -131,6 +141,44 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     tmpDirs = [];
   });
 
+  it('only blocks intentional sleep for a complete running shell id in this registry', () => {
+    const shellId = 'bg_a1b2c3d4';
+    const check = (reason: string) =>
+      shellTool.validateToolParams({
+        command: `sleep 5 # intentional-sleep: ${reason}`,
+        is_background: false,
+      });
+    expect(check(shellId)).toBeNull();
+    registry.register({
+      shellId,
+      command: 'npm test',
+      cwd,
+      status: 'running',
+      startTime: Date.now(),
+      outputPath: join(cwd, 'shell.output'),
+      abortController: new AbortController(),
+    });
+    const rejection = check(`等待（${shellId}）结束`);
+    expect(rejection).toContain(`Do not sleep or poll for ${shellId}`);
+    expect(rejection).not.toContain('<task-notification>');
+    registry.setNotificationCallback(vi.fn());
+    expect(check(`wait for ${shellId}.`)).toContain(
+      `<task-notification> for ${shellId}`,
+    );
+    for (const reason of [
+      'GitHub API rate limit cooldown',
+      'wait for remote CI build',
+      '等待远端测试完成',
+      'wait for background watcher',
+      'wait for bg_12345678',
+      `x${shellId} ${shellId}0 ${shellId}_extra ${shellId}-other`,
+    ]) {
+      expect(check(reason)).toBeNull();
+    }
+    registry.complete(shellId, 0, Date.now());
+    expect(check(shellId)).toBeNull();
+  });
+
   it('reports running (with pid) while a quiet child keeps the output file empty, then completed', async () => {
     // A child that produces no output for its whole life — the #7626
     // scenario in miniature. Before the sidecar, the model's only
@@ -144,6 +192,12 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     const statusPath = extractPath(text, 'status file');
     const outputPath = extractPath(text, 'output file');
 
+    expect(text).not.toMatch(
+      /task-notification|Background tasks|\/tasks|footer/,
+    );
+    expect(text).toContain(
+      `task_stop({ task_id: '${extractPath(text, 'id')}' })`,
+    );
     const running = readStatus(statusPath);
     expect(running['status']).toBe('running');
     expect(typeof running['pid']).toBe('number');
@@ -166,18 +220,74 @@ describe('background shell status sidecar (integration, real spawn)', () => {
   });
 
   it('reports failed with the exit reason for a non-zero exit', async () => {
+    const notify = vi.fn();
+    registry.setNotificationCallback(notify);
     const invocation = shellTool.build({
       command: `node -e "process.exit(3)"`,
       is_background: true,
     });
     const result = await invocation.execute(new AbortController().signal);
-    const statusPath = extractPath(String(result.llmContent), 'status file');
+    const text = String(result.llmContent);
+    const statusPath = extractPath(text, 'status file');
+    const id = extractPath(text, 'id');
+    expect(text).toContain(
+      `<task-notification> for ${id} will arrive automatically`,
+    );
+    expect(text).toContain('Do not sleep or poll');
+    expect(text).toContain('end your turn');
+    expect(text).toContain(`task_stop({ task_id: '${id}' })`);
+    expect(text).not.toMatch(/Background tasks|\/tasks|footer/);
 
     await waitFor(() => readStatus(statusPath)['status'] !== 'running');
+    expect(notify).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining('<task-notification>'),
+      expect.objectContaining({ shellId: id }),
+    );
     const settled = readStatus(statusPath);
     expect(settled['status']).toBe('failed');
     expect(String(settled['error'])).toContain('3');
   });
+
+  it.each([0, 3])(
+    'preserves exit %i if shutdown overlaps output flush',
+    async (code) => {
+      const streams = vi.spyOn(fs, 'createWriteStream');
+      const notify = vi.fn();
+      registry.setNotificationCallback(notify);
+      try {
+        const result = await shellTool
+          .build({
+            command: `node -e "console.log('final'); process.exitCode = ${code}"`,
+            is_background: true,
+          })
+          .execute(new AbortController().signal);
+        const text = String(result.llmContent);
+        const statusPath = extractPath(text, 'status file');
+        const outputPath = extractPath(text, 'output file');
+        const output = streams.mock.results.find(
+          ({ value }) => value.path === outputPath,
+        )!.value;
+        let beforeShutdown: unknown;
+        output.once('prefinish', () => {
+          beforeShutdown = readStatus(statusPath)['status'];
+          registry.abortAll('daemon_shutdown');
+        });
+        await waitFor(() => output.closed);
+        expect(beforeShutdown).toBe('running');
+        expect(readStatus(statusPath)).toMatchObject({
+          status: code === 0 ? 'completed' : 'failed',
+          exitCode: code,
+        });
+        expect(readStatus(statusPath)).not.toHaveProperty('interruptedBy');
+        expect(readFileSync(outputPath, 'utf8')).toContain('final');
+        const expectedStatus = code === 0 ? 'completed' : 'failed';
+        expect(notify.mock.calls[0]?.[2].status).toBe(expectedStatus);
+      } finally {
+        streams.mockRestore();
+      }
+    },
+  );
 
   it('reports cancelled when the registry aborts the shell', async () => {
     const invocation = shellTool.build({
@@ -191,5 +301,90 @@ describe('background shell status sidecar (integration, real spawn)', () => {
     registry.abortAll();
     await waitFor(() => readStatus(statusPath)['status'] === 'cancelled');
     expect(typeof readStatus(statusPath)['endTime']).toBe('string');
+  });
+
+  it('keeps subagent background shells on status-file guidance', async () => {
+    vi.mocked(mockConfig.isInteractive).mockReturnValue(true);
+    registry.setNotificationCallback(vi.fn());
+    await runWithAgentContext('general-purpose-child', async () => {
+      const result = await shellTool
+        .build({
+          command: `node -e "setTimeout(() => {}, 1500)"`,
+          is_background: true,
+        })
+        .execute(new AbortController().signal);
+      const text = String(result.llmContent);
+      const id = extractPath(text, 'id');
+      expect(text).toContain('Do not sleep or poll');
+      expect(text).toContain('Check the status file when needed');
+      expect(text).toContain('read the output file after completion');
+      expect(text).not.toContain('/tasks');
+      expect(text).not.toMatch(/<task-notification>|task_stop/);
+      expect(readStatus(extractPath(text, 'status file'))['ownerAgentId']).toBe(
+        'general-purpose-child',
+      );
+      expect(
+        shellTool.validateToolParams({
+          command: `sleep 5 # intentional-sleep: wait for ${id}`,
+          is_background: false,
+        }),
+      ).toBeNull();
+    });
+  });
+
+  it('does not spawn when cancelled while owner identity is resolved', async () => {
+    const sessionId = mockConfig.getSessionId();
+    writeAgentMeta(
+      getAgentMetaPath(
+        mockConfig.storage.getProjectDir(),
+        sessionId,
+        'agent-delayed',
+      ),
+      {
+        agentId: 'agent-delayed',
+        agentType: 'general-purpose',
+        description: 'delayed',
+        parentSessionId: sessionId,
+        toolUseId: 'call_delayed',
+        rootPromptId: `${sessionId}########1`,
+        parentAgentId: null,
+        createdAt: new Date().toISOString(),
+      },
+    );
+    let release: ((records: unknown[]) => void) | undefined;
+    const readStarted = new Promise<void>((resolveStarted) => {
+      (
+        mockConfig as unknown as {
+          getChatRecordingService: () => unknown;
+        }
+      ).getChatRecordingService = () => ({
+        readActiveTranscriptChain: () =>
+          new Promise<unknown[]>((resolve) => {
+            release = resolve;
+            resolveStarted();
+          }),
+      });
+    });
+    const controller = new AbortController();
+    const invocation = shellTool.build({
+      command: `node -e "setTimeout(() => {}, 60000)"`,
+      is_background: true,
+    });
+    const pending = runWithAgentLaunchPromptId(
+      sessionId,
+      `${sessionId}########1`,
+      () =>
+        runWithAgentContext('agent-delayed', () =>
+          invocation.execute(controller.signal),
+        ),
+    );
+    await readStarted;
+    controller.abort();
+    release?.([]);
+    const result = await pending;
+    expect(String(result.llmContent)).toContain(
+      'cancelled by user before it could start',
+    );
+    expect(registry.getAll()).toEqual([]);
   });
 });

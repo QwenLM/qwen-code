@@ -594,7 +594,10 @@ function wrapSpawnedChildAsChannel(
           },
         }
       : {}),
-    kill: () => trackedChild.terminate(),
+    setShutdownPreparation: (prepare) => {
+      trackedChild.prepareShutdown = prepare;
+    },
+    kill: (daemonShutdown = false) => trackedChild.terminate(daemonShutdown),
     killSync: () => trackedChild.killSync(),
     exited: trackedChild.exited,
     registryReleased: trackedChild.registryReleased,

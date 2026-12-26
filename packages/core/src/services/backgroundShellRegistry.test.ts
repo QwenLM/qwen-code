@@ -129,6 +129,40 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.get('missing')).toBeUndefined();
     });
 
+    it('enriches owner identity after registration and rewrites the status sidecar', () => {
+      const entry = makeEntry({ shellId: 'a' });
+      reg.register(entry);
+
+      reg.setOwnerIdentity('a', {
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+
+      expect(reg.get('a')).toMatchObject({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+      const sidecar = JSON.parse(
+        readFileSync(statusFilePathFor(entry.outputPath), 'utf8'),
+      );
+      expect(sidecar).toMatchObject({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+    });
+
+    it('ignores owner enrichment for an unknown shell id', () => {
+      expect(() =>
+        reg.setOwnerIdentity('missing', { ownerAgentId: 'agent-a' }),
+      ).not.toThrow();
+    });
+
     it('lists all entries via getAll', () => {
       const a = makeEntry({ shellId: 'a' });
       const b = makeEntry({ shellId: 'b' });
@@ -765,6 +799,80 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.hasRunningEntries()).toBe(false);
     });
 
+    it('records an interruption reason when requested', () => {
+      const ac = addWithController('a');
+
+      reg.requestCancel('a', 'session_dispose');
+
+      const e = reg.get('a')!;
+      expect(ac.signal.aborted).toBe(true);
+      expect(e.status).toBe('running');
+      expect(e.interruptedBy).toBe('session_dispose');
+
+      reg.cancel('a', 2000);
+      expect(reg.get('a')!.interruptedBy).toBe('session_dispose');
+    });
+
+    it('suppresses the generic cancellation notification when an interruption reason is recorded', () => {
+      const callback = vi.fn();
+      reg.setNotificationCallback(callback);
+      addWithController('a');
+
+      reg.requestCancel('a', 'session_dispose');
+      reg.cancel('a', 2000);
+
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('does not overwrite an earlier abort with an interruption reason', () => {
+      const ac = addWithController('a');
+
+      reg.requestCancel('a');
+      reg.requestCancel('a', 'session_dispose');
+
+      expect(ac.signal.aborted).toBe(true);
+      expect(reg.get('a')!.interruptedBy).toBeUndefined();
+    });
+
+    it('keeps the observed outcome when the child already exited and output is flushing', () => {
+      const callback = vi.fn();
+      reg.setNotificationCallback(callback);
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.get('a')!.settlePendingExit = settle;
+
+      reg.requestCancel('a', 'session_dispose');
+
+      const e = reg.get('a')!;
+      expect(ac.signal.aborted).toBe(false);
+      expect(e.status).toBe('running');
+      expect(e.notified).toBe(false);
+      expect(e.interruptedBy).toBeUndefined();
+      expect(settle).not.toHaveBeenCalled();
+
+      settle();
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(callback.mock.calls[0]?.[2].status).toBe('completed');
+    });
+
+    it('lets a plain stop leave a pending exit to settle with its real outcome', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.get('a')!.settlePendingExit = settle;
+
+      reg.requestCancel('a');
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.notified).toBe(false);
+      expect(settle).not.toHaveBeenCalled();
+
+      settle();
+      expect(reg.get('a')!.status).toBe('completed');
+    });
+
     it('is a no-op on a terminal entry', () => {
       const ac = addWithController('a');
       reg.complete('a', 0, 1500);
@@ -998,6 +1106,71 @@ describe('BackgroundShellRegistry', () => {
       for (const [key, value] of Object.entries(expected)) {
         expect(status[key]).toBe(value);
       }
+    });
+
+    it.each([
+      [
+        { exitCode: 3, signal: null },
+        { exitCode: 3 },
+        '<exit-code>3</exit-code>',
+      ],
+      [{ exitCode: null, signal: 15 }, { signal: 15 }, '<signal>15</signal>'],
+      [
+        { exitCode: null, signal: 'SIGTERM' },
+        { signal: 'SIGTERM' },
+        '<signal>SIGTERM</signal>',
+      ],
+    ] as const)(
+      'preserves the observed failure outcome %j',
+      (outcome, fields, xml) => {
+        const notify = vi.fn();
+        reg.setNotificationCallback(notify);
+        const e = addDir('a');
+        reg.fail('a', 'failure', 2000, outcome);
+        expect(reg.get('a')).toMatchObject({ status: 'failed', ...fields });
+        const persisted = readEvictedShellTaskFromDisk(
+          dirname(e.statusPath),
+          'a',
+        );
+        expect(persisted).toMatchObject({ status: 'failed', ...fields });
+        const message = notify.mock.calls[0][1];
+        expect(message).toContain(xml);
+        expect(message).toContain(
+          '<completed-at>1970-01-01T00:00:02.000Z</completed-at>',
+        );
+        expect(message).not.toContain(
+          outcome.signal ? '<exit-code>' : '<signal>',
+        );
+      },
+    );
+
+    it('marks only interruptions before abort and preserves the first cause', () => {
+      const e = addDir('a');
+      const failed = addDir('b');
+      const stopping = addDir('c');
+      reg.requestCancel('c');
+      reg.fail('b', 'terminated by signal 15', 1500);
+      let reason: unknown;
+      e.abortController.signal.addEventListener('abort', () => {
+        reason = readStatus(e.statusPath)['interruptedBy'];
+      });
+      reg.abortAll('daemon_shutdown');
+      reg.abortAll('session_dispose');
+      reg.fail('a', 'late exit', 2000);
+      expect(reason).toBe('daemon_shutdown');
+      expect(
+        readEvictedShellTaskFromDisk(dirname(e.statusPath), 'a'),
+      ).toMatchObject({
+        status: 'cancelled',
+        interruptedBy: 'daemon_shutdown',
+      });
+      expect(readStatus(failed.statusPath)).not.toHaveProperty('interruptedBy');
+      expect(readStatus(stopping.statusPath)).toMatchObject({
+        status: 'cancelled',
+      });
+      expect(readStatus(stopping.statusPath)).not.toHaveProperty(
+        'interruptedBy',
+      );
     });
 
     it('writes cancelled for every running entry on abortAll', () => {

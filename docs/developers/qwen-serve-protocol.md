@@ -3480,6 +3480,8 @@ reconstructed `ServeSessionShellTaskStatus`):
 }
 ```
 
+For a failed shell, both the live task and the reconstructed terminal task can include the observed `exitCode` and `signal` (a signal name or number). A signal alone does not mean a user requested cancellation. Either field can be absent, for example when the process failed to start.
+
 When the shell is found in the in-memory registry, `runtime` is populated and
 `task` is omitted (the live snapshot already carries it). When the shell was
 evicted from memory and its terminal on-disk sidecar resolves for this live

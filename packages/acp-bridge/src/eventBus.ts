@@ -561,6 +561,7 @@ export class EventBus {
   private readonly maxQueuedBytes: number;
   private readonly replayBudgetBytes: number;
   private closed = false;
+  private adoptedForRestore = false;
 
   constructor(
     private readonly ringSize: number = DEFAULT_RING_SIZE,
@@ -653,6 +654,14 @@ export class EventBus {
   /** Most recent id ever assigned by `publish`. 0 if no events published. */
   get lastEventId(): number {
     return this.nextId - 1;
+  }
+
+  /** Whether a subscriber resuming from `lastEventId` can replay every miss. */
+  canReplayFrom(lastEventId: number): boolean {
+    if (this.closed || lastEventId >= this.nextId) return false;
+    const earliestInRing = this.ring[0]?.event.id;
+    if (earliestInRing === undefined) return lastEventId >= this.nextId - 1;
+    return earliestInRing <= lastEventId + 1;
   }
 
   /** Same-epoch source boundary, including filtering that did not assign an ID. */
@@ -823,6 +832,32 @@ export class EventBus {
   resetReplay(): void {
     this.compactionEngine?.seedReplayEvents([]);
     this.clearRetention();
+  }
+
+  /**
+   * Retained live events currently in the ring, stripped of their bus ids so
+   * a restore can re-publish them after seeding the replayed history.
+   */
+  retainedEventsForReseed(): Array<Omit<BridgeEvent, 'id' | 'v'>> {
+    return this.ring.map(({ event }) => {
+      const {
+        id: _id,
+        v: _v,
+        ...rest
+      } = this.restoreLatestCommandSnapshot(event);
+      return rest;
+    });
+  }
+
+  get isAdoptedForRestore(): boolean {
+    return this.adoptedForRestore;
+  }
+
+  adoptRetainedEventsInto(target: EventBus): void {
+    for (const event of this.retainedEventsForReseed()) {
+      target.publish(event);
+    }
+    this.adoptedForRestore = true;
   }
 
   seedReplayEvents(

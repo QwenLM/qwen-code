@@ -23,6 +23,7 @@ import type { NdJsonQueueLimitError } from './ndJsonStream.js';
 import {
   BridgeChannelClosedError,
   BridgeTimeoutError,
+  PREPARE_SHUTDOWN_EXT_METHOD,
   SERVE_STATUS_EXT_METHODS,
 } from '../status.js';
 import { CHANNEL_LIVENESS_VERSION } from '../bridgeTypes.js';
@@ -357,6 +358,11 @@ export function createChannelStartup({
             response,
             isExternalToolGuardRequired(),
           );
+          if (response._meta?.[PREPARE_SHUTDOWN_EXT_METHOD] === 1) {
+            channel.setShutdownPreparation?.(() =>
+              connection.extMethod(PREPARE_SHUTDOWN_EXT_METHOD, {}),
+            );
+          }
           info.retirementReceipts = capabilities.retirementReceipts;
           if (capabilities.activeWork) {
             info.activeWork = { ...capabilities.activeWork, seq: 0 };

@@ -240,6 +240,53 @@ describe('ProcessRegistry', () => {
     expect(registry.shutdown()).toBe(shutdown);
   });
 
+  it.each(['ack', 'timeout', 'reject', 'force'])(
+    'handles shutdown preparation before tree signals: %s',
+    async (mode) => {
+      vi.useFakeTimers();
+      setPlatform('linux');
+      const table = '1234 1 1234\n1236 1234 1236';
+      setAsyncProcessTable(table);
+      setSyncProcessTable(table);
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1234);
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const groups = new Set([1234, 1236]);
+      const signals = mockGroupKills(groups, (group) => {
+        groups.delete(group);
+        if (group === 1234) child.emit('exit', 0, null);
+      });
+      let ack!: () => void;
+      const receipt = new Promise<void>((resolve) => {
+        ack = resolve;
+      });
+      tracked.prepareShutdown = vi.fn(async () => {
+        if (mode === 'reject') throw new Error('pipe closed');
+        await receipt;
+      });
+      const closing = registry.shutdown();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracked.prepareShutdown).toHaveBeenCalledOnce();
+      if (mode !== 'reject') expect(signals).not.toHaveBeenCalled();
+      if (mode === 'force') {
+        registry.killAllSync();
+        expect(signals).toHaveBeenCalledWith(-1236, 'SIGKILL');
+      }
+      if (mode !== 'timeout') ack();
+      await vi.advanceTimersByTimeAsync(mode === 'timeout' ? 500 : 0);
+      expect(signals).toHaveBeenCalledWith(
+        -1236,
+        mode === 'force' ? 'SIGKILL' : 'SIGTERM',
+      );
+      if (mode === 'force')
+        expect(signals).not.toHaveBeenCalledWith(-1234, 'SIGTERM');
+      await closing;
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
+
   it('terminates every process group discovered in the owned tree', async () => {
     vi.useFakeTimers();
     setPlatform('linux');
@@ -257,8 +304,10 @@ describe('ProcessRegistry', () => {
       }
     });
 
+    tracked.prepareShutdown = vi.fn();
     const terminating = tracked.terminate().catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(0);
+    expect(tracked.prepareShutdown).not.toHaveBeenCalled();
     expect(mockExecFile).toHaveBeenCalledWith(
       PS,
       ['-A', '-o', 'pid=,ppid=,pgid=,state=,nlwp='],
