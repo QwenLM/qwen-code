@@ -466,10 +466,14 @@ export function SettingsMessage({
         appliedInitialCategoryRef.current = initialCategory;
         setActiveCategory(initialCategory);
       };
+      const cancelPrompt = () => {
+        promptedInitialCategoryRef.current = undefined;
+        onNavigationChange?.({ category: activeCategory });
+      };
       if (modelDirtyRef.current) {
         promptedInitialCategoryRef.current = initialCategory;
       }
-      guardNavigation(apply);
+      guardNavigation(apply, cancelPrompt);
       return;
     }
     if (!categories.some((category) => category.id === activeCategory)) {
@@ -488,6 +492,7 @@ export function SettingsMessage({
     categories,
     guardNavigation,
     initialCategory,
+    onNavigationChange,
     showInitialLoading,
   ]);
 

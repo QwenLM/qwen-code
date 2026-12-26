@@ -555,8 +555,8 @@ export function useModelDraftLeaveGuard(
 } {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [discardDeferred, setDiscardDeferred] = useState(false);
-  const pendingActionRef = useRef<(() => void) | null>(null);
-  const pendingCancelRef = useRef<(() => void) | null>(null);
+  const pendingActionsRef = useRef<Array<() => void>>([]);
+  const pendingCancelsRef = useRef<Array<() => void>>([]);
   const hasDirtyRef = useRef(hasDirty);
   hasDirtyRef.current = hasDirty;
   const savingRef = useRef(saving);
@@ -566,11 +566,11 @@ export function useModelDraftLeaveGuard(
     if (!hasDirty) {
       // An external reload can clean the draft while a navigation is queued;
       // there is nothing left to discard, so honor the queued navigation.
-      const action = pendingActionRef.current;
-      pendingActionRef.current = null;
-      pendingCancelRef.current = null;
+      const actions = pendingActionsRef.current;
+      pendingActionsRef.current = [];
+      pendingCancelsRef.current = [];
       setDialogOpen(false);
-      action?.();
+      for (const action of actions) action();
       return;
     }
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -594,34 +594,34 @@ export function useModelDraftLeaveGuard(
         action();
         return;
       }
-      pendingActionRef.current = action;
-      pendingCancelRef.current = onCancel ?? null;
+      pendingActionsRef.current.push(action);
+      if (onCancel) pendingCancelsRef.current.push(onCancel);
       setDialogOpen(true);
     },
     [],
   );
 
   const cancelDiscard = useCallback(() => {
-    const cancel = pendingCancelRef.current;
-    pendingCancelRef.current = null;
-    pendingActionRef.current = null;
+    const cancels = pendingCancelsRef.current;
+    pendingActionsRef.current = [];
+    pendingCancelsRef.current = [];
     setDialogOpen(false);
     setDiscardDeferred(false);
-    cancel?.();
+    for (const cancel of cancels) cancel();
   }, []);
 
   const confirmDiscard = useCallback(() => {
-    const action = pendingActionRef.current;
-    if (!action) return;
+    if (pendingActionsRef.current.length === 0) return;
     setDialogOpen(false);
     if (savingRef.current) {
       setDiscardDeferred(true);
       return;
     }
-    pendingActionRef.current = null;
-    pendingCancelRef.current = null;
+    const actions = pendingActionsRef.current;
+    pendingActionsRef.current = [];
+    pendingCancelsRef.current = [];
     discardAll();
-    action();
+    for (const action of actions) action();
   }, [discardAll]);
 
   return { dialogOpen, guardNavigation, cancelDiscard, confirmDiscard };

@@ -57,6 +57,10 @@ async function flush() {
 type RenderOptions = {
   initialCategory?: string;
   focusRequest?: { targetId: string; nonce: number };
+  onNavigationChange?: (next: {
+    category?: string;
+    scope?: 'user' | 'workspace';
+  }) => void;
   workspaceControl?: ReactNode;
   registerCloseGuard?: (
     guard: ((action: () => void, onCancel?: () => void) => void) | null,
@@ -121,6 +125,7 @@ async function renderManagedSettings(options: RenderOptions = {}) {
           embedded
           initialCategory={merged.initialCategory ?? 'Model'}
           focusRequest={merged.focusRequest}
+          onNavigationChange={merged.onNavigationChange}
           workspaceControl={merged.workspaceControl}
           registerCloseGuard={merged.registerCloseGuard}
           onLanguageChange={noop}
@@ -348,7 +353,10 @@ describe('SettingsMessage managed model default draft guard', () => {
   });
 
   it('guards a focusRequest category jump while a Managed draft is unsaved', async () => {
-    const { container, rerender } = await renderManagedSettings();
+    const onNavigationChange = vi.fn();
+    const { container, rerender } = await renderManagedSettings({
+      onNavigationChange,
+    });
     await choose(container, 1, 'Beta');
     expect(indicator(container)).not.toBeNull();
     const activeCategory = () =>
@@ -365,6 +373,7 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(alertDialog()).toBeNull();
     expect(modelSelect(container)?.textContent).toContain('Beta');
     expect(activeCategory()).toContain('Model');
+    expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Model' });
 
     await rerender({
       initialCategory: 'General',
@@ -382,7 +391,6 @@ describe('SettingsMessage managed model default draft guard', () => {
     const { container, rerender } = await renderManagedSettings();
     await choose(container, 1, 'Beta');
     await rerender({
-      initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 1 },
     });
     expect(alertDialog()).not.toBeNull();
@@ -391,23 +399,24 @@ describe('SettingsMessage managed model default draft guard', () => {
     act(() => buttonIn(container, 'Save').click());
     await flush();
     expect(indicator(container)).toBeNull();
-    const activeCategory = () =>
-      Array.from(container.querySelectorAll<HTMLButtonElement>('nav button'))
-        .find((button) => button.getAttribute('aria-current') === 'page')
-        ?.textContent?.trim();
     await rerender({
-      initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 1 },
     });
     await flush();
     expect(alertDialog()).toBeNull();
-    expect(activeCategory()).toContain('Model');
+    setSearchValue(container, 'zzz');
+    expect(
+      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
+        ?.value,
+    ).toBe('zzz');
     await rerender({
-      initialCategory: 'General',
       focusRequest: { targetId: 'setting:some', nonce: 2 },
     });
     await flush();
-    expect(activeCategory()).toContain('General');
+    expect(
+      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
+        ?.value,
+    ).toBe('');
   });
 
   it('registers a close guard that confirms or cancels before leaving', async () => {
@@ -422,18 +431,26 @@ describe('SettingsMessage managed model default draft guard', () => {
     const guard = registerCloseGuard.mock.calls[0][0]!;
     await choose(container, 1, 'Beta');
     const action = vi.fn();
+    const action2 = vi.fn();
     const cancel = vi.fn();
+    const cancel2 = vi.fn();
     act(() => guard(action, cancel));
+    act(() => guard(action2, cancel2));
     expect(action).not.toHaveBeenCalled();
     expect(alertDialog()).not.toBeNull();
     act(() => buttonIn(alertDialog()!, 'Continue editing').click());
     expect(cancel).toHaveBeenCalledOnce();
+    expect(cancel2).toHaveBeenCalledOnce();
     expect(action).not.toHaveBeenCalled();
-    act(() => guard(action, cancel));
+    expect(action2).not.toHaveBeenCalled();
+    act(() => guard(action));
+    act(() => guard(action2));
     expect(alertDialog()).not.toBeNull();
     act(() => buttonIn(alertDialog()!, 'Discard changes').click());
     await flush();
     expect(action).toHaveBeenCalledOnce();
+    expect(action2).toHaveBeenCalledOnce();
     expect(cancel).toHaveBeenCalledOnce();
+    expect(cancel2).toHaveBeenCalledOnce();
   });
 });

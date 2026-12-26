@@ -22037,14 +22037,19 @@ export function App({
   const openCockpit = useCallback((): boolean => {
     if (!workflowSurfaceEnabled || approvalOverlayActive) return false;
     if (!requireActiveSessionForLocalCommand()) return false;
-    if (!cockpitViewRequested()) updateCockpitLocation(true);
-    setActivePanel(null);
-    closeTasksPanel();
-    setMainView('cockpit');
-    return true;
+    let opened = false;
+    guardLeave(() => {
+      if (!cockpitViewRequested()) updateCockpitLocation(true);
+      setActivePanel(null);
+      closeTasksPanel();
+      setMainView('cockpit');
+      opened = true;
+    });
+    return opened;
   }, [
     approvalOverlayActive,
     closeTasksPanel,
+    guardLeave,
     requireActiveSessionForLocalCommand,
     workflowSurfaceEnabled,
   ]);
