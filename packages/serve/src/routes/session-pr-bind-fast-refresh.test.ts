@@ -313,4 +313,41 @@ describe('PR bind metadata routes trigger non-blocking fast refresh', () => {
     schedule?.(runtime, sessionId, 78);
     expect(scheduleBindRefresh).toHaveBeenCalledTimes(1);
   });
+
+  it('queues scheduleBoundSessionPrBindRefresh calls made before watch deps are ready', async () => {
+    let resolveDeps!: () => void;
+    const depsReady = new Promise<void>((resolve) => {
+      resolveDeps = resolve;
+    });
+    const scheduleBindRefresh = vi.fn();
+    const timer = {
+      isRefreshAvailable: () => true,
+      refreshNow: vi.fn(),
+      drainNow: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn(),
+      stopWatch: vi.fn().mockResolvedValue(undefined),
+      whenIdle: vi.fn().mockResolvedValue(undefined),
+      scheduleBindRefresh,
+    } as unknown as NonNullable<ReturnType<typeof startSessionPrRefreshTimer>>;
+    const locals: Record<string, unknown> = {};
+    const boot = installSessionPrRefreshLocals(locals, {
+      getTimer: () => timer,
+      handle: timer,
+      depsReady,
+      isCurrentGeneration: () => true,
+    });
+
+    const schedule = locals['scheduleBoundSessionPrBindRefresh'] as
+      | ((r: WorkspaceRuntime, id: string, n: number) => void)
+      | undefined;
+    expect(typeof schedule).toBe('function');
+    const runtime = await makeRuntime('boot', true);
+    schedule?.(runtime, sessionId, 77);
+    expect(scheduleBindRefresh).not.toHaveBeenCalled();
+
+    resolveDeps();
+    await boot;
+    await Promise.resolve();
+    expect(scheduleBindRefresh).toHaveBeenCalledWith(runtime, sessionId, 77);
+  });
 });

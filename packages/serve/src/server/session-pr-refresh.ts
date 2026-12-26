@@ -2822,7 +2822,22 @@ export function installSessionPrRefreshLocals(
         );
       });
   };
+  let depsSettled = false;
+  const scheduleBindRefresh = options.handle?.scheduleBindRefresh
+    ? (r: WorkspaceRuntime, id: string, n: number) => {
+        const invoke = () => {
+          if (!options.isCurrentGeneration()) return;
+          options.getTimer()?.scheduleBindRefresh?.(r, id, n);
+        };
+        if (depsSettled) invoke();
+        else void options.depsReady.then(invoke, () => undefined);
+      }
+    : undefined;
+  if (scheduleBindRefresh && options.isCurrentGeneration()) {
+    locals['scheduleBoundSessionPrBindRefresh'] = scheduleBindRefresh;
+  }
   return options.depsReady.then(() => {
+    depsSettled = true;
     if (!options.isCurrentGeneration()) return;
     Object.assign(locals, {
       sessionPrRefreshBoot: undefined,
@@ -2833,10 +2848,7 @@ export function installSessionPrRefreshLocals(
             { isAvailable: () => options.handle!.isRefreshAvailable() },
           )
         : undefined,
-      scheduleBoundSessionPrBindRefresh: options.handle?.scheduleBindRefresh
-        ? (r: WorkspaceRuntime, id: string, n: number) =>
-            options.getTimer()?.scheduleBindRefresh?.(r, id, n)
-        : undefined,
+      scheduleBoundSessionPrBindRefresh: scheduleBindRefresh,
     });
   });
 }

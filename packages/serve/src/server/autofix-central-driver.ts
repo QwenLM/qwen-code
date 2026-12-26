@@ -1556,7 +1556,11 @@ export class AutofixCentralDriver {
         for (const candidate of candidates) {
           const result = await preflightMergeConflicts(
             event.worktreePath ?? event.workspaceCwd,
-            { baseRef: candidate, timeoutMs: 5_000 },
+            {
+              baseRef: candidate,
+              timeoutMs: 5_000,
+              env: runtime.env?.effectiveEnv,
+            },
           ).catch(() => undefined);
           const candidateLabel = candidate.replace(/^refs\/remotes\//, '');
           if (result?.baseRef === candidateLabel) {
