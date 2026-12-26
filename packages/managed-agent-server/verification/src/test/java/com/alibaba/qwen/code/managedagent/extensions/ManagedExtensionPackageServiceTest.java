@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedExtensionS
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ManagedSkillCatalogSource;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcExtensionPackageRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
@@ -23,6 +24,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -39,6 +41,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -581,6 +584,68 @@ class ManagedExtensionPackageServiceTest {
         assertThat(service.list("tenant", "reader", "workspace").selfService().canPublish()).isFalse();
         assertThatThrownBy(() -> service.lookup("tenant", "reader", "workspace", "publish", "install"))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getStatus()).isEqualTo(404));
+    }
+
+    @Test
+    void namesWhatThePackageCompilerRefused() throws Exception {
+        var command = new SourceImport(new ManagedExtensionSource.Reference("business", "skill", "skill_1", "1"), manifest.target());
+        sourceProvider();
+        var refusal = refusePreparation(400, "{\"code\":\"managed_package_preparation_failed\","
+                + "\"reasons\":[\"manifest.workflows: unsupported\",7,\"plugin.json.channels: unsupported\"]}");
+        for (var attempt : List.<ThrowingCallable>of(
+                () -> refusal.importSource("tenant", "operator", "workspace", "refused-source", command),
+                () -> refusal.preview("tenant", "operator", "workspace", importMetadata(),
+                        new ByteArrayInputStream(bytes), bytes.length),
+                () -> refusal.importPackage("tenant", "operator", "workspace", null, "refused-import", importMetadata(),
+                        new ByteArrayInputStream(bytes), bytes.length))) {
+            assertThatThrownBy(attempt).isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                assertThat(error.getStatus()).isEqualTo(400);
+                assertThat(error.getCode()).isEqualTo("managed_package_preparation_failed");
+                assertThat(error.getMessage()).isEqualTo("Managed package preparation was refused.");
+                assertThat(error.getDetails()).isEqualTo(Map.of("reasons",
+                        List.of("manifest.workflows: unsupported", "plugin.json.channels: unsupported")));
+            });
+        }
+    }
+
+    @Test
+    void boundsRefusalReasonsAndToleratesABodyWithoutThem() throws Exception {
+        String many = json.writeValueAsString(Map.of("reasons", Collections.nCopies(40, "x".repeat(600))));
+        assertThat(refusalDetails(400, many)).isEqualTo(
+                Map.of("reasons", Collections.nCopies(32, "x".repeat(512))));
+        for (String body : new String[] {null, "", "not json", "[]", "{\"reasons\":\"text\"}", "{\"reasons\":[]}"}) {
+            assertThat(refusalDetails(400, body)).as(String.valueOf(body)).isEmpty();
+        }
+        assertThat(refusalDetails(502, "{\"reasons\":[\"private transport details\"]}")).isEmpty();
+    }
+
+    private Map<String, Object> refusalDetails(int status, String body) {
+        var refusal = refusePreparation(status, body);
+        var details = new AtomicReference<Map<String, Object>>();
+        assertThatThrownBy(() -> refusal.preview("tenant", "operator", "workspace", importMetadata(),
+                new ByteArrayInputStream(bytes), bytes.length))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(status == 400 ? 400 : 503);
+                    details.set(error.getDetails());
+                });
+        return details.get();
+    }
+
+    private ManagedExtensionPackageService refusePreparation(int status, String body) {
+        var harness = mock(HarnessConnector.class, call -> {
+            if (call.getMethod().getName().equals("supportsPackagePreparation")) {
+                return true;
+            }
+            throw new HarnessHttpFailure("private transport details", null, status, body,
+                    Map.of("code", "managed_package_preparation_failed"));
+        });
+        service.configurePreparation(harness);
+        return service;
+    }
+
+    private String importMetadata() {
+        return "{\"sourceKind\":\"skill\",\"target\":{\"platform\":\"linux\",\"arch\":\"any\"},"
+                + "\"sourceDigest\":\"" + DigestUtils.sha256Hex(bytes) + "\",\"compilerVersion\":1}";
     }
 
     @Test

@@ -22,10 +22,14 @@ import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Lazy;
@@ -64,6 +68,9 @@ import java.util.function.Supplier;
 
 @Service
 public class ManagedExtensionPackageService implements ExtensionPackages {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedExtensionPackageService.class);
+    private static final int MAX_REFUSAL_REASONS = 32;
+    private static final int MAX_REFUSAL_REASON_CHARS = 512;
     private final ExtensionPackageRepository repository;
     private final ManagedWorkspaceRegistry workspaces;
     private final ManagedAgentSettings properties;
@@ -899,12 +906,31 @@ public class ManagedExtensionPackageService implements ExtensionPackages {
             int status = error.getStatusCode();
             String code = error.getErrorCode();
             if (status >= 400 && status < 500 && code != null && code.matches("[a-z][a-z0-9_]{0,127}")) {
-                throw new ManagedAgentException(status, code, "Managed package preparation was refused.");
+                List<String> reasons = refusalReasons(error.getResponseBody());
+                if (!reasons.isEmpty()) {
+                    LOG.warn("Managed package preparation was refused code={} reasons={}", code, json.valueToTree(reasons));
+                }
+                throw new ManagedAgentException(status, code, "Managed package preparation was refused.",
+                        reasons.isEmpty() ? Map.of() : Map.of("reasons", reasons));
             }
             throw new ManagedAgentException(503, "package_preparation_unavailable", "Managed package preparation is unavailable.");
         } catch (HarnessFailure error) {
             throw new ManagedAgentException(503, "package_preparation_unavailable", "Managed package preparation is unavailable.");
         }
+    }
+
+    private List<String> refusalReasons(String body) {
+        List<String> reasons = new ArrayList<>();
+        try {
+            for (JsonNode reason : json.readTree(StringUtils.defaultString(body)).path("reasons")) {
+                if (reason.isTextual() && reasons.size() < MAX_REFUSAL_REASONS) {
+                    reasons.add(StringUtils.left(reason.textValue(), MAX_REFUSAL_REASON_CHARS));
+                }
+            }
+        } catch (JsonProcessingException malformed) {
+            return List.of();
+        }
+        return reasons;
     }
 
     public void requireExecutionAccess(String tenant, String actor, String workspace) {
