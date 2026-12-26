@@ -15,7 +15,8 @@ import { LOOP_SENTINEL_DYNAMIC } from './loop-tick-resolver.js';
  *    `$QWEN_HOME/loop.md` the wakeup fire resolves (the workspace project copy
  *    is never read);
  *  - surface: it describes only the creators the Session's tool profile
- *    declares, so it never steers the model toward a refused tool;
+ *    declares, and drops the TaskStop teardown because no Managed loop profile
+ *    declares `task_stop`, so it never steers the model toward a refused tool;
  *  - fire mechanics: a Managed cron fire does NOT expand loop sentinels and the
  *    model cannot open the Harness-host home file, so the cron path teaches
  *    natural-language prompts and carries no loop.md task-file mode; only the
@@ -52,6 +53,15 @@ function sub(text: string, from: string, to: string): string {
     );
   }
   return text.split(from).join(to);
+}
+
+/** The stop rule's TaskStop teardown, present in both source stop steps. */
+const TASK_STOP_TEARDOWN =
+  'Also call TaskStop on any Monitor or background agent this loop started. ';
+
+/** Self-paced section without the teardown no Managed loop profile can run. */
+function managedSelfPaced(section: string): string {
+  return sub(section, TASK_STOP_TEARDOWN, '');
 }
 
 const SELF_PACED = 'Prompt-only self-paced path';
@@ -102,7 +112,10 @@ function splitSections(body: string): {
 }
 
 /** Managed wording applied to the fixed-interval Action section (from source). */
-function managedFixedInterval(section: string): string {
+function managedFixedInterval(
+  section: string,
+  profile: ManagedLoopProfile,
+): string {
   let out = sub(
     section,
     '`durable`: `true` if the user\'s language implies persistence ("keep doing this", "set this up permanently", "every day even after restart"). Otherwise omit (defaults to session-only).',
@@ -123,6 +136,13 @@ function managedFixedInterval(section: string): string {
     '| `Nd`               | `0 0 */N * *`          | midnight local on days 1, 1+N, … of each month |',
     "| `Nd`               | `0 0 */N * *`          | midnight UTC on days 1, 1+N, … of each month (pass the user's IANA `timezone` for local midnight) |",
   );
+  out = sub(out, TASK_STOP_TEARDOWN, '');
+  // The cron profile carries no self-paced section, so its stop step cannot
+  // refer back to one. It keeps the stale-tick rule: the cron sidecar also
+  // serves the team-lead lane, which does declare `monitor`.
+  if (profile === 'cron') {
+    out = sub(out, '(same rule as above: not a negation', '(not a negation');
+  }
   return out;
 }
 
@@ -323,7 +343,7 @@ export function buildManagedLoopSkill(
         '- `check every PR` → no interval; ask for one ("every" is not followed by a time expression)\n' +
         '- `5m` → fixed-interval autonomous loop (interval `5m`)\n',
     );
-    parts.push(managedFixedInterval(get(FIXED_INTERVAL)));
+    parts.push(managedFixedInterval(get(FIXED_INTERVAL), profile));
     // Cron fires do not expand sentinels and the model cannot open the home
     // file, so there is no loop.md task-file mode here; the autonomous loop is a
     // natural-language steward instruction the model executes each fire.
@@ -351,7 +371,7 @@ export function buildManagedLoopSkill(
         '- `5m` → self-paced autonomous loop (sentinel `<<autonomous-loop-dynamic>>`; self-paced follow-ups only)\n',
     );
     const selfPaced = sub(
-      get(SELF_PACED),
+      managedSelfPaced(get(SELF_PACED)),
       '1. Do not call CronCreate for this path.',
       '1. This path follows up through self-paced wakeups only.',
     );
@@ -384,8 +404,8 @@ export function buildManagedLoopSkill(
         '- (empty) → self-paced autonomous loop (sentinel `<<autonomous-loop-dynamic>>`)\n' +
         '- `5m` → fixed-interval autonomous loop (interval `5m`, natural-language steward prompt)\n',
     );
-    parts.push(get(SELF_PACED));
-    parts.push(managedFixedInterval(get(FIXED_INTERVAL)));
+    parts.push(managedSelfPaced(get(SELF_PACED)));
+    parts.push(managedFixedInterval(get(FIXED_INTERVAL), profile));
     // loop.md task-file mode is self-paced only on Managed: the wakeup fire
     // resolves the sentinel, while a cron fire neither expands it nor lets the
     // model open the home file, so the cron half carries no loop.md mode.
@@ -410,6 +430,11 @@ export function buildManagedLoopSkill(
   if (profile !== 'union' && absent.test(body)) {
     throw new Error(
       `Managed ${profile} loop body names a creator the profile lacks.`,
+    );
+  }
+  if (/task_stop|TaskStop/.test(body)) {
+    throw new Error(
+      `Managed ${profile} loop body names TaskStop, which no Managed loop profile declares.`,
     );
   }
   if (
