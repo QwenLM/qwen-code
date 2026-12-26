@@ -42,7 +42,7 @@ export interface SessionAgentsApi {
   codexAvailable?(sessionId: string): Promise<{ available: boolean }>;
   mentionCodex?(
     sessionId: string,
-    input: { text: string; clientMessageId: string },
+    input: { text: string; clientMessageId: string; codexOffset?: number },
   ): Promise<SessionMentionResult>;
   cancelRun(sessionId: string, runId: string): Promise<unknown>;
   /** Runs a failed run marked `retryable` again. */

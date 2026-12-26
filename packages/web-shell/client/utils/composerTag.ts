@@ -354,9 +354,15 @@ export function validDraftReferences(
 export function hoistInlineDraftReferences(
   draft: ComposerReferenceDraft,
   includeFiles = true,
+  includeCustom = false,
 ): ComposerReferenceDraft {
   if (draft.inlineTags.length === 0) return draft;
-  const inlineTags = validDraftReferences(draft, includeFiles, false, true);
+  const inlineTags = validDraftReferences(
+    draft,
+    includeFiles,
+    includeCustom,
+    true,
+  );
   let nextText = draft.text;
   for (const { start, end } of [...inlineTags].sort(
     (a, b) => b.start - a.start,

@@ -11,7 +11,7 @@ import {
   hoistInlineDraftReferences,
   isValidComposerTag,
 } from '../utils/composerTag';
-import { isCodexTag, normalizeDraftTags } from './composer-codex-tags';
+import { hasCodexReference, normalizeDraftTags } from './composer-codex-tags';
 import { findComposerDraftSession } from './composer-draft-session';
 
 export type DraftReferenceRange = Pick<InlineTagPlacement, 'start' | 'end'>;
@@ -22,21 +22,14 @@ export type StoredComposerReferenceDraft = ComposerReferenceDraft & {
 
 export const REFERENCE_DRAFT_PREFIX = '\0qwen-file-draft:1:';
 
-export function hasCodexReference(draft: ComposerReferenceDraft): boolean {
-  return (
-    draft.tags.some(isCodexTag) ||
-    draft.inlineTags.some(({ tag }) => isCodexTag(tag))
-  );
-}
-
 export function restorableDraftTags(
   draft: ComposerReferenceDraft,
   persistFileReferences: boolean,
 ): WebShellComposerTag[] {
-  const allowFiles = persistFileReferences || hasCodexReference(draft);
-  return draft.tags.filter(
-    (tag) => isCodexTag(tag) || (allowFiles && tag.kind === 'file'),
-  );
+  if (hasCodexReference(draft)) return draft.tags;
+  return persistFileReferences
+    ? draft.tags.filter((tag) => tag.kind === 'file')
+    : [];
 }
 
 export function loadComposerDraftData(
@@ -50,6 +43,7 @@ export function loadComposerDraftData(
       ? hoistInlineDraftReferences(
           draft,
           persistFileReferences || hasCodexReference(draft),
+          hasCodexReference(draft),
         )
       : draft;
   const shared = findComposerDraftSession(storageKey)?.content;

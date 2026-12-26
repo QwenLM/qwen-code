@@ -799,10 +799,19 @@ describe('composer tag input annotations', () => {
 });
 
 describe('normalizeDraftTags', () => {
-  it('keeps only file and builtin Codex tags', () => {
+  it('keeps mixed chips without persisting arbitrary metadata', () => {
     const file = { id: 'file:a', kind: 'file', serialized: '@a' };
     const codex = { id: 'builtin:codex', serialized: '@codex' };
-    const unknown = { id: 'unknown', serialized: '@unknown' };
+    const unknown = {
+      id: 'unknown',
+      serialized: '@unknown',
+      metadata: { text: 'private' },
+    };
+    const reference = { id: 'unknown', serialized: '@unknown' };
+    expect(normalizeDraftTags({ tags: [unknown], inlineTags: [] })).toEqual({
+      tags: [],
+      inlineTags: [],
+    });
     expect(
       normalizeDraftTags({
         tags: [file, codex, unknown],
@@ -812,8 +821,11 @@ describe('normalizeDraftTags', () => {
         ],
       }),
     ).toEqual({
-      tags: [file, codex],
-      inlineTags: [{ start: 0, end: 2, tag: codex }],
+      tags: [file, codex, reference],
+      inlineTags: [
+        { start: 0, end: 2, tag: codex },
+        { start: 3, end: 11, tag: reference },
+      ],
     });
   });
 });

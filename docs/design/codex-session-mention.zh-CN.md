@@ -8,7 +8,7 @@
 
 ## 设计
 
-`useComposerCore` 将选中的标签（桌面行内、触屏顶部）与文字分开传给 `useAgentChatEntry`。发送前展示外部目标和范围。拒绝附件、混合引用和过期目标；绝不改发 Qwen。`session-agents-api` 走独立 POST，避免旧 daemon 将内置选择误解为自定义角色。
+`useComposerCore` 将选中的标签（桌面行内、触屏顶部）与文字分开传给 `useAgentChatEntry`。发送前展示外部目标和范围。输入框拒绝开头并列点名多个目标的请求（如 `@alice @codex hi`）。正文里的名字（如 `@codex review @bob` 中的 `@bob`）作为文本保留。拒绝附件、混合引用和过期目标；绝不改发 Qwen。`session-agents-api` 走独立 POST，避免旧 daemon 将内置选择误解为自定义角色。
 
 `server.ts` 和 `routes/session-agents.ts` 仅允许可信本机的在线会话，排除安全模式、沙箱和强制外部守卫。候选发现只定位可执行文件，显式提交时检查版本。发现、诊断和执行均在所选工作区的同一环境中解析 Codex，不探测 Claude。角色列表与互调路由仍需开启协作。关闭协作时只暴露内置运行的流、快照和控制。不改 Codex 适配器：只读沙箱、按请求审批、支持取消。原生程序可读取项目文件并使用其自身配置与服务；聊天上下文只传本次请求文字。
 

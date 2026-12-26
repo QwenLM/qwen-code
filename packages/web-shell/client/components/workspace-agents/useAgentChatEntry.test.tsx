@@ -228,17 +228,29 @@ describe('built-in Codex', () => {
     expect(commit).toHaveBeenCalledTimes(1);
     act(() => {
       latestEntry.submit(
-        'please @codex fix the tests',
+        'explain "@codex" @codex',
         undefined,
         undefined,
         commit,
-        metadata,
+        {
+          ...metadata,
+          inputAnnotations: [
+            {
+              type: 'reference',
+              reference: item!.composerTag!,
+              text: '@codex',
+              start: 17,
+              end: 23,
+            },
+          ],
+        },
       );
     });
     await settle();
     expect(mentionCodex).toHaveBeenCalledTimes(3);
     expect(mentionCodex.mock.calls[2]?.[1]).toMatchObject({
-      text: 'please @codex fix the tests',
+      text: 'explain "@codex" @codex',
+      codexOffset: 17,
     });
     act(() => {
       latestEntry.submit(
@@ -252,6 +264,9 @@ describe('built-in Codex', () => {
     await settle();
     expect(mentionCodex).toHaveBeenCalledTimes(4);
     for (const invalid of [
+      '@alice @codex hi',
+      '@codex，@alice hi',
+      '@codex\n\n@alice hi',
       '@codex',
       '@codex-C hi',
       '@codex/foo',
@@ -261,9 +276,30 @@ describe('built-in Codex', () => {
       expect(
         latestEntry.submit(invalid, undefined, undefined, undefined, metadata),
       ).toBe(false);
+      await settle();
+      expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+      expect(mentionCodex).toHaveBeenCalledTimes(4);
     }
-    await settle();
-    expect(mentionCodex).toHaveBeenCalledTimes(4);
+    for (const body of [
+      'review @bob',
+      '"@alice" means what?',
+      '@scope/package usage',
+    ]) {
+      act(() => {
+        latestEntry.submit(
+          '@codex ' + body,
+          undefined,
+          undefined,
+          commit,
+          metadata,
+        );
+      });
+      await settle();
+      expect(mentionCodex).toHaveBeenLastCalledWith(
+        'chat',
+        expect.objectContaining({ text: '@codex ' + body }),
+      );
+    }
     latestEntry.submit('next');
     expect(onSubmit).toHaveBeenCalledTimes(2);
   });

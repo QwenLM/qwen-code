@@ -355,6 +355,7 @@ import {
   type ComposerSubmitMetadata,
   type EditorHandle,
 } from './hooks/useComposerCore';
+import { resolveCodexShellInput } from './hooks/composer-codex-tags';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
 import {
   discardSubmittedPastedImages,
@@ -23084,13 +23085,16 @@ export function App({
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current;
       const commandBlocked = sessionActive || goalBlocked;
+      const shell = resolveCodexShellInput(submittedText, text, metadata);
       const hasCommandAttachments =
         (images?.length ?? 0) > 0 ||
         (files?.length ?? 0) > 0 ||
         (metadata?.inputAnnotations?.some(
-          ({ reference }) =>
-            !metadata?.continuationCommand ||
-            reference?.id !== metadata.continuationCommand.referenceId,
+          (annotation) =>
+            annotation !== shell.chip &&
+            (!metadata?.continuationCommand ||
+              annotation.reference?.id !==
+                metadata.continuationCommand.referenceId),
         ) ??
           false);
       const enqueueBlockedCommand = (commandText: string) => {
@@ -24590,15 +24594,7 @@ export function App({
         startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
-        let cmd = text.slice(1).trim();
-        for (const tag of metadata?.codexTags ?? []) {
-          if (tag.id !== 'builtin:codex') continue;
-          const token =
-            typeof tag.serialized === 'string' && tag.serialized
-              ? tag.serialized
-              : '@codex';
-          cmd = cmd.split(token).join('').trim();
-        }
+        const cmd = shell.text.slice(1).trim();
         if (!cmd) return false;
         if (hasCommandAttachments) {
           pushToast('error', t('composerShell.attachmentsUnsupported'));

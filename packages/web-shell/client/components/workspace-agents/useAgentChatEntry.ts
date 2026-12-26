@@ -81,23 +81,47 @@ export function resolveMentionedAgents(
 const CODEX_NAME_LENGTH = 'codex'.length;
 
 /** Whether the text addresses Codex and carries a non-empty request. */
-export function hasCodexRequestBody(text: string): boolean {
-  let found = false;
-  const rest = text.replace(
-    MENTION_PATTERN,
-    (token: string, name: string | undefined, offset: number) => {
-      if (!name) return token;
-      if (text[offset + token.length] === '/') return token;
-      const lowered = name.toLowerCase();
-      if (!lowered.startsWith('codex')) return token;
-      const tail = name.slice(CODEX_NAME_LENGTH);
-      if (/^[A-Za-z0-9_-]/.test(tail)) return token;
-      if (/^[\p{Script=Latin}\p{Nd}]/u.test(tail)) return token;
-      found = true;
-      return ` ${token.slice(1 + CODEX_NAME_LENGTH)}`;
-    },
+export function hasCodexRequestBody(
+  text: string,
+  codexOffset?: number,
+): boolean {
+  let selected: number | undefined;
+  let recipientEnd = 0;
+  let otherRecipient = false;
+  for (const match of text.matchAll(MENTION_PATTERN)) {
+    const [token, name] = match;
+    const start = match.index;
+    const end = start + token.length;
+    if (!name || text[end] === '/') continue;
+    const codex =
+      name.toLowerCase().startsWith('codex') &&
+      !/^[\p{Script=Latin}\p{Nd}_-]/u.test(name.slice(CODEX_NAME_LENGTH));
+    if (
+      codex &&
+      selected === undefined &&
+      (codexOffset === undefined || start === codexOffset)
+    ) {
+      selected = start;
+    }
+    // Only the leading list names recipients. Keep "@bob" in request text
+    // such as "@codex review @bob", quoted examples and package paths.
+    if (
+      recipientEnd >= 0 &&
+      /^[\s,，、]*$/u.test(text.slice(recipientEnd, start))
+    ) {
+      recipientEnd = codex ? start + 1 + CODEX_NAME_LENGTH : end;
+      if (!codex) otherRecipient = true;
+      if (selected !== undefined && otherRecipient) return false;
+    } else {
+      recipientEnd = -1;
+      if (selected !== undefined) break;
+    }
+  }
+  if (selected === undefined) return false;
+  return Boolean(
+    text.slice(0, selected).trim() ||
+      text.slice(selected + 1 + CODEX_NAME_LENGTH).trim(),
   );
-  return found && rest.trim().length > 0;
 }
 
 /** A 32px "people" mask: squads get an icon in the picker, agents none. */
@@ -533,6 +557,7 @@ export function useAgentChatEntry({
         text: string;
         clientMessageId: string;
         codex: boolean;
+        codexOffset?: number;
       }
     | undefined
   >(undefined);
@@ -544,6 +569,11 @@ export function useAgentChatEntry({
       );
       if (!chip && (!api || !sessionApi || !cwd || tokens.length === 0))
         return onSubmit(text, images, files, commit, metadata);
+      const codexOffset = chip
+        ? metadata?.inputAnnotations?.find(
+            (annotation) => annotation.reference?.id === chip.id,
+          )?.start
+        : undefined;
       const selected = chip?.metadata as
         | { sessionId?: string; cwd?: string }
         | undefined;
@@ -558,7 +588,7 @@ export function useAgentChatEntry({
             selected.cwd !== cwd ||
             metadata?.codexTags?.length !== 1 ||
             metadata.shellMode ||
-            !hasCodexRequestBody(text)))
+            !hasCodexRequestBody(text, codexOffset)))
       ) {
         onErrorRef.current(t('collab.codex.invalid'));
         return false;
@@ -662,11 +692,13 @@ export function useAgentChatEntry({
           const clientMessageId =
             retry?.sessionId === targetSessionId &&
             retry.text === text &&
-            retry.codex === Boolean(chip)
+            retry.codex === Boolean(chip) &&
+            retry.codexOffset === codexOffset
               ? retry.clientMessageId
               : newClientMessageId();
           unsettledMention.current = {
             codex: Boolean(chip),
+            codexOffset,
             sessionId: targetSessionId,
             text,
             clientMessageId,
@@ -684,6 +716,7 @@ export function useAgentChatEntry({
             ? await sessionApi.mentionCodex!(targetSessionId, {
                 text,
                 clientMessageId,
+                ...(codexOffset !== undefined ? { codexOffset } : {}),
               })
             : await routes.mention(targetSessionId, {
                 text,

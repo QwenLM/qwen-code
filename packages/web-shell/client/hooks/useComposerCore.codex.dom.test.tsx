@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import {
+  getInlineComposerTags,
+  type UseComposerCoreReturn,
+} from './useComposerCore';
+import {
+  mountComposerHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+} from '../test/composerHarness';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+let latest: UseComposerCoreReturn;
+const tag = {
+  id: 'builtin:codex',
+  serialized: '@codex',
+  metadata: { sessionId: 's', cwd: '/w' },
+};
+async function mount(coarse = false, sessionId = 's') {
+  const onSubmit = vi.fn();
+  const mounted = await mountComposerHarness({
+    coarse,
+    sessionId,
+    atWorkspaceCwd: '/w',
+    onSubmit,
+    onComposer: (c) => {
+      latest = c;
+    },
+  });
+  return { ...mounted, onSubmit };
+}
+function typeText(text: string) {
+  latest.mobileComposer!.onChange({
+    target: { value: text },
+  } as React.ChangeEvent<HTMLTextAreaElement>);
+}
+afterEach(() => {
+  unmountComposerMount();
+  restoreComposerPointerDevice();
+  localStorage.clear();
+});
+
+it.each(['inline', 'top'] as const)(
+  'restores builtin Codex tag metadata through a %s draft',
+  async (placement) => {
+    await mount();
+    act(() => {
+      latest.setText('go');
+      latest.addTags([tag], { placement });
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    unmountComposerMount();
+    const { onSubmit } = await mount();
+    expect(
+      placement === 'inline'
+        ? getInlineComposerTags(latest.viewRef.current!)
+        : latest.composerTags,
+    ).toEqual([tag]);
+    act(() => latest.submitText());
+    expect(onSubmit.mock.calls[0]?.[4]).toMatchObject({
+      codexTags: [{ id: 'builtin:codex', metadata: tag.metadata }],
+    });
+  },
+);
+
+it('does not restore a top Codex tag removed before reload', async () => {
+  await mount();
+  act(() => {
+    latest.setText('go');
+    latest.addTags([tag], { placement: 'top' });
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  unmountComposerMount();
+  await mount();
+  expect(latest.composerTags).toEqual([tag]);
+  act(() => latest.removeTopTag('builtin:codex'));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  unmountComposerMount();
+  await mount();
+  expect(latest.composerTags).toEqual([]);
+  expect(latest.getText()).toBe('go');
+});
+
+it.each(['file', 'session', 'extension'] as const)(
+  'keeps a mixed Codex and %s draft mixed after reload',
+  async (kind) => {
+    const other = {
+      id: kind + ':README',
+      kind,
+      value: 'README',
+      serialized: '@README',
+    };
+    await mount();
+    act(() => {
+      latest.setText('explain');
+      latest.addTags([tag], { placement: 'inline', position: 'end' });
+      latest.addTags([other], { placement: 'inline', position: 'end' });
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    unmountComposerMount();
+    const { onSubmit } = await mount();
+    expect(
+      getInlineComposerTags(latest.viewRef.current!)
+        .map((entry) => entry.id)
+        .sort(),
+    ).toEqual(['builtin:codex', other.id]);
+    act(() => latest.submitText());
+    expect(onSubmit.mock.calls[0]?.[4]).toMatchObject({
+      codexTags: expect.arrayContaining([
+        expect.objectContaining({ id: 'builtin:codex' }),
+        expect.objectContaining({ id: other.id }),
+      ]),
+    });
+  },
+);
+
+it('restores a top Codex tag through a touch draft without file persistence', async () => {
+  await mount(true);
+  act(() => {
+    typeText('explain');
+    latest.addTags([tag]);
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  unmountComposerMount();
+  const remount = await mount(true);
+  expect(latest.composerTags).toEqual([tag]);
+  expect(latest.getText()).toBe('explain');
+  act(() => latest.submitText());
+  expect(remount.onSubmit.mock.calls[0]?.[4]).toMatchObject({
+    codexTags: [expect.objectContaining({ id: 'builtin:codex' })],
+  });
+});
+
+it('restores a top Codex tag when switching back on touch', async () => {
+  const touchTag = { ...tag, metadata: { ...tag.metadata, sessionId: 's1' } };
+  const mounted = await mount(true, 's1');
+  act(() => {
+    typeText('explain');
+    latest.addTags([touchTag]);
+  });
+  await mounted.rerender({ sessionId: 's2' });
+  expect(latest.composerTags).toEqual([]);
+  await mounted.rerender({ sessionId: 's1' });
+  expect(latest.composerTags).toEqual([touchTag]);
+  expect(latest.getText()).toBe('explain');
+});

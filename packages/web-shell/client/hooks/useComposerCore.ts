@@ -69,7 +69,11 @@ import {
 } from './pasted-image-uploads';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
-import { isCodexTag } from './composer-codex-tags.js';
+import {
+  hasCodexReference,
+  isCodexTag,
+  normalizeDraftTags,
+} from './composer-codex-tags.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
@@ -207,7 +211,6 @@ import {
 } from './composer-draft-session';
 import {
   REFERENCE_DRAFT_PREFIX,
-  hasCodexReference,
   loadComposerDraftData,
   restorableDraftTags,
   type DraftReferenceRange,
@@ -1220,7 +1223,12 @@ function getCustomDraftReferences(
   );
   if (!parts) return [];
 
-  const fileReferences = validDraftReferences(draft, true, false, true);
+  const fileReferences = validDraftReferences(
+    draft,
+    true,
+    hasCodexReference(draft),
+    true,
+  );
   const ranges = draft.customInlineRanges?.flatMap((range) =>
     Number.isInteger(range?.start) && Number.isInteger(range?.end)
       ? [`${range.start}:${range.end}`]
@@ -2353,9 +2361,7 @@ export function useComposerCore(
             : null));
       const restoreCustom =
         stored && parser && canRestoreCustomDraftReferences(stored);
-      const allowFiles =
-        persistFileReferencesRef.current ||
-        (stored ? hasCodexReference(stored) : false);
+      const codexDraft = stored ? hasCodexReference(stored) : false;
       const deferCustom =
         restoreCustom &&
         stored.text.length >= DEFER_CUSTOM_DRAFT_REFERENCES_LENGTH;
@@ -2365,11 +2371,17 @@ export function useComposerCore(
           ? {
               ...content,
               text: stored.text,
-              tags: stored.tags.filter(
-                (tag) => isCodexTag(tag) || (allowFiles && tag.kind === 'file'),
+              tags: restorableDraftTags(
+                stored,
+                persistFileReferencesRef.current,
               ),
               inlineTags: [
-                ...validDraftReferences(stored, allowFiles, false, true),
+                ...validDraftReferences(
+                  stored,
+                  persistFileReferencesRef.current || codexDraft,
+                  codexDraft,
+                  true,
+                ),
                 ...(restoreCustom && !deferCustom
                   ? getCustomDraftReferences(stored, parser)
                   : []),
@@ -2904,27 +2916,16 @@ export function useComposerCore(
     const persistFiles = persistFileReferencesRef.current;
     const persistCustom = view && parseUserMessageContentRef.current;
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
-    const codexInlineTags = inlineTags.filter(({ tag }) => isCodexTag(tag));
-    const codexTopTags = composerTagsRef.current.filter(isCodexTag);
-    const persistCodex = codexInlineTags.length + codexTopTags.length > 0;
+    const tags = composerTagsRef.current;
+    const persistCodex = hasCodexReference({ tags, inlineTags });
     if (!persistFiles && !persistCustom && !persistCodex) return undefined;
-    const files = persistFiles || persistCodex;
     const pending =
       sharedDraftRef.current?.session.content.pendingCustomReferences;
     const pendingText = pending?.changes
       ? (view?.state.doc.toString() ?? '')
       : '';
     return {
-      inlineTags: [
-        ...(files ? inlineTags.filter(({ tag }) => tag.kind === 'file') : []),
-        ...codexInlineTags,
-      ],
-      tags: [
-        ...(files
-          ? composerTagsRef.current.filter((tag) => tag.kind === 'file')
-          : []),
-        ...codexTopTags,
-      ],
+      ...normalizeDraftTags({ inlineTags, tags }, persistFiles),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
@@ -2945,7 +2946,8 @@ export function useComposerCore(
           ? validDraftReferences(
               draft,
               persistFileReferencesRef.current || hasCodexReference(draft),
-              Boolean(parseUserMessageContentRef.current),
+              Boolean(parseUserMessageContentRef.current) ||
+                hasCodexReference(draft),
               true,
             )
           : []
@@ -3765,6 +3767,7 @@ export function useComposerCore(
               session.content,
               persistFileReferencesRef.current ||
                 hasCodexReference(session.content),
+              hasCodexReference(session.content),
             ),
           }
         : session.content;
