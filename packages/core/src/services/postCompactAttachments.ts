@@ -19,8 +19,14 @@ import type { Content, Part } from '@google/genai';
 import { readFile, stat } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep as pathSep } from 'node:path';
-import { CHARS_PER_TOKEN } from './tokenEstimation.js';
-import { getFunctionResponseParts } from './compactionInputSlimming.js';
+import {
+  CHARS_PER_TOKEN,
+  estimateContextTextTokens,
+} from './tokenEstimation.js';
+import {
+  DEFAULT_IMAGE_TOKEN_ESTIMATE,
+  getFunctionResponseParts,
+} from './compactionInputSlimming.js';
 import { escapeXml } from '../utils/xml.js';
 import { ToolNames } from '../tools/tool-names.js';
 import {
@@ -374,6 +380,16 @@ export async function readFileSizeAdaptive(
   return { kind: 'embed', content: decoded };
 }
 
+function buildFileReferencePart(paths: string[]): Part {
+  return {
+    text: [
+      'The following files were recently accessed before context was compacted. They are listed as reference only due to file size or the restoration budget. Use `read_file` to view current content for any file you need:',
+      '',
+      ...paths.map((path) => `- ${sanitizePathForDisplay(path)}`),
+    ].join('\n'),
+  };
+}
+
 /**
  * Compose the file-restoration section of a post-compact history. Reads
  * each file from disk, classifies as embed/reference/missing/binary, and
@@ -382,19 +398,21 @@ export async function readFileSizeAdaptive(
  *  - One embed block per small file with full content.
  *  - Nothing for missing/binary files.
  *
- * Total embedded chars are capped at POST_COMPACT_TOKEN_BUDGET ×
- * CHARS_PER_TOKEN. Files that would push over the budget are downgraded
- * to references.
+ * Files that would exceed the token budget (50K by default) are
+ * downgraded to references. The per-file reader first applies its existing
+ * character-size cap to bound disk reads.
  */
 export async function buildFileRestorationBlocks(
   filePaths: string[],
   signal?: AbortSignal,
+  tokenBudget = POST_COMPACT_TOKEN_BUDGET,
+  onEmbed?: (restoredPaths: string[]) => void,
 ): Promise<Content[]> {
+  const restoredPaths: string[] = [];
   const references: string[] = [];
   const embeds: Array<{ path: string; content: string }> = [];
 
-  let usedChars = 0;
-  const budgetChars = POST_COMPACT_TOKEN_BUDGET * CHARS_PER_TOKEN;
+  let usedTokens = 0;
 
   for (const filePath of filePaths) {
     if (signal?.aborted) break;
@@ -404,30 +422,27 @@ export async function buildFileRestorationBlocks(
       signal,
     );
     if (result.kind === 'missing' || result.kind === 'binary') continue;
+    restoredPaths.push(filePath);
     if (result.kind === 'reference') {
       references.push(filePath);
       continue;
     }
     // embed — check global budget; downgrade to reference if over.
-    if (usedChars + result.content.length > budgetChars) {
+    const fileTokens = estimateContextTextTokens(result.content);
+    if (usedTokens + fileTokens > tokenBudget) {
       references.push(filePath);
       continue;
     }
     embeds.push({ path: filePath, content: result.content });
-    usedChars += result.content.length;
+    usedTokens += fileTokens;
   }
 
   const blocks: Content[] = [];
 
   if (references.length > 0) {
-    const lines = [
-      'The following files were recently accessed before context was compacted. They are listed as reference only because they are large. Use `read_file` to view current content for any file you need:',
-      '',
-      ...references.map((p) => `- ${sanitizePathForDisplay(p)}`),
-    ];
     blocks.push({
       role: 'user',
-      parts: [{ text: lines.join('\n') }],
+      parts: [buildFileReferencePart(references)],
     });
   }
 
@@ -455,6 +470,7 @@ export async function buildFileRestorationBlocks(
     });
   }
 
+  if (embeds.length) onEmbed?.(restoredPaths);
   return blocks;
 }
 
@@ -605,6 +621,12 @@ export interface ComposePostCompactOptions {
    * `QWEN_COMPACT_MAX_RECENT_FILES`).
    */
   maxFiles?: number;
+  /** File-body budget before subtracting the estimated cost of restored images. */
+  fileTokenBudget?: number;
+  /** Per-image cost shared with compression token accounting. */
+  imageTokenEstimate?: number;
+  /** Supplies a fallback with reminders and file paths when bodies or images were embedded. */
+  onEmbeddedAttachments?: (withoutEmbeds: Content[]) => void;
   /**
    * Max recent images to restore. Defaults to
    * `POST_COMPACT_MAX_IMAGES_TO_RESTORE`. Configurable via
@@ -803,6 +825,8 @@ export async function composePostCompactHistory(
     workspaceRoot,
     signal,
     maxFiles = POST_COMPACT_MAX_FILES_TO_RESTORE,
+    fileTokenBudget = POST_COMPACT_TOKEN_BUDGET,
+    imageTokenEstimate = DEFAULT_IMAGE_TOKEN_ESTIMATE,
     maxImages = POST_COMPACT_MAX_IMAGES_TO_RESTORE,
     planModeActive,
     runningSubagents,
@@ -812,9 +836,17 @@ export async function composePostCompactHistory(
   const filePaths = extractRecentFilePaths(history, maxFiles).filter((p) =>
     isInsideWorkspace(p, workspaceRoot),
   );
-  const fileBlocks = await buildFileRestorationBlocks(filePaths, signal);
-
   const images = extractRecentImages(history, maxImages);
+  let allFileReferences: Part | undefined;
+  const fileBlocks = await buildFileRestorationBlocks(
+    filePaths,
+    signal,
+    Math.max(0, fileTokenBudget - images.length * imageTokenEstimate),
+    (paths) => {
+      allFileReferences = buildFileReferencePart(paths);
+    },
+  );
+
   const imageBlock = buildImageRestorationBlock(images);
 
   // Merge every file restoration block AND the image block into a
@@ -831,16 +863,36 @@ export async function composePostCompactHistory(
   // Reminder text comes first so a token-conservative model that skims the
   // attachment still sees the plan-mode constraint and task pointers before
   // it gets to file bodies.
-  const postAckParts: Part[] = [
-    ...buildStateReminderParts({ planModeActive, runningSubagents }),
+  const reminders = buildStateReminderParts({
+    planModeActive,
+    runningSubagents,
+  });
+  const fileParts = fileBlocks.flatMap((block) => block.parts ?? []);
+  const postAckParts = [
+    ...reminders,
+    ...fileParts,
+    ...(imageBlock?.parts ?? []),
   ];
-  for (const block of fileBlocks) {
-    for (const part of block.parts ?? []) postAckParts.push(part);
-  }
-  if (imageBlock) {
-    for (const part of imageBlock.parts ?? []) postAckParts.push(part);
-  }
 
+  const summaryText = postProcessSummary(summary, options.transcriptHint);
+  const trailingFc = trailingFunctionCallContent(history);
+  if (allFileReferences || imageBlock) {
+    const references = allFileReferences ? [allFileReferences] : fileParts;
+    options.onEmbeddedAttachments?.(
+      composeHistoryParts(summaryText, trailingFc, [
+        ...reminders,
+        ...references,
+      ]),
+    );
+  }
+  return composeHistoryParts(summaryText, trailingFc, postAckParts);
+}
+
+function composeHistoryParts(
+  summaryText: string,
+  trailingFc: Content | undefined,
+  postAckParts: Part[],
+): Content[] {
   // Preserve trailing model+functionCall so a pending functionResponse
   // has a matching call (Finding 3). Place it AFTER any merged
   // attachments so role alternation holds:
@@ -849,17 +901,11 @@ export async function composePostCompactHistory(
   //                       the ack's own model Content to avoid the
   //                       model→model adjacency that would otherwise
   //                       arise from a separate appended entry.
-  const trailingFc = trailingFunctionCallContent(history);
   const ackParts: Part[] = [
     { text: 'Got it. Thanks for the additional context!' },
   ];
 
-  const out: Content[] = [
-    {
-      role: 'user',
-      parts: [{ text: postProcessSummary(summary, options.transcriptHint) }],
-    },
-  ];
+  const out: Content[] = [{ role: 'user', parts: [{ text: summaryText }] }];
 
   if (postAckParts.length > 0) {
     out.push({ role: 'model', parts: ackParts });

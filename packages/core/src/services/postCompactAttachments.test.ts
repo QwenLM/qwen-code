@@ -820,6 +820,40 @@ describe('composePostCompactHistory', () => {
     expect(detectTurnInterruption(result)).toEqual({ kind: 'none' });
   });
 
+  it.each([0, 5000])(
+    'keeps only eligible file paths when dropping images with a file budget of %i',
+    async (fileTokenBudget) => {
+      const small = join(tmpDir, 'small.txt');
+      const large = join(tmpDir, 'large.txt');
+      const missing = join(tmpDir, 'missing.txt');
+      const binary = join(tmpDir, 'binary.dat');
+      writeFileSync(small, 'A small file body.');
+      writeFileSync(large, 'x'.repeat(30_000));
+      writeFileSync(binary, Buffer.alloc(32));
+      const image = { inlineData: { mimeType: 'image/png', data: 'AA==' } };
+      let fallback: Content[] | undefined;
+      await composePostCompactHistory(
+        [
+          ...[small, large, missing, binary].map(fileReadCall),
+          { role: 'user', parts: [image] },
+        ],
+        'Summary.',
+        {
+          fileTokenBudget,
+          onEmbeddedAttachments: (history) => {
+            fallback = history;
+          },
+        },
+      );
+      const parts = fallback?.[2]?.parts;
+      expect(parts).toHaveLength(1);
+      expect(parts?.[0].text?.split('\n').slice(2)).toEqual([
+        `- ${large}`,
+        `- ${small}`,
+      ]);
+    },
+  );
+
   it('returns summary + ack only when history has no files or images', async () => {
     const history: Content[] = [
       { role: 'user', parts: [{ text: 'hi' }] },
