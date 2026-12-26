@@ -1,6 +1,14 @@
 import type { PromptFile, PromptImage } from '../../adapters/promptTypes';
+import type { WebShellComposerTag } from '../../customization';
 import type { ManagedInputBlock } from './managed-agent-provider';
 import type { EditorHandle } from '../../hooks/useComposerCore';
+import {
+  isSameReplyQuote,
+  parseReplyQuotesFromMessage,
+  type ReplyQuote,
+} from '../../utils/reply-quote';
+import type { InlineTagPlacement } from '../../utils/composerTag';
+import type { PendingPrompt } from './managed-pending-prompt';
 
 const MAX_INPUT_BYTES = 8 * 1024 * 1024;
 const TEXT_EXTENSIONS = new Set([
@@ -205,38 +213,205 @@ export function managedInputText(input: readonly ManagedInputBlock[]): string {
     .join('\n');
 }
 
+export function restoreManagedDraftText(
+  editor: EditorHandle | null,
+  rawText: string,
+  draftText: string,
+  force = false,
+): boolean {
+  if (!editor) return false;
+  const supportsQuoteDraft =
+    typeof editor.replaceReplyQuotes === 'function' ||
+    typeof editor.restoreReplyQuotes === 'function';
+  const parsed = parseReplyQuotesFromMessage(rawText);
+  const needsLegacyQuoteText = !supportsQuoteDraft && parsed.quotes.length > 0;
+  if (!force && editor.getText() === draftText) {
+    if (needsLegacyQuoteText) {
+      editor.setText(rawText);
+      return true;
+    }
+    if (supportsQuoteDraft && parsed.quotes.length > 0) {
+      const currentQuotes = editor.getReplyQuotes?.() ?? [];
+      const missingQuotes = parsed.quotes.filter(
+        (quote) =>
+          !currentQuotes.some((existing) => isSameReplyQuote(existing, quote)),
+      );
+      if (missingQuotes.length > 0) {
+        editor.restoreReplyQuotes?.(missingQuotes);
+      }
+    }
+    return false;
+  }
+  if (needsLegacyQuoteText) editor.setText(rawText);
+  else editor.setText(draftText, { allowQuotes: false });
+  return true;
+}
+
+export function restoreManagedDraftQuotes(
+  editor: EditorHandle | null,
+  quotes: readonly ReplyQuote[],
+): void {
+  if (!editor) return;
+  if (editor.replaceReplyQuotes) {
+    editor.replaceReplyQuotes(quotes);
+    return;
+  }
+  if (quotes.length > 0) editor.restoreReplyQuotes?.(quotes);
+}
+
+export function restoreManagedDraftTags(
+  editor: EditorHandle | null,
+  draftTags?: readonly WebShellComposerTag[],
+  draftInlineTags?: readonly WebShellComposerTag[],
+  draftInlineTagPlacements?: readonly InlineTagPlacement[],
+): void {
+  if (!editor) return;
+  const existing = new Set((editor.getTags?.() ?? []).map((tag) => tag.id));
+  const missingTopTags =
+    draftTags?.filter((tag) => !existing.has(tag.id)) ?? [];
+  if (missingTopTags.length > 0) editor.addTags(missingTopTags);
+  if (draftInlineTagPlacements?.length && editor.restoreInlineTagPlacements) {
+    editor.restoreInlineTagPlacements(draftInlineTagPlacements);
+  } else if (draftInlineTags?.length) {
+    editor.restoreInlineTags?.(draftInlineTags);
+  }
+}
+
+function fileTagNames(tag: WebShellComposerTag): string[] {
+  const names = new Set<string>();
+  const metadata = tag.metadata;
+  if (metadata && typeof metadata === 'object') {
+    const managed = (metadata as Record<string, unknown>)['managedFile'];
+    if (managed && typeof managed === 'object') {
+      const name = (managed as Record<string, unknown>)['name'];
+      if (typeof name === 'string' && name) names.add(name);
+    }
+  }
+  for (const raw of [tag.value, tag.serialized]) {
+    if (!raw) continue;
+    const path = raw.startsWith('@') ? raw.slice(1) : raw;
+    const base = path.split(/[\\/]/).pop();
+    if (base) names.add(base);
+  }
+  return [...names];
+}
+
+function isTagSnapshotName(
+  name: string,
+  candidates: readonly string[],
+): boolean {
+  if (candidates.some((base) => name === base)) return true;
+  const renamed = /^reference-\d+-(.+)$/u.exec(name);
+  if (!renamed) return false;
+  const rest = renamed[1]!;
+  return candidates.some(
+    (base) => rest === Array.from(base).slice(-100).join(''),
+  );
+}
+
 export function restoreManagedAttachments(
   editor: EditorHandle | null,
   input?: readonly ManagedInputBlock[],
+  directFileCount?: number,
 ): void {
-  if (
-    !editor ||
-    !input?.some(
-      (block) => block.type === 'input_image' || block.type === 'input_file',
-    ) ||
-    editor.hasAttachments()
-  )
-    return;
-  editor.restoreImages(
-    input.flatMap((block) =>
-      block.type === 'input_image'
-        ? [
-            {
-              data: block.data,
-              media_type:
-                block.mime_type === 'image/jpg'
-                  ? 'image/jpeg'
-                  : block.mime_type,
-            },
-          ]
-        : [],
-    ),
+  const images = input
+    ? input.flatMap((block) =>
+        block.type === 'input_image'
+          ? [
+              {
+                data: block.data,
+                media_type:
+                  block.mime_type === 'image/jpg'
+                    ? 'image/jpeg'
+                    : block.mime_type,
+              },
+            ]
+          : [],
+      )
+    : [];
+  const fileBlocks = input
+    ? input.filter(
+        (block): block is Extract<ManagedInputBlock, { type: 'input_file' }> =>
+          block.type === 'input_file',
+      )
+    : [];
+  const fileTags = new Map<string, WebShellComposerTag>();
+  if (directFileCount === undefined && editor) {
+    for (const tag of [
+      ...(editor.getTags?.() ?? []),
+      ...(editor.getInlineTags?.() ?? []),
+    ]) {
+      if (tag.kind !== 'file') continue;
+      const metadata = tag.metadata as Record<string, unknown> | undefined;
+      if (metadata?.['managedUpload'] && !metadata['managedFile']) continue;
+      fileTags.set(tag.id, tag);
+    }
+  }
+  const tagFileIndices = new Set<number>();
+  for (const tag of fileTags.values()) {
+    const names = fileTagNames(tag);
+    if (names.length === 0) continue;
+    for (let index = fileBlocks.length - 1; index >= 0; index--) {
+      if (tagFileIndices.has(index)) continue;
+      if (isTagSnapshotName(fileBlocks[index]!.name, names)) {
+        tagFileIndices.add(index);
+        break;
+      }
+    }
+  }
+  const directFiles =
+    directFileCount === undefined
+      ? fileBlocks.filter((_, index) => !tagFileIndices.has(index))
+      : fileBlocks.slice(0, Math.max(0, directFileCount));
+  const files = directFiles.map((block) => ({
+    name: block.name,
+    media_type: block.mime_type,
+    text: block.text,
+  }));
+  if (!editor || (images.length === 0 && files.length === 0)) return;
+  const hasExistingImages = editor.getImages
+    ? editor.getImages().length > 0
+    : editor.hasAttachments();
+  const hasExistingFiles = editor.getFiles
+    ? editor.getFiles().length > 0
+    : editor.hasAttachments();
+  if (images.length > 0 && !hasExistingImages) editor.restoreImages(images);
+  if (files.length > 0 && !hasExistingFiles) editor.restoreFiles(files);
+}
+
+export function restoreManagedPendingDraft(
+  editor: EditorHandle | null,
+  current: PendingPrompt,
+): string {
+  const parsed = parseReplyQuotesFromMessage(current.text);
+  const draftText = current.draftText ?? parsed.body;
+  const preserveComposerDraft = current.draftFromComposer === true;
+  if (preserveComposerDraft && editor?.hasInput?.()) return draftText;
+  if (editor) {
+    if (!preserveComposerDraft) editor.clearAttachments?.();
+    for (const tag of editor.getTags?.() ?? []) {
+      if (
+        tag.removable !== false &&
+        !current.draftTags?.some((desired) => desired.id === tag.id)
+      ) {
+        editor.removeTag(tag.id);
+      }
+    }
+  }
+  restoreManagedDraftText(editor, current.text, draftText, true);
+  restoreManagedDraftQuotes(editor, current.draftQuotes ?? parsed.quotes);
+  restoreManagedDraftTags(
+    editor,
+    current.draftTags,
+    current.draftInlineTags,
+    current.draftInlineTagPlacements,
   );
-  editor.restoreFiles(
-    input.flatMap((block) =>
-      block.type === 'input_file'
-        ? [{ name: block.name, media_type: block.mime_type, text: block.text }]
-        : [],
-    ),
-  );
+  if (!preserveComposerDraft) {
+    restoreManagedAttachments(
+      editor,
+      current.input,
+      current.draftDirectFileCount,
+    );
+  }
+  return draftText;
 }

@@ -155,6 +155,7 @@ run_suite() {
   }
   "$@" 2>&1 | tee "$log"
   rc="${PIPESTATUS[0]}"
+  report_workspace_times "$log"
   if [ "$rc" -ne 0 ] && [ "$RPC_RETRY" -gt 0 ] &&
     rpc_only_failure_text "$rc" < "$log"; then
     retry_rpc_suite "$log" "$@"
@@ -166,23 +167,29 @@ run_suite() {
 
 # The side lane replays its log late. Use Vitest's wall time, not log timestamps
 # or JUnit's sum across parallel workers. Only copy names and numeric durations.
+# run_suite reports once per workspace, and the side lane runs in a backgrounded
+# subshell, so the header is gated on the summary itself: one table per step.
+WORKSPACE_TIMES_HEADER='| Workspace | Vitest duration (first attempt) |'
 report_workspace_times() {
   [ -n "${GITHUB_STEP_SUMMARY:-}" ] || return 0
-  awk '
+  local rows
+  rows="$(awk '
     /^> [@a-zA-Z0-9._\/-]+@[0-9][^ ]* test:ci$/ {
       name = $2
       sub(/@[^@]+$/, "", name)
       next
     }
     name && $1 == "Duration" && $2 ~ /^[0-9]+([.][0-9]+)?m?s$/ {
-      if (!rows++) {
-        print "\n| Workspace | Vitest duration (first attempt) |"
-        print "| --- | ---: |"
-      }
       printf "| `%s` | %s |\n", name, $2
       name = ""
     }
-  ' "$1" >> "$GITHUB_STEP_SUMMARY" || true
+  ' "$1")"
+  [ -n "$rows" ] || return 0
+  {
+    grep -qF "$WORKSPACE_TIMES_HEADER" "$GITHUB_STEP_SUMMARY" 2>/dev/null ||
+      printf '\n%s\n| --- | ---: |\n' "$WORKSPACE_TIMES_HEADER"
+    printf '%s\n' "$rows"
+  } >> "$GITHUB_STEP_SUMMARY" || true
 }
 
 # Filter out unchanged workspaces whose current test signature matches a

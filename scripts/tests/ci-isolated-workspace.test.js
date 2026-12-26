@@ -18,6 +18,10 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  hostileLaneEnvPatch,
+  withLaneEnvPollution,
+} from './lane-env-test-helper.mjs';
 import { isolatedWorkspace } from '../../.github/scripts/ci/isolated-workspace.mjs';
 
 const repoRoot = join(import.meta.dirname, '..', '..');
@@ -340,6 +344,11 @@ describe('standalone workspace CI', () => {
         const pass = run('pass');
         expect(pass.status, pass.stderr).toBe(0);
         expect(pass.calls).toEqual([expected]);
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('ambient-hostile'),
+        );
+        expect(hostile.status, hostile.stderr).toBe(0);
+        expect(hostile.calls).toEqual(pass.calls);
 
         const inherited = run('inherited', {
           NODE_OPTIONS: `--trace-deprecation ${ehpaDisable}`,
@@ -509,6 +518,21 @@ describe('standalone workspace CI', () => {
           'scripts/tests/acp-serve-boundary-guard.test.js',
         );
         expect(scriptsCall).not.toContain('qwen-triage-workflow.test.js');
+
+        const affectedOpts = {
+          QWEN_CI_AFFECTED_WORKSPACES:
+            'packages/serve,packages/cli,packages/vscode-ide-companion',
+        };
+        const baseAffected = run('base-affected', affectedOpts);
+        const hostileAffected = withLaneEnvPollution(
+          hostileLaneEnvPatch(),
+          () => run('hostile-affected', affectedOpts),
+        );
+        expect(baseAffected.status, baseAffected.stderr).toBe(0);
+        expect(hostileAffected.status, hostileAffected.stderr).toBe(0);
+        expect([...hostileAffected.calls].sort()).toEqual(
+          [...baseAffected.calls].sort(),
+        );
 
         // Leaf-only closure promotes the first workspace to main and skips standalone.
         const leaf = run('leaf', {

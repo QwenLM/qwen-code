@@ -22,6 +22,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+  hostileLaneEnvPatch,
+  withLaneEnvPollution,
+} from './lane-env-test-helper.mjs';
 import { createVitest, parseCLI } from 'vitest/node';
 import { parse, stringify } from 'yaml';
 
@@ -1685,6 +1689,11 @@ describe('package scripts', () => {
         expect([...passing.calls].sort()).toEqual(
           [mainSuites, sideWorkspaces, standalone, scriptsUnit].sort(),
         );
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe('0');
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         const order = (calls, line) => calls.indexOf(line);
         expect(order(passing.calls, sideWorkspaces)).toBeLessThan(
           order(passing.calls, standalone),
@@ -2112,6 +2121,11 @@ describe('package scripts', () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport, passing, sideWorkspaces } = harness;
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe(passing.rc);
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         // A suite whose every test passed can still exit non-zero because
         // Vitest's worker->main RPC budget expired on a contended host: main
         // runs 43018456551 and 43016357976 went red with 902 of 902 tests
