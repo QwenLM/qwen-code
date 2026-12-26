@@ -8,7 +8,7 @@ detailed lifecycle semantics.
 
 ## OpenAPI
 
-The curated 26-operation contract is available as
+The curated 28-operation contract is available as
 [OpenAPI 3.1 JSON](https://raw.githubusercontent.com/QwenLM/qwen-code/main/docs/developers/daemon-rest-api.openapi.json).
 Import that URL into an OpenAPI-compatible renderer, client generator, or
 validation tool. The checked-in JSON is the portable interface contract for the
@@ -116,9 +116,18 @@ These singular routes target the primary workspace. Integrations that expose
 multiple registered workspaces should use the workspace-qualified counterparts
 documented in the full protocol and preflight `workspace_qualified_rest_core`.
 
+### Read-only selected-runtime context
+
+| Route                                                                                                                                                   | Capability                               | Scope              | SDK                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | ------------------ | ------------------------------------------------------------- |
+| [`GET /workspaces/:workspace/github/prs/:number/discussion-summary`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion-summary) | `workspace_github_pr_discussion_summary` | `selected-runtime` | `WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary` |
+
+This route resolves the workspace named in the path and never falls back to the
+primary runtime; an unresolvable selector answers `400 workspace_mismatch`.
+
 ## Additional documented APIs
 
-The 26 operations above are the stable OpenAPI integration contract. The
+The 28 operations above are the stable OpenAPI integration contract. The
 following operations complete the index of HTTP routes with dedicated protocol
 sections. They are documented v1 surfaces, but they are outside that compact
 OpenAPI contract because they are conditional, administrative, or primarily
