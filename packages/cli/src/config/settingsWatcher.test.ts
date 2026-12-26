@@ -646,7 +646,11 @@ describe('SettingsWatcher', () => {
       expect(listener).toHaveBeenCalledTimes(1);
     });
 
-    it('should notify when only permission rules change, so the user can be told to restart', async () => {
+    it.each([
+      { permissions: { deny: ['Bash(rm *)'] } },
+      { tools: { allowed: ['Bash(ls)'] } },
+      { tools: { exclude: ['Bash(rm *)'] } },
+    ])('should notify when only permission rules change: %j', async (rules) => {
       watcher.startWatching();
       const listener = vi.fn();
       watcher.addChangeListener(listener);
@@ -655,7 +659,7 @@ describe('SettingsWatcher', () => {
       userFile.settings = s({});
 
       vi.mocked(settings.reloadScopeFromDisk).mockImplementation(() => {
-        userFile.settings = s({ permissions: { deny: ['Bash(rm *)'] } });
+        userFile.settings = s(rules);
         return true;
       });
 

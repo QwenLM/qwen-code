@@ -349,6 +349,12 @@ vi.mock('./ui/AppContainer.js', () => ({
 // in non-bare mode. The real implementation reads settings.user/.workspace
 // paths and arms chokidar file watchers, neither of which these main()-flow
 // tests supply or want as a side effect.
+// Has its own test; the partial Config stubs here hold no permission rules.
+vi.mock('./config/hot-reload.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./config/hot-reload.js')>()),
+  registerPermissionsRestartNotice: vi.fn(() => () => {}),
+}));
+
 vi.mock('./config/settingsWatcher.js', () => ({
   SettingsWatcher: class {
     startWatching() {}

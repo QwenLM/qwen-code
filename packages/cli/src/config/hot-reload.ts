@@ -8,8 +8,10 @@ import equal from 'fast-deep-equal';
 import type { Config, MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { parseRule } from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
-import type { LoadedSettings } from './settings.js';
+import type { LoadedSettings, Settings } from './settings.js';
+import type { PermissionRuleType } from './permission-settings.js';
 import type { SettingsWatcher } from './settingsWatcher.js';
 import { assembleMcpServers } from './mcpServers.js';
 import {
@@ -459,46 +461,104 @@ export function registerModelProvidersHotReload(
   return watcher.addChangeListener(reconcile);
 }
 
-const PERMISSION_RULE_TYPES = ['allow', 'ask', 'deny'] as const;
+/** Keys the rules as `type:raw`, without the ones a session never applies. */
+function permissionRuleKeys(
+  type: PermissionRuleType,
+  ...lists: unknown[]
+): string[] {
+  return lists.flatMap((list) =>
+    // Settings are not validated on load. A string is spread into characters,
+    // as it is when the session starts.
+    (Array.isArray(list) || typeof list === 'string' ? [...list] : [])
+      .filter((raw) => typeof raw === 'string' && raw.trim() !== '')
+      .map((raw) => parseRule(raw))
+      .filter((rule) => !rule.invalid)
+      .map((rule) => `${type}:${rule.raw}`),
+  );
+}
+
+/** The rules in the settings files, from the same keys the session starts with. */
+function savedPermissionRules({ permissions, tools }: Settings): Set<string> {
+  return new Set([
+    ...permissionRuleKeys('allow', permissions?.allow, tools?.allowed),
+    ...permissionRuleKeys('ask', permissions?.ask),
+    ...permissionRuleKeys('deny', permissions?.deny, tools?.exclude),
+  ]);
+}
 
 /**
  * Permission rules are read once at startup, so an edit on disk waits for a
- * restart. Tell the user when that happens. The edit is compared with the rules
- * the session uses, because "Always allow" and `/permissions` also write the
- * file but take effect at once. Returns a disposer that unsubscribes.
+ * restart. Tell the user when that happens. The files are compared with the
+ * rules the session uses, because "Always allow" and `/permissions` also write
+ * the file but take effect at once. `startupSettings` are the settings `config`
+ * was built from; an edit made since then is reported at registration. Returns
+ * a disposer that unsubscribes.
  */
 export function registerPermissionsRestartNotice(
   watcher: SettingsWatcher,
   settings: LoadedSettings,
   config: Config,
+  startupSettings: Settings,
 ): () => void {
-  const readRules = () =>
-    new Set(
-      PERMISSION_RULE_TYPES.flatMap((type) =>
-        (settings.merged.permissions?.[type] ?? []).map(
-          (raw) => `${type}:${raw.trim()}`,
-        ),
-      ),
-    );
-  let previous = readRules();
-  return watcher.addChangeListener(() => {
-    const next = readRules();
+  // Safe mode ignores saved rules, also after a restart.
+  if (config.isSafeMode()) return () => {};
+
+  const savedAtStartup = savedPermissionRules(startupSettings);
+  const activeAtStartup = new Set([
+    ...permissionRuleKeys('allow', config.getPermissionsAllow()),
+    ...permissionRuleKeys('ask', config.getPermissionsAsk()),
+    ...permissionRuleKeys('deny', config.getPermissionsDeny()),
+  ]);
+  const activeRules = () => {
     const manager = config.getPermissionManager();
-    const active = new Set([
-      ...(manager?.listRules() ?? [])
+    if (!manager) return activeAtStartup;
+    return new Set([
+      ...manager
+        .listRules()
         .filter(({ scope }) => scope !== 'session')
         .map(({ rule, type }) => `${type}:${rule.raw}`),
       // AUTO mode sets broad allow rules aside; they are known, not pending.
-      ...(manager?.getStrippedDangerousRules()?.persistent ?? []).map(
+      ...(manager.getStrippedDangerousRules()?.persistent ?? []).map(
         (rule) => `allow:${rule.raw}`,
       ),
     ]);
-    const needsRestart =
-      [...next].some((rule) => !previous.has(rule) && !active.has(rule)) ||
-      [...previous].some((rule) => !next.has(rule) && active.has(rule));
-    previous = next;
-    if (needsRestart) {
-      appEvents.emit(AppEvent.PermissionsRestartRequired);
+  };
+  // Command-line flags and tool settings add rules that are in no file.
+  const cameFromSettings = (rule: string) =>
+    savedAtStartup.has(rule) || !activeAtStartup.has(rule);
+
+  let reported = new Set<string>();
+  let undelivered = false;
+  const check = () => {
+    const saved = savedPermissionRules(settings.merged);
+    const active = activeRules();
+    const pending = new Set([
+      ...[...saved]
+        .filter((rule) => !active.has(rule))
+        .map((rule) => `added ${rule}`),
+      ...[...active]
+        .filter((rule) => !saved.has(rule) && cameFromSettings(rule))
+        .map((rule) => `removed ${rule}`),
+    ]);
+    const hasNews = [...pending].some((change) => !reported.has(change));
+    reported = pending;
+    if (hasNews) {
+      undelivered = !appEvents.emit(AppEvent.PermissionsRestartRequired);
+    } else if (pending.size === 0) {
+      undelivered = false;
     }
-  });
+  };
+  // The UI subscribes later than this runs, so keep an early notice for it.
+  const deliver = (event: string | symbol) => {
+    if (event !== AppEvent.PermissionsRestartRequired || !undelivered) return;
+    undelivered = false;
+    queueMicrotask(() => appEvents.emit(AppEvent.PermissionsRestartRequired));
+  };
+  appEvents.on('newListener', deliver);
+  check();
+  const unsubscribe = watcher.addChangeListener(check);
+  return () => {
+    unsubscribe();
+    appEvents.off('newListener', deliver);
+  };
 }

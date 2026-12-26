@@ -19,6 +19,7 @@ import type { OpenTuiStreamEvent } from './event-adapter.js';
 import type { InputPromptProps } from './input-prompt.js';
 import type { OpenTuiSlashGateway } from './slash-gateway.js';
 import type { HistoryItem } from '../types.js';
+import { appEvents, AppEvent } from '../../utils/events.js';
 import { useTextBuffer } from '../components/shared/text-buffer.js';
 import type { LiveHistoryItem } from './live-session-model.js';
 import { createInteractiveModSession } from '../../services/interactive-mod-session.js';
@@ -466,6 +467,18 @@ describe('startOpenTuiUI fallback contract', () => {
       write.mockRestore();
     }
   }
+
+  it('shows the permission restart warning in the transcript', async () => {
+    await withEntryApp(() => {
+      act(() => {
+        appEvents.emit(AppEvent.PermissionsRestartRequired);
+      });
+      expect(mocks.state.transcript).toContainEqual({
+        type: 'warning',
+        text: 'Permission rules changed on disk. Restart Qwen Code to apply them.',
+      });
+    });
+  });
 
   it('passes the actual live-turn shell owner and every control action to the app', async () => {
     await withEntryApp(() => {

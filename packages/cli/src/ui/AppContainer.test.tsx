@@ -139,6 +139,7 @@ import {
   type HeldMessage,
   type SubagentManager,
 } from '@qwen-code/qwen-code-core';
+import { appEvents, AppEvent } from '../utils/events.js';
 import type {
   PeerMessaging,
   PeerQueuedDelivery,
@@ -1635,6 +1636,43 @@ describe('AppContainer State Management', () => {
       );
       unmount();
       expect(unsubscribe).toHaveBeenCalledOnce();
+    });
+
+    it('warns when permission rules on disk need a restart', async () => {
+      const addItem = vi.fn();
+      mockedUseHistory.mockReturnValue({
+        history: [],
+        addItem,
+        updateItem: vi.fn(),
+        clearItems: vi.fn(),
+        loadHistory: vi.fn(),
+        truncateToItem: vi.fn(),
+      });
+      const { unmount } = render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      const listener = vi
+        .mocked(appEvents.on)
+        .mock.calls.find(
+          ([event]) => event === AppEvent.PermissionsRestartRequired,
+        )?.[1];
+      await act(async () => {
+        listener?.();
+      });
+
+      expect(addItem).toHaveBeenCalledWith(
+        {
+          type: MessageType.WARNING,
+          text: 'Permission rules changed on disk. Restart Qwen Code to apply them.',
+        },
+        expect.any(Number),
+      );
+      unmount();
     });
 
     it('renders without crashing with minimal props', () => {

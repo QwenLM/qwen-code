@@ -1157,8 +1157,9 @@ export async function main() {
     settingsWatcher?.startWatching();
 
     markAcpStartup('configConstructionStart');
+    const startupSettings = settings.merged;
     const config = await loadCliConfig(
-      settings.merged,
+      startupSettings,
       argv.acp || argv.experimentalAcp
         ? { ...argv, chatRecording: false }
         : argv,
@@ -1250,7 +1251,12 @@ export async function main() {
       );
       registerCleanup(disposeModelProvidersHotReload);
       registerCleanup(
-        registerPermissionsRestartNotice(settingsWatcher, settings, config),
+        registerPermissionsRestartNotice(
+          settingsWatcher,
+          settings,
+          config,
+          startupSettings,
+        ),
       );
 
       // Same plumbing for disableAllHooks edits: toggle hooks live without a
