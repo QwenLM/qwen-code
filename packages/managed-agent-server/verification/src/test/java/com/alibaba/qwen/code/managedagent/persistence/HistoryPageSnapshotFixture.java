@@ -13,6 +13,8 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -34,9 +36,17 @@ final class HistoryPageSnapshotFixture {
     private final List<AfterQueryHook> hooks = new ArrayList<>();
 
     HistoryPageSnapshotFixture() {
+        this(inMemoryH2Source());
+    }
+
+    static JdbcDataSource inMemoryH2Source() {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
         ManagedSchema.initialize(source);
+        return source;
+    }
+
+    HistoryPageSnapshotFixture(DataSource source) {
         var manager = new DataSourceTransactionManager(source);
         writer = new TransactionTemplate(manager);
         writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);

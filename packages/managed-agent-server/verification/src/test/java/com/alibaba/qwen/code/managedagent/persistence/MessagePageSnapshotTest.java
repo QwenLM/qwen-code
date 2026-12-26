@@ -1,24 +1,16 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
-import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MessagePage;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
-
-import java.time.Clock;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class MessagePageSnapshotTest {
+    private static final String TENANT = HistoryPageSnapshotFixture.TENANT;
+    private static final String SESSION = HistoryPageSnapshotFixture.SESSION;
+
     @Test
     void existingItemProgressBodyAndEventAdvanceTogetherBetweenPageReads() throws Exception {
         var fixture = new HistoryPageSnapshotFixture();
@@ -54,9 +46,8 @@ class MessagePageSnapshotTest {
                 .contains("LEFT JOIN ma_message m ON 1 = 0", "LEFT JOIN ma_resource r ON 1 = 0",
                         "LEFT JOIN ma_public_event e ON 1 = 0", "LEFT JOIN ma_turn t ON 1 = 0"));
 
-        var plain = fixture.reader.execute(status -> fixture.store.requireSession(
-                HistoryPageSnapshotFixture.TENANT, HistoryPageSnapshotFixture.SESSION));
-        assertThat(plain.sessionId()).isEqualTo(HistoryPageSnapshotFixture.SESSION);
+        var plain = fixture.reader.execute(status -> fixture.store.requireSession(TENANT, SESSION));
+        assertThat(plain.sessionId()).isEqualTo(SESSION);
         assertThat(fixture.sessionSqls).hasSize(2);
         assertThat(fixture.sessionSqls.get(1)).contains("LEFT JOIN ma_event_stream es")
                 .doesNotContain("LEFT JOIN ma_message m", "LEFT JOIN ma_resource r",
@@ -78,38 +69,74 @@ class MessagePageSnapshotTest {
     }
 
     @Test
-    void nonH2SessionLookupKeepsSqlWithoutSnapshotJoins() {
-        var h2 = new JdbcDataSource();
-        h2.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
-        ManagedSchema.initialize(h2);
-        var source = new MySqlEmulatingDataSource(h2);
-        var jdbc = new ManagedSchemaJdbcTemplate(source);
-        var store = new ManagedAgentStore(jdbc, new ObjectMapper(), Clock.systemUTC(), ignored -> {},
-                new JdbcManagedWorkspaceRegistry(jdbc), new ManagedAgentProperties(), new SdkHarnessRules());
-        jdbc.update("INSERT INTO ma_session(tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
-                + " VALUES('tenant','session','qwen-code',0,0)");
-        jdbc.update("INSERT INTO ma_event_stream(tenant_id,session_id,stream_kind,stream_id,"
-                + "last_sequence,covered_sequence,gmt_modified) VALUES('tenant','session','SESSION','',3,3,0)");
-        jdbc.update("INSERT INTO ma_message(tenant_id,session_id,item_id,turn_id,item_type,item_status,"
-                + "attributes_json,first_sequence,last_sequence,gmt_create,gmt_modified,parts_json)"
-                + " VALUES('tenant','session','item','turn','message','completed','{}',1,3,0,0,'[]')");
-        var reader = new TransactionTemplate(new DataSourceTransactionManager(source));
-        reader.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
-        reader.setReadOnly(true);
+    void nonH2SessionLookupKeepsSqlWithoutSnapshotJoins() throws Exception {
+        var fixture = new HistoryPageSnapshotFixture(
+                new MySqlEmulatingDataSource(HistoryPageSnapshotFixture.inMemoryH2Source()));
+        fixture.seedSession();
+        fixture.seedStream(3, 3);
+        fixture.seedInlineMessage("item", "turn", "completed", 1, 3, "COMPLETE BODY");
 
-        var page = reader.execute(status -> store.findMessagePage("tenant", "session", null, 1, true));
+        var page = fixture.reader.execute(status -> fixture.store.findMessagePage(
+                TENANT, SESSION, null, 1, true));
         assertThat(page.items()).singleElement().satisfies(item -> assertThat(item.itemId()).isEqualTo("item"));
-        var handoff = reader.execute(status -> store.findMessageHandoffPage("tenant", "session", null, 1));
+        var handoff = fixture.reader.execute(status -> fixture.store.findMessageHandoffPage(
+                TENANT, SESSION, null, 1));
         assertThat(handoff.items()).singleElement().satisfies(item -> assertThat(item.itemId()).isEqualTo("item"));
-        assertThat(source.sqls()).filteredOn(sql -> sql.contains("FROM ma_session"))
-                .hasSize(2).allSatisfy(sql -> assertThat(sql)
-                        .contains("LEFT JOIN ma_event_stream es")
-                        .doesNotContain("LEFT JOIN ma_message m", "LEFT JOIN ma_resource r",
-                                "LEFT JOIN ma_public_event e", "LEFT JOIN ma_turn t"));
+        assertThat(fixture.sessionSqls).hasSize(2).allSatisfy(sql -> assertThat(sql)
+                .contains("LEFT JOIN ma_event_stream es")
+                .doesNotContain("LEFT JOIN ma_message m", "LEFT JOIN ma_resource r",
+                        "LEFT JOIN ma_public_event e", "LEFT JOIN ma_turn t"));
+    }
+
+    @Test
+    void cursorPageKeepsItsSnapshotWhenWriterCommitsAfterProgress() throws Exception {
+        var fixture = new HistoryPageSnapshotFixture();
+        fixture.seedSession();
+        fixture.seedStream(10, 10);
+        fixture.seedInlineMessage("item-a", "turn-a", "in_progress", 3, 10, "FIRST ITEM");
+        fixture.seedInlineMessage("item-b", "turn-b", "in_progress", 5, 10, "OLD BODY");
+
+        var first = forward(fixture, null);
+        assertThat(first.coveredSequence()).isEqualTo(10);
+        assertThat(first.items()).singleElement()
+                .satisfies(item -> assertThat(item.itemId()).isEqualTo("item-a"));
+        assertThat(first.hasMore()).isTrue();
+        assertThat(first.nextCursor()).isNotNull();
+
+        fixture.afterQuery("FROM ma_event_stream", () -> fixture.writer.executeWithoutResult(status -> {
+            assertThat(fixture.jdbc.update("UPDATE ma_message SET last_sequence=11, item_status='completed'"
+                    + " WHERE item_id='item-b'")).isEqualTo(1);
+            assertThat(fixture.jdbc.update("UPDATE ma_event_stream SET covered_sequence=11, last_sequence=11"))
+                    .isEqualTo(1);
+        }));
+
+        var second = forward(fixture, first.nextCursor());
+        assertThat(second.coveredSequence()).isEqualTo(10);
+        assertThat(second.throughSequence()).isEqualTo(10);
+        assertThat(second.hasMore()).isFalse();
+        assertThat(second.items()).singleElement().satisfies(item -> {
+            assertThat(item.itemId()).isEqualTo("item-b");
+            assertThat(item.lastSequence()).isEqualTo(10);
+            assertThat(item.status()).isEqualTo("in_progress");
+            assertThat(item.content()).extracting(ItemPartRecord::text).containsExactly("OLD BODY");
+        });
+
+        var fresh = forward(fixture, first.nextCursor());
+        assertThat(fresh.coveredSequence()).isEqualTo(11);
+        assertThat(fresh.items()).singleElement().satisfies(item -> {
+            assertThat(item.itemId()).isEqualTo("item-b");
+            assertThat(item.lastSequence()).isEqualTo(11);
+            assertThat(item.status()).isEqualTo("completed");
+        });
     }
 
     private static MessagePage read(HistoryPageSnapshotFixture fixture, boolean backward) {
         return fixture.reader.execute(status -> fixture.store.findMessagePage(
-                HistoryPageSnapshotFixture.TENANT, HistoryPageSnapshotFixture.SESSION, null, 1, backward));
+                TENANT, SESSION, null, 1, backward));
+    }
+
+    private static MessagePage forward(HistoryPageSnapshotFixture fixture, String cursor) {
+        return fixture.reader.execute(status -> fixture.store.findMessagePage(
+                TENANT, SESSION, cursor, 1, false));
     }
 }
