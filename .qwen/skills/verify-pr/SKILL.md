@@ -3849,17 +3849,16 @@ the report what the count holds.
    `reviewSha256` inside the host `pr.json` snapshot to reject cross-PR, stale
    empty, or pre-`reviewSha256` snapshots, and omitting `--review-threads` when
    host `pr.json` carries a `reviewSha256` digest also refuses `merge-ready`),
-   record every blocking review URL (each visible blocking label is one item
-   keyed by canonical GitHub URL: unresolved review threads, resolved
-   maintainer blocking threads, standing change requests, and maintainer or
-   trusted-bot formal review bodies or top-level comments carrying explicit
-   `[P0]`/`[P1]`/`[Critical]`/`[Blocker]` markers, non-zero line-leading or
-   heading severity labels, standalone Markdown table severity cells, or a
-   `qwen-review-ledger` JSON block with Critical findings outside
-   fenced/indented code blocks, inline code, and HTML comments; hidden
-   bilingual mirrors do not duplicate items; when one URL carries multiple
-   blockers, cover every blocker in its `evidence` and report section) in
-   `assertions.json` under
+   record every blocking review URL (keyed 1-to-1 by canonical GitHub URL:
+   each visible blocking label is one item, hidden bilingual mirrors do not
+   duplicate items; unresolved review threads, resolved maintainer blocking
+   threads, standing change requests, and maintainer or trusted-bot formal
+   review bodies or top-level comments carrying explicit `[P0]`/`[P1]`/`[Critical]`/`[Blocker]`
+   markers, non-zero line-leading or heading severity labels, standalone
+   Markdown table severity cells, or a `qwen-review-ledger` JSON block with
+   Critical findings outside fenced/indented code blocks, inline code,
+   and HTML comments; when one URL carries multiple blockers, cover every
+   blocker in its `evidence` and report section) in `assertions.json` under
    `reviewCoverage` as an entry carrying `url`, `status`, and `evidence` or
    `reason`, where `status` is one of `reproduced`, `not-reproduced`,
    `not-measured`, or `no-defect-claimed` (`evidence` required for `reproduced`
