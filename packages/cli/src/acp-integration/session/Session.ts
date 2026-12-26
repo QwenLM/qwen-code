@@ -1547,6 +1547,7 @@ interface CronFire {
   delivery?: CronTaskDelivery;
   deliveries?: CronTaskDelivery[];
   todoWorkChainId?: string;
+  createdByWorkChainId?: string;
   cancelSignal?: AbortSignal;
 }
 
@@ -2209,7 +2210,7 @@ export class Session implements SessionContext {
     hasPendingWork: (workChainId) =>
       this.#hasPendingChannelTaskWork(workChainId) ||
       this.cronQueue.some((item) => item.todoWorkChainId === workChainId) ||
-      this.config.getCronScheduler().pendingWakeupWorkChainId === workChainId,
+      this.config.getCronScheduler().hasWorkFromChain(workChainId),
     isCronTurnActive: () => this.cronProcessing,
   });
   /**
@@ -10217,6 +10218,10 @@ export class Session implements SessionContext {
 
     scheduler.setJobCancelledListener?.(() => {
       this.#pruneCancelledCronQueue();
+      this.channelDeliveries.settleRuns();
+    });
+    scheduler.setGateSkippedListener?.(() => {
+      this.channelDeliveries.settleRuns();
     });
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
@@ -10248,9 +10253,7 @@ export class Session implements SessionContext {
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
         ...(deliveryTargets.length > 0 ? { deliveryTargets } : {}),
-        ...(job.todoWorkChainId
-          ? { todoWorkChainId: job.todoWorkChainId }
-          : {}),
+        todoWorkChainId: job.todoWorkChainId ?? job.createdByWorkChainId,
         ...(job.cancelSignal ? { cancelSignal: job.cancelSignal } : {}),
       });
       void this.#drainCronQueue();
@@ -10435,6 +10438,7 @@ export class Session implements SessionContext {
       () => {
         const scheduler = this.config.getCronScheduler();
         scheduler.setJobCancelledListener?.(null);
+        scheduler.setGateSkippedListener?.(null);
         scheduler.stop();
       },
     );
@@ -10613,6 +10617,13 @@ export class Session implements SessionContext {
     goalTurn?: AcpGoalTurn,
   ): Promise<void> {
     const { prompt } = item;
+    const owesReply = this.channelDeliveries.owesLastReply(
+      item.todoWorkChainId,
+    );
+    // A recurring job's checks belong to the run that created it only while
+    // that run still owes its report; any other check is a turn of its own.
+    const todoWorkChainId =
+      item.source === 'loop' || owesReply ? item.todoWorkChainId : undefined;
     return Storage.runWithRuntimeBaseDir(
       this.runtimeBaseDir,
       this.config.getWorkingDir(),
@@ -10624,8 +10635,7 @@ export class Session implements SessionContext {
         let cronHadError = false;
         let cronCompleted = false;
         const responseCapture: AgentResponseCapture = {
-          ...(item.deliveryTargets ||
-          this.channelDeliveries.owesLastReply(item.todoWorkChainId)
+          ...(item.deliveryTargets || owesReply
             ? { channelDelivery: { finalText: '' } }
             : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
@@ -10648,7 +10658,7 @@ export class Session implements SessionContext {
               void recordDaemonSessionApprovalModeFromConfig(this.config);
               this.config.startAutomaticActiveTodoWorkChain(
                 promptId,
-                item.todoWorkChainId,
+                todoWorkChainId,
               );
               // A `<<loop.md>>` / `<<loop.md-dynamic>>` sentinel is expanded at
               // fire time into the loop.md task block — full on the first or a
@@ -10793,7 +10803,7 @@ export class Session implements SessionContext {
                 type: SendMessageType.Cron,
                 options: {
                   userTurn: { promptId },
-                  todoWorkChainId: item.todoWorkChainId,
+                  todoWorkChainId,
                 },
                 interactionSpan: getActiveInteractionSpan(promptId),
                 promptId,
@@ -10869,7 +10879,11 @@ export class Session implements SessionContext {
               finalText,
             );
           } else {
-            this.channelDeliveries.recordReply(item.todoWorkChainId, finalText);
+            this.channelDeliveries.recordReply(
+              todoWorkChainId,
+              finalText,
+              item.cancelSignal?.aborted === false ? item.taskId : undefined,
+            );
           }
         }
       },

@@ -254,6 +254,7 @@ describe('inbox PR owner and freshness', () => {
     expect(sendPrompt).toHaveBeenCalledTimes(1);
     expect(sendPrompt).toHaveBeenCalledWith(
       expect.stringMatching(/acme\/tools\/pull\/42.*conflict/i),
+      expect.objectContaining({ onAdmitted: expect.any(Function) }),
     );
     expect(screen.queryByTestId('event-inbox-pr-fix')).toBeNull();
     await act(async () => {
@@ -302,6 +303,7 @@ describe('inbox PR owner and freshness', () => {
       expect(sendPrompt).toHaveBeenCalledTimes(1);
       expect(sendPrompt).toHaveBeenCalledWith(
         expect.stringMatching(/acme\/tools\/pull\/42.*adversarial audit/i),
+        expect.objectContaining({ onAdmitted: expect.any(Function) }),
       );
       expect(order).toEqual(['switch', 'send']);
       expect(screen.queryByRole('alert')).toBeNull();
@@ -348,6 +350,7 @@ describe('inbox PR owner and freshness', () => {
       expect(sendPrompt).toHaveBeenCalledTimes(1);
       expect(sendPrompt).toHaveBeenCalledWith(
         expect.stringMatching(/failing CI checks/i),
+        expect.objectContaining({ onAdmitted: expect.any(Function) }),
       );
       expect(screen.queryByRole('alert')).toBeNull();
 
@@ -387,4 +390,51 @@ describe('inbox PR owner and freshness', () => {
       unmount();
     }
   });
+
+  it.each([
+    ['fix', 'send'],
+    ['triple-fix', 'playbook-send'],
+  ])(
+    'acknowledges %s only on admission, before the turn finishes',
+    async (action, confirm) => {
+      sendPrompt.mockReset();
+      const onHandled = vi.fn();
+      const props = scenario([pr]);
+      const { unmount } = render(
+        <I18nProvider language="en">
+          <EventInboxPrActions {...props} onHandled={onHandled} />
+        </I18nProvider>,
+      );
+      const submit = async () => {
+        fireEvent.click(screen.getByTestId(`event-inbox-pr-${action}`));
+        await act(async () => {
+          fireEvent.click(screen.getByTestId(`event-inbox-pr-${confirm}`));
+        });
+      };
+      try {
+        sendPrompt.mockRejectedValueOnce(new Error('network down'));
+        await submit();
+        expect(onHandled).not.toHaveBeenCalled();
+        sendPrompt.mockResolvedValueOnce({ stopReason: 'cancelled' });
+        await submit();
+        expect(onHandled).not.toHaveBeenCalled();
+
+        const turn = Promise.withResolvers<void>();
+        sendPrompt.mockReturnValueOnce(turn.promise);
+        await submit();
+        expect(onHandled).not.toHaveBeenCalled();
+        sendPrompt.mock.calls.at(-1)![1].onAdmitted({ promptId: 'accepted' });
+        expect(onHandled).toHaveBeenCalledExactlyOnceWith(props.item, {
+          headSha: 'b'.repeat(40),
+        });
+        await act(async () => {
+          turn.resolve();
+          await turn.promise;
+        });
+        expect(onHandled).toHaveBeenCalledOnce();
+      } finally {
+        unmount();
+      }
+    },
+  );
 });

@@ -2370,6 +2370,7 @@ describe('Session', () => {
         mockConfig.getCronScheduler = vi.fn().mockReturnValue({
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           start: vi.fn((callback: (job: { prompt: string }) => void) =>
             callback({ prompt, ...job }),
           ),
