@@ -69,15 +69,19 @@ describe('isReservedConversationWorkspacePath', () => {
         `${tmpDir}${path.sep}jump${path.sep}..${path.sep}docs`,
         absoluteAlias,
       );
-      const canonicalStoreConv = path.join(
+      const canonicalStoreDocs = path.join(
         realpathSync.native(tmpDir),
         'store',
         'docs',
-        'conv',
       );
+      const canonicalStoreConv = path.join(canonicalStoreDocs, 'conv');
       const assertAliases = () => {
         for (const alias of [relativeAlias, absoluteAlias]) {
           const configuredRoot = path.join(alias, 'conv');
+          expect(canonicalizePathIfPresent(alias)).toBe(canonicalStoreDocs);
+          expect(canonicalizePathIfPresent(`${alias}${path.sep}`)).toBe(
+            canonicalStoreDocs,
+          );
           expect(canonicalizePathIfPresent(configuredRoot)).toBe(
             canonicalStoreConv,
           );

@@ -449,11 +449,22 @@ export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
 const MAX_SYMLINK_HOPS = 64;
 
 function toRawAbsolutePath(candidate: string): string {
-  if (path.isAbsolute(candidate)) return candidate;
   const cwd = process.cwd();
-  return cwd.endsWith(path.sep)
-    ? `${cwd}${candidate}`
-    : `${cwd}${path.sep}${candidate}`;
+  const absolute = path.isAbsolute(candidate)
+    ? candidate
+    : cwd.endsWith(path.sep)
+      ? `${cwd}${candidate}`
+      : `${cwd}${path.sep}${candidate}`;
+  const root = path.parse(absolute).root;
+  let end = absolute.length;
+  while (
+    end > root.length &&
+    (absolute[end - 1] === path.sep ||
+      (process.platform === 'win32' && absolute[end - 1] === '/'))
+  ) {
+    end -= 1;
+  }
+  return absolute.slice(0, end);
 }
 
 // Concatenate without path.join: `..` in a symlink target or a missing tail
