@@ -1950,7 +1950,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
         '--repo',
         'o/r',
       ],
@@ -1995,7 +1995,7 @@ describe('fetchGitHubPullRequestFiles', () => {
         'view',
         '7',
         '--json',
-        'files,additions,deletions,headRefOid,changedFiles',
+        'files,additions,deletions,headRefOid,changedFiles,id,url',
       ],
     );
     const result = await fetchGitHubPullRequestFiles(repo, 7);
@@ -2017,7 +2017,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'other/repo',
     ]);
@@ -2037,7 +2037,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp/other/repo',
     ]);
@@ -2057,7 +2057,7 @@ describe('fetchGitHubPullRequestFiles', () => {
       'view',
       '7',
       '--json',
-      'files,additions,deletions,headRefOid,changedFiles',
+      'files,additions,deletions,headRefOid,changedFiles,id,url',
       '--repo',
       'ghe.corp:8443/other/repo',
     ]);
@@ -2720,6 +2720,27 @@ describe('fetchPullRequestByReference', () => {
     // gh in the subdirectory itself.
     const opts = mockExecFile.mock.calls[0][2] as { cwd: string };
     expect(opts.cwd).toBe(repo);
+  });
+
+  it('pins --repo and stays in cwd with skipGitRootLookup', async () => {
+    const subdir = path.join(tmp.repo(), 'packages', 'sub');
+    fs.mkdirSync(subdir, { recursive: true });
+    const url = 'https://github.com/org/upstream/pull/77';
+    mockGhSuccess({ number: 77, url, state: 'OPEN' }, [
+      'pr',
+      'view',
+      '77',
+      '--repo',
+      'org/upstream',
+      '--json',
+      'number,url,state',
+    ]);
+    const res = await fetchPullRequestByReference(subdir, '77', undefined, {
+      repo: 'org/upstream',
+      skipGitRootLookup: true,
+    });
+    expect(res).toEqual({ status: 'pr', number: 77, url, state: 'open' });
+    expect((mockExecFile.mock.calls[0][2] as { cwd: string }).cwd).toBe(subdir);
   });
 
   it('passes a URL reference through unchanged', async () => {

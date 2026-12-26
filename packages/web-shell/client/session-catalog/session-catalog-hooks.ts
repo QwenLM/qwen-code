@@ -24,6 +24,7 @@ import type {
 import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
+  resolveSessionCatalogRouteKind,
   SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
   type OptimisticCreatedSessionInput,
   type SessionCatalogQuery,
@@ -695,16 +696,21 @@ export function useWebShellSessions(options: WebShellSessionsOptions = {}) {
       view,
     ],
   );
+  const routeKind = resolveSessionCatalogRouteKind(
+    workspace.client,
+    workspace.capabilities,
+    workspaceCwd,
+  );
   const query = useMemo<SessionCatalogQuery | undefined>(
     () =>
       workspaceCwd
         ? {
-            routeKind: 'legacy',
+            routeKind,
             workspaceCwd,
             options: listOptions,
           }
         : undefined,
-    [listOptions, workspaceCwd],
+    [listOptions, routeKind, workspaceCwd],
   );
   const result = useSessionCatalogQuery(workspace.client, query, {
     autoLoad,

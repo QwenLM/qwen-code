@@ -1631,6 +1631,7 @@ describe('OpenTuiEffortDialog', () => {
     reasoningEffort: string | undefined,
     availableTerminalHeight?: number,
     subscription = false,
+    defaultEffort: 'high' | 'max' = capability.defaultEffort,
   ) {
     const setValue = vi.fn();
     const notify = vi.fn();
@@ -1645,7 +1646,7 @@ describe('OpenTuiEffortDialog', () => {
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getResolvedModelConfig: () => ({
-        capabilities: { reasoning: capability },
+        capabilities: { reasoning: { ...capability, defaultEffort } },
         ...(subscription
           ? {
               thinkingStrength: [
@@ -1675,6 +1676,28 @@ describe('OpenTuiEffortDialog', () => {
     return { setValue, setReasoningEffort, notify };
   }
 
+  it('ignores Enter and lets Escape close an empty effort list', () => {
+    const setValue = vi.fn();
+    const onClose = vi.fn();
+    const config = {
+      getModel: () => 'qwen3.6-plus',
+      getAuthType: () => 'openai',
+    } as unknown as Config;
+    render(
+      <OpenTuiEffortDialog
+        config={config}
+        settings={{ setValue } as unknown as LoadedSettings}
+        onClose={onClose}
+        notify={vi.fn()}
+      />,
+    );
+    press('return');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    press('escape');
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('lists only the tiers the resolved model exposes, with ink labels', () => {
     renderEffortDialog(undefined);
 
@@ -1682,7 +1705,7 @@ describe('OpenTuiEffortDialog', () => {
     expect(queryRow('medium — ')).toBeNull();
     expect(queryRow('xhigh — ')).toBeNull();
     expect(rowText('high — ')).toBe(
-      '›1.high — Default — strong reasoning for hard tasks.',
+      '›1.high — Default — Strong reasoning for hard tasks.',
     );
     // No tier is configured, so the picker says so rather than implying that
     // the highlighted row is live.
@@ -1691,6 +1714,14 @@ describe('OpenTuiEffortDialog', () => {
         'No effort configured — using the model/provider default.',
       ),
     ).not.toBeNull();
+  });
+
+  it('focuses the model default without applying it until Enter', () => {
+    const harness = renderEffortDialog(undefined, undefined, false, 'max');
+    expect(isSelected('max — ')).toBe(true);
+    expect(harness.setValue).not.toHaveBeenCalled();
+    press('return');
+    expect(harness.setReasoningEffort).toHaveBeenCalledWith('max');
   });
 
   it('displays account budgets without applying them as request configuration', () => {
@@ -1702,14 +1733,11 @@ describe('OpenTuiEffortDialog', () => {
   });
 
   it('reports a configured tier the resolved model does not expose', () => {
-    // A global `model.reasoningEffort` carried over from another model reaches
-    // the picker; the `-1 -> 0` clamp must not pass it off as the selection.
     renderEffortDialog('xhigh');
 
     expect(
       screen.getByText(/xhigh is not available for this model/),
     ).not.toBeNull();
-    // ink clamps to the first row and lets that dim line carry the truth.
     expect(isSelected('high — ')).toBe(true);
   });
 
@@ -1717,6 +1745,8 @@ describe('OpenTuiEffortDialog', () => {
     const harness = renderEffortDialog('max');
 
     expect(isSelected('max — ')).toBe(true);
+    expect(rowText('high — ')).toContain('high — Default —');
+    expect(rowText('max — ')).not.toContain('Default —');
     press('down');
     expect(isSelected('high — ')).toBe(true);
     press('return');
@@ -1808,12 +1838,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
   });
 
   it('re-clamps the window when the region shrinks under the highlight', () => {
-    // Walking the highlight to the last painted row at region 25, then
-    // shrinking the region to 19, left the window at [0,3) while the
-    // highlight sat on row eight — invisible, yet Enter still committed it.
-    // The window re-follows the highlight, the way useDialogSelect's
-    // scroll-follow effect does.
+    // After shrinking the region, the window must follow the highlight just
+    // as useDialogSelect does. Enter on Preferred Editor opens its subdialog.
     const items = buildSettingsListItems();
+    const editorIndex = items.findIndex(
+      (item) => item.key === 'general.preferredEditor',
+    );
+    expect(editorIndex).toBeGreaterThanOrEqual(3);
     const settings = {
       isTrusted: true,
       merged: {},
@@ -1828,8 +1859,8 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={25}
       />,
     );
-    for (let i = 0; i < 7; i++) press('down');
-    const highlighted = items[7]!;
+    for (let i = 0; i < editorIndex; i++) press('down');
+    const highlighted = items[editorIndex]!;
     expect(screen.getByText(highlighted.label)).not.toBeNull();
 
     rerender(

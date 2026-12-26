@@ -55,6 +55,7 @@ export interface LiveMonitorGridProps {
   onOpenCard: (card: LiveMonitorCard) => void;
   onStopCard?: (card: LiveMonitorCard) => Promise<void>;
   canStopCard?: (card: LiveMonitorCard) => boolean;
+  canControlTasks?: (card: LiveMonitorCard) => boolean;
   onOpenSplit?: (sessionIds: string[]) => void;
   compact?: boolean;
   state?: LiveMonitorGridState;
@@ -73,6 +74,7 @@ export function LiveMonitorGrid({
   onOpenCard,
   onStopCard,
   canStopCard,
+  canControlTasks,
   onOpenSplit,
   compact = false,
   state,
@@ -248,6 +250,8 @@ export function LiveMonitorGrid({
     ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-2'
     : 'grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5';
 
+  const showIdleToggle = viewMode !== 'attention' && viewMode !== 'background';
+  const filtered = searchQuery.trim() !== '' || viewMode === 'background';
   const viewTabs: ReadonlyArray<{
     id: LiveMonitorViewMode;
     label: string;
@@ -259,6 +263,11 @@ export function LiveMonitorGrid({
       label: t('monitor.view.attention'),
       count: summary.attention,
     },
+    {
+      id: 'background',
+      label: t('monitor.view.background'),
+      count: summary.background,
+    },
     { id: 'workspace', label: t('monitor.view.workspace') },
     { id: 'lineage', label: t('monitor.view.lineage') },
   ];
@@ -267,6 +276,7 @@ export function LiveMonitorGrid({
     <LiveMonitorCardItem
       key={card.sessionId}
       card={card}
+      canControlTasks={card.hasBackgroundTasks && !!canControlTasks?.(card)}
       selectedForSplit={selectedSplitIds.includes(card.sessionId)}
       splitSelectionDisabled={splitSelectionFull}
       cancelling={cancellingIds.has(card.sessionId)}
@@ -312,15 +322,10 @@ export function LiveMonitorGrid({
             <Badge variant="outline">
               {t('monitor.summary.running', { count: summary.running })}
             </Badge>
-            {summary.background > 0 && (
-              <Badge variant="outline">
-                {t('monitor.summary.background', { count: summary.background })}
-              </Badge>
-            )}
           </div>
 
           <div className="ms-auto flex flex-wrap items-center gap-1.5">
-            {viewMode !== 'attention' && (
+            {showIdleToggle && (
               <Button
                 type="button"
                 size="xs"
@@ -503,21 +508,21 @@ export function LiveMonitorGrid({
             data-testid="monitor-empty-state"
           >
             <p className="text-sm font-medium text-foreground">
-              {searchQuery.trim()
+              {filtered
                 ? t('monitor.empty.filteredTitle')
                 : viewMode === 'attention'
                   ? t('monitor.empty.attentionTitle')
                   : t('monitor.empty.activeTitle')}
             </p>
             <p className="text-xs text-muted-foreground">
-              {searchQuery.trim()
+              {filtered
                 ? t('monitor.empty.filteredBody')
                 : viewMode === 'attention'
                   ? t('monitor.empty.attentionBody')
                   : t('monitor.empty.activeBody')}
             </p>
-            {!searchQuery.trim() &&
-              viewMode !== 'attention' &&
+            {!filtered &&
+              showIdleToggle &&
               !includeIdle &&
               summary.idle > 0 && (
                 <Button

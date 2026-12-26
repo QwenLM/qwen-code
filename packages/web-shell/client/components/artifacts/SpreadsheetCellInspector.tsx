@@ -11,6 +11,8 @@ import {
   warnClipboardWriteFailure,
   writeClipboardText,
 } from '../../utils/clipboard';
+import { TableSelectionAction } from '../table-selection/TableSelectionAction';
+import type { TableSelection } from '../table-selection/selection';
 import { Button } from '../ui/button';
 import {
   Dialog,
@@ -32,9 +34,11 @@ const COPY_CONFIRMED_MS = 1500;
 
 export function SpreadsheetCellInspector({
   cell,
+  selection,
   onClear,
 }: {
   cell?: InspectedSpreadsheetCell;
+  selection?: TableSelection;
   onClear?: () => void;
 }) {
   const { t } = useI18n();
@@ -376,6 +380,7 @@ export function SpreadsheetCellInspector({
           </Dialog>
         </>
       )}
+      {selection && <TableSelectionAction selection={selection} />}
     </div>
   );
 }

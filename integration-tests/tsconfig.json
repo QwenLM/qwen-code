@@ -94,6 +94,9 @@
       "@qwen-code/qwen-code-core/userPromptSubmitContext": [
         "../packages/core/src/hooks/user-prompt-submit-context.ts"
       ],
+      "@qwen-code/qwen-code-core/swarm": [
+        "../packages/core/src/agents/swarm/index.ts"
+      ],
       "@qwen-code/sdk": ["../packages/sdk-typescript/src/index.ts"],
       "@qwen-code/sdk/daemon": [
         "../packages/sdk-typescript/src/daemon/index.ts"
@@ -110,6 +113,7 @@
       "@qwen-code/sdk/daemon/ui/transcript": [
         "../packages/sdk-typescript/src/daemon/ui/transcript.ts"
       ],
+      "@qwen-code/acp-protocol/*": ["../packages/acp-protocol/src/*"],
       "@qwen-code/acp-bridge": ["../packages/acp-bridge/src/index.ts"],
       "@qwen-code/acp-bridge/bridge": ["../packages/acp-bridge/src/bridge.ts"],
       "@qwen-code/acp-bridge/bridgeClient": [

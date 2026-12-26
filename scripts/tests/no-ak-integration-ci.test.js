@@ -264,6 +264,9 @@ describe('no-AK integration CI wiring', () => {
       './qwen-live-m2-steering.test.ts',
       './cli/_prompt-latency-policy.test.ts',
       './cli/compress-cancel.test.ts',
+      './cli/headless-managed-memory-write.test.ts',
+      './cli/headless-unattended-write.test.ts',
+      './cli/headless-subagents-and-skills.test.ts',
       './cli/agent-loop-parity.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',
@@ -287,6 +290,7 @@ describe('no-AK integration CI wiring', () => {
       './cli/mods-acp.test.ts',
       './cli/qwen-serve-conversations-root.test.ts',
       './cli/qwen-serve-routes.test.ts',
+      './cli/qwen-serve-pr-review-guide.test.ts',
       './cli/qwen-serve-sub-session-task-registry.test.ts',
       './cli/qwen-serve-restart-recovery.test.ts',
       './cli/qwen-serve-liveness-grace.test.ts',
@@ -317,6 +321,7 @@ describe('no-AK integration CI wiring', () => {
       './interactive/tui-agent-loop-parity.test.ts',
       './sdk-typescript/abort-and-lifecycle.test.ts',
       './sdk-typescript/permission-control.test.ts',
+      './sdk-typescript/release-contracts.test.ts',
       './sdk-typescript/sdk-mcp-server.test.ts',
       './sdk-typescript/subagents.test.ts',
       './sdk-typescript/system-control.test.ts',
@@ -616,7 +621,7 @@ describe('no-AK integration CI wiring', () => {
       'trusted-ci-classifier/.github/scripts/ci/classify-pr-profile.sh "${GITHUB_REPOSITORY}" "${PR_NUMBER}"',
     );
     expect(trustedClassifier).toContain(
-      'docs_only|github_ci_only|java_only|full) ;;',
+      'docs_only|github_ci_only|ci_meta_only|java_only|full) ;;',
     );
     expect(trustedClassifier).toContain('profile=full');
     // The classify_pr job output resolves against the step ID: renaming it
@@ -659,7 +664,7 @@ describe('no-AK integration CI wiring', () => {
       // java_only either passes through (the gate and test skip their
       // steps on it) or, in lint_and_static, maps to its full payload.
       expect(profileStep).toMatch(
-        /docs_only\|github_ci_only\|(?:java_only\|)?full\) ;;/,
+        /docs_only\|github_ci_only\|ci_meta_only\|(?:java_only\|)?full\) ;;/,
       );
       expect(profileStep).toContain('java_only');
       expect(profileStep).toContain(
@@ -851,6 +856,32 @@ describe('no-AK integration CI wiring', () => {
       expect(job).not.toContain('secrets.OPENAI_BASE_URL');
       expect(job).not.toContain('secrets.OPENAI_MODEL');
     }
+  });
+
+  it('runs the ACP conformance cases once, in the no-AK gate', () => {
+    const packageJson = JSON.parse(
+      readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
+    );
+    const workflow = readFileSync(
+      path.join(ROOT, '.github/workflows/ci.yml'),
+      'utf8',
+    );
+    expect(packageJson.scripts['test:acp-conformance']).toBe(
+      'vitest run --config packages/acp-protocol/conformance/vitest.config.ts',
+    );
+    expect(workflow.split('npm run test:acp-conformance')).toHaveLength(2);
+    expect(
+      getWorkflowStep(
+        getWorkflowJob(workflow, 'integration_no_ak'),
+        'Run required no-AK integration gate',
+      ),
+    ).toContain(
+      `            npm run ${NO_AK_SCRIPT} -- --shard=\${{ matrix.shard }}/2
+            if [ "\${{ matrix.shard }}" = 2 ]; then
+              npm run test:acp-conformance
+            fi
+`,
+    );
   });
 
   it('pins PR checkouts to the event head even after the PR ref advances', () => {
