@@ -30970,6 +30970,7 @@ export function App({
                         controller={mainSurfaceController}
                         tableComposer={tableComposer}
                         transcriptRef={messageListRef}
+                        onQuoteAdded={expandMobileComposerIfCollapsed}
                         className={styles.chatSurface}
                         onError={handleSurfaceError}
                         decisionClassName={styles.approvalOverlay}

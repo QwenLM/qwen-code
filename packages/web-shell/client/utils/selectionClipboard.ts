@@ -390,14 +390,24 @@ export function extractSelectionQuoteContext(
   }
 
   if (maxEnd <= minStart || !Number.isFinite(minStart)) return null;
-  const renderedText = text.slice(minStart, maxEnd);
-  if (!renderedText.trim()) return null;
+  const rawRenderedText = text.slice(minStart, maxEnd);
+  if (!rawRenderedText.trim()) return null;
+  const leadingWhitespace =
+    rawRenderedText.length - rawRenderedText.trimStart().length;
+  const trailingWhitespace =
+    rawRenderedText.length - rawRenderedText.trimEnd().length;
+  const selectedStart = minStart + leadingWhitespace;
+  const selectedEnd = maxEnd - trailingWhitespace;
+  const renderedText = text.slice(selectedStart, selectedEnd);
 
   const prefix = text.slice(
-    Math.max(0, minStart - MAX_REPLY_QUOTE_CONTEXT_LENGTH),
-    minStart,
+    Math.max(0, selectedStart - MAX_REPLY_QUOTE_CONTEXT_LENGTH),
+    selectedStart,
   );
-  const suffix = text.slice(maxEnd, maxEnd + MAX_REPLY_QUOTE_CONTEXT_LENGTH);
+  const suffix = text.slice(
+    selectedEnd,
+    selectedEnd + MAX_REPLY_QUOTE_CONTEXT_LENGTH,
+  );
 
   return {
     renderedText,

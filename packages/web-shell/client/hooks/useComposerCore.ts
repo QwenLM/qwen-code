@@ -4211,6 +4211,7 @@ export function useComposerCore(
       forceSlash,
       handledSlashCommandNames,
       slashCommandHandled,
+      shellModeEnabledRef.current,
       textOverride === undefined,
       restoredInputAnnotationsRef.current,
       buildComposerPrompt,
@@ -7257,7 +7258,6 @@ export function useComposerCore(
       }
     }
   };
-
   const runHistorySearch = (q: string) => {
     setSearchItems(getSearchMatches(q));
     setSearchActiveIndex(0);

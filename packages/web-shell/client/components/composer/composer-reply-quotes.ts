@@ -116,6 +116,7 @@ export interface BuildSubmittedPromptOptions {
   forceSlash: boolean;
   slashCommandNames?: ReadonlySet<string>;
   slashCommandHandled?: boolean;
+  shellCommandEnabled?: boolean;
   activeReplyQuotes: readonly ReplyQuote[];
   restoredInputAnnotations: readonly DaemonInputAnnotation[];
   buildBasePrompt: (
@@ -144,6 +145,7 @@ export function buildSubmittedPromptAndAnnotations({
   forceSlash,
   slashCommandNames,
   slashCommandHandled,
+  shellCommandEnabled = true,
   activeReplyQuotes,
   restoredInputAnnotations,
   buildBasePrompt,
@@ -160,7 +162,9 @@ export function buildSubmittedPromptAndAnnotations({
     (slashCommandHandled === true ||
       (slashCommandNames?.has(slashCommandName.toLowerCase()) ?? false));
   const isShellBangPrompt =
-    !/[\r\n]/.test(basePromptText) && startsWithShellBang(basePromptText);
+    shellCommandEnabled &&
+    !/[\r\n]/.test(basePromptText) &&
+    startsWithShellBang(basePromptText);
   const usesQuotes =
     activeReplyQuotes.length > 0 && !isSlashCommand && !isShellBangPrompt;
   const promptText = usesQuotes
@@ -540,6 +544,7 @@ export function useComposerReplyQuotes({
       forceSlash: boolean,
       slashCommandNames: ReadonlySet<string>,
       slashCommandHandled: boolean,
+      shellCommandEnabled: boolean,
       useDraftQuotes: boolean,
       restoredInputAnnotations: readonly DaemonInputAnnotation[],
       buildBasePrompt: (
@@ -555,6 +560,7 @@ export function useComposerReplyQuotes({
         forceSlash,
         slashCommandNames,
         slashCommandHandled,
+        shellCommandEnabled,
         activeReplyQuotes:
           useDraftQuotes && !isShellMode && !forceSlash
             ? replyQuotesRef.current

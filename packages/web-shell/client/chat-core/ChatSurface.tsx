@@ -175,6 +175,7 @@ export interface ChatSurfaceProps {
   readonly composerClassName?: string;
   readonly composerVisible?: boolean;
   readonly composerEditorVisible?: boolean;
+  readonly onQuoteAdded?: () => void;
   readonly tableComposer?: TableComposer;
   readonly composerKey?: string;
   readonly composerRef?: Ref<EditorHandle>;
@@ -254,6 +255,7 @@ export function ChatSurface({
   composerClassName,
   composerVisible = true,
   composerEditorVisible = true,
+  onQuoteAdded,
   tableComposer,
   composerKey,
   composerRef,
@@ -303,9 +305,13 @@ export function ChatSurface({
   composerNoticeRef.current = composerProps?.onImageIngestionNotice;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
-  const handleQuoteReply = useCallback((quote: ReplyQuote) => {
-    internalComposerRef.current?.addReplyQuote?.(quote);
-  }, []);
+  const handleQuoteReply = useCallback(
+    (quote: ReplyQuote) => {
+      internalComposerRef.current?.addReplyQuote?.(quote);
+      onQuoteAdded?.();
+    },
+    [onQuoteAdded],
+  );
   const handleLocateReplyQuote = useCallback(
     (quote: ReplyQuote) => {
       const target =
@@ -336,8 +342,17 @@ export function ChatSurface({
     },
     [],
   );
+  const activeApproval = controller.pendingApprovals.find(
+    (approval) => approval.status === 'pending',
+  );
+  const activeQuestion = controller.pendingQuestions[0];
+  const cardActive = Boolean(activeApproval || activeQuestion);
+  const hideComposer = hideComposerWhenCardActive && cardActive;
   const canQuoteIntoComposer =
-    composerVisible && composerEditorVisible && !composerProps?.disabled;
+    composerVisible &&
+    composerEditorVisible &&
+    !composerProps?.disabled &&
+    !hideComposer;
   const replyQuoteBridge = useMemo(
     () => ({
       onQuoteReply: canQuoteIntoComposer ? handleQuoteReply : undefined,
@@ -351,11 +366,6 @@ export function ChatSurface({
       registerScrollHandle,
     ],
   );
-  const activeApproval = controller.pendingApprovals.find(
-    (approval) => approval.status === 'pending',
-  );
-  const activeQuestion = controller.pendingQuestions[0];
-  const cardActive = Boolean(activeApproval || activeQuestion);
   // The controller's phase is a getter over a snapshot with no reactive source
   // here, so an attachment-bearing submit (no optimistic user echo) would not
   // re-render this surface until admission. Hold the in-flight latch locally so
@@ -658,8 +668,6 @@ export function ChatSurface({
   };
 
   const editorCommands = useMemo(() => [...commands], [commands]);
-  const hideComposer = hideComposerWhenCardActive && cardActive;
-
   const bottomContent = (
     <>
       {footerHeader}
