@@ -25,7 +25,7 @@
 60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
 899 ci-weekly-report.yml
-241323 ci.yml
+259513 ci.yml
 8025 codeql.yml
 9389 comment-attachment-guard.yml
 2090 desktop-packaging-check.yml
@@ -38,7 +38,7 @@
 16647 live-host-release.yml
 5950 live-host.yml
 2981 macos-native-helpers-sign.yml
-14543 managed-agent-gate.yml
+16458 managed-agent-gate.yml
 7194 managed-agent-loop.yml
 2750 managed-schema-reset-recheck.yml
 2166 managed-schema-reset-signal.yml
@@ -76,7 +76,7 @@
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml
 9555 sdk-java-flyway-open-prs.yml
-188722 sdk-java.yml
+184345 sdk-java.yml
 3886 sdk-python.yml
 5595 security-checks.yml
 6777 serve-ab-publish.yml

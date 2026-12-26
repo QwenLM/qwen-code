@@ -408,15 +408,15 @@ final class AgentTurnExecution {
     }
 
     void retractContinuationOutput(String tenantId, String sessionId,
-            String turnId, String owner, String harnessBootId, String eventEpoch) {
+            String turnId, String owner, String harnessBootId, String eventEpoch, long fromSourceId) {
         TurnRebuildPreparation.retractContinuationOutput(turnTx, jdbc, storeRows, eventJournal,
-                messageProjection, tenantId, sessionId, turnId, harnessBootId, eventEpoch,
+                messageProjection, tenantId, sessionId, turnId, harnessBootId, eventEpoch, fromSourceId,
                 prepared -> retractContinuationOutputLocked(tenantId, sessionId, turnId, owner,
-                        harnessBootId, eventEpoch, prepared));
+                        harnessBootId, eventEpoch, fromSourceId, prepared));
     }
 
     private void retractContinuationOutputLocked(String tenantId, String sessionId,
-            String turnId, String owner, String harnessBootId, String eventEpoch, PreparedBatch prepared) {
+            String turnId, String owner, String harnessBootId, String eventEpoch, long fromSourceId, PreparedBatch prepared) {
         var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId, true);
         TurnRecord turn = locked.turn();
         long now = clock.millis();
@@ -428,10 +428,9 @@ final class AgentTurnExecution {
         }
         String sourcePrefix = harnessBootId + ":" + eventEpoch + ":";
         String reconciliationKey = "reconcile:" + sourcePrefix + turnId;
-        TurnDeltaReconciliation.retractMatchingDeltas(jdbc, storeRows, eventJournal, messageProjection,
-                tenantId, sessionId, turnId, reconciliationKey,
-                event -> event.sourceKey() != null && event.sourceKey().startsWith(sourcePrefix),
-                now, prepared);
+        TurnDeltaReconciliation.retractDeltas(jdbc, storeRows, eventJournal, messageProjection,
+                tenantId, sessionId, turnId, sourcePrefix, reconciliationKey,
+                false, fromSourceId, null, null, now, prepared);
     }
 
     /**
