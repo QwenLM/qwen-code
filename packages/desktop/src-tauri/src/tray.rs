@@ -14,8 +14,9 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use crate::lifecycle_gate::{
     compute_active_task_count, confirm_daemon_action, fetch_session_catalog, format_task_count,
     is_session_active, probe_daemon_health, request_app_exit, session_display_title,
-    session_recency_key, truncate_chars, ActiveWorkSummary, CatalogSessionEntry,
-    DaemonHealthSnapshot, DAEMON_GRACEFUL_STOP_TIMEOUT, DAEMON_PID_EXIT_TIMEOUT,
+    session_recency_key, truncate_chars, try_begin_lifecycle_action, ActiveWorkSummary,
+    CatalogSessionEntry, DaemonHealthSnapshot, UpdateInstallOutcome, DAEMON_GRACEFUL_STOP_TIMEOUT,
+    DAEMON_PID_EXIT_TIMEOUT,
 };
 use crate::{
     check_for_update, focus_main_window, initial_workspace, is_same_origin, lock,
@@ -55,6 +56,7 @@ pub(crate) enum TraySessionKind {
     WaitingForInput,
     ActivePrompt,
     BackgroundTask,
+    ActivityUnknown,
     RecentFailed,
     RecentCompleted,
 }
@@ -98,17 +100,8 @@ pub(crate) struct TrayController {
     cached_active: Mutex<Option<CachedActiveState>>,
     available_update: Mutex<Option<String>>,
     update_checking: AtomicBool,
-    daemon_action_in_progress: AtomicBool,
     refresh_signal: (Mutex<bool>, Condvar),
     shutdown: AtomicBool,
-}
-
-struct DaemonActionGuard<'a>(&'a AtomicBool);
-
-impl Drop for DaemonActionGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
 }
 
 impl TrayController {
@@ -193,7 +186,6 @@ pub(crate) fn init_tray(app: &AppHandle) -> Result<Arc<TrayController>, String> 
         cached_active: Mutex::new(None),
         available_update: Mutex::new(None),
         update_checking: AtomicBool::new(false),
-        daemon_action_in_progress: AtomicBool::new(false),
         refresh_signal: (Mutex::new(false), Condvar::new()),
         shutdown: AtomicBool::new(false),
     });
@@ -449,6 +441,10 @@ fn to_tray_session_item(
             TraySessionKind::WaitingForInput
         } else if session.has_active_prompt || session.pending_prompt_count > 0 {
             TraySessionKind::ActivePrompt
+        } else if session.has_running_background_tasks {
+            TraySessionKind::BackgroundTask
+        } else if session.active_work_state.as_deref() == Some("unknown") {
+            TraySessionKind::ActivityUnknown
         } else {
             TraySessionKind::BackgroundTask
         }
@@ -531,6 +527,7 @@ pub(crate) fn format_session_menu_label(item: &TraySessionItem) -> String {
         TraySessionKind::WaitingForInput => ("◆ ", " (waiting)"),
         TraySessionKind::ActivePrompt => ("● ", ""),
         TraySessionKind::BackgroundTask => ("● ", " (bg)"),
+        TraySessionKind::ActivityUnknown => ("● ", " (unknown)"),
         TraySessionKind::RecentFailed => ("✕ ", ""),
         TraySessionKind::RecentCompleted => ("✓ ", ""),
     };
@@ -541,6 +538,12 @@ pub(crate) fn format_session_menu_label(item: &TraySessionItem) -> String {
     label
 }
 
+pub(crate) fn escape_menu_label(label: &str) -> String {
+    // muda treats a single `&` as a mnemonic marker and drops it on every
+    // platform; double ampersands render one literal `&`.
+    label.replace('&', "&&")
+}
+
 fn build_tray_menu(
     app: &AppHandle,
     snapshot: &TraySnapshot,
@@ -548,17 +551,19 @@ fn build_tray_menu(
     let mut targets = HashMap::new();
     let mut builder = MenuBuilder::new(app);
 
-    let status_item =
-        MenuItemBuilder::with_id("tray:status", format_status_header(&snapshot.status))
-            .enabled(false)
-            .build(app)
-            .map_err(|error| format!("Failed to build status menu item: {error}"))?;
+    let status_item = MenuItemBuilder::with_id(
+        "tray:status",
+        escape_menu_label(&format_status_header(&snapshot.status)),
+    )
+    .enabled(false)
+    .build(app)
+    .map_err(|error| format!("Failed to build status menu item: {error}"))?;
     builder = builder.item(&status_item);
 
     if let TrayDaemonStatus::Stopped { error: Some(err) } = &snapshot.status {
         let error_item = MenuItemBuilder::with_id(
             "tray:status-error",
-            truncate_chars(err, MAX_ERROR_LABEL_CHARS),
+            escape_menu_label(&truncate_chars(err, MAX_ERROR_LABEL_CHARS)),
         )
         .enabled(false)
         .build(app)
@@ -594,9 +599,10 @@ fn build_tray_menu(
                     workspace_cwd: item.workspace_cwd.clone(),
                 },
             );
-            let menu_item = MenuItemBuilder::with_id(&id, format_session_menu_label(item))
-                .build(app)
-                .map_err(|error| format!("Failed to build active session item: {error}"))?;
+            let menu_item =
+                MenuItemBuilder::with_id(&id, escape_menu_label(&format_session_menu_label(item)))
+                    .build(app)
+                    .map_err(|error| format!("Failed to build active session item: {error}"))?;
             builder = builder.item(&menu_item);
         }
 
@@ -633,9 +639,10 @@ fn build_tray_menu(
                     workspace_cwd: item.workspace_cwd.clone(),
                 },
             );
-            let menu_item = MenuItemBuilder::with_id(&id, format_session_menu_label(item))
-                .build(app)
-                .map_err(|error| format!("Failed to build recent session item: {error}"))?;
+            let menu_item =
+                MenuItemBuilder::with_id(&id, escape_menu_label(&format_session_menu_label(item)))
+                    .build(app)
+                    .map_err(|error| format!("Failed to build recent session item: {error}"))?;
             builder = builder.item(&menu_item);
         }
     }
@@ -688,7 +695,7 @@ fn build_tray_menu(
     } else if let Some(version) = snapshot.available_update.as_deref() {
         let update_item = MenuItemBuilder::with_id(
             MENU_INSTALL_UPDATE,
-            format!("Restart and Update to v{version}…"),
+            escape_menu_label(&format!("Restart and Update to v{version}…")),
         )
         .build(app)
         .map_err(|error| format!("Failed to build install update item: {error}"))?;
@@ -830,6 +837,9 @@ fn resolve_tray_workspace(app: &AppHandle) -> Result<(std::path::PathBuf, bool),
 }
 
 fn start_daemon_from_tray(app: AppHandle) {
+    let Some(_guard) = try_begin_lifecycle_action(&app) else {
+        return;
+    };
     if app
         .state::<ApplicationState>()
         .update_in_progress
@@ -855,7 +865,7 @@ fn start_daemon_from_tray(app: AppHandle) {
 }
 
 fn restart_daemon_from_tray(app: AppHandle) {
-    let Some(controller) = current_controller(&app) else {
+    let Some(action_guard) = try_begin_lifecycle_action(&app) else {
         return;
     };
     if app
@@ -865,15 +875,8 @@ fn restart_daemon_from_tray(app: AppHandle) {
     {
         return;
     }
-    if controller
-        .daemon_action_in_progress
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = DaemonActionGuard(&controller.daemon_action_in_progress);
+        let _action_guard = action_guard;
         let confirmed = confirm_daemon_action(
             &app,
             "Restart local daemon?",
@@ -885,11 +888,14 @@ fn restart_daemon_from_tray(app: AppHandle) {
         }
         let _ =
             stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT, DAEMON_PID_EXIT_TIMEOUT);
+        let state = app.state::<ApplicationState>();
+        *lock(&state.origin) = None;
         match resolve_tray_workspace(&app) {
             Ok((workspace, create_if_missing)) => {
                 start_runtime_async(app.clone(), workspace, create_if_missing);
             }
             Err(error) => {
+                let _ = navigate_to_bootstrap(&app);
                 app.dialog()
                     .message(error)
                     .title("Failed to restart local daemon")
@@ -902,7 +908,7 @@ fn restart_daemon_from_tray(app: AppHandle) {
 }
 
 fn stop_daemon_from_tray(app: AppHandle) {
-    let Some(controller) = current_controller(&app) else {
+    let Some(action_guard) = try_begin_lifecycle_action(&app) else {
         return;
     };
     if app
@@ -912,15 +918,8 @@ fn stop_daemon_from_tray(app: AppHandle) {
     {
         return;
     }
-    if controller
-        .daemon_action_in_progress
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = DaemonActionGuard(&controller.daemon_action_in_progress);
+        let _action_guard = action_guard;
         let confirmed = confirm_daemon_action(
             &app,
             "Stop local daemon?",
@@ -945,6 +944,12 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
     let Some(controller) = current_controller(&app) else {
         return;
     };
+    let state = app.state::<ApplicationState>();
+    if state.update_in_progress.load(Ordering::SeqCst)
+        || state.lifecycle_action.load(Ordering::SeqCst)
+    {
+        return;
+    }
     if controller
         .update_checking
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -979,26 +984,33 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
             Ok(Some(update)) => {
                 let version = update.version.clone();
                 controller.set_available_update(Some(version.clone()));
-                if let Err(error) = crate::lifecycle_gate::confirm_and_install_update(
+                match crate::lifecycle_gate::confirm_and_install_update(
                     &app,
                     update,
                     require_idle_confirmation,
                 )
                 .await
                 {
-                    let _ = tauri::async_runtime::spawn_blocking({
-                        let app = app.clone();
-                        move || {
-                            app.dialog()
-                                .message(format!(
-                                    "Qwen Code Desktop {version} could not be installed.\n\n{error}"
-                                ))
-                                .title("Qwen Code update failed")
-                                .kind(MessageDialogKind::Error)
-                                .blocking_show();
-                        }
-                    })
-                    .await;
+                    Ok(
+                        UpdateInstallOutcome::Installed
+                        | UpdateInstallOutcome::Cancelled
+                        | UpdateInstallOutcome::AlreadyInProgress,
+                    ) => {}
+                    Err(error) => {
+                        let _ = tauri::async_runtime::spawn_blocking({
+                            let app = app.clone();
+                            move || {
+                                app.dialog()
+                                    .message(format!(
+                                        "Qwen Code Desktop {version} could not be installed.\n\n{error}"
+                                    ))
+                                    .title("Qwen Code update failed")
+                                    .kind(MessageDialogKind::Error)
+                                    .blocking_show();
+                            }
+                        })
+                        .await;
+                    }
                 }
             }
             Ok(None) => {
@@ -1040,9 +1052,9 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
 mod tests {
     use super::{
         build_new_session_script, build_open_session_script, build_tray_snapshot,
-        format_macos_title, format_session_menu_label, format_status_header, format_tooltip,
-        TrayDaemonStatus, TraySessionItem, TraySessionKind, TraySnapshot, MAX_ACTIVE_SESSIONS,
-        MAX_RECENT_SESSIONS,
+        escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
+        format_tooltip, TrayDaemonStatus, TraySessionItem, TraySessionKind, TraySnapshot,
+        MAX_ACTIVE_SESSIONS, MAX_RECENT_SESSIONS,
     };
     use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
 
@@ -1182,6 +1194,49 @@ mod tests {
         assert_eq!(
             format_session_menu_label(&snapshot.active_sessions[1]),
             "● Session s-bg (bg) [beta-repo]"
+        );
+    }
+
+    #[test]
+    fn unknown_activity_sessions_are_active_not_recent() {
+        let mut session = make_session(
+            "s-unknown",
+            Some("Investigate sync"),
+            "/repo-a",
+            "2026-12-22T10:02:00.000Z",
+            false,
+        );
+        session.active_work_state = Some("unknown".to_string());
+        let health = DaemonHealthSnapshot {
+            status: "ok".to_string(),
+            sessions: 1,
+            active_work: true,
+            ..DaemonHealthSnapshot::default()
+        };
+
+        let (snapshot, summary) = build_tray_snapshot(&health, &[session], None, false);
+        assert_eq!(
+            snapshot.status,
+            TrayDaemonStatus::RunningActive { active_count: 1 }
+        );
+        assert_eq!(snapshot.active_sessions.len(), 1);
+        assert_eq!(
+            snapshot.active_sessions[0].kind,
+            TraySessionKind::ActivityUnknown
+        );
+        assert!(snapshot.recent_sessions.is_empty());
+        assert_eq!(summary.active_titles, vec!["Investigate sync"]);
+        assert_eq!(
+            format_session_menu_label(&snapshot.active_sessions[0]),
+            "● Investigate sync (unknown)"
+        );
+    }
+
+    #[test]
+    fn menu_labels_escape_muda_mnemonics() {
+        assert_eq!(
+            escape_menu_label("Fix R&D && ship <alpha>"),
+            "Fix R&&D &&&& ship <alpha>"
         );
     }
 

@@ -38,7 +38,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 1. 禁用状态头（`Daemon: …`）。
 2. 分隔线。
-3. **Active Tasks** 分组（存在活跃会话时显示，最多 5 条；超出时追加禁用提示 `… and M more active`）。每条带精简状态前缀（`◆` 等待权限/用户输入，`●` 运行中的回合或后台任务），标题按 44 个 Unicode 字符安全截断；存在多个工作区时在末尾标注工作区目录名。
+3. **Active Tasks** 分组（存在活跃会话时显示，最多 5 条；超出时追加禁用提示 `… and M more active`）。每条带精简状态前缀（`◆` 等待权限/用户输入，`●` 运行中的回合、后台任务或带 `(unknown)` 后缀的未知活跃状态），标题按 44 个 Unicode 字符安全截断；存在多个工作区时在末尾标注工作区目录名。`activeWorkState: "unknown"` 按活跃处理（fail closed），避免被误列为已完成最近会话。动态菜单文案将 `&` 转义为 `&&`，避免原生菜单层把单个 `&` 当作助记符吞掉。
 4. **Recent Sessions** 分组（最多 5 条最近完成/失败的非活跃会话，失败会话带 `✕`，已完成会话带 `✓`）。
 5. 快捷控制项：
    - `Open Qwen Code`：取消最小化、显示并聚焦主窗口。
@@ -71,12 +71,12 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 #### 更新安装保护闸门
 
-将 `install_update` 命令、`check_updates_silently` 静默更新与托盘更新入口统一收口至受 `update_in_progress` 原子锁保护的 `confirm_and_install_update`：
+将 `install_update` 命令、`check_updates_silently` 静默更新与托盘更新入口统一收口至受 `update_in_progress` 原子锁与共享生命周期动作锁保护的 `confirm_and_install_update`，并与托盘 daemon 启动/重启/停止操作互斥：
 
 1. 探测活跃任务；若存在活跃任务，弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
 2. 用户确认后先执行 `update.download(...)` 完成下载与签名校验，期间保持 daemon 正常运行；网络或验签失败不打断工作。
-3. 进入 `update.install(&bytes)` 前置位 `exit_confirmed = true`，优雅停止 bundled daemon 并轮询确认 PID 退出释放文件锁。
-4. 若 `update.install` 失败，重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行态时自动重启恢复；若成功则调用 `app.request_restart()`。
+3. 进入 `update.install(&bytes)` 前置位 `exit_confirmed = true`，优雅停止 bundled daemon 并轮询确认 PID 退出释放文件锁；若 PID 退出校验未通过则取消更新并恢复 daemon，不在存活进程上继续安装。
+4. 若停止或 `update.install` 失败（含阻塞任务 join 失败），重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若成功则调用 `app.request_restart()`。停止/安装提交期间，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。
 
 #### 退出与关窗保护闸门
 
@@ -94,8 +94,8 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 ## 验证计划
 
 - Rust 单元测试（`cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml`）：
-  - 覆盖活跃任务判定、活跃/最近会话分组与 5 条上限截断、overflow 计数、多工作区标识、UTF-8 安全截断、tooltip/title 格式化及安全事件脚本拼装（`tray.rs`）。
-  - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析、缓存降级、三按钮结果跨平台解析与告警文案格式化（`lifecycle_gate.rs`）。
+  - 覆盖活跃任务判定（含 fail-closed 的 `unknown` 状态）、活跃/最近会话分组与 5 条上限截断、overflow 计数、多工作区标识、菜单助记符转义、UTF-8 安全截断、tooltip/title 格式化及安全事件脚本拼装（`tray.rs`）。
+  - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析、缓存降级、生命周期动作互斥、三按钮结果跨平台解析与告警文案格式化（`lifecycle_gate.rs`）。
   - 覆盖 Unix 下 `SIGTERM` 优雅退出、超时升级强杀与 PID 退出轮询验证（`runtime.rs`）。
 - Web Shell 测试（`packages/web-shell`）：TypeScript `typecheck` 及定向 `vitest` 单测验证 `qwen:new-session` 与 `qwen:open-session` 事件行为。
 - 需在真实 macOS（菜单栏标题角标、左键展开、Cmd+Q 保护与隐藏常驻）及 Windows（托盘左右键区分、NSIS/MSI 更新前释放文件锁）环境补做跨平台实机/CI 验证。

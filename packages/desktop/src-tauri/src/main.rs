@@ -206,6 +206,7 @@ pub(crate) struct ApplicationState {
     pub(crate) exit_confirmed: AtomicBool,
     pub(crate) exit_prompt_open: AtomicBool,
     pub(crate) update_in_progress: AtomicBool,
+    pub(crate) lifecycle_action: Arc<AtomicBool>,
     pub(crate) tray: Mutex<Option<Arc<tray::TrayController>>>,
     is_rosetta: bool,
 }
@@ -263,17 +264,30 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 save_window_state(app_handle);
                 let state = app_handle.state::<ApplicationState>();
-                if !state.exit_confirmed.load(Ordering::SeqCst)
-                    && (lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some())
+                let update_committing = state.update_in_progress.load(Ordering::SeqCst)
+                    && state.exit_confirmed.load(Ordering::SeqCst);
+                if update_committing
+                    || (!state.exit_confirmed.load(Ordering::SeqCst)
+                        && (lock(&state.runtime).is_some()
+                            || lock(&state.pending_runtime).is_some()))
                 {
                     api.prevent_close();
-                    lifecycle_gate::request_app_exit(app_handle.clone());
+                    if !update_committing {
+                        lifecycle_gate::request_app_exit(app_handle.clone());
+                    }
                 }
             }
             _ => {}
         },
         RunEvent::ExitRequested { api, code, .. } => {
             let state = app_handle.state::<ApplicationState>();
+            if code.is_none()
+                && state.exit_confirmed.load(Ordering::SeqCst)
+                && state.update_in_progress.load(Ordering::SeqCst)
+            {
+                api.prevent_exit();
+                return;
+            }
             if code.is_none()
                 && !state.exit_confirmed.load(Ordering::SeqCst)
                 && (lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some())
@@ -418,6 +432,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         exit_confirmed: AtomicBool::new(false),
         exit_prompt_open: AtomicBool::new(false),
         update_in_progress: AtomicBool::new(false),
+        lifecycle_action: Arc::new(AtomicBool::new(false)),
         tray: Mutex::new(None),
         is_rosetta: is_running_under_rosetta(),
     });

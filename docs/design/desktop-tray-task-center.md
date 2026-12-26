@@ -38,7 +38,7 @@ Enable Tauri's `tray-icon` feature in `Cargo.toml` and initialize a native tray 
 
 1. Disabled status header (`Daemon: …`).
 2. Separator.
-3. **Active Tasks** section (when active sessions exist, capped at 5 items, with an overflow summary item `… and M more active` when more than 5 exist). Each item is prefixed with a compact status symbol (`◆` waiting for permission/question, `●` running prompt or background work), safely truncated to 44 Unicode scalar values, and tagged with workspace folder basename when multiple workspaces are present.
+3. **Active Tasks** section (when active sessions exist, capped at 5 items, with an overflow summary item `… and M more active` when more than 5 exist). Each item is prefixed with a compact status symbol (`◆` waiting for permission/question, `●` running prompt, background work, or unknown activity with suffix `(unknown)`), safely truncated to 44 Unicode scalar values, and tagged with workspace folder basename when multiple workspaces are present. `activeWorkState: "unknown"` is treated as active (fail closed) so it never appears as a completed recent session. Dynamic menu labels escape `&` as `&&` because the native menu layer treats a single ampersand as a mnemonic marker.
 4. **Recent Sessions** section (up to 5 non-active recently updated sessions, prefixed with `✕` when `hasTurnError` is true or `✓` otherwise).
 5. Quick controls:
    - `Open Qwen Code` — unminimizes, shows, and focuses the main window.
@@ -71,12 +71,12 @@ Before interrupting the bundled daemon, Desktop runs a short-timeout (2s) live p
 
 #### Update Install Gate
 
-All update paths (`install_update` command, `check_updates_silently`, and tray `Check for Updates…` / `Restart and Update…`) converge on one guarded flow protected by an atomic `update_in_progress` flag:
+All update paths (`install_update` command, `check_updates_silently`, and tray `Check for Updates…` / `Restart and Update…`) converge on one guarded flow protected by an atomic `update_in_progress` flag and a shared lifecycle-action lock that serializes updates against tray daemon start/restart/stop actions:
 
 1. Probe active daemon work. If active tasks exist, show a warning dialog listing the active count and up to 3 session titles (`Install & Restart Anyway` / `Later`).
 2. Download and verify the update signature first (`update.download(...)`) while the daemon remains untouched. Network or signature failures leave the running daemon unaffected.
-3. Immediately before `update.install(&bytes)`, mark `exit_confirmed = true`, gracefully stop the bundled daemon, and wait for PID exit verification to release file locks.
-4. If `update.install` fails, clear `exit_confirmed`, report the error, and automatically restart the local daemon if it had been running. On success, call `app.request_restart()`.
+3. Immediately before `update.install(&bytes)`, mark `exit_confirmed = true`, gracefully stop the bundled daemon, and wait for PID exit verification to release file locks. If PID verification does not confirm exit, the update is cancelled and the daemon is restored instead of installing over a live process.
+4. If stopping or `update.install` fails (including a blocking-task join failure), clear `exit_confirmed`, report the error, and automatically restart the local daemon if it had been running or starting. On success, call `app.request_restart()`. While stop/install is committing, user-initiated window close and Cmd+Q/ExitRequested are ignored until the update finishes or is rolled back.
 
 #### Quit & Window-Close Protection Gate
 
@@ -94,8 +94,8 @@ Protected by `exit_confirmed` (bypass once confirmed or restarting for update) a
 ## Verification
 
 - Rust unit tests (`cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml`):
-  - Active task classification, active/recent partitioning, max-5 truncation, overflow counting, multi-workspace labeling, UTF-8 safe title truncation, tooltip/title formatting, and safe JS event script generation (`tray.rs`).
-  - Active work probe parsing against a local mock loopback HTTP server, fallback semantics, exit dialog result interpretation across `Yes`/`No`/`Cancel`/`Custom` variants, and warning message formatting (`lifecycle_gate.rs`).
+  - Active task classification (including fail-closed `unknown` activity), active/recent partitioning, max-5 truncation, overflow counting, multi-workspace labeling, menu mnemonics escaping, UTF-8 safe title truncation, tooltip/title formatting, and safe JS event script generation (`tray.rs`).
+  - Active work probe parsing against a local mock loopback HTTP server, fallback semantics, lifecycle-action serialization, exit dialog result interpretation across `Yes`/`No`/`Cancel`/`Custom` variants, and warning message formatting (`lifecycle_gate.rs`).
   - Graceful `SIGTERM` shutdown, escalation fallback, and PID exit verification on Unix (`runtime.rs`).
 - Web Shell tests (`packages/web-shell`): TypeScript `typecheck` and targeted `vitest` test verifying `qwen:new-session` event handling alongside `qwen:open-session`.
 - Platform-specific manual/CI verification required on macOS (menu bar badge/left-click menu, Cmd+Q guard, hide-to-tray) and Windows (tray left/right click, NSIS/MSI update file-lock release after graceful stop).

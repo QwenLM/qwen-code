@@ -1,5 +1,6 @@
 use serde::Deserialize;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{
@@ -117,12 +118,31 @@ pub(crate) enum UpdateInstallOutcome {
     AlreadyInProgress,
 }
 
-struct AtomicFlagReset<'a>(&'a std::sync::atomic::AtomicBool);
+struct AtomicFlagReset<'a>(&'a AtomicBool);
 
 impl Drop for AtomicFlagReset<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
+}
+
+pub(crate) struct LifecycleActionGuard(Arc<AtomicBool>);
+
+impl Drop for LifecycleActionGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn try_begin_lifecycle_action(app: &AppHandle) -> Option<LifecycleActionGuard> {
+    let state = app.state::<ApplicationState>();
+    try_begin_lifecycle_action_flag(&state.lifecycle_action)
+}
+
+fn try_begin_lifecycle_action_flag(flag: &Arc<AtomicBool>) -> Option<LifecycleActionGuard> {
+    flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .ok()
+        .map(|_| LifecycleActionGuard(Arc::clone(flag)))
 }
 
 pub(crate) fn is_session_active(session: &CatalogSessionEntry) -> bool {
@@ -134,7 +154,10 @@ pub(crate) fn is_session_active(session: &CatalogSessionEntry) -> bool {
         || session.has_running_background_tasks
         || session.is_waiting_for_permission
         || session.is_waiting_for_user_question
-        || session.active_work_state.as_deref() == Some("active")
+        || matches!(
+            session.active_work_state.as_deref(),
+            Some("active" | "unknown")
+        )
 }
 
 pub(crate) fn compute_active_task_count(
@@ -482,6 +505,21 @@ pub(crate) fn request_app_exit(app: AppHandle) {
     });
 }
 
+fn restore_daemon_after_failed_update(
+    app: &AppHandle,
+    had_daemon: bool,
+    recovery_workspace: Option<(std::path::PathBuf, bool)>,
+) {
+    let state = app.state::<ApplicationState>();
+    state.exit_confirmed.store(false, Ordering::SeqCst);
+    if had_daemon {
+        if let Some((workspace, create_if_missing)) = recovery_workspace {
+            start_runtime_async(app.clone(), workspace, create_if_missing);
+        }
+    }
+    tray::request_refresh(app);
+}
+
 pub(crate) async fn confirm_and_install_update(
     app: &AppHandle,
     update: Update,
@@ -496,6 +534,10 @@ pub(crate) async fn confirm_and_install_update(
         return Ok(UpdateInstallOutcome::AlreadyInProgress);
     }
     let _reset_update_flag = AtomicFlagReset(&state.update_in_progress);
+    let Some(lifecycle_guard) = try_begin_lifecycle_action(app) else {
+        return Ok(UpdateInstallOutcome::AlreadyInProgress);
+    };
+    let _lifecycle_guard = lifecycle_guard;
 
     let version = update.version.clone();
     let active_work = tauri::async_runtime::spawn_blocking({
@@ -553,13 +595,15 @@ pub(crate) async fn confirm_and_install_update(
         .await
         .map_err(|error| format!("Failed to download update: {error}"))?;
 
-    let had_running_daemon = runtime_credentials(app).is_some();
+    let had_daemon = runtime_credentials(app).is_some()
+        || state.starting.load(Ordering::SeqCst) != 0
+        || lock(&state.pending_runtime).is_some();
     let recovery_workspace = lock(&state.last_workspace).clone();
     state.exit_confirmed.store(true, Ordering::SeqCst);
 
     // Gracefully stop the bundled daemon and poll for PID exit before running
     // the platform installer so binary/runtime file locks are released.
-    let stop_ok = tauri::async_runtime::spawn_blocking({
+    let stop_ok = match tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
             save_window_state(&app);
@@ -573,26 +617,31 @@ pub(crate) async fn confirm_and_install_update(
         }
     })
     .await
-    .map_err(|error| format!("Failed while stopping local daemon for update: {error}"))?;
+    {
+        Ok(stopped) => stopped,
+        Err(error) => {
+            restore_daemon_after_failed_update(app, had_daemon, recovery_workspace.clone());
+            return Err(format!(
+                "Failed while stopping local daemon for update: {error}"
+            ));
+        }
+    };
     if !stop_ok {
-        eprintln!(
-            "Qwen Code desktop: timed out verifying daemon PID exit before installing update {version}; proceeding with install"
-        );
+        restore_daemon_after_failed_update(app, had_daemon, recovery_workspace);
+        return Err(format!(
+            "Local daemon did not exit before installing update {version}; update was cancelled."
+        ));
     }
     tray::request_refresh(app);
 
-    let install_result = tauri::async_runtime::spawn_blocking(move || update.install(&bytes))
-        .await
-        .map_err(|error| format!("Failed to execute update installer: {error}"))?;
-
-    if let Err(error) = install_result {
-        state.exit_confirmed.store(false, Ordering::SeqCst);
-        if had_running_daemon {
-            if let Some((workspace, create_if_missing)) = recovery_workspace {
-                start_runtime_async(app.clone(), workspace, create_if_missing);
-            }
-        }
-        tray::request_refresh(app);
+    let install_error =
+        match tauri::async_runtime::spawn_blocking(move || update.install(&bytes)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(error) => Some(format!("Failed to execute update installer: {error}")),
+        };
+    if let Some(error) = install_error {
+        restore_daemon_after_failed_update(app, had_daemon, recovery_workspace);
         return Err(format!("Failed to install update: {error}"));
     }
 
@@ -605,12 +654,14 @@ mod tests {
     use super::{
         compute_active_task_count, fetch_session_catalog, format_active_work_warning,
         format_update_confirm_message, interpret_exit_dialog_result, is_session_active,
-        probe_active_work, probe_daemon_health, truncate_chars, ActiveWorkSummary,
-        CatalogSessionEntry, DaemonHealthSnapshot, ExitDecision, CANCEL_LABEL,
+        probe_active_work, probe_daemon_health, truncate_chars, try_begin_lifecycle_action_flag,
+        ActiveWorkSummary, CatalogSessionEntry, DaemonHealthSnapshot, ExitDecision, CANCEL_LABEL,
         KEEP_RUNNING_IN_TRAY_LABEL, QUIT_ANYWAY_LABEL,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
     use std::thread;
     use tauri_plugin_dialog::MessageDialogResult;
     use url::Url;
@@ -690,11 +741,24 @@ mod tests {
             active_work_state: Some("active".to_string()),
             ..idle.clone()
         }));
+        assert!(is_session_active(&CatalogSessionEntry {
+            active_work_state: Some("unknown".to_string()),
+            ..idle.clone()
+        }));
         assert!(!is_session_active(&CatalogSessionEntry {
             has_active_prompt: true,
             is_archived: true,
             ..idle
         }));
+    }
+
+    #[test]
+    fn lifecycle_action_guard_serializes_and_releases() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = try_begin_lifecycle_action_flag(&flag).expect("first action guard");
+        assert!(try_begin_lifecycle_action_flag(&flag).is_none());
+        drop(first);
+        assert!(try_begin_lifecycle_action_flag(&flag).is_some());
     }
 
     #[test]
