@@ -274,6 +274,7 @@ export interface BindSessionPrDialogProps {
   onSubmit: (pr: BindSessionPrPayload) => void;
   onUnbind?: (pr: UnbindSessionPrPayload) => void;
   onClose: () => void;
+  modalRestoreFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
 // The daemon answers a missing/unauthenticated gh with this code; surface the
@@ -326,6 +327,7 @@ export function BindSessionPrDialog({
   onSubmit,
   onUnbind,
   onClose,
+  modalRestoreFocusRef,
 }: BindSessionPrDialogProps) {
   const { t } = useI18n();
   const [value, setValue] = useState('');
@@ -509,6 +511,7 @@ export function BindSessionPrDialog({
       title={t('sessionsOverview.bindPr')}
       size="sm"
       onClose={onClose}
+      modalRestoreFocusRef={modalRestoreFocusRef}
     >
       <form
         className="flex flex-col gap-4"
