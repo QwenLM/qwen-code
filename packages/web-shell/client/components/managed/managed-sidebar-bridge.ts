@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { valuesEqual } from './use-managed-user-messages';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -191,6 +192,20 @@ export async function fetchManagedSessionCatalogOrSearch(
   };
 }
 
+// Only sessions/query projects attention, independently of session updatedAt.
+export function withManagedListAttention(
+  detail: ManagedAgentSessionSummary,
+  list: ManagedAgentSessionSummary,
+): ManagedAgentSessionSummary {
+  if (detail.workspace?.workspaceId !== list.workspace?.workspaceId)
+    return detail;
+  const { pendingApproval, pendingQuestion } = list;
+  return detail.pendingApproval === pendingApproval &&
+    detail.pendingQuestion === pendingQuestion
+    ? detail
+    : { ...detail, pendingApproval, pendingQuestion };
+}
+
 export function replaceManagedSessionCatalog(
   current: readonly ManagedAgentSessionSummary[],
   page: readonly ManagedAgentSessionSummary[],
@@ -198,8 +213,10 @@ export function replaceManagedSessionCatalog(
   const known = new Map(current.map((session) => [session.sessionId, session]));
   return page.map((session) => {
     const previous = known.get(session.sessionId);
-    return previous && previous.updatedAt >= session.updatedAt
-      ? previous
+    return previous &&
+      previous.updatedAt >= session.updatedAt &&
+      previous.workspace?.workspaceId === session.workspace?.workspaceId
+      ? withManagedListAttention(previous, session)
       : session;
   });
 }
@@ -258,10 +275,10 @@ export function syncManagedSessionSummary(
   allowAppend: boolean,
 ): ManagedAgentSessionSummary[] {
   const previous = rows.find((row) => row.sessionId === summary.sessionId);
-  if (previous === summary || (!allowAppend && !previous)) return rows;
-  return previous
-    ? rows.map((row) => (row.sessionId === summary.sessionId ? summary : row))
-    : [...rows, summary];
+  if (!previous) return allowAppend ? [...rows, summary] : rows;
+  const next = withManagedListAttention(summary, previous);
+  if (valuesEqual(previous, next)) return rows;
+  return rows.map((row) => (row === previous ? next : row));
 }
 
 export interface ManagedSidebarHostFilters {

@@ -47,7 +47,6 @@ import type {
   ComposerSubmitCommit,
 } from '../../hooks/useComposerCore';
 import {
-  clearComposerDraftIfMatches,
   captureComposerDraftGuard,
   getComposerDraftStorageKey,
 } from '../../hooks/useComposerCore';
@@ -116,6 +115,7 @@ import {
   managedSearchTargetKey,
   planManagedSessionListFetch,
   replaceManagedSessionCatalog,
+  withManagedListAttention,
   resolveManagedSearchTarget,
   syncManagedSessionSummary,
   useManagedSidebarBridge,
@@ -191,15 +191,27 @@ import type {
 } from './managed-agent-provider';
 import { ManagedLocalFilesControl } from '../ManagedLocalFilesControl';
 import type { PromptImage, PromptFile } from '../../adapters/promptTypes';
-import {
-  encodeManagedInput,
-  isManagedInput,
-  restoreManagedAttachments,
-} from './managed-input';
+import { encodeManagedInput } from './managed-input';
 import {
   readManagedPending,
   saveManagedPending,
 } from './managed-pending-storage';
+import {
+  pendingDraftSnapshot,
+  readPending,
+  type PendingElsewhereAction,
+  type PendingPrompt,
+} from './managed-pending-prompt';
+import {
+  ManagedComposerStatus,
+  useManagedComposerStatus,
+} from './managed-composer-status';
+import {
+  clearAcceptedManagedDraft,
+  submitRetriedTurn,
+  useRestorePendingDraft,
+  type ManagedComposerSubmit,
+} from './managed-pending-restore';
 import {
   appendOptimisticManagedMessage,
   createOptimisticManagedMessage,
@@ -249,20 +261,6 @@ function stabilizeTurnArtifacts(
   return stabilized;
 }
 
-interface PendingPrompt {
-  idempotencyKey: string;
-  text: string;
-  draftText?: string;
-  queued?: boolean;
-  sessionId?: string;
-  // Captured at submit time: the owner can be absent from the filtered or
-  // paginated session page, so the page cannot re-derive it.
-  workspaceId?: string;
-  input?: ManagedInputBlock[];
-}
-
-type PendingElsewhereAction = 'retry' | 'discard';
-
 interface ManagedSessionListError {
   readonly httpError?: JavaManagedAgentHttpError;
 }
@@ -271,57 +269,16 @@ function mergeManagedSessionCatalog(
   current: ManagedAgentSessionSummary[],
   page: ManagedAgentSessionSummary[],
 ): ManagedAgentSessionSummary[] {
-  const known = new Map(current.map((session) => [session.sessionId, session]));
-  const merged = new Map<string, ManagedAgentSessionSummary>();
-  for (const session of page) {
-    const previous = known.get(session.sessionId);
-    merged.set(
+  const merged = new Map(
+    replaceManagedSessionCatalog(current, page).map((session) => [
       session.sessionId,
-      previous && previous.updatedAt >= session.updatedAt ? previous : session,
-    );
-  }
+      session,
+    ]),
+  );
   for (const session of current) {
     if (!merged.has(session.sessionId)) merged.set(session.sessionId, session);
   }
   return [...merged.values()];
-}
-
-function readPending(
-  key: string,
-  restored?: unknown,
-): PendingPrompt | undefined {
-  try {
-    const value: unknown =
-      restored ?? JSON.parse(sessionStorage.getItem(key) ?? 'null');
-    if (typeof value !== 'object' || value === null) return undefined;
-    const pending = value as Record<string, unknown>;
-    if (
-      typeof pending['idempotencyKey'] !== 'string' ||
-      typeof pending['text'] !== 'string' ||
-      (pending['queued'] !== undefined &&
-        typeof pending['queued'] !== 'boolean') ||
-      (pending['input'] !== undefined && !isManagedInput(pending['input']))
-    )
-      return undefined;
-    if (
-      pending['sessionId'] !== undefined &&
-      typeof pending['sessionId'] !== 'string'
-    )
-      return undefined;
-    if (
-      pending['draftText'] !== undefined &&
-      typeof pending['draftText'] !== 'string'
-    )
-      return undefined;
-    if (
-      pending['workspaceId'] !== undefined &&
-      typeof pending['workspaceId'] !== 'string'
-    )
-      return undefined;
-    return value as PendingPrompt;
-  } catch {
-    return undefined;
-  }
 }
 
 async function persistPending(
@@ -984,6 +941,9 @@ function ManagedSessionsContent({
   const pageError = raisedError?.pageLevel ? raisedError.message : undefined;
   const [discarded, setDiscarded] = useState(false);
   const [text, setText] = useState('');
+  const composerStatus = useManagedComposerStatus(
+    `${provider.storageKey}:${sessionId ?? ''}`,
+  );
   const [hasComposerAttachments, setHasComposerAttachments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(true);
@@ -1226,6 +1186,7 @@ function ManagedSessionsContent({
   const pendingHere = pending?.sessionId === sessionId ? pending : undefined;
   const pendingElsewhere = pending !== undefined && pendingHere === undefined;
   const pendingRef = useRef(pending);
+  const failedRetryTurnRef = useRef<string | undefined>(undefined);
   // 跨会话只拦提交：Retry / Discard 先回到归属会话，再复用该会话原有的
   // 重试与草稿恢复逻辑，避免在异会话里直接操作另一条会话的输入。
   const pendingElsewhereIntent = useRef<
@@ -1263,14 +1224,9 @@ function ManagedSessionsContent({
   const selection = useRef(sessionId);
   selection.current = sessionId;
   const navigationSummaries = useMemo(
-    () => [
-      ...new Map(
-        [...sessions, ...(detail.summary ? [detail.summary] : [])].map(
-          (session) => [session.sessionId, session],
-        ),
-      ).values(),
-    ],
-    [sessions, detail.summary],
+    () =>
+      summary ? syncManagedSessionSummary(sessions, summary, true) : sessions,
+    [sessions, summary],
   );
   const lifecycleSummaries = useMemo(
     () => [
@@ -1677,6 +1633,7 @@ function ManagedSessionsContent({
   const [retriedTurnErrorId, setRetriedTurnErrorId] = useState<string>();
   useEffect(() => {
     setRetriedTurnErrorId(undefined);
+    failedRetryTurnRef.current = undefined;
   }, [provider, sessionId, summary?.activeTurnId]);
   const canRetryFailedTurn =
     !pendingHere &&
@@ -1829,7 +1786,7 @@ function ManagedSessionsContent({
   // effect below reads them through refs: depending on them directly would
   // re-run a guard that can only early-return, and wrapping either in
   // useCallback would change when their large closures are captured.
-  const submitRef = useRef<(overrideText?: string) => void>(() => {});
+  const submitRef = useRef<ManagedComposerSubmit>(() => {});
   const discardPendingRef = useRef<() => Promise<boolean>>(async () => false);
   const pendingHereRef = useRef(pendingHere);
   pendingHereRef.current = pendingHere;
@@ -1840,14 +1797,32 @@ function ManagedSessionsContent({
   // MessageItem compares this prop by identity, so an inline arrow would
   // re-render every visible message row on each page render.
   const retryMessage = useCallback(() => {
-    if (pendingHereRef.current || requestFailureRef.current) {
+    if (pendingHereRef.current) {
       void submitRef.current();
+      return;
+    }
+    const failedTurnRetry = failedRetryTurnRef.current;
+    if (requestFailureRef.current) {
+      if (failedTurnRetry !== undefined) {
+        submitRetriedTurn(submitRef.current, failedTurnRetry);
+        return;
+      }
+      const composer = composerRef.current;
+      if (
+        typeof composer?.submit === 'function' &&
+        (composer.getText() || composer.getReplyQuotes?.().length)
+      ) {
+        composer.submit();
+      } else {
+        void submitRef.current();
+      }
       return;
     }
     const target = retryTargetRef.current;
     if (!target) return;
+    failedRetryTurnRef.current = target.promptText;
     setRetriedTurnErrorId(target.errorMessageId);
-    void submitRef.current(target.promptText);
+    submitRetriedTurn(submitRef.current, target.promptText);
   }, []);
   // An unconfirmed send disables the composer, so retry alone would strand the
   // only copy of the draft. Discard sits with the failure it resolves. The ref
@@ -2197,12 +2172,13 @@ function ManagedSessionsContent({
           const applyUpdates = (rows: ManagedAgentSessionSummary[]) => {
             let changed = false;
             const next = rows.map((row) => {
-              const update = updates.get(row.sessionId);
+              const detail = updates.get(row.sessionId);
+              if (!detail) return row;
+              const update = withManagedListAttention(detail, row);
               if (
-                update &&
-                (update.updatedAt > row.updatedAt ||
-                  (update.updatedAt === row.updatedAt &&
-                    !valuesEqual(row, update)))
+                update.updatedAt > row.updatedAt ||
+                (update.updatedAt === row.updatedAt &&
+                  !valuesEqual(row, update))
               ) {
                 changed = true;
                 return update;
@@ -2368,8 +2344,13 @@ function ManagedSessionsContent({
     images?: PromptImage[],
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
+    options?: { retryTurn?: boolean },
   ) {
+    const retryTurn = options?.retryTurn === true;
+    composerStatus.clear();
     if (
+      !pendingRef.current &&
+      !retryTurn &&
       startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
     ) {
@@ -2386,7 +2367,10 @@ function ManagedSessionsContent({
       );
       return;
     }
-    const sideCommand = managedSideQueryCommand(submittedText);
+    const sideCommand =
+      pendingRef.current || retryTurn
+        ? undefined
+        : managedSideQueryCommand(submittedText);
     if (sideCommand) {
       if (
         !interactive ||
@@ -2483,15 +2467,26 @@ function ManagedSessionsContent({
     }
     setDiscarded(false);
     let attempt = pendingRef.current;
+    if (!retryTurn && !attempt) failedRetryTurnRef.current = undefined;
     const ownerSession = attempt ? attempt.sessionId : sessionId;
     const draftKey = getComposerDraftStorageKey(
       undefined,
       `managed:${provider.storageKey}:${ownerSession ?? 'new'}`,
     );
     const isDraftUnchanged = captureComposerDraftGuard(draftKey);
+    const currentComposerText = composerRef.current?.getText();
     const submittedFromComposer =
-      submittedText === text ||
-      submittedText === composerRef.current?.getText();
+      !retryTurn &&
+      (submittedText === text ||
+        submittedText === currentComposerText ||
+        (metadata?.draftText !== undefined &&
+          (metadata.draftText === text ||
+            metadata.draftText === currentComposerText)));
+    const draftInlineTagPlacements = [
+      ...(composerRef.current?.getInlineTagPlacements?.() ?? []),
+    ];
+    const draftQuotes = [...(composerRef.current?.getReplyQuotes?.() ?? [])];
+    const draftDirectFileCount = files?.length ?? 0;
     if (!attempt) {
       if (
         (!submittedText.trim() && !images?.length && !files?.length) ||
@@ -2532,6 +2527,10 @@ function ManagedSessionsContent({
         setBusy(false);
       }
       if (abort.signal.aborted || selection.current !== sessionId) return;
+      const draftInlineTags =
+        draftInlineTagPlacements.length > 0
+          ? draftInlineTagPlacements.map(({ tag }) => tag)
+          : (composerRef.current?.getInlineTags?.() ?? []);
       attempt = {
         idempotencyKey: managedRequestId(),
         queued:
@@ -2541,7 +2540,21 @@ function ManagedSessionsContent({
             !!userMessages.snapshot?.messages.length ||
             !!userMessages.snapshot?.paused),
         text: submittedText,
-        draftText: composerRef.current?.getText(),
+        ...pendingDraftSnapshot(
+          retryTurn,
+          submittedText,
+          {
+            draftText: currentComposerText,
+            draftQuotes,
+            draftDirectFileCount,
+            draftHasInput: Boolean(composerRef.current?.hasInput?.()),
+            ...(draftInlineTags.length > 0 ? { draftInlineTags } : {}),
+            ...(draftInlineTagPlacements.length > 0
+              ? { draftInlineTagPlacements }
+              : {}),
+          },
+          metadata?.draftTags ?? composerRef.current?.getTags?.(),
+        ),
         sessionId,
         workspaceId: summary?.workspace?.workspaceId,
         ...(input.some(
@@ -2666,25 +2679,21 @@ function ManagedSessionsContent({
       if (attempt.queued) void userMessages.refresh();
       pendingRef.current = undefined;
       setPending(undefined);
+      failedRetryTurnRef.current = undefined;
       await persistPending(pendingKey, undefined);
       if (abort.signal.aborted) return;
       setListRevision((current) => current + 1);
       const clearDraft = submittedFromComposer && isDraftUnchanged();
       composerCommit.current?.();
       composerCommit.current = undefined;
-      if (clearDraft)
-        for (const draft of [attempt.draftText, attempt.text]) {
-          if (draft !== undefined) clearComposerDraftIfMatches(draftKey, draft);
-        }
-      const editor = composerRef.current;
-      if (
-        clearDraft &&
-        selection.current === attempt.sessionId &&
-        editor &&
-        [attempt.draftText, attempt.text].includes(editor.getText())
-      ) {
-        editor.clear();
-        setText('');
+      if (clearDraft) {
+        clearAcceptedManagedDraft(
+          attempt,
+          draftKey,
+          composerRef.current,
+          selection.current,
+          setText,
+        );
       }
       if (selection.current === selectedAtSubmit) {
         if (summary?.workspace)
@@ -2701,14 +2710,16 @@ function ManagedSessionsContent({
       }
       if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
+        failedRetryTurnRef.current = attempt.retryTurn
+          ? attempt.text
+          : undefined;
         pendingRef.current = undefined;
         setPending(undefined);
         await persistPending(pendingKey, undefined);
         if (abort.signal.aborted) return;
-        if (selection.current === selectedAtSubmit && submittedFromComposer)
-          setText(attempt.text);
-        if (selection.current === selectedAtSubmit && submittedFromComposer)
-          restoreManagedAttachments(composerRef.current, attempt.input);
+        if (selection.current === selectedAtSubmit && submittedFromComposer) {
+          restorePendingDraft(attempt);
+        }
       }
       if (selection.current === selectedAtSubmit) {
         const cause =
@@ -2968,10 +2979,9 @@ function ManagedSessionsContent({
     if (abort?.signal.aborted) return false;
     pendingRef.current = undefined;
     setPending(undefined);
+    failedRetryTurnRef.current = undefined;
     setOptimisticMessage(undefined);
-    setText(current.text);
-    composerRef.current?.setText(current.text);
-    restoreManagedAttachments(composerRef.current, current.input);
+    restorePendingDraft(current);
     composerCommit.current = undefined;
     setError(undefined);
     // A create that committed server-side before an unconfirmed failure is
@@ -3233,7 +3243,9 @@ function ManagedSessionsContent({
           )
           .map((session) => {
             const current =
-              summary?.sessionId === session.sessionId ? summary : session;
+              summary?.sessionId === session.sessionId
+                ? withManagedListAttention(summary, session)
+                : session;
             if (home || gateway) {
               return (
                 <ManagedSessionNavigationRow
@@ -3353,6 +3365,16 @@ function ManagedSessionsContent({
         !summary?.workspace ||
         summary.capabilities.workspaceTurns) &&
       (!provider.workspaceBinding || (sessionId && summary)),
+  );
+  const restorePendingDraft = useRestorePendingDraft(
+    pendingHere,
+    !pendingElsewhereIntent.current &&
+      !restoreBusy &&
+      !busy &&
+      !pendingRestoreFailed &&
+      composerVisible,
+    composerRef,
+    setText,
   );
   const runUserShellCommandRef = useRef(runUserShellCommand);
   runUserShellCommandRef.current = runUserShellCommand;
@@ -4238,6 +4260,7 @@ function ManagedSessionsContent({
                     {fileReferences.error && (
                       <p role="alert">{fileReferences.error}</p>
                     )}
+                    <ManagedComposerStatus notice={composerStatus.notice} />
                   </>
                 }
                 commands={[
@@ -4329,14 +4352,11 @@ function ManagedSessionsContent({
                     provider.runUserShell !== undefined,
                   oneShotShellMode: true,
                   onShellModeChange: setComposerShellMode,
-                  composerInput:
-                    pending && pending.sessionId === sessionId
-                      ? { text: pending.text }
-                      : undefined,
-                  composerInputVersion: 0,
+                  onImageIngestionNotice: composerStatus.notify,
                   onInputTextChange: setText,
                   onAttachmentsChange: setHasComposerAttachments,
                   btwEnabled: sideQueries.available('btw'),
+                  reservedSlashCommandNames: ['btw', 'recap'],
                   skills: skills.skills,
                   onSkillsOpenChange: skills.supported
                     ? skills.onOpenChange

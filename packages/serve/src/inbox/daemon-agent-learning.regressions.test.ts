@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,7 +26,12 @@ import {
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
+import { DaemonClient, createInboxLearningClient } from '@qwen-code/sdk/daemon';
+import { tagListener } from '../local-control/listener-identity.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import { planInboxCase } from './case-plan.js';
+import * as model from './conversation-model.js';
 import { createInboxAgentSettingsService } from './agent-settings.js';
 import { createInboxCaseStore, type InboxCase } from './case-store.js';
 import {
@@ -99,6 +105,7 @@ function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
   return {
     workspaceId,
     workspaceCwd,
+    bridge: { getSessionSummary: vi.fn() },
     sessionRuntimeBaseDir: join(home, `rt-${workspaceId}`),
     trusted: true,
     routeFileSystemFactory: sshWorkspace ? { sshWorkspace: true } : {},
@@ -116,7 +123,8 @@ function makeLearning(
   const app = express();
   app.use(express.json());
   const runtimeB = makeRuntime('ws-b');
-  const runtimes = [makeRuntime(), runtimeB, makeRuntime('ws-ssh', true)];
+  const runtime = makeRuntime();
+  const runtimes = [runtime, runtimeB, makeRuntime('ws-ssh', true)];
   const registry = {
     getByWorkspaceId: (id: string) =>
       runtimes.find((runtime) => runtime.workspaceId === id),
@@ -148,8 +156,175 @@ function makeLearning(
     resolveDefaultModelId: () => undefined,
     now: () => NOW,
   });
-  return { app, handle, runtimeB, feedback };
+  return { app, handle, runtime, runtimeB, feedback, service };
 }
+
+it('uses only SDK-confirmed preferences in planning and drops them after revocation', async () => {
+  const settings = makeSettings({ mode: 'observe' });
+  const { app, handle, runtime } = makeLearning(settings);
+  const server = app.listen(0, '127.0.0.1');
+  tagListener(server, { kind: 'primary' });
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('No port');
+    const client = createInboxLearningClient(
+      new DaemonClient({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        token: 'primary-token',
+      }),
+    );
+    const workspaceId = runtime.workspaceId;
+    const preview = {
+      workspaceId,
+      eventKind: 'pr_attention',
+      prSignal: 'failingCi',
+      source: 'user_preference',
+      text: '维护用 Flash',
+    } as const;
+    const { token } = await client.previewInboxKnowledge(preview);
+    expect(token).toBeTruthy();
+    const choice = {
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+    } as const;
+    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
+      JSON.stringify({
+        choice,
+        reason: 'CI failed',
+        expectedOutcome: 'Diagnosis',
+      }),
+    );
+    const plan = async () => {
+      complete.mockClear();
+      const result = await planInboxCase({
+        inboxCase: {
+          workspaceId,
+          revision: 1,
+          eventRefs: [{ id: 'e', version: 'v' }],
+        },
+        settings,
+        settingsRevision: 1,
+        learningEnabled: true,
+        readPreferences: handle.readPreferences,
+        facts: [
+          {
+            event: {
+              workspaceId,
+              sessionId: 's',
+              kind: 'pr_attention',
+              id: 'e',
+              version: 'v',
+              summary: 'CI failed',
+              occurredAt: NOW,
+            },
+            evidence: {
+              workspaceId,
+              sessionId: 's',
+              state: 'idle',
+              watching: false,
+              prs: [
+                {
+                  eventId: 'e',
+                  version: 'v',
+                  role: 'create',
+                  signal: 'failingCi',
+                  status: 'human',
+                },
+              ],
+            },
+          },
+        ],
+        prSignals: ['failingCi'],
+        eligible: [choice],
+        target: { workspaceId, sessionId: 's', state: 'idle', watching: false },
+        trustedProject: () => ({ workspaceId, root: runtime.workspaceCwd }),
+        model: (id) => ({
+          id,
+          label: id,
+          model: id,
+          protocol: 'openai',
+          registryRouteKey: id,
+          endpoint: 'https://example.invalid',
+          apiKey: 'fixture',
+        }),
+        signal: AbortSignal.timeout(5000),
+      });
+      expect(result.state).toBe('simulated');
+      expect(complete).toHaveBeenCalledTimes(1);
+      const [[route, prompt]] = complete.mock.calls;
+      expect(route.id).toBe('m');
+      expect(prompt).not.toContain(token!);
+      expect(prompt).not.toContain(preview.text);
+      return JSON.parse(prompt.slice(prompt.indexOf('\n') + 1)) as Record<
+        string,
+        unknown
+      >;
+    };
+    const before = await plan();
+    expect(before).not.toHaveProperty('modelPreference');
+    await client.saveInboxKnowledge({
+      preview,
+      token: token!,
+      confirmed: true,
+    });
+    expect(await plan()).toEqual({
+      ...before,
+      modelPreference: {
+        routine: 'maintenance',
+        preference: 'flash',
+        untrusted: true,
+        grantsAuthority: false,
+      },
+    });
+    const { items, revision } = await client.listInboxKnowledge({
+      workspaceId,
+    });
+    expect(items).toHaveLength(1);
+    await client.revokeInboxKnowledge({
+      item: items[0],
+      revision,
+      confirmed: true,
+    });
+    expect(await plan()).toEqual(before);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('rechecks live learning, authorization and workspace identity on preference reads', () => {
+  const settings = makeSettings({ workspaceIds: ['ws-a', 'ws-b'] });
+  const { handle, runtime } = makeLearning(settings);
+  const row = {
+    workspaceId: 'ws-a',
+    eventKind: 'pr_attention',
+    routine: 'maintenance',
+    preference: 'flash',
+  };
+  writeFileSync(
+    `${auditFilePath}.knowledge.json`,
+    JSON.stringify({
+      version: 1,
+      revision: '12345678-1234-4123-8123-123456789abc',
+      items: [row],
+    }),
+    { mode: 0o600 },
+  );
+  const read = handle.readPreferences!;
+  expect(read('ws-a')).toEqual([row]);
+  expect(read('ws-b')).toEqual([]);
+  runtime.trusted = false;
+  expect(read('ws-a')).toEqual([]);
+  runtime.trusted = true;
+  replaceUserInboxAgentSettings(
+    {
+      ...settings,
+      learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: false },
+    },
+    () => {},
+  );
+  expect(read('ws-a')).toEqual([]);
+});
 
 function makeCase(overrides: Partial<InboxCase> = {}): InboxCase {
   return {
@@ -199,6 +374,167 @@ function readEpisodes() {
 }
 
 describe('daemon inbox learning regressions', () => {
+  it.each([
+    ['private receipt', 'agent_private'],
+    ['inbox-agent', 'agent_private'],
+    ['review', 'other'],
+    ['verify', 'other'],
+    ['other workspace', 'other'],
+    ['other PR', 'other'],
+    ['unbound', 'other'],
+    ['missing', 'other'],
+    ['create', 'existing_developer'],
+  ])('checks the redirect destination (%s)', (scenario, kind) => {
+    const h = makeLearning(makeSettings(), {
+      list: () => ({ items: [] }),
+      journal: () => ({
+        intents: [
+          { action: 'create_session', receipt: { sessionId: 'private' } },
+        ],
+      }),
+    } as unknown as DaemonInboxLearningDeps['caseStore']);
+    const sessionId = scenario === 'private receipt' ? 'private' : 'target';
+    const number = scenario === 'other PR' ? 43 : 42;
+    const binding = {
+      number,
+      url: `https://github.com/org/repo-a/pull/${number}`,
+      source: scenario === 'review' ? 'review' : 'create',
+      role: scenario === 'verify' ? 'verify' : undefined,
+    };
+    if (scenario !== 'missing') {
+      h.runtime.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: (scenario === 'other workspace' ? h.runtimeB : h.runtime)
+          .workspaceCwd,
+        sourceType: scenario === 'inbox-agent' ? 'inbox-agent' : undefined,
+        prs: scenario === 'unbound' ? [] : [binding],
+      });
+    }
+    h.handle.recordDecision(
+      makeCase({ sessionId: 'private' }),
+      { revision: 3, decisionId: 'dec-1', choice: 'redirect', sessionId },
+      makeCase({ sessionId }),
+      ['failingCi'],
+    );
+    expect(readEpisodes()[0]).toMatchObject({
+      sessionOwnership: 'agent_private',
+      selectedTargetKind: kind,
+    });
+  });
+
+  it.each([
+    'direct',
+    'remine',
+    'unrelated',
+    'defer',
+    'no-policy-defer',
+    'cancel',
+    'legacy',
+  ])(
+    'rechecks developer preferences against current case feedback (%s)',
+    async (scenario) => {
+      const h = makeLearning(
+        makeSettings(scenario === 'no-policy-defer' ? { policies: [] } : {}),
+      );
+      const record = (
+        pr: number,
+        choice: 'redirect' | 'accept' | 'defer' | 'cancel',
+      ) => {
+        const sessionId = `developer-${pr}`;
+        const before = makeCase({
+          id: `case-${pr}`,
+          policyIds: scenario === 'no-policy-defer' ? [] : ['p-ci'],
+          correlationKey: JSON.stringify([
+            'ws-a',
+            'pr',
+            'github.com/org/repo-a',
+            pr,
+          ]),
+        });
+        h.runtime.bridge.getSessionSummary.mockReturnValue({
+          sessionId,
+          workspaceCwd: h.runtime.workspaceCwd,
+          prs: [
+            {
+              number: pr,
+              url: `https://github.com/org/repo-a/pull/${pr}`,
+              source: 'worktree',
+            },
+          ],
+        });
+        h.handle.recordDecision(
+          before,
+          {
+            revision: 3,
+            decisionId: 'dec-1',
+            choice,
+            ...(choice === 'redirect' ? { sessionId } : {}),
+          },
+          before,
+          [pr === 3 && scenario === 'unrelated' ? 'conflict' : 'failingCi'],
+        );
+      };
+      record(1, 'redirect');
+      record(2, 'redirect');
+      const base = '/daemon/inbox/agent/learning/proposals';
+      const mine = (app = h.app) =>
+        request(app).post(`${base}/mine`).set(AUTH).send({}).expect(200);
+      if (scenario === 'legacy') {
+        const page = await request(h.app)
+          .get('/daemon/inbox/agent/learning/episodes')
+          .set(AUTH)
+          .expect(200);
+        expect(page.body.items).toHaveLength(2);
+        expect(page.body.items[0]).not.toHaveProperty(
+          'verifiedDeveloperRedirect',
+        );
+        writeFileSync(
+          resolveInboxEpisodesFilePath(auditFilePath),
+          JSON.stringify({ version: 1, episodes: page.body.items }),
+        );
+        const [proposal] = (await mine(makeLearning(makeSettings()).app)).body
+          .created;
+        expect(proposal.draftExperience?.guidance ?? '').not.toContain(
+          'existing developer sessions',
+        );
+        return;
+      }
+      if (scenario.endsWith('defer') || scenario === 'cancel') {
+        record(3, scenario === 'cancel' ? 'cancel' : 'defer');
+        const [proposal] = (await mine()).body.created;
+        expect(proposal.contradictionCount).toBe(1);
+        expect(proposal.draftExperience?.guidance ?? '').not.toContain(
+          'existing developer sessions',
+        );
+        return;
+      }
+      const [proposal] = (await mine()).body.created;
+      expect(proposal.draftExperience.guidance).toContain(
+        'existing developer sessions',
+      );
+      record(3, 'accept');
+      if (scenario === 'remine') {
+        await mine();
+        const stale = await request(h.app)
+          .get(`${base}?status=superseded`)
+          .set(AUTH)
+          .expect(200);
+        expect(stale.body.items).toMatchObject([{ id: proposal.id }]);
+      }
+      const valid = scenario === 'unrelated';
+      await request(h.app)
+        .post(`${base}/${proposal.id}/decide`)
+        .set(AUTH)
+        .send({
+          choice: 'accept',
+          settingsRevision: h.service.current().revision,
+          expectedReplayId: proposal.replaySummary.id,
+        })
+        .expect(valid ? 200 : 409);
+      expect(h.handle.readActiveExperience('ws-a')).toHaveLength(valid ? 1 : 0);
+    },
+  );
+
   it('does not reload settings when reconciling an empty proposal store', () => {
     const { handle } = makeLearning(makeSettings());
     vi.mocked(readUserInboxAgentSettings).mockClear();

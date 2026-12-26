@@ -76,6 +76,7 @@ export interface ManagedLocalGatewayOptions {
   hostname: string;
   token: string;
   dataDirectory: string;
+  managedOnlyWorkspaces?: string[];
   managedLocalWeb: Omit<ManagedLocalWebOptions, 'managedOnly'>;
   tlsFiles?: ServingTlsFiles;
   allowOrigins?: string[];
@@ -522,6 +523,7 @@ export async function startManagedLocalGateway(
         url,
         workspaces: [workspacesRoot],
         startupWorkspaces: [workspacesRoot],
+        managedOnlyWorkspaces: options.managedOnlyWorkspaces,
         primaryWorkspace: workspacesRoot,
         startedAt: inheritedProcessStartedAt ?? startedAtIso,
         ...(inheritedProcessStartedAt
