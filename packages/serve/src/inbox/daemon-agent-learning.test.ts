@@ -231,6 +231,46 @@ async function archiveAndUndo(
 }
 
 describe('daemon-agent-learning wiring', () => {
+  it('rechecks live learning opt-in and local trust on every knowledge request', async () => {
+    const h = makeHarness();
+    const post = (action: string, body: object) =>
+      h.http.post(`${BASE}/manage/knowledge/${action}`).set(AUTH).send(body);
+    const scope = { workspaceId: 'ws-a' };
+    const preview = {
+      ...scope,
+      eventKind: 'turn_completed',
+      source: 'user_preference',
+      text: 'Prefer Flash for maintenance',
+    };
+    await h.patchSettings({ workspaceIds: ['ws-a'] });
+    await post('preview', preview).expect(403);
+    await h.patchSettings({
+      learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
+    });
+    const result = await post('preview', preview).expect(200);
+    expect(result.body.drafts).toMatchObject([
+      { preference: 'flash', supportCount: 0 },
+    ]);
+    expect(result.body.token).toEqual(expect.any(String));
+    const save = { preview, token: result.body.token, confirmed: true };
+    await post('save', save).expect(200);
+    const { body } = await post('list', scope).expect(200);
+    expect(body.items).toMatchObject([{ preference: 'flash' }]);
+    const { items, revision } = body;
+    const revoke = { item: items[0], revision, confirmed: true };
+    const denied = async () => {
+      await post('preview', preview).expect(403);
+      await post('list', scope).expect(403);
+      await post('save', save).expect(403);
+      await post('revoke', revoke).expect(403);
+    };
+    h.runtimes[0]!.trusted = false;
+    await denied();
+    h.runtimes[0]!.trusted = true;
+    await h.patchSettings({ learning: DEFAULT_INBOX_AGENT_LEARNING });
+    await denied();
+  });
+
   it('enforces default-off learning: zero episode writes, 403 on backfill/mine, and auth/no-store/SSH gates', async () => {
     const h = makeHarness();
     const view = await h.patchSettings({

@@ -8,6 +8,7 @@ import {
   createModelRefreshHarness,
   reasoningConfigOptions,
 } from '../../test/daemon-session-actions';
+import { resetSessionConfigSync } from './session-config-sync.js';
 
 describe('model catalog refresh races', () => {
   it('keeps the old catalog and selection during a failed provider readback', async () => {
@@ -80,6 +81,142 @@ describe('model catalog refresh races', () => {
     stale.resolve(h.context);
     await read;
     expect(h.getConnection().currentModel).toBe('old-model');
+  });
+
+  it('refreshes reasoning from the session context on a read-only refresh', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model', name: 'Old' }],
+    };
+    h.context.state.configOptions = reasoningConfigOptions('low');
+    await h.actions.refreshModels(undefined, { reloadProviders: false });
+    expect(h.getConnection().reasoning?.effort).toBe('low');
+    expect(h.workspace.reloadModelProviders).not.toHaveBeenCalled();
+  });
+
+  it('does not drop an in-flight reasoning mutation response during a read-only refresh', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model', name: 'Old' }],
+    };
+    const gate = createDeferred<{
+      configOptions: unknown[];
+      persisted: boolean;
+    }>();
+    h.session.setConfigOption.mockReturnValueOnce(gate.promise as never);
+    const mutation = h.actions.setReasoningEffort('xhigh', {
+      persistModelPreference: true,
+    });
+    await vi.waitFor(() =>
+      expect(h.session.setConfigOption).toHaveBeenCalled(),
+    );
+    h.context.state.configOptions = reasoningConfigOptions('low');
+    await h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+    gate.resolve({
+      configOptions: reasoningConfigOptions('xhigh'),
+      persisted: true,
+    });
+    await mutation;
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+  });
+
+  it('does not let a late read-only snapshot overwrite a newer reasoning mutation', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model', name: 'Old' }],
+    };
+    h.context.state.configOptions = reasoningConfigOptions('low');
+    const oldContext = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(oldContext.promise);
+    const refresh = h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalled());
+    resetSessionConfigSync(h.sessionConfigGeneration, h.session);
+    h.session.setConfigOption.mockResolvedValueOnce({
+      configOptions: reasoningConfigOptions('xhigh'),
+      persisted: true,
+    } as never);
+    await h.actions.setReasoningEffort('xhigh', {
+      persistModelPreference: true,
+    });
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+    oldContext.resolve(h.context);
+    await refresh;
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+  });
+
+  it('does not let a pre-reconnect read-only snapshot overwrite a newer reasoning mutation', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model', name: 'Old' }],
+    };
+    h.context.state.configOptions = reasoningConfigOptions('low');
+    const oldContext = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(oldContext.promise);
+    const refresh = h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalled());
+    resetSessionConfigSync(h.sessionConfigGeneration, h.session);
+    h.session.setConfigOption.mockResolvedValueOnce({
+      configOptions: reasoningConfigOptions('xhigh'),
+      persisted: true,
+    } as never);
+    await h.actions.setReasoningEffort('xhigh', {
+      persistModelPreference: true,
+    });
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+    oldContext.resolve(h.context);
+    await refresh;
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+  });
+
+  it('prevents an earlier config read from overwriting a read-only refresh', async () => {
+    const h = createModelRefreshHarness();
+    h.context.state.models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'old-model', name: 'Old' }],
+    };
+    const staleContext: DaemonSessionContextStatus = {
+      ...h.context,
+      state: {
+        ...h.context.state,
+        configOptions: reasoningConfigOptions('high'),
+      },
+    };
+    const freshContext: DaemonSessionContextStatus = {
+      ...h.context,
+      state: {
+        ...h.context.state,
+        configOptions: reasoningConfigOptions('low'),
+      },
+    };
+    const staleGate = createDeferred<DaemonSessionContextStatus>();
+    h.session.context
+      .mockReturnValueOnce(staleGate.promise)
+      .mockResolvedValueOnce(freshContext);
+    const staleRead = h.actions.getContext();
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalledTimes(1));
+
+    await h.actions.refreshModels(undefined, {
+      reloadProviders: false,
+      observeConfig: false,
+    });
+    expect(h.getConnection().reasoning?.effort).toBe('low');
+
+    staleGate.resolve(staleContext);
+    await staleRead;
+    expect(h.getConnection().reasoning?.effort).toBe('low');
   });
 
   it('keeps a refreshed catalog when an older config read finishes', async () => {
