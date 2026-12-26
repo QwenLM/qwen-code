@@ -15,52 +15,92 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import { PersistedSessionListCache } from './persisted-session-list-cache.js';
 
+import {
+  clearPersistedSessionListCacheForTest,
+  listWorkspaceSessionsForResponse,
+} from './session-list.js';
+
+function createCatalog() {
+  const workspaceCwd = fs.mkdtempSync(path.join(tmpdir(), 'title-retries-'));
+  const runtimeBaseDir = path.join(workspaceCwd, '.qwen');
+  const scope = {
+    workspaceCwd,
+    runtimeBaseDir,
+    archiveState: 'active' as const,
+  };
+  const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    clearPersistedSessionListCacheForTest();
+    fs.rmSync(workspaceCwd, { recursive: true, force: true });
+  });
+
+  // Force the Node scanner so the fs.open fault also reaches large catalogs.
+  vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '100');
+  const makeTranscript = (index: number) => {
+    const sessionId = `bbbbbbbb-cccc-4ddd-8eee-${String(index).padStart(12, '0')}`;
+    const file = service.getSessionTranscriptPath(sessionId);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const record = {
+      sessionId,
+      uuid: sessionId,
+      parentUuid: null,
+      cwd: workspaceCwd,
+      timestamp: '2026-06-01T00:00:00.000Z',
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'Fallback' }] },
+    };
+    fs.writeFileSync(file, JSON.stringify(record) + '\n');
+    const title = sessionTitleSidecarPath(path.dirname(file), sessionId);
+    expect(writeSessionTitleSidecar(title, `Title ${index}`, 'manual')).toBe(
+      true,
+    );
+    return title;
+  };
+
+  return { workspaceCwd, runtimeBaseDir, service, scope, makeTranscript };
+}
+
+it('keeps the cached manual title and retries a sidecar that fails during incremental refresh', async () => {
+  const { workspaceCwd, runtimeBaseDir, makeTranscript } = createCatalog();
+  const title = makeTranscript(0);
+  const lookup = vi.spyOn(PersistedSessionListCache.prototype, 'lookup');
+  const initial = await listWorkspaceSessionsForResponse(
+    undefined,
+    workspaceCwd,
+    { view: 'organized', size: 20 },
+    { runtimeBaseDir },
+  );
+  expect(initial.sessions[0]?.displayName).toBe('Title 0');
+
+  // Drive the real refresh callback without waiting for a filesystem watcher.
+  const refresh = lookup.mock.calls[0]?.[2]?.refreshFiles;
+  const cached = await (await lookup.mock.results[0]!.value).promise;
+  const open = fs.promises.open.bind(fs.promises);
+  vi.spyOn(fs.promises, 'open').mockImplementation(async (file, ...args) => {
+    if (String(file) === title)
+      throw Object.assign(new Error('I/O error'), { code: 'EIO' });
+    return open(file, ...args);
+  });
+  const dirty = new Set([path.basename(title)]);
+  const result = await refresh!(dirty, cached, new AbortController().signal);
+  expect(result).toMatchObject({
+    snapshot: { sessions: [{ displayName: 'Title 0' }] },
+    retryFilenames: dirty,
+  });
+});
+
 it.each([
   { count: 65, incremental: true },
   { count: 1, incremental: false },
 ])(
   'discards a cold scan with $count title retries (incremental: $incremental)',
   async ({ count, incremental }) => {
-    const workspaceCwd = fs.mkdtempSync(path.join(tmpdir(), 'title-retries-'));
-    const runtimeBaseDir = path.join(workspaceCwd, '.qwen');
-    const scope = {
-      workspaceCwd,
-      runtimeBaseDir,
-      archiveState: 'active' as const,
-    };
-    const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+    const { workspaceCwd, service, scope, makeTranscript } = createCatalog();
     // The one healthy row in a partial result would evict the sibling if cached.
     const cache = new PersistedSessionListCache(60_000, 1);
-    onTestFinished(() => {
-      vi.restoreAllMocks();
-      vi.unstubAllEnvs();
-      cache.clear();
-      fs.rmSync(workspaceCwd, { recursive: true, force: true });
-    });
-
-    // Force the Node scanner so the fs.open fault also reaches large catalogs.
-    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '100');
-    const makeTranscript = (index: number) => {
-      const sessionId = `bbbbbbbb-cccc-4ddd-8eee-${String(index).padStart(12, '0')}`;
-      const file = service.getSessionTranscriptPath(sessionId);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const record = {
-        sessionId,
-        uuid: sessionId,
-        parentUuid: null,
-        cwd: workspaceCwd,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        type: 'user',
-        message: { role: 'user', parts: [{ text: 'Fallback' }] },
-      };
-      fs.writeFileSync(file, JSON.stringify(record) + '\n');
-      const title = sessionTitleSidecarPath(path.dirname(file), sessionId);
-      expect(writeSessionTitleSidecar(title, `Title ${index}`, 'manual')).toBe(
-        true,
-      );
-      return title;
-    };
-
+    onTestFinished(() => cache.clear());
     const scan = vi.fn(async () => {
       const page = await service.listSessions({ forCatalog: true, size: 100 });
       return {

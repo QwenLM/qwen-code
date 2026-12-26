@@ -530,6 +530,10 @@ describe('SessionService - title sidecar fallback', () => {
             rethrowTransientError: true,
           }),
         ).toBeUndefined();
+        // Incremental reads have a previously cached row to preserve.
+        expect(
+          await service.readCatalogSessionItem(SESSION_ID, 'active'),
+        ).toBeUndefined();
         const degraded = await service.listSessions({
           forCatalog: true,
           size: 10,
@@ -540,6 +544,15 @@ describe('SessionService - title sidecar fallback', () => {
         expect(degradedRow?.prompt).toBe('First Prompt Fallback');
         expect(degradedRow?.customTitle).toBeUndefined();
         expect(degraded.retryFilenames).toBeUndefined();
+      }
+      for (const code of ['ENOENT', 'ENOTDIR']) {
+        injectedError = Object.assign(new Error(code), { code });
+        const fallback = await service.readCatalogSessionItem(
+          SESSION_ID,
+          'active',
+        );
+        expect(fallback?.prompt).toBe('First Prompt Fallback');
+        expect(fallback?.customTitle).toBeUndefined();
       }
     } finally {
       openSpy.mockRestore();
