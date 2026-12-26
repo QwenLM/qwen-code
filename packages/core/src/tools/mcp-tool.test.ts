@@ -2745,6 +2745,60 @@ describe('DiscoveredMCPTool', () => {
       },
     );
 
+    // App invocations must fail safe on replay *by structure*, not only by
+    // caller graph: every other replay precondition may hold (trusted tool,
+    // trusted folder, idempotent hint), and an App invocation that reaches
+    // the reconnect path must still be routed to repair-and-throw, never to
+    // a second execution, because the executor-boundary guard authorizes
+    // exactly one attempt (issue #18667). The oracle is the reconnect path
+    // itself, so the test stays meaningful on a checkout without the patch:
+    // there, the same invocation replays the reconnected client and the
+    // assertions below go red.
+    it('routes an App invocation that reaches the reconnect path to repair, never to a second execution', async () => {
+      const initialClient: McpDirectClient = {
+        callTool: vi.fn().mockRejectedValue(new Error('Connection closed')),
+      };
+      const reconnectedClient: McpDirectClient = {
+        callTool: vi.fn().mockResolvedValue(textResult('Unexpected replay')),
+      };
+      const reconnectedTool = safeTool({ client: reconnectedClient });
+      const { config, discoverToolsForServer, ensureTool } = registry({
+        ensured: reconnectedTool,
+      });
+      const appTool = safeTool({
+        appUri: 'ui://demo/dashboard',
+        client: initialClient,
+        config: config as unknown as Config,
+      });
+      const invocation = appTool.buildForApp(
+        { param: 'test' },
+        () => {},
+      ) as unknown as {
+        handleReconnectOnError(
+          error: unknown,
+          signal: AbortSignal,
+          updateOutput?: (output: ToolResultDisplay) => void,
+        ): Promise<ToolResult>;
+      };
+
+      updateMCPServerStatus(serverName, MCPServerStatus.DISCONNECTED);
+      await expect(
+        invocation.handleReconnectOnError(
+          new Error('Connection closed'),
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(unsafeReplayErrorMessage);
+
+      // Repair fired: the session was re-initialized and the registry
+      // reloaded by the reconnect path (`discoverToolsForServer(..., true)`
+      // forwards to the pooled-session restart), and the tool was
+      // re-registered against the reconnected client.
+      expect(discoverToolsForServer).toHaveBeenCalledWith(serverName, true);
+      expect(ensureTool).toHaveBeenCalledWith(appTool.name);
+      // No second execution: the reconnected client never ran the tool.
+      expect(reconnectedClient.callTool).not.toHaveBeenCalled();
+    });
+
     it('does not reconnect a guarded invocation after an ambiguous connection error', async () => {
       const mockMcpClient = failing(new Error('Connection closed'));
       const { config, discoverToolsForServer, ensureTool } = registry({
