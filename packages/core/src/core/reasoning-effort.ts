@@ -30,6 +30,18 @@ export const REASONING_EFFORT_TIERS: readonly ReasoningEffort[] = [
   'max',
 ] as const;
 
+/** ACP session selection: an effort tier, model default, or thinking off. */
+export function isSessionReasoningEffort(
+  value: unknown,
+): value is ReasoningEffort | 'default' | 'none' {
+  return (
+    value === 'default' ||
+    value === 'none' ||
+    (typeof value === 'string' &&
+      REASONING_EFFORT_TIERS.includes(value as ReasoningEffort))
+  );
+}
+
 /**
  * Numeric strength used when clamping a requested tier down to what a model
  * supports. Gaps are intentional so future intermediate tiers (e.g. a

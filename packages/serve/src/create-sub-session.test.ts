@@ -605,6 +605,67 @@ describe('sub-session launcher', () => {
     ]);
   });
 
+  it('passes standalone model and reasoningEffort through startupConfig', async () => {
+    const fake = makeFakeBridge({
+      callerSourceTypes: { 'caller-standalone': 'standalone' },
+    });
+    const createChildWithInitialPrompt = vi.fn(
+      async (request: {
+        sessionId: string;
+        parentSessionId: string;
+        promptId: string;
+      }) => ({
+        session: {
+          sessionId: request.sessionId,
+          workspaceCwd: WS,
+          attached: false,
+          sourceType: 'standalone',
+          sourcePersisted: true,
+          parentSessionPersisted: true,
+        },
+        projectlessOutputDirectory: `${WS}/conversation-${request.sessionId}`,
+        workingDirectory: { state: 'ready' as const },
+        initialPrompt: {
+          promptId: request.promptId,
+          lastEventId: 37,
+          turn: Promise.resolve({ stopReason: 'end_turn' as const }),
+        },
+      }),
+    );
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      getStandaloneSessionService: () => ({
+        createChildWithInitialPrompt,
+        resume: vi.fn(),
+        continueSession: vi.fn(),
+      }),
+      boundWorkspace: WS,
+    });
+
+    await launcher.launch({
+      prompt: 'standalone child task',
+      completion: 'sent',
+      model: 'model-x',
+      reasoningEffort: 'low',
+      callerSessionId: 'caller-standalone',
+    });
+
+    expect(createChildWithInitialPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parentSessionId: 'caller-standalone',
+        startupConfig: {
+          modelServiceId: 'model-x',
+          reasoningEffort: 'low',
+        },
+      }),
+      'standalone child task',
+    );
+    expect(createChildWithInitialPrompt.mock.calls[0]?.[0]).not.toHaveProperty(
+      'modelServiceId',
+    );
+    launcher.stop();
+  });
+
   it('preserves standalone scheduled-task model selection failures', async () => {
     const fake = makeFakeBridge({
       callerSourceTypes: { 'caller-standalone': 'standalone' },
@@ -920,6 +981,86 @@ describe('sub-session launcher', () => {
     });
     // One for the tool's wait, one for the caller's list.
     expect(fake.subscribeCalls()).toBe(2);
+  });
+
+  it('applies an explicit reasoningEffort on the inherited model', async () => {
+    const fake = makeFakeBridge();
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+
+    await launcher.launch({
+      prompt: 'think less',
+      completion: 'sent',
+      reasoningEffort: 'low',
+      callerSessionId: 'caller-1',
+    });
+
+    expect(fake.spawns[0]).toEqual({
+      workspaceCwd: WS,
+      sessionScope: 'thread',
+      parentSessionId: 'caller-1',
+      sourceType: 'sub_session',
+      startupConfig: {
+        modelServiceId: 'parent(openai)',
+        reasoningEffort: 'low',
+      },
+    });
+    launcher.stop();
+  });
+
+  it('applies model and reasoningEffort together via startupConfig', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('ok'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+
+    await launcher.launch({
+      prompt: 'greet',
+      completion: 'first-turn',
+      model: 'model-x',
+      reasoningEffort: 'none',
+      callerSessionId: 'caller-1',
+    });
+
+    expect(fake.spawns[0]).toEqual({
+      workspaceCwd: WS,
+      sessionScope: 'thread',
+      parentSessionId: 'caller-1',
+      sourceType: 'sub_session',
+      startupConfig: {
+        modelServiceId: 'model-x',
+        reasoningEffort: 'none',
+      },
+    });
+    expect(fake.spawns[0]).not.toHaveProperty('modelServiceId');
+    launcher.stop();
+  });
+
+  it('refuses reasoningEffort when no model can be resolved', async () => {
+    const fake = makeFakeBridge();
+    vi.mocked(fake.bridge.getSessionContextStatus).mockResolvedValue({
+      state: { configOptions: [] },
+    } as never);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+
+    await expect(
+      launcher.launch({
+        prompt: 'think',
+        completion: 'sent',
+        reasoningEffort: 'high',
+        callerSessionId: 'caller-1',
+      }),
+    ).rejects.toThrow(/reasoningEffort requires a model/i);
+    expect(fake.spawns).toEqual([]);
+    launcher.stop();
   });
 
   it('first-turn: sends the prompt as input from the caller and reports a hook block', async () => {
@@ -5192,6 +5333,39 @@ describe('launches on a linked daemon', () => {
     afterEach(() => {
       vi.useRealTimers();
       vi.restoreAllMocks();
+    });
+
+    it('forwards reasoningEffort when the target advertises it', async () => {
+      const { launcherA } = caller('https://devbox.example');
+      vi.spyOn(linkClient, 'resolveLinkedWorkspace').mockImplementation(
+        async (_link, _selector, _signal, _followUp, capabilities) => {
+          if (capabilities) capabilities.requestedReasoningEffort = true;
+          return BINDING;
+        },
+      );
+      let forwarded: { reasoningEffort?: string } | undefined;
+      vi.spyOn(linkClient, 'streamLinkedLaunch').mockImplementation(
+        async (_link, request, emit) => {
+          forwarded = request;
+          emit({ type: 'accepted', sessionId: 'child', ...BINDING });
+          emit({ type: 'settled', status: 'completed' });
+        },
+      );
+      await launcherA.launch({
+        ...launchInfo('sent'),
+        reasoningEffort: 'low',
+      });
+      expect(forwarded).toMatchObject({ reasoningEffort: 'low' });
+    });
+
+    it('refuses reasoningEffort when the target daemon is too old', async () => {
+      const { launcherA } = caller('https://devbox.example');
+      await expect(
+        launcherA.launch({
+          ...launchInfo('sent'),
+          reasoningEffort: 'low',
+        }),
+      ).rejects.toThrow(/does not support per-launch reasoning effort/);
     });
 
     it.each(['retry', 'recovery'])(

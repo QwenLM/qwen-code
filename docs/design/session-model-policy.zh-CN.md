@@ -26,7 +26,7 @@
   - `highest`：支持的最高档；仅开关模型取 `default`。
   - 显式 `none`：可关闭时为 `none`，强制思考的分档模型降为最低支持档（`efforts[0]`）。
   - 显式档位（`low`..`max`）：通过 `clampReasoningEffort` 收敛至目标模型支持档位（仅开关模型取 `default`，不支持推理的模型省略）。
-- 子会话启动（涵盖 `create_sub_session` 与 Web Shell 人员发送）统一按目标模型能力收敛继承或配置的思考强度，避免跨模型策略因档位不兼容导致拒建。
+- 子会话启动（涵盖 `create_sub_session` 与 Web Shell 人员发送）统一按目标模型能力收敛继承或配置的思考强度，避免跨模型策略因档位不兼容导致拒建。`create_sub_session` 的显式 `reasoningEffort` 参数覆盖 `serve.subSessionEffort`，并且不收敛：目标模型不支持该档位时拒绝启动。
 - 策略生效全程走严格、`persistDefault: false` 的 ACP `startupConfig`，绝不回写共享默认模型（`model.name`）或每模型偏好（`model.preferences`）。
 
 ### 欢迎页所见即所得预览、客户端粘性/继承与来源提示

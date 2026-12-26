@@ -913,6 +913,15 @@ export interface CreateSubSessionInfo {
   completion: 'sent' | 'first-turn';
   /** Optional model service id for the sub-session (falls back to default). */
   model?: string;
+  /** Optional reasoning effort for a new sub-session. */
+  reasoningEffort?:
+    | 'none'
+    | 'default'
+    | 'low'
+    | 'medium'
+    | 'high'
+    | 'xhigh'
+    | 'max';
   /** Optional named group for a scheduled-task run session. */
   groupId?: string;
   /** Optional display name for the sub-session in the session list. */

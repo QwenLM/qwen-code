@@ -756,6 +756,35 @@ async function readCallerSelection(
   });
 }
 
+/** Merge an explicit tool `model` / `reasoningEffort` onto inherited or policy
+ * selection. Explicit effort requires a model id (`startupConfig` always does). */
+function withRequestedSubSessionSelection(
+  resolved: SessionStartupConfig | undefined,
+  model: string | undefined,
+  reasoningEffort: SessionStartupConfig['reasoningEffort'] | undefined,
+): {
+  startupConfig?: SessionStartupConfig;
+  modelServiceId?: string;
+} {
+  const requestedModel = model?.trim() || undefined;
+  if (reasoningEffort === undefined) {
+    if (requestedModel) return { modelServiceId: requestedModel };
+    return resolved ? { startupConfig: resolved } : {};
+  }
+  const modelServiceId = requestedModel ?? resolved?.modelServiceId;
+  if (!modelServiceId) {
+    throw new Error(
+      'reasoningEffort requires a model. Specify model, or launch from a session that has one.',
+    );
+  }
+  return {
+    startupConfig: parseSessionStartupConfig({
+      modelServiceId,
+      reasoningEffort,
+    }),
+  };
+}
+
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
   const assertCurrent = bridge.captureSessionApprovalModeGuard(sessionId);
   const status = await bridge.getSessionContextStatus(sessionId);
@@ -2582,11 +2611,11 @@ export function createSubSessionLauncher(
         }
       } else if (standalone) {
         const callerStartupConfig = await readLocalCallerSelection();
-        const selection = info.model
-          ? { modelServiceId: info.model }
-          : callerStartupConfig
-            ? { startupConfig: callerStartupConfig }
-            : {};
+        const selection = withRequestedSubSessionSelection(
+          callerStartupConfig,
+          info.model,
+          info.reasoningEffort,
+        );
         const created = await standaloneService!.createChildWithInitialPrompt(
           {
             sessionId: randomUUID(),
@@ -2833,11 +2862,14 @@ export function createSubSessionLauncher(
             throw new Error('Target workspace is no longer available.');
         }
         const callerStartupConfig = await readLocalCallerSelection();
-        const startupConfig = policyResolution
+        const resolvedStartupConfig = policyResolution
           ? await policyResolution.finalize({
               callerStartupConfig,
               readCallerEffort:
-                !reusing && !info.model && !isScheduledTaskRunSource(info)
+                !reusing &&
+                !info.model &&
+                info.reasoningEffort === undefined &&
+                !isScheduledTaskRunSource(info)
                   ? remote
                     ? remote.resolveParentReasoningEffort
                     : () =>
@@ -2845,9 +2877,18 @@ export function createSubSessionLauncher(
                   : undefined,
             })
           : callerStartupConfig;
+        const selection = withRequestedSubSessionSelection(
+          resolvedStartupConfig,
+          info.model,
+          info.reasoningEffort,
+        );
+        const startupConfig = selection.startupConfig;
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),
+          ...(selection.modelServiceId
+            ? { modelServiceId: selection.modelServiceId }
+            : {}),
           ...wtInit.buildWorktreeSpawnFields(
             worktree,
             worktreeAllowedRoots,
@@ -2861,9 +2902,6 @@ export function createSubSessionLauncher(
             info.sourceType ||
             (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
-          ...(info.model && !startupConfig
-            ? { modelServiceId: info.model }
-            : {}),
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
@@ -2890,7 +2928,19 @@ export function createSubSessionLauncher(
             startupConfig.modelServiceId
         ) {
           throw new Error(
-            'The sub-session did not confirm the inherited model.',
+            info.model
+              ? 'The sub-session did not confirm the requested model.'
+              : 'The sub-session did not confirm the inherited model.',
+          );
+        }
+        if (
+          info.reasoningEffort !== undefined &&
+          startupConfig?.reasoningEffort !== undefined &&
+          sub.startupConfigApplied?.reasoningEffort !==
+            startupConfig.reasoningEffort
+        ) {
+          throw new Error(
+            'The sub-session did not confirm the requested reasoning effort.',
           );
         }
         if (attachWorktree) {
@@ -4615,7 +4665,10 @@ export function createSubSessionLauncher(
         'A sub-session on another daemon reports back only to a session that records its chat. Use first-turn to wait for the result.',
       );
     }
-    const remoteCapabilities: { callerReasoningEffort?: boolean } = {};
+    const remoteCapabilities: {
+      callerReasoningEffort?: boolean;
+      requestedReasoningEffort?: boolean;
+    } = {};
     const binding = await resolveLinkedWorkspace(
       link,
       target.workspace,
@@ -4674,8 +4727,18 @@ export function createSubSessionLauncher(
     const name = local.name ? subSessionName(local.name) : '';
     const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
+    if (
+      local.reasoningEffort !== undefined &&
+      !remoteCapabilities.requestedReasoningEffort
+    ) {
+      throw new Error(
+        `Daemon "${local.daemon}" does not support per-launch reasoning effort. Upgrade the target daemon, or omit reasoningEffort.`,
+      );
+    }
     const callerReasoningEffort =
-      local.model?.trim() || !remoteCapabilities.callerReasoningEffort
+      local.model?.trim() ||
+      local.reasoningEffort !== undefined ||
+      !remoteCapabilities.callerReasoningEffort
         ? undefined
         : await readCallerReasoningEffort(bridge, callerSessionId);
     // A person on this daemon has no extra privileges on the linked daemon.
@@ -4690,6 +4753,9 @@ export function createSubSessionLauncher(
       ...(title ? { callerTitle: title } : {}),
       ...(name ? { name } : {}),
       ...(local.model ? { model: local.model } : {}),
+      ...(local.reasoningEffort
+        ? { reasoningEffort: local.reasoningEffort }
+        : {}),
       ...(callerReasoningEffort !== undefined ? { callerReasoningEffort } : {}),
     };
 
