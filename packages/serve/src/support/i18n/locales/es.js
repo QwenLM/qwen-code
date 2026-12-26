@@ -7,6 +7,12 @@
 // Traducciones en español para Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'No se pudo subir el archivo multimedia. No se envió ninguna solicitud de generación de vídeo.',
+  'Video submission timed out.':
+    'Se agotó el tiempo de espera del envío del vídeo.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Respuesta JSON no válida. Comprueba la URL base y el protocolo de vídeo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Se agotó la cuota o el saldo del servicio de vídeo. Comprueba los créditos y la facturación.',
   'Reopen this session to resume tracking.':
@@ -188,6 +194,8 @@ export default {
     'Los servidores MCP de extensiones no se pueden marcar como favoritos.',
   'User level': 'Nivel de usuario',
   'Project level': 'Nivel de proyecto',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'El texto del portapapeles supera el límite de {{limit}} MiB. Intenta pegar menos texto.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     'El pegado de imágenes del portapapeles no está disponible porque no se pudo cargar el módulo nativo. Reinstala Qwen Code o usa el método de instalación con npm.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

@@ -11,12 +11,14 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
+import { RESTRICTED_TURN_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 import { z } from 'zod';
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
@@ -29,6 +31,9 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 
 const uuid = z.uuidv4().lowercase();
+const ceilingSchema = z.enum(['deny-all-tools', 'read-only-workspace']);
+export type RestrictedTurnCeiling = z.infer<typeof ceilingSchema>;
+
 const intent = z.strictObject({
   workspaceId: z.string().min(1).max(512),
   key: uuid,
@@ -36,6 +41,7 @@ const intent = z.strictObject({
   decisionId: uuid,
   sessionId: uuid,
   action: z.enum(['dispatch_playbook', 'resume_session']),
+  ceiling: ceilingSchema.optional(),
 });
 const reply = z.strictObject({
   sessionId: uuid,
@@ -95,7 +101,11 @@ export function createInboxRestrictedTurns(
       const path = join(dir, digest(workspaceId, key));
       const file = lstatSync(path);
       check(file.isFile() && !(file.mode & 0o077) && file.size <= 8192);
-      const row = record.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const parsed = record.parse(JSON.parse(readFileSync(path, 'utf8')));
+      const row = {
+        ...parsed,
+        ceiling: parsed.ceiling ?? ('deny-all-tools' as const),
+      };
       if (
         row.key === key &&
         row.workspaceId === workspaceId &&
@@ -115,6 +125,47 @@ export function createInboxRestrictedTurns(
         return { ...row, turnId: row.turnId, terminal: row.terminal };
       return undefined;
     },
+    failedTurn(workspaceId: string, key: string) {
+      const row = lookup(workspaceId, key);
+      if (
+        (row?.terminal === 'error' || row?.terminal === 'cancelled') &&
+        row.promptId?.trim()
+      )
+        return { ...row, terminal: row.terminal };
+      return undefined;
+    },
+    assertLedgerTurnIds(
+      sessionId: string,
+      completedTurns: ReadonlyMap<string, string>,
+    ) {
+      let names: string[];
+      try {
+        checkDirectory();
+        names = readdirSync(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
+      for (const name of names) {
+        const path = join(dir, name);
+        const file = lstatSync(path);
+        check(file.isFile() && !(file.mode & 0o077) && file.size <= 8192);
+        let row: z.infer<typeof record>;
+        try {
+          row = record.parse(JSON.parse(readFileSync(path, 'utf8')));
+        } catch {
+          throw new Error('Restricted turn unavailable');
+        }
+        if (row.sessionId !== sessionId) continue;
+        if (row.terminal === undefined && row.turnId === undefined) continue;
+        check(
+          row.terminal === 'completed' &&
+            typeof row.turnId === 'string' &&
+            row.turnId.length > 0 &&
+            completedTurns.get(row.turnId) === row.promptId,
+        );
+      }
+    },
     async run(
       input: z.infer<typeof intent>,
       text: string,
@@ -122,8 +173,12 @@ export function createInboxRestrictedTurns(
       connection: Pick<ClientSideConnection, 'extMethod'>,
       assertCurrent: () => void,
     ) {
+      const parsed = intent.parse(input);
+      const resolvedCeiling: RestrictedTurnCeiling =
+        parsed.ceiling ?? 'deny-all-tools';
       const claim = {
-        ...intent.parse(input),
+        ...parsed,
+        ceiling: resolvedCeiling,
         storage: storage(runtime),
         receiptId: randomUUID(),
         promptId: randomUUID(),
@@ -163,12 +218,13 @@ export function createInboxRestrictedTurns(
         at: Date.now(),
       });
       const result = reply.parse(
-        await connection.extMethod('qwen/control/session/restrictedTurn', {
+        await connection.extMethod(RESTRICTED_TURN_METHOD, {
           sessionId,
           promptId,
           cwd,
           runtimeBaseDir,
           text,
+          ceiling: resolvedCeiling,
         }),
       );
       guard();

@@ -135,6 +135,45 @@ describe('Bun AOT preview update discovery', () => {
     });
   });
 
+  it('discovers a newer linux-arm64 bun-aot-preview release', async () => {
+    setupInstalledAot('0.31.0', 'linux-arm64');
+    const fetchGlobalNpm = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            tag_name: 'bun-aot-preview-v0.31.1',
+            draft: false,
+            prerelease: true,
+            assets: [
+              { name: 'qwen-code-linux-x64-bun-aot-preview.tar.gz' },
+              { name: 'qwen-code-linux-arm64-bun-aot-preview.tar.gz' },
+              { name: 'SHA256SUMS' },
+            ],
+          },
+        ]),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await checkForUpdatesDetailed(fetchGlobalNpm);
+
+    expect(fetchGlobalNpm).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      status: 'update',
+      info: {
+        message: 'Qwen Code update available! 0.31.0 → 0.31.1',
+        update: {
+          current: '0.31.0',
+          latest: '0.31.1',
+          type: 'latest',
+          name: '@qwen-code/qwen-code',
+          releaseTag: 'bun-aot-preview-v0.31.1',
+        },
+      },
+    });
+  });
+
   it('reports up-to-date when no newer matching target release is published', async () => {
     setupInstalledAot('0.30.8', 'darwin-arm64');
     const fetchMock = vi.fn().mockResolvedValue(

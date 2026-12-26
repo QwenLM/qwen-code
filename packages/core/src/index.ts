@@ -222,14 +222,9 @@ export type {
 } from './tools/shell.js';
 export type { SkillTool, SkillParams } from './tools/skill.js';
 export {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-  type TurnSkillSnapshotLease,
-} from './skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from './extension/turn-resource-work.js';
 export type { AgentTool, AgentParams } from './tools/agent/agent.js';
 export { FORK_SUBAGENT_TYPE } from './tools/agent/fork-subagent.js';
 export type {
@@ -625,6 +620,34 @@ export * from './agents/runtime/workflow-script-shape.js';
 export * from './services/toolUseSummary.js';
 export * from './services/usageHistoryService.js';
 export * from './services/usage-dashboard-service.js';
+export {
+  apiErrorEventToLedgerRecord,
+  getApiErrorLedgerFilePath,
+  loadApiErrorLedgerAcrossRoots,
+  loadApiErrorLedgerSince,
+  recordApiErrorFromEvent,
+  recordApiErrorFromEventBestEffort,
+  type ApiErrorLedgerRecord,
+} from './services/usage-error-ledger.js';
+export {
+  classifyQuotaUtilizationStatus,
+  extractQuotaWindowSignalsFromError,
+  extractQuotaWindowSignalsFromHeaders,
+  filterActiveQuotaWindows,
+  getQuotaWindowsFilePath,
+  isQuotaWindowActive,
+  loadActiveQuotaWindows,
+  loadActiveQuotaWindowsAcrossRoots,
+  recordQuotaWindowSignals,
+  recordQuotaWindowSignalsFromErrorBestEffort,
+  sortQuotaWindows,
+  type HeadersLike,
+  type QuotaErrorContext,
+  type QuotaHeaderContext,
+  type UsageQuotaWindow,
+  type UsageQuotaWindowSource,
+  type UsageQuotaWindowStatus,
+} from './services/quota-window-tracker.js';
 export * from './utils/bareMode.js';
 export * from './utils/safe-mode.js';
 export * from './utils/sanitize-child-env.js';

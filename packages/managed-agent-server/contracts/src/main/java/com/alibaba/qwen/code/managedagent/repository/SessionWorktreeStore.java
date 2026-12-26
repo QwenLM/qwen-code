@@ -4,6 +4,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -16,14 +18,30 @@ public interface SessionWorktreeStore {
             String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
             String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
             String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
-            String storageIdentity) {
+            String storageIdentity,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sshNodeId) {
         public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
                 String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
                 String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
                 String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch) {
             this(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative, contextConfigRef, contextRevision,
                     root, rootIdentity, repositoryRelative, sourceOffset, commonDirectory, commonIdentity, baseRef,
-                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, null);
+                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, null, null);
+        }
+
+        public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
+                String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
+                String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
+                String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
+                String storageIdentity) {
+            this(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative, contextConfigRef, contextRevision,
+                    root, rootIdentity, repositoryRelative, sourceOffset, commonDirectory, commonIdentity, baseRef,
+                    baseCommit, worktreeId, worktreeRoot, cwdRelative, branch, storageIdentity, null);
+        }
+
+        @JsonIgnore
+        public boolean isSsh() {
+            return sshNodeId != null && !sshNodeId.isBlank();
         }
         public ContextBinding source() {
             return new ContextBinding(tenantId, workspaceId, workspaceGeneration, storageId, sourceCwdRelative,
@@ -59,7 +77,16 @@ public interface SessionWorktreeStore {
         }
     }
 
-    public record SourceLocation(ResolvedBinding resolved, Path root, String storageIdentity) { }
+    public record SourceLocation(ResolvedBinding resolved, Path root, String storageIdentity,
+            String sshNodeId, String sshPlatform, String rootIdentity) {
+        public SourceLocation(ResolvedBinding resolved, Path root, String storageIdentity) {
+            this(resolved, root, storageIdentity, null, null, null);
+        }
+
+        public boolean isSsh() {
+            return sshNodeId != null && !sshNodeId.isBlank();
+        }
+    }
 
     public SourceLocation source(String tenant, String actor, WorkspaceSelection selection);
 

@@ -538,12 +538,27 @@ export interface AgentPathParams {
   completeAfterFirstSuccessfulWrite?: boolean | ((filePath: string) => boolean);
 }
 
+const MAX_RECORDED_FAILED_TOOL_CALLS = 5;
+
+export interface ForkedAgentFailedToolCall {
+  name: string;
+  error?: string;
+}
+
 export interface ForkedAgentResult {
   status: 'completed' | 'failed' | 'cancelled';
   /** Final text output from the agent's last response. */
   finalText?: string;
   /** AgentTerminateMode string explaining why the agent stopped. */
   terminateReason?: string;
+  /** Resolved model ID used for this forked agent run. */
+  model?: string;
+  /** Number of model rounds executed by this forked agent run. */
+  turns?: number;
+  /** Last provider finish reason observed during this run, when reported. */
+  finishReason?: string;
+  /** Tool calls that failed or were denied during execution (bounded). */
+  failedToolCalls?: ForkedAgentFailedToolCall[];
   /** File paths observed in path-like tool call arguments during execution. */
   filesTouched: string[];
   /** File paths from successful non-mutating tool results. */
@@ -800,6 +815,8 @@ export async function runForkedAgent(
   >();
   const filesWritten = new Set<string>();
   const filesRead = new Set<string>();
+  const failedToolCalls: ForkedAgentFailedToolCall[] = [];
+  let turns: number | undefined;
   let usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
   const initialMessages =
@@ -852,6 +869,15 @@ export async function runForkedAgent(
     const pending = pendingFileCalls.get(event.callId);
     pendingFileCalls.delete(event.callId);
     if (!event.success) {
+      if (
+        !completedAfterWrite &&
+        failedToolCalls.length < MAX_RECORDED_FAILED_TOOL_CALLS
+      ) {
+        failedToolCalls.push({
+          name: event.name,
+          ...(event.error ? { error: event.error } : {}),
+        });
+      }
       return;
     }
     if (pending && !pending.mutating) {
@@ -880,6 +906,9 @@ export async function runForkedAgent(
   });
 
   emitter.on(AgentEventType.FINISH, (event) => {
+    if (typeof event.rounds === 'number') {
+      turns = event.rounds;
+    }
     usage = {
       inputTokens: event.inputTokens ?? 0,
       outputTokens: event.outputTokens ?? 0,
@@ -938,6 +967,16 @@ export async function runForkedAgent(
         ) || undefined;
     const touched = [...filesTouched];
     const written = [...filesWritten];
+    const resolvedTurns = turns ?? headless.executionStats?.rounds;
+    const finishReason = headless.getLastFinishReason?.();
+    const diagnostics = {
+      model: modelRuntime.model,
+      ...(typeof resolvedTurns === 'number' && resolvedTurns > 0
+        ? { turns: resolvedTurns }
+        : {}),
+      ...(finishReason ? { finishReason } : {}),
+      ...(failedToolCalls.length > 0 ? { failedToolCalls } : {}),
+    };
 
     // The reject path above consults the abort identity; this one must too.
     // When the external cancel lands on a batch boundary agent-core RESOLVES
@@ -953,6 +992,7 @@ export async function runForkedAgent(
       return {
         status: 'completed',
         terminateReason: AgentTerminateMode.GOAL,
+        ...diagnostics,
         finalText,
         filesTouched: touched,
         filesWritten: written,
@@ -964,6 +1004,7 @@ export async function runForkedAgent(
       return {
         status: 'cancelled',
         terminateReason,
+        ...diagnostics,
         finalText,
         filesTouched: touched,
         filesWritten: written,
@@ -975,6 +1016,7 @@ export async function runForkedAgent(
       return {
         status: 'failed',
         terminateReason,
+        ...diagnostics,
         finalText,
         filesTouched: touched,
         filesWritten: written,
@@ -985,6 +1027,7 @@ export async function runForkedAgent(
     return {
       status: 'completed',
       terminateReason,
+      ...diagnostics,
       finalText,
       filesTouched: touched,
       filesWritten: written,

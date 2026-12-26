@@ -18,12 +18,12 @@ are outside this slice. Completing this slice does not complete all of FG6f.
 
 ## Scenarios and required evidence
 
-| Scenario           | Fault boundary                                                                                                             | Required result                                                                                                                  |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Publisher loss     | SIGKILL the Harness that owns the publisher after SQL has committed an output segment, while the original command is alive | Retained partial output cannot become an admitted complete result; no next model request, terminal Turn or replacement execution |
-| Worker loss        | SIGKILL the actual worker at the same durable-prefix boundary                                                              | Original execution becomes unknown; incomplete output cannot permit continuation                                                 |
-| Receipt failure    | A Session-scoped SQL trigger rejects `recordToolResult`                                                                    | No committed receipt or staged outcome resource; the physical command ran once, but continuation remains blocked                 |
-| Receipt reply loss | Apply the original receipt transaction, then discard its HTTP response                                                     | Exactly one durable receipt and matching outcome; the unresolved Turn remains blocked and must not rerun the command             |
+| Scenario           | Fault boundary                                                                                                             | Required result                                                                                                                                                                                              |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Publisher loss     | SIGKILL the Harness that owns the publisher after SQL has committed an output segment, while the original command is alive | Original execution settles with its real status and an unavailable capture; retained partial output cannot become an admitted complete result; no next model request, terminal Turn or replacement execution |
+| Worker loss        | SIGKILL the actual worker at the same durable-prefix boundary                                                              | Original execution becomes unknown; incomplete output cannot permit continuation                                                                                                                             |
+| Receipt failure    | A Session-scoped SQL trigger rejects `recordToolResult`                                                                    | No committed receipt or staged outcome resource; the physical command ran once, but continuation remains blocked                                                                                             |
+| Receipt reply loss | Apply the original receipt transaction, then discard its HTTP response                                                     | Exactly one durable receipt and matching outcome; the unresolved Turn remains blocked and must not rerun the command                                                                                         |
 
 Every case checks one original reservation and dispatch, one filesystem effect
 in the selected Workspace, an unchanged Harness-directory decoy and retained
@@ -32,7 +32,10 @@ writer lease expires. Cold load must refuse the unresolved input without calling
 the model or Broker. When the original Harness survives the fault, a new prompt
 must also be refused with `hosted_turn_recovery_required`, without additional
 model or Broker calls. A durable receipt by itself does not resolve the existing
-`await_runtime` checkpoint or authorize automatic continuation.
+`await_runtime` checkpoint or authorize automatic continuation. These Sessions have
+no Hooks. In a Session with Hooks, a new Harness waits for the surviving command
+and continues the Turn, with the capture still marked as unavailable; see
+[hosted-hook-turn-recovery](2026-12-24-hosted-hook-turn-recovery.md), §4.5.
 
 ## Fixture design
 

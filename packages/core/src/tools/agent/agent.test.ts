@@ -410,6 +410,8 @@ describe('AgentTool', () => {
       getAgentsSettings: vi.fn().mockReturnValue({}),
       isTrustedFolder: vi.fn().mockReturnValue(true),
       isInteractive: vi.fn().mockReturnValue(false),
+      // A client that can answer, so not a one-shot run.
+      getExperimentalZedIntegration: vi.fn().mockReturnValue(true),
       getFileFilteringOptions: vi.fn().mockReturnValue({
         respectGitIgnore: true,
         respectQwenIgnore: true,
@@ -2321,6 +2323,10 @@ describe('AgentTool', () => {
     });
 
     it('should refresh when change listener fires', async () => {
+      const setTools = vi.fn();
+      vi.mocked(config.getLlmClient).mockReturnValue({
+        setTools,
+      } as unknown as ReturnType<Config['getLlmClient']>);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValueOnce([
         agentDef('new-agent', 'A brand new agent', 'Do new things.'),
       ]);
@@ -2329,6 +2335,7 @@ describe('AgentTool', () => {
       listener?.();
       await vi.runAllTimersAsync();
       expect(agentTool.getAvailableSubagentNames()).toEqual(['new-agent']);
+      expect(setTools).toHaveBeenCalledTimes(1);
     });
 
     it('refreshes validation without changing the declaration', async () => {
@@ -5371,6 +5378,30 @@ describe('AgentTool', () => {
           expect(owner).toBeDefined();
           expect(restore).toHaveBeenCalledWith(owner);
         }
+      },
+    );
+
+    it.each(
+      [undefined, 'acp' as const, 'codex' as const].flatMap((kind) =>
+        [PLAN, DEFAULT, AUTO_EDIT, AUTO, YOLO].flatMap((mode) =>
+          [undefined, 'plan', 'yolo'].map(
+            (declared) => [mode, kind, declared] as const,
+          ),
+        ),
+      ),
+    )(
+      'keeps the mode of a one-shot run in %s (executor=%s, declared=%s)',
+      async (mode, kind, approvalMode) => {
+        vi.mocked(config.getExperimentalZedIntegration).mockReturnValue(false);
+        vi.mocked(config.isInteractive).mockReturnValue(false);
+        Object.assign(config, { getPrePlanMode: () => DEFAULT });
+        vi.mocked(config.getApprovalMode).mockReturnValue(mode);
+        loadAs({
+          approvalMode,
+          executor: kind ? { kind, command: kind } : undefined,
+        });
+        await launch({ run_in_background: false });
+        expect(childConfig().getApprovalMode()).toBe(mode);
       },
     );
 

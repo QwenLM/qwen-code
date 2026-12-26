@@ -141,6 +141,105 @@ describe('buildSessionTree', () => {
     );
   });
 
+  it('reserves navigation and editing slots and summarizes only hidden work', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        session('idle', 'p'),
+        session('unread', 'p'),
+        session('running', 'p', { hasActivePrompt: true }),
+        session('bg', 'p', { hasRunningBackgroundTasks: true }),
+        session('error', 'p', { hasTurnError: true }),
+        session('question', 'p', { isWaitingForUserQuestion: true }),
+        session('approval', 'p', { isWaitingForPermission: true }),
+        session('editing', 'p'),
+        session('active', 'p'),
+        session('next'),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        activeSessionId: 'active',
+        editingSessionId: 'editing',
+        isSessionUnread: (child) => child.sessionId === 'unread',
+      },
+    );
+    expect(ids(rows)).toEqual([
+      'p:0',
+      'error:1',
+      'question:1',
+      'approval:1',
+      'editing:1',
+      'active:1',
+      'next:0',
+    ]);
+    expect(rows[0]).toMatchObject({
+      childCount: 9,
+      childStatus: 'approval',
+      childStatusCount: 1,
+    });
+    expect(rows[5]).toMatchObject({
+      isLastChild: true,
+      disclosure: { hidden: 4, status: 'running', count: 2 },
+    });
+  });
+
+  it('keeps all reserved children when touch pins exceed the child limit', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 6 }, (_, i) => session(`c-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 3,
+        activeSessionId: 'c-3',
+        editingSessionId: 'c-4',
+        focusedChildSessionId: 'c-5',
+        menuAnchorSessionId: 'c-2',
+      },
+    );
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(4);
+    expect(ids(rows)).toEqual(['p:0', 'c-2:1', 'c-3:1', 'c-4:1', 'c-5:1']);
+    expect(rows.at(-1)?.disclosure).toMatchObject({ hidden: 2 });
+  });
+
+  it('omits the disclosure when all children stay visible under pinned rows', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 4 }, (_, i) => session(`c-${i}`, 'p')),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 3,
+        activeSessionId: 'c-0',
+        editingSessionId: 'c-1',
+        focusedChildSessionId: 'c-2',
+        menuAnchorSessionId: 'c-3',
+      },
+    );
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(4);
+    expect(rows.some((row) => row.disclosure)).toBe(false);
+  });
+
+  it('pins an open-menu anchor child inside the preview', () => {
+    const rows = buildSessionTree(
+      [
+        session('p'),
+        ...Array.from({ length: 6 }, (_, i) => session(`c-${i}`, 'p')),
+        session('r'),
+      ],
+      {
+        expandedParentIds: new Set(['p']),
+        childLimit: 5,
+        menuAnchorSessionId: 'c-5',
+      },
+    );
+    expect(ids(rows)).toContain('c-5:1');
+    expect(rows.filter((row) => row.depth === 1)).toHaveLength(5);
+  });
+
   it('summarizes child status with precedence approval > input > error > running > unread > null', () => {
     const unread = (s: DaemonSessionSummary) => s.sessionId === 'unread-child';
     const idleChild = session('idle', 'p');
@@ -157,24 +256,30 @@ describe('buildSessionTree', () => {
       isWaitingForPermission: true,
     });
 
-    expect(summarizeSessionTreeChildStatus([idleChild], unread)).toBeNull();
     expect(
-      summarizeSessionTreeChildStatus([idleChild, unreadChild], unread),
+      summarizeSessionTreeChildStatus([idleChild], unread).status,
+    ).toBeNull();
+    expect(
+      summarizeSessionTreeChildStatus([idleChild, unreadChild], unread).status,
     ).toBe('unread');
     expect(
-      summarizeSessionTreeChildStatus([unreadChild, bgRunningChild], unread),
+      summarizeSessionTreeChildStatus([unreadChild, bgRunningChild], unread)
+        .status,
     ).toBe('running');
     expect(
-      summarizeSessionTreeChildStatus([unreadChild, runningChild], unread),
+      summarizeSessionTreeChildStatus([unreadChild, runningChild], unread)
+        .status,
     ).toBe('running');
     expect(
-      summarizeSessionTreeChildStatus([runningChild, errorChild], unread),
+      summarizeSessionTreeChildStatus([runningChild, errorChild], unread)
+        .status,
     ).toBe('error');
     expect(
-      summarizeSessionTreeChildStatus([errorChild, inputChild], unread),
+      summarizeSessionTreeChildStatus([errorChild, inputChild], unread).status,
     ).toBe('input');
     expect(
-      summarizeSessionTreeChildStatus([inputChild, approvalChild], unread),
+      summarizeSessionTreeChildStatus([inputChild, approvalChild], unread)
+        .status,
     ).toBe('approval');
 
     const rows = buildSessionTree([session('p'), unreadChild, inputChild], {
@@ -237,6 +342,18 @@ describe('buildSessionTree', () => {
     expect(resolveSessionTreeVisibleRootCount(rows, 5, 'r1')).toBe(5);
     expect(resolveSessionTreeVisibleRootCount(rows, 5, 'missing')).toBe(5);
     expect(resolveSessionTreeVisibleRootCount(rows, 5, undefined)).toBe(5);
+    expect(
+      resolveSessionTreeVisibleRootCount(rows, 5, undefined, 'c5-active'),
+    ).toBe(6);
+    expect(
+      resolveSessionTreeVisibleRootCount(
+        rows,
+        5,
+        undefined,
+        undefined,
+        'c5-active',
+      ),
+    ).toBe(6);
 
     const preview = resolveSessionTreePreview({
       rows,
@@ -256,6 +373,28 @@ describe('buildSessionTree', () => {
       'r5:0',
       'c5-active:1',
     ]);
+
+    const focusedPreview = resolveSessionTreePreview({
+      rows,
+      baseRootLimit: 5,
+      activeSessionId: undefined,
+      focusedSessionId: 'c5-active',
+      canLimit: true,
+    });
+    expect(focusedPreview.visibleCount).toBe(6);
+    expect(ids(focusedPreview.displayedRows)).toEqual(
+      ids(preview.displayedRows),
+    );
+
+    const menuPreview = resolveSessionTreePreview({
+      rows,
+      baseRootLimit: 5,
+      activeSessionId: undefined,
+      menuAnchorSessionId: 'c5-active',
+      canLimit: true,
+    });
+    expect(menuPreview.visibleCount).toBe(6);
+    expect(ids(menuPreview.displayedRows)).toEqual(ids(preview.displayedRows));
   });
 });
 

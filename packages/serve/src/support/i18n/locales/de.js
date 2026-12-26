@@ -8,6 +8,12 @@
 // Deutsche Übersetzungen für Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Medien-Upload fehlgeschlagen. Es wurde keine Anfrage zur Videogenerierung gesendet.',
+  'Video submission timed out.':
+    'Zeitüberschreitung beim Senden der Videoanfrage.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Ungültige JSON-Antwort. Prüfen Sie die Basis-URL und das Videoprotokoll.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Videokontingent oder Guthaben aufgebraucht. Guthaben und Abrechnung prüfen.',
   'Reopen this session to resume tracking.':
@@ -329,6 +335,8 @@ export default {
     'Zu einem komprimierten Turn kann nicht zurückgespult werden. Bitte einen aktuelleren Turn versuchen.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Die Unterhaltung kann nicht zu diesem Turn zurückgespult werden: Er passt nicht mehr zum Modellverlauf (z. B. nach einem erneuten Versuch). Bitte einen aktuelleren Turn versuchen.',
+  '{{count}} file changed': '{{count}} Datei geändert',
+  '{{count}} files changed': '{{count}} Dateien geändert',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     '{{files}} kann nicht sicher wiederhergestellt werden. Die Dateien wurden geändert oder ihr Verlauf ist unvollständig.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -1943,6 +1951,8 @@ export default {
   'Context Usage': 'Kontextnutzung',
   '% used': '% verwendet',
   '% context used': '% Kontext verwendet',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Der Text in der Zwischenablage überschreitet das Limit von {{limit}} MiB. Versuchen Sie, weniger Text einzufügen.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Kontext überschreitet Limit! Verwenden Sie /compress oder /clear zum Reduzieren.',
   'No API response yet. Send a message to see actual usage.':
