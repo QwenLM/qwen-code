@@ -15,7 +15,7 @@ import {
 } from '../test-helper.js';
 import {
   fakeToolCall,
-  isIncrementalMemoryRequest,
+  incrementalMemoryResponseKey,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -26,7 +26,7 @@ import {
 // for the attempt (#15597).
 const routes = ['incremental', 'legacy'];
 describe.each(routes)('Headless managed memory write (%s)', (route) => {
-  const fact = 'this project uses pnpm for every script.';
+  const fact = 'This project uses pnpm for every script.';
   let rig: TestRig;
   let fakeServer: FakeOpenAIServer;
   let incrementalRequests: Record<string, unknown>[];
@@ -88,26 +88,40 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
     legacyRequests = 0;
     legacyOfferedWriter = false;
     fakeServer = await startFakeOpenAIServer(({ body }) => {
-      if (isIncrementalMemoryRequest(body)) {
+      const memoryKey = incrementalMemoryResponseKey(body);
+      if (memoryKey) {
         incrementalRequests.push(body);
-        return {
-          toolCalls: [
-            fakeToolCall('respond_in_schema', {
-              changes: [
-                {
-                  target: 0,
-                  scope: 'project',
-                  type: 'project',
-                  category: 'practice_standard',
-                  name: 'Project tooling',
-                  keywords: ['pnpm', 'scripts'],
-                  fact,
-                  evidence: 'this project uses',
-                },
-              ],
-            }),
-          ],
+        const topic = {
+          scope: 'project',
+          type: 'project',
         };
+        const result =
+          memoryKey === 'keep'
+            ? {
+                keep: [
+                  {
+                    ...topic,
+                    id: 1,
+                    first: 2,
+                    last: 2,
+                    signal: 'This project uses',
+                  },
+                ],
+              }
+            : {
+                changes: [
+                  {
+                    ...topic,
+                    target: 0,
+                    category: 'practice_standard',
+                    name: 'Project tooling',
+                    keywords: ['pnpm', 'scripts'],
+                    fact,
+                    evidence: 'This project uses',
+                  },
+                ],
+              };
+        return { toolCalls: [fakeToolCall('respond_in_schema', result)] };
       }
       if (body['stream'] !== true) {
         return { content: '{"selected_memories":[]}' };
@@ -145,8 +159,8 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
     // 指代上文的请求需要完整上下文，借此覆盖原有提取路径。
     const prompt =
       route === 'incremental'
-        ? `Remember that ${fact}`
-        : 'This project uses pnpm for every script. Remember the above.';
+        ? `Remember this project rule. ${fact}`
+        : `${fact} Remember the above.`;
     await rig.runCommand([
       '-p',
       prompt,
@@ -165,6 +179,7 @@ describe.each(routes)('Headless managed memory write (%s)', (route) => {
     ]);
     if (route === 'incremental') {
       expect(incrementalRequests).toHaveLength(1);
+      expect(incrementalMemoryResponseKey(incrementalRequests[0])).toBe('keep');
       expect(offersTool(incrementalRequests[0], 'respond_in_schema')).toBe(
         true,
       );

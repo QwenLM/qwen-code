@@ -18,7 +18,17 @@ A later failed or pressure-skipped turn leaves the original idle timer in place.
 
 ## Decision and commit
 
-Read the unprocessed user statements and any uncovered parked prefix. Drop tool responses, model output, reminders, UserPromptSubmit and async hook context, and exact progress-only or retry prompts. Return a local no-op when no statements remain. For a normal batch, provide up to eight matching private topics and ask for up to six changes in a single structured side query. This uses the configured fast model when available and otherwise the session model.
+Read the unprocessed user statements and any uncovered parked prefix. Drop tool responses, model output, reminders, UserPromptSubmit and async hook context, and exact progress-only or retry prompts. Return a local no-op when no statements remain.
+
+For ordinary batches, send only the numbered user statements to the configured fast model or, if none is configured, the session model. The selector returns a `keep` list with the original statement ID, a verbatim supporting phrase, scope and type. An empty list ends the batch. Selection and full proposals each have a fixed schema. The runtime validates each response locally before using it.
+
+For statements of 2–8 sentences, number the sentences within each statement. The selector uses `first` and `last` to identify the smallest self-contained range, counting from 1 and including both endpoints. Keep the subject, scope, conditions, exceptions and negations together. Leave out neighboring tasks. Send other statements as plain text with their IDs. An invalid ID, invalid range or supporting phrase missing from the selected passage fails the batch.
+
+For a short, self-contained rule (at most 300 UTF-16 code units), the runtime copies whole sentences from the source. The passage needs a value outside the supporting phrase and at least two distinct normalized retrieval terms. Skip common quotations and translation requests. The runtime derives the title, terms and category and uses the same validation and file operations as for a full proposal. A batch can contain independent topics in the same scope.
+
+Check for conflicts within the batch and for overlap with all scanned topics in the same scope. Request a full proposal if topics may overlap, the range is unclear or a rule is hard to separate from a task. The model then sees up to eight matching private topics and can propose up to six `changes`. If a proposed addition may update a topic outside that candidate list, delegate the batch to the existing extractor before writing. Explicit corrections with existing topics bypass selection.
+
+A full proposal can require one fresh quote, bringing the structured path to three requests under one deadline. Drop proposals that cut through words, omit recognized leading restrictions or end before a trailing clause. Sentence boundaries and topic matching are imperfect. A selection can lose a qualifier, include a temporary instruction or miss an implicit correction. Extra proposal requests can increase latency.
 
 Require a verbatim passage and check the document format, scope, duplicate bodies, secrets and candidate IDs. The model cannot name a file path. The runtime creates one fact per topic and limits incremental edits to its generated topics. It uses the scoped file tools, rechecks the selected version before an edit and preserves protected paths, permissions and index maintenance. A valid no-op advances the cursor. A failed or partial write leaves the batch retryable and uses existing index repair. The file operations are not an atomic transaction.
 
@@ -31,3 +41,5 @@ Before replacing a generated topic, compare its original file hash with the exac
 ## Acceptance and follow-up
 
 Check scheduling races, correction priority, duplicate suppression, version conflicts, permission denial, cancellation and retry. Pair multi-turn sessions with identical tool data and isolated memory roots. Require fewer extraction requests and tokens, check durable rules and one-off instructions, then exercise each rule in a fresh session. Report foreground time, time until background work settles and complete answer accuracy separately. Continue to evaluate implicit corrections, long-term recall, provider support and foreground latency.
+
+Check that an ordinary task and an independent new rule each use one request without previous topic bodies. Verify the full text, scope and index in a fresh session. Cover mixed tasks, adjacent exceptions, invalid ranges, translation, wrong IDs, independent topics in one scope, conflicts, matches outside the candidate list and concurrent edits. Compare empty and positive batches separately, including tail latency and uncached input.
