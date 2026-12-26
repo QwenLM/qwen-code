@@ -213,6 +213,7 @@ function main(): void {
     buildWebShell(version);
     console.log(`Compiling qwen ${version} for ${target}...`);
     mkdirSync(path.dirname(outfile), { recursive: true });
+    if (notices) mkdirSync(path.dirname(notices), { recursive: true });
     execFileSync(
       bun,
       [

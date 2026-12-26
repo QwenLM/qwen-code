@@ -136,7 +136,12 @@ check_version() {
     mkdir "${work}/home"
     limit=""
     # -k: after the switch the executable inherits an ignored TERM.
-    if command -v timeout >/dev/null 2>&1; then limit="timeout -k 5 60"; fi
+    if command -v timeout >/dev/null 2>&1; then
+        limit="timeout -k 5 60"
+    elif command -v perl >/dev/null 2>&1; then
+        # macOS has no timeout. The alarm outlives exec, and is not ignored.
+        limit="perl -e alarm(60);exec(@ARGV)"
+    fi
     # shellcheck disable=SC2086 # empty or several words
     version=$(${limit} env -i HOME="${work}/home" TMPDIR="${work}/home" \
         PATH=/usr/bin:/bin "$1" --version 2>"${work}/version.err") || {
@@ -170,10 +175,13 @@ cleanup() {
     if [ -n "${lock}" ]; then rmdir "${lock}"; fi
     exit "${status}"
 }
+exit_on_signals() {
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+exit_on_signals
 
 if [ "${rollback}" -eq 0 ]; then
     if [ -n "${tag}" ]; then
@@ -203,11 +211,14 @@ fi
 
 mkdir -p "${dir}"
 dir=$(cd "${dir}" && pwd)
+# A signal between the two would leave a lock that cleanup does not know of.
+trap '' HUP INT TERM
 if ! mkdir "${dir}/.lock" 2>/dev/null; then
     [ -d "${dir}/.lock" ] || fail "cannot write to ${dir}"
     fail "another installation is running in ${dir}; if none is, remove ${dir}/.lock"
 fi
 lock="${dir}/.lock"
+exit_on_signals
 is_version() {
     [ ! -L "$1" ] && [ -f "$1/qwen" ] && [ -f "$1/THIRD_PARTY_NOTICES.txt" ]
 }
@@ -218,13 +229,16 @@ for slot in current previous; do
     fi
 done
 # What a killed run left behind. It may hold the only copy of `previous`.
+undone_install=""
 for stale in "${dir}"/.qwen-next-stage.*; do
     [ -d "${stale}" ] && [ ! -L "${stale}" ] || continue
     if is_version "${stale}/previous"; then
-        # Killed between the two moves of a rollback: undo the first one, so
-        # that repeating the rollback does what it was meant to do.
-        if [ -e "${dir}/previous" ] && [ ! -e "${dir}/current" ] && [ ! -e "${stale}/incoming" ]; then
+        # Killed before the new version was in place: undo the move of the
+        # installed one, so that repeating the command does what it was meant
+        # to do.
+        if [ -e "${dir}/previous" ] && [ ! -e "${dir}/current" ]; then
             mv "${dir}/previous" "${dir}/current" || fail "cannot move ${dir}/previous"
+            if [ -e "${stale}/incoming" ]; then undone_install=1; fi
         fi
         if [ ! -e "${dir}/previous" ]; then
             mv "${stale}/previous" "${dir}/previous" || fail "cannot move ${stale}/previous"
@@ -232,6 +246,11 @@ for stale in "${dir}"/.qwen-next-stage.*; do
     fi
     rm -rf "${stale}"
 done
+# After an upgrade that was killed, this is what --rollback is for.
+if [ "${rollback}" -eq 1 ] && [ -n "${undone_install}" ]; then
+    printf 'undid an upgrade that was interrupted; run: %s\n' "${dir}/current/qwen"
+    exit 0
+fi
 stage=$(mktemp -d "${dir}/.qwen-next-stage.XXXXXX")
 incoming="${stage}/incoming"
 

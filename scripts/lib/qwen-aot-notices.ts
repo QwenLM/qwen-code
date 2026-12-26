@@ -42,11 +42,21 @@ const WITHOUT_LICENSE_FILE: Record<string, [declared: string, text: string]> = {
   ],
   '@wecom/aibot-node-sdk': ['MIT', mit('WecomTeam')],
   '@xterm/headless': ['MIT', mit('The xterm.js authors')],
-  'agent-base': ['MIT', mit('Nathan Rajlich <nathan@tootallnate.net>')],
-  'https-proxy-agent': ['MIT', mit('Nathan Rajlich <nathan@tootallnate.net>')],
+  'agent-base': ['MIT', mit('2013 Nathan Rajlich <nathan@tootallnate.net>')],
+  'https-proxy-agent': [
+    'MIT',
+    mit('2013 Nathan Rajlich <nathan@tootallnate.net>'),
+  ],
   jsonify: ['Public Domain', 'Public domain. Written by Douglas Crockford.'],
   'remark-math': ['MIT', mit('Junyoung Choi <fluke8259@gmail.com>')],
-  saxes: ['ISC', isc('Louis-Dominique Dubeau <ldd@lddubeau.com>')],
+  saxes: [
+    'ISC',
+    `${isc('Contributors')}
+
+The license of sax, from which saxes was forked:
+
+${isc('Isaac Z. Schlueter and Contributors')}`,
+  ],
   'spdx-exceptions': [
     'CC-BY-3.0',
     'Copyright 2010-2015 Linux Foundation and its Contributors. Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/. Data taken from https://spdx.org/licenses/exceptions-index.html.',

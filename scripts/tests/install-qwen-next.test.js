@@ -279,6 +279,69 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(readFileSync(log, 'utf8')).toBe('-k 5 60\n-k 5 60\n');
   });
 
+  it('kills it without timeout, too, which macOS lacks', () => {
+    const which = (name) =>
+      ['/usr/bin', '/bin', '/usr/sbin', '/sbin']
+        .map((entry) => path.join(entry, name))
+        .find(existsSync);
+    const log = path.join(root, 'perl.log');
+    // One second instead of 60.
+    const { PATH } = stub({
+      perl: `echo "$2" >> '${log}'\nshift 2\nexec '${which('perl')}' -e 'alarm(1);exec(@ARGV)' "$@"`,
+    });
+    const bin = PATH.split(':')[0];
+    for (const name of [
+      ...['awk', 'cat', 'cut', 'env', 'getconf', 'grep', 'ldd', 'mkdir'],
+      ...['mktemp', 'mv', 'rm', 'rmdir', 'sha256sum', 'shasum', 'sort', 'tar'],
+      ...['gzip', 'tr', 'uname'],
+    ]) {
+      if (which(name)) symlinkSync(which(name), path.join(bin, name));
+    }
+    const archive = pack('1.0.0-beta.1', {
+      script: `#!/bin/sh\ncase "$0" in */current/qwen) exec sleep 30 ;; esac\necho 1.0.0-beta.1\n`,
+    });
+    const result = spawnSync(
+      '/bin/sh',
+      [installer, '--archive', archive, '--sha256', sha256(archive)],
+      { encoding: 'utf8', env: { PATH: bin, HOME: home, TMPDIR: root } },
+    );
+    expect(result.stderr).toContain('everything was put back');
+    expect(result.status).toBe(1);
+    expect(installed()).toEqual([undefined, undefined]);
+    expect(readFileSync(log, 'utf8')).toBe('alarm(60);exec(@ARGV)\n'.repeat(2));
+  });
+
+  it('is not stopped by a signal after the switch', async () => {
+    const started = path.join(root, 'started');
+    const archive = pack('1.0.0-beta.1', {
+      script: `#!/bin/sh\ncase "$0" in */current/qwen) : > '${started}'; sleep 1 ;; esac\necho 1.0.0-beta.1\n`,
+    });
+    const child = spawn(
+      existsSync('/bin/dash') ? '/bin/dash' : 'sh',
+      [installer, '--archive', archive, '--sha256', sha256(archive)],
+      {
+        stdio: 'ignore',
+        env: { PATH: process.env.PATH, HOME: home, TMPDIR: root },
+      },
+    );
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), 10_000);
+    child.kill('SIGINT');
+    expect(await exited).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.1', undefined]);
+  });
+
+  it('leaves no lock when a signal arrives while it is taken', () => {
+    const archive = pack('1.0.0-beta.1');
+    run(
+      ['--archive', archive, '--sha256', sha256(archive)],
+      stub({
+        mkdir: `/bin/mkdir "$@" || exit\ncase "$*" in */.lock) kill -INT "$PPID" ;; esac`,
+      }),
+    );
+    expect(installed()).toEqual(['1.0.0-beta.1', undefined]);
+  });
+
   it('finishes cleaning up when a second signal arrives', async () => {
     const started = path.join(root, 'started');
     const cleaning = path.join(root, 'cleaning');
@@ -344,11 +407,17 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     expect(installed()).toEqual(['1.0.0-beta.1', '1.0.0-beta.0']);
 
     // Killed between the two moves of an upgrade: beta.1 was installed.
-    mkdirSync(path.join(stage, 'incoming'), { recursive: true });
-    renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
-    renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
-    expect(run(['--rollback']).status).toBe(0);
-    expect(installed()).toEqual(['1.0.0-beta.1', undefined]);
+    const killUpgrade = () => {
+      mkdirSync(path.join(stage, 'incoming'), { recursive: true });
+      renameSync(path.join(dir, 'previous'), path.join(stage, 'previous'));
+      renameSync(path.join(dir, 'current'), path.join(dir, 'previous'));
+    };
+    killUpgrade();
+    expect(run(['--rollback']).output).toContain('undid an upgrade');
+    expect(installed()).toEqual(['1.0.0-beta.1', '1.0.0-beta.0']);
+    killUpgrade();
+    expect(install(pack('1.0.0-beta.2')).status).toBe(0);
+    expect(installed()).toEqual(['1.0.0-beta.2', '1.0.0-beta.1']);
   });
 
   it('recovers nothing from what a killed run cannot have left', () => {

@@ -130,6 +130,11 @@ describe('release-qwen-next.yml', () => {
     expect(names.at(-1)).toMatch(/^actions\/upload-artifact@/);
     expect(build.steps.some((entry) => entry['continue-on-error'])).toBe(false);
 
+    const compile = step(build, 'Compile').run;
+    expect(compile).toContain('--outfile "$RUNNER_TEMP/package/qwen"');
+    expect(compile).toContain(
+      '--notices "$RUNNER_TEMP/package/THIRD_PARTY_NOTICES.txt"',
+    );
     // Without the variable the suite would test the CLI on Node instead.
     const test = step(build, 'Test the executable');
     expect(test['working-directory']).toBe('packages/qwen');
@@ -158,7 +163,14 @@ describe('release-qwen-next.yml', () => {
       'bash .github/scripts/assert-qwen-next-unreleased.sh "qwen-next-v${VERSION}"',
     );
 
+    const token = '${{ github.token }}';
+    expect(check.env.GH_TOKEN).toBe(token);
+    expect(step(release, 'Create the draft prerelease').env.GH_TOKEN).toBe(
+      token,
+    );
+
     expect(step(prepare, 'Check the version').id).toBe('version');
+    expect(step(prepare, 'Check the version').if).toBeUndefined();
     const checked = '${{ steps.version.outputs.version }}';
     expect(check.env.VERSION).toBe(checked);
     expect(prepare.outputs).toEqual({ version: checked });
@@ -388,8 +400,8 @@ case "$1" in
   -d) echo 'com.apple.security.cs.allow-jit com.apple.security.cs.allow-unsigned-executable-memory com.apple.security.cs.disable-library-validation' ;;
 esac`;
   const file = 'case "$2" in *.txt) echo ASCII ;; *) echo Mach-O ;; esac';
-  const sign = (args, stub = codesign) =>
-    bash([script, ...args], { stubs: { codesign: stub, file } });
+  const sign = (args, stubs = {}) =>
+    bash([script, ...args], { stubs: { codesign, file, ...stubs } });
   const signed = () =>
     readFileSync(path.join(root, 'signed'), 'utf8').trim().split('\n');
 
@@ -416,22 +428,24 @@ esac`;
   ])('fails when there is no %s after signing', (_, edit, message) => {
     const qwen = path.join(root, 'qwen');
     writeFileSync(qwen, 'x');
-    const result = sign(
-      ['--executable', qwen, '--mode', 'adhoc'],
-      codesign.replace(...edit),
-    );
+    const result = sign(['--executable', qwen, '--mode', 'adhoc'], {
+      codesign: codesign.replace(...edit),
+    });
     expect(result.output).toContain(message);
     expect(result.status).toBe(1);
   });
 
-  // The script calls ditto by its path on macOS.
-  describe.runIf(existsSync('/usr/bin/ditto'))('--mode release', () => {
+  describe('--mode release', () => {
+    // To notarize, the script calls ditto by its path on macOS.
+    const notarizes = it.runIf(existsSync('/usr/bin/ditto'));
     const TEAM = 'TEAM123456';
-    function signRelease({ team = TEAM, status = 'Accepted' } = {}) {
+    function signRelease({ team = TEAM, status = 'Accepted', args } = {}) {
       const qwen = path.join(root, 'qwen');
       writeFileSync(qwen, 'x');
-      return bash([script, '--executable', qwen, '--mode', 'release'], {
+      args ??= ['--executable', qwen];
+      return bash([script, ...args, '--mode', 'release'], {
         stubs: {
+          file,
           codesign: codesign.replace(
             '-dv) ',
             `-dv) printf 'Authority=Developer ID Application: Test\\nTeamIdentifier=${team}\\n' >&2; `,
@@ -451,32 +465,45 @@ esac`;
       });
     }
 
-    it('signs with the Developer ID, then notarizes', () => {
+    const NOTARIZE = expect.stringMatching(
+      /^notarytool submit .*\.zip .*--wait /,
+    );
+
+    notarizes('signs with the Developer ID, then notarizes', () => {
       const result = signRelease();
       expect(result.output).toContain('(mode=release)');
       expect(result.status).toBe(0);
       expect(signed()).toEqual([
         expect.stringMatching(
-          /^--force --sign Developer ID Application: Test .*--timestamp .*\/qwen$/,
+          /^--force --sign Developer ID Application: Test --options runtime --timestamp --entitlements .*\.plist .*\/qwen$/,
         ),
-        expect.stringMatching(/^notarytool submit .*\.zip /),
+        NOTARIZE,
       ]);
     });
 
-    it.each([
-      [
-        'the signature is of another team',
-        { team: 'OTHER' },
-        'failed Developer ID',
-      ],
-      [
-        'Apple does not accept it',
-        { status: 'Invalid' },
-        'notarization failed',
-      ],
-    ])('fails when %s', (_, options, message) => {
-      const result = signRelease(options);
-      expect(result.output).toContain(message);
+    notarizes('notarizes an archive, too, after signing all of it', () => {
+      const archive = packArchive(['lib/qwen-aot', 'bun/bin/bun']);
+      const out = path.join(root, 'out');
+      const result = signRelease({
+        args: ['--archive', archive, '--out-dir', out],
+      });
+      expect(result.output).toContain('Signed 2 Mach-O binaries');
+      expect(result.status).toBe(0);
+      expect(signed()).toHaveLength(3);
+      expect(signed().at(-1)).toEqual(NOTARIZE);
+    });
+
+    it('fails when the signature is of another team', () => {
+      const result = signRelease({ team: 'OTHER' });
+      expect(result.output).toContain('failed Developer ID');
+      expect(result.status).toBe(1);
+    });
+
+    notarizes('fails with the log of Apple when it is not accepted', () => {
+      const result = signRelease({ status: 'Invalid' });
+      expect(result.output).toContain('notarization failed');
+      expect(result.output).toContain('{"status":"Invalid","id":"42"}');
+      expect(signed().at(-1)).toMatch(/^notarytool log 42 /);
       expect(result.status).toBe(1);
     });
   });
@@ -507,6 +534,18 @@ esac`;
       expect(result.status).toBe(1);
     },
   );
+
+  it('fails when a required binary was not signed', () => {
+    const archive = packArchive(['lib/qwen-aot', 'bun/bin/bun']);
+    const out = path.join(root, 'out');
+    const result = sign(
+      ['--archive', archive, '--out-dir', out, '--mode', 'adhoc'],
+      { file: 'case "$2" in */qwen-aot) echo ASCII ;; *) echo Mach-O ;; esac' },
+    );
+    expect(result.output).toContain('Incomplete Mach-O signing coverage');
+    expect(result.status).toBe(1);
+    expect(existsSync(out)).toBe(false);
+  });
 
   it('still signs every binary of an archive and packs it again', () => {
     const archive = packArchive([

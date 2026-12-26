@@ -126,7 +126,8 @@ describe('qwen-aot-notices', () => {
       ...['a@1.0.0', 'b@1.0.0', 'saxes@1.0.0', 'Web Shell'],
     ]);
     expect(text).toContain('license of b\n\nnotice');
-    expect(text).toContain('Copyright (c) Louis-Dominique Dubeau');
+    expect(text).toContain('Copyright (c) Contributors');
+    expect(text).toContain('Copyright (c) Isaac Z. Schlueter');
   });
 
   it('fails for a package without a license file that is not known', () => {
