@@ -1368,6 +1368,7 @@ describe('Managed local startup supervision', () => {
       ).toEqual(explicit ? [a, b] : []);
       expect(mocks.startGateway).toHaveBeenCalledOnce();
       expect(mocks.startGateway.mock.calls[0]?.[0]).toMatchObject({
+        managedOnlyWorkspaces: explicit ? [a, b] : [],
         port: 4199,
         hostname: '127.0.0.1',
         token: 'explicit-frontdoor-token',

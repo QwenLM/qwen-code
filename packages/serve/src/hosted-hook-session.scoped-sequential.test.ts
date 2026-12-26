@@ -544,6 +544,55 @@ describe('Hosted scoped sequential hooks', () => {
     expect(legacy2Seen).toBe('from-legacy-1');
   });
 
+  it.each([
+    ['ask_user_question', 'original'],
+    ['write_file', 'replaced'],
+  ])(
+    'gives the second PermissionRequest Hook of a group for %s the %s input',
+    async (tool, seen) => {
+      const event = HookEventName.PermissionRequest;
+      catalog = {
+        ...pin,
+        hooks: ['first', 'second'].map((hookId) =>
+          baseHook({
+            hookId,
+            eventName: event,
+            sequential: true,
+            sequentialGroup: 'extA:PermissionRequest:0',
+          }),
+        ),
+      };
+      execute = async () => ({
+        success: true,
+        outcome: 'success',
+        duration: 1,
+        output: {
+          hookSpecificOutput: {
+            hookEventName: event,
+            decision: { behavior: 'allow', updatedInput: { from: 'replaced' } },
+          },
+        },
+      });
+
+      await hooks.fire(
+        event,
+        'second-input',
+        { tool_name: tool, tool_input: { from: 'original' } },
+        signal(),
+      );
+      expect(
+        requests.flatMap((request) =>
+          request.kind === 'hook-execute'
+            ? [[request.hookId, Reflect.get(request.input, 'tool_input')]]
+            : [],
+        ),
+      ).toEqual([
+        ['first', { from: 'original' }],
+        ['second', { from: seen }],
+      ]);
+    },
+  );
+
   it.each([false, true])(
     'preserves a sequential repair of malformed Shell input (loseMarker: %s)',
     async (loseMarker) => {

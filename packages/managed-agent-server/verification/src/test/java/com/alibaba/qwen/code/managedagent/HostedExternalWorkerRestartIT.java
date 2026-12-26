@@ -74,6 +74,7 @@ class HostedExternalWorkerRestartIT {
     private String node;
     private int port;
     private int workerPort;
+    private int publicationPort;
     private int boots;
     private int workerBoots;
     private int sessions;
@@ -233,6 +234,7 @@ class HostedExternalWorkerRestartIT {
         mount = temporary.resolve("mount");
         // The default port lies in the ephemeral range, where an outgoing connection can hold it.
         workerPort = reservePort();
+        publicationPort = reservePort();
         evidence = temporary.resolve("processes.jsonl");
         Files.createDirectory(temporary.resolve("decoy"));
         var ownerOnly = PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
@@ -359,7 +361,8 @@ class HostedExternalWorkerRestartIT {
 
     private void startWorker() throws IOException {
         ProcessBuilder builder = new ProcessBuilder(node, cli.toString(), "managed-runtime-worker", "--container-boot",
-                temporary.resolve("worker/boot.json").toString(), "--port", Integer.toString(workerPort))
+                temporary.resolve("worker/boot.json").toString(), "--port", Integer.toString(workerPort),
+                "--publication-port", Integer.toString(publicationPort))
                 .directory(temporary.resolve("worker").toFile())
                 .redirectError(temporary.resolve("worker-" + ++workerBoots + ".log").toFile());
         var env = builder.environment();
