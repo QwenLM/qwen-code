@@ -980,13 +980,13 @@ describe('Hosted real-process gates', () => {
   });
 
   it.each([
-    // Step ceilings today (244 + 20 + 50 + 20): Verify, the Broker fault
+    // Step ceilings today (247 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 26 minutes of setup allowance, above
+    // The MySQL job's ceiling carries 23 minutes of setup allowance, above
     // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 334, 360, 26],
+    ['hosted-harness-mysql', 337, 360, 23],
     // Thirty deterministic E2E arms at 10 each plus the
     // before-first-attempt arm at 5 plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
@@ -1373,13 +1373,18 @@ describe('Hosted real-process gates', () => {
       // (revision-race-timeout and store-transport-before-commit) add 62 s
       // (2x their measured 30.7 s incremental cost on Linux JDK 21 + MySQL
       // 8.0.46: 12.0 s past the shared minute boundary plus 18.7 s warm
-      // focused run), moving the fork to 14023 and the step to 244 minutes.
+      // focused run), moving the fork to 14023 and the step to 244 minutes;
+      // the FG11c remaining cells (parked-tool-crash in
+      // HostedAutomationFaultGatesIT and stale-lease-takeover in
+      // HostedAutomationSpringCrashIT) add 153 s (2x their measured 76.3 s
+      // slower sample on Linux JDK 21 + MySQL 8.0.46: 41.3 s plus 34.9 s),
+      // moving the fork to 14176 and the step to 247 minutes.
       // The
       // relational check above tolerates anything up to step*60, so the value
       // is pinned literally here — an unnoticed raise has no other red to land
       // on.
       if (profile === 'hosted-harness-mysql') {
-        expect(forkSeconds).toBe(14023);
+        expect(forkSeconds).toBe(14176);
       }
     },
   );
@@ -1839,13 +1844,16 @@ describe('Hosted real-process gates', () => {
   // bringing it to 13061s. The FG11b remaining cells (revision-race-timeout
   // and store-transport-before-commit) add 62s (2x their measured 30.7s
   // incremental cost on Linux JDK 21 + MySQL 8.0.46), bringing it to 13123s.
+  // The FG11c remaining cells (parked-tool-crash and stale-lease-takeover)
+  // add 153s (2x their measured 76.3s slower sample on Linux JDK 21 + MySQL
+  // 8.0.46: 41.3s plus 34.9s), bringing it to 13276s.
   // The largest ceiling (900s) plus
-  // that sum fills the 14023 s fork exactly. A larger ceiling lets failsafe
+  // that sum fills the 14176 s fork exactly. A larger ceiling lets failsafe
   // kill the fork mid-run, and the classes left unrun never report, failing
   // the gate undiagnosably (#13780). Keep the existing margin until CI
   // measures the two remaining Hosted cleanup cases and the move of the burst
   // test to the ordinary MySQL job.
-  const hostedForkHealthySeconds = 13123;
+  const hostedForkHealthySeconds = 13276;
   const hostedForkSeconds = () =>
     Number(
       read('packages/managed-agent-server/verification/pom.xml')
@@ -1900,7 +1908,7 @@ describe('Hosted real-process gates', () => {
   ];
 
   it('budgets every Hosted*IT class the shared fork runs', () => {
-    expect(hostedForkHealthySeconds).toBe(13123);
+    expect(hostedForkHealthySeconds).toBe(13276);
     // A new class adds its runtime to hostedForkHealthySeconds in the same
     // diff; pinning the list puts that on a red here, not on a fork kill
     // on main (#14148).

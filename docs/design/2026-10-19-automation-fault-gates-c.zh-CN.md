@@ -17,13 +17,16 @@ reconcile 格已经在真实栈上由 FG11a 的 `reconcile-reply`（#14534）钉
 模型 Turn。`turn.settled` 之后崩溃的 run 必须按 journal 结算为 `completed`，而
 不是 `failed`/`outcome_unknown`。
 
-三个用例同一次启动，位于 `fg11cHarnessCrashesNeverRunTwiceOnMySql`：
+前三个用例在 `fg11cHarnessCrashesNeverRunTwiceOnMySql` 中共享一次启动，第四个
+持久化 Runtime 用例（由 #15750 承接）位于
+`fg11cParkedToolHarnessKillNeverReplaysOnMySql`：
 
-| 用例            | 注入                                                                                               | 期望                                                                                                                                                                     |
-| --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `claim-crash`   | 在 revision 1（claim）与 revision 2（dispatch）之间 SIGKILL；revision 2 被 Harness 停在 store 之前 | scanner 重新驱动同一个 claim；replay 在重新加载的 Session 上补完 revision 2。一条 run 链（`:1`、`:2`、`:3`）、一个被接受的 input、一次模型 Turn，occurrence 记为 `fired` |
-| `turn-crash`    | 在 wake turn 的模型调用在飞时 SIGKILL；随后同一个每分钟定义的下一个 slot 到期                      | 后续 slot 的 reconcile 加载 Session；aftermath 把 run 恰好结算一次为 `failed`/`outcome_unknown`。一条 settle revision、一个被接受的 input、一次模型 Turn；turn 绝不重跑  |
-| `settled-crash` | 在 `turn.settled` 之后、revision 3 到达 store 之前 SIGKILL                                         | 重新加载时 open 路径的 `reconcileRuns` 按 journal 的 `turn.settled` 把 run 结算为 `completed`，恰好一次。一条 settle revision、一个被接受的 input、一次模型 Turn         |
+| 用例                | 注入                                                                                               | 期望                                                                                                                                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claim-crash`       | 在 revision 1（claim）与 revision 2（dispatch）之间 SIGKILL；revision 2 被 Harness 停在 store 之前 | scanner 重新驱动同一个 claim；replay 在重新加载的 Session 上补完 revision 2。一条 run 链（`:1`、`:2`、`:3`）、一个被接受的 input、一次模型 Turn，occurrence 记为 `fired`                                                                                |
+| `turn-crash`        | 在 wake turn 的模型调用在飞时 SIGKILL；随后同一个每分钟定义的下一个 slot 到期                      | 后续 slot 的 reconcile 加载 Session；aftermath 把 run 恰好结算一次为 `failed`/`outcome_unknown`。一条 settle revision、一个被接受的 input、一次模型 Turn；turn 绝不重跑                                                                                 |
+| `settled-crash`     | 在 `turn.settled` 之后、revision 3 到达 store 之前 SIGKILL                                         | 重新加载时 open 路径的 `reconcileRuns` 按 journal 的 `turn.settled` 把 run 结算为 `completed`，恰好一次。一条 settle revision、一个被接受的 input、一次模型 Turn                                                                                        |
+| `parked-tool-crash` | wake turn 的 Runtime `run_shell_command` 工具调用在持久化本地 Broker 内挂起时 SIGKILL Harness      | 后续 slot 的 reconcile 加载 Session；`settleCrashedWakeTurnAftermath` 把 run 恰好结算一次为 `failed`/`outcome_unknown`，终止挂起的 Runtime shell 进程（`ma_tool_execution` 终态且 `is_cancel_requested = 1`），并消费 input 且不重放工具调用或模型 Turn |
 
 每个用例结束时，租户下不存在 `unknown` occurrence。
 
@@ -85,11 +88,12 @@ Harness generation changed` WARN；下一个到期 slot 会重新驱动修复，
 
 每个见证都已单独对各自的用例运行，并逐字节恢复；下表记录预期变红处。
 
-| 见证 | 变异                                                       | 预期变红处                                                                          |
-| ---- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| c1   | `intent` run 的 replay 直接答复已提交的 run，不再 dispatch | `claim-crash`：revision 停在 `:1`，run 永不完成                                     |
-| c2   | `wakeHasPriorAttempt` 恒答复 false                         | `turn-crash`：pump 重跑 turn 而不是结算它，run 不是 `failed`，并出现第二次模型 Turn |
-| c3   | `HostedAutomationSession.reconcileRuns()` 直接返回空       | `settled-crash`：revision 3 永不提交，run 停在 `running`                            |
+| 见证 | 变异                                                                                | 预期变红处                                                                                                                               |
+| ---- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| c1   | `intent` run 的 replay 直接答复已提交的 run，不再 dispatch                          | `claim-crash`：revision 停在 `:1`，run 永不完成                                                                                          |
+| c2   | `wakeHasPriorAttempt` 恒答复 false                                                  | `turn-crash`：pump 重跑 turn 而不是结算它，run 不是 `failed`，并出现第二次模型 Turn                                                      |
+| c3   | `HostedAutomationSession.reconcileRuns()` 直接返回空                                | `settled-crash`：revision 3 永不提交，run 停在 `running`                                                                                 |
+| c4   | `settleCrashedWakeTurnAftermath` 跳过 `runtimeItems` 的 `in_progress` 停止/取消分支 | `parked-tool-crash`：挂起的 Runtime shell 进程在 aftermath 等待后仍存活（`parked Runtime shell process <pid> was stopped by aftermath`） |
 
 **c3 只能打在方法上，不能只打某一个调用点。** 这次变异只跳过了 lifecycle
 处理器里的调用（`POST /session/:id/lifecycle`，
@@ -110,6 +114,14 @@ reconcile 了 run。`reconcile_run` 路由本身没有独立的 `reconcileRuns()
 叠加到 `main` 的健康总和：6285 秒 → 6835 秒；Hosted
 fork 从 6885 秒升到 7435 秒（方法本身 600 秒上限）。Verify 步骤从 125 分钟升到
 134 分钟，job 上限从 218 分钟升到 227 分钟。
+
+#15750 承接的 `parked-tool-crash` 用例
+（`fg11cParkedToolHarnessKillNeverReplaysOnMySql`）在 Linux JDK 21 +
+MySQL 8.0.46 上测得 38.96 秒与 41.31 秒；与第 2 片的 `stale-lease-takeover`
+用例（34.21 秒与 34.94 秒）合计，两格剩余 FG11c 门禁新增 153 秒（较慢合并样本
+76.25 秒的 2×），将 `hostedForkHealthySeconds` 由 13123 秒调至 13276 秒，Hosted
+fork 由 14023 秒调至 14176 秒，Verify 步骤上限由 244 分钟调至 247 分钟（job 上限
+保持 360 分钟，setup 余量 23 分钟）。
 
 ## 验收
 
