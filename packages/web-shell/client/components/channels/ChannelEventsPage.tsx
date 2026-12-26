@@ -84,6 +84,8 @@ export const KNOWN_OUTCOMES = new Set([
   'posting',
   'failed',
   'failed_ambiguous',
+  'repo_failed',
+  'cursor_aged_out',
   'ok',
   'degraded',
   'running',
@@ -105,7 +107,69 @@ const RECOVERY_REASONS = new Set([
 ]);
 
 const SENDER_DENIED_REASONS = new Set(['sender_denied', 'group_sender_denied']);
+const FILTERED_RETIREMENT_REASONS = new Set([
+  'preflight_rejected',
+  'ci_notice_pairing_rejected',
+]);
 const COPY_FEEDBACK_MS = 1500;
+const RESULTS = ['all', 'failed', 'filtered', 'pending', 'success'] as const;
+
+function isRecoveredPoll(outcome: string, reason?: string): boolean {
+  return outcome === 'degraded' && RECOVERY_REASONS.has(reason ?? '');
+}
+
+export function eventResult(outcome: string, reason?: string) {
+  if (isRecoveredPoll(outcome, reason)) return 'success';
+  switch (outcome) {
+    case 'failed':
+    case 'failed_ambiguous':
+    case 'repo_failed':
+    case 'cursor_aged_out':
+    case 'degraded':
+      return 'failed';
+    case 'retired':
+      if (reason === 'dead_letter') return 'failed';
+      return FILTERED_RETIREMENT_REASONS.has(reason ?? '')
+        ? 'filtered'
+        : undefined;
+    case 'skipped':
+      return reason === 'github_api_error' ? 'failed' : 'filtered';
+    case 'suppressed':
+      return 'filtered';
+    case 'posting':
+    case 'running':
+    case 'reply_pending':
+      return 'pending';
+    case 'accepted':
+    case 'posted':
+    case 'delivered':
+    case 'ok':
+      return 'success';
+    default:
+      return undefined;
+  }
+}
+
+const HINTS = new Map([
+  ['sender_denied', 'sender'],
+  ['group_sender_denied', 'sender'],
+  ['document_sender_denied', 'sender'],
+  ['todo_sender_denied', 'sender'],
+  ['group_not_allowlisted', 'group'],
+  ['sender_pairing_required', 'pairing'],
+  ['group_pairing_required', 'pairing'],
+  ['document_sender_pairing_required', 'pairing'],
+  ['todo_sender_pairing_required', 'pairing'],
+  ['mention_required', 'mention'],
+  ['group_mention_required', 'mention'],
+  ['message_route', 'route'],
+  ['github_api_error', 'github'],
+  ['watch_budget_low', 'budget'],
+]);
+
+export function eventHint(outcome: string, reason?: string) {
+  return outcome === 'failed_ambiguous' ? 'ambiguous' : HINTS.get(reason ?? '');
+}
 
 export function ChannelEventsPage({
   onClose,
@@ -154,6 +218,7 @@ export function ChannelEventsPage({
     () => initialChannel || ALL_CHANNELS,
   );
   const [type, setType] = useState<EventTypeFilter>('all');
+  const [result, setResult] = useState('all');
   const [copyState, setCopyState] = useState<{
     key: string;
     status: 'copied' | 'failed';
@@ -175,7 +240,7 @@ export function ChannelEventsPage({
     copyTokenRef.current += 1;
     window.clearTimeout(copyTimerRef.current);
     setCopyState(null);
-  }, [workspaceCwd, channel, type]);
+  }, [workspaceCwd, channel, type, result]);
 
   const handleCopyActor = useCallback(async (key: string, actor: string) => {
     const token = ++copyTokenRef.current;
@@ -225,6 +290,16 @@ export function ChannelEventsPage({
   });
 
   const events = useMemo(() => data?.events ?? [], [data?.events]);
+  const visibleEvents =
+    result === 'all'
+      ? events
+      : events.filter(
+          (event) => eventResult(event.outcome, event.reason) === result,
+        );
+  const emptyJournal = events.length === 0 && !data?.truncated;
+  const truncatedEmptyWindow = events.length === 0 && data?.truncated === true;
+  const noMatches =
+    data !== undefined && events.length > 0 && visibleEvents.length === 0;
   const channelOptions = useMemo(() => {
     const names = new Set(Object.keys(channels));
     for (const event of events) names.add(event.channel);
@@ -243,7 +318,7 @@ export function ChannelEventsPage({
   );
 
   const outcomeLabel = (outcome: string, reason?: string) =>
-    RECOVERY_REASONS.has(reason ?? '')
+    isRecoveredPoll(outcome, reason)
       ? t('channelEvents.outcome.recovered')
       : KNOWN_OUTCOMES.has(outcome)
         ? t(`channelEvents.outcome.${outcome}`)
@@ -334,6 +409,21 @@ export function ChannelEventsPage({
                     ))}
                   </SelectContent>
                 </Select>
+                <Select value={result} onValueChange={setResult}>
+                  <SelectTrigger
+                    className={styles.channelSelect}
+                    aria-label={t('channelEvents.filterResult')}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {RESULTS.map((value) => (
+                      <SelectItem key={value} value={value}>
+                        {t(`channelEvents.result.${value}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
                 <div
                   className={styles.typeFilters}
                   role="group"
@@ -387,7 +477,7 @@ export function ChannelEventsPage({
               </div>
             ) : null}
 
-            {!loading && !error && events.length === 0 ? (
+            {!loading && !error && emptyJournal ? (
               <Empty>
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
@@ -401,19 +491,29 @@ export function ChannelEventsPage({
               </Empty>
             ) : null}
 
-            {data?.truncated ? (
-              <p className={styles.truncated}>{t('channelEvents.truncated')}</p>
+            {data ? (
+              <p className={styles.truncated}>
+                {t('channelEvents.window')}{' '}
+                {data.truncated && <span>{t('channelEvents.truncated')}</span>}
+              </p>
+            ) : null}
+            {truncatedEmptyWindow ? (
+              <p role="status">{t('channelEvents.truncatedEmpty')}</p>
+            ) : null}
+            {noMatches ? (
+              <p role="status">{t('channelEvents.noMatch')}</p>
             ) : null}
 
-            {events.length > 0 ? (
+            {visibleEvents.length > 0 ? (
               <ul
                 className={styles.eventList}
                 data-testid="channel-events-list"
               >
-                {events
+                {visibleEvents
                   .slice()
                   .reverse()
                   .map((event, index) => {
+                    const hint = eventHint(event.outcome, event.reason);
                     const at = new Date(event.at);
                     // Same derivation the URL uses: the shared inbound path
                     // journals without `number`, only `thread: 'pr:42'`.
@@ -486,9 +586,9 @@ export function ChannelEventsPage({
                             >
                               {target ?? ''}
                             </a>
-                          ) : (
-                            (target ?? '')
-                          )}
+                          ) : target ? (
+                            <span className={styles.targetText}>{target}</span>
+                          ) : null}
                           {event.actor ? (
                             <span className={styles.actor}>@{event.actor}</span>
                           ) : null}
@@ -632,6 +732,11 @@ export function ChannelEventsPage({
                             >
                               {deniedActor}
                             </code>
+                          </span>
+                        ) : null}
+                        {hint ? (
+                          <span className={styles.hint}>
+                            {t(`channelEvents.hint.${hint}`)}
                           </span>
                         ) : null}
                         {event.error ? (
