@@ -630,6 +630,16 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   }
 
   private canSafelyReplay(): boolean {
+    // App invocations never replay. Today the replay chain is only entered
+    // from the non-App catch, so this branch restates caller structure —
+    // encoding it here makes the repair-only contract hold even if a future
+    // caller routes an App invocation into this method, instead of relying
+    // on the caller graph to keep them apart (issue #18667). Repair itself
+    // is unaffected: callers treat `false` as "repair, then rethrow", so
+    // the connection still gets re-initialized before the error surfaces.
+    if (this.onAppResult) {
+      return false;
+    }
     if (
       // It authorized one attempt; a repaired connection does not renew that.
       this.cliConfig?.getToolInvocationGuard?.() ||
