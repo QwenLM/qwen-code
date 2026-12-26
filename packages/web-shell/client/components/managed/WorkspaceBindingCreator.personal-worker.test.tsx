@@ -623,6 +623,12 @@ describe('WorkspaceBindingCreator personal worker directory browser', () => {
       document.querySelector('[data-testid="remote-directory-probe-result"]')
         ?.textContent,
     ).toContain('/Users/alice/Work/legacy-app');
+
+    await setInputValue('managed-personal-worker-path', 'a'.repeat(1025));
+    const submitButton = [...document.querySelectorAll('button')].find(
+      (item) => item.textContent?.trim() === 'Create workspace',
+    );
+    expect(submitButton?.disabled).toBe(true);
   });
 
   it('does not overwrite a manually edited path when an earlier listing resolves, surfaces 404 personal_worker_not_found, and clears truncated on error', async () => {

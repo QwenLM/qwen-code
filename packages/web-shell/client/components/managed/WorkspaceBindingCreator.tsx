@@ -1363,12 +1363,17 @@ export function WorkspaceBindingCreator({
       if (!attempt) {
         const node = selectedPersonalWorkerNode;
         const cleanPath = personalWorkerPath;
+        if (cleanPath.length > 1024) {
+          setWorkspaceError(
+            computeCopy.workspaceProbeBlocked('path_exceeds_1024_characters'),
+          );
+          return;
+        }
         if (
           !node ||
           !node.online ||
           node.status !== 'ACTIVE' ||
-          !cleanPath.trim() ||
-          cleanPath.length > 1024
+          !cleanPath.trim()
         )
           return;
         usedDefaultName = !workspaceName.trim();
@@ -2962,6 +2967,7 @@ export function WorkspaceBindingCreator({
                       ? !selectedPersonalWorkerNode?.online ||
                         selectedPersonalWorkerNode.status !== 'ACTIVE' ||
                         !personalWorkerPath.trim() ||
+                        personalWorkerPath.length > 1024 ||
                         (workspaceName.trim().length > 0 &&
                           !validWorkspaceName(workspaceName.trim()))
                       : !canCreateWorkspace ||
