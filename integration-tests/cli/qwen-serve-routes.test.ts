@@ -539,6 +539,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_prs',
       'workspace_github_prs_refresh',
       'workspace_github_pr_files',
+      'workspace_github_pr_discussion_summary',
       'workspace_github_pr_resolve',
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',

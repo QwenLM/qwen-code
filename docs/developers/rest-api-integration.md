@@ -264,11 +264,12 @@ in the internal [session lifecycle notes](./daemon/08-session-lifecycle.md#conte
 
 ### Read-only workspace context
 
-| Route                                                                                                                                                  | Purpose                                                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| [`GET /file`](./qwen-serve-protocol.md#get-file) · [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                         | Read a file, or a byte range                                                                                                        |
-| [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob) | Path metadata, directory listing, glob                                                                                              |
-| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                  | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
+| Route                                                                                                                                                   | Purpose                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| [`GET /file`](./qwen-serve-protocol.md#get-file) · [`GET /file/bytes`](./qwen-serve-protocol.md#get-filebytes)                                          | Read a file, or a byte range                                                                                                        |
+| [`GET /stat`](./qwen-serve-protocol.md#get-stat) · [`GET /list`](./qwen-serve-protocol.md#get-list) · [`GET /glob`](./qwen-serve-protocol.md#get-glob)  | Path metadata, directory listing, glob                                                                                              |
+| [`GET /workspace/tools`](./qwen-serve-protocol.md#get-workspacetools)                                                                                   | Tools reported by the live ACP child; without one, the response has `acpChannelLive: false`, `tools: []`, and a `not_started` error |
+| [`GET /workspaces/:workspace/github/prs/:number/discussion-summary`](./qwen-serve-protocol.md#get-workspacesworkspacegithubprsnumberdiscussion-summary) | On-demand read-only PR verification report summary, unresolved review threads, and recent comments via the host `gh` CLI            |
 
 ## Minimal flow
 

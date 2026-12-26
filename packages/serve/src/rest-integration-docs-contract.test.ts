@@ -81,6 +81,7 @@ const GUIDE_OPERATIONS: readonly string[] = [
   'GET /stat',
   'GET /list',
   'GET /glob',
+  'GET /workspaces/:workspace/github/prs/:number/discussion-summary',
 ];
 
 const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
@@ -112,6 +113,8 @@ const SDK_METHOD_BY_OPERATION: Readonly<Record<string, string>> = {
   'GET /stat': 'DaemonClient.fileStat',
   'GET /list': 'DaemonClient.dirList',
   'GET /glob': 'DaemonClient.glob',
+  'GET /workspaces/:workspace/github/prs/:number/discussion-summary':
+    'WorkspaceDaemonClient.getGitHubPullRequestDiscussionSummary',
 };
 
 const HTTP_METHODS = ['get', 'post', 'patch', 'put', 'delete'] as const;
@@ -438,7 +441,10 @@ describe('REST integration documentation contract', () => {
     const schemes = new Set(
       Object.keys(openApi.components?.securitySchemes ?? {}),
     );
-    const methods = sdkMethods();
+    const methodsByClient = {
+      DaemonClient: sdkMethods(DaemonClient.prototype),
+      WorkspaceDaemonClient: sdkMethods(WorkspaceDaemonClient.prototype),
+    };
     const operationIds: string[] = [];
     for (const [name, operation] of openApiOperations(openApi)) {
       const operationId = operation.operationId;
@@ -456,9 +462,16 @@ describe('REST integration documentation contract', () => {
       expect(operation['x-qwen-sdk-method']).toBe(
         SDK_METHOD_BY_OPERATION[name],
       );
+      const sdkMethod = operation['x-qwen-sdk-method'] ?? '';
+      const dotIdx = sdkMethod.indexOf('.');
+      const clientName = dotIdx > 0 ? sdkMethod.slice(0, dotIdx) : '';
+      const methodName = dotIdx > 0 ? sdkMethod.slice(dotIdx + 1) : '';
       expect(
-        methods.has(
-          (operation['x-qwen-sdk-method'] ?? '').replace(/^DaemonClient\./, ''),
+        clientName === 'DaemonClient' || clientName === 'WorkspaceDaemonClient',
+      ).toBe(true);
+      expect(
+        methodsByClient[clientName as keyof typeof methodsByClient].has(
+          methodName,
         ),
       ).toBe(true);
       const ownHeadings = protocol.filter((heading) =>

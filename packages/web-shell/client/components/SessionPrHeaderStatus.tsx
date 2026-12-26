@@ -700,3 +700,44 @@ const SessionPrHeaderStatusView = memo(function SessionPrHeaderStatusView({
     </>
   );
 });
+
+export function renderSessionPrHeaderStatus(
+  session: DaemonSessionSummary | null | undefined,
+  label: string,
+  compact: boolean,
+  onOpen: () => void,
+  actionClassName?: string,
+  extras?: {
+    hidePrSummary?: boolean;
+    standalone?: boolean;
+    readOnly?: boolean;
+    capabilityFeatures?: readonly string[];
+    prActions?: SessionPrActionHandlers;
+    prDetails?: SessionDetailsContentProps['details'];
+    onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
+    onSendSyncFollowUp?: (
+      targetSessionId: string,
+      prompt: string,
+    ) => Promise<void>;
+  },
+) {
+  if (!session) return undefined;
+  return (
+    <SessionPrHeaderStatus
+      key={session.sessionId}
+      session={session}
+      label={label}
+      compact={compact}
+      actionClassName={actionClassName}
+      standalone={extras?.standalone}
+      readOnly={extras?.readOnly}
+      capabilityFeatures={extras?.capabilityFeatures}
+      prActions={extras?.prActions}
+      onOpen={onOpen}
+      onRefreshPr={extras?.onRefreshPr}
+      prDetails={extras?.prDetails}
+      hidePrSummary={extras?.hidePrSummary}
+      onSendSyncFollowUp={extras?.onSendSyncFollowUp}
+    />
+  );
+}

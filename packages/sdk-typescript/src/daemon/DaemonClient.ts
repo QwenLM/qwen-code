@@ -67,6 +67,11 @@ import {
   type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
+  fetchWorkspaceGitHubPullRequestDiscussionSummary,
+  type DaemonGitHubPullRequestDiscussionOptions,
+  type DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
+import {
   buildSessionArtifactsPath,
   type DaemonSessionArtifactListFilter,
 } from './session-artifacts.js';
@@ -10326,6 +10331,18 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       );
     this.prViewedNodeIds.recordFilesRead(number, cwd, sessionId, repo, files);
     return files;
+  }
+
+  getGitHubPullRequestDiscussionSummary(
+    number: number,
+    options?: DaemonGitHubPullRequestDiscussionOptions,
+  ): Promise<DaemonGitHubPullRequestDiscussionResult> {
+    return fetchWorkspaceGitHubPullRequestDiscussionSummary(
+      this.client,
+      this.workspaceSelector,
+      number,
+      options,
+    );
   }
 
   async workspaceGitHubSetPullRequestFileViewed(

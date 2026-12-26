@@ -475,6 +475,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_FILES',
   },
+  workspace_github_pr_discussion_summary: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion summary route',
+  ),
   workspace_github_pr_resolve: {
     standing: 'managed',
     evidence: 'surface:WORKSPACE_GITHUB_PR_RESOLVE',
