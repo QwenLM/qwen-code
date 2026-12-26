@@ -448,6 +448,16 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`
       : 'الملف غير موجود في مساحة العمل',
+  'turnOutputs.sourceChanged': 'تم تعديل الملف المصدر بعد النشر',
+  'turnOutputs.sourceMissing': 'الملف المصدر غير موجود',
+  'turnOutputs.sourceUnavailable': 'الملف المصدر غير متاح',
+  'turnOutputs.downloadCurrentSource': 'تنزيل المصدر الحالي',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `تنزيل ${v?.name ?? ''} (تم تعديل الملف المصدر بعد النشر)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `لم يتم العثور على الملف المصدر في مساحة العمل: ${v.path}`
+      : 'لم يتم العثور على الملف المصدر في مساحة العمل',
   'retry.hint': 'اضغط Ctrl+Y أو انقر لإعادة المحاولة',
   'system.taskNotification': 'إشعار مهمة',
   'background.result': 'نتيجة الخلفية',
@@ -457,6 +467,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',
+  'background.pendingCompact': 'قيد الانتظار',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} جولات أمر صدفة في الخلفية`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} جولات مراقبة`,
@@ -618,6 +629,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'mcp.startingNote':
     'ملاحظة: قد يستغرق البدء الأول وقتاً أطول. سيتم تحديث توفر الأدوات تلقائياً.',
   'mcp.source': 'المصدر',
+  'mcp.source.bundled': 'مدمج',
   'mcp.source.extension': 'الإضافة',
   'mcp.source.project': 'MCP المشروع (.mcp.json)',
   'mcp.source.workspace': 'إعدادات مساحة العمل',
@@ -629,6 +641,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'mcp.status.needsApproval': 'يتطلب موافقة',
   'mcp.status.rejected': 'مرفوض',
   'mcp.status.connected': 'متصل',
+  'mcp.status.standby': 'في وضع الاستعداد',
   'mcp.status.disconnectedTitle': 'غير متصل',
   'mcp.status.disabled': 'معطّل',
   'mcp.status.starting': 'جارٍ البدء... (قد يستغرق البدء الأول وقتاً أطول)',
@@ -908,6 +921,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'tasks.alreadyStopped': 'المهمة متوقفة بالفعل',
   'tasks.moreAbove': (v) => `^ ${v?.count ?? 0} أخرى بالأعلى`,
   'tasks.moreBelow': (v) => `v ${v?.count ?? 0} أخرى بالأسفل`,
+  'tasks.starting': 'جارٍ البدء',
   'tasks.running': 'قيد التشغيل',
   'tasks.pausing': 'جارٍ الإيقاف المؤقت',
   'tasks.completed': 'مكتمل',

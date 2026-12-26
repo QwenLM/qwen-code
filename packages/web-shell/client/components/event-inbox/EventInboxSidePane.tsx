@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useId, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangleIcon,
@@ -22,7 +22,6 @@ import {
 import {
   DaemonSessionProvider,
   useConnection,
-  useSession,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
@@ -30,22 +29,25 @@ import { AssistantTurnSettlementObserver } from '../../assistant-turn-settlement
 import { WebShellCustomizationProvider } from '../../customization';
 import { useI18n } from '../../i18n';
 import { McpAppVisibilityContext } from '../../mcpAppHostContext';
-import {
-  WEB_SHELL_HISTORY_PAGE_SIZE,
-  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
-} from '../../constants/sessions';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { SessionPrBadge } from '../SessionPrBadge';
 import { EventInboxPrActions, type InboxPrProps } from './EventInboxPrActions';
 import { openSessionContext } from '../overview/overview-model';
 import { Badge } from '../ui/badge';
 import { InboxDeleteMenu } from './InboxBatch';
 import { Button } from '../ui/button';
 import {
+  SidePaneArchivedReporter,
+  SidePaneLiveReporter,
+} from '../side-session/SidePaneSessionReporters';
+import {
   canEmbedCardInSidePane,
-  type InboxQueueNavigation,
-} from './event-inbox-model';
+  resolveSidePaneHistoryPageSize,
+  SIDE_PANE_EMBEDDED_SESSION_DEFAULTS,
+} from '../side-session/side-pane-shared';
+import { type InboxQueueNavigation } from './event-inbox-model';
 import {
   formatEventDetailChip,
   formatEventHeadline,
@@ -72,47 +74,6 @@ export interface SidePaneLiveSessionReport {
   isStandalone: boolean;
 }
 
-function SidePaneLiveReporter({
-  sessionId,
-  workspaceCwd,
-  isStandalone,
-  onReport,
-}: {
-  sessionId: string;
-  workspaceCwd?: string;
-  isStandalone: boolean;
-  onReport: (report: SidePaneLiveSessionReport | null) => void;
-}) {
-  const { connection } = useSession();
-  const live =
-    connection.status === 'connected' && connection.sessionId === sessionId;
-  useEffect(() => {
-    if (!live) return;
-    onReport({ sessionId, workspaceCwd, isStandalone });
-    return () => onReport(null);
-  }, [isStandalone, live, onReport, sessionId, workspaceCwd]);
-  return null;
-}
-
-function TerminalArchivedReporter({
-  sessionId,
-  onArchived,
-}: {
-  sessionId: string;
-  onArchived: (sessionId: string) => void;
-}) {
-  const { connection } = useSession();
-  const archived =
-    connection.sessionArchived === true &&
-    connection.status === 'disconnected' &&
-    connection.sessionId === undefined;
-  useEffect(() => {
-    if (!archived) return;
-    onArchived(sessionId);
-  }, [archived, onArchived, sessionId]);
-  return null;
-}
-
 export interface EventInboxSidePaneProps extends InboxPrProps {
   relations: InboxRelations;
   item: EventInboxItem;
@@ -123,6 +84,7 @@ export interface EventInboxSidePaneProps extends InboxPrProps {
   actionCapabilities?: EventInboxSessionActionCapabilities;
   actionBusy: boolean;
   actionError: string | null;
+  banner?: ReactNode;
   sideSessionHost?: EventInboxSideSessionHost;
   onSelectEventId: (eventId: string) => void;
   onDoneAndNext: (item: EventInboxItem) => void;
@@ -154,6 +116,7 @@ export function EventInboxSidePane({
   actionCapabilities,
   actionBusy,
   actionError,
+  banner,
   sideSessionHost,
   onSelectEventId,
   onDoneAndNext,
@@ -182,6 +145,30 @@ export function EventInboxSidePane({
   const embedCheck = card ? canEmbedCardInSidePane(card) : undefined;
   const headline = formatEventHeadline(item, t);
   const detailChip = formatEventDetailChip(item, t);
+  const cardSessionId = card?.sessionId;
+  const reportWorkspaceCwd =
+    card && !isStandalone ? card.workspaceCwd : undefined;
+  const handleLiveReport = useCallback(
+    (_reportKey: string, live: boolean) => {
+      if (!cardSessionId) return;
+      onLiveSessionChange(
+        live
+          ? {
+              sessionId: cardSessionId,
+              workspaceCwd: reportWorkspaceCwd,
+              isStandalone,
+            }
+          : null,
+      );
+    },
+    [cardSessionId, isStandalone, onLiveSessionChange, reportWorkspaceCwd],
+  );
+  const handleArchivedReport = useCallback(
+    (_reportKey: string, archived: boolean) => {
+      if (archived && cardSessionId) onTerminalArchived(cardSessionId);
+    },
+    [cardSessionId, onTerminalArchived],
+  );
 
   const wsLabel =
     card && !isStandalone && card.workspaceCwd
@@ -354,24 +341,21 @@ export function EventInboxSidePane({
           workspaceCwd={providerWorkspaceCwd}
           sessionContext={sessionContext}
           clientId={`event-inbox:${instanceId}:${card.sessionId}`}
-          historyPageSize={
-            sideSessionHost?.historyPageSize ?? WEB_SHELL_HISTORY_PAGE_SIZE
-          }
-          subagentTranscriptMode="summary"
-          maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
-          suppressOwnUserEcho
-          autoConnect
+          historyPageSize={resolveSidePaneHistoryPageSize(
+            sideSessionHost?.historyPageSize,
+          )}
+          {...SIDE_PANE_EMBEDDED_SESSION_DEFAULTS}
           restartEventStreamOnPrompt={sideSessionHost?.restartSseOnPrompt}
         >
           <SidePaneLiveReporter
+            reportKey={providerKey}
             sessionId={card.sessionId}
-            workspaceCwd={isStandalone ? undefined : card.workspaceCwd}
-            isStandalone={isStandalone}
-            onReport={onLiveSessionChange}
+            onReport={handleLiveReport}
           />
-          <TerminalArchivedReporter
+          <SidePaneArchivedReporter
+            reportKey={providerKey}
             sessionId={card.sessionId}
-            onArchived={onTerminalArchived}
+            onReport={handleArchivedReport}
           />
           {sideSessionHost?.onAssistantTurnSettled ? (
             <AssistantTurnSettlementObserver
@@ -483,7 +467,9 @@ export function EventInboxSidePane({
       data-session-id={card?.sessionId}
       data-event-id={item.id}
     >
-      <header className={styles.header}>
+      <header
+        className={`${styles.header} ${narrow ? styles.headerNarrow : ''}`}
+      >
         <div className={styles.headerTop}>
           {narrow ? (
             <Button
@@ -525,7 +511,17 @@ export function EventInboxSidePane({
                   </span>
                 ) : null}
                 {card.prs?.length ? (
-                  <span className="contents" ref={setPrSlot} />
+                  <>
+                    <SessionPrBadge
+                      prs={card.prs}
+                      sessionId={card.sessionId}
+                      workspaceCwd={
+                        isStandalone ? undefined : card.workspaceCwd
+                      }
+                      compact
+                    />
+                    <span className="contents" ref={setPrSlot} />
+                  </>
                 ) : null}
                 <InboxPrCounts card={card} relations={relations} />
               </div>
@@ -615,7 +611,10 @@ export function EventInboxSidePane({
           className={`${styles.contextBar} ${contextToneClass}`}
           data-testid="event-inbox-side-context"
         >
-          <div className={styles.contextLeft}>
+          <div
+            className={styles.contextLeft}
+            data-testid="event-inbox-side-summary"
+          >
             <Badge
               variant={
                 isResolved
@@ -633,7 +632,10 @@ export function EventInboxSidePane({
                   )
                 : t(`eventInbox.severity.${item.severity}`)}
             </Badge>
-            <span className={styles.contextHeadline}>
+            <span
+              className={styles.contextHeadline}
+              data-testid="event-inbox-side-summary-headline"
+            >
               {isResolved ? t('eventInbox.side.eventResolvedBanner') : headline}
             </span>
             {detailChip && !isResolved ? (
@@ -641,7 +643,7 @@ export function EventInboxSidePane({
             ) : null}
           </div>
 
-          <div className={styles.contextOps}>
+          <div className={styles.contextOps} data-testid="event-inbox-side-ops">
             {item.ackable && !isResolved ? (
               <Button
                 type="button"
@@ -714,7 +716,10 @@ export function EventInboxSidePane({
         ) : null}
       </header>
 
-      <div className={styles.body}>{renderEmbeddedBody()}</div>
+      {banner}
+      <div className={`${styles.body} ${narrow ? styles.bodyNarrow : ''}`}>
+        {renderEmbeddedBody()}
+      </div>
     </section>
   );
 }

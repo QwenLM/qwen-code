@@ -139,7 +139,7 @@ test('runs the canonical Goal and active-turn queue interaction chain @smoke', a
   await capture(page, testInfo, '03-goal-cleared.png');
 });
 
-test('keeps local queue actions inline on a narrow screen @smoke', async ({
+test('keeps local queue actions inline on a narrow screen', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 800 });
@@ -150,9 +150,14 @@ test('keeps local queue actions inline on a narrow screen @smoke', async ({
   });
   const daemon = await installScenario(page, scenario, testInfo);
   await gotoSession(page, scenario, daemon);
+  // Start a browser-owned active turn so DaemonSessionProvider does not arm
+  // its 3 s passive-observer idle timer and flush the local queue mid-test.
+  await submitComposer(page, 'Start turn');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
   await daemon.sendEvent(
     assistantTextEvent('Running', { id: 2, sessionId: scenario.sessionId }),
   );
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
   await submitComposer(page, 'A long queued follow-up '.repeat(8));
 
   const buttons = page.locator('[data-web-shell-queued-prompts] button');

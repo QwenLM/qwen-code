@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
@@ -11,7 +12,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const width of [1360, 390]) {
-  test(`Event Inbox PR targets the event binding and embedded session at ${width}px @smoke`, async ({
+  test(`Event Inbox PR targets the event binding and embedded session at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -85,7 +86,12 @@ for (const width of [1360, 390]) {
     await expect(trigger).toHaveAccessibleName(/42/);
     const fix = side.getByTestId('event-inbox-pr-fix');
     await expect(fix).toBeVisible();
-    await trigger.click();
+    // Narrow layouts route a tap to the action sheet; desktop hovers open details.
+    if (width <= 520) {
+      await trigger.click();
+    } else {
+      await openPrDetailsByHover(page, trigger);
+    }
     const refresh = page.locator(
       `[data-web-shell-session-pr-refresh="${pr.url}"]`,
     );
@@ -94,15 +100,14 @@ for (const width of [1360, 390]) {
       'data-autofix-pr-state',
       'start',
     );
-    await page
-      .locator(`[data-web-shell-session-pr-actions-trigger="${pr.url}"]`)
-      .click();
-    for (const action of ['update-branch', 'dismiss-review', 'merge']) {
+    await expect(
+      page.locator(`[data-web-shell-session-pr-actions-trigger="${pr.url}"]`),
+    ).toHaveCount(0);
+    for (const action of ['merge', 'update-branch', 'dismiss-review']) {
       await expect(
-        page.locator(`[data-web-shell-pr-menu-${action}="42"]`),
+        page.locator(`[data-web-shell-session-pr-${action}="${pr.url}"]`),
       ).toBeVisible();
     }
-    await page.keyboard.press('Escape');
     expect(refreshes).toEqual([]);
     await refresh.click();
     await expect

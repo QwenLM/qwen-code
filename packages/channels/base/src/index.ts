@@ -72,6 +72,7 @@ export { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
 export {
   CHANNEL_PROACTIVE_DELIVERY_ERROR_CODE,
   ChannelProactiveDeliveryError,
+  ChannelProactiveDeliverySizeError,
   isChannelProactiveDeliveryError,
 } from './ChannelProactiveDeliveryError.js';
 export type { ChannelProactiveDeliveryDisposition } from './ChannelProactiveDeliveryError.js';
@@ -252,14 +253,46 @@ export type {
   ManagedChannelAdapter,
   ManagedChannelCapabilities,
   ManagedChannelPolicy,
+  ManagedChannelCredential,
   ManagedInboundEvent,
   ManagedClaimedDelivery,
   ManagedReceipt,
   ManagedChannelControlPlane,
 } from './managed-channel.js';
+export type {
+  ManagedChannelAdapterContext,
+  ManagedChannelRuntime,
+} from './types.js';
 export {
   MANAGED_OUTBOUND_LIMIT,
   validManagedReceipt,
   CHANNEL_INBOUND_TRUNCATION_NOTICE,
   fitInboundText,
 } from './managed-channel.js';
+// Only the surface the provider packages actually consume is re-exported here; the
+// driver's internal classifiers, batch/drop bounds and structural record types stay
+// module-local so the barrel does not carry API no caller reads.
+export {
+  ManagedLedgerStore,
+  acquireManagedChannelLock,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
+  managedChannelEntryDir,
+} from './managed-ledger-store.js';
+export {
+  MANAGED_INSTANCE_REFUSAL_DROP_LIMIT,
+  MANAGED_INSTANCE_SCOPED_REFUSALS,
+  MANAGED_MAX_POLL_INTERVAL,
+  MANAGED_MIN_POLL_INTERVAL,
+  MANAGED_PENDING_LIMIT,
+  MANAGED_RECENT_LIMIT,
+  ManagedChannelDriver,
+  isManagedDeterministicInboundRefusal,
+  isManagedRegistrationRefusal,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  managedPersistErrorText,
+  managedSettledDeliveryState,
+  resolveManagedPollInterval,
+  resolveManagedPrivatePolicy,
+} from './managed-channel-driver.js';

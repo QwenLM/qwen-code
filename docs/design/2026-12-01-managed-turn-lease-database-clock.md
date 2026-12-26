@@ -25,7 +25,7 @@ Goals:
 
 Out of scope, recorded for follow-up:
 
-- Other leases that still take Java time from their callers: Session message relay, child Workspace, automation ledger, channel delivery claims and Session worktree claims.
+- Other leases that still take Java time from their callers: Session message relay, child Workspace, automation ledger, channel delivery claims and Session worktree claims. Done in [2026-12-22-managed-claim-database-clock](2026-12-22-managed-claim-database-clock.md).
 - The pull claim deadline, which compares `ma_turn.gmt_create`, stamped by the accepting instance, with the dispatching instance's clock.
 - `wake_seal_parked_until`, which the Harness supplies and `parkTurnForAction` copies into `retry_after`.
 - `gmt_modified` and event timestamps, which are not lease inputs and keep their current source.

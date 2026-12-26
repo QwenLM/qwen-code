@@ -6,6 +6,10 @@
 
 import type { Dispatch, SetStateAction } from 'react';
 import {
+  recordChannelSample,
+  validChannelKey,
+} from '../../utils/model-channel.js';
+import {
   getSessionUpdatePayload,
   parseDaemonBackgroundTurn,
 } from '@qwen-code/sdk/daemon';
@@ -16,6 +20,7 @@ import type {
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
   GoalSnapshotV2,
@@ -51,13 +56,15 @@ export function mapProviderStatus(
   status:
     | Pick<
         DaemonWorkspaceProvidersStatus,
-        'current' | 'approvalMode' | 'providers'
+        'current' | 'approvalMode' | 'providers' | 'newSessionPolicy'
       >
     | undefined,
   preferredCurrentModel?: string,
 ): {
   models: DaemonModelInfo[];
   currentModel?: string;
+  policyModel?: string;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   currentMode?: string;
   contextWindow?: number;
 } {
@@ -92,6 +99,7 @@ export function mapProviderStatus(
           : undefined;
       models.push({
         id: model.modelId,
+        channelKey: validChannelKey(model.channelKey),
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
         ...(description ? { description } : {}),
@@ -104,13 +112,37 @@ export function mapProviderStatus(
           : {}),
         ...(model.baseUrl !== undefined ? { baseUrl: model.baseUrl } : {}),
         ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+        ...(model.preferenceKey !== undefined
+          ? { preferenceKey: model.preferenceKey }
+          : {}),
+        ...(model.registryRouteKey !== undefined
+          ? { registryRouteKey: model.registryRouteKey }
+          : {}),
+        ...(model.endpointHost !== undefined
+          ? { endpointHost: model.endpointHost }
+          : {}),
         ...(model.isRuntime ? { isRuntime: true } : {}),
         ...(reasoningPreview ? { reasoningPreview } : {}),
       });
     }
   }
 
-  return { models, currentModel, currentMode, contextWindow };
+  const newSessionPolicy = status.newSessionPolicy;
+  const policyModel =
+    newSessionPolicy?.modelMode === 'pinned' &&
+    newSessionPolicy.modelId &&
+    models.some((model) => model.id === newSessionPolicy.modelId)
+      ? newSessionPolicy.modelId
+      : undefined;
+
+  return {
+    models,
+    currentModel,
+    currentMode,
+    contextWindow,
+    ...(policyModel !== undefined ? { policyModel } : {}),
+    ...(newSessionPolicy !== undefined ? { newSessionPolicy } : {}),
+  };
 }
 
 export function mapSessionContextModels(
@@ -170,6 +202,7 @@ export function mapSessionContextModels(
       );
       models.push({
         id: modelId,
+        channelKey: validChannelKey(meta?.['channelKey']),
         baseModelId:
           getString(meta, 'baseModelId') ??
           getString(model, 'baseModelId') ??
@@ -347,24 +380,48 @@ export function mergeModelMetadata(
   }
   const byId = new Map<string, DaemonModelInfo>();
   for (const candidate of fallbackModels) {
-    if (!candidate.reasoningPreview && !candidate.description) continue;
+    if (
+      !candidate.reasoningPreview &&
+      !candidate.description &&
+      !candidate.preferenceKey &&
+      !candidate.registryRouteKey &&
+      !candidate.endpointHost
+    ) {
+      continue;
+    }
     const existing = byId.get(candidate.id);
     if (!existing) {
       byId.set(candidate.id, candidate);
       continue;
     }
-    if (!existing.reasoningPreview && candidate.reasoningPreview) {
-      byId.set(candidate.id, {
-        ...existing,
-        reasoningPreview: candidate.reasoningPreview,
-      });
+    const nextReasoningPreview =
+      existing.reasoningPreview ?? candidate.reasoningPreview;
+    const nextDescription = existing.description ?? candidate.description;
+    const nextPreferenceKey = existing.preferenceKey ?? candidate.preferenceKey;
+    const nextRegistryRouteKey =
+      existing.registryRouteKey ?? candidate.registryRouteKey;
+    const nextEndpointHost = existing.endpointHost ?? candidate.endpointHost;
+    if (
+      nextReasoningPreview === existing.reasoningPreview &&
+      nextDescription === existing.description &&
+      nextPreferenceKey === existing.preferenceKey &&
+      nextRegistryRouteKey === existing.registryRouteKey &&
+      nextEndpointHost === existing.endpointHost
+    ) {
+      continue;
     }
-    if (!existing.description && candidate.description) {
-      byId.set(candidate.id, {
-        ...byId.get(candidate.id)!,
-        description: candidate.description,
-      });
-    }
+    byId.set(candidate.id, {
+      ...existing,
+      ...(nextReasoningPreview
+        ? { reasoningPreview: nextReasoningPreview }
+        : {}),
+      ...(nextDescription ? { description: nextDescription } : {}),
+      ...(nextPreferenceKey ? { preferenceKey: nextPreferenceKey } : {}),
+      ...(nextRegistryRouteKey
+        ? { registryRouteKey: nextRegistryRouteKey }
+        : {}),
+      ...(nextEndpointHost ? { endpointHost: nextEndpointHost } : {}),
+    });
   }
   if (byId.size === 0) return models;
   return models.map((model) => {
@@ -373,9 +430,16 @@ export function mergeModelMetadata(
     const description = model.description ?? fallback.description;
     const reasoningPreview =
       model.reasoningPreview ?? fallback.reasoningPreview;
+    const preferenceKey = model.preferenceKey ?? fallback.preferenceKey;
+    const registryRouteKey =
+      model.registryRouteKey ?? fallback.registryRouteKey;
+    const endpointHost = model.endpointHost ?? fallback.endpointHost;
     if (
       description === model.description &&
-      reasoningPreview === model.reasoningPreview
+      reasoningPreview === model.reasoningPreview &&
+      preferenceKey === model.preferenceKey &&
+      registryRouteKey === model.registryRouteKey &&
+      endpointHost === model.endpointHost
     ) {
       return model;
     }
@@ -383,6 +447,9 @@ export function mergeModelMetadata(
       ...model,
       ...(description ? { description } : {}),
       ...(reasoningPreview ? { reasoningPreview } : {}),
+      ...(preferenceKey ? { preferenceKey } : {}),
+      ...(registryRouteKey ? { registryRouteKey } : {}),
+      ...(endpointHost ? { endpointHost } : {}),
     };
   });
 }
@@ -581,6 +648,7 @@ export function updateConnectionFromDaemonEvent(
       update?.['sessionUpdate'] === 'session_info_update' &&
       meta?.['parentToolCallId'] === undefined
     ) {
+      recordChannelSample(getRecord(meta?.['modelChannel']));
       const count = getNumber(meta, 'contextSummaryCount');
       if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
         setConnection((current) => ({

@@ -3,8 +3,10 @@ import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
+import { SessionPrBadge } from '../SessionPrBadge';
 import styles from '../sidebar/WebShellSidebar.module.css';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
 import {
@@ -66,12 +68,11 @@ export function ManagedSessionNavigationRow({
         data-managed-session-id={session.sessionId}
         status={
           running && (
-            <span
-              className={`${styles.sessionStatusDot} ${styles.sessionStatusDotRunning}`}
-              data-web-shell-session-running
-              role="img"
-              aria-label={t('sidebar.running')}
-              title={t('sidebar.running')}
+            <SessionStatusIcon
+              kind="running"
+              label={t('sidebar.running')}
+              rowHooks
+              hasActivePrompt
             />
           )
         }
@@ -84,6 +85,9 @@ export function ManagedSessionNavigationRow({
         }}
       >
         <SessionTitle label={label} snippet={touch ? statusLabel : undefined} />
+        {session.prs && session.prs.length > 0 && (
+          <SessionPrBadge prs={session.prs} />
+        )}
         <div
           className={styles.sessionMetaSlot}
           style={

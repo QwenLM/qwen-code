@@ -49,9 +49,9 @@ export function boolSetting(): DaemonSettingDescriptor {
 
 export function unsetBoolSetting(): DaemonSettingDescriptor {
   return {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.testUnsetFlag',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Test Unset Flag',
     category: 'Experimental',
     requiresRestart: true,
     default: undefined,
@@ -233,6 +233,16 @@ export function settingsPanel(
       scope: 'workspace' | 'user',
     ) => void;
     onThemeChange: (theme: 'dark' | 'light') => void;
+    onSettingReset: (
+      key: string,
+      scope: 'workspace' | 'user',
+      effective: unknown,
+      isSecondaryWorkspace: boolean,
+      userEffective?: unknown,
+      resetOwner?: { isCurrent: () => boolean },
+    ) => void;
+    captureResetOwner: () => { isCurrent: () => boolean };
+    isSecondaryWorkspace: boolean;
     onOutputLanguageChange: (language: string) => void;
     modelManagementSectionProps: ModelManagementProps;
     initialCategory: string;
@@ -247,6 +257,7 @@ export function settingsPanel(
     archivedSessions: ReactNode;
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
+    codexDiagnostics: ReactNode;
     workspaceSettingsWritable: boolean;
     embedded: boolean;
   }> = {},
@@ -264,6 +275,9 @@ export function settingsPanel(
         onLanguageChange={overrides.onLanguageChange ?? noop}
         onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
         onThemeChange={overrides.onThemeChange ?? noop}
+        onSettingReset={overrides.onSettingReset}
+        captureResetOwner={overrides.captureResetOwner}
+        isSecondaryWorkspace={overrides.isSecondaryWorkspace}
         onSubDialog={overrides.onSubDialog ?? noop}
         chatWidthMode="1000"
         onChatWidthModeChange={noop}
@@ -272,6 +286,7 @@ export function settingsPanel(
         archivedSessions={overrides.archivedSessions}
         workspaceDirectoriesSection={overrides.workspaceDirectoriesSection}
         desktopConversationsSection={overrides.desktopConversationsSection}
+        codexDiagnostics={overrides.codexDiagnostics}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
     </I18nProvider>

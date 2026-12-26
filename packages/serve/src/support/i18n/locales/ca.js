@@ -7,6 +7,119 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'No s’ha pogut pujar el fitxer multimèdia. No s’ha enviat cap sol·licitud de generació de vídeo.',
+  'Video submission timed out.':
+    'S’ha esgotat el temps d’espera de l’enviament del vídeo.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Resposta JSON no vàlida. Comprova l’URL base i el protocol de vídeo.',
+  'Video service quota or balance exhausted. Check your credits and billing.':
+    'S’ha exhaurit la quota o el saldo del servei de vídeo. Comproveu els crèdits i la facturació.',
+  'Reopen this session to resume tracking.':
+    'Torneu a obrir la sessió per reprendre el seguiment.',
+  'Reopen this session to resume downloading.':
+    'Torneu a obrir la sessió per reprendre la baixada.',
+  'Invalid video status response. Check the Base URL and video protocol, then reopen this session to resume.':
+    'Resposta d’estat de vídeo no vàlida. Comproveu l’URL base i el protocol de vídeo i torneu a obrir la sessió.',
+  'Video task {{taskId}} completed.': 'Tasca de vídeo {{taskId}} completada.',
+  'Video task {{taskId}} partially completed.':
+    'Tasca de vídeo {{taskId}} completada parcialment.',
+  'Video task {{taskId}} failed.': 'Ha fallat la tasca de vídeo {{taskId}}.',
+  'Browse files with /artifacts.': 'Exploreu els fitxers amb /artifacts.',
+  'Video file': 'Fitxer de vídeo',
+  'Last frame': 'Últim fotograma',
+  'No failed video download to retry.':
+    'No hi ha baixades de vídeo fallides per tornar a intentar.',
+  'Video download retry started.': 'S’ha reiniciat la baixada del vídeo.',
+  'Could not retry the video download.':
+    'No s’ha pogut tornar a baixar el vídeo.',
+  'No background tasks.': 'No hi ha tasques en segon pla.',
+  'Background tasks ({{count}} total)':
+    'Tasques en segon pla ({{count}} en total)',
+  'Tip: focus the Background tasks pill in the footer (use ↓ from an empty composer) and press Enter for the interactive dialog with detail view + live updates.':
+    'Consell: amb el camp buit, premeu ↓ per seleccionar les tasques al peu i després Retorn per veure els detalls i el progrés en directe.',
+  videos: 'vídeos',
+  'text to video': 'text a vídeo',
+  'frames to video': 'fotogrames a vídeo',
+  'reference to video': 'referència a vídeo',
+  'video editing': 'edició de vídeo',
+  'video extension': 'extensió de vídeo',
+  submitting: 's’està enviant',
+  submission_unknown: 'enviament sense confirmar',
+  queued: 'a la cua',
+  running: 'en execució',
+  downloading: 's’està baixant',
+  download_failed: 'ha fallat la baixada',
+  publishing: 's’està publicant',
+  partial: 'completada parcialment',
+  completed: 'completada',
+  failed: 'ha fallat',
+  unavailable: 'no disponible',
+  paused: 'en pausa',
+  pending: 'pendent',
+  saved: 'desat',
+  registered: 'registrat',
+  '1 task done': '1 tasca completada',
+  '{{count}} tasks done': '{{count}} tasques completades',
+  'Video generation failed or was canceled.':
+    'La generació del vídeo ha fallat o s’ha cancel·lat.',
+  'Remote video task is no longer available.':
+    'La tasca de vídeo remota ja no està disponible.',
+  'Video saved. Last frame unavailable.':
+    'S’ha desat el vídeo. L’últim fotograma no està disponible.',
+  'Last frame saved. Video unavailable.':
+    'S’ha desat l’últim fotograma. El vídeo no està disponible.',
+  'Some generated files could not be downloaded.':
+    'No s’han pogut baixar alguns fitxers generats.',
+  'Video task tracking paused. Reopen this session to retry.':
+    'S’ha aturat el seguiment del vídeo. Torneu a obrir la sessió per tornar-ho a provar.',
+  'Restore the original video route and credentials to resume.':
+    'Restaureu la configuració de vídeo i les credencials originals per continuar.',
+  'Restore video service authorization to resume.':
+    'Restaureu l’autorització del servei de vídeo per continuar.',
+  'Status temporarily unavailable. Retrying.':
+    'Estat temporalment no disponible. S’està tornant a provar.',
+  'File saved. Reopen this session to retry artifact registration.':
+    'S’ha desat el fitxer. Torneu a obrir la sessió per tornar a registrar l’artefacte.',
+  'Saved output is missing or has changed.':
+    'Falta el fitxer desat o ha canviat.',
+  'File saved. Retrying artifact registration.':
+    'S’ha desat el fitxer. S’està tornant a registrar l’artefacte.',
+  'Submission unconfirmed. No provider task ID was received. Background tracking is inactive. Do not resubmit before checking the provider.':
+    'Enviament sense confirmar. No s’ha rebut l’identificador de la tasca del proveïdor. El seguiment en segon pla està inactiu. Consulteu el proveïdor abans de tornar-la a enviar.',
+  Artifacts: 'Artefactes',
+  'Browse files produced across workspace sessions':
+    'Explora els fitxers generats a les sessions de l’espai de treball',
+  'Current session': 'Sessió actual',
+  'Previous sessions': 'Sessions anteriors',
+  '↑↓ Select · Enter Open · Space Preview · Esc Close':
+    '↑↓ Selecciona · Retorn Obre · Espai Previsualitza · Esc Tanca',
+  '↑↓ Select · Enter Open · Esc Back':
+    '↑↓ Selecciona · Retorn Obre · Esc Torna',
+  'Esc Back': 'Esc Torna',
+  'Loading artifacts…': 'S’estan carregant els artefactes…',
+  'No matching artifacts': 'Cap artefacte coincident',
+  'No artifacts in this workspace':
+    'No hi ha artefactes en aquest espai de treball',
+  'Some sessions could not be read.': 'No s’han pogut llegir algunes sessions.',
+  'Artifacts are unavailable in this workspace.':
+    'Els artefactes no estan disponibles en aquest espai de treball.',
+  'File changed or unavailable. Check the original path and file type.':
+    'El fitxer ha canviat o no està disponible. Comproveu el camí original i el tipus de fitxer.',
+  'Opening files requires a local desktop.':
+    'Cal un escriptori local per obrir fitxers.',
+  'Could not open this file. Check the path and default application.':
+    'No s’ha pogut obrir el fitxer. Comproveu el camí i l’aplicació predeterminada.',
+  'PNG preview unavailable. Press Esc, then Enter to open locally.':
+    'No es pot previsualitzar el PNG. Premeu Esc i després Retorn per obrir-lo localment.',
+  'toolDisplayName.VideoGen': 'Generació de vídeo',
+  Usage: 'Ús',
+  Account: 'Compte',
+  'Subscription plan': 'Pla de subscripció',
+  'Remaining credits': 'Crèdits restants',
+  'Credits exhausted': 'Crèdits esgotats',
+  'Estimated weekly reset': 'Reinici setmanal previst',
+  'Weekly reset': 'Reinici setmanal',
   user: 'usuari',
   assistant: 'assistent',
   thinking: 'raonament',
@@ -149,7 +262,6 @@ export default {
   Auth: 'Autenticació',
   Model: 'Model',
   'Fast Model': 'Model ràpid',
-  'Agent Loop': 'Bucle agent',
   Sandbox: 'Entorn aïllat',
   'Session ID': 'ID de sessió',
   'Base URL': 'Base URL',
@@ -246,6 +358,8 @@ export default {
     'No es pot retrocedir a un torn que ha estat comprimit. Prova amb un torn més recent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "No es pot retrocedir la conversa a aquest torn: ja no correspon a l'historial del model (per exemple, després d'un reintent). Prova amb un torn més recent.",
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'No es pot restaurar {{files}} de manera segura. Els fitxers han canviat o tenen un historial incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'La restauració de fitxers no està disponible per a aquest torn (no s’han capturat canvis, o aquest torn és anterior a la sessió actual).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1115,11 +1229,12 @@ export default {
     'Cap entrada de memòria automàtica gestionada coincideix: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincula una pull request de GitHub a aquesta sessió',
-  'Usage: /pr <number | url>': 'Ús: /pr <número | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Ús: /pr [número | url | ~número | unbind <número | url>]',
   'No PRs bound to this session.': 'Cap PR vinculat a aquesta sessió.',
   'Bound PRs: {{list}}': 'PR vinculats: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Referència de PR no vàlida. Ús: /pr <número | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Referència de PR no vàlida. Ús: /pr [número | url | ~número | unbind <número | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'No s’ha pogut resoldre el PR #{{number}} mitjançant gh. Indiqueu l’URL complet del PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1129,6 +1244,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'No s’ha pogut vincular el PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'No s’ha pogut vincular el PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} desvinculat d’aquesta sessió: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'El PR #{{number}} no està vinculat a aquesta sessió.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'El PR #{{number}} està vinculat a un URL diferent en aquesta sessió: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'No s’ha pogut desvincular el PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'No s’han pogut llegir els vincles de PR d’aquesta sessió.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -1997,8 +2120,10 @@ export default {
     '(Useu les fletxes ↑ ↓ per navegar, Return per seleccionar, Ctrl+C per sortir)\n',
   'Switch to plan mode or exit plan mode':
     'Canviar al mode de planificació o sortir del mode de planificació',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Defineix la intensitat de raonament dels models compatibles ({{tiers}}); mapejada i limitada segons el proveïdor.',
+  'Set the reasoning effort for the current model.':
+    'Defineix la intensitat de raonament del model actual.',
+  'The current model does not expose reasoning effort tiers.':
+    'El model actual no permet triar el nivell de raonament.',
   'Exited plan mode. Previous approval mode restored.':
     "S'ha sortit del mode de planificació. S'ha restaurat el mode d'aprovació anterior.",
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -2272,6 +2397,8 @@ export default {
     'No es poden marcar com a preferits els MCP servers proporcionats per una extensió.',
   'User level': "Nivell d'usuari",
   'Project level': 'Nivell de projecte',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'El text del porta-retalls supera el límit de {{limit}} MiB. Proveu d’enganxar menys text.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     "L'enganxament d'imatges del porta-retalls no està disponible perquè no s'ha pogut carregar el mòdul natiu del porta-retalls. Reinstal·leu Qwen Code o useu el mètode d'instal·lació per npm.",
   ' · {{marketplace}} (Tab to clear)': ' · {{marketplace}} (Tab per netejar)',
@@ -2474,6 +2601,8 @@ export default {
   'toolDisplayName.ExitWorktree': "Surt de l'arbre de treball",
   'toolDisplayName.Workflow': 'Flux de treball',
   'toolDisplayName.ReadMcpResource': 'Llegeix recurs MCP',
+  'toolDisplayName.McpEvents': 'Consulta esdeveniments MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'Subscriu-te a un esdeveniment MCP',
 
   // ============================================================================
   // Ordres noves i noves cadenes

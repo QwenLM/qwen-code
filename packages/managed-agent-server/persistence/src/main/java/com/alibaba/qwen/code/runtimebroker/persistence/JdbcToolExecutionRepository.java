@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -20,8 +22,10 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.fromJson;
@@ -49,14 +53,23 @@ public final class JdbcToolExecutionRepository
             "settled_at", "abandoned_at", "loss_evidence_id",
             "authorized_dispatch_generation", "authorized_binding_version");
     private final DataSource dataSource;
+    private final JdbcToolExecutionHolds holds;
+    private final JdbcToolExecutionPhaseTimings phaseTimings;
 
     public JdbcToolExecutionRepository(DataSource dataSource) {
-        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this(dataSource, null, true);
     }
 
     public JdbcToolExecutionRepository(
             DataSource dataSource, JdbcRuntimeBindingRepository csiBindings) {
-        this(dataSource);
+        this(dataSource, csiBindings, true);
+    }
+
+    public JdbcToolExecutionRepository(DataSource dataSource,
+            JdbcRuntimeBindingRepository csiBindings, boolean phaseTimingsPersistenceEnabled) {
+        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this.holds = new JdbcToolExecutionHolds(this.dataSource);
+        this.phaseTimings = new JdbcToolExecutionPhaseTimings(this.dataSource, phaseTimingsPersistenceEnabled);
     }
 
     static void abandonByBinding(Connection connection, RuntimeBindingRecord binding)
@@ -548,6 +561,11 @@ public final class JdbcToolExecutionRepository
         return JdbcToolExecutionObservations.resolve(dataSource, expected, resolutionResult, resolutionTime, false);
     }
 
+    @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time) {
+        return JdbcToolExecutionObservations.abandonFenced(dataSource, expected, evidenceId, time);
+    }
+
     private static String scanCursor(RuntimeSessionRecord session, String afterExecutionCallId, int limit) {
         if (session == null || limit < 1 || limit > 100) {
             throw new IllegalArgumentException("session and limit in [1, 100] are required");
@@ -661,74 +679,7 @@ public final class JdbcToolExecutionRepository
     @Override
     public List<ToolHoldRow> findHoldRowsByHarnessSession(
             String harnessSessionId, String afterExecutionCallId, int limit) {
-        if (harnessSessionId == null || limit < 1 || limit > 100) {
-            throw new IllegalArgumentException(
-                    "harnessSessionId and limit in [1, 100] are required");
-        }
-        String after = afterExecutionCallId == null ? ""
-                : BrokerValues.requireId(afterExecutionCallId, "cursor");
-        return JdbcRepositorySupport.read(dataSource, connection -> {
-            List<ToolHoldRow> matches = new ArrayList<>();
-            String cursor = after;
-            // Same windowing as findBackgroundProcesses, but scoped by the
-            // harness session instead of one Runtime Session, and WITHOUT the
-            // terminal-state filter: a hold row's settle discharges nothing —
-            // only the Runtime Session's recorded release does, and that
-            // filter is the caller's (#13930 R1-2 review). The projection is
-            // narrowed to the two fields the caller reads: full
-            // mapExecution would parse the result payload and re-verify three
-            // digests for every scanned row, almost all of them non-hold
-            // (#13986 review R1-7).
-            for (;;) {
-                String sql = "SELECT execution_call_id, harness_session_id, "
-                        + "runtime_session_id, reference_json FROM ma_tool_execution "
-                        + "WHERE harness_session_id = ? AND execution_call_id > ? "
-                        + "ORDER BY execution_call_id LIMIT ?";
-                List<ToolHoldRow> batch = new ArrayList<>();
-                int scanned = 0;
-                String lastScanned = null;
-                try (PreparedStatement statement = connection.prepareStatement(sql)) {
-                    JdbcRepositorySupport.setIdentity(statement, 1, harnessSessionId);
-                    JdbcRepositorySupport.setIdentity(statement, 2, cursor);
-                    statement.setInt(3, limit);
-                    try (ResultSet result = statement.executeQuery()) {
-                        while (result.next()) {
-                            scanned++;
-                            lastScanned = result.getString("execution_call_id");
-                            // The canonical schema compares identities
-                            // byte-exactly, so the SQL's `=` is already
-                            // exact; this fence keeps the exact Harness
-                            // identity guarantee independent of the store's
-                            // comparison semantics (#13986 review).
-                            if (!harnessSessionId.equals(
-                                    result.getString("harness_session_id"))) {
-                                continue;
-                            }
-                            Map<String, Object> reference =
-                                    fromJson(result.getString("reference_json"));
-                            if (ManagedHoldFamily.ofDispatchMode(
-                                    reference.get("dispatchMode")) == null) {
-                                continue;
-                            }
-                            batch.add(new ToolHoldRow(
-                                    result.getString("execution_call_id"),
-                                    result.getString("runtime_session_id")));
-                        }
-                    }
-                }
-                if (scanned == 0) {
-                    return List.copyOf(matches);
-                }
-                matches.addAll(batch);
-                if (matches.size() >= limit) {
-                    return List.copyOf(matches.subList(0, limit));
-                }
-                if (scanned < limit) {
-                    return List.copyOf(matches);
-                }
-                cursor = lastScanned;
-            }
-        });
+        return holds.findActiveToolHolds(harnessSessionId, afterExecutionCallId, limit);
     }
 
     @Override
@@ -786,6 +737,35 @@ public final class JdbcToolExecutionRepository
         }
         return JdbcRepositorySupport.read(dataSource, connection ->
                 hasActiveByBinding(connection, id, runtimeGeneration));
+    }
+
+    @Override
+    public boolean hasActiveNonTerminalByBinding(String bindingId,
+            long runtimeGeneration) {
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
+        if (runtimeGeneration <= 0) {
+            throw new IllegalArgumentException(
+                    "runtimeGeneration must be positive");
+        }
+        String sql = "SELECT binding_id FROM ma_tool_execution "
+                + "WHERE binding_id = ? AND runtime_generation = ? "
+                + "AND execution_state NOT IN ('SETTLED', 'ABANDONED') "
+                + "AND NOT (execution_state = 'PREPARED'"
+                + " AND execution_call_id LIKE 'terminal-attach:%:process')";
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                JdbcRepositorySupport.setIdentity(statement, 1, id);
+                statement.setLong(2, runtimeGeneration);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        if (id.equals(result.getString("binding_id"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        });
     }
 
     @Override
@@ -923,5 +903,46 @@ public final class JdbcToolExecutionRepository
             }
         }
         return false;
+    }
+
+    @Override
+    public void mergePhaseTimings(String executionCallId, ToolPhaseTimings timings) {
+        phaseTimings.mergePhaseTimings(executionCallId, timings);
+    }
+
+    @Override
+    public int mergePhaseTimingsByToolCall(String harnessSessionId, String turnId,
+            String toolCallId, ToolPhaseTimings timings) {
+        return phaseTimings.mergePhaseTimingsByToolCall(
+                harnessSessionId, turnId, toolCallId, timings);
+    }
+
+    @Override
+    public Optional<ToolExecutionPhaseDiagnostics> findPhaseDiagnostics(String executionCallId) {
+        return phaseTimings.findPhaseDiagnostics(executionCallId);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String harnessSessionId) {
+        return phaseTimings.listPhaseDiagnosticsBySession(harnessSessionId);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return phaseTimings.listPhaseDiagnosticsBySession(tenantId, harnessSessionId);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String harnessSessionId, Collection<String> toolCallIds) {
+        return phaseTimings.listPhaseDiagnosticsByToolCalls(harnessSessionId, toolCallIds);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        return phaseTimings.listPhaseDiagnosticsByToolCalls(tenantId, harnessSessionId, toolCallIds);
     }
 }

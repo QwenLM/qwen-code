@@ -5,7 +5,10 @@
  */
 
 import type { ShellResultDisplay } from '../shellResult.js';
-export type { DaemonTranscriptTimingMeta } from './utils.js';
+export type {
+  DaemonTranscriptTimingMeta,
+  DaemonTranscriptToolPhaseBreakdown,
+} from './utils.js';
 import type {
   DaemonAuthDeviceFlowSdkErrorKind,
   DaemonAuthProviderId,
@@ -171,6 +174,8 @@ export interface DaemonInputSourceAnnotation {
   sessionId: string;
   workspaceCwd: string;
   title?: string;
+  /** Whether a person forwarded this (`/send`) or an agent dispatched it. */
+  origin?: 'agent' | 'user';
 }
 
 export interface DaemonTextDeltaMeta extends Record<string, unknown> {
@@ -231,6 +236,7 @@ export interface DaemonUiUserShellResultEvent extends DaemonUiEventBase {
   signal?: number | string | null;
   aborted?: boolean;
   timedOut?: boolean;
+  truncated?: boolean;
   error?: string;
 }
 
@@ -1172,6 +1178,8 @@ export interface DaemonToolTranscriptBlock extends DaemonTranscriptBlockBase {
   /** Server-measured call timing; absent in older recordings. */
   startedAt?: number;
   durationMs?: number;
+  /** 服务端完成帧的时间。回放时 updatedAt 记录的是客户端加载时间。 */
+  completedAt?: number;
   toolKind?: string;
   preview: DaemonToolPreview;
   /** Typed, redacted result data for explicit document/export projection. */

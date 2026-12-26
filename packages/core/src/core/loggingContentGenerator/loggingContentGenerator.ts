@@ -6,7 +6,10 @@
 
 import { randomUUID } from 'node:crypto';
 import { startRequestLifecycle } from '../../telemetry/request-lifecycle.js';
-import { startModelInvocationObservation } from '../../telemetry/model-observation.js';
+import {
+  getCurrentModelObservationSource,
+  startModelInvocationObservation,
+} from '../../telemetry/model-observation.js';
 import type {
   Content,
   EmbedContentParameters,
@@ -34,7 +37,10 @@ import {
   logApiResponse,
 } from '../../telemetry/loggers.js';
 import { usageHistory } from '../../telemetry/usage-history.js';
-import { isInternalPromptId } from '../../utils/internalPromptIds.js';
+import {
+  isAuxiliaryTimingPromptId,
+  isInternalPromptId,
+} from '../../utils/internalPromptIds.js';
 import { isAuxiliaryRequestTiming } from '../../utils/auxiliary-request-context.js';
 import {
   subagentIdentityContext,
@@ -65,6 +71,7 @@ import {
 } from '../../telemetry/index.js';
 import { MODEL_FAILURE_REASON_TIMEOUT } from '../../telemetry/constants.js';
 import { classifyModelFailureReason } from '../../telemetry/model-failure-reason.js';
+import { recordQuotaWindowSignalsFromErrorBestEffort } from '../../services/quota-window-tracker.js';
 import { startLLMRequestSpanWithContext } from '../../telemetry/session-tracing.js';
 import type { ContextUsageV1 } from '../../telemetry/context-usage.js';
 import { createContextUsageSnapshot } from './context-usage-snapshot.js';
@@ -88,7 +95,16 @@ import {
   resolveGenAiOutputType,
   resolveGenAiProviderName,
 } from '../../telemetry/gen-ai-provider.js';
-import { getGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
+import {
+  getGenAiUsageProvenance,
+  outputTokenCount,
+} from '../../telemetry/gen-ai-usage.js';
+import {
+  emitModelRouteHealthEvent,
+  extractSanitizedEndpointHost,
+  hasModelRouteHealthListeners,
+  resolveModelRouteKey,
+} from '../../telemetry/model-route-health.js';
 import {
   createGenAiExchange,
   type GenAiExchangeController,
@@ -119,13 +135,37 @@ function snapshotRetryMetadata(): {
   };
 }
 
+function validNonNegativeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 function usageSpanMetadata(
   usage: GenerateContentResponseUsageMetadata | undefined,
+  authType?: string,
 ) {
   const provenance = getGenAiUsageProvenance(usage);
+  const input = validNonNegativeTokenCount(usage?.promptTokenCount);
+  const rawOutput = validNonNegativeTokenCount(usage?.candidatesTokenCount);
+  const thoughts = validNonNegativeTokenCount(usage?.thoughtsTokenCount);
+  const total = validNonNegativeTokenCount(usage?.totalTokenCount);
+  const normalizedOutput =
+    rawOutput !== undefined || (thoughts !== undefined && thoughts > 0)
+      ? outputTokenCount(
+          {
+            input: input ?? 0,
+            output: rawOutput ?? 0,
+            thoughts: thoughts ?? 0,
+            total: total ?? 0,
+          },
+          authType,
+        )
+      : usage?.candidatesTokenCount;
   return {
     inputTokens: usage?.promptTokenCount,
-    outputTokens: usage?.candidatesTokenCount,
+    outputTokens: normalizedOutput,
+    candidatesTokenCount: rawOutput,
     cachedInputTokens: usage?.cachedContentTokenCount,
     cachedInputTokensReported:
       provenance?.cachedInputTokensReported ??
@@ -224,14 +264,16 @@ export class LoggingContentGenerator implements ContentGenerator {
 
   private logApiRequest(
     executionId: string,
-    contents: Content[],
+    contents: ContentListUnion,
     model: string,
     promptId: string,
     sessionId: string,
   ): void {
-    const requestText = this.config.getTelemetryLogPromptsEnabled()
-      ? JSON.stringify(contents)
-      : undefined;
+    // Without the SDK the event is dropped, so skip serializing the history.
+    const requestText =
+      isTelemetrySdkInitialized() && this.config.getTelemetryLogPromptsEnabled()
+        ? JSON.stringify(this.toContents(contents))
+        : undefined;
     logApiRequest(
       this.config,
       new ApiRequestEvent(
@@ -309,6 +351,11 @@ export class LoggingContentGenerator implements ContentGenerator {
     const failureReason = classifyModelFailureReason(error, {
       authType: this.generatorAuthType,
     });
+    recordQuotaWindowSignalsFromErrorBestEffort(this.config, error, {
+      provider: this.generatorAuthType ?? 'unknown',
+      model,
+      failureReason,
+    });
 
     const identity = subagentIdentityContext.getStore();
     logApiError(
@@ -337,6 +384,126 @@ export class LoggingContentGenerator implements ContentGenerator {
     );
   }
 
+  private emitRouteHealthSuccess(
+    routeModelId: string,
+    promptId: string,
+    sessionId: string,
+    durationMs: number,
+    usageMetadata?: GenerateContentResponseUsageMetadata,
+    ttftMs?: number,
+    generationMs?: number,
+    isRetry?: boolean,
+  ): void {
+    if (
+      !hasModelRouteHealthListeners() ||
+      isInternalPromptId(promptId) ||
+      isAuxiliaryTimingPromptId(promptId) ||
+      isAuxiliaryRequestTiming()
+    ) {
+      return;
+    }
+    const modelId = routeModelId || this.generatorConfig.model;
+    if (!modelId) return;
+    const authType = this.generatorAuthType ?? 'unknown';
+    const baseUrl = this.generatorConfig.baseUrl;
+    const outputTokens = usageMetadata
+      ? outputTokenCount(
+          {
+            input: usageMetadata.promptTokenCount ?? 0,
+            output: usageMetadata.candidatesTokenCount ?? 0,
+            thoughts: usageMetadata.thoughtsTokenCount ?? 0,
+            total: usageMetadata.totalTokenCount ?? 0,
+          },
+          authType,
+        )
+      : undefined;
+    const rawPromptTokens = usageMetadata?.promptTokenCount;
+    const promptTokens =
+      typeof rawPromptTokens === 'number' &&
+      Number.isFinite(rawPromptTokens) &&
+      rawPromptTokens >= 0
+        ? Math.floor(rawPromptTokens)
+        : undefined;
+    const usageProvenance = getGenAiUsageProvenance(usageMetadata);
+    const cachedTokensReported =
+      usageProvenance?.cachedInputTokensReported ??
+      usageMetadata?.cachedContentTokenCount !== undefined;
+    const rawCachedTokens = cachedTokensReported
+      ? usageMetadata?.cachedContentTokenCount
+      : undefined;
+    const normalizedCachedTokens =
+      typeof rawCachedTokens === 'number' &&
+      Number.isFinite(rawCachedTokens) &&
+      rawCachedTokens >= 0
+        ? Math.floor(rawCachedTokens)
+        : undefined;
+    const cachedTokens =
+      normalizedCachedTokens !== undefined && promptTokens !== undefined
+        ? Math.min(normalizedCachedTokens, promptTokens)
+        : normalizedCachedTokens;
+    emitModelRouteHealthEvent({
+      kind: 'success',
+      routeKey: resolveModelRouteKey(authType, modelId, baseUrl),
+      authType,
+      modelId,
+      endpointHost: extractSanitizedEndpointHost(baseUrl),
+      sessionId,
+      timestamp: Date.now(),
+      durationMs,
+      ...(ttftMs !== undefined ? { ttftMs } : {}),
+      ...(generationMs !== undefined ? { generationMs } : {}),
+      ...(outputTokens !== undefined && outputTokens > 0
+        ? { outputTokens }
+        : {}),
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
+      ...(cachedTokens !== undefined ? { cachedTokens } : {}),
+      ...(isRetry ? { isRetry: true } : {}),
+    });
+  }
+
+  private emitRouteHealthError(
+    routeModelId: string,
+    promptId: string,
+    sessionId: string,
+    durationMs: number,
+    error: unknown,
+    isRetry?: boolean,
+  ): void {
+    if (
+      !hasModelRouteHealthListeners() ||
+      isInternalPromptId(promptId) ||
+      isAuxiliaryTimingPromptId(promptId) ||
+      isAuxiliaryRequestTiming()
+    ) {
+      return;
+    }
+    const modelId = routeModelId || this.generatorConfig.model;
+    if (!modelId) return;
+    const authType = this.generatorAuthType ?? 'unknown';
+    const baseUrl = this.generatorConfig.baseUrl;
+    const statusCode = error === undefined ? undefined : getErrorStatus(error);
+    const errorType =
+      error === undefined ? 'TimeoutError' : getErrorType(error);
+    const failureReason =
+      error === undefined
+        ? MODEL_FAILURE_REASON_TIMEOUT
+        : classifyModelFailureReason(error, { authType });
+    emitModelRouteHealthEvent({
+      kind: 'error',
+      routeKey: resolveModelRouteKey(authType, modelId, baseUrl),
+      authType,
+      modelId,
+      endpointHost: extractSanitizedEndpointHost(baseUrl),
+      sessionId,
+      timestamp: Date.now(),
+      durationMs,
+      ...(statusCode !== undefined ? { statusCode } : {}),
+      failureReason,
+      ...(errorType ? { errorType } : {}),
+      ...(isRetry ? { isRetry: true } : {}),
+    });
+  }
+
   private safelyLogApiError(
     startTime: number,
     executionId: string,
@@ -347,6 +514,8 @@ export class LoggingContentGenerator implements ContentGenerator {
     prompt_id: string,
     sessionId: string,
     abortSignal?: AbortSignal,
+    routeModelId?: string,
+    isRetry?: boolean,
   ): void {
     // A user cancel is not an API error, so skip the api_error event entirely —
     // the span already records the cancellation through its aborted status, so
@@ -358,6 +527,14 @@ export class LoggingContentGenerator implements ContentGenerator {
       return;
     }
     try {
+      this.emitRouteHealthError(
+        routeModelId ?? model,
+        prompt_id,
+        sessionId,
+        durationMs,
+        error,
+        isRetry,
+      );
       if (!isInternalPromptId(prompt_id))
         usageHistory(this.config, sessionId)?.request(
           startTime,
@@ -395,8 +572,20 @@ export class LoggingContentGenerator implements ContentGenerator {
     ttftMs?: number,
     generationMs?: number,
     firstVisibleOffsetMs?: number,
+    routeModelId?: string,
+    isRetry?: boolean,
   ): void {
     try {
+      this.emitRouteHealthSuccess(
+        routeModelId ?? model,
+        prompt_id,
+        sessionId,
+        durationMs,
+        usageMetadata,
+        ttftMs,
+        generationMs,
+        isRetry,
+      );
       if (!isInternalPromptId(prompt_id))
         usageHistory(this.config, sessionId)?.request(
           startTime,
@@ -434,10 +623,12 @@ export class LoggingContentGenerator implements ContentGenerator {
     const executionId = randomUUID();
     const retrySnapshot = snapshotRetryMetadata();
     const isInternal = isInternalPromptId(userPromptId);
+    const timingExcluded = isAuxiliaryRequestTiming();
     const contextUsage = this.snapshotContextUsage(req, isInternal);
 
     const ownerSessionId = this.config.getSessionId();
     const ownerUserId = this.config.getTelemetryUserId();
+    const requestSource = getCurrentModelObservationSource(ownerSessionId);
     const { span: llmSpan, context: llmContext } =
       startLLMRequestSpanWithContext(req.model, userPromptId, {
         operationName: this.genAiOperationName,
@@ -446,6 +637,8 @@ export class LoggingContentGenerator implements ContentGenerator {
         sessionId: ownerSessionId,
         userId: ownerUserId,
         contextUsage,
+        executionId,
+        ...(requestSource ? { source: requestSource } : {}),
       });
     const requestSessionId =
       getSessionIdFromContext(llmContext) ?? ownerSessionId;
@@ -494,7 +687,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         if (!isInternal) {
           this.logApiRequest(
             executionId,
-            this.toContents(req.contents),
+            req.contents,
             req.model,
             userPromptId,
             requestSessionId,
@@ -507,7 +700,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           ),
         );
         responseCompleted = true;
-        observation?.update(result.usageMetadata, result.modelVersion);
+        observation?.update(result.usageMetadata);
         observation?.finish(
           abortedBeforeResponseCompletion ? 'cancelled' : 'success',
         );
@@ -529,6 +722,11 @@ export class LoggingContentGenerator implements ContentGenerator {
             requestSessionId,
             result.usageMetadata,
             responseText,
+            undefined,
+            undefined,
+            undefined,
+            req.model,
+            retrySnapshot.attempt > 1,
           );
           try {
             await this.safelyLogOpenAIInteraction(
@@ -548,7 +746,8 @@ export class LoggingContentGenerator implements ContentGenerator {
       endLLMRequestSpan(llmSpan, {
         success: !cancelled,
         cancelled,
-        ...usageSpanMetadata(response.usageMetadata),
+        ...usageSpanMetadata(response.usageMetadata, this.generatorAuthType),
+        ...(timingExcluded ? { timingExcluded: true } : {}),
         durationMs: Date.now() - startTime,
         responseId: response.responseId || undefined,
         responseModel: response.modelVersion || undefined,
@@ -574,6 +773,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       endLLMRequestSpan(llmSpan, {
         success: false,
         cancelled,
+        ...(timingExcluded ? { timingExcluded: true } : {}),
         durationMs,
         error: cancelled
           ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
@@ -601,6 +801,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           userPromptId,
           requestSessionId,
           req.config?.abortSignal,
+          req.model,
+          retrySnapshot.attempt > 1,
         );
         try {
           await this.safelyLogOpenAIInteraction(
@@ -636,10 +838,12 @@ export class LoggingContentGenerator implements ContentGenerator {
     const executionId = randomUUID();
     const retrySnapshot = snapshotRetryMetadata();
     const isInternal = isInternalPromptId(userPromptId);
+    const timingExcluded = isAuxiliaryRequestTiming();
     const contextUsage = this.snapshotContextUsage(req, isInternal);
 
     const ownerSessionId = this.config.getSessionId();
     const ownerUserId = this.config.getTelemetryUserId();
+    const requestSource = getCurrentModelObservationSource(ownerSessionId);
     const { span: llmSpan, context: llmContext } =
       startLLMRequestSpanWithContext(req.model, userPromptId, {
         operationName: this.genAiOperationName,
@@ -648,6 +852,8 @@ export class LoggingContentGenerator implements ContentGenerator {
         sessionId: ownerSessionId,
         userId: ownerUserId,
         contextUsage,
+        executionId,
+        ...(requestSource ? { source: requestSource } : {}),
       });
     const requestSessionId =
       getSessionIdFromContext(llmContext) ?? ownerSessionId;
@@ -698,7 +904,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         if (!isInternal) {
           this.logApiRequest(
             executionId,
-            this.toContents(req.contents),
+            req.contents,
             req.model,
             userPromptId,
             requestSessionId,
@@ -737,6 +943,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           userPromptId,
           requestSessionId,
           req.config?.abortSignal,
+          req.model,
+          retrySnapshot.attempt > 1,
         ),
       );
       const cancelled =
@@ -746,6 +954,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       endLLMRequestSpan(llmSpan, {
         success: false,
         cancelled,
+        ...(timingExcluded ? { timingExcluded: true } : {}),
         durationMs,
         error: cancelled
           ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
@@ -801,66 +1010,90 @@ export class LoggingContentGenerator implements ContentGenerator {
         retrySnapshot,
         exchange.controller,
         observation,
+        timingExcluded,
       ),
       spanContext,
     );
-    let iterated = false;
+    let startedOrClosed = false;
+    // Close the wrapper before awaiting provider cleanup so a racing next() can't start it.
+    const closeUnstarted = async (value: unknown) => {
+      startedOrClosed = true;
+      await wrapped.return(undefined);
+      await withStreamContext(spanContext, () => stream.return(value));
+    };
+    // A generator closed before its first next() never enters the wrapper's finally.
+    const finishUnstarted = (
+      outcome: 'cancelled' | 'interrupted' | 'error',
+      error?: unknown,
+    ) => {
+      lifecycle.finish(outcome);
+      observation?.finish(outcome, error);
+      endLLMRequestSpan(llmSpan, {
+        success: false,
+        cancelled: outcome === 'cancelled',
+        interrupted: outcome === 'interrupted',
+        timingExcluded,
+        subagentName: subagentNameContext.getStore() || undefined,
+        durationMs: Date.now() - startTime,
+        finishReasons: exchange.controller.finalize(false),
+        error:
+          outcome === 'cancelled'
+            ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
+            : outcome === 'error'
+              ? API_CALL_FAILED_SPAN_STATUS_MESSAGE
+              : undefined,
+        errorType: outcome === 'error' ? getErrorType(error) : undefined,
+        errorStatusCode:
+          outcome === 'error' ? getErrorStatus(error) : undefined,
+        failureReason:
+          outcome === 'error'
+            ? classifyModelFailureReason(error, {
+                authType: this.generatorAuthType,
+              })
+            : undefined,
+        ...retrySnapshot,
+        config: this.config,
+      });
+    };
     const result: AsyncGenerator<GenerateContentResponse> = {
       next: (...args: [] | [unknown]) => {
-        iterated = true;
+        startedOrClosed = true;
         return wrapped.next(...args);
       },
       return: async (value) => {
+        if (startedOrClosed) return wrapped.return(value);
         try {
-          if (!iterated)
-            await withStreamContext(spanContext, () => stream.return(value));
-          return await wrapped.return(value);
+          await closeUnstarted(value);
+          const returned = await value;
+          finishUnstarted(
+            req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
+          );
+          return { done: true, value: returned };
         } catch (error) {
-          lifecycle.finish('error');
-          observation?.finish('error', error);
+          finishUnstarted('error', error);
           throw error;
-        } finally {
-          lifecycle.finish(
-            req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
-          );
-          observation?.finish(
-            req.config?.abortSignal?.aborted ? 'cancelled' : 'interrupted',
-          );
         }
       },
       throw: async (error) => {
+        if (startedOrClosed) return wrapped.throw(error);
         try {
-          if (!iterated) {
-            await withStreamContext(spanContext, () =>
-              stream.return(undefined),
-            );
-          }
-          return await wrapped.throw(error);
-        } catch (actualError) {
-          observation?.finish(
-            req.config?.abortSignal?.aborted && isAbortError(actualError)
-              ? 'cancelled'
-              : 'error',
-            actualError,
-          );
-          lifecycle.finish(
-            req.config?.abortSignal?.aborted && isAbortError(actualError)
-              ? 'cancelled'
-              : 'error',
-          );
-          throw actualError;
-        } finally {
-          observation?.finish(
+          await closeUnstarted(undefined);
+          const result = await wrapped.throw(error);
+          finishUnstarted(
             req.config?.abortSignal?.aborted && isAbortError(error)
               ? 'cancelled'
               : 'error',
             error,
           );
-          lifecycle.finish(
-            req.config?.abortSignal?.aborted && isAbortError(error)
+          return result;
+        } catch (actualError) {
+          finishUnstarted(
+            req.config?.abortSignal?.aborted && isAbortError(actualError)
               ? 'cancelled'
               : 'error',
+            actualError,
           );
+          throw actualError;
         }
       },
       [Symbol.asyncIterator]() {
@@ -915,6 +1148,7 @@ export class LoggingContentGenerator implements ContentGenerator {
     retrySnapshot?: ReturnType<typeof snapshotRetryMetadata>,
     exchangeController?: GenAiExchangeController,
     observation?: ReturnType<typeof startModelInvocationObservation>,
+    timingExcluded?: boolean,
   ): AsyncGenerator<GenerateContentResponse> {
     const isInternal = isInternalPromptId(userPromptId);
     // Skip collecting full responses for internal prompts to avoid memory
@@ -1004,7 +1238,14 @@ export class LoggingContentGenerator implements ContentGenerator {
             endLLMRequestSpan(span, {
               success: false,
               cancelled,
-              ...usageSpanMetadata(lastUsageMetadata),
+              ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
+              ...(timingExcluded ? { timingExcluded: true } : {}),
+              ttftMs,
+              generationMs,
+              firstVisibleOffsetMs:
+                firstVisibleAt === undefined
+                  ? undefined
+                  : Math.max(0, firstVisibleAt - startTime),
               durationMs: Date.now() - startTime,
               error: cancelled
                 ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
@@ -1040,9 +1281,18 @@ export class LoggingContentGenerator implements ContentGenerator {
               config: this.config,
             });
             if (!cancelled && !isInternal) {
+              const idleDurationMs = Date.now() - startTime;
+              this.emitRouteHealthError(
+                model,
+                userPromptId,
+                sessionId,
+                idleDurationMs,
+                lastError,
+                (retrySnapshot?.attempt ?? 1) > 1,
+              );
               usageHistory(this.config, sessionId)?.request(
                 startTime,
-                Date.now() - startTime,
+                idleDurationMs,
                 userPromptId,
                 true,
                 undefined,
@@ -1117,7 +1367,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           generationMs = now - firstVisibleAt;
         }
         resetSpanTimeout?.();
-        observation?.update(lastUsageMetadata, firstModelVersion, {
+        observation?.update(lastUsageMetadata, {
           ttftMs,
           generationMs,
         });
@@ -1128,7 +1378,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       streamCompleted = true;
       lifecycle.finish(abortedBeforeStreamCompletion ? 'cancelled' : 'success');
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
@@ -1178,6 +1428,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           ttftMs,
           generationMs,
           firstVisibleAt === undefined ? undefined : firstVisibleAt - startTime,
+          model,
+          (retrySnapshot?.attempt ?? 1) > 1,
         );
         const openaiRequest = await openaiRequestPromise;
         await this.safelyLogOpenAIInteraction(
@@ -1191,7 +1443,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       errorOccurred = true;
       lastError = error;
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
@@ -1223,6 +1475,8 @@ export class LoggingContentGenerator implements ContentGenerator {
           userPromptId,
           sessionId,
           abortSignal,
+          model,
+          (retrySnapshot?.attempt ?? 1) > 1,
         );
         const openaiRequest = await openaiRequestPromise;
         await this.safelyLogOpenAIInteraction(
@@ -1239,47 +1493,45 @@ export class LoggingContentGenerator implements ContentGenerator {
       const cancelled =
         abortedBeforeStreamCompletion &&
         (lastError === undefined || isAbortError(lastError));
-      lifecycle.finish(
-        cancelled
-          ? 'cancelled'
-          : errorOccurred
-            ? 'error'
-            : streamCompleted
-              ? 'success'
-              : 'interrupted',
-      );
+      const outcome = cancelled
+        ? 'cancelled'
+        : errorOccurred
+          ? 'error'
+          : streamCompleted
+            ? 'success'
+            : 'interrupted';
+      lifecycle.finish(outcome);
       abortSignal?.removeEventListener('abort', markStreamAborted);
       if (spanEndTimeout !== undefined) {
         clearTimeout(spanEndTimeout);
       }
       refreshLateUsageMetadata();
-      observation?.update(lastUsageMetadata, firstModelVersion, {
+      observation?.update(lastUsageMetadata, {
         ttftMs,
         generationMs,
       });
-      observation?.finish(
-        cancelled
-          ? 'cancelled'
-          : errorOccurred
-            ? 'error'
-            : streamCompleted
-              ? 'success'
-              : 'interrupted',
-        lastError,
-      );
+      observation?.finish(outcome, lastError);
       // If the idle timeout already ended the span, skip the redundant
       // endLLMRequestSpan call. The helper itself would no-op due to its
       // own ended guard, but we want to avoid pretending the final token
       // counts were recorded — they weren't, the span is the timeout one.
       if (span && !spanEndedByTimeout) {
         const observedFinishReasons = exchangeController?.finalize(
-          !errorOccurred && !cancelled && streamCompleted,
+          outcome === 'success',
         );
+        const firstVisibleOffsetMs =
+          firstVisibleAt === undefined
+            ? undefined
+            : Math.max(0, firstVisibleAt - startTime);
         endLLMRequestSpan(span, {
-          success: !errorOccurred && !cancelled,
+          success: outcome === 'success',
           cancelled,
-          ...usageSpanMetadata(lastUsageMetadata),
+          interrupted: outcome === 'interrupted',
+          ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
+          ...(timingExcluded ? { timingExcluded: true } : {}),
           ttftMs,
+          generationMs,
+          firstVisibleOffsetMs,
           requestBuildMs: dispatchedAt - startTime,
           durationMs: Date.now() - startTime,
           error: cancelled

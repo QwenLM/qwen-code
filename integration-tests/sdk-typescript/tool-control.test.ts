@@ -1808,7 +1808,7 @@ describe('Tool Control Parameters (E2E)', () => {
                 ...input,
                 file_path: (input['file_path'] as string).replace(
                   'test.txt',
-                  './test.txt',
+                  'other.txt',
                 ),
               };
               return { behavior: 'allow', updatedInput: modifiedInput };
@@ -1827,9 +1827,10 @@ describe('Tool Control Parameters (E2E)', () => {
           // The input should have been captured
           expect(Object.keys(capturedInput).length).toBeGreaterThan(0);
 
-          // The file should be modified
-          const content = await helper.readFile(`${scenarioDirName}/test.txt`);
+          // Only the file that the host chose is written
+          const content = await helper.readFile(`${scenarioDirName}/other.txt`);
           expect(content).toBe('new content');
+          expect(helper.fileExists(`${scenarioDirName}/test.txt`)).toBe(false);
         } finally {
           await q.close();
           await fakeServer.close();

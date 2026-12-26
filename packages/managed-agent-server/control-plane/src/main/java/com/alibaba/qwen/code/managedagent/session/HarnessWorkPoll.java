@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObje
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -25,12 +26,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -41,10 +45,13 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.LongSupplier;
@@ -55,14 +62,20 @@ import java.util.function.LongSupplier;
  */
 @Service
 @ConditionalOnProperty(prefix = "qwen.managed-agent.session-store", name = "enabled", havingValue = "true")
-public class HarnessWorkPoll {
+public class HarnessWorkPoll implements SmartLifecycle {
     public static final long MAX_WAIT_MILLIS = 20_000;
     // The tick wakes a waiter as soon as it has work; a waiter still checks this often on its own, which covers
     // what no tick reads, such as a writer lease that lapses under recorded demand.
     private static final long RECHECK_MILLIS = 5_000;
-    private static final long TICK_MILLIS = 50;
+    // A request queued on another instance waits for this instance's tick, so the pending-request read runs every
+    // tick; claim demand and unaddressed preparations, which are rarer and costlier to read, run every 250 ms.
+    private static final long TICK_MILLIS = 10;
+    private static final int DEMAND_TICKS = 25;
+    // After a failed delivery attempt, back off tick-driven retries to the 250 ms cadence so a failing store
+    // or credential dependency does not spin deliver/undeliver writes and warnings every 10 ms.
+    private static final long DELIVERY_FAILURE_BACKOFF_NANOS = TimeUnit.MILLISECONDS.toNanos(
+            TICK_MILLIS * DEMAND_TICKS);
     private static final int MAX_SLOTS = 100;
-    private static final int ATTEMPT_THREADS = 4;
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final int MAX_PREPARATIONS = 8;
@@ -76,6 +89,7 @@ public class HarnessWorkPoll {
     static final long BOOT_RENEW_NANOS = TimeUnit.SECONDS.toNanos(15);
     // A held poll may belong to a process that has since crashed, and a claim made on it would wait out its
     // reservation. Only a poll's first check, or a check this soon after the poll arrived, reserves claims.
+    // A Harness waits this out before it exits (CLAIM_WINDOW_MS in hosted-harness-work-poll.ts).
     private static final long CLAIM_FRESH_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
             "harness_placement_changed", "harness_placement_not_admitted", "session_not_found",
@@ -99,16 +113,30 @@ public class HarnessWorkPoll {
     private final ConcurrentMap<String, BootRenewal> bootRenewals = new ConcurrentHashMap<>();
     // One poll of this instance claims at a time, so the others never build loads for and queue on the same candidates.
     private final ReentrantLock claiming = new ReentrantLock();
+    // Tenants waiting for a claim, the longest unserved first; guarded by claiming.
+    private final Set<String> rotation = new LinkedHashSet<>();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
+    private final AtomicBoolean running = new AtomicBoolean(true);
     private DemandMark demand;
+    private int ticks;
     private volatile PackagePreparationLinks links;
     private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
-    private final ScheduledExecutorService poller = Executors.newScheduledThreadPool(ATTEMPT_THREADS, runnable -> {
+    private volatile ManagedOpsAuditPort opsAuditPort;
+
+    @Autowired(required = false)
+    public void configureOpsAuditPort(ManagedOpsAuditPort opsAuditPort) {
+        this.opsAuditPort = opsAuditPort;
+    }
+    private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-work-poll");
         thread.setDaemon(true);
         return thread;
     });
+    // Every check runs here, never on the single poller thread, so a store read that blocks holds up neither the
+    // tick nor another poll's check.
+    private final ExecutorService attempts = Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual().name("managed-harness-work-attempt-", 0).factory());
 
     public record SuspensionReport(
             long cleanSuspensions,
@@ -238,7 +266,7 @@ public class HarnessWorkPoll {
     }
 
     private record Waiter(ProcessKey key, Poll poll, long deadline, long arrived, AtomicBoolean checked,
-            CompletableFuture<Reply> reply) {
+            AtomicBoolean refresh, AtomicLong deliveryRetryAfter, CompletableFuture<Reply> reply) {
     }
 
     private record BootRenewal(long at, long epoch) {
@@ -276,14 +304,52 @@ public class HarnessWorkPoll {
         this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
     }
 
+    @Override
+    public void start() {
+        running.set(true);
+    }
+
+    @Override
+    public void stop() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        releaseOpenWaiters();
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running.get();
+    }
+
+    @Override
+    public int getPhase() {
+        // Stop before WebServerGracefulShutdownLifecycle (DEFAULT_PHASE - 1024) so idle long-poll
+        // requests complete immediately instead of stalling Tomcat graceful shutdown up to 20 s.
+        return SmartLifecycle.DEFAULT_PHASE;
+    }
+
+    private void releaseOpenWaiters() {
+        for (Map.Entry<ProcessKey, Waiter> entry : waiters.entrySet()) {
+            if (waiters.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().reply().complete(Reply.EMPTY);
+            }
+        }
+    }
+
     @PreDestroy
     void shutdown() {
+        stop();
         poller.shutdownNow();
+        attempts.shutdownNow();
     }
 
     /** Answers with claims at once when there are any, otherwise when one appears or the wait elapses. */
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
+        if (!running.get()) {
+            return CompletableFuture.completedFuture(Reply.EMPTY);
+        }
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
         Long bootEpoch = poll.features().contains(BOOT_LEASE_FEATURE) ? renewBootLease(poll) : null;
         if (poll.suspension() != null) {
@@ -301,15 +367,23 @@ public class HarnessWorkPoll {
         if (wait > 0) {
             reply.completeOnTimeout(Reply.EMPTY, wait, TimeUnit.MILLISECONDS);
         }
-        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, nanoClock.getAsLong(),
-                new AtomicBoolean(), reply);
+        long arrived = nanoClock.getAsLong();
+        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, arrived,
+                new AtomicBoolean(), new AtomicBoolean(), new AtomicLong(arrived), reply);
         // One open poll per process: a newer poll supersedes an older one, whose caller has given up,
         // so the same reserved claim is never offered twice and free slots are never counted twice.
         Waiter older = waiters.put(key, waiter);
         if (older != null) {
             older.reply().complete(Reply.EMPTY);
         }
-        poller.execute(() -> attempt(waiter));
+        if (!running.get()) {
+            if (waiters.remove(key, waiter)) {
+                waiter.reply().complete(Reply.EMPTY);
+            }
+            return bootEpoch == null ? waiter.reply()
+                    : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
+        }
+        submitAttempt(() -> attempt(waiter));
         return bootEpoch == null ? waiter.reply()
                 : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
     }
@@ -339,6 +413,15 @@ public class HarnessWorkPoll {
                     "The Harness request no longer accepts this reply.");
         }
         harness.requestAnswered(reply.tenantId(), requestId);
+        // A poller suppresses preparationSlots to 0 while any earlier request is unanswered;
+        // once a reply lands, release that parked poll through check() so the next poll can
+        // advertise freed preparation slots immediately instead of waiting out the 20s long poll.
+        Waiter waiting = waiters.get(new ProcessKey(reply.instanceId(), reply.bootId()));
+        if (links != null && waiting != null && waiting.poll().preparationSlots() == 0
+                && waiting.poll().features().contains(PackagePreparationLinks.FEATURE)
+                && waiting.refresh().compareAndSet(false, true)) {
+            submitAttempt(() -> check(waiting));
+        }
     }
 
     /**
@@ -424,12 +507,20 @@ public class HarnessWorkPoll {
         }
     }
 
+    private void submitAttempt(Runnable task) {
+        try {
+            attempts.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down; open waiters are already completed or cancelled.
+        }
+    }
+
     private void wake() {
         // One pending sweep at a time; it only adds checks, so each waiter's recheck chain stays single.
         if (wakePending.compareAndSet(false, true)) {
-            poller.execute(() -> {
+            submitAttempt(() -> {
                 wakePending.set(false);
-                waiters.values().forEach(this::check);
+                waiters.values().forEach(waiter -> submitAttempt(() -> check(waiter)));
             });
         }
     }
@@ -438,21 +529,22 @@ public class HarnessWorkPoll {
     private void wake(String bootId) {
         for (Waiter waiter : waiters.values()) {
             if (waiter.key().bootId().equals(bootId)) {
-                poller.execute(() -> check(waiter));
+                submitAttempt(() -> check(waiter));
             }
         }
     }
 
     /**
      * Wakes the waiters with work, while any poll is open: one query finds the boots among them with a pending
-     * item, other than a Turn start for a boot that reported no free Turn slot, and one reads the unreserved claim
-     * demand, whose change wakes every waiter, since any may claim it. Demand that stays unclaimable leaves the mark
-     * unchanged, so it wakes no one again.
+     * item, other than a Turn start for a boot that reported no free Turn slot, and every 250 ms one reads the
+     * unreserved claim demand, whose change wakes every waiter, since any may claim it. Demand that stays
+     * unclaimable leaves the mark unchanged, so it wakes no one again.
      */
     private void tick() {
         if (waiters.isEmpty()) {
             return;
         }
+        boolean demandTick = ++ticks % DEMAND_TICKS == 0;
         try {
             Set<String> boots = new HashSet<>();
             Set<String> full = new HashSet<>();
@@ -463,14 +555,21 @@ public class HarnessWorkPoll {
                 }
             });
             Set<String> pending = boots.isEmpty() ? Set.of() : requests.findPendingBoots(boots, full);
-            boolean preparations = waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
+            boolean preparations = demandTick
+                    && waiters.values().stream().anyMatch(waiter -> preparing(waiter.poll()))
                     && requests.hasPendingUnaddressed();
-            DemandMark mark = placements.unreservedDemand();
-            boolean demanded = !Objects.equals(mark, demand);
-            demand = mark;
+            boolean demanded = false;
+            if (demandTick) {
+                DemandMark mark = placements.unreservedDemand();
+                demanded = !Objects.equals(mark, demand);
+                demand = mark;
+            }
+            long now = nanoClock.getAsLong();
             for (Waiter waiter : waiters.values()) {
-                if (demanded || pending.contains(waiter.key().bootId()) || preparations && preparing(waiter.poll())) {
-                    poller.execute(() -> check(waiter));
+                boolean pendingReady = pending.contains(waiter.key().bootId())
+                        && now - waiter.deliveryRetryAfter().get() >= 0;
+                if (demanded || pendingReady || preparations && preparing(waiter.poll())) {
+                    submitAttempt(() -> check(waiter));
                 }
             }
         } catch (RuntimeException failure) {
@@ -481,7 +580,11 @@ public class HarnessWorkPoll {
 
     private void attempt(Waiter waiter) {
         if (!check(waiter)) {
-            poller.schedule(() -> attempt(waiter), RECHECK_MILLIS, TimeUnit.MILLISECONDS);
+            try {
+                poller.schedule(() -> submitAttempt(() -> attempt(waiter)), RECHECK_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // Shutting down; waiter will be aborted.
+            }
         }
     }
 
@@ -521,14 +624,17 @@ public class HarnessWorkPoll {
             try {
                 delivered = deliver(waiter.poll());
                 items = items(waiter.poll(), delivered);
+                waiter.deliveryRetryAfter().set(nanoClock.getAsLong());
             } catch (RuntimeException failure) {
+                waiter.deliveryRetryAfter().set(nanoClock.getAsLong() + DELIVERY_FAILURE_BACKOFF_NANOS);
                 LOG.warn("work poll could not deliver requests instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
                 undeliver(waiter.poll(), delivered);
                 delivered = List.of();
                 items = List.of();
             }
-            if (offers.answer() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
+            if (offers.answer() || !items.isEmpty() || waiter.refresh().get()
+                    || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
                 if (!waiter.reply().complete(new Reply(offers.claims(), items)) && !delivered.isEmpty()) {
                     undeliver(waiter.poll(), delivered);
@@ -542,14 +648,17 @@ public class HarnessWorkPoll {
                 // What woke the skipped check may have come after this one read the store.
                 Waiter current = waiters.get(waiter.key());
                 if (current != null) {
-                    poller.execute(() -> check(current));
+                    submitAttempt(() -> check(current));
                 }
             }
         }
     }
 
     private Offers offers(Poll poll, boolean fresh) {
-        boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
+        ManagedOpsAuditPort audit = this.opsAuditPort;
+        boolean operatorDraining = audit != null && audit.isHarnessDraining(poll.instanceId());
+        boolean acceptsNew = !operatorDraining
+                && harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
         boolean answer = false;
         // Re-offering an existing reservation is recovery, not new-work admission:
@@ -583,21 +692,30 @@ public class HarnessWorkPoll {
             }
         }
         try {
-            for (Candidate candidate : placements.findClaimCandidates(MAX_SLOTS)) {
-                if (offers.size() >= poll.freeSlots()) {
-                    break;
+            List<Candidate> candidates = placements.findClaimCandidates(MAX_SLOTS);
+            if (!fresh) {
+                // A crashed process never polls again, so nothing is reserved for it.
+                return candidates.stream().anyMatch(candidate -> serves(next(poll, candidate), candidate))
+                        ? Offers.HAND_BACK : new Offers(offers, answer);
+            }
+            Map<String, Deque<Candidate>> waiting = new LinkedHashMap<>();
+            candidates.forEach(candidate -> waiting.computeIfAbsent(candidate.placement().tenantId(),
+                    tenant -> new ArrayDeque<>()).add(candidate));
+            // A tenant that starts waiting joins behind those already waiting, so none is passed over for good.
+            rotation.retainAll(waiting.keySet());
+            rotation.addAll(waiting.keySet());
+            while (!waiting.isEmpty() && offers.size() < poll.freeSlots()) {
+                String tenant = rotation.stream().filter(waiting::containsKey).findFirst().orElseThrow();
+                ClaimOffer offer = claim(poll, waiting.get(tenant).remove());
+                if (waiting.get(tenant).isEmpty()) {
+                    waiting.remove(tenant);
                 }
-                if (!fresh) {
-                    // A crashed process never polls again, so nothing is reserved for it.
-                    if (serves(next(poll, candidate), candidate)) {
-                        return Offers.HAND_BACK;
-                    }
-                    continue;
-                }
-                ClaimOffer offer = claim(poll, candidate);
                 if (offer != null) {
                     offers.add(offer);
                     answer = true;
+                    // Only a claim uses up the tenant's place.
+                    rotation.remove(tenant);
+                    rotation.add(tenant);
                 }
             }
         } finally {

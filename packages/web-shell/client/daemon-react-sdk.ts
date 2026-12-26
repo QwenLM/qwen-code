@@ -124,6 +124,10 @@ export type { DaemonStatusReportOptions as StatusReportOptions } from './daemon/
 export { useDaemonUsageDashboard as useUsageDashboard } from './daemon/index.js';
 /** Options for `useUsageDashboard` (heatmap window + resource load flags). */
 export type { DaemonUsageDashboardOptions as UsageDashboardOptions } from './daemon/index.js';
+export type {
+  DaemonUsageDashboardProgress as UsageDashboardProgress,
+  DaemonUsageDashboardProgressStage as UsageDashboardProgressStage,
+} from './daemon/index.js';
 
 /** Registered tools and their configuration. */
 export { useDaemonTools as useTools } from './daemon/index.js';
@@ -350,6 +354,10 @@ export type {
   DaemonAutofixPrWatchBatchEntry,
   /** The `GET /autofix-pr/watches` payload. */
   DaemonAutofixPrWatchList,
+  /** One PR's engine-level watch diagnostics. */
+  DaemonPrWatchDiagnosticEntry,
+  /** The `GET /autofix-pr/watch-diagnostics` payload. */
+  DaemonPrWatchDiagnosticsSnapshot,
   /** A durable scheduled task (cron) as returned by the daemon. */
   DaemonScheduledTask,
   /** Summary of a gated task's recent gate runs. */
@@ -425,6 +433,14 @@ export type {
   DaemonHostMemorySnapshot,
   /** Underlying memory probe source (`cgroup_v2`, `cgroup_v1`, `meminfo`, `daemon_tree`). */
   DaemonHostMemorySource,
+  /** Available-memory denominator source (`constrained` cgroup limit vs bare-metal `host`). */
+  DaemonAvailableMemorySource,
+  /** Daemon memory pressure severity (`normal`, `soft`, `hard`, `critical`). */
+  DaemonMemoryPressureLevel,
+  /** Which ratio side produced a pressure reading (`rss`, `heap`, or `unknown`). */
+  DaemonMemoryPressureSource,
+  /** Additive process-tree memory pressure snapshot on `runtime.memory.treePressure`. */
+  DaemonTreeMemoryPressure,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */
@@ -439,6 +455,22 @@ export type {
   DaemonUsageDailyPoint,
   /** One heatmap cell: tokens (intensity) + cache-read rate. */
   DaemonUsageHeatmapDay,
+  /** Structured model failure category for usage error breakdown. */
+  DaemonUsageFailureReason,
+  /** One failure-reason bucket over the range. */
+  DaemonUsageErrorReason,
+  /** One day's failure count and failure rate. */
+  DaemonUsageErrorDay,
+  /** Per-model failure breakdown over the range. */
+  DaemonUsageErrorModel,
+  /** Aggregated model failure breakdown for the range. */
+  DaemonUsageErrors,
+  /** Severity status of a quota/rate-limit window. */
+  DaemonUsageQuotaWindowStatus,
+  /** Provenance of an observed quota/rate-limit window. */
+  DaemonUsageQuotaWindowSource,
+  /** Active observed rate-limit or quota window. */
+  DaemonUsageQuotaWindow,
   /** Full agent detail including system prompt, tools, and run config. */
   DaemonWorkspaceAgentDetail,
   /** Agent list entry: name, description, level, model, builtin flag. */

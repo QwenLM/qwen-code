@@ -482,6 +482,8 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
       return respond({ data: [], hasMore: false });
     if (path === '/artifacts/query')
       return respond({ data: [], hasMore: false });
+    if (path === '/deliverables/query')
+      return respond({ data: [], nextCursor: null, hasMore: false });
     if (path === '/session-stats/query') {
       return respond({
         schemaVersion: 1,
@@ -509,7 +511,7 @@ async function installFusionFleetScenario(page: Page, testInfo: TestInfo) {
   };
 }
 
-test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat @smoke', async ({
+test('unifies Local and Managed fleet in Session Overview and routes pending approvals directly to Managed chat', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });

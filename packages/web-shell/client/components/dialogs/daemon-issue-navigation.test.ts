@@ -5,7 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { resolveDaemonIssueNavigation } from './daemon-issue-navigation';
+import {
+  OAUTH_SECURITY_ISSUE_CODES,
+  isOAuthSecurityIssueCode,
+  resolveDaemonIssueNavigation,
+} from './daemon-issue-navigation';
 
 describe('daemon-issue-navigation', () => {
   it('routes pending permissions to the diagnostics session filter', () => {
@@ -37,13 +41,35 @@ describe('daemon-issue-navigation', () => {
     }
   });
 
-  it('routes log degradation to the logs card', () => {
-    expect(
-      resolveDaemonIssueNavigation({ code: 'daemon_log_degraded' }),
-    ).toEqual({
-      target: { tab: 'diagnostics', section: 'logs' },
-      actionKey: 'daemon.issue.action.logs',
-    });
+  it('pins the exact OAuth security issue codes and routes each to the logs card', () => {
+    expect([...OAUTH_SECURITY_ISSUE_CODES]).toEqual([
+      'oauth_unauthorized_attempt',
+      'oauth_probe_spike',
+      'oauth_provider_error',
+      'oauth_session_evicted',
+    ]);
+    for (const code of [
+      'daemon_log_degraded',
+      'oauth_unauthorized_attempt',
+      'oauth_probe_spike',
+      'oauth_provider_error',
+      'oauth_session_evicted',
+    ]) {
+      expect(resolveDaemonIssueNavigation({ code })).toEqual({
+        target: { tab: 'diagnostics', section: 'logs' },
+        actionKey: 'daemon.issue.action.logs',
+      });
+    }
+    for (const code of [
+      'oauth_unauthorized_attempt',
+      'oauth_probe_spike',
+      'oauth_provider_error',
+      'oauth_session_evicted',
+    ]) {
+      expect(isOAuthSecurityIssueCode(code)).toBe(true);
+    }
+    expect(isOAuthSecurityIssueCode('daemon_log_degraded')).toBe(false);
+    expect(isOAuthSecurityIssueCode('rate_limit_hits')).toBe(false);
   });
 
   it('routes workspace diagnostics issues to the workspace card', () => {
@@ -110,6 +136,26 @@ describe('daemon-issue-navigation', () => {
       expect(resolveDaemonIssueNavigation({ code })).toEqual({
         target: { tab: 'overview', section: 'runtime' },
         actionKey: 'daemon.issue.action.runtime',
+      });
+    }
+  });
+
+  it('routes managed local ops issues to the overview managed-local card', () => {
+    for (const code of [
+      'managed_local_java_unhealthy',
+      'managed_local_java_degraded',
+      'managed_local_harness_unavailable',
+      'managed_local_harness_degraded',
+      'managed_local_harness_draining',
+      'managed_local_storage_unavailable',
+      'managed_local_workers_unavailable',
+      'managed_local_stale_workers',
+      'managed_local_takeover_settling',
+      'managed_local_ops_fetch_failed',
+    ]) {
+      expect(resolveDaemonIssueNavigation({ code })).toEqual({
+        target: { tab: 'overview', section: 'managed-local' },
+        actionKey: 'managedLocalOps.issue.inspect',
       });
     }
   });

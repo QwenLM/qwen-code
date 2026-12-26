@@ -499,6 +499,31 @@ describe('App.module.css theme contrast (WCAG 2.1 AA >= 4.5:1)', () => {
   });
 });
 
+describe('timeline bookmark filter pill contrast', () => {
+  it('keeps pill and pressed text readable in light and dark themes', () => {
+    for (const tokens of [
+      buildThemeTokens('light', APP_CSS),
+      buildThemeTokens('dark', APP_CSS),
+      buildThemeTokens('dark', APP_CSS, true),
+    ]) {
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-text',
+          '--timeline-bookmark-pill-bg',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-pressed-text',
+          '--timeline-bookmark',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
 describe('generated Web Shell presets', () => {
   it('keeps the pre-#20883 light surfaces in Classic White', () => {
     const classic = extractCustomProps(presetCss(), (selector) =>
@@ -626,6 +651,65 @@ describe('expanded tool card surface steps against its nested code block', () =>
     );
     expect(background?.value).toBe('var(--tool-card-bg, var(--secondary))');
   });
+});
+
+describe('InboxCaseOutcomeCard.module.css badge contrast over composited backgrounds', () => {
+  const OUTCOME_CARD_CSS = readFileSync(
+    fileURLToPath(
+      new URL(
+        '../components/event-inbox/InboxCaseOutcomeCard.module.css',
+        import.meta.url,
+      ),
+    ),
+    'utf8',
+  );
+
+  function declarationsFor(selector: string): Map<string, string> {
+    const declarations = new Map<string, string>();
+    postcss.parse(OUTCOME_CARD_CSS).walkRules((rule) => {
+      if (rule.selector.trim() !== selector) return;
+      rule.walkDecls((decl) => {
+        declarations.set(decl.prop, decl.value.replace(/\s+/g, ' ').trim());
+      });
+    });
+    return declarations;
+  }
+
+  function badgeContrast(
+    mode: 'light' | 'dark',
+    cardSelector: string,
+    badgeSelector: string,
+  ): number {
+    const tokens = buildThemeTokens(mode, APP_CSS);
+    const pageBg = resolveColor('var(--background)', tokens);
+    const cardDecl = declarationsFor(cardSelector);
+    const badgeDecl = declarationsFor(badgeSelector);
+    const rawCardBg = resolveColor(cardDecl.get('background')!, tokens);
+    const cardBg =
+      rawCardBg.a < 1 ? compositeOver(rawCardBg, pageBg) : rawCardBg;
+    const rawBadgeBg = resolveColor(badgeDecl.get('background')!, tokens);
+    const badgeBg =
+      rawBadgeBg.a < 1 ? compositeOver(rawBadgeBg, cardBg) : rawBadgeBg;
+    const fg = resolveColor(badgeDecl.get('color')!, tokens);
+    return contrastRatio(fg, badgeBg);
+  }
+
+  for (const mode of ['light', 'dark'] as const) {
+    it(`keeps ${mode} badge text >= 4.5:1 over composited card and badge backgrounds`, () => {
+      for (const [cardSelector, badgeSelector] of [
+        ['.ok', '.badgeOk'],
+        ['.info', '.badgeInfo'],
+        ['.warning', '.badgeWarning'],
+        ['.error', '.badgeError'],
+      ] as const) {
+        const ratio = badgeContrast(mode, cardSelector, badgeSelector);
+        expect(
+          ratio,
+          `${mode} ${badgeSelector} contrast ${ratio.toFixed(2)}:1 must be >= 4.5:1`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
 });
 
 describe('DialogShell.module.css theme contrast and parity with App.module.css', () => {

@@ -50,8 +50,7 @@ const mockGetAllLoadedExtensions = vi.hoisted(() =>
   vi.fn(() => defaultLoadedExtensions),
 );
 
-vi.mock('@qwen-code/qwen-code-core', async () => ({
-  ...(await import('@qwen-code/qwen-code-core/telemetry/config.js')),
+vi.mock('@qwen-code/qwen-code-core/extension/extensionManager.js', () => ({
   ExtensionManager: vi.fn(() => ({
     refreshCache: mockRefreshCache,
     uninstallExtension: mockUninstallExtension,

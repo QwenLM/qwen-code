@@ -23,7 +23,8 @@ import path from 'node:path';
  * value re-exports, dynamic `import()`) is reported too: a literal or
  * single-segment template source is checked against its resolved path. CLI
  * baseUrl specifiers rooted at `src/` are resolved from `packages/cli/` and
- * checked the same way. A
+ * checked the same way. Of the serve package, which holds the daemon and the
+ * modules it took over from the CLI, only `support/utils/` may be imported. A
  * computed source (a multi-segment template or a `+` concatenation) whose
  * statically known prefix is local is reported fail-closed, because
  * interpolation can contribute a `../` step no static check can rule out. A
@@ -35,6 +36,7 @@ import path from 'node:path';
 
 const CLI_PACKAGE_MARKER = 'packages/cli/';
 const CLI_UTILS_MARKER = `${CLI_PACKAGE_MARKER}src/utils/`;
+const SERVE_OUTSIDE_UTILS = /^@qwen-code\/serve\/(?!support\/utils\/)/;
 const TEST_OR_FIXTURE_SEGMENTS = new Set(['__tests__', 'fixtures']);
 
 function isCliUtilsProductionFile(filename) {
@@ -129,8 +131,9 @@ export default {
     const reportIfEscaping = (sourceNode, importedPath) => {
       if (
         typeof importedPath === 'string' &&
-        (importedPath.startsWith('.') || isCliBaseUrlPrefix(importedPath)) &&
-        escapesUtils(filename, importedPath)
+        (SERVE_OUTSIDE_UTILS.test(importedPath) ||
+          ((importedPath.startsWith('.') || isCliBaseUrlPrefix(importedPath)) &&
+            escapesUtils(filename, importedPath)))
       ) {
         context.report({ node: sourceNode, messageId: 'noUtilsUpwardImport' });
       }

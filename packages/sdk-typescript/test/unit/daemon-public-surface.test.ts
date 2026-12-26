@@ -10,6 +10,7 @@ import type {
   DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrRole,
+  DaemonSessionPrUnresolvedReviewThreadAuthor,
 } from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
@@ -132,6 +133,8 @@ import type {
   DaemonRestartRecoveryDismissBatchResult,
   DaemonRestartRecoveryDismissRequest,
   DaemonRestartRecoveryDismissResult,
+  DaemonSessionTurnBookmark,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexEntry,
@@ -179,6 +182,12 @@ import type {
   DaemonHostMemoryScope,
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
   DaemonCleanupCategory,
   DaemonCleanupCategoryReport,
   DaemonCleanupReason,
@@ -224,6 +233,14 @@ import type {
   DaemonWorkspaceVoiceTranscribeOptions,
   DaemonWorkspaceVoiceTranscriptionResult,
   DaemonWorkspaceVoiceUpdate,
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
   KnownDaemonEvent,
 } from '../../src/index.js';
 import {
@@ -425,6 +442,12 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionTurnIndexEntry>().not.toBeNever();
     expectTypeOf<DaemonSessionTurnIndexPage['chapters']>().toEqualTypeOf<
       DaemonSessionTurnChapter[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnIndexPage['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[] | undefined
+    >();
+    expectTypeOf<DaemonSessionTurnBookmarksResult['bookmarks']>().toEqualTypeOf<
+      DaemonSessionTurnBookmark[]
     >();
     expectTypeOf<
       DaemonSessionTurnChapterTitleRequest['chapterTimeZone']
@@ -672,6 +695,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
       includeMetrics?: boolean;
       metricsSince?: number;
+      workspace?: string;
     }>();
     const detailVar = 'summary' as DaemonStatusReportDetail;
     const typedClient = {
@@ -1292,6 +1316,30 @@ it('mirrors runtime.hostMemory as an additive optional member', () => {
   >().toEqualTypeOf<DaemonHostMemoryScope>();
 });
 
+it('mirrors runtime.hostResources as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['hostResources']>().toEqualTypeOf<
+    DaemonHostResourceLimitsSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonStatusHealthReport['runtime']['hostResources']
+  >().toEqualTypeOf<DaemonHostResourceLimitsSnapshot | undefined>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['fd']
+  >().toEqualTypeOf<DaemonHostResourceFdSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['inotify']
+  >().toEqualTypeOf<DaemonHostResourceInotifySnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['processTree']
+  >().toEqualTypeOf<DaemonHostResourceProcessTreeSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceLimitsSnapshot['acpControlRpc']
+  >().toEqualTypeOf<DaemonHostResourceAcpControlRpcSnapshot>();
+  expectTypeOf<
+    DaemonHostResourceFdSnapshot['level']
+  >().toEqualTypeOf<DaemonHostResourceLevel>();
+});
+
 it('exports runtime.cleanup from the main SDK entry', () => {
   expectTypeOf<DaemonStatusReport['runtime']['cleanup']>().toEqualTypeOf<
     DaemonCleanupSnapshot | undefined
@@ -1370,4 +1418,107 @@ it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal 
   expectTypeOf<DaemonSessionPrInfo['role']>().toEqualTypeOf<
     DaemonSessionPrRole | undefined
   >();
+  expectTypeOf<DaemonSessionPrActivity['changesRequestedBy']>().toEqualTypeOf<
+    string[] | undefined
+  >();
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadAuthors']
+  >().toEqualTypeOf<
+    DaemonSessionPrUnresolvedReviewThreadAuthor[] | undefined
+  >();
+});
+
+it('exports model route health types from the published root entry', () => {
+  expectTypeOf<DaemonModelHealthResponse>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealth>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthError>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthMetrics>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthSource>().not.toBeNever();
+  expectTypeOf<DaemonModelRouteHealthStatus>().not.toBeNever();
+  expectTypeOf<DaemonProviderModelHealthInput>().not.toBeNever();
+  expectTypeOf<DaemonProviderModelHealthPushResponse>().not.toBeNever();
+});
+
+it('exports workspace PR discussion contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY).toBe(
+    'workspace_github_pr_discussion',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY).toBe(
+    'workspace_github_pr_discussion',
+  );
+  expect(Public.fetchWorkspaceGitHubPrDiscussion).toBe(
+    DaemonPublic.fetchWorkspaceGitHubPrDiscussion,
+  );
+  expect(Public.createWorkspaceGitHubPrComment).toBe(
+    DaemonPublic.createWorkspaceGitHubPrComment,
+  );
+  expect(Public.isDaemonGitHubPrDiscussionResponse).toBe(
+    DaemonPublic.isDaemonGitHubPrDiscussionResponse,
+  );
+  expect(Public.isDaemonWorkspacePrCreateCommentResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrCreateCommentResult,
+  );
+  expectTypeOf<Public.DaemonGitHubPrDiscussionComment>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrDiscussionComment>();
+  expectTypeOf<Public.DaemonGitHubPrReviewThreadComment>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReviewThreadComment>();
+  expectTypeOf<Public.DaemonGitHubPrReviewThread>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReviewThread>();
+  expectTypeOf<Public.DaemonGitHubPrDiscussion>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrDiscussion>();
+  expectTypeOf<Public.DaemonGitHubPrDiscussionResponse>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrDiscussionResponse>();
+  expectTypeOf<Public.DaemonWorkspacePrDiscussionOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrDiscussionOptions>();
+  expectTypeOf<Public.DaemonWorkspacePrCreateCommentRequest>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentRequest>();
+  expectTypeOf<Public.DaemonWorkspacePrCreateCommentResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrCreateCommentResult>();
+});
+
+it('exports workspace PR file diff contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY).toBe(
+    'workspace_github_pr_file_diff',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY).toBe(
+    'workspace_github_pr_file_diff',
+  );
+  expect(Public.fetchWorkspaceGitHubPrFileDiff).toBe(
+    DaemonPublic.fetchWorkspaceGitHubPrFileDiff,
+  );
+  expect(Public.isDaemonGitHubPrFileDiffResponse).toBe(
+    DaemonPublic.isDaemonGitHubPrFileDiffResponse,
+  );
+  expectTypeOf<Public.DaemonGitHubPrFileStatus>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileStatus>();
+  expectTypeOf<Public.DaemonGitHubPrFileNoPatchReason>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileNoPatchReason>();
+  expectTypeOf<Public.DaemonGitHubPrFileDiff>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiff>();
+  expectTypeOf<Public.DaemonGitHubPrFileDiffResponse>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrFileDiffResponse>();
+  expectTypeOf<Public.DaemonWorkspacePrFileDiffOptions>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrFileDiffOptions>();
+});
+
+it('exports workspace PR discussion action contracts from the root and daemon entries', () => {
+  expect(Public.WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY).toBe(
+    'workspace_github_pr_discussion_actions',
+  );
+  expect(DaemonPublic.WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY).toBe(
+    'workspace_github_pr_discussion_actions',
+  );
+  expect(Public.DAEMON_GITHUB_PR_REACTION_CONTENTS).toBe(
+    DaemonPublic.DAEMON_GITHUB_PR_REACTION_CONTENTS,
+  );
+  expect(Public.replyToWorkspaceGitHubPrReviewThread).toBe(
+    DaemonPublic.replyToWorkspaceGitHubPrReviewThread,
+  );
+  expect(Public.setWorkspaceGitHubPrReviewThreadResolution).toBe(
+    DaemonPublic.setWorkspaceGitHubPrReviewThreadResolution,
+  );
+  expect(Public.setWorkspaceGitHubPrReaction).toBe(
+    DaemonPublic.setWorkspaceGitHubPrReaction,
+  );
+  expect(Public.isDaemonWorkspacePrReviewThreadReplyResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReviewThreadReplyResult,
+  );
+  expect(Public.isDaemonWorkspacePrReviewThreadResolutionResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReviewThreadResolutionResult,
+  );
+  expect(Public.isDaemonWorkspacePrReactionResult).toBe(
+    DaemonPublic.isDaemonWorkspacePrReactionResult,
+  );
+  expectTypeOf<Public.DaemonGitHubPrReactionContent>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReactionContent>();
+  expectTypeOf<Public.DaemonGitHubPrReactionGroup>().toEqualTypeOf<DaemonPublic.DaemonGitHubPrReactionGroup>();
+  expectTypeOf<Public.DaemonWorkspacePrReviewThreadReplyResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReviewThreadReplyResult>();
+  expectTypeOf<Public.DaemonWorkspacePrReviewThreadResolutionResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReviewThreadResolutionResult>();
+  expectTypeOf<Public.DaemonWorkspacePrReactionResult>().toEqualTypeOf<DaemonPublic.DaemonWorkspacePrReactionResult>();
 });

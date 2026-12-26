@@ -5,15 +5,18 @@
  */
 
 import { Fragment, useState } from 'react';
-import type { DaemonUsageDashboard } from '@qwen-code/web-shell/daemon-react-sdk';
+import type { UsageDashboardHourly } from './UsageDashboardView';
 import { useI18n } from '../../i18n';
-import { formatContextTokens } from '../../utils/formatTokenCount';
+import {
+  formatCacheReadRate,
+  formatContextTokens,
+} from '../../utils/formatTokenCount';
 import { hourlyUsageMessages } from './hourly-usage-messages';
 import { usageDashboardMessages } from './usage-dashboard-messages';
 import tab from './UsageDashboardTab.module.css';
 import styles from './HourlyUsage.module.css';
 
-type Hourly = NonNullable<DaemonUsageDashboard['hourly']>;
+type Hourly = UsageDashboardHourly;
 type Hour = Hourly['hours'][number];
 
 function clock(hour: number) {
@@ -165,9 +168,9 @@ export function HourlyUsage({ hourly }: { hourly: Hourly }) {
                     <span>{h.requests.toLocaleString()}</span>
                     <span>{h.sessions.toLocaleString()}</span>
                     <span>
-                      {h.inputTokens
-                        ? `${Math.round((h.cachedTokens / h.inputTokens) * 100)}%`
-                        : '—'}
+                      {formatCacheReadRate(
+                        h.inputTokens ? h.cachedTokens / h.inputTokens : null,
+                      )}
                     </span>
                   </>
                 )}
