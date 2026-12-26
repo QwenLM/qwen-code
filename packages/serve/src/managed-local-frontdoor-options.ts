@@ -456,6 +456,15 @@ export function validateManagedLocalFrontDoorConfig(
   );
   const explicitToken = validateExplicitManagedLocalToken(options.token);
   if (options.managedOnly) {
+    const entries =
+      typeof options.workspace === 'string'
+        ? [options.workspace]
+        : (options.workspace ?? []);
+    if (entries.some((entry) => entry !== entry.trim())) {
+      throw new Error(
+        '--workspace must not have leading or trailing whitespace.',
+      );
+    }
     for (const [key, flag] of LEGACY_DAEMON_OPTION_FLAGS) {
       const value = options[key];
       if (value === undefined) continue;

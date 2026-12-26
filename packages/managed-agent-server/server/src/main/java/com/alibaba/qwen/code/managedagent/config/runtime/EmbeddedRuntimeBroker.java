@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProv
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcExternalOwnerRecoveryRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.RuntimeRecoveryCoordinator;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeProvisioner;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeTransport;
@@ -37,6 +39,7 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
@@ -66,16 +69,18 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class EmbeddedRuntimeBroker implements RuntimeWarmer,
+public class EmbeddedRuntimeBroker implements RuntimeWarmer, SessionListPlacement,
         com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway,
         AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(
@@ -84,6 +89,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final RuntimeBrokerService service;
     private final RuntimeRecoveryCoordinator recovery;
     private final WorkspaceRuntimeResolver workspaces;
+    private final JdbcWorkspaceExecutionStore listWorkspaces;
     private final ChildWorkspaceProvider childWorkspaces;
     private final ManagedRuntimeCoordinator coordinator;
     private final ExecutorService extensionExecutor;
@@ -227,6 +233,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         this.brokerSettings = broker;
         this.externalRegistrations = jdbc == null || manager == null ? null
                 : new ExternalStorageRegistrationStore(jdbc, manager);
+        this.listWorkspaces = workspaceExecutionStore;
         this.workspaces = workspaceExecutionStore == null ? null
                 : new WorkspaceRuntimeResolver(store, workspaceExecutionStore, properties, ssh, externalRegistrations);
         if (this.workspaces != null) {
@@ -525,6 +532,35 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     @Override
     public boolean supportsWorkspaceContextChange(ContextBinding binding) {
         return coordinator.supportsWorkspaceContextChange(binding);
+    }
+
+    @Override
+    public Map<String, LocalHints> localHints(String tenant, List<SessionRecord> sessions, Set<String> terminalCandidates) {
+        if (listWorkspaces == null || !RuntimeProviderKinds.LOCAL_PROCESS.equals(brokerSettings.getProvisioner())
+                || !RuntimeProviderKinds.LOCAL_PROCESS.equals(primaryProvisioner.kind())
+                || !(extensionBindings instanceof JdbcRuntimeBindingRepository bindings)) {
+            return Map.of();
+        }
+        var candidates = sessions.stream().filter(session -> tenant.equals(session.tenantId())
+                && session.workspace() != null && tenant.equals(session.workspace().getTenantId())
+                && !WorkspaceToolProfiles.isExternal(session.toolProfile())).toList();
+        var local = listWorkspaces.localListStorages(tenant, candidates.stream()
+                .map(session -> session.workspace().getStorageId()).distinct().toList());
+        var placed = candidates.stream().filter(session -> local.contains(session.workspace().getStorageId())).toList();
+        var terminals = workspaces.localTerminalEnabled() ? placed.stream()
+                .filter(session -> terminalCandidates.contains(session.sessionId())).toList() : List.<SessionRecord>of();
+        var roots = listWorkspaces.listCreatedRoots(tenant, terminals.stream().map(SessionRecord::workspace)
+                .filter(binding -> !workspaces.hasConfiguredMount(binding)).map(ContextBinding::getStorageId).distinct().toList());
+        var mounted = terminals.stream().filter(session -> workspaces.listMountAvailable(session.workspace(), roots))
+                .map(SessionRecord::sessionId).toList();
+        var ready = bindings.latestReadyForList(tenant, mounted);
+        Map<String, LocalHints> hints = new HashMap<>();
+        boolean close = coordinator.localWorkspaceCloseSupported();
+        for (var session : placed) {
+            hints.put(session.sessionId(), new LocalHints(close,
+                    WorkspaceRuntimeResolver.terminalDigestReady(ready.get(session.sessionId()))));
+        }
+        return hints;
     }
 
     @Override

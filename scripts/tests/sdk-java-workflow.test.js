@@ -7277,21 +7277,26 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
   ];
 
   it.each(poolJobs)(
-    'restores ownership, sweeps stale .qwen, then checks out in %s %s',
+    'restores ownership, sweeps stale .qwen, resets git metadata, then checks out in %s %s',
     (file, name) => {
       const steps = docs[file].jobs[name].steps;
       const names = steps.map((s) => s.name);
       const restoreIdx = names.indexOf('Restore workspace ownership');
       const sweepIdx = names.indexOf('Clean stale .qwen before checkout');
+      const resetIdx = names.indexOf('Recreate runner Git metadata');
       const checkoutIdx = steps.findIndex((s) =>
         String(s.uses ?? '').includes('actions/checkout'),
       );
       expect(restoreIdx, name).toBeGreaterThanOrEqual(0);
       expect(sweepIdx, name).toBeGreaterThan(restoreIdx);
-      expect(sweepIdx, name).toBeLessThan(checkoutIdx);
+      expect(resetIdx, name).toBeGreaterThan(sweepIdx);
+      expect(resetIdx, name).toBeLessThan(checkoutIdx);
       // The matrix legs on fresh hosted VMs never take this branch, and
       // Windows would run it under pwsh — the recipe is bash.
       expect(steps[sweepIdx].if).toBe(
+        "${{ runner.environment == 'self-hosted' }}",
+      );
+      expect(steps[resetIdx].if).toBe(
         "${{ runner.environment == 'self-hosted' }}",
       );
     },

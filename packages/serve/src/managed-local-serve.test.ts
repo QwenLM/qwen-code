@@ -1241,7 +1241,8 @@ describe('Managed local startup supervision', () => {
     expect(mocks.spawn).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('pure gateway, imports: %s', async (explicit) => {
+  it.each(['none', 'interrupt', 'explicit'])('imports: %s', async (mode) => {
+    const explicit = mode !== 'none';
     const directory = await mkdtemp(
       path.join(os.tmpdir(), 'managed-local-only-serve-'),
     );
@@ -1329,12 +1330,32 @@ describe('Managed local startup supervision', () => {
 
       const a = path.join(directory, 'logs');
       const b = path.join(directory, 'harness');
-      const handle = await runManagedLocalServe({
+      const options = {
         port: 4199,
         managedOnly: true,
         ...(explicit ? { workspace: [a, b, a] } : {}),
         token: 'explicit-frontdoor-token',
-      });
+      };
+      if (mode === 'interrupt') {
+        const admit = vi.fn();
+        vi.doMock('./managed-local-channels.js', () => {
+          process.emit('SIGTERM');
+          return { admitManagedLocalWorkspace: admit };
+        });
+        try {
+          await expect(runManagedLocalServe(options)).rejects.toThrow(
+            /startup interrupted/u,
+          );
+          expect(admit).not.toHaveBeenCalled();
+          expect(mocks.startGateway).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledOnce();
+        } finally {
+          vi.doUnmock('./managed-local-channels.js');
+          mocks.startGateway.mockReset();
+        }
+        return;
+      }
+      const handle = await runManagedLocalServe(options);
 
       expect(mocks.startWeb).not.toHaveBeenCalled();
       expect(mocks.validateWorkspace.mock.calls.flat()).toEqual(

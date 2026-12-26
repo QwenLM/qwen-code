@@ -163,6 +163,8 @@ both tracks side by side, pass `--managed-only` together with `--managed`:
 qwen serve --managed --managed-only --open
 ```
 
+- **Path selection**: `--workspace` rejects leading or trailing whitespace and paths where collapsing `..` across a symlink would select a different directory. Spaces inside a quoted path such as `--workspace "/projects/my repo"` are fine.
+- **Reuse**: Repeating the same canonical path with `--workspace` reuses its CLI registration in the same local catalog. An independently created Web Shell workspace can have its own ID for the same directory.
 - **When to use it**: Recommended when you want a single-track Managed-only
   WebShell with lower memory footprint, no legacy `WorkspaceRegistry`, no legacy
   ACP bridge, and no `~/.qwen/projects` JSONL scanning.

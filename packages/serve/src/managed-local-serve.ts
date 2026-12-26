@@ -469,25 +469,20 @@ export function validateManagedWorkspaces(
       );
     }
     const input = translateWindowsWorkspaceForPosixSandbox(entry);
-    // path.resolve collapses `link/..` before the filesystem follows the link.
-    if (
-      input.split(path.sep).includes('..') &&
-      realpathSync.native(input) !== cwd
-    ) {
+    const resolved = path.resolve(input);
+    // The legacy canonicalizer collapses '..' before following symlinks.
+    if (input !== resolved && realpathSync.native(input) !== cwd) {
       throw new Error(
-        `Invalid --workspace "${entry}": resolves to a different directory.`,
+        `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
       );
     }
-    // lstat follows a trailing slash. Keep the original POSIX parent traversal too.
-    const resolved = path.resolve(input);
-    const leaf =
-      process.platform === 'win32'
-        ? resolved
-        : '/' +
-          input
-            .split('/')
-            .filter((part) => part && part !== '.')
-            .join('/');
+    // lstat follows a trailing slash. Keep POSIX parent traversal for the leaf check.
+    let leaf = process.platform === 'win32' ? resolved : input;
+    while (process.platform !== 'win32' && leaf.length > 1) {
+      if (leaf.endsWith('/')) leaf = leaf.slice(0, -1);
+      else if (leaf.endsWith('/.')) leaf = leaf.slice(0, -2);
+      else break;
+    }
     if (
       lstatSync(resolved).isSymbolicLink() ||
       (leaf !== resolved && lstatSync(leaf).isSymbolicLink())
@@ -1417,6 +1412,8 @@ export async function runManagedLocalServe(
       const { admitManagedLocalWorkspace } = await import(
         './managed-local-channels.js'
       );
+      if (failure) throw failure;
+      if (closing) throw new Error('Managed startup interrupted.');
       for (const cwd of imports) {
         await admitManagedLocalWorkspace(
           { javaUrl, signingKey: state.signingKey, tenantId, actorId },
