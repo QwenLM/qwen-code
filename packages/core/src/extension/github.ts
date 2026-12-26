@@ -331,36 +331,28 @@ export function parseGitHubRepoForReleases(source: string): {
   owner: string;
   repo: string;
 } {
-  // Default to a github repo path, so `source` can be just an org/repo
-  const parsedUrl = URL.parse(source, 'https://github.com');
-  // The pathname should be "/owner/repo".
-  const parts = parsedUrl?.pathname.substring(1).split('/');
-  if (parts?.length !== 2 || parsedUrl?.host !== 'github.com') {
-    throw new Error(
-      `Invalid GitHub repository source: ${redactUrlCredentials(source)}. Expected "owner/repo" or a github repo uri.`,
-    );
-  }
-  const owner = parts[0];
-  // Strip a trailing `.git` suffix (from clone-style URLs like `owner/repo.git`)
-  // only. An unanchored replace would mangle repo names that merely contain
-  // `.git`, e.g. GitHub Pages repos named `<user>.github.io`.
-  const repo = parts[1].replace(/\.git$/, '');
-
-  if (owner.toLowerCase().startsWith('git@github.com:')) {
+  if (source.toLowerCase().startsWith('git@github.com:')) {
     throw new Error(
       `GitHub release-based extensions are not supported for SSH. You must use an HTTPS URI with a personal access token to download releases from private repositories. You can set your personal access token in the GITHUB_TOKEN environment variable and install the extension via SSH.`,
     );
   }
-  // SCP-style SSH remotes on non-GitHub hosts (e.g. `git@gitlab.com:org/repo.git`)
-  // parse as relative paths against `https://github.com`, leaving `user@host:org`
-  // in `owner`. Reject them instead of querying GitHub for a non-GitHub host.
-  if (owner.includes(':') || owner.includes('@')) {
+  // A colon before the first slash introduces a URL scheme or an SCP host.
+  // Resolving git@host:group/../owner/repo as shorthand would erase the host.
+  const base = /^[^/]*:/.test(source) ? undefined : 'https://github.com';
+  const parsedUrl = URL.parse(source, base);
+  const parts = parsedUrl?.pathname.substring(1).split('/');
+  if (
+    parts?.length !== 2 ||
+    parsedUrl?.host !== 'github.com' ||
+    /[:@]/.test(parts[0])
+  ) {
     throw new Error(
       `Invalid GitHub repository source: ${redactUrlCredentials(source)}. Expected "owner/repo" or a github repo uri.`,
     );
   }
 
-  return { owner, repo };
+  // Strip only the trailing clone suffix so names like owner.github.io survive.
+  return { owner: parts[0], repo: parts[1].replace(/\.git$/, '') };
 }
 
 function parseAnonymousPublicGitHubRepo(source: string): {
