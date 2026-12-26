@@ -56,10 +56,10 @@ In addition, `lint_and_static` still executed a full `corepack pnpm install --fr
 - **PR-only step**: `Select affected unit tests` runs only on `pull_request` when `ci_profile == 'full'`, `affected_workspaces != ''`, and `skip_unit_tests != 'true'`.
 - **Trusted diff source**:
   - When `merge-base-tip.sh` trial-merged `BASE_TIP_SHA` into `HEAD`, runs `node scripts/ci/select-affected-tests.mjs --base "${BASE_TIP_SHA}" --head HEAD --workspaces "${AFFECTED_WORKSPACES}" --timings`.
-  - Otherwise (PR head already contains latest base), pipes the trusted GitHub Compare API file list (`repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}`) into `select-affected-tests.mjs`.
+  - Otherwise (PR head already contains latest base), pipes the trusted GitHub Compare API file list (`repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}`) into `select-affected-tests.mjs`, failing closed via jq `error(...)` unless `base_commit.sha == merge_base_commit.sha`; any failure leaves `affected_tests_file` unset (and `QWEN_CI_AFFECTED_TESTS_FILE` empty) so the lane falls back to full workspace unit suites.
 - **Deterministic shard partitioning (`.github/scripts/ci/resolve-affected-shard.mjs`)**:
   - Converts repo-relative paths (`packages/cli/src/foo.test.ts`) to workspace-relative paths (`src/foo.test.ts`), rejecting any path traversal or mismatched workspace prefix by failing closed to `FULL`.
-  - When `mode === 'selected'` and `files.length === 0`, skips the workspace cleanly (`[affected-tests] <ws>: 0 affected test files (skipping)`).
+  - When `mode === 'selected'` and `files.length === 0`, skips the workspace cleanly (`[affected-tests] <ws>: 0 affected test files (skipping)`) only when the workspace's `test:ci` script is a plain single Vitest command (`isPlainVitestTestCi`); workspaces whose `test:ci` includes a non-Vitest preamble (such as `typecheck:public-surface` or `npm run build`) fail closed to `FULL` in `resolve-affected-shard.mjs`.
   - When `files.length > 0` and `--shard=K/N` is active, partitions the sorted unique files round-robin (`idx % N === K - 1`). Shards assigned zero files skip cleanly without spawning Vitest; shards assigned one or more files invoke `run_suite npm run test:ci --workspace=<ws> -- <files...> <non-shard-args...>` (retaining `--passWithNoTests`, `--retry`, and RPC retry handling, without re-sharding).
   - Any error, malformed JSON, missing workspace entry, or `mode !== 'selected'` fails closed to full workspace `test:ci`. `QWEN_CI_EXTRA_TESTS` remains preserved in all modes.
 
