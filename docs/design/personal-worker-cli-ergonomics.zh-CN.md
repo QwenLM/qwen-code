@@ -37,7 +37,7 @@
   - 新增 `addPersonalWorkerRoots` 与 `removePersonalWorkerRoots`：
     - 要求已存在有效的 `personal-worker.json`（支持 `--config`）。
     - `add` 通过 `canonicalizeAllowedRoots(..., { allowUnsafeRoot, requireAbsolute: true })` 校验所有输入路径、规范化符号链接并去重；有新增时以 `0o600` 原子写回，完整保留 `deviceToken`、`nodeId`、`serverUrl`、`displayName`、`allowShell` 和 `allowInsecureHttp`。
-    - `add` 与 `remove` 在配置文件上使用 `proper-lockfile` 串行化读改写事务，避免并发 CLI 调用互相覆盖根目录变更；`remove` 要求显式绝对路径且不含控制字符，每个路径仅执行一次 `realpath` 并在目录已从磁盘删除时回退至 `path.resolve` 以便清理失效路径；当实际移除了目录时严禁导致 `allowedRoots` 为空（若列表本已为空且未匹配到任何项则按未配置正常返回），仅在有实际移除时原子写回 `0o600` 配置。
+    - `add` 与 `remove` 先用内核 `realpathSync.native` 将配置路径解析为物理真实目标（绝不先用 `path.resolve` 词法折叠 `link/..`），并在同一物理路径上用 `proper-lockfile` 串行化读改写事务，使文件软链别名或 `link/..` 别名调用共享同一个 `.lock` 而互不丢更新；包含性检查同时比对原始词法路径与物理路径；`remove` 要求显式绝对路径且不含控制字符，每个路径仅执行一次 `realpath` 并在目录已从磁盘删除时回退至 `path.resolve` 以便清理失效路径；当实际移除了目录时严禁导致 `allowedRoots` 为空（若列表本已为空且未匹配到任何项则按未配置正常返回），仅在有实际移除时原子写回 `0o600` 配置。
 - **CLI 子命令（`packages/cli/src/commands/worker.ts`）**：
   - `qwen worker roots list [--config <path>] [--json]`
   - `qwen worker roots add <dirs..> [--config <path>] [--allow-unsafe-root] [--restart]`

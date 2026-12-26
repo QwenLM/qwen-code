@@ -169,6 +169,40 @@ export function resolveCanonicalMaybe(targetPath: string): string {
   }
 }
 
+/**
+ * Resolves a config file path via kernel realpath WITHOUT pre-collapsing `link/..`
+ * lexically, so load/save/lock/containment all agree on the physical file target.
+ */
+export function resolvePhysicalConfigPath(rawPath: string): string {
+  const uncollapsed = (
+    path.isAbsolute(rawPath) ? rawPath : `${process.cwd()}/${rawPath}`
+  ).replace(/\/+$/, '');
+  try {
+    return realpathSync.native(uncollapsed);
+  } catch {
+    const parts: string[] = [];
+    let cur = uncollapsed;
+    for (;;) {
+      const idx = cur.lastIndexOf('/');
+      if (idx < 0) break;
+      const base = cur.slice(idx + 1);
+      cur = idx === 0 ? '/' : cur.slice(0, idx);
+      try {
+        const realDir = realpathSync.native(cur);
+        return path.join(
+          realDir,
+          ...[...parts].reverse(),
+          ...(base ? [base] : []),
+        );
+      } catch {
+        if (base) parts.push(base);
+        if (cur === '/') break;
+      }
+    }
+    return path.resolve(rawPath);
+  }
+}
+
 export async function writeFileAtomic(
   filePath: string,
   content: string,
@@ -282,8 +316,8 @@ export async function canonicalizeAllowedRoots(
   const resolvedConfigPath = options.configPath
     ? path.resolve(options.configPath)
     : undefined;
-  const protectedConfigPaths = resolvedConfigPath
-    ? [resolvedConfigPath, resolveCanonicalMaybe(resolvedConfigPath)]
+  const protectedConfigPaths = options.configPath
+    ? [resolvedConfigPath!, resolvePhysicalConfigPath(options.configPath)]
     : [];
   const result: string[] = [];
   const seen = new Set<string>();
@@ -638,9 +672,10 @@ export async function addPersonalWorkerRoots(
     allowUnsafeRoot?: boolean;
   },
 ): Promise<AddPersonalWorkerRootsResult> {
-  const configPath =
+  const configPath = resolvePhysicalConfigPath(
     resolveExplicitConfigPath(options?.configPath) ??
-    defaultPersonalWorkerConfigPath();
+      defaultPersonalWorkerConfigPath(),
+  );
   return withPersonalWorkerConfigLock(configPath, async () => {
     const loaded = await loadPersonalWorkerConfig(configPath);
     if (!loaded) {
@@ -651,7 +686,9 @@ export async function addPersonalWorkerRoots(
     const canonicalInputs = await canonicalizeAllowedRoots(rawDirs, {
       allowUnsafeRoot: options?.allowUnsafeRoot === true,
       requireAbsolute: true,
-      configPath,
+      configPath:
+        resolveExplicitConfigPath(options?.configPath) ??
+        defaultPersonalWorkerConfigPath(),
     });
     if (canonicalInputs.length === 0) {
       throw new Error('At least one directory path is required.');
@@ -695,9 +732,10 @@ export async function removePersonalWorkerRoots(
     configPath?: string;
   },
 ): Promise<RemovePersonalWorkerRootsResult> {
-  const configPath =
+  const configPath = resolvePhysicalConfigPath(
     resolveExplicitConfigPath(options?.configPath) ??
-    defaultPersonalWorkerConfigPath();
+      defaultPersonalWorkerConfigPath(),
+  );
   return withPersonalWorkerConfigLock(configPath, async () => {
     const loaded = await loadPersonalWorkerConfig(configPath);
     if (!loaded) {

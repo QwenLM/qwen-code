@@ -26,6 +26,7 @@ import {
   normalizeServerUrl,
   removePersonalWorkerRoots,
   resolveExplicitConfigPath,
+  resolvePhysicalConfigPath,
   savePersonalWorkerConfig,
   type PersonalWorkerConfig,
 } from '../worker/personal-worker-policy.js';
@@ -434,9 +435,10 @@ export const workerCommand: CommandModule = {
               describe: 'Permit broad roots when overriding --root',
             }),
         async (argv) => {
-          const configPath =
+          const configPath = resolvePhysicalConfigPath(
             resolveExplicitConfigPath(argv.config) ??
-            defaultPersonalWorkerConfigPath();
+              defaultPersonalWorkerConfigPath(),
+          );
           const loaded = await loadPersonalWorkerConfig(configPath);
           if (!loaded) {
             throw new Error(
@@ -449,7 +451,7 @@ export const workerCommand: CommandModule = {
                   argv.root.map((entry) => String(entry)),
                   {
                     allowUnsafeRoot: argv.allowUnsafeRoot === true,
-                    configPath: path.resolve(configPath),
+                    configPath,
                   },
                 )
               : loaded.allowedRoots;

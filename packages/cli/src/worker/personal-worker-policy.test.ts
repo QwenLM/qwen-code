@@ -521,4 +521,83 @@ describe('personal-worker-policy', () => {
       await fs.rm(base, { recursive: true, force: true });
     }
   });
+
+  it('rejects symlink-ancestor plus dot-dot config paths without lexical resolution split', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-dotdot-'));
+    try {
+      const realDir = path.join(base, 'real-dir');
+      const sub = path.join(realDir, 'sub');
+      await fs.mkdir(sub, { recursive: true });
+      const realCfg = path.join(realDir, 'worker.json');
+      await savePersonalWorkerConfig(
+        {
+          version: 1,
+          serverUrl: 'http://127.0.0.1:8780',
+          nodeId: 'pw_dotdot',
+          deviceToken: 'tok_dotdot',
+          displayName: 'DotDot',
+          allowedRoots: [sub],
+          allowShell: false,
+        },
+        realCfg,
+      );
+      const link = path.join(base, 'link-to-sub');
+      await fs.symlink(sub, link);
+      const rawCfg = `${link}/../worker.json`;
+      await expect(
+        addPersonalWorkerRoots([realDir], { configPath: rawCfg }),
+      ).rejects.toThrow(/containing the personal worker config file/);
+      const after = await loadPersonalWorkerConfig(realCfg);
+      expect(after?.allowedRoots).toEqual([sub]);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('serializes file-symlink config aliases to one lock and physical write target without losing updates', async () => {
+    const base = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pw-alias-lock-'),
+    );
+    try {
+      const realDir = path.join(base, 'real');
+      await fs.mkdir(realDir);
+      const realCfg = path.join(realDir, 'worker.json');
+      const aliasCfg = path.join(base, 'alias.json');
+      await savePersonalWorkerConfig(
+        {
+          version: 1,
+          serverUrl: 'http://127.0.0.1:8780',
+          nodeId: 'pw_alias',
+          deviceToken: 'tok_alias',
+          displayName: 'Alias',
+          allowedRoots: [realDir],
+          allowShell: false,
+        },
+        realCfg,
+      );
+      await fs.symlink(realCfg, aliasCfg);
+      const dirs = await Promise.all(
+        Array.from({ length: 8 }, async (_, i) => {
+          const d = path.join(base, `proj-${i}`);
+          await fs.mkdir(d);
+          return d;
+        }),
+      );
+      await Promise.all(
+        dirs.map((d, i) =>
+          addPersonalWorkerRoots([d], {
+            configPath: i % 2 === 0 ? realCfg : aliasCfg,
+          }),
+        ),
+      );
+      const reloaded = await loadPersonalWorkerConfig(realCfg);
+      expect(reloaded?.allowedRoots.length).toBe(9);
+      for (const d of dirs) {
+        expect(reloaded?.allowedRoots).toContain(await fs.realpath(d));
+      }
+      expect((await fs.lstat(aliasCfg)).isSymbolicLink()).toBe(true);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
 });
