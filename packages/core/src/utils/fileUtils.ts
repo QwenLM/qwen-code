@@ -5,6 +5,7 @@
  */
 
 import { codeModeFields } from './tool-call-source.js';
+import { safeHeadEnd } from './toolResultDisplayCompaction.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
@@ -1789,7 +1790,9 @@ export async function processSingleFileContent(
                 remainingAfterRaw === undefined
                   ? Math.max(remaining, 10)
                   : Math.max(remaining - marker.length, 0);
-              formattedLines.push(line.substring(0, preview) + marker);
+              formattedLines.push(
+                line.slice(0, safeHeadEnd(line, preview)) + marker,
+              );
               contentLengthTruncated = true;
               break;
             }
@@ -1810,7 +1813,10 @@ export async function processSingleFileContent(
             const prefix = Number.isFinite(configCharLimit)
               ? llmContent.slice(
                   0,
-                  Math.max(configCharLimit - marker.length - 1, 0),
+                  safeHeadEnd(
+                    llmContent,
+                    Math.max(configCharLimit - marker.length - 1, 0),
+                  ),
                 )
               : llmContent;
             const separator =

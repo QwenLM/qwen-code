@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { CODE_MODE_MAX_OUTPUT_CHARS } from './protocol.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
+import { safeHeadEnd } from '../utils/toolResultDisplayCompaction.js';
 import type { CodeModeFieldData } from '../utils/tool-call-source.js';
 import type { ToolResult } from '../tools/tools.js';
 import type { ToolCallResponseInfo } from '../core/turn.js';
@@ -152,10 +153,10 @@ export function getCodeModeResultProjection(
       ) {
         const notices = output.slice(receipt.length);
         const marker = '... [truncated]';
-        let keep = available - notices.length - marker.length;
-        // The page header and notices are indivisible. Round down if the
-        // display boundary would leave half a UTF-16 surrogate pair.
-        if (keep > 0 && (receipt.codePointAt(keep - 1) ?? 0) > 0xffff) keep--;
+        const keep = safeHeadEnd(
+          receipt,
+          available - notices.length - marker.length,
+        );
         if (keep >= (data.displayPrefixLength ?? 0)) {
           return {
             ...data.fields,

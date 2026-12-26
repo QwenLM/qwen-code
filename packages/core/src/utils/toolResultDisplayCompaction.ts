@@ -50,7 +50,7 @@ function splitSurrogatePairAt(value: string, index: number): boolean {
   );
 }
 
-function safeHeadEnd(value: string, index: number): number {
+export function safeHeadEnd(value: string, index: number): number {
   return splitSurrogatePairAt(value, index) ? index - 1 : index;
 }
 

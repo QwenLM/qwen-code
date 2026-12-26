@@ -73,6 +73,25 @@ describe('Code Mode text pages', () => {
     },
   );
 
+  it('ends a byte-limited preview on a complete code point before the marker', async () => {
+    root = await createTmpDir({ 'data.txt': '😀'.repeat(12) });
+    const config = makeFakeConfig({
+      targetDir: root,
+      cwd: root,
+      truncateToolOutputThreshold: 21,
+    });
+    const fs = config.getFileSystemService();
+    const read = fs.readTextFile.bind(fs);
+    vi.spyOn(fs, 'readTextFile').mockImplementation((request) =>
+      read({ ...request, maxOutputBytes: 36 }),
+    );
+    const result = await processSingleFileContent(
+      join(root, 'data.txt'),
+      config,
+    );
+    expect(result.llmContent).toBe('😀😀\n... [truncated]');
+  });
+
   it('retries an incomplete line from a byte-limited reader', async () => {
     root = await createTmpDir({ 'data.txt': 'first\npartial' });
     const config = makeFakeConfig({ targetDir: root, cwd: root });
@@ -235,14 +254,18 @@ describe('Code Mode text pages', () => {
   });
 
   it('keeps the complete page header when notices crowd out all display text', async () => {
-    const page = await reader('x'.repeat(99_000) + '\nend');
+    const line = '😀'.repeat(49_500);
+    const page = await reader(line + '\nend');
+    const first = await page(0);
+    expect(first).toHaveProperty('rawText', line);
+    expect(first.output).toMatch(/😀\.\.\. \[truncated\]$/u);
     const notice = '\n' + 'y'.repeat(850);
     const result = await page(0, undefined, notice);
     const { output, ...fields } = result;
     expect(
       output.startsWith('Showing lines 1-1 of 2 total lines.\n\n---\n\n'),
     ).toBe(true);
-    expect(output.endsWith(notice)).toBe(true);
+    expect(output).toBe(first.output + notice);
     expect(output.length + JSON.stringify(fields).length).toBeLessThanOrEqual(
       CODE_MODE_MAX_OUTPUT_CHARS,
     );
