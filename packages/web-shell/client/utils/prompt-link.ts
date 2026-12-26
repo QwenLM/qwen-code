@@ -5,6 +5,7 @@
  */
 
 import { readNavigationUrl } from './navigationUrl';
+import { parseReplyQuotesFromMessage } from './reply-quote';
 import { buildSessionPathname, inferStandaloneBasePath } from './sessionPath';
 
 const HIDDEN_CHARACTER =
@@ -124,6 +125,13 @@ function hasMalformedSessionPath(pathname: string): boolean {
   return sessionIndex !== segments.length - 2;
 }
 
+export function promptLinkTextStartsWithCommand(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (/^[!/]/u.test(trimmed)) return true;
+  const body = parseReplyQuotesFromMessage(trimmed).body.trimStart();
+  return /^[!/]/u.test(body);
+}
+
 export function sanitizePromptLinkText(raw: string): {
   text: string;
   removed: number;
@@ -162,7 +170,7 @@ export function sanitizePromptLinkText(raw: string): {
           )
           .trim();
   return {
-    text: /^[!/]/u.test(cleaned) ? '' : cleaned,
+    text: promptLinkTextStartsWithCommand(cleaned) ? '' : cleaned,
     removed,
   };
 }

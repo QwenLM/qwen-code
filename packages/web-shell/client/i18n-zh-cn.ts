@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_ZH } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_ZH } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
@@ -3241,6 +3242,11 @@ export const ZH: Messages = {
     `已选择的 ${v?.count ?? 0} 个对话及其聊天记录将被永久删除，此操作无法撤销。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '包含当前打开的对话，删除后将关闭该对话。',
+  'sidebar.deleteUnavailable': '不可删除',
+  'sidebar.deleteSkipped': '将跳过',
+  'sidebar.deleteNotDirect': '不直接删除',
+  'sidebar.deleteCascadeNote':
+    '本组中的子会话若在确认时处于空闲状态，仍可能随父会话一同删除。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `另有 ${v?.count ?? 0} 个已选对话正在运行或无法删除，将自动跳过。`,
   'sidebar.unpin': '取消置顶',
@@ -3248,6 +3254,27 @@ export const ZH: Messages = {
   'sidebar.moveToWorkspace': '移动到 workspace…',
   'sidebar.moveToWorkspaceHint':
     '对话会在所选 workspace 中继续，工具也在那里运行；会话会离开当前 workspace 的分组。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          '同 Git 仓库间移动会连带迁移分支与本地改动到新 worktree；跨不同仓库时仅搬迁对话到目标根目录，有本地改动的源 worktree 会保留在原地。',
+        'sidebar.moveToWorkspaceSearchPlaceholder': '搜索 workspace…',
+        'sidebar.moveToWorkspaceNoMatches': '没有匹配的 workspace',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          `移动 ${v?.count ?? 0} 个会话到 workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          `另有 ${v?.count ?? 0} 个已选会话正在运行或无法移动，将自动跳过。`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `已移动 ${v?.moved ?? 0} 个会话，另有 ${v?.failed ?? 0} 个移动失败。`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `已将分支与本地改动迁移到新 worktree；源 worktree 已保留在 ${v?.path ?? ''}。`,
+        'sidebar.bulkMove': '移动',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          `将已选的 ${v?.count ?? 0} 个会话移动到其他 workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': '无法移动会话',
   'sidebar.moveRunningDisabled': '请等会话运行结束后再移动',
   'sidebar.groupFilter': '会话分组',
@@ -4856,6 +4883,7 @@ export const ZH: Messages = {
   'message.moreActions': '更多操作',
   ...MESSAGE_DELETION_MESSAGES_ZH,
   ...TURN_BOOKMARKS_MESSAGES_ZH,
+  ...REPLY_QUOTE_MESSAGES_ZH,
   'userMessage.editSubmit': '发送',
   'userMessage.editSending': '发送中…',
   'userMessage.editBusy': '请先等待当前轮次结束再编辑。',

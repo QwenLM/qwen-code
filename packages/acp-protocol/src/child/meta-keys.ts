@@ -168,9 +168,15 @@ export const SESSION_MODEL_SWITCH_ROUTE_META_KEY = 'qwenModelSwitchRoute';
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
 export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
+export const PERSIST_MODEL_REASONING_PREFERENCE_META_KEY =
+  'qwenCode/persistModelReasoningPreference';
 /** On the response, and on the `config_option_update` the child sends. */
 export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
+export const REASONING_SELECTION_PERSISTED_SCOPE_META_KEY =
+  'qwenCode/reasoningSelectionPersistedScope';
+export const REASONING_SELECTION_PERSISTED_KEY_META_KEY =
+  'qwenCode/reasoningSelectionPersistedKey';
 
 // --- `session/update` -----------------------------------------------------
 // See also `META_KEYS`.

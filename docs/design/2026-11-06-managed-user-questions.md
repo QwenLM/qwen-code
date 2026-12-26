@@ -26,6 +26,8 @@ tool call in its batch. Reject mixed batches before executing any sibling.
 Initially omit the tool from MCP/Hook Sessions, foreground-only workers,
 resident CSI profiles and child Sessions because their continuation contracts
 need separate qualification. Existing permission behavior remains compatible.
+Root Sessions with Hooks or MCP were added later; see
+[Sessions with Hooks or MCP](#sessions-with-hooks-or-mcp).
 
 Match the native input vocabulary: one to four questions, each with `question`,
 `header`, two to four options containing `label` and `description`, and optional
@@ -81,6 +83,43 @@ or browser storage. It uses the repository's pinned browser SHA-256 library so
 ordinary LAN HTTP works without Web Crypto. An in-flight guard prevents duplicate clicks. Failed or
 unconfirmed delivery keeps the exact draft available for retry; success hides
 the question after the durable response operation confirms completion.
+
+## Sessions with Hooks or MCP
+
+Added 2026-12-25. When this design was written, a wait in a Session with Hooks
+or MCP could not be recovered. The
+[Action parking coverage design](2026-11-22-managed-action-parking-coverage.md)
+has since made approval waits in these Sessions recoverable, and a question uses
+the same saved batch. Java already accepts such a question, so only the Harness
+changes.
+
+- **Admission.** A root Session offers the tool when its Runtime owner survives
+  the Harness: the durable MCP owner, or the owner of an active extension
+  bundle. This covers MCP with or without Hooks, and Hooks from an extension. It
+  also adds the `hosted-workspace-mcp/1` profile. A Session whose definition
+  pins a Hook catalog and that has no MCP server stays excluded: its owner ends
+  with the activation, so the question could not be saved and the Turn would
+  block. Child Sessions with Hooks or MCP, foreground-only workers and resident
+  profiles also stay excluded.
+- **Waiting.** The Hook or MCP owner holds the Workspace mount, not the Turn. The
+  question therefore keeps the mount, as an approval does, and its saved batch
+  has no `provisionerKind`. Parking and takeover work as they do for approvals.
+- **Hooks.** The behavior matches the daemon. PreToolUse runs first and may
+  refuse the question or replace its input. PermissionRequest then runs in every
+  approval mode, including `yolo`. A deny refuses the question. An allow has no
+  effect: it neither answers the question nor applies its `updatedInput`, because
+  only the user can answer. The next Hook of a sequential group also receives the
+  question unchanged. A question that a permission rule denies runs no
+  PermissionRequest. PostToolUse runs once after the answer. A question that was
+  refused, cancelled or expired runs no outcome Hook.
+- **Rollback.** An older Harness does not offer the tool in these Sessions, so it
+  cannot resume a question that is still waiting in one. The Turn stays blocked
+  until a newer Harness loads the Session or the user cancels the Turn.
+
+Acceptance: a question in a Session with MCP, with and without Hooks, survives a
+park and a Harness death, uses the answer once and runs each Hook once; a denied
+question creates no Action; a real-process test on MySQL kills the Harness while
+such a question waits.
 
 ## Affected sources and consumers
 

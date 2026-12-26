@@ -1818,6 +1818,8 @@ function toSessionSummary(
     ...(session.recovery ? { recovery: session.recovery } : {}),
     title: session.title || session.sessionId,
     workspace: session.workspace,
+    pendingApproval: session.pendingApproval,
+    pendingQuestion: session.pendingQuestion,
     ...(session.worktree ? { worktree: session.worktree } : {}),
     ...(Array.isArray(session.prs) && session.prs.length > 0
       ? { prs: session.prs }
