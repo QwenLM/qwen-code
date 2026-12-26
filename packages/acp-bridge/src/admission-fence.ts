@@ -4,10 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ModelTurnBoundaryOwner } from './session/model-turn-boundary.js';
+
 export const BACKGROUND_TURN_ADMISSION_WAIT_TIMEOUT_MS = 1_500;
 // Covers the ~10s ACP model-switch timeout before the CLI falls back to its
 // legacy notification path (intentional fail-open once this bound expires).
 export const GOAL_TURN_FENCE_TIMEOUT_MS = 11_000;
+
+export type GoalAdmissionBoundary = {
+  waitForApplying(abortSignal?: AbortSignal): Promise<void>;
+  waitForGoalStart?(
+    owner: ModelTurnBoundaryOwner,
+    abortSignal?: AbortSignal,
+  ): Promise<void>;
+};
 
 export function goalTurnIdOf(
   params: Record<string, unknown>,
@@ -18,19 +28,41 @@ export function goalTurnIdOf(
     : undefined;
 }
 
-export async function waitForBoundaryFence(
-  boundary:
-    | { waitForApplying(abortSignal?: AbortSignal): Promise<void> }
-    | undefined,
-  timeoutMs: number,
+function waitForAbortable(
+  promise: Promise<unknown>,
+  signal: AbortSignal,
 ): Promise<boolean> {
-  if (!boundary) return true;
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(false);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(!signal.aborted);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export async function waitForBoundaryFence(
+  boundary: GoalAdmissionBoundary | undefined,
+  timeoutMs: number,
+  wait?: (signal: AbortSignal) => Promise<void>,
+): Promise<boolean> {
+  if (!boundary && !wait) return true;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    await boundary.waitForApplying(controller.signal);
-    return true;
+    const pending = wait
+      ? wait(controller.signal)
+      : boundary!.waitForApplying(controller.signal);
+    return await waitForAbortable(pending, controller.signal);
   } catch (error) {
     if (controller.signal.aborted) return false;
     throw error;
@@ -42,9 +74,7 @@ export async function waitForBoundaryFence(
 export async function admitGoalStart<
   E extends {
     closing?: boolean;
-    modelBoundary?: {
-      waitForApplying(abortSignal?: AbortSignal): Promise<void>;
-    };
+    modelBoundary?: GoalAdmissionBoundary;
   },
 >(
   entry: E | undefined,
@@ -52,8 +82,21 @@ export async function admitGoalStart<
   timeoutMs: number,
 ): Promise<boolean> {
   if (!entry || entry.closing || !isCurrent()) return false;
-  if (!(await waitForBoundaryFence(entry.modelBoundary, timeoutMs)))
-    return false;
+  const boundary = entry.modelBoundary;
+  const ready = boundary
+    ? await waitForBoundaryFence(
+        boundary,
+        timeoutMs,
+        boundary.waitForGoalStart
+          ? (signal) =>
+              boundary.waitForGoalStart!(
+                entry as unknown as ModelTurnBoundaryOwner,
+                signal,
+              )
+          : undefined,
+      )
+    : true;
+  if (!ready) return false;
   return !entry.closing && isCurrent();
 }
 
@@ -65,7 +108,11 @@ export async function waitForAdmissionFence(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    return await admit(controller.signal);
+    const admitted = await waitForAbortable(
+      Promise.resolve(admit(controller.signal)),
+      controller.signal,
+    );
+    return admitted && !controller.signal.aborted;
   } catch (error) {
     if (controller.signal.aborted) return false;
     throw error;

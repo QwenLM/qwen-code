@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 
 type QueuedPick = { sessionId: string; id: string; modelId: string };
-const PENDING_CONFIRM_GRACE_MS = 15_000;
+const PENDING_CONFIRM_GRACE_MS = 60_000;
 
 function readBoundary(
   result: unknown,
@@ -122,6 +122,10 @@ export function useQueuedModelConfirmation(
       onConfirmedRef.current(queued.modelId);
       return;
     }
+    if (connection.currentModel !== previousModel) {
+      clearQueued();
+      return;
+    }
     const boundary = connection.modelBoundary;
     if (
       boundary &&
@@ -140,10 +144,6 @@ export function useQueuedModelConfirmation(
       boundary.id &&
       boundary.id !== queued.id
     ) {
-      clearQueued();
-      return;
-    }
-    if (connection.currentModel !== previousModel) {
       clearQueued();
       return;
     }

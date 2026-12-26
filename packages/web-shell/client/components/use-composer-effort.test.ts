@@ -156,10 +156,8 @@ describe('composer model and effort choices', () => {
 
   it('drops a pending effort instead of writing it to another session', async () => {
     const { result, rerender, write, initialProps } = setup();
-    act(() => {
-      void result.current.selectModel('b', 'high');
-    });
     await act(async () => {
+      void result.current.selectModel('b', 'high');
       write.resolve(true);
     });
     await act(async () => {

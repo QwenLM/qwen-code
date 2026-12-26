@@ -818,7 +818,7 @@ export interface BridgeClientSessionEntry {
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
   /** Live model boundary; request-shaped Goal starts wait for in-flight switches. */
-  modelBoundary?: { waitForApplying(abortSignal?: AbortSignal): Promise<void> };
+  modelBoundary?: admissionFence.GoalAdmissionBoundary;
   currentApprovalMode?: string;
   /**
    * Set while the session's channel is quarantined for a missing workspace

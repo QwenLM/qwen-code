@@ -10,7 +10,7 @@ import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
-import { admitGoalStart } from './admission-fence.js';
+import { admitGoalStart, waitForAdmissionFence } from './admission-fence.js';
 import {
   ModelTurnBoundary,
   type ModelTurnBoundaryOwner,
@@ -1204,14 +1204,35 @@ describe('bridge session/set_model turn-boundary races', () => {
       );
       return { boundary, owner };
     };
-
-    it('keeps the applying fence when a fast-failing newer apply follows a slow one', async () => {
+    const setupLoggedBeta = () => {
+      const published: Array<{
+        type: string;
+        data: Record<string, unknown>;
+      }> = [];
       const boundary = new ModelTurnBoundary();
       const owner = {
         sessionId: 'session-1',
-        events: { publish: vi.fn() },
-        promptActive: false,
+        events: {
+          publish: (event: { type: string; data: Record<string, unknown> }) =>
+            published.push(event),
+        },
+        promptActive: true,
       } as unknown as ModelTurnBoundaryOwner;
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        async () => ({}),
+      );
+      return { boundary, owner, published };
+    };
+
+    it('keeps the applying fence when a fast-failing newer apply follows a slow one', async () => {
+      const boundary = new ModelTurnBoundary();
+      const owner = makeOwner(false);
       let releaseFirst!: () => void;
       const firstGate = new Promise<void>((resolve) => {
         releaseFirst = resolve;
@@ -1253,28 +1274,7 @@ describe('bridge session/set_model turn-boundary races', () => {
     });
 
     it('publishes monotonic revisions and clears the id on cancel', () => {
-      const published: Array<{
-        type: string;
-        data: Record<string, unknown>;
-      }> = [];
-      const boundary = new ModelTurnBoundary();
-      const owner = {
-        sessionId: 'session-1',
-        events: {
-          publish: (event: { type: string; data: Record<string, unknown> }) =>
-            published.push(event),
-        },
-        promptActive: true,
-      } as unknown as ModelTurnBoundaryOwner;
-      void boundary.select(
-        owner,
-        {
-          sessionId: 'session-1',
-          modelId: 'beta',
-          _meta: { modelAtTurnBoundary: true },
-        },
-        async () => ({}),
-      );
+      const { boundary, owner, published } = setupLoggedBeta();
       expect(published).toHaveLength(1);
       expect(published[0]).toMatchObject({
         type: 'model_pending_changed',
@@ -1308,28 +1308,7 @@ describe('bridge session/set_model turn-boundary races', () => {
     });
 
     it('does not restore a taken pending intent cancelled while a guard holds it', () => {
-      const published: Array<{
-        type: string;
-        data: Record<string, unknown>;
-      }> = [];
-      const boundary = new ModelTurnBoundary();
-      const owner = {
-        sessionId: 'session-1',
-        events: {
-          publish: (event: { type: string; data: Record<string, unknown> }) =>
-            published.push(event),
-        },
-        promptActive: true,
-      } as unknown as ModelTurnBoundaryOwner;
-      void boundary.select(
-        owner,
-        {
-          sessionId: 'session-1',
-          modelId: 'beta',
-          _meta: { modelAtTurnBoundary: true },
-        },
-        async () => ({}),
-      );
+      const { boundary, owner, published } = setupLoggedBeta();
       const id = published[0]!.data['id'] as string;
       const taken = boundary.takePending(owner);
       expect(taken?.modelId).toBe('beta');
@@ -1350,21 +1329,7 @@ describe('bridge session/set_model turn-boundary races', () => {
 
     it('lets a newer switch supersede an intent held by a guarded switch', () => {
       const dispatch = vi.fn(async () => ({}));
-      const boundary = new ModelTurnBoundary();
-      const owner = {
-        sessionId: 'session-1',
-        events: { publish: vi.fn() },
-        promptActive: true,
-      } as unknown as ModelTurnBoundaryOwner;
-      void boundary.select(
-        owner,
-        {
-          sessionId: 'session-1',
-          modelId: 'beta',
-          _meta: { modelAtTurnBoundary: true },
-        },
-        dispatch,
-      );
+      const { boundary, owner } = setupBeta(dispatch);
       const held = boundary.prepareSwitch(owner, true);
       expect(held?.modelId).toBe('beta');
       expect(boundary.prepareSwitch(owner, false)).toBeUndefined();
@@ -1377,21 +1342,7 @@ describe('bridge session/set_model turn-boundary races', () => {
 
     it('lets a newer boundary switch supersede an intent held by a guarded switch', () => {
       const dispatch = vi.fn(async (_change: Record<string, unknown>) => ({}));
-      const boundary = new ModelTurnBoundary();
-      const owner = {
-        sessionId: 'session-1',
-        events: { publish: vi.fn() },
-        promptActive: true,
-      } as unknown as ModelTurnBoundaryOwner;
-      void boundary.select(
-        owner,
-        {
-          sessionId: 'session-1',
-          modelId: 'beta',
-          _meta: { modelAtTurnBoundary: true },
-        },
-        dispatch,
-      );
+      const { boundary, owner } = setupBeta(dispatch);
       const held = boundary.prepareSwitch(owner, true);
       void boundary.select(
         owner,
@@ -1549,16 +1500,54 @@ describe('bridge session/set_model turn-boundary races', () => {
     });
 
     it('aborts a background wait while the preceding prompt terminal is pending', async () => {
-      const boundary = new ModelTurnBoundary();
       const controller = new AbortController();
       const waiting = waitForBackgroundModelBoundary(
-        boundary,
+        new ModelTurnBoundary(),
         { promptId: 'p1', promise: new Promise<void>(() => {}) },
         'p1',
         controller.signal,
       );
       controller.abort();
       await expect(waiting).resolves.toBe(false);
+    });
+
+    it('drains a pending intent and waits for it before Goal admission starts', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let applied = false;
+      const { boundary, owner } = setupBeta(async () => {
+        applied = true;
+        await gate;
+        return {};
+      });
+      owner.promptActive = false;
+      let admitted: boolean | undefined;
+      const admission = admitGoalStart(
+        { ...owner, modelBoundary: boundary, closing: false },
+        () => true,
+        500,
+      ).then((value) => {
+        admitted = value;
+        return value;
+      });
+      await vi.waitFor(() => expect(applied).toBe(true));
+      expect(admitted).toBeUndefined();
+      release();
+      await expect(admission).resolves.toBe(true);
+      expect(boundary.snapshot().id).toBeUndefined();
+    });
+
+    it('enforces the admission timeout even when the host ignores the signal', async () => {
+      const startedAt = Date.now();
+      await expect(
+        waitForAdmissionFence(
+          () => new Promise((resolve) => setTimeout(() => resolve(true), 80)),
+          10,
+        ),
+      ).resolves.toBe(false);
+      expect(Date.now() - startedAt).toBeLessThan(60);
     });
   });
 });

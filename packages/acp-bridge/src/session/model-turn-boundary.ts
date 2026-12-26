@@ -99,6 +99,7 @@ export class ModelTurnBoundary {
       type: 'model_pending_changed',
       data: { sessionId: owner.sessionId, ...this.snapshot() },
     });
+    this.notifyHeldSettled();
   }
 
   private static cancelId(req: SetSessionModelRequest): string | undefined {
@@ -136,6 +137,31 @@ export class ModelTurnBoundary {
       } else {
         await this.waitForHeldSettled(abortSignal);
       }
+    }
+  }
+
+  async waitForGoalStart(
+    owner: ModelTurnBoundaryOwner,
+    abortSignal?: AbortSignal,
+  ) {
+    await Promise.resolve();
+    for (;;) {
+      if (abortSignal?.aborted) throw abortWaitError(abortSignal);
+      if (
+        !owner.promptActive &&
+        !owner.goalTurnActive &&
+        !owner.backgroundTurn
+      ) {
+        this.drain(owner);
+      }
+      if (this.hasApplyingOrHeld()) {
+        await this.waitForApplying(abortSignal);
+        await Promise.resolve();
+        continue;
+      }
+      if (this.pending === undefined) return;
+      await this.waitForHeldSettled(abortSignal);
+      await Promise.resolve();
     }
   }
 

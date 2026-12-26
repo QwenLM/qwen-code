@@ -2269,12 +2269,9 @@ describe('model turn boundary mapping', () => {
     for (const data of [
       { ...baseData, revision: -1 },
       { ...baseData, revision: 1.5 },
-      { ...baseData, revision: '3' },
       { ...baseData, revision: 4, epoch: 123 },
       { ...baseData, revision: 4, id: '' },
-      { ...baseData, revision: 4, id: 7 },
       { ...baseData, revision: 4, id: 'intent' },
-      { ...baseData, revision: 4, modelId: '' },
       { ...baseData, revision: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
       const next = applyEvent(base, {

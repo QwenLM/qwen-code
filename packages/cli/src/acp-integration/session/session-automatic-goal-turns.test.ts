@@ -218,6 +218,36 @@ describe('Session automatic turns under a Goal', () => {
     );
   });
 
+  it('cancels a Goal turn still waiting for host start admission', async () => {
+    let releaseAdmission!: (value: Record<string, unknown>) => void;
+    const admission = new Promise<Record<string, unknown>>((resolve) => {
+      releaseAdmission = resolve;
+    });
+    const extMethod = vi.mocked(mockClient.extMethod);
+    const answer = extMethod.getMockImplementation()!;
+    extMethod.mockImplementation(async (method, params) => {
+      if (method === '_qwencode/start_turn' && params?.['source'] === 'goal')
+        return admission;
+      return answer(method, params);
+    });
+    vi.mocked(mockChat.sendMessageStream).mockClear();
+    const starting = startGoal();
+    await vi.waitFor(() =>
+      expect(extMethod).toHaveBeenCalledWith(
+        '_qwencode/start_turn',
+        expect.objectContaining({
+          source: 'goal',
+          sessionId: 'test-session-id',
+        }),
+      ),
+    );
+    await expect(session.cancelPendingPrompt()).resolves.toBeUndefined();
+    releaseAdmission({ accepted: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    await expect(starting).rejects.toThrow();
+  });
+
   it.each(['the inner turn check', 'the host admission request'])(
     'stops admitting notifications when the session is disposed during %s',
     async (stage) => {

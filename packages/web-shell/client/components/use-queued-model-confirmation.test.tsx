@@ -76,16 +76,6 @@ describe('useQueuedModelConfirmation', () => {
     vi.useRealTimers();
   });
 
-  it('confirms a queued pick once the model switches', () => {
-    const { result, rerender, onConfirmed } = setup();
-    expect(
-      result.current.resolve('session-1', undefined, queuedResult, 'beta'),
-    ).toBe(true);
-    expect(onConfirmed).not.toHaveBeenCalled();
-    rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
-    expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
-  });
-
   it('does not confirm a cancelled queued pick', () => {
     const { result, rerender, onConfirmed, track } = setup();
     track();
@@ -134,7 +124,7 @@ describe('useQueuedModelConfirmation', () => {
     const { rerender, onConfirmed, track } = setup();
     track();
     rerender({ conn: withBoundary(2) });
-    rerender({ conn: withBoundary(3, { currentModel: 'gamma' }) });
+    rerender({ conn: connection({ currentModel: 'gamma' }) });
     rerender({ conn: withBoundary(4, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
@@ -145,7 +135,7 @@ describe('useQueuedModelConfirmation', () => {
     track();
     rerender({ conn: withBoundary(2) });
     act(() => {
-      vi.advanceTimersByTime(15_000);
+      vi.advanceTimersByTime(60_000);
     });
     rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();

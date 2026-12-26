@@ -3424,6 +3424,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 firstPersistedRecordId !== undefined);
           const replayInjected =
             shouldInjectReplaySnapshot && replayEvents.length > 0;
+          let refreshConfigAfterReplay = false;
           // After the snapshot is consumed the replay-derived inputs above
           // (firstPersistedRecordId, replayHistoryWasTruncated) recompute
           // empty on delta-resume reconnects; keep the history state that
@@ -3519,9 +3520,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   repairingEpisode !== undefined &&
                   isNewRepairEvent &&
                   replayEvent.type === 'model_switched'
-                ) {
-                  refreshSessionConfigRef.current?.();
-                }
+                )
+                  refreshConfigAfterReplay = true;
                 const transcriptEvents = filterDaemonUiEventsForTranscript(
                   replayEvent,
                   replayUiEvents,
@@ -4377,6 +4377,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             );
           };
           refreshSessionConfigRef.current = refreshConfig;
+          if (refreshConfigAfterReplay) refreshConfig();
           const requestInitialConfigRead = () => {
             if (
               initialConfigReadRequested ||
