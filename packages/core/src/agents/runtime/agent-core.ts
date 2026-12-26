@@ -1274,18 +1274,26 @@ export class AgentCore {
         };
 
         const roundStreamStart = Date.now();
-        // After the round's stream: its text and the round count, then the
-        // time limit is captured, any reported usage is recorded, and the
-        // captured decision is returned. The usage is counted even when the
-        // round's answer ends the run, because the request was answered; the
-        // limit is captured first because recording runs the usage listeners
-        // synchronously, and an answer that arrived in time stays accepted
-        // whatever they do to the clock.
+        // After the round's stream: the time limit is read off the round's
+        // arrival — the moment its last chunk landed, taken before that
+        // chunk's listeners ran — then the round's text and count are
+        // published, any reported usage is recorded, and the decision is
+        // returned. The arrival is taken that early because the stream, text
+        // and usage listeners all run synchronously, and an answer that
+        // arrived in time stays accepted whatever they do to the clock. The
+        // usage is counted even when the round's answer ends the run, because
+        // the request was answered. A round with tool calls, accepted the
+        // same way, runs its batch; the check before the next round is what
+        // ends the run past the limit.
         const finishModelRound = (
           text: string,
           thoughtText: string,
           usage: GenerateContentResponseUsageMetadata | undefined,
+          arrivedAt: number,
         ): boolean => {
+          const minutes = (arrivedAt - startTime) / (1000 * 60);
+          const reachedTimeLimit =
+            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (text || thoughtText || usage) {
             this.eventEmitter?.emit(AgentEventType.ROUND_TEXT, {
               subagentId: this.subagentId,
@@ -1300,9 +1308,6 @@ export class AgentCore {
           const cumulativeRounds = (options?.roundOffset ?? 0) + turnCounter;
           this.executionStats.rounds = cumulativeRounds;
           this.stats.setRounds(cumulativeRounds);
-          const minutes = (Date.now() - startTime) / (1000 * 60);
-          const reachedTimeLimit =
-            !!options?.maxTimeMinutes && minutes >= options.maxTimeMinutes;
           if (usage) {
             this.recordTokenUsage(usage, cumulativeRounds, roundStreamStart);
           }
@@ -1677,6 +1682,7 @@ export class AgentCore {
       text: string,
       thoughtText: string,
       usage: GenerateContentResponseUsageMetadata | undefined,
+      arrivedAt: number,
     ) => boolean;
   }): Promise<SharedRoundResult> {
     const { promptId, round, runId, retryWaitScope, checkSubagentLoop } =
@@ -1693,6 +1699,8 @@ export class AgentCore {
         | GenerateContentResponseUsageMetadata
         | undefined,
       responseId: undefined as string | undefined,
+      // When the round's last chunk landed, read before its listeners ran.
+      arrivedAt: undefined as number | undefined,
       finishReason: undefined as FinishReason | undefined,
       wasOutputTruncated: false,
       stopped: false,
@@ -1728,6 +1736,7 @@ export class AgentCore {
           });
         },
         onChunk: ({ text, thoughtText, responseId, usageMetadata }) => {
+          model.arrivedAt = Date.now();
           if (responseId) model.responseId = responseId;
           if (usageMetadata) model.usageMetadata = usageMetadata;
           // A loop stop on Thought can close the stream before Content.
@@ -1763,6 +1772,7 @@ export class AgentCore {
       model.thoughtText = '';
       model.usageMetadata = undefined;
       model.responseId = undefined;
+      model.arrivedAt = undefined;
       model.finishReason = undefined;
       model.wasOutputTruncated = false;
     };
@@ -1878,6 +1888,7 @@ export class AgentCore {
               model.text,
               model.thoughtText,
               model.usageMetadata,
+              model.arrivedAt ?? Date.now(),
             )
           ) {
             model.timedOut = true;
