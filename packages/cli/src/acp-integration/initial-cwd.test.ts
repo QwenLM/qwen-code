@@ -143,6 +143,47 @@ describe('ACP initial-cwd helpers', () => {
     ).resolves.toBe(dotdotChild);
   });
 
+  it('rejects an untrusted deferred lazy worktree before materializing it', async () => {
+    const untrustedRepo = path.join(tmpRoot, 'untrusted');
+    const lazyRoot = path.join(untrustedRepo, '.qwen', 'worktrees', 'lazy');
+    await fs.mkdir(lazyRoot, { recursive: true });
+    const marker = path.join(
+      untrustedRepo,
+      '.git',
+      'worktrees',
+      'lazy',
+      'qwen-lazy',
+    );
+    await fs.mkdir(path.dirname(marker), { recursive: true });
+    await fs.writeFile(marker, 'base\n');
+    const deferred = path.join(lazyRoot, 'src');
+    const alias = path.join(workspaceDir, 'alias');
+    await fs.symlink(deferred, alias);
+    hoisted.isPathTrusted.mockImplementation(
+      (candidate) =>
+        candidate === workspaceDir ||
+        candidate.startsWith(workspaceDir + path.sep),
+    );
+
+    await expect(
+      resolveInitialSessionWorkingDir({
+        meta: {
+          [SESSION_INITIAL_CWD_META_KEY]: { path: 'alias' },
+        },
+        workspaceCwd: workspaceDir,
+        settings: makeSettings(true),
+        trustedManagedParent: true,
+        provisionalStandalone: false,
+        agentHostReadOnly: false,
+      }),
+    ).rejects.toMatchObject({
+      code: -32001,
+      data: { errorKind: 'directory_not_trusted', path: deferred },
+    });
+    await expect(fs.stat(deferred)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(marker)).resolves.toBeDefined();
+  });
+
   it('keeps deferMcpDiscovery active when only WORKTREE_MCP_DEFER_META_KEY is sent', async () => {
     const result = await resolveNewSessionCwdOptions(
       {

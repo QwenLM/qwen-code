@@ -7,7 +7,10 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
-import { materializeLazyCdTarget } from './acp-agent-lazy-cd.js';
+import {
+  materializeLazyCdTarget,
+  untrustedDeferredLazyCdTarget,
+} from './acp-agent-lazy-cd.js';
 import type {
   Config,
   ConfigInitializeOptions,
@@ -104,11 +107,30 @@ export async function resolveInitialSessionWorkingDir(options: {
     allowedRoots = rawAllowedRoots;
   }
 
+  const canonicalWorkspace = await fs
+    .realpath(options.workspaceCwd)
+    .catch(() => path.resolve(options.workspaceCwd));
+  const folderTrustEnabled =
+    options.settings.merged.security?.folderTrust?.enabled ?? false;
+  const trustedFolders = folderTrustEnabled ? loadTrustedFolders() : undefined;
   const targetPath = path.resolve(options.workspaceCwd, rawPath);
   let stats;
   try {
     stats = await fs.stat(targetPath);
   } catch {
+    if (trustedFolders) {
+      const untrustedTarget = await untrustedDeferredLazyCdTarget(
+        targetPath,
+        (candidate) => trustedFolders.isPathTrusted(candidate) === true,
+      );
+      if (untrustedTarget && untrustedTarget !== canonicalWorkspace) {
+        throw new RequestError(
+          -32001,
+          `Directory not trusted: ${untrustedTarget}`,
+          { errorKind: 'directory_not_trusted', path: untrustedTarget },
+        );
+      }
+    }
     try {
       if (await materializeLazyCdTarget(targetPath, targetPath, allowedRoots)) {
         stats = await fs.stat(targetPath).catch(() => undefined);
@@ -163,13 +185,7 @@ export async function resolveInitialSessionWorkingDir(options: {
     }
   }
 
-  const canonicalWorkspace = await fs
-    .realpath(options.workspaceCwd)
-    .catch(() => path.resolve(options.workspaceCwd));
-  const folderTrustEnabled =
-    options.settings.merged.security?.folderTrust?.enabled ?? false;
-  if (canonicalPath !== canonicalWorkspace && folderTrustEnabled) {
-    const trustedFolders = loadTrustedFolders();
+  if (canonicalPath !== canonicalWorkspace && trustedFolders) {
     if (trustedFolders.isPathTrusted(canonicalPath) !== true) {
       throw new RequestError(
         -32001,

@@ -109,6 +109,29 @@ describe('MCP stdio transport lazy worktree materialization', () => {
     }
   });
 
+  it('does not fail when the implicit process cwd was deleted', async () => {
+    materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
+    const cwdSpy = vi.spyOn(process, 'cwd').mockImplementation(() => {
+      const error = new Error('uv_cwd') as NodeJS.ErrnoException;
+      error.code = 'ENOENT';
+      throw error;
+    });
+    const stdioSpy = vi
+      .spyOn(SdkClientStdioLib, 'StdioClientTransport')
+      .mockReturnValue({} as SdkClientStdioLib.StdioClientTransport);
+    try {
+      await createTransport(
+        'local',
+        { command: process.execPath } as MCPServerConfig,
+        false,
+      );
+      expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+    } finally {
+      cwdSpy.mockRestore();
+      stdioSpy.mockRestore();
+    }
+  });
+
   it('does not materialize for a remote-only server', async () => {
     const { root, worktree } = await createLazyCwd();
     materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);

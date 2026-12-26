@@ -3634,14 +3634,23 @@ export async function createTransport(
   }
 
   if (mcpServerConfig.command) {
-    const effectiveCwd = mcpServerConfig.cwd ?? process.cwd();
-    const canonicalCwd =
-      (await canonicalizeLazyWorktreePath(effectiveCwd)) ?? effectiveCwd;
-    if (isLazyWorktreeSync(canonicalCwd)) {
-      const { materializeLazyWorktree } = await import(
-        '../services/lazy-worktree.js'
-      );
-      await materializeLazyWorktree(canonicalCwd);
+    let effectiveCwd = mcpServerConfig.cwd;
+    if (effectiveCwd === undefined) {
+      try {
+        effectiveCwd = process.cwd();
+      } catch {
+        effectiveCwd = undefined;
+      }
+    }
+    if (effectiveCwd) {
+      const canonicalCwd =
+        (await canonicalizeLazyWorktreePath(effectiveCwd)) ?? effectiveCwd;
+      if (isLazyWorktreeSync(canonicalCwd)) {
+        const { materializeLazyWorktree } = await import(
+          '../services/lazy-worktree.js'
+        );
+        await materializeLazyWorktree(canonicalCwd);
+      }
     }
     validateAgentPluginStdioRuntimePaths(mcpServerConfig);
     if (mcpServerConfig.cwd && !existsSync(mcpServerConfig.cwd)) {

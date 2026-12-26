@@ -49,9 +49,9 @@ export async function materializeLazyCdTarget(
       return false;
     }
   }
-  let lazyRoot = findLazyWorktreeRoot(currentDir);
+  let lazyRoot = findLazyWorktreeRoot(canonicalTarget);
   if (!lazyRoot || !isSubpath(lazyRoot, canonicalTarget))
-    lazyRoot = findLazyWorktreeRoot(canonicalTarget);
+    lazyRoot = findLazyWorktreeRoot(currentDir);
   if (!lazyRoot || !isSubpath(lazyRoot, canonicalTarget)) return false;
   if (!(await isLazyWorktree(lazyRoot))) return false;
   const { hasDeferredLazyPath, materializeLazyWorktree } = await import(
@@ -60,6 +60,30 @@ export async function materializeLazyCdTarget(
   if (!(await hasDeferredLazyPath(lazyRoot, canonicalTarget))) return false;
   await materializeLazyWorktree(lazyRoot);
   return true;
+}
+
+async function canonicalLazyCdTarget(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  return (await canonicalizeLazyWorktreePath(resolved)) ?? resolved;
+}
+
+export async function isTrustedLazyCdTarget(
+  targetPath: string,
+  isTrusted: (candidate: string) => boolean,
+): Promise<boolean> {
+  const resolved = path.resolve(targetPath);
+  if (!isTrusted(resolved)) return false;
+  const canonical = await canonicalLazyCdTarget(resolved);
+  return canonical === resolved || isTrusted(canonical);
+}
+
+export async function untrustedDeferredLazyCdTarget(
+  targetPath: string,
+  isTrusted: (candidate: string) => boolean,
+): Promise<string | undefined> {
+  if (await isTrustedLazyCdTarget(targetPath, isTrusted)) return undefined;
+  const canonical = await canonicalLazyCdTarget(targetPath);
+  return (await isLazyWorktree(canonical)) ? canonical : undefined;
 }
 
 export async function statSessionCdTarget(
@@ -73,14 +97,16 @@ export async function statSessionCdTarget(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !allowMaterialize)
       return undefined;
-    try {
-      if (
-        !(await materializeLazyCdTarget(currentDir, targetPath, allowedRoots))
-      )
-        return undefined;
-      return await fs.stat(targetPath);
-    } catch {
+    if (
+      !(await materializeLazyCdTarget(currentDir, targetPath, allowedRoots))
+    ) {
       return undefined;
     }
+    return await fs
+      .stat(targetPath)
+      .catch((statError: NodeJS.ErrnoException) => {
+        if (statError?.code === 'ENOENT') return undefined;
+        throw statError;
+      });
   }
 }

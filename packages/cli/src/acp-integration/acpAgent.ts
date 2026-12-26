@@ -307,7 +307,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
-import { statSessionCdTarget } from './acp-agent-lazy-cd.js';
+import {
+  isTrustedLazyCdTarget,
+  statSessionCdTarget,
+} from './acp-agent-lazy-cd.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -13773,8 +13776,11 @@ class QwenAgent implements Agent {
           conversationDirectoryExpectation === undefined &&
             managedRelocation !== 'live-conversation' &&
             (!config.getFolderTrust() ||
-              loadTrustedFolders().isPathTrusted(path.resolve(targetPath)) ===
-                true),
+              (await isTrustedLazyCdTarget(
+                targetPath,
+                (candidate) =>
+                  loadTrustedFolders().isPathTrusted(candidate) === true,
+              ))),
         );
         if (!stats) {
           if (conversationDirectoryExpectation !== undefined) {
