@@ -666,7 +666,14 @@ export function ChannelEditorDialog({
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving || reloading || workspaceLoading || workspaceBusy) return;
+    if (
+      saving ||
+      reloading ||
+      workspaceLoading ||
+      workspaceBusy ||
+      !expectedRevision
+    )
+      return;
     const validation = validateChannelEditorDraft(
       descriptor,
       draft,

@@ -530,6 +530,21 @@ it('disables editor save on a busy workspace and re-enables it for another works
   };
   await selectEditorWorkspace('a');
   expect(saveButton()?.hasAttribute('disabled')).toBe(true);
+  const nameLabel = Array.from(
+    document.querySelectorAll('[role="dialog"] label'),
+  ).find((item) => item.textContent?.includes('Instance name'));
+  const nameInput = nameLabel?.htmlFor
+    ? document.querySelector<HTMLInputElement>(`#${nameLabel.htmlFor}`)
+    : null;
+  expect(nameInput).not.toBeNull();
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set;
+    setValue?.call(nameInput, 'newbot');
+    nameInput!.dispatchEvent(new Event('input', { bubbles: true }));
+  });
   const form = document.querySelector<HTMLFormElement>('[role="dialog"] form');
   expect(form).not.toBeNull();
   await act(async () => {
@@ -540,6 +555,11 @@ it('disables editor save on a busy workspace and re-enables it for another works
   expect(createOrUpdate).not.toHaveBeenCalled();
   await selectEditorWorkspace('b');
   expect(saveButton()?.hasAttribute('disabled')).toBe(false);
+  await act(async () => {
+    saveButton()?.click();
+  });
+  expect(createOrUpdate).toHaveBeenCalledTimes(1);
+  expect(createOrUpdate.mock.calls[0]?.[0]).toBe('newbot');
   await act(async () => {
     resolveStart();
   });
