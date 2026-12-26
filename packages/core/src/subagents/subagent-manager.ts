@@ -68,7 +68,10 @@ import {
   type ResolvedModelId,
 } from '../utils/modelId.js';
 const debugLogger = createDebugLogger('SUBAGENT_MANAGER');
-import { BuiltinAgentRegistry } from './builtin-agents.js';
+import {
+  BuiltinAgentRegistry,
+  DEFAULT_BUILTIN_SUBAGENT_TYPE,
+} from './builtin-agents.js';
 import {
   COLOR_VALUES,
   isColor,
@@ -1165,6 +1168,18 @@ export class SubagentManager {
           ]),
         ),
       };
+
+      if (
+        config.level === 'builtin' &&
+        config.name === DEFAULT_BUILTIN_SUBAGENT_TYPE &&
+        !config.tools?.length &&
+        options?.toolConfigOverride === undefined &&
+        promptConfig.initialMessages === undefined &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_SEARCH) &&
+        !toolConfig.disallowedTools?.includes(ToolNames.TOOL_CALL)
+      ) {
+        toolConfig.deferMcpTools = true;
+      }
 
       // When the model selector specifies a different provider, or the
       // caller asked for a per-agent reasoning effort, build a dedicated

@@ -97,6 +97,9 @@ export interface ToolConfig {
    */
   tools: Array<string | FunctionDeclaration>;
 
+  /** @internal Use MCP discovery for fresh built-in general-purpose workers. */
+  deferMcpTools?: boolean;
+
   /**
    * Optional execution-layer allowlist. Tool declarations remain unchanged,
    * but calls outside this list are rejected before scheduling or approval.
