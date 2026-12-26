@@ -92,6 +92,12 @@ export const OUTPUT_LANGUAGE_TABLE: readonly OutputLanguageEntry[] = [
     nativeName: 'Français',
   },
   {
+    code: 'es',
+    id: 'es-ES',
+    fullName: 'Spanish',
+    nativeName: 'Español',
+  },
+  {
     code: 'ca',
     id: 'ca-ES',
     fullName: 'Catalan',

@@ -16,7 +16,6 @@ import type { ACPToolCall, Message } from '../adapters/types';
 import { getTranslator, I18nProvider, type WebShellLanguage } from '../i18n';
 import { TurnCollapseLabel, TurnExecution } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
-import tooltipStyles from './TurnSummaryTooltip.module.css';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -76,33 +75,36 @@ function makeTool(
   };
 }
 
-function hoverTurnSummary(container: HTMLElement): HTMLElement {
-  const trigger = container.querySelector<HTMLElement>(
-    '[data-turn-summary-trigger]',
-  )!;
+function hoverElement(target: HTMLElement): HTMLElement | null {
   act(() => {
-    trigger.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
-    trigger.dispatchEvent(new Event('pointermove', { bubbles: true }));
+    target.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+    target.dispatchEvent(new Event('pointermove', { bubbles: true }));
   });
   act(() => {
     vi.advanceTimersByTime(250);
   });
-  const tooltip = document.querySelector<HTMLElement>(
-    '[data-turn-summary-tooltip]',
-  );
+  return document.querySelector<HTMLElement>('[data-turn-summary-tooltip]');
+}
+
+function unhoverElement(target: HTMLElement | null): void {
+  if (!target) return;
+  act(() => {
+    target.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
+    target.dispatchEvent(new MouseEvent('pointerleave', { bubbles: true }));
+  });
+}
+
+function hoverMoreKinds(container: HTMLElement): HTMLElement {
+  const badge = container.querySelector<HTMLElement>('[data-turn-more-kinds]')!;
+  const tooltip = hoverElement(badge);
   expect(tooltip).not.toBeNull();
   return tooltip!;
 }
 
-function unhoverTurnSummary(container: HTMLElement): void {
-  const trigger = container.querySelector<HTMLElement>(
-    '[data-turn-summary-trigger]',
+function unhoverMoreKinds(container: HTMLElement): void {
+  unhoverElement(
+    container.querySelector<HTMLElement>('[data-turn-more-kinds]'),
   );
-  if (!trigger) return;
-  act(() => {
-    trigger.dispatchEvent(new MouseEvent('pointerout', { bubbles: true }));
-    trigger.dispatchEvent(new MouseEvent('pointerleave', { bubbles: true }));
-  });
 }
 
 describe('TurnExecution & TurnCollapseRow responsive headers', () => {
@@ -184,7 +186,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stats[6]?.getAttribute('aria-label')).toBe('其他工具 1 次');
   });
 
-  it('shows a confirmed edit basename in icon mode and keeps the duration, hover details, and toggle', () => {
+  it('shows a confirmed edit basename in icon mode and only sets native title when truncated', () => {
     vi.useFakeTimers();
     const write = makeTool('w', 'write_file', 'completed', {
       args: { path: '/work/report.md' },
@@ -218,10 +220,42 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(row.textContent).toContain('3秒');
     expect(row.getAttribute('aria-expanded')).toBe('false');
 
-    const tooltip = hoverTurnSummary(container);
-    expect(tooltip.textContent).toContain('编辑文件 report.md');
-    expect(tooltip.textContent).toContain('3秒');
-    unhoverTurnSummary(container);
+    // No redundant rich tooltip when hovering a single-file edit or its duration.
+    expect(hoverElement(action)).toBeNull();
+    unhoverElement(action);
+    const durationEl = container.querySelector<HTMLElement>(
+      '[data-turn-duration]',
+    )!;
+    expect(hoverElement(durationEl)).toBeNull();
+    unhoverElement(durationEl);
+
+    // Native title appears only when the filename actually overflows its box.
+    const editName = action.querySelector<HTMLElement>(
+      `.${turnCollapseStyles.editName}`,
+    )!;
+    let simulatedScrollWidth = 100;
+    Object.defineProperty(editName, 'clientWidth', {
+      configurable: true,
+      get: () => 120,
+    });
+    Object.defineProperty(editName, 'scrollWidth', {
+      configurable: true,
+      get: () => simulatedScrollWidth,
+    });
+    act(() => {
+      editName.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(editName.getAttribute('title')).toBeNull();
+    simulatedScrollWidth = 240;
+    act(() => {
+      editName.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(editName.getAttribute('title')).toBe('编辑文件 report.md');
+    simulatedScrollWidth = 100;
+    act(() => {
+      editName.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(editName.getAttribute('title')).toBeNull();
 
     act(() => action.click());
     expect(row.getAttribute('aria-expanded')).toBe('true');
@@ -301,13 +335,13 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       expect(row.textContent).toBe(expected);
       expect(
         row
-          .querySelector('[data-turn-summary-trigger]')
+          .querySelector(`.${turnCollapseStyles.desktopSummary}`)
           ?.getAttribute('aria-description'),
       ).toBe(expected);
     },
   );
 
-  it('shows labeled icons with wide Top-3/compact Top-2 overflow, inline compact tokens, and full hover details', () => {
+  it('shows labeled icons with wide Top-3/compact Top-2 overflow, inline compact tokens, and hidden-only +N tooltip', () => {
     vi.useFakeTimers();
     const messages: Message[] = [
       { id: 'u1', role: 'user', content: 'Audit PR', timestamp: 1_000_000 },
@@ -382,7 +416,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(label.textContent).not.toContain('331.0M');
     expect(label.textContent).not.toContain('思考');
 
-    // Compact desktop collapses after Top-2 instead of Top-3.
+    // Compact desktop collapses after Top-2 instead of Top-3 and without provider falls back to native title on +N only.
     const compactRow = renderNode(
       <TurnCollapseLabel
         tools={[
@@ -403,13 +437,33 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
         ?.textContent,
     ).toBe('1 edit 1 command +2');
     expect(
+      compactRow.querySelector('[data-turn-more-kinds]')?.getAttribute('title'),
+    ).toBe('1 read · 1 agent');
+    expect(
+      compactRow
+        .querySelector<HTMLElement>(`.${turnCollapseStyles.processedLabel}`)
+        ?.getAttribute('title'),
+    ).toBeNull();
+    expect(
       compactRow.querySelector('[data-turn-token-metric]')?.textContent,
     ).toBe('↑1.2k ↓45');
     expect(compactRow.querySelector('[data-turn-duration]')?.textContent).toBe(
       '19s',
     );
 
-    // Screen readers and keyboard-only users can access the full metrics without hovering.
+    // Hovering visible action stats or right-aligned metrics opens no tooltip.
+    const visibleStat = execution.querySelector<HTMLElement>(
+      '[data-turn-stat="editedFiles"]',
+    )!;
+    expect(hoverElement(visibleStat)).toBeNull();
+    unhoverElement(visibleStat);
+    const tokenMetric = label.querySelector<HTMLElement>(
+      '[data-turn-token-metric]',
+    )!;
+    expect(hoverElement(tokenMetric)).toBeNull();
+    unhoverElement(tokenMetric);
+
+    // Screen readers keep full aria-description; keyboard focus opens only the hidden +N tooltip.
     const toggleRow = label.closest<HTMLElement>('[role="button"]')!;
     expect(toggleRow.getAttribute('aria-description')).toContain(
       '编辑文件 2 次 · 执行命令 1 次 · 读取文件 1 次 · 智能体 1 个',
@@ -421,19 +475,13 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       '↑337.4M (331.0M 缓存, 98%) ↓921.5k',
     );
     expect(toggleRow.getAttribute('aria-description')).toContain('思考 1 次');
-    expect(
-      label
-        .querySelector('[data-turn-summary-trigger]')
-        ?.getAttribute('tabindex'),
-    ).toBeNull();
     act(() => {
       toggleRow.focus();
     });
     const keyboardTooltip = document.querySelector<HTMLElement>(
       '[data-turn-summary-tooltip]',
     );
-    expect(keyboardTooltip?.textContent).toContain('6小时11分22秒');
-    expect(keyboardTooltip?.textContent).toContain('思考 1 次');
+    expect(keyboardTooltip?.firstElementChild?.textContent).toBe('智能体 1');
     act(() => {
       toggleRow.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -444,7 +492,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       toggleRow.blur();
     });
 
-    // Step-less desktop turns expose a focusable trigger and aria-description.
+    // Step-less desktop turns show inline tokens and open no hover tooltip.
     const stepLessContainer = renderNode(
       <MessageList
         messages={[
@@ -461,60 +509,29 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       />,
       'en',
     );
-    const stepLessTrigger = stepLessContainer.querySelector<HTMLElement>(
-      '[data-turn-summary-trigger]',
+    const stepLessSummary = stepLessContainer.querySelector<HTMLElement>(
+      `.${turnCollapseStyles.desktopSummary}`,
     )!;
-    expect(stepLessTrigger.getAttribute('tabindex')).toBe('0');
-    expect(stepLessTrigger.getAttribute('aria-description')).toContain(
+    expect(stepLessSummary.getAttribute('tabindex')).toBeNull();
+    expect(stepLessSummary.getAttribute('aria-description')).toContain(
       '↑1.2k ↓45',
     );
     expect(
       stepLessContainer.querySelector('[data-turn-token-metric]')?.textContent,
     ).toBe('↑1.2k ↓45');
-    act(() => {
-      stepLessTrigger.focus();
-    });
-    expect(
-      document.querySelector('[data-turn-summary-tooltip]')?.textContent,
-    ).toContain('↑1.2k ↓45');
-    act(() => {
-      stepLessTrigger.blur();
-    });
+    expect(hoverElement(stepLessSummary)).toBeNull();
+    unhoverElement(stepLessSummary);
 
-    const tooltip = hoverTurnSummary(container);
-    expect(tooltip.textContent).toContain(
-      '编辑文件 2 次 · 执行命令 1 次 · 读取文件 1 次 · 智能体 1 个',
-    );
-    expect(tooltip.textContent).toContain('6小时11分22秒');
-    expect(tooltip.textContent).toContain('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
-    expect(tooltip.textContent).toContain('思考 1 次');
-    unhoverTurnSummary(container);
+    // Hovering +N reveals ONLY the hidden categories, without repeating visible stats or metrics.
+    const tooltip = hoverMoreKinds(container);
+    expect(tooltip.firstElementChild?.textContent).toBe('智能体 1');
+    expect(tooltip.textContent).not.toContain('编辑');
+    expect(tooltip.textContent).not.toContain('337.4M');
+    expect(tooltip.textContent).not.toContain('6小时11分22秒');
+    expect(tooltip.textContent).not.toContain('思考');
+    unhoverMoreKinds(container);
 
-    // Without TurnTooltipProvider (e.g. standalone or static HTML export), falls back to full native title.
-    const fallbackContainer = renderNode(
-      <TurnCollapseLabel
-        tools={[makeTool('e1', 'edit')]}
-        turnCollapse={{
-          inputTokens: 3100,
-          outputTokens: 5100,
-          cachedTokens: 2800,
-          toolCallCount: 1,
-          thinkingCount: 1,
-        }}
-        displayElapsedMs={13_000}
-        isLive={false}
-      />,
-      'en',
-    );
-    const fallbackLabel = fallbackContainer.querySelector<HTMLElement>(
-      `.${turnCollapseStyles.processedLabel}`,
-    )!;
-    expect(fallbackLabel.title).toContain('1 file edit');
-    expect(fallbackLabel.title).toContain('13s');
-    expect(fallbackLabel.title).toContain('↑3.1k (2.8k cached, 90%) ↓5.1k');
-    expect(fallbackLabel.title).toContain('1 thought');
-
-    // When all tools are pending/running (total-only fallback), tooltip must not duplicate "N tool calls".
+    // Non-overflowing pending/running turn opens no tooltip and keeps non-duplicated aria-description.
     const pendingContainer = renderNode(
       <MessageList
         messages={[
@@ -535,14 +552,17 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       />,
       'en',
     );
-    const pendingTooltip = hoverTurnSummary(pendingContainer);
-    const visibleLines = [
-      ...pendingTooltip.querySelectorAll(
-        `:scope > .${tooltipStyles.summaryTooltipPrimary}, :scope > .${tooltipStyles.summaryTooltipSecondary}`,
+    const pendingRow = pendingContainer.querySelector<HTMLElement>(
+      '[role="button"][aria-expanded]',
+    )!;
+    expect(pendingRow.getAttribute('aria-description')).toBe(
+      '2 tool calls · 3s',
+    );
+    expect(
+      hoverElement(
+        pendingContainer.querySelector<HTMLElement>('[data-turn-execution]')!,
       ),
-    ].map((el) => el.textContent);
-    expect(visibleLines).toEqual(['2 tool calls', '3s']);
-    unhoverTurnSummary(pendingContainer);
+    ).toBeNull();
   });
 
   it('keeps call summaries for mixed, failed, incomplete or ambiguous edits', () => {
@@ -801,8 +821,12 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       '6小时11分',
     );
     expect(labelZh.textContent).not.toContain('6小时11分22秒');
-    expect(hoverTurnSummary(finishedZh).textContent).toContain('6小时11分22秒');
-    unhoverTurnSummary(finishedZh);
+    expect(
+      labelZh.closest('[role="button"]')?.getAttribute('aria-description'),
+    ).toContain('6小时11分22秒');
+    expect(
+      hoverElement(labelZh.querySelector<HTMLElement>('[data-turn-duration]')!),
+    ).toBeNull();
 
     const finishedEn = renderNode(
       <MessageList messages={longFinishedMessages} isResponding={false} />,
@@ -815,12 +839,13 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       '6h 11m',
     );
     expect(labelEn.textContent).not.toContain('6h 11m 22s');
-    expect(hoverTurnSummary(finishedEn).textContent).toContain('6h 11m 22s');
-    unhoverTurnSummary(finishedEn);
+    expect(
+      labelEn.closest('[role="button"]')?.getAttribute('aria-description'),
+    ).toContain('6h 11m 22s');
 
     // Exact 3600s (and ceil-to-3600s) finished boundary stays continuous, and
-    // 3601s drops the trailing second in the header while keeping it in tooltip.
-    for (const [elapsedMs, expectedVisible, expectedTitle] of [
+    // 3601s drops the trailing second in the header while keeping it in aria-description.
+    for (const [elapsedMs, expectedVisible, expectedDescription] of [
       [3_599_000, '59分59秒', '59分59秒'],
       [3_599_500, '1小时', '1小时'],
       [3_600_000, '1小时', '1小时'],
@@ -852,10 +877,11 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
       expect(
         boundaryLabel.querySelector('[data-turn-duration]')?.textContent,
       ).toBe(expectedVisible);
-      expect(hoverTurnSummary(boundaryContainer).textContent).toContain(
-        expectedTitle,
-      );
-      unhoverTurnSummary(boundaryContainer);
+      expect(
+        boundaryLabel
+          .closest('[role="button"]')
+          ?.getAttribute('aria-description'),
+      ).toContain(expectedDescription);
     }
 
     // Live turn crossing 3599s -> 3600s -> 3601s keeps ticking seconds past 1h.
@@ -971,6 +997,12 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(
       getTranslator('ar')('trajectory.turnSummaryNoRequestsCompact', noReqVars),
     ).toBe('— · 1 أدوات · —');
+    expect(getTranslator('ja')('trajectory.turnSummaryCompact', vars)).toBe(
+      '12 リクエスト · 34 ツール · 1h 2m',
+    );
+    expect(
+      getTranslator('ja')('trajectory.turnSummaryNoRequestsCompact', noReqVars),
+    ).toBe('— · 1 ツール · —');
   });
 
   it('declares narrow container wrapping, coarse-only touch height, and keeps trajectory turnSummary visible', () => {

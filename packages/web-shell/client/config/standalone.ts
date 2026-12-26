@@ -7,3 +7,6 @@ export const PromptLinkContext = createContext<{
   link: ParsedPromptLink;
   dismiss: () => void;
 } | null>(null);
+export const PromptLinkManagerContext = createContext<(() => void) | null>(
+  null,
+);

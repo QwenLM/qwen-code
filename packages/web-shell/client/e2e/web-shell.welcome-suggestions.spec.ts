@@ -291,7 +291,9 @@ test('preserves an expired result on failure and caches a valid empty result', a
   for (let attempt = 0; attempt < 3; attempt++) {
     const response = page.waitForResponse('**/workspace/generate');
     await refreshButton(page).click();
-    await (await response).finished();
+    // The SDK cancels the SSE body after the terminal event, which can make
+    // the browser report the request as aborted before it finishes.
+    await response;
     await expect(refreshButton(page)).toHaveAttribute('aria-busy', 'false');
     await expect(defaultList(page)).toContainText('Old result');
   }

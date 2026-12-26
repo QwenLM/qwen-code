@@ -7,9 +7,14 @@
 Implementation of the local first version, based on `32f6713ce6`. New main
 Sessions may opt into a separate Git worktree. The default remains the current
 directory. Supported storage is LOCAL on macOS/Linux, with a durable,
-Session-isolated local-process Runtime. SSH, CSI, reopening closed Sessions,
-automatic merging and switching a running Session between worktrees are outside
-this change. Worktrees isolate edits, not host permissions or shared Git refs.
+Session-isolated local-process Runtime, and — added by the SSH_LOCAL extension
+(#21766) — `SSH_LOCAL` storage on configured Linux/macOS SSH nodes with
+Session-isolated `local-process` or `ssh-process` workers; the remote operations
+run over the existing SSH bootstrap channel outside SQL transactions (see
+[managed-session-worktrees](../users/managed-session-worktrees.md)). CSI,
+reopening closed Sessions, automatic merging and switching a running Session
+between worktrees remain outside this change. Worktrees isolate edits, not host
+permissions or shared Git refs.
 
 ## Ownership and persistence
 
@@ -74,7 +79,16 @@ execution and never fall back to the source. Cwd changes stay within the target.
 Claim expiry is not physical stop evidence. Unknown Git execution retains the
 maintenance hold and enters blocked until existing stop evidence permits
 reconciliation. macOS automatic recovery from a JVM killed during Git is not
-introduced. A recheck cannot force-release that hold.
+introduced. A recheck cannot force-release that hold. On `SSH_LOCAL` storage the
+hold is reconciled only with a remote stop proof from the originally registered
+node: the proof binds the node ID, host identity, worktree ID, current operation
+ID (distinct from the worktree ID for cleanup), original execution and
+generation, and shows neither the bootstrap process nor its detached Git child
+process group is still live. Stop confirmation and delayed execution are
+mutually exclusive via an atomic per-step fence so a late request can never
+begin writing after stop confirmation. The offline `maintenance-recovery
+ssh-reconcile` procedure obtains that proof from the remote node; a
+control-plane restart alone is never accepted.
 
 Only a successful initial `git worktree add` records a forced-to-disk completion
 receipt outside the checkout, bound to its filesystem and Git identity. Reentry

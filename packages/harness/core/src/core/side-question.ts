@@ -35,6 +35,7 @@ import {
   createUserMessage,
 } from '../protocol/transcript/conversions.js';
 import { cloneUsage } from '../protocol/provider/empty-usage.js';
+import { addAnthropicUsage } from '../protocol/provider/usage-converter.js';
 import { normalizeMessagesForAPI } from '../protocol/provider/request-converter.js';
 import type { SystemPrompt } from '../prompts/types.js';
 import { completeForkContextMessages } from '../utils/forkContextUtils.js';
@@ -174,42 +175,69 @@ ${question}`;
         ),
       ]
     : undefined;
-  const generator = query({
-    turnHookFactories: params.config.turnHookFactories,
-    config: params.config,
-    eventBus: params.config.queryEventRuntime,
-    ...(workdirs.length > 0 ? { workdirs } : {}),
-    parentSelection,
-    prompt: wrappedPrompt,
-    promptId: `side-question-${randomUUID()}`,
-    modelPurpose: 'side_question',
-    querySource: 'side_question',
-    systemPrompt: effectiveSystemPrompt,
-    messages: cacheSafeQuerySnapshot
-      ? undefined
-      : appendSideQuestionHistory(messages, history, historyModel),
-    preProjectedMessages: snapshotContext,
-    maxTurns: 1,
-    signal,
-    customContext: customContext ?? getCustomContextFromContext(),
-    toolRegistry, // parent schemas for cache alignment
-    toolExecutor: params.config.getToolExecutor(),
-    executionDisabled: true,
-    toolChoice: 'none', // API-level constraint: model cannot emit tool_use blocks
-    skipCacheWrite: true,
-    sessionId,
-  });
+  const runAttempt = async (toolChoice?: 'none') => {
+    const generator = query({
+      turnHookFactories: params.config.turnHookFactories,
+      config: params.config,
+      eventBus: params.config.queryEventRuntime,
+      ...(workdirs.length > 0 ? { workdirs } : {}),
+      parentSelection,
+      prompt: wrappedPrompt,
+      promptId: `side-question-${randomUUID()}`,
+      modelPurpose: 'side_question',
+      querySource: 'side_question',
+      systemPrompt: effectiveSystemPrompt,
+      messages: cacheSafeQuerySnapshot
+        ? undefined
+        : appendSideQuestionHistory(messages, history, historyModel),
+      preProjectedMessages: snapshotContext,
+      maxTurns: 1,
+      signal,
+      customContext: customContext ?? getCustomContextFromContext(),
+      toolRegistry, // parent schemas for cache alignment
+      toolExecutor: params.config.getToolExecutor(),
+      executionDisabled: true,
+      // Omit toolChoice on the primary attempt so the parent prompt-cache
+      // prefix stays intact; retry once with toolChoice='none' if the model
+      // emits tool_use without text.
+      ...(toolChoice ? { toolChoice } : {}),
+      skipCacheWrite: true,
+      sessionId,
+    });
 
-  const collected = await collectQueryResults(generator, onEvent);
+    const collected = await collectQueryResults(generator, onEvent);
 
-  if (collected.terminal.reason === 'abort') {
-    throw (
-      collected.terminal.error ??
-      new DOMException('Side question cancelled', 'AbortError')
-    );
+    if (collected.terminal.reason === 'abort') {
+      throw (
+        collected.terminal.error ??
+        new DOMException('Side question cancelled', 'AbortError')
+      );
+    }
+
+    return collected;
+  };
+
+  let collected = await runAttempt();
+  let extracted = extractSideQuestionResponse(collected.messages);
+  let totalUsage = collected.totalUsage;
+
+  if (
+    extracted.syntheticReason === 'tool_use_only' &&
+    collected.terminal.reason !== 'error'
+  ) {
+    const retryCollected = await runAttempt('none');
+    totalUsage = addAnthropicUsage(totalUsage, retryCollected.totalUsage);
+    const retryExtracted = extractSideQuestionResponse(retryCollected.messages);
+    if (
+      retryCollected.terminal.reason === 'error' ||
+      retryExtracted.syntheticReason === 'api_error' ||
+      (!retryExtracted.syntheticReason && retryExtracted.textContent)
+    ) {
+      collected = retryCollected;
+      extracted = retryExtracted;
+    }
   }
 
-  const extracted = extractSideQuestionResponse(collected.messages);
   const requestFailed = collected.terminal.reason === 'error';
 
   let textContent = extracted.textContent;
@@ -222,8 +250,8 @@ ${question}`;
 
   return {
     textContent,
-    totalUsage: collected.totalUsage,
-    synthetic: extracted.synthetic || requestFailed,
+    totalUsage,
+    synthetic: extracted.syntheticReason !== undefined || requestFailed,
   };
 }
 
@@ -282,7 +310,8 @@ function appendSideQuestionHistory(
  */
 function extractSideQuestionResponse(messages: Message[]): {
   textContent: string;
-  synthetic: boolean;
+  /** Set when textContent is a stand-in notice rather than a model answer. */
+  syntheticReason?: 'api_error' | 'tool_use_only';
 } {
   const textParts: string[] = [];
   let toolUseName: string | null = null;
@@ -316,22 +345,22 @@ function extractSideQuestionResponse(messages: Message[]): {
       textContent: apiErrorText
         ? formatApiError(apiErrorText)
         : SIDE_QUESTION_FAILURE_RESPONSE,
-      synthetic: true,
+      syntheticReason: 'api_error',
     };
   }
 
   const text = textParts.join('\n\n').trim();
 
   // If the model produced text content, return it (text takes priority)
-  if (text) return { textContent: text, synthetic: false };
+  if (text) return { textContent: text };
 
   // If no text but a tool_use was attempted, inform the user clearly
   if (toolUseName) {
     return {
       textContent: `(The model tried to call ${toolUseName} instead of answering directly. Try rephrasing or ask in the main conversation.)`,
-      synthetic: true,
+      syntheticReason: 'tool_use_only',
     };
   }
 
-  return { textContent: '', synthetic: false };
+  return { textContent: '' };
 }

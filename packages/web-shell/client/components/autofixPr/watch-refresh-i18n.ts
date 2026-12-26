@@ -20,6 +20,20 @@ const en = {
   scopeHint:
     'List sync only — PR updates, watch checks, and session activity update separately.',
 };
+const ja = {
+  refresh: '更新',
+  refreshing: '更新中…',
+  retry: '再試行',
+  retrying: '再試行中…',
+  refreshAria: 'PR ウォッチリストを更新',
+  statusLoading: 'ウォッチリストを読み込み中…',
+  statusNeverSynced: '未同期',
+  statusSynced: 'リスト同期済み {time}',
+  statusFailedWithLastSync: '更新に失敗しました: {error} · 最終同期 {time}',
+  statusFailedNoSync: '更新に失敗しました: {error} · 未同期',
+  scopeHint:
+    'リストのみの同期 — PR の更新、ウォッチチェック、セッションのアクティビティは個別に更新されます。',
+};
 
 export const watchRefresh: Record<WebShellLanguage, typeof en> = {
   en,
@@ -80,4 +94,6 @@ export const watchRefresh: Record<WebShellLanguage, typeof en> = {
     scopeHint:
       'وقت مزامنة القائمة يخص قراءة القائمة فقط؛ تحديثات طلب السحب وفحوصات المراقبة ونشاط الجلسة تُحدَّث بشكل مستقل.',
   },
+
+  ja,
 };

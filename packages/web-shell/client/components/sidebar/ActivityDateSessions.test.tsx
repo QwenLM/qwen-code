@@ -198,6 +198,8 @@ describe('ActivityDateSessions', () => {
     unavailable = false,
     hasMore = false,
     editingSessionIdentity = null,
+    editingRecent = false,
+    foldWorking = false,
     renderSession,
   }: {
     entries?: ActivityEntry[];
@@ -206,6 +208,8 @@ describe('ActivityDateSessions', () => {
     unavailable?: boolean;
     hasMore?: boolean;
     editingSessionIdentity?: string | null;
+    editingRecent?: boolean;
+    foldWorking?: boolean;
     renderSession?: (entry: ActivityEntry) => ReactNode;
   } = {}) {
     await act(async () =>
@@ -218,6 +222,8 @@ describe('ActivityDateSessions', () => {
           hasMore={hasMore}
           onRetry={onRetry}
           editingSessionIdentity={editingSessionIdentity}
+          editingRecent={editingRecent}
+          foldWorking={foldWorking}
           sessionIdentity={(session) =>
             `${session.workspaceCwd ?? ''}\0${session.sessionId}`
           }
@@ -387,6 +393,71 @@ describe('ActivityDateSessions', () => {
     });
     expect(visibleRows()).toHaveLength(SIDEBAR_SESSION_PREVIEW_LIMIT + 2);
     expect(visibleRows().at(-1)?.textContent).toBe('this-week');
+  });
+
+  it('temporarily expands the edited date group and ignores Recent-hosted renames', async () => {
+    const entries = [
+      entry('idle', '/one', on(0, 11)),
+      entry('running', '/one', on(0, 12), { hasActivePrompt: true }),
+    ];
+    let editingSessionIdentity: string | null = null;
+    let editingRecent = false;
+    const renderWithEditing = () =>
+      render({
+        entries,
+        foldWorking: true,
+        editingSessionIdentity,
+        editingRecent,
+        renderSession: (item) =>
+          item.session.sessionId === 'running' &&
+          editingSessionIdentity !== null &&
+          !editingRecent ? (
+            <input data-testid="rename-input" />
+          ) : (
+            <div data-testid="activity-date-row">
+              {item.session.displayName}
+            </div>
+          ),
+      });
+    const todayToggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        'section[aria-label="activity.today"] button[aria-expanded]',
+      );
+
+    await renderWithEditing();
+    expect(todayToggle()?.getAttribute('aria-expanded')).toBe('true');
+    const fold = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-working-fold] > div > button',
+    );
+    expect(fold?.textContent).toBe('sidebar.workingSection· 1');
+    await act(async () => fold?.click());
+    expect(visibleRows().some((row) => row.textContent === 'running')).toBe(
+      true,
+    );
+    await act(async () => todayToggle()?.click());
+    expect(todayToggle()?.getAttribute('aria-expanded')).toBe('false');
+
+    editingSessionIdentity = '/one\0running';
+    await renderWithEditing();
+    expect(todayToggle()?.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="rename-input"]'),
+    ).not.toBeNull();
+
+    editingSessionIdentity = null;
+    await renderWithEditing();
+    expect(todayToggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="rename-input"]')).toBeNull();
+
+    editingSessionIdentity = '/one\0running';
+    editingRecent = true;
+    await renderWithEditing();
+    expect(todayToggle()?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-testid="rename-input"]')).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-working-fold] > div > button')
+        ?.textContent,
+    ).toBe('sidebar.workingSection· 1');
   });
 
   it('shows loading and progress without prematurely showing an empty state', async () => {

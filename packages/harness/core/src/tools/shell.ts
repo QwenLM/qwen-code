@@ -8,6 +8,9 @@
 import { MONITOR_HINT, shellContract } from '../codemode/contracts.js';
 import type { Config } from '../config/config.js';
 import { parse as parseShell } from 'shell-quote';
+import type { Node } from 'web-tree-sitter';
+import { escapeXml } from '../constants/xmlTags.js';
+import { stripSafeWrappers } from './shell-permissions/shellPermissions.js';
 import type {
   PrepareShellEnvironment,
   ShellEnvironmentInvocation,
@@ -60,17 +63,22 @@ import {
   getCommandRoots,
   getBashClampCommandSegments,
   initializeShellParsers,
+  withBashSyntaxTree,
   stripShellWrapper,
 } from '../utils/shell-utils.js';
-import { MONITOR_TOOL_NAME, SHELL_TOOL_NAME } from './tool-names.js';
+import {
+  MONITOR_TOOL_NAME,
+  SHELL_TOOL_NAME,
+  TASK_STOP_TOOL_NAME,
+} from './tool-names.js';
 import type { InterruptBehavior, ToolUseContext } from './tool-types.js';
 import {
   getShellDeclaration,
   defaultTimeoutMs,
   maxTimeoutMs,
-  defaultBackgroundTimeoutMs,
   maxBackgroundTimeoutMs,
   longBashSleepSeconds,
+  resolveDefaultBackgroundTimeoutMs,
 } from './definitions/dynamic-declaration-helpers.js';
 import type { AgentLoopContext } from '../config/agent-loop-context.js';
 import { checkReadOnlyShellCommand } from './shell-permissions/shellReadOnlyValidation.js';
@@ -113,6 +121,43 @@ export const OUTPUT_UPDATE_INTERVAL_MS = 1000;
  * avoiding UI flicker for short commands.
  */
 export { SHELL_PROGRESS_THRESHOLD_MS } from './shell-result.js';
+const DIRECTORY_CHANGE_COMMANDS = new Set(['cd', 'chdir', 'pushd', 'popd']);
+
+function hasBackgroundDirectoryChange(command: string): boolean {
+  const check = (node: Node): boolean => {
+    if (
+      ['program', 'list', 'pipeline', 'redirected_statement'].includes(
+        node.type,
+      )
+    ) {
+      return node.namedChildren.some(
+        (child) => child && !child.type.endsWith('_redirect') && check(child),
+      );
+    }
+    // Within a compound statement, only its first executable command supplies the name.
+    const cmd =
+      node.type === 'command' || node.type === 'declaration_command'
+        ? node
+        : node.descendantsOfType(['command', 'declaration_command'])[0];
+    const name = cmd?.childForFieldName('name');
+    if (!cmd || !name) return false;
+    let invocation = stripSafeWrappers(
+      cmd.text.slice(name.startIndex - cmd.startIndex),
+    );
+    invocation = invocation.replace(
+      /^(?:(?:command(?:[ \t]+-p+)*|builtin)(?:[ \t]+--)?[ \t]+|noglob[ \t]+)+/,
+      '',
+    );
+    const token = invocation.match(/^\S+/)?.[0];
+    if (!token || !/^[\w'"\\]+$/.test(token)) return false;
+    const [word] = parseShell(token);
+    return typeof word === 'string' && DIRECTORY_CHANGE_COMMANDS.has(word);
+  };
+  return (
+    command.length <= 10_000 && withBashSyntaxTree(command, check) === true
+  );
+}
+
 const DISALLOWED_AUTO_BACKGROUND_COMMANDS = new Set(['sleep']);
 const SLEEP_UNIT_SECONDS: Readonly<Record<string, number>> = {
   s: 1,
@@ -121,29 +166,150 @@ const SLEEP_UNIT_SECONDS: Readonly<Record<string, number>> = {
   d: 86400,
 };
 
-function formatOutputInfo(pid: number | undefined): string {
-  if (!pid) return '';
-  const outputPath = ShellExecutionService.getOutputFilePath(pid);
-  return outputPath ? ` Output is being written to: ${outputPath}` : '';
+function formatDuration(ms: number): string {
+  if (ms < 60_000) return `${Math.max(1, Math.floor(ms / 1000))}s`;
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
 
-function formatBackgroundMessage(
-  taskId: string,
-  reason: BackgroundReason | undefined,
-  outputInfo = '',
-): string {
-  switch (reason) {
-    case 'user':
-      return `Command was manually moved to background by the user (ID: ${taskId}).${outputInfo} Use /tasks to view.`;
-    case 'model':
-      return `Command running in background with ID: ${taskId}.${outputInfo} You will be notified when it completes.${outputInfo ? ' To check interim output, use Read on that file path.' : ''}`;
-    case 'timeout':
-      return `Command exceeded its timeout and was moved to background (ID: ${taskId}).${outputInfo} Use /tasks to view.`;
-    case 'auto':
-      return `Command was automatically moved to background (ID: ${taskId}).${outputInfo} You will be notified when it completes. Use /tasks to view.`;
-    default:
-      return `Command moved to background (ID: ${taskId}).${outputInfo} Use /tasks to view.`;
+interface BackgroundReceipt {
+  reason: BackgroundReason | undefined;
+  outputFile?: string;
+  endsWithFinalResponse: boolean;
+  isInteractive: boolean;
+  foregroundTimeoutMs: number;
+  backgroundTimeoutMs: number;
+  hasOutput: boolean;
+  sessionCwd?: string;
+}
+
+const BACKGROUNDED_TIMEOUT_PREVIEW_MAX_BYTES = 2_000;
+const BACKGROUNDED_PREVIEW_MAX_CHARS = 12_000;
+
+async function readTimeoutBackgroundedOutput(
+  pid: number,
+  outputFile: string | undefined,
+): Promise<string> {
+  if (!outputFile) return '';
+  try {
+    await ShellExecutionService.flushOutput?.(pid);
+    const stat = await fs.promises.stat(outputFile);
+    if (stat.size <= 0) return '';
+    const size = stat.size;
+    const offset = Math.max(0, size - BACKGROUNDED_TIMEOUT_PREVIEW_MAX_BYTES);
+    const length = size - offset;
+    const buffer = Buffer.allocUnsafe(length);
+    const handle = await fs.promises.open(outputFile, 'r');
+    let bytesRead = 0;
+    try {
+      while (bytesRead < length) {
+        const chunk = await handle.read(
+          buffer,
+          bytesRead,
+          length - bytesRead,
+          offset + bytesRead,
+        );
+        if (chunk.bytesRead === 0) break;
+        bytesRead += chunk.bytesRead;
+      }
+    } finally {
+      await handle.close();
+    }
+    let start = 0;
+    while (
+      offset > 0 &&
+      start < bytesRead &&
+      (buffer[start]! & 0xc0) === 0x80
+    ) {
+      start++;
+    }
+    const omittedBytes = offset + start;
+    const rawContent = buffer.toString('utf8', start, bytesRead);
+    const lineAligned =
+      omittedBytes > 0
+        ? rawContent.slice(rawContent.indexOf('\n') + 1) || rawContent
+        : rawContent;
+    let tail = lineAligned;
+    if (tail.length > BACKGROUNDED_PREVIEW_MAX_CHARS) {
+      tail = tail.slice(-BACKGROUNDED_PREVIEW_MAX_CHARS);
+      const firstCode = tail.charCodeAt(0);
+      if (firstCode >= 0xdc00 && firstCode <= 0xdfff) {
+        tail = tail.slice(1);
+      }
+    }
+    const omitted = omittedBytes > 0 || tail.length < lineAligned.length;
+    const trimmed = tail.replace(/^\n+/, '').trimEnd();
+    if (!omitted) {
+      return trimmed.replace(/^(?:\s*\n)+/, '');
+    }
+    return trimmed
+      ? `[… earlier output omitted; full output: ${outputFile}]\n${trimmed}`
+      : `[… earlier output omitted; full output: ${outputFile}]`;
+  } catch (err) {
+    runLogger.warn(
+      `[ShellTool] output so far unreadable for pid=${pid}: ${getErrorMessage(err)}`,
+    );
+    return '';
   }
+}
+
+function formatBackgroundReceipt(taskId: string, receipt: BackgroundReceipt) {
+  const { reason, outputFile, endsWithFinalResponse, isInteractive } = receipt;
+  let launch = `Command running in background with ID: ${taskId}.`;
+  if (reason === 'timeout') {
+    const seconds = Math.max(1, Math.round(receipt.foregroundTimeoutMs / 1000));
+    launch = `Command did not complete within its ${seconds}s timeout and was moved to the background (ID: ${taskId}).`;
+  } else if (reason === 'user') {
+    launch = `Command was manually backgrounded by user with ID: ${taskId}.`;
+  } else if (reason === 'auto') {
+    launch = `Command was automatically moved to background (ID: ${taskId}).`;
+  }
+  const passiveTransition =
+    reason === 'timeout' || reason === 'user' || reason === 'auto';
+  const interactiveExplicitBackground =
+    !passiveTransition && !endsWithFinalResponse && isInteractive;
+  const parts = [launch];
+  if (outputFile) parts.push(`Output is being written to: ${outputFile}.`);
+  if (endsWithFinalResponse) {
+    parts.push(
+      'If it exits while you are still working you will be notified, but it is terminated when you give your final response and no notification can follow that — so do not end your turn to wait for it; if you need its result, wait for it before giving your final response.',
+    );
+  } else if (reason !== 'user') {
+    parts.push(
+      interactiveExplicitBackground
+        ? 'You will be notified when it completes — do not poll that file or sleep while waiting.'
+        : 'You will be notified when it completes.',
+    );
+  }
+  if (passiveTransition && !endsWithFinalResponse) {
+    parts.push(
+      `If it is still running after ${formatDuration(receipt.backgroundTimeoutMs)} in the background, it will be stopped and you will be notified.`,
+    );
+  }
+  if (passiveTransition && reason !== 'user') {
+    parts.push(
+      `It is running now: do not start a second copy while it runs. If it is no longer needed, stop it with ${TASK_STOP_TOOL_NAME}.`,
+    );
+  }
+  if (reason === 'timeout' && !receipt.hasOutput) {
+    parts.push(
+      'No output had been read from it when it was moved. A program that buffers its output, or a pipe into one such as tail, can keep the output file empty until the command finishes.',
+    );
+  }
+  if (reason !== 'user' && outputFile) {
+    parts.push(
+      interactiveExplicitBackground
+        ? "Read the file only if the user asks for progress, or if you need a line it prints before you can go on, such as a server's ready line or port."
+        : 'To check interim output, use Read on that file path.',
+    );
+  }
+  const message = parts.join(' ');
+  const llmContent = receipt.sessionCwd
+    ? `${message}\nSession cwd remains ${receipt.sessionCwd}; directory changes made by the backgrounded command do not apply to subsequent commands.`
+    : message;
+  return { launch, llmContent };
 }
 
 function extractLiveOutputMetrics(
@@ -162,16 +328,28 @@ function shouldAutoBackgroundOnTimeout(command: string): boolean {
   return !DISALLOWED_AUTO_BACKGROUND_COMMANDS.has(rootCommand);
 }
 
-function startsWithLongSleep(command: string): boolean {
+function matchLongLeadingSleep(command: string): string | null {
+  const uncommented = command
+    .replace(/^(?:[ \t]*#[^\r\n]*(?:\r?\n|$))+/, '')
+    .trimStart();
   // Only recognize a simple leading sleep with a literal duration.
   const match =
     /^sleep[ \t]+(?:--[ \t]+)?(?<quote>['"]?)(?<duration>\d+(?:\.\d*)?|\.\d+)(?<unit>[smhd]?)\k<quote>(?=[ \t]*(?:&&|\|\||[;\r\n]|$)|[ \t]+#)/u.exec(
-      command,
+      uncommented,
     );
-  if (!match?.groups) return false;
+  if (!match?.groups) return null;
   const { duration, unit } = match.groups;
   const seconds = Number(duration) * (SLEEP_UNIT_SECONDS[unit] ?? 1);
-  return Number.isFinite(seconds) && seconds >= longBashSleepSeconds;
+  if (!Number.isFinite(seconds) || seconds < longBashSleepSeconds) {
+    return null;
+  }
+  const rest = uncommented
+    .slice(match[0].length)
+    .replace(/^[ \t]*(?:&&|\|\||[;\r\n]+)[ \t]*/u, '')
+    .trim();
+  return rest && !rest.startsWith('#')
+    ? `sleep ${seconds} followed by: ${rest}`
+    : `standalone sleep ${seconds}`;
 }
 
 function workingDirectoryError(requestedPath: string): ToolResult {
@@ -356,6 +534,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       this.params.run_in_background === true && !suppressBackground;
     const taskId = createLocalBashTaskId();
     const callContext = getToolCallContext();
+    const ownerAgentId = toolUseContext?.agentId ?? this.context.agentId;
 
     runLogger.debug(
       `[ShellTool] _executeInternal: command=${truncateString(strippedCommand, 120, '...')}, ` +
@@ -432,7 +611,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
           shellExecutionConfig: {
             ...effectiveShellExecutionConfig,
             sessionId,
-            ownerAgentId: toolUseContext?.agentId,
+            ownerAgentId,
           },
         },
         internalExecutionOwner,
@@ -453,17 +632,40 @@ export class ShellToolInvocation extends BaseToolInvocation<
       toolUseContext?.resultConsumption !== 'programmatic' &&
       toolUseContext?.invocationOrigin !== 'user-shell' &&
       (absoluteTimeoutMs === 0 ||
-        absoluteTimeoutMs >= longBashSleepSeconds * 1000) &&
-      startsWithLongSleep(strippedCommand)
+        absoluteTimeoutMs >= longBashSleepSeconds * 1000)
     ) {
-      startInBackground = { reason: 'auto' };
+      const blockedSleep = matchLongLeadingSleep(strippedCommand);
+      if (blockedSleep !== null) {
+        // 前台长 sleep 直接拒绝而非静默转后台，避免工具立即返回把模型留在同一轮次中触发高频轮询。
+        const registry = (toolUseContext?.agentLoopContext ?? this.context)
+          .toolRegistry;
+        const hasMonitor =
+          typeof registry?.hasToolEnabled === 'function'
+            ? registry.hasToolEnabled(MONITOR_TOOL_NAME)
+            : true;
+        const message = hasMonitor
+          ? `Blocked: ${blockedSleep}. To wait for a condition, use Monitor with an until-loop (e.g. \`until <check>; do sleep 2; done\`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.`
+          : `Blocked: ${blockedSleep}. To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.`;
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          isError: true,
+          error: {
+            message,
+            type: ToolErrorType.INVALID_TOOL_PARAMS,
+            modelContent: `<tool_use_error>${escapeXml(message)}</tool_use_error>`,
+          },
+        };
+      }
     }
     const backgroundTimeoutMs =
       startInBackground &&
       requestedTimeout !== undefined &&
       requestedTimeout > 0
         ? Math.min(requestedTimeout, maxBackgroundTimeoutMs)
-        : defaultBackgroundTimeoutMs;
+        : resolveDefaultBackgroundTimeoutMs(
+            Boolean(this.context.config.singleShotPrint),
+          );
 
     const commandToExecute = strippedCommand;
 
@@ -538,7 +740,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         taskId,
         taskKind: 'bash',
         taskDescription: this.params.description,
-        ownerAgentId: toolUseContext?.agentId,
+        ownerAgentId,
         toolUseId: toolUseContext?.callId ?? callContext?.callId,
         customContext: snapshotCustomContext(
           toolUseContext?.customContext ?? getCustomContextFromContext(),
@@ -550,23 +752,48 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? undefined
         : ShellExecutionService.getTelemetryExecutionId(pid);
 
+    const backgroundReceipt = async (
+      reason: BackgroundReason | undefined,
+      outputFile: string | undefined,
+      hasOutput: boolean,
+    ) => {
+      const registry =
+        this.context.taskRegistry ?? this.context.config.taskRegistry;
+      const owner = ownerAgentId
+        ? registry?.get(`a-${ownerAgentId}`)
+        : undefined;
+      await initializeShellParsers();
+      const changesDirectory = hasBackgroundDirectoryChange(this.params.command);
+      return formatBackgroundReceipt(taskId, {
+        reason,
+        outputFile,
+        hasOutput,
+        endsWithFinalResponse:
+          owner?.type === 'local_agent' && !owner.isBackgrounded,
+        isInteractive: Boolean(this.context.config?.isInteractive?.()),
+        foregroundTimeoutMs: absoluteTimeoutMs,
+        backgroundTimeoutMs,
+        sessionCwd: changesDirectory ? getCwd() : undefined,
+      });
+    };
+
     if (pid) {
       if (setExecutionIdCallback) {
         setExecutionIdCallback(pid);
       }
 
       if (startInBackground) {
-        const outputInfo = formatOutputInfo(pid);
-        const message = formatBackgroundMessage(
-          taskId,
+        const outputFile = ShellExecutionService.getOutputFilePath(pid);
+        const { llmContent } = await backgroundReceipt(
           startInBackground.reason,
-          outputInfo,
+          outputFile,
+          Boolean(cumulativeOutput),
         );
         const toolUseResult: ShellToolExecutionData = {
           kind: 'backgrounded',
           telemetryExecutionId: activeTelemetryExecutionId,
           taskId,
-          outputFile: ShellExecutionService.getOutputFilePath(pid),
+          outputFile,
           command: this.params.command,
           stdout: `Background process started with ID ${taskId}.`,
           initialOutput: cumulativeOutput,
@@ -576,7 +803,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
           ...extractLiveOutputMetrics(latestLiveOutput),
         };
         return {
-          llmContent: `${message}${cumulativeOutput ? ` Initial output:\n${cumulativeOutput}` : ''}`,
+          llmContent: `${llmContent}${cumulativeOutput ? ` Initial output:\n${cumulativeOutput}` : ''}`,
           returnDisplay: `Background process started with ID ${taskId}.`,
           data: toolUseResult,
           toolUseResult,
@@ -696,22 +923,34 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? ` Below is the output before it was cancelled:\n${cancelledBody}`
         : ' There was no output before it was cancelled.';
     } else if (result.backgrounded && backgroundPid !== undefined) {
-      const outputInfo = formatOutputInfo(backgroundPid);
-      llmContent = formatBackgroundMessage(
-        taskId,
+      const outputFile = ShellExecutionService.getOutputFilePath(backgroundPid);
+      const rawCapturedOutput =
+        result.backgroundReason === 'timeout'
+          ? (await readTimeoutBackgroundedOutput(backgroundPid, outputFile)) ||
+            (result.output || cumulativeOutput)
+              .replace(/^(?:\s*\n)+/, '')
+              .trimEnd()
+          : (result.output || cumulativeOutput)
+              .replace(/^(?:\s*\n)+/, '')
+              .trimEnd();
+      const receipt = await backgroundReceipt(
         result.backgroundReason,
-        outputInfo,
+        outputFile,
+        Boolean(rawCapturedOutput),
       );
+      llmContent = rawCapturedOutput
+        ? `${rawCapturedOutput}\n${receipt.llmContent}`
+        : receipt.llmContent;
       data = {
         kind: 'backgrounded',
         telemetryExecutionId,
         pid: backgroundPid,
         ...(processId !== undefined && processId !== backgroundPid && { processId }),
         taskId,
-        outputFile: ShellExecutionService.getOutputFilePath(backgroundPid),
+        outputFile,
         command: this.params.command,
-        stdout: formatBackgroundMessage(taskId, result.backgroundReason),
-        initialOutput: result.output,
+        stdout: receipt.launch,
+        initialOutput: result.output || rawCapturedOutput,
         backgroundReason: result.backgroundReason,
         ...extractLiveOutputMetrics(latestLiveOutput),
       };
@@ -774,11 +1013,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
     if (this.context.config.getDebugMode()) {
       returnDisplay = llmContent;
     } else {
-      if (result.backgrounded) {
-        returnDisplay = formatBackgroundMessage(
-          taskId,
-          result.backgroundReason,
-        );
+      if (data.kind === 'backgrounded') {
+        returnDisplay = data.stdout ?? llmContent;
       } else if (cancelled) {
         const cancelMsg = terminationReason || 'Command cancelled by user.';
         if (persistedOutput || result.output.trim()) {
@@ -845,6 +1081,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         }
       : {};
     if (
+      !result.backgrounded &&
       toolUseContext?.invocationOrigin !== 'user-shell' &&
       toolUseContext?.resultConsumption !== 'programmatic' &&
       summarizeConfig &&
@@ -970,13 +1207,15 @@ function parseShellFileRead(
       file = arg;
     }
   } else if (name === 'sed') {
-    if (args.length !== 3 || !['-n', '--quiet', '--silent'].includes(args[0]))
-      return;
-    const range = /^(\d+)(?:,(\d+))?p$/.exec(args[1]);
+    const scriptIndex = args.findIndex(
+      (arg) => !['-n', '--quiet', '--silent'].includes(arg),
+    );
+    if (scriptIndex < 1 || args.length !== scriptIndex + 2) return;
+    const range = /^(\d+)(?:,(\d+))?p$/.exec(args[scriptIndex]);
     if (!range) return;
     offset = Number(range[1]);
     limit = Number(range[2] ?? range[1]) - offset + 1;
-    file = args[2];
+    file = args[scriptIndex + 1];
   } else if (name === 'head' || name === 'tail') {
     limit = 10;
     tail = name === 'tail';
@@ -1133,7 +1372,12 @@ export class ShellTool extends BaseDeclarativeTool<
     void initializeShellParsers().catch(() => {
       // Errors are surfaced when parsing commands.
     });
-    const declaration = getShellDeclaration(isBashPtyToolsEnabled());
+    const declaration = getShellDeclaration(
+      isBashPtyToolsEnabled(),
+      'full',
+      Boolean(context?.config?.singleShotPrint),
+      Boolean(context?.config?.isInteractive?.()),
+    );
     super(
       ShellTool.Name,
       ShellTool.Name,
@@ -1246,6 +1490,8 @@ export class ShellTool extends BaseDeclarativeTool<
     return getShellDeclaration(
       isBashPtyToolsEnabled(),
       resolvePromptBundleForModel(modelId),
+      Boolean(this.context?.config?.singleShotPrint),
+      Boolean(this.context?.config?.isInteractive?.()),
     );
   }
 

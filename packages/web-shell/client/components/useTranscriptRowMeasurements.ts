@@ -6,6 +6,21 @@
 
 import { useEffect, useRef } from 'react';
 
+function getBorderBoxBlockSize(entry: ResizeObserverEntry): number | undefined {
+  const borderBox:
+    | readonly ResizeObserverSize[]
+    | ResizeObserverSize
+    | undefined = entry.borderBoxSize;
+  if (!borderBox) return undefined;
+  if (Array.isArray(borderBox)) {
+    const first: ResizeObserverSize | undefined = borderBox[0];
+    return first?.blockSize;
+  }
+  return 'blockSize' in borderBox && typeof borderBox.blockSize === 'number'
+    ? borderBox.blockSize
+    : undefined;
+}
+
 export function useTranscriptRowMeasurements({
   getScrollElement,
   virtual,
@@ -68,7 +83,7 @@ export function useTranscriptRowMeasurements({
       if (!virtualScrollActive.current) {
         for (const entry of entries) {
           const key = entry.target.getAttribute('data-message-row-key');
-          const height = entry.borderBoxSize?.[0]?.blockSize;
+          const height = getBorderBoxBlockSize(entry);
           if (key && height !== undefined) {
             plainRowHeights.current.set(key, height);
             const row = entry.target;

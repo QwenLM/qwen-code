@@ -95,7 +95,7 @@ export function buildSettingsModelManagementProps(
             tasks.push(Promise.resolve(reloadConfigurations()));
           }
           args.bumpCatalogVersion?.();
-          return Promise.allSettled(
+          return Promise.all(
             tasks.map((task) =>
               task.catch((err: unknown) => {
                 console.warn(
@@ -155,13 +155,4 @@ export function buildSettingsModelManagementProps(
         }
       : {}),
   };
-}
-
-export type UseSettingsModelManagementPropsArgs =
-  BuildSettingsModelManagementPropsArgs;
-
-export function useSettingsModelManagementProps(
-  args: UseSettingsModelManagementPropsArgs,
-): ModelManagementProps | undefined {
-  return buildSettingsModelManagementProps(args);
 }

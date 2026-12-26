@@ -2,7 +2,7 @@
 
 **语言：** [English](inbox-agent-copilot-autopilot.md) | 中文
 
-**状态：** 实现中（Slice 2 — 默认关闭的后台 Layer 0 自动归档）
+**状态：** 已实现（PR #21585 — Slice 2 默认关闭的后台 Layer 0 自动归档）
 **日期：** 2026-12-20
 
 ## 背景与问题
@@ -45,15 +45,15 @@ Slice 0+1（#21175）与 P1（#21343）已经补齐了 Layer 0 确定性去噪�
 
 - 为 `InboxActionCandidate` 与 `InboxAuditEntry` 增加可选 `source?: 'manual' | 'autopilot'`（恢复持久化账本时经 `z.enum(['manual', 'autopilot']).optional()` 校验）。
 - 在 `InboxActionExecutor` 上暴露 `isAutopilotSuppressed(target: { workspaceId: string; sessionId: string; eventId: string; eventVersion: string }): boolean`：
-  - 从已持久化的 `0600` 账本派生：可操作审计历史 `auditEntries` 加上独立的 `suppressions` 撤销墓碑列表，因此**重启 daemon 后防回弹依然生效**，无需额外落盘文件。
+  - 通过惰性重建的抑制索引（账本变更时失效，使每轮热循环以 O(1) 查表替代全量复制排序）从已持久化的 `0600` 账本派生：可操作审计历史 `auditEntries` 加上独立的 `suppressions` 撤销墓碑列表，因此**重启 daemon 后防回弹依然生效**，无需额外落盘文件。
   - 满足以下任一条件即返回 `true`：
     1. 该 `(workspaceId, sessionId)` 存在待恢复（pending）撤销（恢复进行中）；或
     2. 审计账本中存在 `(eventId, eventVersion)` 对应且 `status === 'undone'` 的 `archive_session` 记录（事件版本级保护始终生效）；或
     3. 该会话不在持久化 `lifts` 解除集合中，且同一 `(workspaceId, sessionId)` 最新一条处于 `'succeeded' | 'undone'` 的 `archive_session` 记录为 `status === 'undone'`。
   - 该抑制仅作用于 Autopilot，永不阻塞用户手动点击 `POST /daemon/inbox/agent/execute`；若用户之后手动归档并成功，最新一条记录变为 `'succeeded'`。
-  - 对 `source === 'autopilot'` 的候选动作，`executeOne()` 在持有按目标 `inFlightTargets` 锁期间复核 `isAutopilotSuppressed`，并调用 `revalidateAutopilotCandidate(target, signal)`：在全新运行时 inspector 调用前后各重读一次最新事件，并复用 Layer 0 `clusterInboxEvents` 资格复核，避免批量检查后续会话期间已失效的候选凭旧缓存被归档（证据变化或读取失败一律 fail-closed 跳过）。本轮取消 `signal` 经 `execute()` 传入复核，并在 `archiveSession` 调用前再次检查，因此复核期间关闭 Autopilot 不会归档（`skipped_stale`）。复核器还在全新 inspector 调用前后重读实时有效 `enabled` 状态，因此复核期间经外部设置文件关闭 Autopilot 时，即使没有 PATCH 中止信号，候选也会 fail-closed 跳过。
+  - 对 `source === 'autopilot'` 的候选动作，`executeOne()` 在持有按目标 `inFlightTargets` 锁期间复核 `isAutopilotSuppressed`，并调用 `revalidateAutopilotCandidate(target, signal)`：在全新运行时 inspector 调用前后各重读一次最新事件，并复用 Layer 0 `clusterInboxEvents` 资格复核，避免批量检查后续会话期间已失效的候选凭旧缓存被归档（证据变化或读取失败一律 fail-closed 跳过）。本轮取消 `signal` 经 `execute()` 传入复核，并在 `archiveSession` 调用前再次检查，因此复核期间关闭 Autopilot 不会归档（`skipped_stale`）。复核器在入口一次解析有效配置（统一获取 `enabled` 与 `settleMs`），并在全新 inspector 调用后再重读一次实时有效 `enabled` 状态，因此复核期间经外部设置文件关闭 Autopilot 时，即使没有 PATCH 中止信号，候选也会 fail-closed 跳过。
   - 审计历史（`maxAuditEntries`）采用最旧优先淘汰且绝不丢弃最新条目。撤销防回弹墓碑存放于**独立**的 `suppressions` 列表，由 `maxSuppressionEntries`（默认 200）单独限量，与 `entries` 同存于同一 `0600` 文件并在启动时恢复（旧文件从 `undone` 条目派生墓碑）。即使审计历史已全部为 `undone`，最新归档仍可撤销，持续失败也不会挤掉抑制保护。
-  - **撤销采用带持久化待恢复意图的两阶段流程**：`undo()` 先记录一条**待恢复（pending）**撤销（独立 `pending` 列表并落盘），此时审计条目仍为 `succeeded`/`canUndo`，然后才调用 `unarchiveSession`。待恢复期间阻止该会话的自动归档并跨重启存活，但不裁剪任何已确认墓碑、条目保持可重试。仅当恢复会话成功后，条目才变为 `undone`、墓碑才占用受限的 `suppressions` 容量（此时才裁剪最旧已确认记录）。待恢复写入失败抛 `502`（可重试、会话未动、磁盘不变）；恢复会话失败仅丢弃待恢复意图并报错（探针抛错 `502`、返回失败 `409`），其他会话的保护记录与解除状态保持不变；已确认提交写入失败则回滚到可重试的待恢复状态。因此恢复途中重启允许核对/重试（运行时适配器把 `alreadyActive` 视为恢复成功），而不是把仍在归档的会话当作已 `undone` 拒绝。恢复失败的重试仅撤回本次调用新建的待恢复意图；进入重试时已存在的待恢复记录在失败重试后保留，瞬态冲突不会丢失保护。
+  - **撤销采用带持久化待恢复意图的两阶段流程**：`undo()` 先记录一条**待恢复（pending）**撤销（独立 `pending` 列表并落盘），此时审计条目仍为 `succeeded`/`canUndo`，然后才调用 `unarchiveSession`。待恢复期间阻止该会话的自动归档并跨重启存活，但不裁剪任何已确认墓碑、条目保持可重试。仅当恢复会话成功后，条目才变为 `undone`、墓碑才占用受限的 `suppressions` 容量（在单次原子提交写盘前裁剪最旧已确认记录，写失败时还原被裁墓碑与 lifts 快照）。待恢复写入失败抛 `502`（可重试、会话未动、磁盘不变）；恢复会话失败仅丢弃待恢复意图并报错（探针抛错 `502`、返回失败 `409`），其他会话的保护记录与解除状态保持不变；已确认提交写入失败则回滚到可重试的待恢复状态。因此恢复途中重启允许核对/重试（运行时适配器把 `alreadyActive` 视为恢复成功），而不是把仍在归档的会话当作已 `undone` 拒绝。恢复失败的重试仅撤回本次调用新建的待恢复意图；进入重试时已存在的待恢复记录在失败重试后保留，瞬态冲突不会丢失保护。当待恢复队列已达上限（`maxSuppressionEntries`，默认 200）时，重试已有待恢复 ID 仍放行，对需要新增槽位的撤销则在操作会话前 fail-closed 返回 `503`，绝不截断队尾丢弃最旧未确认待恢复保护。
   - **待恢复撤销会被持久化地取代且抗历史轮转**：同一 `(workspaceId, sessionId)` 仍有待恢复撤销时，新归档执行前先完成旧恢复（`unarchiveSession`，`alreadyActive` 视为成功）并以严格写盘持久化确认（`undone` + 墓碑）；若无法持久化，则本次归档 fail-closed 失败、待恢复保持可重试。因此被取代的旧 executionId 在重启后绝不可能恢复更新的手动归档，且 `undo()` 始终遵守“仅最新可撤销归档”约束（`succeeded` + `canUndo`）。待恢复条目与普通历史容量分开计数（内存裁剪与重启恢复皆然），满额待恢复既不会挤掉最新归档、自身也不会被裁剪：未被取代的待恢复撤销跨轮转、跨重启仍在 `GET` 可见并可按原 executionId 重试，仅在恢复成功或被取代时清除。
   - **会话级解除状态持久化**：对仍有墓碑的会话成功重新归档时，把该会话记入持久化 `lifts` 集合（按仍有墓碑的会话裁剪限量）。原撤销的 `(eventId, eventVersion)` 仍受保护，但即使历史淘汰了手动成功记录，会话级限制仍保持解除，跨重启一致；后续再次撤销会重新清除该解除状态。
 

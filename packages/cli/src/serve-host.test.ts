@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cliServeHost } from './serve-host.js';
+import { getExtensionManager } from './commands/extensions/utils.js';
 
 describe('cliServeHost', () => {
   let rootDir: string | undefined;
@@ -26,6 +27,12 @@ describe('cliServeHost', () => {
 
     await expect(cliServeHost.getDefaultSandboxImage?.()).resolves.toBe(
       manifest.config.sandboxImageUri,
+    );
+  });
+
+  it('builds extension managers with the CLI extension support', async () => {
+    await expect(cliServeHost.loadExtensionManagerFactory?.()).resolves.toBe(
+      getExtensionManager,
     );
   });
 

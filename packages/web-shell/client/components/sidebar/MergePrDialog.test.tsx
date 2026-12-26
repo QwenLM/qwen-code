@@ -1070,16 +1070,17 @@ describe('MergePrDialog', () => {
       );
     });
 
-    expect(
-      container.querySelector(
-        `[data-web-shell-session-pr-merge="${readyPr.url}"]`,
-      ),
-    ).not.toBeNull();
-    expect(
-      container.querySelector(
-        `[data-web-shell-session-pr-merge="${blockedPr.url}"]`,
-      ),
-    ).toBeNull();
+    const readyMergeBtn = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${readyPr.url}"]`,
+    );
+    const blockedMergeBtn = container.querySelector<HTMLButtonElement>(
+      `[data-web-shell-session-pr-merge="${blockedPr.url}"]`,
+    );
+    expect(readyMergeBtn).not.toBeNull();
+    expect(readyMergeBtn?.getAttribute('data-variant')).toBe('default');
+    expect(blockedMergeBtn).not.toBeNull();
+    expect(blockedMergeBtn?.getAttribute('data-variant')).toBe('outline');
+    expect(blockedMergeBtn?.getAttribute('title')).toBe('Merge / Auto-merge…');
 
     await act(async () => {
       container

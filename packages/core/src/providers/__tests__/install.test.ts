@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '../../core/contentGenerator.js';
 import type { ModelConfig, ModelProvidersConfig } from '../../models/types.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import * as catalog from '../../qwen/subscription-models.js';
 import { ModelsConfig } from '../../models/modelsConfig.js';
 import {
   applyProviderInstallPlan,
@@ -249,6 +250,47 @@ const idealabAdapter = (
   );
 
 describe('applyProviderInstallPlan', () => {
+  it('adds an auxiliary conversation model without changing main selection or credentials', async () => {
+    const chat = planModels(customPlan({ modelIds: ['main'] }))[0]!;
+    const adapter = createAdapter(
+      { openai: [chat] },
+      {
+        'security.auth.selectedType': AuthType.USE_OPENAI,
+        'model.name': chat.id,
+        'model.baseUrl': MEDIA,
+      },
+    );
+    const plan = customPlan(
+      {
+        modelIds: ['helper'],
+        wireApi: 'responses',
+        advancedConfig: { purpose: 'auxiliary', multimodal: { image: true } },
+      },
+      [chat],
+    );
+    preserveEnv(...Object.keys(plan.env!));
+    const refreshAuth = vi.fn();
+    await apply(plan, adapter, { refreshAuth });
+    expectNotSet(
+      adapter,
+      'model.name',
+      'model.baseUrl',
+      'security.auth.selectedType',
+      `env.${chat.envKey}`,
+    );
+    expect(refreshAuth).not.toHaveBeenCalled();
+    expect(adapter.getModelProviders()['openai']).toEqual([
+      chat,
+      expect.objectContaining({
+        id: 'helper',
+        wireApi: 'responses',
+        generationConfig: expect.objectContaining({
+          modalities: { image: true },
+        }),
+      }),
+    ]);
+  });
+
   it('rolls back a provider write shadowed by a higher-precedence scope before selecting it', async () => {
     const original = { openai: [{ id: 'workspace-chat' }] };
     const adapter = createAdapter(original);
@@ -273,6 +315,9 @@ describe('applyProviderInstallPlan', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(catalog, 'readCachedSubscriptionCatalog').mockReturnValue(
+      undefined,
+    );
     delete process.env['TEST_API_KEY'];
     delete process.env['BRAND_NEW_KEY'];
     delete process.env['SHADOW_KEY'];
@@ -317,14 +362,20 @@ describe('applyProviderInstallPlan', () => {
     },
   );
 
-  it.each(['image', 'voice'] as const)(
+  it.each(['image', 'video', 'voice'] as const)(
     'installs %s models without changing conversation selection',
     async (purpose) => {
       const adapter = createAdapter({ anthropic: [{ id: 'main' }] });
       const plan = customPlan({
         protocol: AuthType.USE_OPENAI,
-        modelIds: [purpose === 'voice' ? 'qwen3-asr-flash' : 'image-01'],
-        advancedConfig: { purpose, contextWindowSize: 65536 },
+        modelIds: [purpose === 'voice' ? 'qwen3-asr-flash' : purpose + '-01'],
+        advancedConfig: {
+          purpose,
+          contextWindowSize: 65536,
+          ...(purpose === 'video'
+            ? { videoProtocol: 'openai-videos' as const }
+            : {}),
+        },
       });
       preserveEnv(Object.keys(plan.env!)[0]!);
       const refreshAuth = vi.fn();
@@ -332,7 +383,11 @@ describe('applyProviderInstallPlan', () => {
       expect(plan.modelSelection).toBeUndefined();
       const result = await apply(plan, adapter, { refreshAuth, syncAuthState });
       expect(result.updatedModelProviders['openai']?.[0]).toMatchObject({
-        ...(purpose === 'image' ? IMAGE : { voiceOnly: true }),
+        ...(purpose === 'image'
+          ? IMAGE
+          : purpose === 'video'
+            ? { videoOnly: true, videoProtocol: 'openai-videos' }
+            : { voiceOnly: true }),
         generationConfig: { contextWindowSize: 65536 },
       });
       expect(result.updatedModelProviders['anthropic']).toEqual([
@@ -418,6 +473,97 @@ describe('applyProviderInstallPlan', () => {
           }),
         ]),
       );
+    },
+  );
+
+  it.each(['qwen3-asr-flash', 'openai:qwen3-asr-flash', '  qwen3-asr-flash  '])(
+    'protects the endpoint-unqualified voice selection %s',
+    async (voiceModel) => {
+      const adapter = createAdapter({ openai: [firstVoice()] }, { voiceModel });
+      const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+      await expect(apply(plan, adapter)).rejects.toMatchObject({
+        step: 'voiceModel',
+      });
+      expect(adapter.setValue).not.toHaveBeenCalled();
+      expect(adapter.persist).not.toHaveBeenCalled();
+      expect(adapter.getModelProviders()).toEqual({ openai: [firstVoice()] });
+      const reinstall = asrPlan('https://first.example/v1', {
+        purpose: 'voice',
+      });
+      preserveEnv(...Object.keys(reinstall.env!));
+      await apply(reinstall, adapter);
+    },
+  );
+
+  it('ignores empty buckets and counts a migrated voice endpoint once', async () => {
+    const providers = {
+      openai: null,
+      'openai-responses': [firstVoice()],
+      gemini: null,
+    } as unknown as ModelProvidersConfig;
+    const adapter = createAdapter(providers, {
+      voiceModel: firstVoice().id,
+      providerProtocol: { 'openai-responses': 'openai' },
+    });
+    await expect(
+      apply(
+        asrPlan('https://second.example/v1', { purpose: 'voice' }),
+        adapter,
+      ),
+    ).rejects.toMatchObject({ step: 'voiceModel' });
+    expect(adapter.setValue).not.toHaveBeenCalled();
+    const migrate = asrPlan('https://first.example/v1', { purpose: 'voice' });
+    preserveEnv(...Object.keys(migrate.env!));
+    await apply(migrate, adapter);
+    expect(adapter.getModelProviders()['openai-responses']).toEqual([]);
+    expect(adapter.getModelProviders()['openai']).toHaveLength(1);
+  });
+
+  it.each([
+    ['custom', AuthType.QWEN_SUBSCRIPTION],
+    ['custom', AuthType.QWEN_OAUTH],
+    [AuthType.QWEN_OAUTH, undefined],
+  ] as const)(
+    'ignores unregistered voice routes from %s (%s)',
+    async (id, protocol) => {
+      const adapter = createAdapter(
+        { [id]: [firstVoice()] },
+        {
+          voiceModel: firstVoice().id,
+          providerProtocol: protocol && { [id]: protocol },
+        },
+      );
+      const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+      preserveEnv(...Object.keys(plan.env!));
+      await apply(plan, adapter);
+      expect(adapter.getModelProviders()['openai']).toEqual(planModels(plan));
+    },
+  );
+
+  it.each<[string, ModelProvidersConfig, boolean]>([
+    ['cache only', {}, true],
+    ['also saved', { 'qwen-subscription': [{ id: firstVoice().id }] }, true],
+    ['already ambiguous', { openai: [firstVoice()] }, false],
+  ])(
+    'counts the cached subscription voice route once (%s)',
+    async (_, providers, reject) => {
+      const voiceModel = firstVoice().id;
+      vi.mocked(catalog.readCachedSubscriptionCatalog).mockReturnValue({
+        revision: 'test',
+        scenes: { voice: [{ id: voiceModel }] },
+      });
+      const adapter = createAdapter(providers, { voiceModel });
+      const plan = asrPlan('https://second.example/v1', { purpose: 'voice' });
+      preserveEnv(...Object.keys(plan.env!));
+      if (reject) {
+        await expect(apply(plan, adapter)).rejects.toMatchObject({
+          step: 'voiceModel',
+        });
+        expectNothingWritten(adapter);
+      } else {
+        await apply(plan, adapter);
+        expect(adapter.getModelProviders()['openai']).toHaveLength(2);
+      }
     },
   );
 

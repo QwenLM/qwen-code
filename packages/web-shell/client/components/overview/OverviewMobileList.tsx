@@ -29,6 +29,7 @@ import {
   CornerDownRightIcon,
   CpuIcon,
   DownloadIcon,
+  FolderSymlinkIcon,
   GitMergeIcon,
   GitPullRequestIcon,
   InfoIcon,
@@ -127,6 +128,7 @@ function prSummaryToneClass(summary: OverviewPrSummary): string {
   switch (summary.kind) {
     case 'conflict':
     case 'failingCi':
+    case 'failingVerification':
     case 'changesRequested':
       return styles.progressPillError;
     case 'unresolvedThreads':
@@ -183,6 +185,8 @@ export interface OverviewMobileListProps {
   canReleaseCard: (card: SessionCard) => boolean;
   canRenameCard: (card: SessionCard) => boolean;
   canExportCard: (card: SessionCard) => boolean;
+  canMoveCard?: (card: SessionCard) => boolean;
+  isMoveCardRunning?: (card: SessionCard) => boolean;
   onOpenSession: (card: SessionCard) => void;
   onToggleGroupExpanded: (identity: string) => void;
   onEnterGroupSelection?: (selection: RowSelectionState) => void;
@@ -190,6 +194,10 @@ export interface OverviewMobileListProps {
   onStartRename: (card: SessionCard) => void;
   onStartBindPr: (card: SessionCard) => void;
   onExport: (card: SessionCard) => void;
+  onRequestMove?: (
+    card: SessionCard,
+    restoreFocusTarget?: HTMLElement | null,
+  ) => void;
   onRequestControl: (mutation: 'cancel' | 'release', card: SessionCard) => void;
   onRequestArchive: (card: SessionCard) => void;
   onRequestDelete: (card: SessionCard) => void;
@@ -226,6 +234,8 @@ export function OverviewMobileList({
   canReleaseCard,
   canRenameCard,
   canExportCard,
+  canMoveCard,
+  isMoveCardRunning,
   onOpenSession,
   onToggleGroupExpanded,
   onEnterGroupSelection,
@@ -233,6 +243,7 @@ export function OverviewMobileList({
   onStartRename,
   onStartBindPr,
   onExport,
+  onRequestMove,
   onRequestControl,
   onRequestArchive,
   onRequestDelete,
@@ -548,6 +559,27 @@ export function OverviewMobileList({
                 ? t('sessionsOverview.actionUnavailable')
                 : undefined,
               onClick: () => runMenuAction(() => onExport(liveActionCard!)),
+            })}
+          {onRequestMove &&
+            canMoveCard?.(card) &&
+            renderActionButton({
+              key: 'move',
+              icon: <FolderSymlinkIcon className="size-4" aria-hidden="true" />,
+              label: t('sidebar.moveToWorkspace'),
+              disabled: batchBusy || busy || Boolean(isMoveCardRunning?.(card)),
+              title: isMoveCardRunning?.(card)
+                ? t('sidebar.moveRunningDisabled')
+                : t('sidebar.moveToWorkspace'),
+              disabledReason: isMoveCardRunning?.(card)
+                ? t('sidebar.moveRunningDisabled')
+                : undefined,
+              dataAttr: { 'data-web-shell-session-move': '' },
+              onClick: () => {
+                const restoreFocusTarget = actionTriggerRef.current;
+                runMenuAction(() =>
+                  onRequestMove(liveActionCard!, restoreFocusTarget),
+                );
+              },
             })}
           {canArchive &&
             renderActionButton({

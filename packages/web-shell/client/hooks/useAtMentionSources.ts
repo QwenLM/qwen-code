@@ -1,4 +1,5 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { isDiagnosticMcpServerRow } from './mcp-status-row-filter';
 import type { SessionReferenceResult } from './session-reference-search';
 import type {
   WebShellAtItem,
@@ -46,6 +47,9 @@ interface McpServerEntry {
   mcpStatus?: string;
   resourceCount?: number;
   description?: string;
+  configOrigin?: string;
+  config?: unknown;
+  entryCount?: number;
 }
 
 type LoadMcpStatusFn = () => Promise<{
@@ -713,7 +717,9 @@ export function createMcpResourcesProvider(
         if (signal.aborted) return [];
         const lowerQuery = query.toLowerCase();
         return status.servers
-          .filter((server) => !server.disabled)
+          .filter(
+            (server) => !server.disabled && !isDiagnosticMcpServerRow(server),
+          )
           .map((server): AtMentionItem => {
             const safeName = sanitizeInsertText(server.name);
             const count =

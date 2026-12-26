@@ -38,7 +38,9 @@ vi.mock('@qwen-code/serve/support/utils/modelConfigUtils.js', () => ({
   getAuthTypeFromEnv: mockGetAuthTypeFromEnv,
   resolveCliGenerationConfig: mockResolve,
 }));
-vi.mock('./channel/proxy.js', () => ({ resolveProxy: mockResolveProxy }));
+vi.mock('@qwen-code/serve/support/commands/channel/proxy.js', () => ({
+  resolveProxy: mockResolveProxy,
+}));
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   ignoreBrokenPipe: mockIgnoreBrokenPipe,
   writeStderrLine: mockWriteStderrLine,

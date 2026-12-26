@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -90,6 +91,15 @@ class ManagedArtifactConfigurationTest {
             assertThat(task.isDone()).isTrue();
         } finally {
             executor.getThreadPoolExecutor().shutdownNow();
+        }
+    }
+
+    @Test
+    void eachRelayWorksFourFamiliesAtOnceOnItsOwnPool() {
+        var configuration = new ManagedArtifactConfiguration();
+        for (var executor : List.of(configuration.childRelayExecutor(), configuration.messageRelayExecutor())) {
+            assertThat(executor.getCorePoolSize()).isEqualTo(4);
+            assertThat(executor.getMaxPoolSize()).isEqualTo(4);
         }
     }
 

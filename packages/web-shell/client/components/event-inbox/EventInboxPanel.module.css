@@ -25,6 +25,14 @@
   background: var(--background);
 }
 
+.leftScrollRegion {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
 .leftColumnFull {
   flex: 1 1 100%;
   min-width: 0;
@@ -175,6 +183,19 @@
   padding: 0 5px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.filters > summary {
+  cursor: pointer;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.filters > div {
+  margin-block-start: 0.5rem;
 }
 
 .searchRow {
@@ -490,11 +511,49 @@
   gap: 6px;
 }
 
+.undoToastRegion {
+  display: flex;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 6px 12px;
+  pointer-events: none;
+}
+
+.undoToast {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(420px, 100%);
+  padding: 7px 10px 7px 12px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, var(--border));
+  border-radius: var(--radius);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  pointer-events: auto;
+}
+
+.undoToastMessage {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 @media (pointer: coarse) {
   .tabButton,
   .filterChip,
   .cardQuickActions button,
-  .inboxHeaderActions button {
+  .inboxHeaderActions button,
+  .undoToast button {
     min-height: 44px;
+  }
+
+  .undoToast button {
+    min-width: 44px;
   }
 }

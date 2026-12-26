@@ -11,6 +11,11 @@ import { Kind } from '../tools.js';
 import { lazyMcpTargetTelemetry } from './telemetry.js';
 import { MCP_GET_TOOL_NAME } from './constants.js';
 import { normalizeMcpMarketplaceMetadata } from '@qwen-code/resource';
+import { DiscoveredMCPTool } from '../../mcp/tools/mcp-tool.js';
+import {
+  resolveMaxMcpDynamicDescriptionLength,
+  truncateMcpToolDescription,
+} from '../../mcp/mcp-instructions-budget.js';
 
 export { MCP_GET_TOOL_NAME };
 
@@ -77,8 +82,10 @@ export const McpGetTool = defineDeclarativeTool<
       params.toolName,
     );
     if (!entry) {
-      const suggestions = manager
-        .getLazyDiscoveredMcpTools()
+      const searchableTools =
+        manager.getMetaCallableMcpTools?.() ??
+        manager.getLazyDiscoveredMcpTools();
+      const suggestions = searchableTools
         .map((e) => e.qualifiedName)
         .filter((n) => n.includes(params.toolName.split('__').pop() ?? ''))
         .slice(0, 5);
@@ -104,9 +111,18 @@ export const McpGetTool = defineDeclarativeTool<
       );
     }
 
+    const description =
+      entry.tool instanceof DiscoveredMCPTool
+        ? entry.tool.getDynamicDescription()
+        : truncateMcpToolDescription(
+            entry.description ?? '',
+            resolveMaxMcpDynamicDescriptionLength(),
+            entry.qualifiedName,
+          ).text;
+
     const payload = {
       name: entry.qualifiedName,
-      description: entry.description ?? '',
+      description,
       inputSchema: entry.inputSchema ?? { type: 'object', properties: {} },
       serverName: entry.serverName,
       originalName: entry.toolName,

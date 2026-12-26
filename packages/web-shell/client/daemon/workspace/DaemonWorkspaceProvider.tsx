@@ -13,7 +13,11 @@ import {
   useState,
 } from 'react';
 import { ComposerWorkspaceProvider } from '../../hooks/useComposerWorkspace.js';
-import type { DaemonBrand, DaemonCapabilities } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonBrand,
+  DaemonCapabilities,
+  DaemonClientOptions,
+} from '@qwen-code/sdk/daemon';
 import { DaemonClient, DaemonHttpError } from '@qwen-code/sdk/daemon';
 import {
   DaemonAvailability,
@@ -175,6 +179,7 @@ export type {
 } from './types.js';
 
 export function DaemonWorkspaceProvider({
+  clientType,
   baseUrl,
   token,
   workspaceCwd,
@@ -191,6 +196,7 @@ export function DaemonWorkspaceProvider({
   const hasSessionAdapter = sessionAdapter !== undefined;
   const sessionAdapterRef = useRef(sessionAdapter);
   sessionAdapterRef.current = sessionAdapter;
+  const initialClientType = useRef(clientType);
   const initialCapabilitiesRef = useRef(initialCapabilities);
   initialCapabilitiesRef.current = initialCapabilities;
   const consumedBaseUrlsRef = useRef(new Set<string>());
@@ -226,7 +232,8 @@ export function DaemonWorkspaceProvider({
       isUsableInitialCapabilities(seed.data)
         ? seed.data
         : undefined;
-    const options = {
+    const options: DaemonClientOptions = {
+      clientType: initialClientType.current ?? 'unknown',
       baseUrl,
       token,
       ...(fetch ? { fetch } : {}),

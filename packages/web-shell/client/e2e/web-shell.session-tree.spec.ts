@@ -107,7 +107,7 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   const firstBadge = row('Release Coordination').locator(
     '[data-web-shell-session-tree-count]',
   );
-  await expect(firstBadge).toHaveText('2');
+  await expect(firstBadge).toHaveText('1/2');
   await expect(firstBadge).toHaveAttribute('data-child-status', 'approval');
   await expect(page.locator('[data-activity-attention]')).toBeVisible();
 
@@ -229,3 +229,86 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
     'page',
   );
 });
+
+for (const touch of [false, true]) {
+  test.describe(touch ? 'touch' : 'desktop', () => {
+    test.use({
+      viewport: touch
+        ? { width: 390, height: 844 }
+        : { width: 1440, height: 900 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+
+    test('keyboard collapse keeps the focused preview below the sticky workspace header', async ({
+      page,
+    }, testInfo) => {
+      const family = (id: string, count: number, updatedAt: string) => [
+        makeSession(id, id, { updatedAt }),
+        ...Array.from({ length: count }, (_, i) =>
+          makeSession(`${id}-${i}`, `Child ${i}`, { parentSessionId: id }),
+        ),
+      ];
+      const scenario = createWebShellDaemonScenario({
+        workspaceCwd: WORKSPACE_CWD,
+        sessionId: 'docs',
+        sessions: [
+          ...family('First', 54, '2026-12-01T11:00:00.000Z'),
+          ...family('Second', 30, '2026-12-01T10:00:00.000Z'),
+          makeSession('docs', 'Documentation'),
+        ],
+        capabilities: {
+          features: [
+            'session_events',
+            'workspace_session_metadata',
+            'workspace_qualified_rest_core',
+          ],
+        },
+      });
+      await installMockDaemon(page, scenario, {
+        baseURL: String(testInfo.project.use.baseURL),
+      });
+      await page.goto(
+        `/?language=en-US&instanceId=host&instanceType=dsw&theme=${touch ? 'dark' : 'light'}`,
+      );
+      if (touch) await page.getByLabel('Toggle menu', { exact: true }).click();
+
+      // Leave enough rows below the first family to keep the header pinned.
+      const badges = page.locator('[data-web-shell-session-tree-count]');
+      const preview = page.locator('[data-web-shell-child-preview]').first();
+      await badges.nth(1).click();
+      await preview.click();
+      await expect(preview).toHaveText('Collapse');
+      await badges
+        .first()
+        .evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await badges.first().click();
+
+      const label = touch ? 'Show 51 more' : 'Show 49 more';
+      await expect(preview).toHaveText(label);
+      await preview.focus();
+      await page.keyboard.press('Enter');
+      await expect(preview).toHaveText('Collapse');
+      await expect(preview).toBeInViewport();
+      await page.keyboard.press('Space');
+      await expect(preview).toHaveText(label);
+      await expect(preview).toBeFocused();
+      await maybeShot(page, touch ? 'touch-focus.png' : 'desktop-focus.png');
+      const header = page.locator('[data-web-shell-workspace-header-sticky]');
+      const headerBottom = await header.evaluate(
+        (el) => el.getBoundingClientRect().bottom,
+      );
+      expect(
+        await preview.evaluate((el) => el.getBoundingClientRect().top),
+      ).toBeGreaterThanOrEqual(headerBottom);
+      expect(
+        await preview.evaluate((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return el.contains(
+            document.elementFromPoint(x + width / 2, y + height / 2),
+          );
+        }),
+      ).toBe(true);
+    });
+  });
+}

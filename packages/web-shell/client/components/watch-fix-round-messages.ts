@@ -69,6 +69,50 @@ const en: WatchFixRoundMessages = {
     }
   },
 };
+const ja: WatchFixRoundMessages = {
+  stageShort: {
+    sync: '同期',
+    fix: '修正',
+    publish: '公開',
+    watch: '監視',
+  },
+  stageActive: {
+    sync: '同期と確認中…',
+    fix: '修正と検証中…',
+    publish: 'プッシュして返信しています…',
+    watch: '監視を更新中…',
+  },
+  expand: (count) => `${count} 件のオーケストレーションツールを表示`,
+  collapse: (count) => `${count} 件のオーケストレーションツールを非表示`,
+  stepCount: (count) => `${count} ステップ`,
+  prLabel: (pr) => `PR #${pr}`,
+  chip: (chip) => {
+    switch (chip.kind) {
+      case 'pushed':
+        return `プッシュ済み ${chip.sha}`;
+      case 'threads_resolved':
+        return `${chip.count} 件のスレッドを解決`;
+      case 'replied':
+        return chip.count > 0 ? `${chip.count} 件の返信を投稿` : '返信済み';
+      case 'rerun_ci':
+        return chip.deferred ? 'CI 再実行をキューに追加' : 'CI を再実行';
+      case 'needs_human':
+        return `${chip.count} 件が人手確認待ち`;
+      case 'watching':
+        return chip.everyMinutes !== undefined
+          ? `監視中 · ${chip.everyMinutes}分`
+          : '監視中';
+      case 'watch_stopped':
+        if (chip.state === 'merged') return 'マージ済み';
+        if (chip.state === 'closed') return 'クローズ済み';
+        return '監視を停止';
+      case 'blocked':
+        return chip.reason ? `ブロック: ${chip.reason}` : 'ブロック';
+      case 'error':
+        return chip.reason ? `エラー: ${chip.reason}` : '失敗';
+    }
+  },
+};
 
 const zhCN: WatchFixRoundMessages = {
   stageShort: {
@@ -276,6 +320,8 @@ export const WATCH_FIX_ROUND_MESSAGES: Record<
   'zh-TW': zhTW,
   ru,
   ar,
+
+  ja,
 };
 
 export function getWatchFixRoundMessages(

@@ -40,10 +40,13 @@ This guide provides solutions to common issues and debugging tips, including top
   - A: If you installed Qwen Code with the standalone installer, rerun the standalone install command. If you installed it globally via `npm`, update it using the command `npm install -g @qwen-code/qwen-code@latest`. If you compiled it from source, pull the latest changes from the repository, and then rebuild using the command `npm run build`.
 
 - **Q: Where are the Qwen Code configuration or settings files stored?**
-  - A: The Qwen Code configuration is stored in two `settings.json` files:
+  - A: The Qwen Code configuration uses these `settings.json` files:
     1. In your home directory: `~/.qwen/settings.json`.
     2. In your project's root directory: `./.qwen/settings.json`.
+    3. System defaults: Linux `/etc/qwen-code/system-defaults.json`, Windows `C:\ProgramData\qwen-code\system-defaults.json`, or macOS `/Library/Application Support/QwenCode/system-defaults.json`. Override this path with `QWEN_CODE_SYSTEM_DEFAULTS_PATH`.
+    4. System settings: Linux `/etc/qwen-code/settings.json`, Windows `C:\ProgramData\qwen-code\settings.json`, or macOS `/Library/Application Support/QwenCode/settings.json`. Override this path with `QWEN_CODE_SYSTEM_SETTINGS_PATH`.
 
+    Configuration precedence (lowest to highest): defaults → system defaults → user → project → system settings → environment variables → CLI arguments.
     Refer to [Qwen Code Configuration](../configuration/settings) for more details.
 
 - **Q: Why don't I see cached token counts in my stats output?**
@@ -115,6 +118,11 @@ The attachment limit remains 8 MiB. If an upload expires or the daemon restarts,
   - **Issue:** Native right-click context menus, OSC 8 hyperlink clicks, and terminal-native text selection stop working while Qwen Code is running.
   - **Cause:** When `ui.mouseTracking` is enabled (the default), Qwen Code captures all mouse events via SGR mouse tracking to power in-app text selection, click-to-position, row hover, history-item toggling, and viewport scrolling. The terminal forwards every mouse event to the app instead of handling it natively. Qwen Code supplies its own replacements while tracking is on: a single click opens an http(s) OSC 8 hyperlink, and right-click on a link or text selection opens an in-app context menu.
   - **Solution:** If you prefer the terminal's native handling, set `"ui.mouseTracking": false` in your `settings.json`. This turns off all in-app mouse interaction, including the in-app link open and context menu. In Virtualized History (`ui.useTerminalBuffer: true`, the default), the wheel will no longer scroll the transcript — use `Shift+↑/↓`, `PgUp/PgDn`, or `Ctrl+Home/End` instead. To also restore native terminal scrollback, set `"ui.useTerminalBuffer": false`. Requires restart.
+
+- **Mouse wheel and in-app selection do not work on native Windows**
+  - **Issue:** On native Windows (Windows Terminal / ConPTY or classic conhost), in-app mouse wheel scrolling, drag selection, and clicks are unavailable and a startup warning notes that mouse tracking is disabled.
+  - **Cause:** Node.js only enables `ENABLE_VIRTUAL_TERMINAL_INPUT` (`UV_TTY_MODE_RAW_VT`) in `process.stdin.setRawMode(true)` starting in Node.js 22.17.0 and 24.2.0. On older Node.js releases (including Node 20.x, 22.0–22.16, 23.x, and 24.0–24.1), ConPTY translates mouse sequences into Win32 `MOUSE_EVENT` records that libuv discards, so Qwen Code automatically disables SGR mouse tracking to preserve native terminal selection.
+  - **Solution:** Upgrade to Node.js 22.17.0 or later (or 24.2.0 or later) and restart Qwen Code. While on an older Node.js version, native terminal selection remains usable and keyboard navigation (`Shift+↑/↓`, `PgUp/PgDn`, `Ctrl+Home/End`) scrolls the transcript.
 
 - **Screen flickers or tears in a web-based terminal (for example Alibaba Cloud Workbench)**
   - **Issue:** When running Qwen Code inside a browser-based terminal (for example Alibaba Cloud Workbench), the TUI output flickers or tears continuously.

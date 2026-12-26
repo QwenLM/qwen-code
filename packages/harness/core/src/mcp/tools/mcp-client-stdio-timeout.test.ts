@@ -105,6 +105,37 @@ describe('MCP stdio tool hard timeout', () => {
     },
   );
 
+  it('falls back to initialize when a stdio server ignores discovery', async () => {
+    const fixture = fileURLToPath(
+      new URL(
+        '../../tools/test-fixtures/mcp-timeout-server.mjs',
+        import.meta.url,
+      ),
+    );
+    const client = await connectToMcpServer({
+      clientVersion: '0.0.0',
+      serverName: 'silent-discovery',
+      serverConfig: {
+        command: process.execPath,
+        args: [fixture],
+        env: { MCP_TIMEOUT_FIXTURE_IGNORE_DISCOVER: '1' },
+      },
+      timeoutMs: 2_000,
+      debugMode: false,
+      cliConfig: EMPTY_CONTEXT,
+      connector: new StdioMcpConnector(),
+    });
+
+    try {
+      expect(client.getProtocolEra()).toBe('legacy');
+      expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+        'slowTool',
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('does not apply the server tool timeout to initialize or discovery', async () => {
     vi.stubEnv('MCP_TIMEOUT', '2500');
     const fixture = fileURLToPath(

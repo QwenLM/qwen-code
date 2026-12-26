@@ -18,6 +18,7 @@ import {
   formatAskUserOptionTitle,
   uniqueQuestionOptions,
 } from './ask-user-elicitation.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 const basicPermissionOptions = [
   {
@@ -133,8 +134,8 @@ export function interactionMetaFields(
 ): Record<string, unknown> {
   return confirmation.type === 'ask_user_question'
     ? {
-        qwenInteractionKind: 'user_question',
-        qwenQuestions: confirmation.questions,
+        [META_KEYS.interactionKind]: 'user_question',
+        [META_KEYS.questions]: confirmation.questions,
       }
     : {};
 }
@@ -145,11 +146,11 @@ export function stripFallbackQuestionData(
 ): void {
   if (
     !structuredQuestions &&
-    toolCall._meta?.['qwenInteractionKind'] === 'user_question'
+    toolCall._meta?.[META_KEYS.interactionKind] === 'user_question'
   ) {
     // Older form clients recognize questions by rawInput or metadata alone.
     delete toolCall.rawInput;
-    delete toolCall._meta['qwenQuestions'];
+    delete toolCall._meta[META_KEYS.questions];
   }
 }
 
@@ -275,6 +276,22 @@ export function requestPermissionWithAbort(
       (error: unknown) => finish(() => reject(error)),
     );
   });
+}
+
+/**
+ * The log-safe ACP channel reduces a rejected permission request to its generic
+ * code label and keeps only the bounded `data.hint`, so the daemon's actionable
+ * reason has to be read back from there. An unguarded channel leaves the reason
+ * inside `message`, where appending it again would duplicate it.
+ */
+export function permissionFailureHint(error: unknown): string {
+  const shape = error as
+    | { message?: string; data?: { hint?: string } }
+    | null
+    | undefined;
+  const hint = shape?.data?.hint;
+  if (typeof hint !== 'string' || hint.length === 0) return '';
+  return shape?.message?.includes(hint) ? '' : `: ${hint}`;
 }
 
 export function resolvePermissionOutcome(

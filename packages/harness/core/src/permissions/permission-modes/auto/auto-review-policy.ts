@@ -127,7 +127,8 @@ export async function evaluateAutoReview(
   const result = (reason: Review['reason'], ruleId?: string) =>
     autoReviewMetadata(toolName, input, reason, ruleId);
   if (attribution.type === 'rule') return result('rule_ask');
-  if (attribution.type === 'hook') return result('hook_ask');
+  if (attribution.type === 'hook' && attribution.hookName !== 'PreToolUse')
+    return result('hook_ask');
   const shell = isAutoReviewShell(toolName);
   if (
     attribution.type === 'safetyCheck' &&

@@ -96,7 +96,7 @@ export function endObservation(
     retryAttempt: 1,
   });
   if (outcome === 'success') {
-    observation?.update(undefined, undefined, { ttftMs: 42 });
+    observation?.update(undefined, { ttftMs: 42 });
   }
   observation?.finish(outcome, error);
 }

@@ -28,6 +28,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +36,9 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -88,7 +91,8 @@ public class WorkspaceFileUploadStore {
 
     private record Frozen(String tenant, String actor, String workspace, String cwd, String revision, String session,
             String uploadId, String path, int sizeBytes, String sha256, String physical,
-            String node, String entry, Map<String, Object> request, FileTarget remote) {
+            String node, String entry, Map<String, Object> request, FileTarget remote,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String expectedSha256) {
     }
 
     private record Operation(String key, String digest, Frozen target, UploadStatus result, boolean fresh) {
@@ -101,6 +105,24 @@ public class WorkspaceFileUploadStore {
 
     public UploadResult upload(String tenant, String actor, WorkspaceFileStore.Locator locator, String path,
             String revision, String uploadId, InputStream input, long contentLength) {
+        return write(tenant, actor, locator, path, revision, uploadId, input, contentLength, null);
+    }
+
+    public UploadResult save(String tenant, String actor, WorkspaceFileStore.Locator locator, String path,
+            String revision, String expectedSha256, String uploadId, String text) {
+        if (expectedSha256 == null || !expectedSha256.matches("[a-f0-9]{64}") || text == null
+                || text.codePoints().anyMatch(value -> value == 0 || value >= 0xd800 && value <= 0xdfff)) {
+            throw invalid();
+        }
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > 256 * 1024) {
+            throw new ManagedAgentException(413, "workspace_file_too_large", "Workspace text exceeds 256 KiB.");
+        }
+        return write(tenant, actor, locator, path, revision, uploadId, new ByteArrayInputStream(bytes), bytes.length, expectedSha256);
+    }
+
+    private UploadResult write(String tenant, String actor, WorkspaceFileStore.Locator locator, String path,
+            String revision, String uploadId, InputStream input, long contentLength, String expectedSha256) {
         validate(path, revision, uploadId);
         if (locator.sessionId() == null && !".".equals(locator.cwdRelative())) {
             validate(locator.cwdRelative(), revision, uploadId);
@@ -120,12 +142,22 @@ public class WorkspaceFileUploadStore {
                 authorize(saved, actor);
             }
             byte[] bytes = read(input, contentLength);
-            String digest = digest(locator.sessionId() == null
-                    ? List.of(actor, locator.workspaceId(), locator.cwdRelative(), path, revision, uploadId, bytes.length, DigestUtils.sha256Hex(bytes))
-                    : List.of(actor, List.of("session", locator.sessionId()), path, revision, uploadId, bytes.length, DigestUtils.sha256Hex(bytes)));
+            String sha256 = DigestUtils.sha256Hex(bytes);
+            var request = locator.sessionId() == null
+                    ? List.of(actor, locator.workspaceId(), locator.cwdRelative(), path, revision, uploadId, bytes.length, sha256)
+                    : List.of(actor, List.of("session", locator.sessionId()), path, revision, uploadId, bytes.length, sha256);
+            String digest = digest(expectedSha256 == null ? request : List.of("save", expectedSha256, request));
             Operation operation = admit(tenant, actor, locator, path, revision, uploadId,
-                    bytes.length, DigestUtils.sha256Hex(bytes), digest);
+                    bytes.length, sha256, expectedSha256, digest);
             running.add(key);
+            if (operation.fresh() && expectedSha256 != null) {
+                try {
+                    authorize(operation, actor);
+                } catch (RuntimeException denied) {
+                    finish(operation, status(operation.target(), "failed", "workspace_file_scope_changed"));
+                    throw denied;
+                }
+            }
             UploadStatus result = operation.result();
             if (result == null) {
                 try {
@@ -230,32 +262,31 @@ public class WorkspaceFileUploadStore {
     // directory-membership order; a concurrent receipt for the same upload ID loses on the unique
     // operation key and then replays the committed receipt.
     private Operation admit(String tenant, String actor, WorkspaceFileStore.Locator locator, String path,
-            String revision, String uploadId, int size, String sha256, String digest) {
+            String revision, String uploadId, int size, String sha256, String expectedSha256, String digest) {
+        Operation operation;
         try {
-            return admitOnce(tenant, actor, locator, path, revision, uploadId, size, sha256, digest);
+            operation = admitOnce(tenant, actor, locator, path, revision, uploadId, size, sha256, expectedSha256, digest);
         } catch (DuplicateKeyException | PessimisticLockingFailureException race) {
-            Operation previous = find(tenant, uploadId, false);
-            if (previous == null) {
+            operation = find(tenant, uploadId, false);
+            if (operation == null) {
                 throw race;
             }
-            return replay(previous, actor, digest);
         }
-    }
-
-    private Operation replay(Operation previous, String actor, String digest) {
-        authorize(previous, actor);
-        if (!previous.digest().equals(digest)) {
-            throw new ManagedAgentException(409, "workspace_upload_conflict", "Upload ID belongs to another request.");
+        if (!operation.fresh()) {
+            authorize(operation, actor);
+            if (!operation.digest().equals(digest)) {
+                throw new ManagedAgentException(409, "workspace_upload_conflict", "Upload ID belongs to another request.");
+            }
         }
-        return previous;
+        return operation;
     }
 
     private Operation admitOnce(String tenant, String actor, WorkspaceFileStore.Locator locator, String path,
-            String revision, String uploadId, int size, String sha256, String digest) {
+            String revision, String uploadId, int size, String sha256, String expectedSha256, String digest) {
         return transaction.execute(status -> {
             Operation previous = find(tenant, uploadId, false);
             if (previous != null) {
-                return replay(previous, actor, digest);
+                return previous;
             }
             var scope = files.scope(tenant, actor, locator);
             if (!revision.equals(scope.revision())) {
@@ -292,10 +323,10 @@ public class WorkspaceFileUploadStore {
                     request.put("sessionFileScope", scope.sessionFileScope());
                 }
             } else {
-                remote = ssh.freezeFiles(scope.binding());
+                remote = ssh.freezeFiles(scope.binding(), scope.sessionFileScope());
             }
             Frozen target = new Frozen(tenant, actor, workspace, cwd, revision, locator.sessionId(), uploadId, path, size, sha256, physical,
-                    properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, remote);
+                    properties.getRuntimeBroker().getNodeExecutable(), properties.getRuntimeBroker().getWorkerEntry(), request, remote, expectedSha256);
             String key = key(tenant, uploadId);
             jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_kind, operation_id, tenant_id, workspace_id, session_id,"
                     + " target_kind, target_id, storage_id, physical_id, actor_id, request_digest, request_json, state, phase,"
@@ -325,7 +356,12 @@ public class WorkspaceFileUploadStore {
         }
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("protocolVersion", 1);
-        message.put("operation", bytes == null ? "upload-status" : "upload");
+        if (target.expectedSha256() != null) {
+            message.put("operation", bytes == null ? "save-status" : "save");
+            message.put("expectedSha256", target.expectedSha256());
+        } else {
+            message.put("operation", bytes == null ? "upload-status" : "upload");
+        }
         message.put("uploadId", target.uploadId());
         message.put("path", target.path());
         message.put("sizeBytes", target.sizeBytes());
@@ -346,6 +382,7 @@ public class WorkspaceFileUploadStore {
                 || !target.uploadId().equals(result.get("uploadId")) || !target.path().equals(result.get("path"))
                 || !Long.valueOf(target.sizeBytes()).equals(BrokerValues.exactLong(result.get("sizeBytes")))
                 || !target.sha256().equals(result.get("sha256"))
+                || !Objects.equals(target.expectedSha256(), result.get("expectedSha256"))
                 || !(result.get("state") instanceof String state) || !Set.of("completed", "failed", "pending").contains(state)) {
             throw pending();
         }
@@ -417,6 +454,15 @@ public class WorkspaceFileUploadStore {
                                 Integer.class, operation.target().tenant(), operation.target().session()).isEmpty()) {
             throw notFound();
         }
+        Frozen target = operation.target();
+        if (target.expectedSha256() != null) {
+            var locator = target.session() == null ? new WorkspaceFileStore.Locator(null, target.workspace(), target.cwd())
+                    : new WorkspaceFileStore.Locator(target.session(), null, null);
+            var scope = files.readScope(target.tenant(), actor, locator);
+            if (!target.revision().equals(scope.revision())) {
+                throw changed();
+            }
+        }
     }
 
     private void defer(String key) {
@@ -463,9 +509,12 @@ public class WorkspaceFileUploadStore {
         validateId(uploadId);
         if (revision == null || !revision.matches("[a-f0-9]{64}") || path == null || path.length() > 1024
                 || path.codePoints().anyMatch(value -> Character.isISOControl(value) || value >= 0xd800 && value <= 0xdfff)
-                || path.contains("\\") || Arrays.stream(path.split("/", -1)).anyMatch(part -> part.isEmpty()
-                        || part.equals(".") || part.equals("..") || part.equals(".git") || part.equals(".qwen-child-workspaces")
-                        || part.startsWith(".qwen-managed-"))) {
+                || path.contains("\\") || Arrays.stream(path.split("/", -1)).anyMatch(part -> {
+                    String lower = part.toLowerCase(Locale.ROOT);
+                    return part.isEmpty() || part.equals(".") || part.equals("..")
+                            || lower.equals(".git") || lower.equals(".qwen-child-workspaces")
+                            || lower.startsWith(".qwen-managed-");
+                })) {
             throw invalid();
         }
     }

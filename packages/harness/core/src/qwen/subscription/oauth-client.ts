@@ -8,7 +8,7 @@
 import { z } from 'zod';
 
 import { delay } from '../../utils/delay.js';
-import { composeAbortSignals } from '../../utils/fetch.js';
+import { composeAbortSignals, proxiedFetch } from '../../utils/fetch.js';
 import { getQwenOAuthConfig } from './oauth-config.js';
 
 const deviceSchema = z.object({
@@ -127,7 +127,7 @@ export class QwenSubscriptionOAuthClient {
     );
     try {
       composed.signal.throwIfAborted();
-      const response = await fetch(
+      const response = await proxiedFetch(
         `${this.config.baseUrl}/api/oauth/${endpoint}`,
         {
           method: form ? 'POST' : 'GET',

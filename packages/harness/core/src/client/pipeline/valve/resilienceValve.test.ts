@@ -67,14 +67,15 @@ describe('ResilienceValve', () => {
     expect(request.idempotent).toBe(false);
     expect(request.maxAttempts).toBe(1);
     expect(request.connectTimeoutMs).toBe(3_000);
-    expect(request.firstPayloadTimeoutMs).toBe(60_000);
-    // SSE 预设不设响应头与 body idle 预算，结算不应凭空补值。
-    expect(request.responseHeadersTimeoutMs).toBeUndefined();
-    expect(request.bodyIdleTimeoutMs).toBeUndefined();
+    expect(request.firstPayloadTimeoutMs).toBe(120_000);
+    expect(request.responseHeadersTimeoutMs).toBe(120_000);
+    expect(request.bodyIdleTimeoutMs).toBe(300_000);
+    expect(request.resetTimeoutOnStreamActivity).toBe(true);
     expect(request.bodyReplayable).toBe(true);
     expect(response.streamResponse).toBe(true);
-    expect(response.firstPayloadTimeoutMs).toBe(60_000);
-    expect(response.bodyIdleTimeoutMs).toBeUndefined();
+    expect(response.firstPayloadTimeoutMs).toBe(120_000);
+    expect(response.bodyIdleTimeoutMs).toBe(300_000);
+    expect(response.resetTimeoutOnStreamActivity).toBe(true);
   });
 
   it('settles a stream from the pipeline budget, with headers following first payload', async () => {
@@ -136,15 +137,18 @@ describe('ResilienceValve', () => {
     expect(inherited.firstPayloadTimeoutMs).toBe(120_000);
     expect(inherited.bodyIdleTimeoutMs).toBe(300_000);
     expect(inherited.resetTimeoutOnStreamActivity).toBe(true);
+    expect(inherited.enterIdleOnStreamActivity).toBe(false);
     expect(inheritedResponse.bodyIdleTimeoutMs).toBe(300_000);
+    expect(inheritedResponse.enterIdleOnStreamActivity).toBe(false);
 
     const overridden = declaration({
       streamResponse: true,
       firstPayloadTimeoutMs: 5_000,
       bodyIdleTimeoutMs: 1_000,
       resetTimeoutOnStreamActivity: false,
+      enterIdleOnStreamActivity: true,
     });
-    await run(overridden, {
+    const { response: overriddenResponse } = await run(overridden, {
       firstPayloadTimeoutMs: 120_000,
       bodyIdleTimeoutMs: 300_000,
       resetTimeoutOnStreamActivity: true,
@@ -152,6 +156,8 @@ describe('ResilienceValve', () => {
     expect(overridden.firstPayloadTimeoutMs).toBe(5_000);
     expect(overridden.bodyIdleTimeoutMs).toBe(1_000);
     expect(overridden.resetTimeoutOnStreamActivity).toBe(false);
+    expect(overridden.enterIdleOnStreamActivity).toBe(true);
+    expect(overriddenResponse.enterIdleOnStreamActivity).toBe(true);
   });
 
   it('treats a GET read as idempotent under the safe-read preset', async () => {
@@ -166,6 +172,7 @@ describe('ResilienceValve', () => {
     expect(request.bodyIdleTimeoutMs).toBe(30_000);
     expect(request.firstPayloadTimeoutMs).toBeUndefined();
     expect(request.resetTimeoutOnStreamActivity).toBe(false);
+    expect(request.enterIdleOnStreamActivity).toBe(false);
   });
 
   it('keeps a write non-idempotent under the unary preset', async () => {
@@ -264,6 +271,7 @@ describe('ResilienceValve', () => {
       firstPayloadTimeoutMs: 2_000,
       bodyIdleTimeoutMs: 3_000,
       resetTimeoutOnStreamActivity: true,
+      enterIdleOnStreamActivity: true,
     });
 
     const { response } = await run(request);
@@ -273,6 +281,7 @@ describe('ResilienceValve', () => {
     expect(response.firstPayloadTimeoutMs).toBe(2_000);
     expect(response.bodyIdleTimeoutMs).toBe(3_000);
     expect(response.resetTimeoutOnStreamActivity).toBe(true);
+    expect(response.enterIdleOnStreamActivity).toBe(true);
   });
 
   it('keeps the default byte limit when none is declared', async () => {

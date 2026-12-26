@@ -149,6 +149,27 @@ class ManagedMessageHandoffTest {
     }
 
     @Test
+    void pagesCarryTheUsageOfTurnsSettledBeforeTheCut() {
+        String sessionId = "session-usage";
+        seedSessionWithHistoricalTurns(sessionId, 1);
+        Map<String, Object> usage = Map.of("inputTokens", 300, "outputTokens", 30);
+        long sourceId = startRunningTurnWithFirstDelta(sessionId, "turn-settled", "Settled");
+        appendHarness(sessionId, "turn-settled", List.of(terminal(++sourceId, "turn.failed", "FAILED", usage)));
+        materializeAll(sessionId);
+        sourceId = startRunningTurnWithFirstDelta(sessionId, "turn-active", "Active");
+
+        MessageHandoffPage first = readHandoff(sessionId, null, 2);
+        assertThat(first.usage()).isEmpty();
+        appendHarness(sessionId, "turn-active", List.of(terminal(++sourceId, "turn.completed", "COMPLETED", usage)));
+        materializeAll(sessionId);
+
+        // The live stream reports the Turn that settled after the cut, so history must not.
+        MessageHandoffPage rest = readHandoff(sessionId, first.nextCursor(), 50);
+        assertThat(rest.items()).extracting(ItemRecord::itemId).contains("item_turn-active_assistant");
+        assertThat(rest.usage()).isEqualTo(Map.of("item_turn-settled_assistant", usage));
+    }
+
+    @Test
     void controlledInterleavingActiveAssistantMessageMaterializingBetweenPagesRewindsCleanly() {
         String sessionId = "session-drifted-assistant";
         String turnId = "turn-active";
@@ -601,8 +622,14 @@ class ManagedMessageHandoffTest {
     }
 
     private static HarnessEvent terminal(long sourceId, String type, String terminalStatus) {
+        return terminal(sourceId, type, terminalStatus, null);
+    }
+
+    private static HarnessEvent terminal(long sourceId, String type, String terminalStatus,
+            Map<String, Object> usage) {
         return new HarnessEvent(sourceId, "boot-1:" + EPOCH + ":" + sourceId + ":" + UUID.randomUUID(),
-                new ProjectedEvent(type, Map.of("stopReason", "end_turn"), true, terminalStatus, null, null));
+                new ProjectedEvent(type, usage == null ? Map.of("stopReason", "end_turn")
+                        : Map.of("stopReason", "end_turn", "usage", usage), true, terminalStatus, null, null));
     }
 
     private static void assertChronologicalIds(List<ItemRecord> history) {

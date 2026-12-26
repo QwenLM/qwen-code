@@ -54,14 +54,29 @@ describe('getModelNextActionSuggestions', () => {
     });
   });
 
-  it('skips empty suggestions and normalizes the first non-empty model suggestion', () => {
+  it('skips empty suggestions and trims the first non-empty model suggestion', () => {
     const suggestionSet = getModelNextActionSuggestions({
       id: 8,
       promptId: 'prompt-8',
-      items: ['', '  ', '1. 整理说明  ', '整理说明', '- 继续完善', '总结改动'],
+      items: ['', '  ', '  整理说明  ', '整理说明', '继续完善', '总结改动'],
     });
 
     expect(suggestionSet?.items.map((item) => item.text)).toEqual(['整理说明']);
+  });
+
+  it.each([
+    '2.1 release notes: summarize the changes',
+    '-O2 flags: compare build size',
+    '3.5版本的迁移步骤整理一下',
+    '-1 的边界需要补测试',
+  ])('preserves the model suggestion text: %j', (text) => {
+    const suggestionSet = getModelNextActionSuggestions({
+      id: 8,
+      promptId: 'prompt-8',
+      items: [text],
+    });
+
+    expect(suggestionSet?.items).toMatchObject([{ text, label: text }]);
   });
 
   it('limits model suggestions to one item', () => {
@@ -109,6 +124,7 @@ describe('getModelNextActionSuggestions', () => {
         active: true,
         modelSuggestions: {
           id: 12,
+          sessionId: 'suggestion-session',
           promptId: 'prompt-12',
           items: ['执行 L2 轻量审查', '整理改动说明'],
         },
@@ -221,6 +237,7 @@ describe('getModelNextActionSuggestions', () => {
 
   it('pairs a revert with reverted telemetry so re-accepting reports again', async () => {
     const buffer = createBufferStub();
+    const suggestion = '-1 的边界需要补测试';
     const { result, rerender, unmount } = await renderHook(() =>
       useNextActionSuggestions({
         buffer,
@@ -228,7 +245,7 @@ describe('getModelNextActionSuggestions', () => {
         modelSuggestions: {
           id: 21,
           promptId: 'prompt-21',
-          items: ['整理改动说明'],
+          items: [suggestion],
         },
       }),
     );
@@ -241,7 +258,7 @@ describe('getModelNextActionSuggestions', () => {
     });
     rerender();
     // Accept hides the suggestions via the non-empty buffer, not suppression.
-    expect(buffer.text).toBe('整理改动说明');
+    expect(buffer.text).toBe(suggestion);
     expect(result.current.isVisible).toBe(false);
 
     act(() => {

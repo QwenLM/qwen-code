@@ -56,7 +56,7 @@ test('keeps the phone welcome composer compact until editing @smoke', async ({
   await expect(page.locator('[data-web-shell-mode-sheet]')).toBeVisible();
 });
 
-test('shares the medium welcome row without clipping the workspace or moving Send @smoke', async ({
+test('shares the medium welcome row without clipping the workspace or moving Send', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 460, height: 844 });

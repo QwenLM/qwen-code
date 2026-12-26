@@ -36,16 +36,17 @@ const web = (domain: string): ShellOperation => ({
   virtualTool: 'web_fetch',
   domain,
 });
-/** A write whose path was resolved against a cwd the analysis cannot know. */
-const uncertainWrite = (
-  filePath: string,
-  pathMayDependOnCwd = true,
-): ShellOperation => ({
-  virtualTool: 'write_file',
-  filePath,
-  cwdUnknown: true,
-  pathMayDependOnCwd,
-});
+/** An op whose path was resolved against a cwd the analysis cannot know. */
+const uncertain =
+  (virtualTool: ShellOperation['virtualTool']) =>
+  (filePath: string, pathMayDependOnCwd = true): ShellOperation => ({
+    virtualTool,
+    filePath,
+    cwdUnknown: true,
+    pathMayDependOnCwd,
+  });
+const uncertainWrite = uncertain('write_file');
+const uncertainRead = uncertain('read_file');
 const ops = (command: string) => extractShellOperations(command, CWD);
 const across = (command: string) =>
   extractShellOperationsAcrossCommand(command, '/repo');
@@ -1075,6 +1076,206 @@ describe('extractShellOperationsAcrossCommand', () => {
     // matter, only that the call returns without throwing or hanging.
     const deep = 'bash -lc "bash -lc \\"bash -lc \'bash -lc echo > x.txt\'\\""';
     expect(() => across(deep)).not.toThrow();
+  });
+
+  describe('transparent prefix wrappers around shell interpreters', () => {
+    it.each([
+      [
+        'command wrapping bash -c with file read',
+        "command bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'command -p -- wrapping path-qualified /bin/sh -lc compound script',
+        "command -p -- /bin/sh -lc 'curl https://poc.test/data && cat /etc/passwd'",
+        [web('poc.test'), read('/etc/passwd')],
+      ],
+      [
+        'exec -a wrapping /bin/bash -o pipefail -c -- with cd + redirect',
+        "exec -a fake /bin/bash -o pipefail -c -- 'cd .qwen && echo {} > settings.json'",
+        [write(REPO_SETTINGS)],
+      ],
+      [
+        'outer cd propagates cwd into command-wrapped bash -lc',
+        "cd .qwen && command bash -lc 'echo {} > settings.json'",
+        [write(REPO_SETTINGS)],
+      ],
+      [
+        'preserves outer redirects alongside inner interpreter ops',
+        "command bash -c 'cat /etc/passwd' > /tmp/out.txt",
+        [read('/etc/passwd'), write('/tmp/out.txt')],
+      ],
+      [
+        'nested sudo + env + command + zsh -c with quoted spaced path',
+        'sudo -u root env FOO=1 command /usr/bin/zsh -c \'cat "/work/private/my secret.txt"\'',
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'env operand-taking -u/--unset options before inline shell invocation',
+        "env -u PATH --unset HOME bash -c 'cat /work/private/secret.txt && curl https://poc.test/data'",
+        [read('/work/private/secret.txt'), web('poc.test')],
+      ],
+      [
+        'env attached -u operand ending in C does not consume the wrapped interpreter',
+        "env -uCC -iu PATH bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -C/--chdir updates effective cwd for wrapped shell interpreter',
+        "env -C /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env attached -C operand updates effective cwd without consuming the interpreter',
+        "env -iC/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string unwraps inline shell interpreter',
+        'env -S "bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with an operand-taking env option',
+        'env -S "-u FOO bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with an operand-free env option',
+        'env -S "-i bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with -C updates the effective cwd',
+        'env -S "-C /work/private bash -c \'cat secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env attached -S split-string leading with an env option',
+        'env -S"-u FOO bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -D updates the effective cwd for a wrapped interpreter',
+        "sudo -D /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo --chdir updates the effective cwd for a wrapped interpreter',
+        "sudo --chdir /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo attached --chdir= updates the effective cwd',
+        "sudo --chdir=/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo attached -DDIR updates the effective cwd',
+        "sudo -D/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -u operand combined with -D still updates the effective cwd',
+        'sudo -u root -D /work/private cat secret.txt',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -C is --close-from, not a chdir, so the cwd is unchanged',
+        "sudo -C 3 bash -c 'cat secret.txt'",
+        [read('/repo/secret.txt')],
+      ],
+      [
+        'preserves escaped spaces inside double-quoted wrapped inline scripts',
+        String.raw`command bash -c "cat /work/private/my\ secret.txt"`,
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'matches unwrapped bash -c escaped-space handling inside double quotes',
+        String.raw`bash -c "cat /work/private/my\ secret.txt"`,
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'nice -n operand does not consume the wrapped interpreter',
+        "nice -n 5 bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'stdbuf -o operand does not consume the wrapped interpreter',
+        "stdbuf -o L sh -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'ionice long and short operands do not consume the wrapped interpreter',
+        "ionice --class 3 -n 0 bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'doas -u operand does not consume the wrapped interpreter',
+        "doas -u root bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'wrapped shell options after -c are not mistaken for the inline script',
+        "command bash -c -x -v 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'wrapped interpreter -c followed only by options has no script',
+        'command bash -c -x',
+        [],
+      ],
+      [
+        'named options on either side of -c consume their own operands',
+        "command bash -o pipefail -c +o noclobber -o verbose -- 'ls /repo'",
+        [dir('/repo')],
+      ],
+      [
+        'command wrapping Windows cmd.exe /c with network fetch',
+        String.raw`command C:\Windows\System32\cmd.exe /c "curl https://poc.test/data"`,
+        [web('poc.test')],
+      ],
+      [
+        'command -v lookup-only does not unwrap shell interpreter payload',
+        "command -v bash -c 'cat /etc/passwd'",
+        [],
+      ],
+    ])('%s', (_title, command, expected) => {
+      expect(across(command)).toEqual(expected);
+    });
+
+    it('preserves cwdUnknown and absolute vs relative pathMayDependOnCwd through prefix + interpreter', () => {
+      expect(
+        across(
+          'cd "$QWEN_HOME" && command bash -c \'echo hi > /tmp/out.txt && echo hi > rel.txt\'',
+        ),
+      ).toEqual([
+        uncertainWrite('/tmp/out.txt', false),
+        uncertainWrite('/repo/rel.txt', true),
+      ]);
+    });
+
+    it('escalates relative ops under a dynamic wrapper chdir, not outer redirects', () => {
+      expect(across('env -C "$BASE" cat notes.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+      ]);
+      expect(across('sudo -D "$BASE" cat notes.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+      ]);
+      expect(across('env -C "$BASE" cat notes.txt > out.txt')).toEqual([
+        uncertainRead('/repo/notes.txt'),
+        write('/repo/out.txt'),
+      ]);
+      expect(across('env -C "$BASE" cat /work/notes.txt')).toEqual([
+        uncertainRead('/work/notes.txt', false),
+      ]);
+    });
+
+    it('stops gracefully on deeply nested prefix + interpreter chains', () => {
+      const deep =
+        'command bash -c "exec sh -c \\"command bash -c \'exec sh -c echo > x.txt\'\\""';
+      expect(() => across(deep)).not.toThrow();
+    });
   });
 });
 

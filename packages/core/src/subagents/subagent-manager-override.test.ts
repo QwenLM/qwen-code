@@ -14,6 +14,8 @@ import { EditTool } from '../tools/edit.js';
 import { ReadFileTool } from '../tools/read-file.js';
 import { ToolRegistry } from '../tools/tool-registry.js';
 import { createApprovalModeOverride } from '../tools/agent/agent.js';
+import { buildMcpDependencyWarning } from '../tools/skill-utils.js';
+import type { SkillConfig } from '../skills/types.js';
 
 /**
  * Companion to `tools/agent/agent-override.test.ts`. A derived child must
@@ -226,6 +228,58 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
       const child = await buildChild(parent);
       // Child has no own getMcpServers; prototype resolves to parent's.
       expect(child.getMcpServers()).toEqual(parent.getMcpServers());
+    });
+
+    it('answers names and admission reasons for the servers the agent declared', async () => {
+      const { parent } = await createParent();
+      parent.addMcpServers({
+        'session-only': { type: 'stdio', command: 'node-a' } as never,
+      });
+      parent.setExcludedMcpServers(['agent-excluded']);
+
+      const child = await buildChild(parent, parent, {
+        mcpServers: {
+          'agent-only': { type: 'stdio', command: 'node-b' },
+          'agent-excluded': { type: 'stdio', command: 'node-c' },
+        },
+      });
+      const skill = (mcpServers: string[]) => ({ mcpServers }) as SkillConfig;
+
+      expect(child.getMcpServerNames().sort()).toEqual([
+        'agent-excluded',
+        'agent-only',
+        'session-only',
+      ]);
+      expect(child.getMcpServerUnavailableReason('agent-excluded')).toBe(
+        'excluded',
+      );
+      expect(child.getMcpServerUnavailableReason('agent-only')).toBeUndefined();
+      expect(
+        buildMcpDependencyWarning(child, skill(['agent-excluded'])),
+      ).toContain('remove them from mcp.excluded');
+      expect(buildMcpDependencyWarning(child, skill(['agent-only']))).toBe('');
+
+      // The session's own view is unchanged.
+      expect(parent.getMcpServerNames()).toEqual(['session-only']);
+      expect(
+        parent.getMcpServerUnavailableReason('agent-excluded'),
+      ).toBeUndefined();
+    });
+
+    it('reports a server safe mode dropped as configured but not loaded', async () => {
+      const { parent } = await createParent({ safeMode: true });
+
+      const child = await buildChild(parent, parent, {
+        mcpServers: { probe: { type: 'stdio', command: 'node-probe' } },
+      });
+
+      expect(child.getMcpServerNames()).toEqual(['probe']);
+      expect(child.getMcpServerUnavailableReason('probe')).toBeUndefined();
+      expect(
+        buildMcpDependencyWarning(child, {
+          mcpServers: ['probe'],
+        } as SkillConfig),
+      ).toContain('configured but not loaded in this session');
     });
   });
 

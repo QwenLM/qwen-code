@@ -5667,7 +5667,7 @@ export class QQChannel extends ChannelBase {
     // "piped to a human-visible tee" from "piped to a worker" — both are
     // pipes — so key on the explicit context the supervisor stamps on every
     // child it spawns (QWEN_CODE_SERVE=1, set in
-    // cli/src/serve/channel-worker-supervisor.ts and not scrubbed).
+    // serve/src/channel-worker-supervisor.ts and not scrubbed).
     const daemonWorker = process.env['QWEN_CODE_SERVE'] === '1';
 
     let appID = this.qqConfig.appID;

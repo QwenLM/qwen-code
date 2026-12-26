@@ -7,8 +7,7 @@
 import type { EventBus } from '../eventBus.js';
 import type { SessionRetryStatus } from '../bridgeTypes.js';
 
-export const RETRY_STATUS_NOTIFICATION_METHOD =
-  'qwen/notify/session/retry-status';
+export { RETRY_STATUS_NOTIFICATION_METHOD } from '@qwen-code/acp-protocol/child/methods.js';
 export const RETRY_STATUS_EVENT_TYPE = 'retry_status';
 
 export type ParsedRetryStatusNotification =

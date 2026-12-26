@@ -17,10 +17,14 @@
  * list, and when a module on the list is no longer imported, so the list
  * shrinks as modules leave the CLI.
  *
- * Serve is `packages/cli/src/serve`, and `packages/serve` once it exists; from
- * there, an import of any file of `packages/cli` counts. Imports are read with
- * the scanner of check-tui-dep-direction.mjs: a specifier that is not a string
- * literal (`import(variable)`) is not seen.
+ * Serve is `packages/serve`; from there, an import of any file of
+ * `packages/cli` counts. Imports are read with the scanner of
+ * check-tui-dep-direction.mjs: a specifier that is not a string literal
+ * (`import(variable)`) is not seen.
+ *
+ * The check also fails when `packages/cli/src/serve`, where the daemon lived
+ * before, holds a source file: a pull request opened before the move can add
+ * one there without a merge conflict.
  *
  * A module moved from `packages/cli/src/<p>` lives at
  * `packages/serve/src/support/<p>`, or at `packages/settings/src/<p>` when it
@@ -49,11 +53,9 @@ import {
 
 const ALLOWLIST = 'scripts/serve-boundary-allowlist.json';
 const CLI_PACKAGE = 'packages/cli';
-// Serve's package, and the CLI directory the daemon leaves with block M of
-// #19476. The package directory also holds its install and build output,
-// which is not scanned.
+const OLD_SERVE_DIR = 'packages/cli/src/serve';
 const SERVE_ROOTS = [
-  { path: 'packages/cli/src/serve', required: false, output: [] },
+  { path: OLD_SERVE_DIR, required: false, output: [] },
   { path: 'packages/serve', required: true, output: ['node_modules', 'dist'] },
 ];
 // Where a module moved from `packages/cli/src` lives, and the specifier its
@@ -93,7 +95,7 @@ function resolveSpecifier(fromFile, spec) {
 }
 
 /**
- * The CLI modules imported from the serve roots under `root`. Returns a map
+ * The CLI modules imported from the serve package under `root`. Returns a map
  * from each module (a path relative to `root`, or the CLI package's own name
  * when a file imports it by name) to the places that import it.
  */
@@ -128,8 +130,16 @@ function collectCrossings(root) {
       errors.push(`skippable directory inside the scanned tree: ${skipped}`);
     }
     for (const file of files) {
-      scanned++;
       const from = toPosix(relative(root, file));
+      if (path === OLD_SERVE_DIR) {
+        errors.push(
+          `${from} is in the daemon's old directory; ` +
+            'run `node scripts/codemod/move-serve.mjs`, which moves it to ' +
+            'packages/serve/src',
+        );
+        continue;
+      }
+      scanned++;
       for (const { kind, spec, line } of findImports(
         readFileSync(file, 'utf8'),
         file,
@@ -139,10 +149,7 @@ function collectCrossings(root) {
           module = spec;
         } else if (spec.startsWith('.')) {
           const target = resolveSpecifier(file, spec);
-          if (
-            target.startsWith(cliDir + sep) &&
-            !target.startsWith(dir + sep)
-          ) {
+          if (target.startsWith(cliDir + sep)) {
             module = toPosix(relative(root, target));
           }
         }

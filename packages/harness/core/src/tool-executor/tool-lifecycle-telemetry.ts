@@ -146,19 +146,18 @@ const RESERVED_CUSTOM_KEYS = new Set([
 export class ToolLifecycleReporter implements ToolLifecycleToolTelemetry {
   // Durations must not include wall-clock corrections (for example NTP).
   private readonly startedAt = performance.now();
+  private readonly sessionId?: string;
   private readonly record: ToolLifecycleRecord;
   private queueEnteredAt: number | undefined;
   private executionStartedAt: number | undefined;
   private flushed = false;
 
   constructor(params: CreateToolLifecycleReporterParams) {
+    this.sessionId = params.sessionId ?? params.config.getSessionId?.();
     this.record = {
       schema_version: 1,
       identity: {
-        session_id: truncateString(
-          params.sessionId ?? params.config.getSessionId?.() ?? '',
-          MAX_IDENTITY_STRING_LENGTH,
-        ),
+        session_id: truncateString(this.sessionId ?? '', MAX_IDENTITY_STRING_LENGTH),
         tool_call_id: truncateString(
           params.toolCallId,
           MAX_IDENTITY_STRING_LENGTH,

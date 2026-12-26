@@ -21,6 +21,7 @@ import {
   MAX_UNREAD_BYTES,
   MAX_UNREAD_EVENTS,
   McpEventSubscriptions,
+  CONNECTION_ATTACH_WAIT_MS,
   UNREAD_NOTICE_INTERVAL_MS,
 } from './event-subscriptions.js';
 
@@ -97,6 +98,8 @@ describe('McpEventSubscriptions', () => {
   ) => void;
   let configured: boolean;
   let connectionId: string;
+  let attached: boolean;
+  let connected: boolean;
   const stopListening = vi.fn();
   const notified = vi.fn();
   const never = new AbortController().signal;
@@ -108,6 +111,8 @@ describe('McpEventSubscriptions', () => {
     streams = [];
     configured = true;
     connectionId = 'original';
+    attached = true;
+    connected = true;
     events = {
       supported: true,
       subscribe: vi.fn(async (options: { cursor?: string | null }) => {
@@ -122,9 +127,14 @@ describe('McpEventSubscriptions', () => {
       monitors,
       outputFile: (id) => `/tmp/${id}.log`,
       hasServer: () => configured,
+      serverConfigId: () => (configured ? 'tracker-config' : undefined),
       eventsClient: (server) =>
-        server === 'tracker'
-          ? { client: events as unknown as EventsClientExtension, connectionId }
+        server === 'tracker' && attached
+          ? {
+              client: events as unknown as EventsClientExtension,
+              connectionId,
+              connected,
+            }
           : undefined,
       onServerStatus: (listener) => {
         serverStatus = listener;
@@ -352,6 +362,93 @@ describe('McpEventSubscriptions', () => {
     expect(monitors.get(id)?.status).toBe('running');
   });
 
+  it.each(['with Events', 'without Events', 'never attached'] as const)(
+    'waits for the session to take up a connection the server reports first (%s)',
+    async (replacement) => {
+      const id = await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await settle();
+      attached = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await settle();
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+
+      attached = replacement !== 'never attached';
+      events.supported = replacement === 'with Events';
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+
+      if (events.supported) {
+        expect(monitors.get(id)?.status).toBe('running');
+        expect(events.subscribe).toHaveBeenCalledTimes(2);
+        expect(events.subscribe.mock.calls[1][0]).toMatchObject({
+          cursor: 'c1',
+        });
+      } else {
+        expect(monitors.get(id)).toMatchObject({
+          status: 'failed',
+          error: 'MCP server "tracker" reconnected without events.',
+        });
+        expect(notified).toHaveBeenLastCalledWith(
+          expect.any(String),
+          expect.stringContaining('reconnected without events.'),
+          expect.objectContaining({ monitorId: id, status: 'failed' }),
+        );
+        expect(events.subscribe).toHaveBeenCalledTimes(1);
+        expect(subscriptions.read().groups[0]?.events).toEqual([
+          expect.objectContaining({ eventId: 'e1' }),
+        ]);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'keeps waiting when the server disconnects again (attached=%s)',
+    async (hasConnection) => {
+      const id = await subscriptions.subscribe(request(), never);
+      attached = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      attached = hasConnection;
+      events.supported = false;
+      serverStatus('tracker', MCPServerStatus.DISCONNECTED);
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS * 2);
+
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([true, false])(
+    "waits for its own connection when another session's reconnects first (with Events: %s)",
+    async (withEvents) => {
+      const id = await subscriptions.subscribe(request(), never);
+      streams[0].push(1);
+      await settle();
+      events.supported = false;
+      connected = false;
+      streams[0].fail(closed());
+      serverStatus('tracker', MCPServerStatus.CONNECTING);
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await vi.advanceTimersByTimeAsync(CONNECTION_ATTACH_WAIT_MS / 2);
+      expect(monitors.get(id)?.status).toBe('running');
+      expect(events.subscribe).toHaveBeenCalledTimes(1);
+
+      events.supported = withEvents;
+      connected = true;
+      serverStatus('tracker', MCPServerStatus.CONNECTED);
+      await settle();
+
+      expect(monitors.get(id)?.status).toBe(withEvents ? 'running' : 'failed');
+      expect(events.subscribe).toHaveBeenCalledTimes(withEvents ? 2 : 1);
+      expect(events.subscribe.mock.calls[1]?.[0].cursor).toBe(
+        withEvents ? 'c1' : undefined,
+      );
+    },
+  );
+
   it('marks a gap when a subscription without a cursor is made again', async () => {
     events.subscribe.mockImplementationOnce(async () => {
       const stream = new FakeStream(null);
@@ -510,6 +607,28 @@ describe('McpEventSubscriptions', () => {
     expect(notified.mock.calls[0][2]).toMatchObject({ status: 'failed' });
   });
 
+  it.each([
+    ['the server ends it', () => streams[0].cancel()],
+    ['it fails', () => streams[0].fail(new EventsError('notFound', 'gone'))],
+    ['its deadline passes', () => vi.advanceTimersByTimeAsync(5000)],
+  ])('keeps its unread events readable when %s', async (_name, finish) => {
+    const id = await subscriptions.subscribe(
+      request({ timeoutMs: 5000 }),
+      never,
+    );
+    streams[0].push(1);
+    streams[0].push(2);
+    await settle();
+    await finish();
+    await settle();
+
+    expect(monitors.get(id)?.status).toBe('failed');
+    const [group] = subscriptions.read().groups;
+    expect(group).toMatchObject({ id, server: 'tracker' });
+    expect(group.events.map((event) => event.eventId)).toEqual(['e1', 'e2']);
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
+  });
+
   it('ends at its deadline', async () => {
     const id = await subscriptions.subscribe(
       request({ timeoutMs: 5000 }),
@@ -524,6 +643,33 @@ describe('McpEventSubscriptions', () => {
       error: 'The subscription reached its deadline.',
     });
     expect(streams[0].cancel).toHaveBeenCalled();
+  });
+
+  it('clears unread events from finished subscriptions on stopAll()', async () => {
+    const id = await subscriptions.subscribe(
+      request({ timeoutMs: 5000 }),
+      never,
+    );
+    streams[0].push(1);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    subscriptions.stopAll('The session switched to YOLO mode.');
+
+    expect(monitors.get(id)?.error).toBe(
+      'The subscription reached its deadline.',
+    );
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
+  });
+
+  it('keeps unread events after the finished subscription loses its connection', async () => {
+    await subscriptions.subscribe(request({ timeoutMs: 5000 }), never);
+    streams[0].push(1);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    attached = false;
+    subscriptions.discardInvalidCompleted();
+
+    expect(subscriptions.read().groups[0]?.events[0]?.eventId).toBe('e1');
   });
 
   it('stops at the notice limit and delivers the last event exactly once', async () => {
@@ -562,6 +708,8 @@ describe('McpEventSubscriptions', () => {
   it('ends every subscription with the reason on stopAll()', async () => {
     const a = await subscriptions.subscribe(request(), never);
     const b = await subscriptions.subscribe(request(), never);
+    streams[0].push(1);
+    await settle();
 
     subscriptions.stopAll('The session switched to YOLO mode.');
 
@@ -572,6 +720,7 @@ describe('McpEventSubscriptions', () => {
       });
     }
     expect(streams.every((s) => s.cancel.mock.calls.length === 1)).toBe(true);
+    expect(subscriptions.read()).toEqual({ groups: [], remaining: 0 });
   });
 
   it(`refuses more than ${MAX_EVENT_SUBSCRIPTIONS} subscriptions, and frees the slot of an ended one`, async () => {

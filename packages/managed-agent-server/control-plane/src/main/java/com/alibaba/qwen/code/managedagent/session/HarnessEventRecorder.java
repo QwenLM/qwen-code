@@ -13,9 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Records one Turn's Hosted Harness source events, whether they arrive on
- * the Harness event stream or in ingest requests: filtering, retraction,
- * projection and batching are the same for both.
+ * Records one Turn's pushed Hosted Harness source events with filtering,
+ * retraction, projection, and batching.
  */
 final class HarnessEventRecorder {
     private final AgentStateStore store;
@@ -26,17 +25,13 @@ final class HarnessEventRecorder {
     private final String eventEpoch;
     private final int batchMaxEvents;
     private final int batchMaxBytes;
-    // For a stream, whose later text is still to come. A push already holds its whole batch.
-    private final boolean firstTextAtOnce;
-    private final Runnable beforeWrite;
     private final List<HarnessEvent> batch = new ArrayList<>();
     private int batchBytes;
     private long acceptedThrough;
-    private boolean flushFirstVisibleText;
 
     HarnessEventRecorder(AgentStateStore store, HarnessEventProjector projector,
             TurnRecord turn, String owner, String bootId, String eventEpoch,
-            int batchMaxEvents, int batchMaxBytes, boolean firstTextAtOnce, Runnable beforeWrite) {
+            int batchMaxEvents, int batchMaxBytes) {
         this.store = store;
         this.projector = projector;
         this.turn = turn;
@@ -45,9 +40,6 @@ final class HarnessEventRecorder {
         this.eventEpoch = eventEpoch;
         this.batchMaxEvents = batchMaxEvents;
         this.batchMaxBytes = batchMaxBytes;
-        this.firstTextAtOnce = firstTextAtOnce;
-        this.flushFirstVisibleText = firstTextAtOnce;
-        this.beforeWrite = beforeWrite;
     }
 
     /** Accepts the next source event; true once the Turn's terminal event is recorded. */
@@ -61,8 +53,8 @@ final class HarnessEventRecorder {
         if ("message_retracted".equals(source.type())) {
             // A restarted model attempt retracts the prefix the failed
             // one published (#13319). Flush the pending batch first:
-            // the retraction range covers deltas this stream already
-            // read but has not recorded yet.
+            // the retraction range covers deltas already accepted in
+            // this push but not yet recorded.
             flush();
             Map<?, ?> retraction = source.data() instanceof Map<?, ?> data ? data : Map.of();
             Object rawMessageId = retraction.get("messageId");
@@ -90,10 +82,6 @@ final class HarnessEventRecorder {
                         eventEpoch, retractionFromSequence(source), source.id(),
                         null, null, null, messageId);
             }
-
-            // The replay's first chunk is the new first visible text:
-            // the transcript it replaces was just blanked.
-            flushFirstVisibleText = firstTextAtOnce;
             return false;
         }
         ProjectedEvent projection = projector.project(source, turn.turnId());
@@ -105,13 +93,8 @@ final class HarnessEventRecorder {
                 : new HarnessEvent(source.id(),
                         bootId + ":" + eventEpoch + ":" + source.id(),
                         projection, parseTextReconciliation(source));
-        if (firstTextAtOnce && projection != null && !isTextDelta(projection)) {
-            flush();
-            record(List.of(event));
-            return projection.terminal();
-        }
         int size = estimatedBytes(projection);
-        if (!firstTextAtOnce && !batch.isEmpty() && batchBytes + size > batchMaxBytes) {
+        if (!batch.isEmpty() && batchBytes + size > batchMaxBytes) {
             flush();
         }
         batch.add(event);
@@ -120,11 +103,7 @@ final class HarnessEventRecorder {
             flush();
             return true;
         }
-        if (projection != null && flushFirstVisibleText) {
-            flush();
-            flushFirstVisibleText = false;
-        } else if (batch.size() >= batchMaxEvents
-                || batchBytes >= batchMaxBytes) {
+        if (batch.size() >= batchMaxEvents || batchBytes >= batchMaxBytes) {
             flush();
         }
         return false;
@@ -146,20 +125,11 @@ final class HarnessEventRecorder {
 
     void flush() {
         if (!batch.isEmpty()) {
-            record(List.copyOf(batch));
+            store.recordHarnessEvents(turn.tenantId(), turn.sessionId(),
+                    turn.turnId(), owner, eventEpoch, List.copyOf(batch));
             batch.clear();
         }
         batchBytes = 0;
-    }
-
-    boolean isEmpty() {
-        return batch.isEmpty();
-    }
-
-    private void record(List<HarnessEvent> events) {
-        beforeWrite.run();
-        store.recordHarnessEvents(turn.tenantId(), turn.sessionId(),
-                turn.turnId(), owner, eventEpoch, events);
     }
 
     private static AssistantTextReconciliation parseTextReconciliation(
@@ -176,11 +146,6 @@ final class HarnessEventRecorder {
             return null;
         }
         return new AssistantTextReconciliation(id, body);
-    }
-
-    private static boolean isTextDelta(ProjectedEvent event) {
-        return "item.output_text.delta".equals(event.type())
-                || "item.reasoning.delta".equals(event.type());
     }
 
     // The journal sequence of the retracted message's first delta (#13319).

@@ -76,20 +76,29 @@ export async function loadReleaseRequiredTools(releaseRoot) {
   if (!existsSync(matrixPath)) return requiredToolsMap(NATIVE_PLATFORM_SPECS);
   try {
     const loaded = await import(pathToFileURL(matrixPath).href);
-    // Only an absent binding means an early release. A present but malformed
-    // export is a broken matrix and keeps this checkout's strict table.
-    if (!Object.hasOwn(loaded, 'NATIVE_PLATFORM_SPECS')) {
+    // Only an absent binding in a module that exports something else means an
+    // early release: every real pre-matrix release still exports other symbols.
+    // A present but malformed export, like a module exporting nothing at all,
+    // is a broken matrix and keeps this checkout's strict table.
+    if (
+      Object.keys(loaded).length > 0 &&
+      !Object.hasOwn(loaded, 'NATIVE_PLATFORM_SPECS')
+    ) {
       return legacyRequiredToolsMap();
     }
     if (!Array.isArray(loaded.NATIVE_PLATFORM_SPECS)) {
       return requiredToolsMap(NATIVE_PLATFORM_SPECS);
     }
+    // An entry declaring no tools at all is contradictory data, so it keeps the
+    // strict table too. Unknown tool names stay in the map on purpose: payload
+    // validation names them, which beats a silent strict fallback.
     return requiredToolsMap(
       loaded.NATIVE_PLATFORM_SPECS.filter(
         (spec) =>
           spec &&
           typeof spec.id === 'string' &&
-          Array.isArray(spec.requiredTools),
+          Array.isArray(spec.requiredTools) &&
+          spec.requiredTools.length > 0,
       ),
     );
   } catch {
@@ -119,6 +128,9 @@ export function applyRequiredTools(requiredToolsByTarget) {
       tools.some((tool) => typeof tool !== 'string')
     ) {
       throw new Error(`required tools for ${id} must be an array of strings`);
+    }
+    if (tools.length === 0) {
+      throw new Error(`required tools for ${id} must name at least one tool`);
     }
     for (const tool of tools) {
       if (!knownTools.has(tool)) {

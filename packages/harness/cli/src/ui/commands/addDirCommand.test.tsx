@@ -35,7 +35,6 @@ function createPermissionModuleMock() {
 
 describe('addDirCommand', () => {
   let tempDir: string;
-  let realTempDir: string;
   let mockContext: CommandContext;
   let mockAddDirectory: ReturnType<typeof vi.fn>;
 
@@ -46,7 +45,6 @@ describe('addDirCommand', () => {
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-add-dir-'));
-    realTempDir = fs.realpathSync(tempDir);
     mockPermission = createPermissionModuleMock();
     mockAddDirectory = vi.fn();
     mockSetValue = vi.fn();
@@ -89,24 +87,43 @@ describe('addDirCommand', () => {
     vi.restoreAllMocks();
   });
 
-  async function runAddDir(choice: AddDirTrustChoice) {
+  async function runAddDir(choice: AddDirTrustChoice, dir = tempDir) {
     if (!addDirCommand.action) {
       throw new Error('addDirCommand must have an action.');
     }
 
-    const actionPromise = addDirCommand.action(mockContext, tempDir);
+    const actionPromise = addDirCommand.action(mockContext, dir);
     const dialog = vi.mocked(mockContext.ui.setCustomDialog).mock
       .calls[0][0] as AddDirDialogElement;
     dialog.props.onSelect(choice);
     await actionPromise;
   }
 
+  it.each(['memory', 'persist'] as const)(
+    'keeps the supplied symlink for %s permissions',
+    async (choice) => {
+      const target = path.join(tempDir, 'actual');
+      const alias = path.join(tempDir, 'linked');
+      fs.mkdirSync(target);
+      fs.symlinkSync(target, alias, 'junction');
+      await runAddDir(choice, alias);
+      if (choice === 'memory') {
+        expect(mockPermission.addDirectory).toHaveBeenCalledWith(alias);
+      } else {
+        expect(mockPermission.setAdditionalDirectories).toHaveBeenCalledWith([
+          alias,
+        ]);
+        expect(persistedDirectories).toEqual(['/existing', alias]);
+      }
+    },
+  );
+
   it('adds session-only directories to the current permission context', async () => {
     await runAddDir('memory');
 
-    expect(mockAddDirectory).toHaveBeenCalledWith(realTempDir);
+    expect(mockAddDirectory).toHaveBeenCalledWith(tempDir);
     expect(mockPermission.addDirectory).toHaveBeenCalledTimes(1);
-    expect(mockPermission.addDirectory).toHaveBeenCalledWith(realTempDir);
+    expect(mockPermission.addDirectory).toHaveBeenCalledWith(tempDir);
     expect(mockSetValue).not.toHaveBeenCalled();
     expect(mockReloadSkills).toHaveBeenCalledTimes(1);
     expect(mockContext.ui.reloadCommands).toHaveBeenCalledTimes(1);
@@ -115,17 +132,17 @@ describe('addDirCommand', () => {
   it('adds persisted directories to settings and the current permission context', async () => {
     await runAddDir('persist');
 
-    expect(mockAddDirectory).toHaveBeenCalledWith(realTempDir);
+    expect(mockAddDirectory).toHaveBeenCalledWith(tempDir);
     expect(mockPermission.setAdditionalDirectories).toHaveBeenCalledTimes(1);
     expect(mockPermission.setAdditionalDirectories).toHaveBeenCalledWith([
-      realTempDir,
+      tempDir,
     ]);
     expect(mockSetValue).toHaveBeenCalledWith(
       SettingScope.Local,
       'permissions.additionalDirectories',
       expect.any(Function),
     );
-    expect(persistedDirectories).toEqual(['/existing', realTempDir]);
+    expect(persistedDirectories).toEqual(['/existing', tempDir]);
     expect(mockReloadSkills).toHaveBeenCalledTimes(1);
     expect(mockContext.ui.reloadCommands).toHaveBeenCalledTimes(1);
   });
@@ -155,7 +172,7 @@ describe('addDirCommand', () => {
     );
     const dialog = vi.mocked(mockContext.ui.setCustomDialog).mock
       .calls[0][0] as AddWorkspaceDirectoryDialogElement;
-    dialog.props.onSubmit(realTempDir, 'memory');
+    dialog.props.onSubmit(tempDir, 'memory');
     await actionPromise;
 
     expect(mockReloadSkills).not.toHaveBeenCalled();
@@ -169,7 +186,7 @@ describe('addDirCommand', () => {
   });
 
   it('reloads resources when the directory is already trusted', async () => {
-    mockPermission.getAdditionalDirectories.mockReturnValue([realTempDir]);
+    mockPermission.getAdditionalDirectories.mockReturnValue([tempDir]);
 
     await runAddDir('memory');
 
@@ -182,7 +199,7 @@ describe('addDirCommand', () => {
     expect(mockContext.ui.addItem).toHaveBeenCalledWith(
       {
         type: MessageType.WARNING,
-        text: `Directory already trusted: ${realTempDir}`,
+        text: `Directory already trusted: ${tempDir}`,
       },
       expect.any(Number),
     );
@@ -218,7 +235,7 @@ describe('addDirCommand', () => {
     expect(mockContext.ui.addItem).not.toHaveBeenCalledWith(
       {
         type: MessageType.INFO,
-        text: `Added and trusted directory (this session only): ${realTempDir}`,
+        text: `Added and trusted directory (this session only): ${tempDir}`,
       },
       expect.any(Number),
     );
@@ -231,7 +248,7 @@ describe('addDirCommand', () => {
     expect(mockContext.ui.addItem).toHaveBeenCalledWith(
       {
         type: MessageType.INFO,
-        text: `Added and trusted directory (this session only): ${realTempDir}`,
+        text: `Added and trusted directory (this session only): ${tempDir}`,
       },
       expect.any(Number),
     );
@@ -275,7 +292,7 @@ describe('addDirCommand', () => {
 
     await runAddDir('memory');
 
-    expect(mockAddDirectory).toHaveBeenCalledWith(realTempDir);
+    expect(mockAddDirectory).toHaveBeenCalledWith(tempDir);
     expect(mockContext.ui.addItem).toHaveBeenCalledWith(
       expect.objectContaining({
         type: MessageType.WARNING,

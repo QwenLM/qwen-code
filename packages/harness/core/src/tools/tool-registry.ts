@@ -22,6 +22,7 @@ import { type CodeModeExposure } from '../codemode/settings.js';
 import { type AnyDeclarativeTool } from './tools.js';
 import type { Config } from '../config/config.js';
 import { DiscoveredMCPTool, buildMcpToolName } from '../mcp/tools/mcp-tool.js';
+import { resolveMaxMcpDescriptionLength } from '../mcp/mcp-instructions-budget.js';
 import { mcpToolNameMatchesRule } from '../permissions/manager/decision/index.js';
 import { McpAuthTool } from './mcp-auth-tool.js';
 import { runLogger } from '../utils/runLogger.js';
@@ -29,6 +30,9 @@ import {
   ASK_USER_ASYNC_TOOL_NAME,
   CODE_MODE_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
+  GLOB_TOOL_NAME,
+  GREP_TOOL_NAME,
+  SHELL_TOOL_NAME,
   SLEEP_TOOL_NAME,
   TOOL_LEGACY_ALIASES,
   getToolAliases,
@@ -50,14 +54,22 @@ import {
 import { isWorkflowAuthoringAvailable } from '../workflows/workflow-authoring.js';
 import { getWorkflowToolDescription } from '../workflows/workflow-prompts.js';
 import { resolvePromptBundleForModel } from '../prompts/bundle-resolver.js';
+import { applyLeanYoloBashToolSchemas } from './definitions/dynamic-declaration-helpers.js';
 import type { ModelStreamTool } from '../provider/modelStreamRequest.js';
 import { buildModelStreamTools } from '../qoder/tools/function-declarations.js';
+import { sanitizeToolName } from '../utils/tool-name-utils.js';
+import { isGlobGrepEnabled } from '../config-service/features/globGrep.js';
+import { MAIN_DECLARED_MCP_LATCH_SCOPE } from '../mcp/sessionMcpManager/sessionMcpManager.js';
 
 export interface ToolRegistrySchemaOptions {
   /** Fixed schema list for fork cache alignment; skips MCP injection. */
   schemaOverride?: readonly ModelStreamTool[];
   /** Host-side hide list applied after conversion (schema only). */
   schemaFilter?: (tool: ModelStreamTool) => boolean;
+  /** Fresh subagents share the main agent's Bash search surface; forks keep theirs. */
+  useBashForSearch?: boolean;
+  /** 对话级 MCP 直注锁存作用域（主会话为 `'main'`，子 Agent 为 `'agent:<agentId>'`）。 */
+  latchScopeId?: string;
 }
 
 /**
@@ -152,6 +164,9 @@ export class ToolRegistry {
   private readonly toolViews = new WeakMap<FunctionDeclaration[], ToolView>();
   private config: Config;
   private isMainRegistry: boolean;
+  private resolvedLatchScopeId?: string;
+  private lastObservedDeclaredLatch?: ReadonlySet<string>;
+  private hasObservedDeclaredLatch = false;
 
   private registeredMcpTools = new Set<string>();
   private unsubscribeMcp?: () => void;
@@ -167,25 +182,110 @@ export class ToolRegistry {
   ) {
     this.config = config;
     this.isMainRegistry = isMainRegistry;
+    this.resolvedLatchScopeId =
+      schemaOptions.latchScopeId ??
+      (isMainRegistry ? MAIN_DECLARED_MCP_LATCH_SCOPE : undefined);
+  }
+
+  getLatchScopeId(): string | undefined {
+    return this.resolvedLatchScopeId;
+  }
+
+  ensureLatchScopeId(scopeId: string): void {
+    if (this.resolvedLatchScopeId === scopeId) return;
+    if (this.resolvedLatchScopeId === undefined) {
+      this.resolvedLatchScopeId = scopeId;
+      this.refreshMcpDeclaredState();
+    }
+  }
+
+  hasSchemaOverride(): boolean {
+    return this.schemaOptions.schemaOverride !== undefined;
+  }
+
+  private getActiveDeclaredLatch(): ReadonlySet<string> | undefined {
+    const scopeId = this.resolvedLatchScopeId;
+    if (!scopeId) return undefined;
+    return this.config
+      .getSessionMcpManager?.()
+      ?.getActiveDeclaredLatch?.(scopeId);
   }
 
   /**
    * Model-facing tool schemas for this registry, with MCP-injected tools
    * loaded on demand. Forks may substitute a fixed schema list.
    */
-  getSchema(modelKey?: string): ModelStreamTool[] {
+  async getSchema(modelKey?: string): Promise<ModelStreamTool[]> {
     const override = this.schemaOptions.schemaOverride;
     if (override) return [...override];
     this.applyMcpTools();
     const effectiveModel = modelKey ?? this.config.getActiveModel() ?? '';
     const declarations = this.getModelFunctionDeclarations(effectiveModel);
-    const cached = this.convertedSchemaCache.get(declarations);
-    if (cached) return cached;
-    const filter = this.schemaOptions.schemaFilter;
-    const schemas = buildModelStreamTools(declarations);
-    const visible = filter ? schemas.filter(filter) : schemas;
-    this.convertedSchemaCache.set(declarations, visible);
-    return visible;
+    let schemas = this.convertedSchemaCache.get(declarations);
+    if (!schemas) {
+      const filter = this.schemaOptions.schemaFilter;
+      const converted = buildModelStreamTools(declarations);
+      schemas = filter ? converted.filter(filter) : converted;
+      this.convertedSchemaCache.set(declarations, schemas);
+    }
+    const hiddenTools = await this.getHiddenToolNames(effectiveModel, schemas);
+    let visible = hiddenTools.size
+      ? schemas.filter((schema) => !hiddenTools.has(schema.name))
+      : schemas;
+    if (
+      (this.isMainRegistry || this.schemaOptions.useBashForSearch) &&
+      process.platform !== 'win32' &&
+      !isGlobGrepEnabled() &&
+      !visible.some(({ name }) => name === CODE_MODE_TOOL_NAME) &&
+      visible.some(({ name }) => name === SHELL_TOOL_NAME)
+    ) {
+      visible = visible.filter(
+        ({ name }) => name !== GLOB_TOOL_NAME && name !== GREP_TOOL_NAME,
+      );
+    }
+    const names = new Set(visible.map(({ name }) => name));
+    const programmaticView = names.has(CODE_MODE_TOOL_NAME)
+      ? this.getToolView(effectiveModel)
+      : undefined;
+    let changed = false;
+    const described = visible.map((schema) => {
+      let description = this.getTool(schema.name)?.getModelDescription?.(
+        effectiveModel,
+        names,
+      );
+      if (description !== undefined && programmaticView) {
+        description = this.withProgrammaticResultDescription(
+          schema.name,
+          description,
+          programmaticView,
+        );
+      }
+      if (description === undefined || description === schema.description) {
+        return schema;
+      }
+      changed = true;
+      return { ...schema, description };
+    });
+    return changed ? described : visible;
+  }
+
+  private async getHiddenToolNames(
+    modelId: string,
+    schemas: readonly ModelStreamTool[],
+  ): Promise<Set<string>> {
+    const declaredNames = new Set(schemas.map(({ name }) => name));
+    const hiddenTools = new Set<string>();
+    for (const tool of this.getAllTools()) {
+      if (!tool.isHiddenToModel) continue;
+      const name = sanitizeToolName(this.getModelFacingName(tool));
+      if (
+        declaredNames.has(name) &&
+        (await tool.isHiddenToModel(modelId, this.config))
+      ) {
+        hiddenTools.add(name);
+      }
+    }
+    return hiddenTools;
   }
 
   /** Releases the MCP catalogue subscription, if one was established. */
@@ -196,23 +296,34 @@ export class ToolRegistry {
 
   private applyMcpTools(): void {
     const mcp = this.config.getSessionMcpManager?.();
-    const plan = mcp?.getInjectedMcpTools();
+    const plan = mcp?.getInjectedMcpTools(this.resolvedLatchScopeId);
     if (!mcp || !plan) return;
     this.unsubscribeMcp ??= mcp.onToolListChange(() => this.applyMcpTools());
+    let changed = false;
     const next = new Set<string>();
     for (const entry of plan.tools) {
       next.add(entry.qualifiedName);
       if (this.getKnownTool(entry.qualifiedName) !== entry.tool) {
         this.registerTool(entry.tool);
+        changed = true;
       }
     }
     for (const name of this.registeredMcpTools) {
-      if (!next.has(name)) this.unregisterTool(name);
+      if (!next.has(name)) {
+        this.unregisterTool(name);
+        changed = true;
+      }
     }
     if (plan.includeMetaTools) {
+      const hadMetaTools = Boolean(this.getKnownTool(MCP_CALL_TOOL_NAME));
       this.config.registerLazyMetaTools(this);
+      if (!hadMetaTools && this.getKnownTool(MCP_CALL_TOOL_NAME)) {
+        changed = true;
+      }
     }
-    this.sortTools();
+    if (changed) {
+      this.sortTools();
+    }
     this.registeredMcpTools.clear();
     for (const name of next) this.registeredMcpTools.add(name);
   }
@@ -296,6 +407,7 @@ export class ToolRegistry {
   }
 
   private rebuildMcpModelNameIndex(reportDiagnostics = true): void {
+    const latchedDeclared = this.getActiveDeclaredLatch();
     const candidates = new Map<string, DiscoveredMCPTool[]>();
     for (const tool of this.allKnownTools.values()) {
       if (!(tool instanceof DiscoveredMCPTool) || !tool.exposedName) continue;
@@ -308,13 +420,22 @@ export class ToolRegistry {
     const nextConflicts = new Set<string>();
     const nextDirectConflicts = new Set<string>();
     for (const [modelName, tools] of candidates) {
-      if (tools.length === 1) {
-        const tool = tools[0];
-        nextIndex.set(modelName, tool.name);
+      const latchedTools =
+        tools.length > 1 && latchedDeclared
+          ? tools.filter((tool) => latchedDeclared.has(tool.name))
+          : [];
+      const winningTool =
+        tools.length === 1
+          ? tools[0]
+          : latchedTools.length === 1
+            ? latchedTools[0]
+            : undefined;
+      if (winningTool) {
+        nextIndex.set(modelName, winningTool.name);
         const directTool = this.allKnownTools.get(modelName);
         if (
           directTool &&
-          directTool !== tool &&
+          directTool !== winningTool &&
           this.isToolEnabledByConfig(directTool)
         ) {
           nextDirectConflicts.add(modelName);
@@ -322,11 +443,16 @@ export class ToolRegistry {
             reportDiagnostics &&
             !this.mcpDirectNameConflicts.has(modelName)
           ) {
-            const message = `MCP exposed tool name "${modelName}" conflicts with active tool "${directTool.name}". Hiding "${tool.name}".`;
+            const message = `MCP exposed tool name "${modelName}" conflicts with active tool "${directTool.name}". Hiding "${winningTool.name}".`;
             runLogger.warn(message);
             this.config
               .getSessionMcpManager()
-              ?.emitDiagnostic('warning', message, undefined, tool.serverName);
+              ?.emitDiagnostic(
+                'warning',
+                message,
+                undefined,
+                winningTool.serverName,
+              );
           }
         }
         continue;
@@ -429,6 +555,30 @@ export class ToolRegistry {
 
   invalidateSchemaCache(): void {
     this.schemaCache.clear();
+  }
+
+  /** Rebuilds MCP exposed-name aliases and clears cached declarations after latch transitions. */
+  refreshMcpDeclaredState(): void {
+    this.hasObservedDeclaredLatch = true;
+    this.lastObservedDeclaredLatch = this.getActiveDeclaredLatch();
+    this.rebuildMcpModelNameIndex(false);
+    this.invalidateSchemaCache();
+  }
+
+  private syncObservedDeclaredLatch(): void {
+    const currentLatch = this.getActiveDeclaredLatch();
+    if (!this.hasObservedDeclaredLatch) {
+      this.hasObservedDeclaredLatch = true;
+      this.lastObservedDeclaredLatch = currentLatch;
+      if (currentLatch !== undefined) {
+        this.rebuildMcpModelNameIndex(false);
+        this.invalidateSchemaCache();
+      }
+      return;
+    }
+    if (this.lastObservedDeclaredLatch !== currentLatch) {
+      this.refreshMcpDeclaredState();
+    }
   }
 
   private buildToolMetadata(): Map<string, Record<string, unknown>> {
@@ -577,13 +727,23 @@ export class ToolRegistry {
    * @returns An array of FunctionDeclarations.
    */
   getFunctionDeclarations(modelId?: string): FunctionDeclaration[] {
+    this.syncObservedDeclaredLatch();
+    const bundle = resolvePromptBundleForModel(modelId);
+    const sessionState = this.config.getSessionState?.();
+    const stripLeanYoloBashGuidance =
+      this.isMainRegistry &&
+      bundle === 'lean' &&
+      sessionState?.startedInYolo === true &&
+      sessionState?.leanBashGuidanceEnabled === true;
     const cacheKey = JSON.stringify([
       modelId ?? null,
-      resolvePromptBundleForModel(modelId),
+      bundle,
+      stripLeanYoloBashGuidance,
       this.getTool(CODE_MODE_TOOL_NAME)
         ? this.config.getCodeModeExposure()
         : undefined,
       this.config.isAsyncUserInteractionEnabled(),
+      resolveMaxMcpDescriptionLength(),
     ]);
     const cached = this.schemaCache.get(cacheKey);
     if (cached) {
@@ -617,8 +777,13 @@ export class ToolRegistry {
       declarations.push(schema);
     });
 
-    const finalized = this.finalizeToolDescriptions(
-      this.withoutOrphanedCompanions(declarations),
+    const finalized = applyLeanYoloBashToolSchemas(
+      this.finalizeToolDescriptions(this.withoutOrphanedCompanions(declarations)),
+      {
+        bundle,
+        startedInYolo: this.isMainRegistry && sessionState?.startedInYolo === true,
+        leanBashGuidanceEnabled: sessionState?.leanBashGuidanceEnabled,
+      },
     );
     this.schemaCache.set(cacheKey, finalized);
     return finalized;
@@ -685,6 +850,7 @@ export class ToolRegistry {
 
   /** How this agent sees each tool; every exposure consumer reads this view. */
   getToolView(modelId?: string): ToolView {
+    this.syncObservedDeclaredLatch();
     return this.viewOf(this.getFunctionDeclarations(modelId));
   }
 
@@ -712,11 +878,16 @@ export class ToolRegistry {
     // under lazy registration every registered tool is declared as is.
     const registration =
       codeMode || metaCall ? this.mcpRegistration() : undefined;
+    const declaredMcpTools = this.getActiveDeclaredLatch();
     const context: ExposureContext | undefined =
-      registration && (codeMode || registration.mode === 'full')
+      registration &&
+      (codeMode ||
+        registration.mode === 'full' ||
+        declaredMcpTools !== undefined)
         ? {
             patterns: this.deferredToolPatterns(),
             mcpViaCodeMode: registration.mcpViaCodeMode,
+            ...(declaredMcpTools ? { declaredMcpTools } : {}),
             codeMode,
             metaCall,
           }
@@ -742,6 +913,7 @@ export class ToolRegistry {
         ? {
             metaNeeded:
               registration.mode === 'lazy' ||
+              this.mcpMayDefer() ||
               [...exposure.values()].includes('meta'),
           }
         : {}),
@@ -830,17 +1002,25 @@ export class ToolRegistry {
     const catalog = [...this.viewOf(declarations).scriptTools].map(
       ([name, tool]) => {
         const schema = { ...tool.getSchema(modelId), name };
+        const dynamicDescription =
+          tool instanceof DiscoveredMCPTool
+            ? tool.getDynamicDescription()
+            : (schema.description ?? '');
         return {
           name,
           description: describeProgrammaticTool(
-            schema,
+            { ...schema, description: dynamicDescription },
             tool.programmatic.outputSchema,
             tool.programmatic.note,
           ),
           definition: {
-            description: schema.description ?? '',
+            description: dynamicDescription,
             inputSchema: inputSchema(schema),
           },
+          ...(tool instanceof DiscoveredMCPTool &&
+          tool.description !== dynamicDescription
+            ? { searchDescription: tool.description }
+            : {}),
           ...(tool.exposureHints.namespace
             ? { namespace: tool.exposureHints.namespace.server }
             : {}),
@@ -930,17 +1110,15 @@ export class ToolRegistry {
     });
     declarations = declarations.map((item, index) => {
       if (index === codeIndex) return { ...item, description };
-      const tool = toolOf(item);
-      if (
-        !tool ||
-        tool.exposureHints.namespace ||
-        exposureOf(item) !== 'declared'
-      )
-        return item;
-      return {
-        ...item,
-        description: `${item.description ?? ''}\n${describeProgrammaticResult(item.name!, tool.programmatic.outputSchema, tool.programmatic.note)}`,
-      };
+      if (!item.name) return item;
+      const toolDescription = this.withProgrammaticResultDescription(
+        item.name,
+        item.description ?? '',
+        resolution,
+      );
+      return toolDescription === (item.description ?? '')
+        ? item
+        : { ...item, description: toolDescription };
     });
     const finalized = this.finalizeWorkflowDescription(
       withLeadingDeclarations(declarations),
@@ -948,6 +1126,29 @@ export class ToolRegistry {
     // The resolution is keyed by name, so reordering and rewriting keep it valid.
     this.toolViews.set(finalized, this.viewFrom(finalized, resolution));
     return finalized;
+  }
+
+  private withProgrammaticResultDescription(
+    name: string,
+    description: string,
+    view: Pick<ToolView, 'scriptTools' | 'exposure'>,
+  ): string {
+    const tool = view.scriptTools.get(name);
+    if (
+      !tool ||
+      tool.exposureHints.namespace ||
+      view.exposure.get(name) !== 'declared'
+    ) {
+      return description;
+    }
+    const contract = describeProgrammaticResult(
+      name,
+      tool.programmatic.outputSchema,
+      tool.programmatic.note,
+    );
+    return description.endsWith(contract)
+      ? description
+      : `${description}\n${contract}`;
   }
 
   private finalizeWorkflowDescription(
@@ -1030,7 +1231,12 @@ export class ToolRegistry {
    */
   getVisibleMcpTools(tools: readonly DiscoveredMCPTool[]): DiscoveredMCPTool[] {
     if (tools.length === 0) return [];
-    const view = new ToolRegistry(this.config, this.isMainRegistry);
+    const view = new ToolRegistry(
+      this.config,
+      this.isMainRegistry,
+      this.schemaOptions,
+    );
+    view.resolvedLatchScopeId = this.resolvedLatchScopeId;
     view.allKnownTools = new Map(this.allKnownTools);
     for (const tool of tools) view.allKnownTools.set(tool.name, tool);
     view.toolOrderDirty = true;
@@ -1102,6 +1308,7 @@ export class ToolRegistry {
    * Get the definition of a specific tool.
    */
   getTool(name: string): AnyDeclarativeTool | undefined {
+    this.syncObservedDeclaredLatch();
     const tool = this.getKnownTool(name);
 
     if (tool && this.isActiveTool(tool)) {

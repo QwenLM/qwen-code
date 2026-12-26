@@ -98,10 +98,257 @@ export function findSessionTranscriptPathSync(
   return undefined;
 }
 
+const realDateNow = Date.now;
+const MAX_CACHED_TRANSCRIPT_DIRS = 4_096;
+const RACY_DIR_MTIME_GUARD_MS = 2_000;
+
+interface DirStamp {
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}
+
+interface DirTranscriptIndexEntry {
+  kind: 'present' | 'missing-dir' | 'missing-project';
+  guardDir: string;
+  guardStamp: DirStamp;
+  indexedAtMs: number;
+  regularJsonlFiles?: ReadonlySet<string>;
+  verifyJsonlFiles?: ReadonlySet<string>;
+}
+
+type DirLookupResult =
+  | {
+      kind: 'present';
+      regularJsonlFiles: ReadonlySet<string>;
+      verifyJsonlFiles: ReadonlySet<string>;
+    }
+  | { kind: 'missing' }
+  | { kind: 'unreadable' };
+
+type DirStatOutcome =
+  | { kind: 'dir'; stamp: DirStamp }
+  | { kind: 'missing' }
+  | { kind: 'error' };
+
+interface WorktreeLookupPassContext {
+  dirStats: Map<string, Promise<DirStatOutcome>>;
+  dirLookups: Map<string, Promise<DirLookupResult>>;
+}
+
+const dirTranscriptIndexCache = new Map<string, DirTranscriptIndexEntry>();
+
+export function _resetWorktreeTranscriptIndexCacheForTest(): void {
+  dirTranscriptIndexCache.clear();
+}
+
+function createWorktreeLookupPassContext(): WorktreeLookupPassContext {
+  return {
+    dirStats: new Map(),
+    dirLookups: new Map(),
+  };
+}
+
+function isDirGuardFresh(
+  entry: DirTranscriptIndexEntry,
+  current: DirStamp,
+  nowMs: number,
+): boolean {
+  const dirMtimeMs = Number(current.mtimeNs / 1_000_000n);
+  return (
+    entry.guardStamp.dev === current.dev &&
+    entry.guardStamp.ino === current.ino &&
+    entry.guardStamp.mtimeNs === current.mtimeNs &&
+    entry.guardStamp.ctimeNs === current.ctimeNs &&
+    nowMs >= entry.indexedAtMs &&
+    entry.indexedAtMs - dirMtimeMs > RACY_DIR_MTIME_GUARD_MS &&
+    nowMs - dirMtimeMs > RACY_DIR_MTIME_GUARD_MS
+  );
+}
+
+function setDirTranscriptIndexCache(
+  dir: string,
+  entry: DirTranscriptIndexEntry,
+): void {
+  dirTranscriptIndexCache.delete(dir);
+  dirTranscriptIndexCache.set(dir, entry);
+  if (dirTranscriptIndexCache.size > MAX_CACHED_TRANSCRIPT_DIRS) {
+    const oldest = dirTranscriptIndexCache.keys().next().value;
+    if (oldest !== undefined) dirTranscriptIndexCache.delete(oldest);
+  }
+}
+
+function statDirectoryInPass(
+  dir: string,
+  ctx?: WorktreeLookupPassContext,
+): Promise<DirStatOutcome> {
+  const cached = ctx?.dirStats.get(dir);
+  if (cached) return cached;
+  const pending = (async (): Promise<DirStatOutcome> => {
+    try {
+      const st = await withDiscoverySlot(() =>
+        fs.promises.stat(dir, { bigint: true }),
+      );
+      if (!st.isDirectory()) return { kind: 'missing' };
+      return {
+        kind: 'dir',
+        stamp: {
+          dev: st.dev,
+          ino: st.ino,
+          mtimeNs: st.mtimeNs,
+          ctimeNs: st.ctimeNs,
+        },
+      };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { kind: 'missing' };
+      }
+      return { kind: 'error' };
+    }
+  })();
+  ctx?.dirStats.set(dir, pending);
+  return pending;
+}
+
+function lookupDirTranscripts(
+  dir: string,
+  ctx?: WorktreeLookupPassContext,
+): Promise<DirLookupResult> {
+  const inPass = ctx?.dirLookups.get(dir);
+  if (inPass) return inPass;
+  const pending = (async (): Promise<DirLookupResult> => {
+    const nowMs = realDateNow();
+    const cached = dirTranscriptIndexCache.get(dir);
+    if (cached) {
+      const guardOutcome = await statDirectoryInPass(cached.guardDir, ctx);
+      if (
+        guardOutcome.kind === 'dir' &&
+        isDirGuardFresh(cached, guardOutcome.stamp, nowMs)
+      ) {
+        dirTranscriptIndexCache.delete(dir);
+        dirTranscriptIndexCache.set(dir, cached);
+        return cached.kind === 'present'
+          ? {
+              kind: 'present',
+              regularJsonlFiles: cached.regularJsonlFiles!,
+              verifyJsonlFiles: cached.verifyJsonlFiles!,
+            }
+          : { kind: 'missing' };
+      }
+      dirTranscriptIndexCache.delete(dir);
+    }
+
+    const dirOutcome = await statDirectoryInPass(dir, ctx);
+    if (dirOutcome.kind === 'error') {
+      return { kind: 'unreadable' };
+    }
+    if (dirOutcome.kind === 'dir') {
+      let entries: Array<fs.Dirent<string>>;
+      try {
+        entries = await withDiscoverySlot(() =>
+          fs.promises.readdir(dir, { withFileTypes: true }),
+        );
+      } catch {
+        return { kind: 'unreadable' };
+      }
+      const regularJsonlFiles = new Set<string>();
+      const verifyJsonlFiles = new Set<string>();
+      for (const entry of entries) {
+        if (!entry.name.endsWith('.jsonl')) continue;
+        if (entry.isFile()) {
+          regularJsonlFiles.add(entry.name);
+        } else if (!entry.isDirectory()) {
+          verifyJsonlFiles.add(entry.name);
+        }
+      }
+      setDirTranscriptIndexCache(dir, {
+        kind: 'present',
+        guardDir: dir,
+        guardStamp: dirOutcome.stamp,
+        indexedAtMs: nowMs,
+        regularJsonlFiles,
+        verifyJsonlFiles,
+      });
+      return { kind: 'present', regularJsonlFiles, verifyJsonlFiles };
+    }
+
+    const parentDir = path.dirname(dir);
+    if (parentDir !== dir) {
+      const parentOutcome = await statDirectoryInPass(parentDir, ctx);
+      if (parentOutcome.kind === 'dir') {
+        setDirTranscriptIndexCache(dir, {
+          kind: 'missing-dir',
+          guardDir: parentDir,
+          guardStamp: parentOutcome.stamp,
+          indexedAtMs: nowMs,
+        });
+      } else if (parentOutcome.kind === 'missing') {
+        const grandParentDir = path.dirname(parentDir);
+        if (grandParentDir !== parentDir) {
+          const grandParentOutcome = await statDirectoryInPass(
+            grandParentDir,
+            ctx,
+          );
+          if (grandParentOutcome.kind === 'dir') {
+            setDirTranscriptIndexCache(dir, {
+              kind: 'missing-project',
+              guardDir: grandParentDir,
+              guardStamp: grandParentOutcome.stamp,
+              indexedAtMs: nowMs,
+            });
+          }
+        }
+      }
+    }
+    return { kind: 'missing' };
+  })();
+  ctx?.dirLookups.set(dir, pending);
+  return pending;
+}
+
+async function hasTranscriptInDirLookup(
+  dir: string,
+  fileName: string,
+  lookup: DirLookupResult,
+): Promise<string | undefined> {
+  if (lookup.kind === 'missing') return undefined;
+  const candidate = path.join(dir, fileName);
+  if (lookup.kind === 'unreadable') {
+    try {
+      if (
+        (await withDiscoverySlot(() => fs.promises.stat(candidate))).isFile()
+      ) {
+        return candidate;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  if (lookup.regularJsonlFiles.has(fileName)) {
+    return candidate;
+  }
+  if (lookup.verifyJsonlFiles.has(fileName)) {
+    try {
+      if (
+        (await withDiscoverySlot(() => fs.promises.stat(candidate))).isFile()
+      ) {
+        return candidate;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 async function findSessionTranscriptPathAsync(
   sessionId: string,
   project: string,
   qwenHomeDir: string,
+  ctx?: WorktreeLookupPassContext,
 ): Promise<string | undefined> {
   let chatsDir: string;
   try {
@@ -112,21 +359,20 @@ async function findSessionTranscriptPathAsync(
   } catch {
     return undefined;
   }
-  for (const candidate of [
-    path.join(chatsDir, `${sessionId}.jsonl`),
-    path.join(chatsDir, 'archive', `${sessionId}.jsonl`),
-  ]) {
-    try {
-      if (
-        (await withDiscoverySlot(() => fs.promises.stat(candidate))).isFile()
-      ) {
-        return candidate;
-      }
-    } catch {
-      // Try next candidate.
-    }
+  const fileName = `${sessionId}.jsonl`;
+  const chatsLookup = await lookupDirTranscripts(chatsDir, ctx);
+  if (chatsLookup.kind === 'missing') {
+    return undefined;
   }
-  return undefined;
+  const activeHit = await hasTranscriptInDirLookup(
+    chatsDir,
+    fileName,
+    chatsLookup,
+  );
+  if (activeHit) return activeHit;
+  const archiveDir = path.join(chatsDir, 'archive');
+  const archiveLookup = await lookupDirTranscripts(archiveDir, ctx);
+  return hasTranscriptInDirLookup(archiveDir, fileName, archiveLookup);
 }
 
 /**
@@ -139,6 +385,7 @@ export async function resolvePersistedWorktreeProject(
   sessionId: string,
   project: string,
   qwenHomeDir: string,
+  ctx?: WorktreeLookupPassContext,
 ): Promise<{ project: string; transcriptPath?: string }> {
   const ancestors = worktreeAncestorProjects(project);
   if (ancestors.length === 0 || !sessionId) {
@@ -148,6 +395,7 @@ export async function resolvePersistedWorktreeProject(
     sessionId,
     project,
     qwenHomeDir,
+    ctx,
   );
   if (ownPath) {
     return { project, transcriptPath: ownPath };
@@ -157,6 +405,7 @@ export async function resolvePersistedWorktreeProject(
       sessionId,
       ancestor,
       qwenHomeDir,
+      ctx,
     );
     if (ancestorPath) {
       return { project: ancestor, transcriptPath: ancestorPath };
@@ -205,6 +454,7 @@ export async function canonicalizeWorktreePersistedRecords(
   }
   const entries = [...uniqueWorktreePairs.entries()];
   const resolvedByKey = new Map<string, string>();
+  const lookupCtx = createWorktreeLookupPassContext();
   const concurrency = Math.min(DISCOVERY_CONCURRENCY, entries.length);
   let nextIndex = 0;
   await Promise.all(
@@ -215,6 +465,7 @@ export async function canonicalizeWorktreePersistedRecords(
           pair.sessionId,
           pair.project,
           root,
+          lookupCtx,
         );
         if (resolved.project !== pair.project) {
           resolvedByKey.set(key, resolved.project);
