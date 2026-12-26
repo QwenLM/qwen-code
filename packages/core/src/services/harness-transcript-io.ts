@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -68,10 +68,7 @@ export function getHarnessSessionFilePath(
 }
 
 export function isLegacyChatsDirPath(filePath: string): boolean {
-  const dir = path.dirname(filePath);
-  const parent = path.basename(dir);
-  if (parent === 'chats') return true;
-  return parent === 'archive' && path.basename(path.dirname(dir)) === 'chats';
+  return /(?:^|[/\\])chats(?:[/\\]archive)?[/\\][^/\\]+$/.test(filePath);
 }
 
 export function isRegularTranscriptFileSync(filePath: string): boolean {
@@ -95,12 +92,19 @@ export function resolveActiveTranscriptPathSync(
 ): { readonly filePath: string; readonly isHarnessLocation: boolean } {
   const harnessPath = path.join(harnessProjectDir, `${sessionId}.jsonl`);
   const legacyPath = path.join(chatsDir, `${sessionId}.jsonl`);
-  if (
-    isRegularTranscriptFileSync(harnessPath) &&
-    (!isRegularTranscriptFileSync(legacyPath) ||
-      readHarnessTranscriptMetaSync(harnessPath) !== undefined)
-  ) {
-    return { filePath: harnessPath, isHarnessLocation: true };
+  if (isRegularTranscriptFileSync(harnessPath)) {
+    if (!isRegularTranscriptFileSync(legacyPath)) {
+      return { filePath: harnessPath, isHarnessLocation: true };
+    }
+    const meta = readHarnessTranscriptMetaSync(harnessPath);
+    if (
+      meta &&
+      typeof meta.sessionId === 'string' &&
+      typeof meta.cwd === 'string' &&
+      meta.sessionId.toLowerCase() === sessionId.toLowerCase()
+    ) {
+      return { filePath: harnessPath, isHarnessLocation: true };
+    }
   }
   return {
     filePath: legacyPath,

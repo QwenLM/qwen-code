@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as path from 'node:path';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
@@ -29,6 +29,7 @@ import {
 } from './session-transcript-reader.js';
 import {
   getHarnessProjectDir,
+  isLegacyChatsDirPath,
   isRegularTranscriptFileSync,
   readHarnessTranscriptFullAsync,
   readHarnessTranscriptMetaAsync,
@@ -144,6 +145,9 @@ export async function readProjectHead(
   sessionId: string,
   filePath: string,
 ): Promise<{ handled: boolean; record: ChatRecord | undefined }> {
+  if (isLegacyChatsDirPath(filePath)) {
+    return { handled: false, record: undefined };
+  }
   const meta = await readHarnessTranscriptMetaAsync(filePath);
   if (!meta) return { handled: false, record: undefined };
   if (
@@ -167,6 +171,18 @@ export async function readProjectHead(
       ...(meta.gitBranch ? { gitBranch: meta.gitBranch } : {}),
     },
   };
+}
+
+export async function readActiveHarnessHead(
+  host: Pick<
+    HarnessServiceHost,
+    'runtimeBaseDir' | 'projectRoot' | 'belongsToProject'
+  >,
+  sessionId: string,
+): Promise<ChatRecord | undefined> {
+  const harnessPath = harnessSessionPath(host, sessionId);
+  if (!isRegularTranscriptFileSync(harnessPath)) return undefined;
+  return (await readProjectHead(host, sessionId, harnessPath)).record;
 }
 
 export async function isReadableCreationMeta(
@@ -271,11 +287,25 @@ export async function discoverSessionFiles(params: {
 
   let harnessFileNames: string[] = [];
   if (harnessDir !== undefined) {
+    let harnessDirIsDirectory = false;
     try {
-      harnessFileNames = await fs.promises.readdir(harnessDir);
+      const st = await fs.promises.lstat(harnessDir);
+      signal?.throwIfAborted();
+      harnessDirIsDirectory = st.isDirectory();
     } catch (error) {
       signal?.throwIfAborted();
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG') {
+        throw error;
+      }
+    }
+    if (harnessDirIsDirectory) {
+      try {
+        harnessFileNames = await fs.promises.readdir(harnessDir);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
     }
   }
   signal?.throwIfAborted();
@@ -310,11 +340,18 @@ export async function discoverSessionFiles(params: {
               if (!stats.isFile() || stats.isSymbolicLink()) continue;
               const lowerName = name.toLowerCase();
               if (legacyLowerNames.has(lowerName)) {
+                if (stats.size === 0) continue;
+                const meta = await readHarnessTranscriptMetaAsync(filePath, {
+                  signal,
+                });
+                const expectedId = name
+                  .slice(0, -'.jsonl'.length)
+                  .toLowerCase();
                 if (
-                  stats.size === 0 ||
-                  (await readHarnessTranscriptMetaAsync(filePath, {
-                    signal,
-                  })) === undefined
+                  !meta ||
+                  !meta.sessionId ||
+                  !meta.cwd ||
+                  meta.sessionId.toLowerCase() !== expectedId
                 ) {
                   continue;
                 }
@@ -599,12 +636,31 @@ export async function findSessionIdIgnoringCaseWithHarness(params: {
   }
   const expectedFileName = `${sessionId}.jsonl`.toLowerCase();
   const candidates = new Map<string, Set<SessionArchiveState>>();
-  const dirsToScan: Array<{ dir: string; state: SessionArchiveState }> = [
-    { dir: harnessDir, state: 'active' },
+  const dirsToScan: Array<{
+    dir: string;
+    state: SessionArchiveState;
+    onlyIfDirExists?: boolean;
+  }> = [
     { dir: activeChatsDir, state: 'active' },
     { dir: archivedChatsDir, state: 'archived' },
+    { dir: harnessDir, state: 'active', onlyIfDirExists: true },
   ];
-  for (const { dir, state } of dirsToScan) {
+  for (const { dir, state, onlyIfDirExists } of dirsToScan) {
+    if (onlyIfDirExists) {
+      try {
+        if (!(await fs.promises.lstat(dir)).isDirectory()) continue;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code === 'ENOENT' ||
+          code === 'ENOTDIR' ||
+          code === 'ENAMETOOLONG'
+        ) {
+          continue;
+        }
+        throw error;
+      }
+    }
     let fileNames: string[];
     try {
       fileNames = await fs.promises.readdir(dir);

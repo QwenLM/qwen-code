@@ -1839,10 +1839,7 @@ export class SessionService {
     }
 
     const [activeHarness, activeLegacy, archived] = await Promise.all([
-      this.readProjectSessionHead(
-        sessionId,
-        harnessSvc.harnessSessionPath(this.harnessHost(), sessionId),
-      ),
+      harnessSvc.readActiveHarnessHead(this.harnessHost(), sessionId),
       this.readProjectSessionHead(
         sessionId,
         this.getSessionFilePath(sessionId, 'active'),
@@ -3237,7 +3234,7 @@ export class SessionService {
       lastProcessedMtime = file.mtime;
       lastProcessedName = file.name;
 
-      const filePath = file.filePath;
+      let filePath = file.filePath;
       if (file.isHarness) {
         const harnessItem = await harnessSvc.buildListItem(
           this.harnessHost(),
@@ -3246,15 +3243,19 @@ export class SessionService {
           { signal, scratchBuffer: catalogBuffer ?? tailBuffer },
         );
         signal?.throwIfAborted();
-        if (
-          harnessItem &&
-          (!options.includeSession ||
+        if (harnessItem) {
+          if (
+            !options.includeSession ||
             (file.name === harnessItem.sessionId + '.jsonl' &&
-              (await options.includeSession(harnessItem.sessionId))))
-        ) {
-          items.push(harnessItem);
+              (await options.includeSession(harnessItem.sessionId)))
+          ) {
+            items.push(harnessItem);
+          }
+          continue;
         }
-        continue;
+        const legacyFallback = path.join(chatsDir, file.name);
+        if (!harnessSvc.isRegularTranscriptFileSync(legacyFallback)) continue;
+        filePath = legacyFallback;
       }
       const catalog = catalogBuffer
         ? await this.readCatalogTranscript(filePath, catalogBuffer, signal)

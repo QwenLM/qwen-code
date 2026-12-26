@@ -493,4 +493,51 @@ describe('SessionService read-only Harness transcript support', () => {
       new Set([emptyId, corruptId]),
     );
   });
+
+  it('falls back to a readable legacy twin when a same-id Harness file has only title metadata or a foreign sessionId', async () => {
+    const titleOnlyId = 'cccccccc-3333-4333-8333-333333333333';
+    const foreignId = 'dddddddd-4444-4444-8444-444444444444';
+    const otherId = 'eeeeeeee-5555-4555-8555-555555555555';
+    const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+    const chatsDir = service.getChatsDirForArchiveState('active');
+    const harnessDir = service.getHarnessProjectDir();
+    fs.mkdirSync(chatsDir, { recursive: true });
+    fs.mkdirSync(harnessDir, { recursive: true });
+
+    const titleOnlyLegacyPath = path.join(chatsDir, `${titleOnlyId}.jsonl`);
+    const foreignLegacyPath = path.join(chatsDir, `${foreignId}.jsonl`);
+    fs.writeFileSync(
+      titleOnlyLegacyPath,
+      makeLegacyLines(titleOnlyId, workspaceCwd, 'Legacy behind title-only'),
+    );
+    fs.writeFileSync(
+      foreignLegacyPath,
+      makeLegacyLines(foreignId, workspaceCwd, 'Legacy behind foreign-id'),
+    );
+
+    fs.writeFileSync(
+      path.join(harnessDir, `${titleOnlyId}.jsonl`),
+      JSON.stringify({ type: 'custom-title', customTitle: 'Orphan Title' }) +
+        '\n',
+    );
+    fs.writeFileSync(
+      path.join(harnessDir, `${foreignId}.jsonl`),
+      makeHarnessLines(otherId, workspaceCwd, { prompt: 'Foreign session' }),
+    );
+
+    expect(service.getSessionTranscriptPath(titleOnlyId)).toBe(
+      titleOnlyLegacyPath,
+    );
+    expect(service.getSessionTranscriptPath(foreignId)).toBe(foreignLegacyPath);
+    const listed = await service.listSessions({ forCatalog: true });
+    expect(new Set(listed.items.map((i) => i.sessionId))).toEqual(
+      new Set([titleOnlyId, foreignId]),
+    );
+    expect(listed.items.find((i) => i.sessionId === titleOnlyId)?.prompt).toBe(
+      'Legacy behind title-only',
+    );
+    expect(listed.items.find((i) => i.sessionId === foreignId)?.prompt).toBe(
+      'Legacy behind foreign-id',
+    );
+  });
 });
