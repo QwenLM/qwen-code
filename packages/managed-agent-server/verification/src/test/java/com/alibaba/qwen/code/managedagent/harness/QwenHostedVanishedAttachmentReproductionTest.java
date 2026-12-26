@@ -347,6 +347,37 @@ class QwenHostedVanishedAttachmentReproductionTest {
         }
     }
 
+    @Test
+    void contextCompressionUsesPassiveLoadAndEvictsStaleAttachmentOnNotFound() {
+        HostedHarnessClient client = fixture("harnessClient");
+        when(client.capabilities().getFeatures()).thenReturn(List.of("context-compression/1"));
+        var stale = mock(HarnessSessionRef.class);
+        var fresh = mock(HarnessSessionRef.class);
+        String bootId = client.capabilities().getBootId();
+        when(stale.getHarnessBootId()).thenReturn(bootId);
+        when(fresh.getHarnessBootId()).thenReturn(bootId);
+        var loads = new AtomicInteger();
+        when(client.loadSession(any())).thenAnswer(call -> {
+            LoadHarnessSession load = call.getArgument(0);
+            assertThat(ReflectionTestUtils.getField(load, "passiveManagedRuntimeRecovery")).isEqualTo(true);
+            assertThat(ReflectionTestUtils.getField(load, "driveRuntimeRecovery")).isEqualTo(false);
+            return loads.getAndIncrement() == 0 ? stale : fresh;
+        });
+        Map<String, Object> body = Map.of("operationId", "op-1", "expectedCompactionRevision", 0);
+        when(client.compressContext(stale, body)).thenThrow(refusal(404, "hosted_session_not_found"));
+        when(client.compressContext(fresh, body)).thenReturn(Map.of("operationId", "op-1", "status", "pending"));
+        when(client.readContextCompression(fresh, "op-1"))
+                .thenReturn(Map.of("operationId", "op-1", "status", "running"));
+
+        QwenHostedHarnessConnector connector = fixture("connector", client);
+        var submission = connector.prepareContextCompression("tenant-a", SESSION, body);
+        assertThat(loads).hasValue(1);
+        assertThat(submission.submit()).containsEntry("status", "pending");
+        assertThat(loads).hasValue(2);
+        assertThat(connector.readContextCompression("tenant-a", SESSION, "op-1")).containsEntry("status", "running");
+        verify(client, times(2)).loadSession(any());
+    }
+
     private static DaemonHttpException refusal(int status, String code) {
         try {
             var constructor = DaemonHttpException.class.getDeclaredConstructor(String.class, int.class, String.class);

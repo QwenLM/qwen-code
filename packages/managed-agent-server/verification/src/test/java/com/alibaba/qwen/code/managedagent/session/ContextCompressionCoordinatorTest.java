@@ -1,10 +1,14 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
@@ -18,6 +22,9 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
@@ -382,6 +389,115 @@ class ContextCompressionCoordinatorTest {
         assertThat(accepted.getValue()).isFalse();
     }
 
+    @Test
+    void claimWaitRetriesBeforeDeadlineAndFailsWithCapacityUnavailableOnceExhausted() {
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(100_000L), ZoneOffset.UTC);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setClaimDeadline(Duration.ofSeconds(30));
+
+        var waiting = new Fixture("JAVA_DURABLE", clock, properties, 95_000L);
+        when(waiting.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(waiting.harness.prepareContextCompression(anyString(), anyString(), any()))
+                .thenThrow(new HarnessClaimWait(20_000L));
+        waiting.coordinator.dispatch("tenant", "session", "operation");
+        verify(waiting.store).retryContextCompressionPreparation(eq(waiting.operation), anyString(), eq(101_000L));
+        verify(waiting.store, never()).settleContextCompression(any(), anyString(), anyString(), any(), any());
+
+        // Stale prior demand older than operation.createdAt() does not shorten this operation's wait.
+        var staleDemand = new Fixture("JAVA_DURABLE", clock, properties, 95_000L);
+        when(staleDemand.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(staleDemand.harness.prepareContextCompression(anyString(), anyString(), any()))
+                .thenThrow(new HarnessClaimWait(60_000L));
+        staleDemand.coordinator.dispatch("tenant", "session", "operation");
+        verify(staleDemand.store).retryContextCompressionPreparation(eq(staleDemand.operation), anyString(), eq(101_000L));
+        verify(staleDemand.store, never()).settleContextCompression(any(), anyString(), anyString(), any(), any());
+
+        // Once both operation age and demand age reach claimDeadline, settle terminally with actionable code.
+        var exhausted = new Fixture("JAVA_DURABLE", clock, properties, 60_000L);
+        when(exhausted.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(exhausted.harness.prepareContextCompression(anyString(), anyString(), any()))
+                .thenThrow(new HarnessClaimWait(30_000L));
+        exhausted.coordinator.dispatch("tenant", "session", "operation");
+        verify(exhausted.store).settleContextCompression(eq(exhausted.operation), anyString(), eq("failed"),
+                eq(null), eq("hosted_harness_capacity_unavailable"));
+        verify(exhausted.store, never()).retryContextCompressionPreparation(any(), anyString(), anyLong());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "harness_placement_quiescing", "harness_placement_changed", "harness_owner_still_live",
+            "hosted_session_suspending", "hosted_harness_quiescing", "hosted_session_not_found"
+    })
+    void transientPlacementAndSuspensionHandoffsRetryBeforeDeadlineAndFailPastIt(String code) {
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(100_000L), ZoneOffset.UTC);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setClaimDeadline(Duration.ofSeconds(30));
+        RuntimeException failure;
+        if (code.startsWith("harness_")) {
+            failure = new ManagedAgentException(409, code, "transient handoff");
+        } else {
+            var http = mock(HarnessHttpFailure.class);
+            when(http.getStatusCode()).thenReturn("hosted_session_not_found".equals(code) ? 404 : 409);
+            when(http.getErrorCode()).thenReturn(code);
+            failure = http;
+        }
+
+        var before = new Fixture("JAVA_DURABLE", clock, properties, 90_000L);
+        when(before.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(before.harness.prepareContextCompression(anyString(), anyString(), any())).thenThrow(failure);
+        before.coordinator.dispatch("tenant", "session", "operation");
+        verify(before.store).retryContextCompressionPreparation(eq(before.operation), anyString(), eq(101_000L));
+
+        var past = new Fixture("JAVA_DURABLE", clock, properties, 60_000L);
+        when(past.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(past.harness.prepareContextCompression(anyString(), anyString(), any())).thenThrow(failure);
+        past.coordinator.dispatch("tenant", "session", "operation");
+        verify(past.store).settleContextCompression(eq(past.operation), anyString(), eq("failed"),
+                eq(null), eq("hosted_harness_capacity_unavailable"));
+    }
+
+    @Test
+    void provenPreExecutionAttachmentLossOnSubmitRetriesWithinDeadlineInsteadOfStranding() {
+        Clock clock = Clock.fixed(Instant.ofEpochMilli(100_000L), ZoneOffset.UTC);
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setClaimDeadline(Duration.ofSeconds(30));
+
+        var retryable = new Fixture("JAVA_DURABLE", clock, properties, 95_000L);
+        when(retryable.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(retryable.store.markContextCompressionSubmitted(eq(retryable.operation), anyString())).thenReturn(true);
+        when(retryable.submission.submit()).thenThrow(new HarnessAttachmentLostFailure(new RuntimeException("404")));
+        retryable.coordinator.dispatch("tenant", "session", "operation");
+        verify(retryable.store).retryContextCompressionPreparation(eq(retryable.operation), anyString(), eq(101_000L));
+        verify(retryable.store, never()).awaitContextCompression(any(), anyString(), anyBoolean(), any(), anyLong());
+
+        var unknown = new Fixture("JAVA_DURABLE", clock, properties, 95_000L);
+        when(unknown.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(unknown.store.markContextCompressionSubmitted(eq(unknown.operation), anyString())).thenReturn(true);
+        when(unknown.submission.submit()).thenThrow(new IllegalStateException("socket timeout"));
+        unknown.coordinator.dispatch("tenant", "session", "operation");
+        verify(unknown.store).awaitContextCompression(eq(unknown.operation), anyString(), eq(false), eq(null), anyLong());
+        verify(unknown.store, never()).retryContextCompressionPreparation(any(), anyString(), anyLong());
+    }
+
+    @Test
+    void recoveryDeclineBeforeSubmitFailsImmediately() {
+        var fixture = new Fixture("JAVA_DURABLE");
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.empty());
+        when(fixture.harness.prepareContextCompression(anyString(), anyString(), any()))
+                .thenThrow(new HostedHarnessRecoveryDeclinedException("public_child_recovery_unsupported"));
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(), eq("failed"),
+                eq(null), eq(HostedHarnessRecoveryDeclinedException.CODE));
+    }
+
     private static final class Fixture {
         private final AgentStateStore store = mock(AgentStateStore.class);
         private final JdbcManagedExtensionRecordStore records = mock(JdbcManagedExtensionRecordStore.class);
@@ -392,8 +508,13 @@ class ContextCompressionCoordinatorTest {
         private final ContextCompressionCoordinator coordinator;
 
         Fixture(String stage) {
+            this(stage, Clock.systemUTC(), new ManagedAgentProperties(), 0L);
+        }
+
+        Fixture(String stage, Clock clock, ManagedAgentProperties properties, long createdAt) {
             operation = new OperationRecord("tenant", "session", "operation", OperationKind.CONTEXT_COMPRESSION,
-                    "digest", "RUNNING", stage, "LEASED", "ACTIVE", null, "owner", 1, 1);
+                    "digest", "RUNNING", stage, "LEASED", "ACTIVE", null, "owner", 1, 1,
+                    null, null, null, null, 0, 0, null, null, null, createdAt);
             when(store.claimContextCompression(anyString(), anyString(), anyString(), anyString(), any()))
                     .thenReturn(Optional.of(operation));
             when(harness.prepareContextCompression(anyString(), anyString(), any())).thenReturn(submission);
@@ -402,8 +523,7 @@ class ContextCompressionCoordinatorTest {
                 invocation.<Runnable>getArgument(0).run();
                 return null;
             }).when(executor).execute(any());
-            coordinator = new ContextCompressionCoordinator(store, records, harness, executor, Clock.systemUTC(),
-                    new ManagedAgentProperties());
+            coordinator = new ContextCompressionCoordinator(store, records, harness, executor, clock, properties);
         }
     }
 }

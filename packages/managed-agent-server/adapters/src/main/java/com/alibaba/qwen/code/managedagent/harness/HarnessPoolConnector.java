@@ -1118,7 +1118,19 @@ public class HarnessPoolConnector implements HarnessConnector {
             Map<String, Object> body) {
         Selected selected = select(tenant, session, true);
         var submission = call(selected, leaf -> leaf.prepareContextCompression(tenant, session, body));
-        return () -> call(selected, leaf -> submission.submit());
+        return () -> {
+            try {
+                return call(selected, leaf -> submission.submit());
+            } catch (HarnessAttachmentLostFailure lost) {
+                Selected fresh = select(tenant, session, true);
+                var selectedCall = fresh.call();
+                var retry = new QwenHostedHarnessConnector.PoolCall(tenant, session, selectedCall.placement(),
+                        selectedCall.writerToken(), true);
+                Selected target = new Selected(fresh.placement(), fresh.channel(), retry);
+                var prepared = call(target, leaf -> leaf.prepareContextCompression(tenant, session, body));
+                return call(target, leaf -> prepared.submit());
+            }
+        };
     }
 
     @Override
@@ -1322,7 +1334,7 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public Map<String, Object> readContextCompression(String tenant, String session, String operation) {
-        return call(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
+        return admissionCall(tenant, session, leaf -> leaf.readContextCompression(tenant, session, operation));
     }
 
     @Override

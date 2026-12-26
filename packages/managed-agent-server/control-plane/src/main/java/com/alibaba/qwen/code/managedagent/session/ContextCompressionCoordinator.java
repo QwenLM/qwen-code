@@ -1,9 +1,12 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -28,17 +31,27 @@ import java.util.concurrent.ExecutorService;
 @Component
 public class ContextCompressionCoordinator {
     private static final Logger LOG = LoggerFactory.getLogger(ContextCompressionCoordinator.class);
+    private static final long RETRY_DELAY_MILLIS = 1_000L;
+    private static final Set<String> POOL_WAIT_CODES = Set.of(
+            "harness_owner_still_live", "harness_placement_changed",
+            "harness_placement_quiescing", "harness_placement_released");
+    private static final Set<String> PRE_EXECUTION_WAIT_409_CODES = Set.of(
+            "hosted_harness_quiescing", "hosted_session_suspending", "hosted_session_closing",
+            "managed_session_writer_conflict", "managed_session_writer_boot_lapsed");
+
     private final SessionLifecycleStore store;
     private final ManagedExtensionRecordStore records;
     private final HarnessConnector harness;
     private final ExecutorService executor;
     private final Clock clock;
     private final Duration lease;
+    private final Duration claimDeadline;
     private final String owner = UUID.randomUUID().toString();
     private final Set<String> active = ConcurrentHashMap.newKeySet();
 
     public ContextCompressionCoordinator(SessionLifecycleStore store, ManagedExtensionRecordStore records,
-            HarnessConnector harness, @Qualifier("managedAgentExecutor") ExecutorService executor, @Qualifier("managedAgentClock") Clock clock,
+            HarnessConnector harness, @Qualifier("managedAgentExecutor") ExecutorService executor,
+            @Qualifier("managedAgentClock") Clock clock,
             ManagedAgentSettings properties) {
         this.store = store;
         this.records = records;
@@ -46,6 +59,11 @@ public class ContextCompressionCoordinator {
         this.executor = executor;
         this.clock = clock;
         this.lease = properties.getDispatch().getLeaseDuration();
+        Duration configuredDeadline = properties.getHarness().getClaimDeadline();
+        this.claimDeadline = configuredDeadline == null ? Duration.ofSeconds(120) : configuredDeadline;
+        if (claimDeadline.isNegative() || claimDeadline.isZero()) {
+            throw new IllegalStateException("Hosted Harness claim deadline must be positive");
+        }
     }
 
     public void dispatch(String tenantId, String sessionId, String operationId) {
@@ -90,22 +108,41 @@ public class ContextCompressionCoordinator {
                 harness.readContextCompression(tenantId, sessionId, operationId);
             }
         } catch (RuntimeException error) {
-            if (evidence == null && error instanceof HarnessHttpFailure refusal
-                    && refusal.getStatusCode() >= 400 && refusal.getStatusCode() < 500
-                    && evidence(operation) == null) {
-                store.settleContextCompression(operation, owner, "failed", null,
-                        refusal.getErrorCode() == null ? "context_compression_refused" : refusal.getErrorCode());
-                return;
-            }
-            if (!submitted && evidence == null) {
-                // A released Session awaiting its claim retries; the claim fallback bounds that wait.
-                if (error instanceof ManagedAgentException refusal
-                        && !"harness_placement_released".equals(refusal.getCode())) {
-                    store.settleContextCompression(operation, owner, "failed", null, refusal.getCode());
-                } else {
-                    store.retryContextCompressionPreparation(operation, owner, clock.millis() + 1000);
+            if (evidence == null && evidence(operation) == null) {
+                if (isPreExecutionWait(error)) {
+                    long remaining = claimWaitLeft(operation, error);
+                    if (remaining <= 0) {
+                        LOG.warn("Context compression found no Hosted Harness capacity in time"
+                                + " tenant={} session={} operation={}", tenantId, sessionId, operationId);
+                        store.settleContextCompression(operation, owner, "failed", null,
+                                "hosted_harness_capacity_unavailable");
+                    } else {
+                        store.retryContextCompressionPreparation(operation, owner,
+                                clock.millis() + Math.max(1L, Math.min(RETRY_DELAY_MILLIS, remaining)));
+                    }
+                    return;
                 }
-                return;
+                if (error instanceof HarnessHttpFailure refusal
+                        && refusal.getStatusCode() >= 400 && refusal.getStatusCode() < 500) {
+                    store.settleContextCompression(operation, owner, "failed", null,
+                            refusal.getErrorCode() == null ? "context_compression_refused" : refusal.getErrorCode());
+                    return;
+                }
+                if (!submitted) {
+                    if (error instanceof ManagedAgentException refusal) {
+                        store.settleContextCompression(operation, owner, "failed", null, refusal.getCode());
+                    } else if (error instanceof HostedHarnessRecoveryDeclinedException) {
+                        store.settleContextCompression(operation, owner, "failed", null,
+                                HostedHarnessRecoveryDeclinedException.CODE);
+                    } else if (operation.createdAt() > 0
+                            && clock.millis() - operation.createdAt() >= claimDeadline.toMillis()) {
+                        store.settleContextCompression(operation, owner, "failed", null,
+                                "context_compression_unavailable");
+                    } else {
+                        store.retryContextCompressionPreparation(operation, owner, clock.millis() + RETRY_DELAY_MILLIS);
+                    }
+                    return;
+                }
             }
             LOG.debug("Context compression waits for durable evidence tenant={} session={} operation={} failure={}",
                     tenantId, sessionId, operationId, error.getMessage());
@@ -123,7 +160,35 @@ public class ContextCompressionCoordinator {
         }
         String blocked = evidence != null && "recovery_blocked".equals(evidence.path("run").path("state").asText())
                 ? "context_compression_recovery_blocked" : null;
-        store.awaitContextCompression(operation, owner, evidence != null, blocked, clock.millis() + 1000);
+        store.awaitContextCompression(operation, owner, evidence != null, blocked, clock.millis() + RETRY_DELAY_MILLIS);
+    }
+
+    private static boolean isPreExecutionWait(RuntimeException error) {
+        if (error instanceof HarnessClaimWait || error instanceof HarnessAttachmentLostFailure) {
+            return true;
+        }
+        if (error instanceof ManagedAgentException refusal && POOL_WAIT_CODES.contains(refusal.getCode())) {
+            return true;
+        }
+        return error instanceof HarnessHttpFailure http
+                && http.getErrorCode() != null
+                && ((http.getStatusCode() == 409 && PRE_EXECUTION_WAIT_409_CODES.contains(http.getErrorCode()))
+                        || (http.getStatusCode() == 404 && "hosted_session_not_found".equals(http.getErrorCode())));
+    }
+
+    private long claimWaitLeft(OperationRecord operation, RuntimeException error) {
+        long now = clock.millis();
+        long deadlineMillis = claimDeadline.toMillis();
+        if (error instanceof HarnessClaimWait wait) {
+            long start = operation.createdAt() > 0
+                    ? Math.max(operation.createdAt(), now - wait.demandAgeMillis())
+                    : now - wait.demandAgeMillis();
+            return start + deadlineMillis - now;
+        }
+        if (operation.createdAt() > 0) {
+            return operation.createdAt() + deadlineMillis - now;
+        }
+        return deadlineMillis;
     }
 
     private Map<String, Object> contextCompactionMeta(OperationRecord operation, JsonNode evidence) {
