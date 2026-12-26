@@ -10,8 +10,13 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
   activePanelRef.current = activePanel;
   const guardRef = useRef<SettingsLeaveGuard | null>(null);
   const runningRef = useRef(false);
+  const pendingCancelsRef = useRef(new Set<() => void>());
   const registerCloseGuard = useCallback((guard: SettingsLeaveGuard | null) => {
     guardRef.current = guard;
+    if (!guard) {
+      for (const cancel of pendingCancelsRef.current) cancel();
+      pendingCancelsRef.current.clear();
+    }
   }, []);
   const guardLeave = useCallback(
     (action: () => void, onCancel?: () => void) => {
@@ -37,15 +42,31 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
     [],
   );
   const runOrBlock = useCallback(
-    <T>(action: () => T, blocked: T): T => {
+    <T>(action: () => T, blocked: T): T | Promise<Awaited<T>> => {
       if (activePanelRef.current !== 'settings' || !guardRef.current) {
         return action();
       }
-      let result = blocked;
-      guardLeave(() => {
-        result = action();
+      return new Promise<Awaited<T>>((resolve, reject) => {
+        const resolveBlocked = () => resolve(blocked as Awaited<T>);
+        pendingCancelsRef.current.add(resolveBlocked);
+        guardLeave(
+          () => {
+            pendingCancelsRef.current.delete(resolveBlocked);
+            try {
+              Promise.resolve(action()).then(
+                (value) => resolve(value as Awaited<T>),
+                reject,
+              );
+            } catch (error) {
+              reject(error);
+            }
+          },
+          () => {
+            pendingCancelsRef.current.delete(resolveBlocked);
+            resolveBlocked();
+          },
+        );
       });
-      return result;
     },
     [guardLeave],
   );

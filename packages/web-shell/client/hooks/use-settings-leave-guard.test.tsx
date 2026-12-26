@@ -65,16 +65,40 @@ describe('useSettingsLeaveGuard', () => {
     view.unmount();
   });
 
-  it('blocks return values while a guarded transition is pending', () => {
+  it('defers action results until the guard decision', async () => {
     const view = mount('settings');
     const guard = vi.fn<SettingsLeaveGuard>();
     view.api.registerCloseGuard(guard);
-    expect(view.api.runOrBlock(() => 'created', false)).toBe(false);
+    const pending = view.api.runOrBlock(async () => 'created', false);
+    expect(pending).toBeInstanceOf(Promise);
     expect(guard).toHaveBeenCalledOnce();
-    guard.mock.calls[0][0]();
+    await Promise.resolve();
+    guard.mock.calls[0][1]?.();
+    await expect(pending).resolves.toBe(false);
+
+    const confirm = view.api.runOrBlock(async () => 'created', false);
+    expect(guard).toHaveBeenCalledTimes(2);
+    guard.mock.calls[1][0]();
+    await expect(confirm).resolves.toBe('created');
+
+    const unmountPending = view.api.runOrBlock(async () => 'late', false);
+    expect(guard).toHaveBeenCalledTimes(3);
+    view.api.registerCloseGuard(null);
+    await expect(unmountPending).resolves.toBe(false);
+
+    const failingGuard = vi.fn<SettingsLeaveGuard>();
+    view.api.registerCloseGuard(failingGuard);
+    const failing = view.api.runOrBlock(async () => {
+      throw new Error('boom');
+    }, false);
+    failingGuard.mock.calls[0][0]();
+    await expect(failing).rejects.toThrow('boom');
+
     const immediate = vi.fn<SettingsLeaveGuard>((run) => run());
     view.api.registerCloseGuard(immediate);
-    expect(view.api.runOrBlock(() => 'created', false)).toBe('created');
+    await expect(view.api.runOrBlock(() => 'sync', false)).resolves.toBe(
+      'sync',
+    );
     view.api.registerCloseGuard(null);
     expect(view.api.runOrBlock(() => 'created', false)).toBe('created');
     view.unmount();

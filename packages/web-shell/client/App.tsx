@@ -12766,12 +12766,12 @@ export function App({
   const requestSplitWithIds = useCallback(
     (ids: string[]) => {
       if (externalSplitControlled) {
-        onSplitSessionIdsChangeRef.current?.(ids);
+        guardLeave(() => onSplitSessionIdsChangeRef.current?.(ids));
       } else {
         openSplitView(ids);
       }
     },
-    [externalSplitControlled, openSplitView],
+    [externalSplitControlled, guardLeave, openSplitView],
   );
   const requestOpenSplitView = useCallback(() => {
     if (!projectFeaturesAvailable) return;
@@ -12782,9 +12782,10 @@ export function App({
     if (!workspaceContextActive && splitSessionIds.length === 0) return;
     const requested =
       splitSessionIds.length > 0 ? splitSessionIds : splitSeedIds();
-    onSplitSessionIdsChangeRef.current?.(requested);
+    guardLeave(() => onSplitSessionIdsChangeRef.current?.(requested));
   }, [
     externalSplitControlled,
+    guardLeave,
     openSplitView,
     splitSeedIds,
     splitSessionIds,
@@ -12845,8 +12846,12 @@ export function App({
         onSplitSessionIdsChangeRef.current?.(kept);
       }
       if (kept.length > 0) {
-        setActivePanel((previous) => (previous === null ? previous : null));
-        setMainView((previous) => (previous === 'split' ? previous : 'split'));
+        runPanelChange(null, () => {
+          setActivePanel((previous) => (previous === null ? previous : null));
+          setMainView((previous) =>
+            previous === 'split' ? previous : 'split',
+          );
+        });
       } else {
         setMainView((previous) => (previous === 'split' ? 'chat' : previous));
       }
@@ -12858,6 +12863,7 @@ export function App({
     effectiveSessionContext,
     projectFeaturesAvailable,
     pushToast,
+    runPanelChange,
     sanitizeSplitSessionIds,
     settlePendingSplitOpen,
     t,
