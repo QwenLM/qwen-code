@@ -5,13 +5,24 @@
  */
 
 import type React from 'react';
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Box, Text, type DOMElement } from 'ink';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   ToolAskUserQuestionConfirmationDetails,
   ToolConfirmationPayload,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
+import {
+  QuestionDraftContext,
+  type QuestionDraft,
+} from '../../contexts/question-draft-context.js';
 import { theme } from '../../semantic-colors.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
 import { keyMatchers, Command } from '../../keyMatchers.js';
@@ -131,23 +142,34 @@ interface AskUserQuestionDialogProps {
  */
 export const AUTO_ADVANCE_CLICK_GUARD_MS = 400;
 
-export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
+export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = (
+  props,
+) => {
+  const pending = useContext(QuestionDraftContext)?.(props.confirmationDetails);
+  return <QuestionForm key={pending?.key} {...props} pending={pending} />;
+};
+
+const QuestionForm = ({
   confirmationDetails,
   isFocused = true,
   availableWidth,
   onConfirm,
-}) => {
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+  pending,
+}: AskUserQuestionDialogProps & { pending?: { draft?: QuestionDraft } }) => {
+  const draft = pending?.draft;
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(
+    draft?.currentQuestionIndex ?? 0,
+  );
   const [selectedOptions, setSelectedOptions] = useState<
     Record<number, string>
-  >({});
+  >(draft?.selectedOptions ?? {});
   const [selectedOptionIsCustom, setSelectedOptionIsCustom] = useState<
     Record<number, boolean>
-  >({});
+  >(draft?.selectedOptionIsCustom ?? {});
   const [customInputValues, setCustomInputValues] = useState<
     Record<number, string>
-  >({});
-  const customInputValuesRef = useRef<Record<number, string>>({});
+  >(draft?.customInputValues ?? {});
+  const customInputValuesRef = useRef(customInputValues);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const advanceClickRef = useRef<MouseEvent | undefined>(undefined);
   const guardUntilRef = useRef(0);
@@ -159,13 +181,51 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     advanceClickRef.current = undefined;
   }, []);
   useEffect(() => cancelPendingAdvance, [cancelPendingAdvance]);
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedIndex, setSelectedIndex] = useState(draft?.selectedIndex ?? 0);
   const [multiSelectedOptions, setMultiSelectedOptions] = useState<
     Record<number, string[]>
-  >({});
+  >(draft?.multiSelectedOptions ?? {});
   const [customInputChecked, setCustomInputChecked] = useState<
     Record<number, boolean>
-  >({});
+  >(draft?.customInputChecked ?? {});
+
+  useLayoutEffect(() => {
+    if (!pending) return;
+    return () => {
+      // TextInput can report its final edit before the parent commits another
+      // render. Read the live value when the row leaves the viewport.
+      const values = customInputValuesRef.current;
+      const latest = values[currentQuestionIndex];
+      const checked =
+        confirmationDetails.questions[currentQuestionIndex]?.multiSelect &&
+        latest !== undefined &&
+        latest !== customInputValues[currentQuestionIndex]
+          ? {
+              ...customInputChecked,
+              [currentQuestionIndex]: latest.trim().length > 0,
+            }
+          : customInputChecked;
+      pending.draft = {
+        currentQuestionIndex,
+        selectedIndex,
+        selectedOptions,
+        selectedOptionIsCustom,
+        multiSelectedOptions,
+        customInputValues: values,
+        customInputChecked: checked,
+      };
+    };
+  }, [
+    pending,
+    currentQuestionIndex,
+    selectedIndex,
+    selectedOptions,
+    selectedOptionIsCustom,
+    multiSelectedOptions,
+    customInputValues,
+    customInputChecked,
+    confirmationDetails,
+  ]);
 
   const settings = useContext(SettingsContext);
   const mouseTrackingEnabled = useMouseTrackingEnabled();
@@ -334,7 +394,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     selectAndAdvance(answer);
   };
 
-  const handleCustomInputSubmit = (inputValue = currentCustomInputValue) => {
+  const handleCustomInputSubmit = (inputValue: string) => {
     const trimmedValue = inputValue.trim();
 
     if (isMultiSelect) {
@@ -465,10 +525,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
           void onConfirm(ToolConfirmationOutcome.Cancel);
           return;
         }
-        if (key.name === 'return') {
-          handleCustomInputSubmit();
-          return;
-        }
+        // TextInput owns Enter and submits its live buffer, including restored text.
         return;
       }
 
