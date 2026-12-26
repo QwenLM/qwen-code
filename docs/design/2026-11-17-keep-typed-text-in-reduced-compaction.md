@@ -31,7 +31,7 @@ When a compaction request does not fit its window, it is reduced as the [compres
 
 A part that holds what a person typed carries `partMetadata['qwen-code:typed-prompt'] = true`, set where the request is built. `partMetadata` is client-side bookkeeping: the native generator deletes it before the SDK sees it (Vertex AI rejects the field), and the OpenAI, Anthropic and Responses converters never serialize it. On the CLI path the session file keeps it, so a resumed session still has it. ACP and hosted serve record a turn from its unmarked text, so after a resume or a history rebuild their earlier turns are cut as before.
 
-Two checks drop a completed local command's input from resumed history only when its part has a lone `text` key: the history accumulator and its mirror in the serve prompt ledger. Both accept a part whose only metadata is the mark (`isBareTextPart`).
+Two checks drop a completed local command's input from resumed history only when its part has a lone `text` key: the history accumulator and its mirror in the serve prompt ledger. Both accept a part whose only metadata is the mark (`isBareTextPart`). The Session Supervisor's snapshot reader hides parts that carry metadata, since those hold injected context, and makes the same exception, so a marked prompt is still read as the session's goal.
 
 ### Where it is set
 
@@ -73,7 +73,7 @@ Only on the first send, after the plain reduction made the request smaller. The 
 
 ## Validation
 
-- Unit tests for the mark: its shape, its absence from the request on the native, OpenAI-compatible, Anthropic and Responses routes, its survival through the session file, and the two local-command checks.
+- Unit tests for the mark: its shape, its absence from the request on the native, OpenAI-compatible, Anthropic and Responses routes, its survival through the session file, the two local-command checks, and the supervisor's snapshot reader.
 - Unit tests for each place it is set, including every exclusion: no `humanInput`, internal send types, a Mod's prompt, a side query, an empty first text part; ACP's model-only prompts, runtime Goal continuations, delegated prompts and attachment-only prompts, text that names no command (marked, and unmarked when model-only or delegated), a prompt the daemon stamps `userPrompt` false and a channel's own job (unmarked), and a channel message a person sent (marked); hosted prompts that are not new user input, were rewritten or extended, or had memory joined.
 - Unit tests for `keepTypedText`: a recorded prefix, a run of envelopes in it, one recorded over two prepends, a prompt that opens with a reminder block with and without a prefix, a prefix the text does not bear out, a lone opening tag the person typed, the 32,000-character cap and a block it cuts inside; and the type refusing `keepTypedText` without `maxTextChars`.
 - Unit tests for the prefix: `prependToFirstTextPart` records it on a marked part and on no other, and the client sends it on the prompt it merges the IDE context into while the session file records the prompt without it.
