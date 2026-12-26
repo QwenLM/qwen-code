@@ -22,6 +22,7 @@ export interface HookSettingsFixture {
   writeUser(value: Record<string, unknown>): void;
   writeWorkspace(value: Record<string, unknown>): void;
   writeSystem(value: Record<string, unknown>): void;
+  writeSystemDefaults(value: Record<string, unknown>): void;
   readUser(): Record<string, unknown>;
   readWorkspace(): Record<string, unknown>;
   dispose(): void;
@@ -69,6 +70,8 @@ export function createHookSettingsFixture(
     writeWorkspace: (value) => writeSettings(workspacePath, value),
     writeSystem: (value) =>
       writeSettings(path.join(root, 'system.json'), value),
+    writeSystemDefaults: (value) =>
+      writeSettings(path.join(root, 'defaults.json'), value),
     readUser: () => readSettings(userPath),
     readWorkspace: () => readSettings(workspacePath),
     dispose: () => fs.rmSync(root, { recursive: true, force: true }),
