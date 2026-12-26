@@ -370,4 +370,54 @@ describe('useManagedGitHubPrs', () => {
     expect(result.current.sessions[1]?.prs).toEqual(initialSessions[1]!.prs);
     expect(result.current.listRevision).toBe(1);
   });
+
+  it('keeps existing bound pull requests when a refresh rejects', async () => {
+    const refreshSessionPrs = vi
+      .fn()
+      .mockRejectedValue(new Error('refresh failed'));
+    const provider = makeProvider(makeGitHubPrs({ refreshSessionPrs }));
+    const applyOpenSessionPrs = vi.fn();
+    const initialSessions: ManagedAgentSessionSummary[] = [
+      {
+        ...session('sess-a'),
+        prs: [
+          {
+            number: 88,
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+          },
+        ],
+      },
+    ];
+
+    const { result } = renderHook(() => {
+      const [sessions, setSessions] = useState(initialSessions);
+      const [listRevision, setListRevision] = useState(0);
+      const controller = useManagedGitHubPrs({
+        provider,
+        interactive: true,
+        clientId: 'client-1',
+        t: (key) => key,
+        setSessions,
+        setListRevision,
+        applyOpenSessionPrs,
+      });
+      return { controller, sessions, listRevision };
+    });
+
+    const actions = result.current.controller.sessionActions(
+      initialSessions[0]!,
+    );
+    await act(async () => {
+      actions.onRefreshPrs?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(refreshSessionPrs).toHaveBeenCalledWith('sess-a', {
+      clientId: 'client-1',
+    });
+    expect(applyOpenSessionPrs).not.toHaveBeenCalled();
+    expect(result.current.sessions[0]?.prs).toEqual(initialSessions[0]!.prs);
+    expect(result.current.listRevision).toBe(0);
+  });
 });
