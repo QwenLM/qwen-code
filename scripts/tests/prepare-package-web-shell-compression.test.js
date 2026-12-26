@@ -54,6 +54,7 @@ function createPreparedFixture() {
     'dist/execution-worker.js',
     'dist/mem0/main.js',
     'dist/mem0/write-confirmation.js',
+    'dist/worker-gateway/cli.js',
     'dist/sandboxBwrapRelay.js',
     'dist/sandboxLandlockRelay.js',
     'dist/sandboxFileWorker.js',
