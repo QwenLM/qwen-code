@@ -414,6 +414,59 @@ describe('preflightMergeConflicts (real git repositories)', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'checks every check-attr chunk when a conflicted path beyond the first chunk selects a neutralized driver',
+    async () => {
+      const repo = initRepo('main');
+      const paths = Array.from(
+        { length: 56 },
+        (_, index) => `conflicts/${String(index).padStart(2, '0')}.txt`,
+      );
+      writeAndCommit(
+        repo,
+        Object.fromEntries(paths.map((file) => [file, 'base\n'])),
+        'base',
+      );
+      git(repo, 'checkout', '-b', 'feat');
+      writeAndCommit(
+        repo,
+        Object.fromEntries(paths.map((file) => [file, 'feat\n'])),
+        'feat',
+      );
+      git(repo, 'checkout', 'main');
+      writeAndCommit(
+        repo,
+        Object.fromEntries(paths.map((file) => [file, 'main\n'])),
+        'main',
+      );
+      git(repo, 'checkout', 'feat');
+      const lastPath = paths[paths.length - 1]!;
+      fs.writeFileSync(
+        path.join(repo, '.gitattributes'),
+        `${lastPath} merge=evil\n`,
+      );
+      git(repo, 'config', 'merge.evil.driver', 'true');
+
+      const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+      expect(result).toMatchObject({
+        status: 'unavailable',
+        reason: 'error',
+      });
+
+      git(repo, 'config', '--unset', 'merge.evil.driver');
+      fs.rmSync(path.join(repo, '.gitattributes'));
+      const control = await preflightMergeConflicts(repo, {
+        baseRef: 'main',
+        maxFiles: 60,
+      });
+      expect(control).toMatchObject({
+        status: 'conflicting',
+        totalConflictedFiles: 56,
+        truncated: false,
+      });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'fails closed when merge.default routes conflicted paths to a neutralized driver',
     async () => {
       const repo = initRepo('main');
