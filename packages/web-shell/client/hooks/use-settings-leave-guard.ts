@@ -36,6 +36,19 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
     },
     [],
   );
+  const runOrBlock = useCallback(
+    <T>(action: () => T, blocked: T): T => {
+      if (activePanelRef.current !== 'settings' || !guardRef.current) {
+        return action();
+      }
+      let result = blocked;
+      guardLeave(() => {
+        result = action();
+      });
+      return result;
+    },
+    [guardLeave],
+  );
   const runPanelChange = useCallback(
     (nextPanel: string | null, action: () => void, onCancel?: () => void) => {
       if (activePanelRef.current === 'settings' && nextPanel !== 'settings') {
@@ -46,5 +59,5 @@ export function useSettingsLeaveGuard(activePanel: string | null) {
     },
     [guardLeave],
   );
-  return { registerCloseGuard, guardLeave, runPanelChange };
+  return { registerCloseGuard, guardLeave, runOrBlock, runPanelChange };
 }

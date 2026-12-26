@@ -11933,8 +11933,17 @@ export function App({
   const navigateToMessage = useMessageNavigation(messageListRef, chatActive);
 
   const activePanelRef = useRef(activePanel);
-  const { registerCloseGuard, guardLeave, runPanelChange } =
+  const { registerCloseGuard, guardLeave, runOrBlock, runPanelChange } =
     useSettingsLeaveGuard(activePanel);
+  const lastSettingsRouteRef = useRef<WebShellSettingsRouteOptions | undefined>(
+    undefined,
+  );
+  if (navigation?.route.page === 'settings') {
+    lastSettingsRouteRef.current = {
+      category: navigation.route.category,
+      scope: navigation.route.scope,
+    };
+  }
   const [agentsNav, setAgentsNav] = useState<{
     view: 'agents' | 'squads' | 'runtime' | 'new-agent';
     request: number;
@@ -12481,7 +12490,7 @@ export function App({
       if (!allowed) navigation.reconcilePage(undefined);
     };
     runPanelChange(nextPanel, apply, () => {
-      navigationRef.current?.openPage('settings');
+      navigationRef.current?.openPage('settings', lastSettingsRouteRef.current);
     });
   }, [
     runPanelChange,
@@ -12642,7 +12651,7 @@ export function App({
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
-  const openSplitView = useCallback(
+  const openSplitViewInternal = useCallback(
     (
       sessionIds?: readonly string[],
       explicitReturnTarget?: SplitReturnTarget,
@@ -12726,6 +12735,14 @@ export function App({
       t,
       projectFeaturesAvailable,
     ],
+  );
+  const openSplitView = useCallback(
+    (
+      sessionIds?: readonly string[],
+      explicitReturnTarget?: SplitReturnTarget,
+    ) =>
+      guardLeave(() => openSplitViewInternal(sessionIds, explicitReturnTarget)),
+    [guardLeave, openSplitViewInternal],
   );
   const externalSplitSignature = useMemo(() => {
     const requested = Array.from(
@@ -25523,8 +25540,8 @@ export function App({
   }, [closeMobileDrawer, openPanel]);
   const openSplitViewFromSidebar = useCallback(() => {
     closeMobileDrawer();
-    guardLeave(() => openSplitView());
-  }, [closeMobileDrawer, guardLeave, openSplitView]);
+    openSplitView();
+  }, [closeMobileDrawer, openSplitView]);
   // The sidebar buttons' own availability gates, passed to WebShellSidebar
   // below and shared with the view hotkeys; the rail table reads the same
   // predicate, so button and chord cannot drift apart.
@@ -29603,24 +29620,27 @@ export function App({
                     );
                   }}
                   onNewSession={(workspaceCwd) => {
-                    if (managedMode && typeof workspaceCwd !== 'string') {
-                      if (
-                        managedSessionId &&
-                        managedAgentProvider?.workspaceBinding &&
-                        managedWorkspaceId === undefined
-                      ) {
-                        return false;
+                    const start = (): Promise<boolean> | boolean => {
+                      if (managedMode && typeof workspaceCwd !== 'string') {
+                        if (
+                          managedSessionId &&
+                          managedAgentProvider?.workspaceBinding &&
+                          managedWorkspaceId === undefined
+                        ) {
+                          return false;
+                        }
+                        setManagedSessionId(undefined);
+                        closeMobileDrawer();
+                        returnToChat();
+                        return true;
                       }
-                      setManagedSessionId(undefined);
-                      closeMobileDrawer();
-                      returnToChat();
-                      return true;
-                    }
-                    return createNewSession(
-                      typeof workspaceCwd === 'string'
-                        ? { kind: 'workspace', cwd: workspaceCwd }
-                        : { kind: 'inherit', leaveLive: true },
-                    );
+                      return createNewSession(
+                        typeof workspaceCwd === 'string'
+                          ? { kind: 'workspace', cwd: workspaceCwd }
+                          : { kind: 'inherit', leaveLive: true },
+                      );
+                    };
+                    return runOrBlock(start, false);
                   }}
                   managedWorkspaces={
                     managedAgentProvider ? (
@@ -29654,7 +29674,10 @@ export function App({
                     void handleCurrentSessionRemoved({ sessionId, workspaceCwd });
                   }}
                   onNewStandaloneSession={() =>
-                    createNewSession({ kind: 'global' })
+                    runOrBlock<Promise<boolean> | boolean>(
+                      () => createNewSession({ kind: 'global' }),
+                      false,
+                    )
                   }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
                   onLoadSession={(
@@ -29662,25 +29685,39 @@ export function App({
                     workspaceCwd,
                     artifactCount,
                     historyMode,
-                  ) => {
-                    showChat();
-                    return loadSidebarSession(
-                      sessionId,
-                      workspaceCwd,
-                      undefined,
-                      artifactCount,
-                      undefined,
-                      historyMode,
-                    );
-                  }}
+                  ) =>
+                    runOrBlock(() => {
+                      showChat();
+                      return loadSidebarSession(
+                        sessionId,
+                        workspaceCwd,
+                        undefined,
+                        artifactCount,
+                        undefined,
+                        historyMode,
+                      );
+                    }, undefined)
+                  }
                   onBranchSession={handleSidebarBranchSession}
                   onOpenHostSession={handleOpenHostSession}
-                  onLoadStandaloneSession={(sessionId, displayName) => {
-                    sidebarStandaloneTitleRef.current = { sessionId, displayName, client: workspace.client };
-                    rememberSessionDisplayName(workspace.client, sessionId, displayName);
-                    setMainView('chat');
-                    return loadSidebarSession(sessionId, undefined, { kind: 'standalone' });
-                  }}
+                  onLoadStandaloneSession={(sessionId, displayName) =>
+                    runOrBlock(() => {
+                      sidebarStandaloneTitleRef.current = {
+                        sessionId,
+                        displayName,
+                        client: workspace.client,
+                      };
+                      rememberSessionDisplayName(
+                        workspace.client,
+                        sessionId,
+                        displayName,
+                      );
+                      setMainView('chat');
+                      return loadSidebarSession(sessionId, undefined, {
+                        kind: 'standalone',
+                      });
+                    }, undefined)
+                  }
                   onStandaloneNotice={(message) =>
                     pushToast('info', message)
                   }
