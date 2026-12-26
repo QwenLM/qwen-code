@@ -241,8 +241,8 @@ try {
 
 const hostname = readOption('--hostname') || '127.0.0.1';
 const rawPort = readOption('--port') || '4170';
-const startPort = parseInt(rawPort, 10);
-if (!Number.isInteger(startPort) || startPort < 0 || startPort > 65535) {
+const startPort = Number(rawPort);
+if (/\D/.test(rawPort) || startPort > 65535) {
   console.error(
     `daemon-dev: --port must be an integer 0–65535, got "${rawPort}".`,
   );
