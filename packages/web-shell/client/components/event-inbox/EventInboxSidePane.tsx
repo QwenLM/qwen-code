@@ -254,6 +254,77 @@ export function EventInboxSidePane({
       );
     }
 
+    if (item.ciGuardAlert) {
+      const safeHref = (raw?: string): string | undefined => {
+        if (!raw) return undefined;
+        try {
+          const parsed = new URL(raw);
+          return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+            ? parsed.toString()
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      const prHref = safeHref(item.ciGuardAlert.prUrl);
+      const runHref = safeHref(item.ciGuardAlert.runUrl);
+      return (
+        <div
+          className={styles.fallbackCard}
+          data-testid="event-inbox-ci-guard-detail"
+        >
+          <div className={styles.fallbackTitle}>
+            <AlertTriangleIcon size={18} aria-hidden="true" />
+            <span>
+              {t('eventInbox.kind.main_ci_guard')} ·{' '}
+              {item.ciGuardAlert.repoLabel}@{item.ciGuardAlert.branch}
+            </span>
+          </div>
+          <div className={styles.metaRow}>
+            {item.ciGuardAlert.sig12 ? (
+              <Badge variant="secondary">sig {item.ciGuardAlert.sig12}</Badge>
+            ) : null}
+            {item.ciGuardAlert.prNumber ? (
+              <Badge variant="outline">
+                {t('eventInbox.side.draftPr', {
+                  pr: item.ciGuardAlert.prNumber,
+                })}
+              </Badge>
+            ) : null}
+          </div>
+          <p className={styles.fallbackMessage}>{item.ciGuardAlert.reason}</p>
+          <div className={styles.fallbackActions}>
+            {prHref ? (
+              <Button size="sm" asChild>
+                <a href={prHref} target="_blank" rel="noopener noreferrer">
+                  {t('eventInbox.side.draftPr', {
+                    pr: item.ciGuardAlert.prNumber ?? '',
+                  })}
+                </a>
+              </Button>
+            ) : null}
+            {runHref ? (
+              <Button size="sm" variant="outline" asChild>
+                <a href={runHref} target="_blank" rel="noopener noreferrer">
+                  {t('eventInbox.side.ciRun')}
+                </a>
+              </Button>
+            ) : null}
+            {item.ackable && !isResolved ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onDoneAndNext(item)}
+              >
+                {t('eventInbox.side.doneAndNext')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
     if (!card) return null;
 
     if (embedCheck && !embedCheck.ok) {

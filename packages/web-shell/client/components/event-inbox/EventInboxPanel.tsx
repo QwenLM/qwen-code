@@ -49,6 +49,7 @@ import {
 import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
 import { useI18n } from '../../i18n';
 import { useWebShellPortalRoot } from '../../portalRoot';
+import { useCiGuardInboxAlerts } from '../autofixCi/use-ci-guard-inbox-alerts';
 import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_ORGANIZATION_FEATURE,
@@ -683,22 +684,73 @@ export function EventInboxPanel({
     [statusReport?.issues],
   );
 
+  const ciGuardEnabled =
+    (connection.capabilities?.features?.includes('autofix_ci_guard') ??
+      workspace.capabilities?.features?.includes('autofix_ci_guard')) === true;
+  const ciGuardTargets = useMemo(() => {
+    if (visibleWorkspaces !== undefined) {
+      return visibleWorkspaces
+        .filter(
+          (entry) =>
+            entry.trusted &&
+            entry.kind !== 'live' &&
+            entry.cwd &&
+            (includeOtherWorkspaces ||
+              (workspaceCwd ? entry.cwd === workspaceCwd : entry.primary)),
+        )
+        .map((entry) => ({
+          id: entry.primary ? undefined : entry.id,
+          cwd: entry.cwd,
+        }));
+    }
+    const fallbackCwd = workspaceCwd || primaryCwd;
+    return fallbackCwd && fallbackCwd === primaryCwd
+      ? [{ cwd: fallbackCwd }]
+      : [];
+  }, [includeOtherWorkspaces, primaryCwd, visibleWorkspaces, workspaceCwd]);
+  const {
+    alerts: ciGuardAlerts,
+    loaded: ciGuardLoaded,
+    loadedCwds: ciGuardLoadedCwds,
+    scopeKey: ciGuardScopeKey,
+  } = useCiGuardInboxAlerts({
+    enabled: ciGuardEnabled,
+    targets: ciGuardTargets,
+    baseUrl: workspace.baseUrl,
+    token: workspace.token,
+    restFetch: workspace.restFetch,
+  });
+
   const statusReportLoaded = statusReport !== undefined;
+  const ciGuardTargetCwds = useMemo(
+    () => (ciGuardEnabled ? ciGuardTargets.map((target) => target.cwd) : []),
+    [ciGuardEnabled, ciGuardTargets],
+  );
 
   useEffect(() => {
     setEngineState((prev) =>
       reconcileEventInbox(prev, {
         cards,
         daemonIssues,
+        ciGuardAlerts,
         ackMap,
         now: Date.now(),
         cardsLoaded: !loading,
         issuesLoaded: statusReportLoaded,
+        ciGuardLoaded,
+        ciGuardLoadedCwds,
+        ciGuardScopeKey,
+        ciGuardTargetCwds,
       }),
     );
   }, [
     ackMap,
     cards,
+    ciGuardAlerts,
+    ciGuardLoaded,
+    ciGuardLoadedCwds,
+    ciGuardScopeKey,
+    ciGuardTargetCwds,
     daemonIssues,
     loading,
     statusReportLoaded,
@@ -774,11 +826,14 @@ export function EventInboxPanel({
         cwds.add(card.workspaceCwd);
       }
     }
+    for (const alert of ciGuardAlerts) {
+      if (alert.workspaceCwd) cwds.add(alert.workspaceCwd);
+    }
     return {
       cwds: [...cwds],
       hasStandalone,
     };
-  }, [cards]);
+  }, [cards, ciGuardAlerts]);
 
   useEffect(() => {
     if (loading || workspaceFilter === ALL_WORKSPACES_FILTER) return;
@@ -1328,9 +1383,12 @@ export function EventInboxPanel({
         ? registeredWorkspaces?.find((entry) => entry.cwd === workspaceFilter)
             ?.id
         : undefined;
-    const selectedWorkspaceId = selectedItem?.card?.workspaceCwd
+    const selectedWorkspaceCwd =
+      selectedItem?.card?.workspaceCwd ??
+      selectedItem?.ciGuardAlert?.workspaceCwd;
+    const selectedWorkspaceId = selectedWorkspaceCwd
       ? registeredWorkspaces?.find(
-          (entry) => entry.cwd === selectedItem.card?.workspaceCwd,
+          (entry) => entry.cwd === selectedWorkspaceCwd,
         )?.id
       : undefined;
     return {
@@ -1347,7 +1405,9 @@ export function EventInboxPanel({
               eventKind: selectedItem.kind,
               title: formatEventHeadline(selectedItem, t),
               summary:
-                selectedItem.card?.label ?? selectedItem.daemonIssue?.message,
+                selectedItem.card?.label ??
+                selectedItem.daemonIssue?.message ??
+                selectedItem.ciGuardAlert?.reason,
               ...(selectedWorkspaceId
                 ? { workspaceId: selectedWorkspaceId }
                 : {}),
@@ -1470,7 +1530,9 @@ export function EventInboxPanel({
                       }}
                     >
                       {formatEventHeadline(item, t)} ·{' '}
-                      {item.card?.label ?? item.daemonIssue?.message}
+                      {item.card?.label ??
+                        item.daemonIssue?.message ??
+                        item.ciGuardAlert?.reason}
                     </button>
                   ))}
                   {prAlerts.map((entry) => (
@@ -1936,7 +1998,9 @@ export function EventInboxPanel({
                         <span className={styles.cardSessionTitle}>
                           {card
                             ? card.label
-                            : (item.daemonIssue?.message ?? item.entityKey)}
+                            : (item.ciGuardAlert?.reason ??
+                              item.daemonIssue?.message ??
+                              item.entityKey)}
                         </span>
                         {card && (
                           <InboxParent

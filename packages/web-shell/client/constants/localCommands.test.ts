@@ -259,6 +259,7 @@ describe('skillDescriptionKey', () => {
       '将模糊意图改写为可验证的 /goal 目标',
     );
     expect(skillDescriptionKey('autofix-pr')).toBe('skilldesc.autofixPr');
+    expect(skillDescriptionKey('autofix-ci')).toBe('skilldesc.autofixCi');
     expect(zh(skillDescriptionKey('autofix-pr')!)).toBe(
       '盯住一个 PR，修复其 CI、评审意见和冲突',
     );

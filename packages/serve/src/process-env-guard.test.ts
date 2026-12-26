@@ -950,6 +950,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/autofix-ci/provider.ts',
+    { reason: 'gh child inherits process env', accesses: { whole: 1 } },
+  ],
+  [
+    'packages/serve/src/support/commands/autofix-ci/state.ts',
+    { reason: 'reads QWEN_HOME', accesses: { 'key:QWEN_HOME': 3 } },
+  ],
+  [
     'packages/serve/src/support/commands/channel/config-utils.ts',
     {
       reason:
@@ -1288,7 +1296,6 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
 ]);
-
 function listTypeScriptFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1301,7 +1308,6 @@ function listTypeScriptFiles(dir: string): string[] {
   }
   return out;
 }
-
 function findProcessEnvAccesses(
   file: string,
   source: string,
@@ -1353,7 +1359,6 @@ function findProcessEnvAccesses(
     [...accesses].sort(([left], [right]) => left.localeCompare(right)),
   );
 }
-
 describe('serve process.env guard', () => {
   it('detects dot and element process.env access expressions', () => {
     expect(

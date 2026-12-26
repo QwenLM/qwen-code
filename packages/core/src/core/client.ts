@@ -4233,6 +4233,7 @@ export class LlmClient {
           ? `${options.submittedPrompt}\n${requestText}`
           : requestText;
       await this.config.enableAutofixPrToolForPrompt?.(autofixPrompt);
+      await this.config.enableAutofixCiTool?.(autofixPrompt);
     }
     if (
       messageType === SendMessageType.UserQuery &&

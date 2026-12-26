@@ -10,6 +10,8 @@ import { runWithTeammateIdentity } from '../team/identity.js';
 import { runWithAgentContext } from './agent-context.js';
 import {
   buildSubagentPlanToolBlockedResult,
+  EXCLUDED_TOOLS_FOR_SUBAGENTS,
+  EXCLUDED_TOOLS_FOR_TEAMMATES,
   getSubagentPlanToolUnavailableMessage,
   isPlanRequiredTeammatePreApprovalAllowedTool,
   isPlanLifecycleToolUnavailableInSubagent,
@@ -20,6 +22,11 @@ import {
 } from './subagent-plan-tool-policy.js';
 
 describe('subagent plan tool policy', () => {
+  it('excludes autofix_ci from subagent and teammate tool surfaces', () => {
+    expect(EXCLUDED_TOOLS_FOR_SUBAGENTS.has(ToolNames.AUTOFIX_CI)).toBe(true);
+    expect(EXCLUDED_TOOLS_FOR_TEAMMATES.has(ToolNames.AUTOFIX_CI)).toBe(true);
+  });
+
   it('recognizes subagent and teammate execution contexts', async () => {
     expect(isSubagentLikeExecutionContext()).toBe(false);
 

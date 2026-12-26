@@ -1,0 +1,421 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import { execFileSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express, { type RequestHandler } from 'express';
+import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  registerAutofixCiRoutes,
+  registerWorkspaceQualifiedAutofixCiRoutes,
+} from './autofix-ci.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
+import type { ProbeResult } from '@qwen-code/serve/support/commands/autofix-ci/types.js';
+function createGitDir(remoteUrl?: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-route-'));
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: dir, stdio: 'ignore' });
+  git('init', '-b', 'main');
+  git('config', 'core.hooksPath', '/dev/null');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  if (remoteUrl) git('remote', 'add', 'origin', remoteUrl);
+  writeFileSync(join(dir, 'README.md'), 'hi\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'init');
+  return dir;
+}
+const noopMutate = (): RequestHandler => (_req, _res, next) => next();
+function writeSettings(dir: string, content: string | object): void {
+  mkdirSync(join(dir, '.qwen'), { recursive: true });
+  writeFileSync(
+    join(dir, '.qwen', 'settings.json'),
+    typeof content === 'string' ? content : JSON.stringify(content),
+  );
+}
+describe('autofix-ci daemon routes', () => {
+  let primaryDir: string;
+  let secondaryDir: string;
+  let plainDir: string;
+  let linkedDir: string | undefined;
+  let server: Server | undefined;
+  const request = (url: string, method: string, body?: string) =>
+    fetch(url, {
+      method,
+      ...(body === undefined
+        ? {}
+        : { headers: { 'content-type': 'application/json' }, body }),
+    });
+  const jsonReq = (url: string, method: string, body: unknown) =>
+    request(url, method, JSON.stringify(body));
+  const putStatus = async (url: string, body: unknown) =>
+    (await jsonReq(url, 'PUT', body)).status;
+  const postStatus = async (url: string, body: unknown) =>
+    (await jsonReq(url, 'POST', body)).status;
+  const requestStatus = async (url: string, method: string, body?: string) =>
+    (await request(url, method, body)).status;
+  async function start(setup: (app: express.Express) => void): Promise<string> {
+    const app = express();
+    app.use(express.json());
+    setup(app);
+    server = createServer(app);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('bad address');
+    return `http://127.0.0.1:${addr.port}`;
+  }
+  const closedGuard = () => {
+    throw Object.assign(new Error('closed'), {
+      code: 'workspace_generation_closed',
+    });
+  };
+  const waitingProbe = (over: Partial<ProbeResult> = {}): ProbeResult => ({
+    action: 'waiting',
+    actionable: false,
+    host: 'github.com',
+    owner: 'acme',
+    repo: 'primary',
+    branch: 'main',
+    tipSha: 'aaaa1111bbbb2222cccc3333',
+    lastGreenSha: null,
+    checkedAt: '2026-12-19T06:00:00.000Z',
+    reason: 'waiting',
+    ...over,
+  });
+  function entry(
+    workspaceId: string,
+    workspaceCwd: string,
+    trusted: boolean,
+    state = 'active',
+    assertOpen: () => void = () => undefined,
+  ): [string, Record<string, unknown>] {
+    const rt = {
+      workspaceId,
+      workspaceCwd,
+      trusted,
+      generationGuard: { assertOpen },
+    } as unknown as WorkspaceRuntime;
+    return [
+      workspaceId,
+      { workspaceId, workspaceCwd, state, current: { runtime: rt } },
+    ];
+  }
+  function makeRegistry(
+    entries: Array<[string, Record<string, unknown>]>,
+  ): WorkspaceRegistry {
+    const map = new Map(entries);
+    return {
+      getEntryByWorkspaceId: (id: string) => map.get(id),
+      getEntryByWorkspaceCwd: () => undefined,
+      listEntries: () => [...map.values()],
+    } as unknown as WorkspaceRegistry;
+  }
+  beforeEach(() => {
+    primaryDir = createGitDir('https://github.com/acme/primary.git');
+    secondaryDir = createGitDir('https://github.com/acme/secondary.git');
+    plainDir = mkdtempSync(join(tmpdir(), 'autofix-ci-plain-'));
+  });
+  afterEach(async () => {
+    if (server) {
+      await new Promise<void>((r) => server!.close(() => r()));
+      server = undefined;
+    }
+    for (const dir of [primaryDir, secondaryDir, plainDir, linkedDir]) {
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+    linkedDir = undefined;
+    vi.restoreAllMocks();
+  });
+  it('serves status, config update (preserving other settings), and probe on legacy-primary routes', async () => {
+    writeSettings(primaryDir, { theme: 'dark' });
+    const runProbeImpl = vi.fn(async () =>
+      waitingProbe({
+        action: 'healthy',
+        lastGreenSha: 'aaaa1111bbbb2222cccc3333',
+        reason: 'All watched workflows passed.',
+      }),
+    );
+    const baseUrl = await start((app) =>
+      registerAutofixCiRoutes(app, {
+        boundWorkspace: primaryDir,
+        mutate: noopMutate,
+        isWorkspaceTrusted: () => true,
+        runProbeImpl,
+      }),
+    );
+    const statusRes = await fetch(`${baseUrl}/autofix-ci/status`);
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({
+      available: true,
+      owner: 'acme',
+      repo: 'primary',
+      config: { enabled: false, mode: 'draft_pr' },
+    });
+    const putRes = await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
+      enabled: true,
+      mode: 'draft_pr_and_watch',
+      pollIntervalMinutes: 15,
+    });
+    expect(putRes.status).toBe(200);
+    expect(await putRes.json()).toMatchObject({
+      config: {
+        enabled: true,
+        mode: 'draft_pr_and_watch',
+        pollIntervalMinutes: 15,
+      },
+    });
+    expect(
+      JSON.parse(
+        readFileSync(join(primaryDir, '.qwen', 'settings.json'), 'utf8'),
+      ),
+    ).toMatchObject({ theme: 'dark', ciGuard: { enabled: true } });
+    expect(
+      await putStatus(`${baseUrl}/autofix-ci/config`, { protectedPaths: [] }),
+    ).toBe(400);
+    const probeRes = await jsonReq(`${baseUrl}/autofix-ci/probe`, 'POST', {
+      branch: 'main',
+      applyRerun: true,
+    });
+    expect(probeRes.status).toBe(200);
+    expect(runProbeImpl).toHaveBeenCalledWith({
+      cwd: primaryDir,
+      branch: 'main',
+      applyRerun: true,
+      force: undefined,
+    });
+  });
+  it('keeps a trusted linked worktree config and state inside that worktree, never the primary checkout', async () => {
+    linkedDir = `${primaryDir}-linked`;
+    execFileSync('git', ['worktree', 'add', '-b', 'release', linkedDir], {
+      cwd: primaryDir,
+      stdio: 'ignore',
+    });
+    const primarySettingsPath = join(primaryDir, '.qwen', 'settings.json');
+    const primarySettingsRaw = `${JSON.stringify({ ciGuard: { enabled: true, branch: 'main', mode: 'triage_only', maxChangedFiles: 3 } }, null, 2)}\n`;
+    writeSettings(primaryDir, primarySettingsRaw);
+    writeSettings(linkedDir, {
+      ciGuard: {
+        enabled: true,
+        branch: 'release',
+        mode: 'draft_pr',
+        maxChangedFiles: 7,
+      },
+    });
+    const runProbeImpl = vi.fn(async (o: { cwd?: string; branch?: string }) =>
+      waitingProbe({ branch: o.branch ?? 'release' }),
+    );
+    const baseUrl = await start((app) =>
+      registerWorkspaceQualifiedAutofixCiRoutes(app, {
+        workspaceRegistry: makeRegistry([
+          entry('ws-linked', linkedDir!, true),
+          entry('ws-primary', primaryDir, false),
+        ]),
+        mutate: noopMutate,
+        runProbeImpl,
+      }),
+    );
+    expect(
+      (await fetch(`${baseUrl}/workspaces/ws-primary/autofix-ci/status`))
+        .status,
+    ).toBe(403);
+    const linkedRes = await fetch(
+      `${baseUrl}/workspaces/ws-linked/autofix-ci/status`,
+    );
+    expect(linkedRes.status).toBe(200);
+    expect(await linkedRes.json()).toMatchObject({
+      owner: 'acme',
+      repo: 'primary',
+      branch: 'release',
+      config: { enabled: true, mode: 'draft_pr', maxChangedFiles: 7 },
+    });
+    const putRes = await jsonReq(
+      `${baseUrl}/workspaces/ws-linked/autofix-ci/config`,
+      'PUT',
+      { mode: 'draft_pr_and_watch' },
+    );
+    expect(putRes.status).toBe(200);
+    expect(await putRes.json()).toMatchObject({
+      config: { mode: 'draft_pr_and_watch', branch: 'release' },
+    });
+    expect(
+      JSON.parse(
+        readFileSync(join(linkedDir, '.qwen', 'settings.json'), 'utf8'),
+      ),
+    ).toMatchObject({
+      ciGuard: { mode: 'draft_pr_and_watch', branch: 'release' },
+    });
+    expect(readFileSync(primarySettingsPath, 'utf8')).toBe(primarySettingsRaw);
+    expect(
+      await postStatus(`${baseUrl}/workspaces/ws-linked/autofix-ci/probe`, {
+        branch: 'release',
+      }),
+    ).toBe(200);
+    expect(runProbeImpl).toHaveBeenCalledWith({
+      cwd: linkedDir,
+      branch: 'release',
+      applyRerun: undefined,
+      force: undefined,
+    });
+  });
+  it('enforces trust, draining, and workspace isolation on workspace-qualified routes without falling back to primary', async () => {
+    const baseUrl = await start((app) =>
+      registerWorkspaceQualifiedAutofixCiRoutes(app, {
+        workspaceRegistry: makeRegistry([
+          entry('ws-sec', secondaryDir, true),
+          entry('ws-untrusted', plainDir, false),
+          entry('ws-draining', secondaryDir, true, 'draining'),
+        ]),
+        mutate: noopMutate,
+      }),
+    );
+    const secRes = await fetch(
+      `${baseUrl}/workspaces/ws-sec/autofix-ci/status`,
+    );
+    expect(secRes.status).toBe(200);
+    expect(await secRes.json()).toMatchObject({
+      owner: 'acme',
+      repo: 'secondary',
+    });
+    for (const [ws, expected] of [
+      ['ws-untrusted', 403],
+      ['ws-draining', 503],
+      ['ws-unknown', 0],
+    ] as const) {
+      const res = await fetch(`${baseUrl}/workspaces/${ws}/autofix-ci/status`);
+      if (expected === 0) expect(res.status).toBeGreaterThanOrEqual(400);
+      else expect(res.status).toBe(expected);
+    }
+  });
+  it('enforces trust and generation guards on workspace-qualified mutating routes and legacy routes', async () => {
+    const baseUrl = await start((app) => {
+      registerWorkspaceQualifiedAutofixCiRoutes(app, {
+        workspaceRegistry: makeRegistry([
+          entry('ws-trusted', secondaryDir, true),
+          entry('ws-untrusted', plainDir, false),
+          entry('ws-closed', secondaryDir, true, 'active', closedGuard),
+          entry('ws-draining', secondaryDir, true, 'draining'),
+        ]),
+        mutate: noopMutate,
+        runProbeImpl: vi.fn(async () =>
+          waitingProbe({ repo: 'secondary', tipSha: 'aaaa' }),
+        ),
+      });
+      registerAutofixCiRoutes(app, {
+        boundWorkspace: primaryDir,
+        mutate: noopMutate,
+        isWorkspaceTrusted: () => false,
+        captureGenerationAssertion: () => closedGuard,
+      });
+    });
+    for (const [method, suffix, body] of [
+      ['POST', 'probe', '{}'],
+      ['PUT', 'config', '{"enabled":true}'],
+    ] as const) {
+      for (const [ws, expected] of [
+        ['ws-untrusted', 403],
+        ['ws-draining', 503],
+        ['ws-closed', 503],
+      ] as const) {
+        const url = `${baseUrl}/workspaces/${ws}/autofix-ci/${suffix}`;
+        expect(await requestStatus(url, method, body)).toBe(expected);
+      }
+    }
+    for (const [method, suffix, body] of [
+      ['GET', 'status', undefined],
+      ['POST', 'probe', '{}'],
+      ['PUT', 'config', '{"enabled":true}'],
+    ] as const) {
+      const url = `${baseUrl}/autofix-ci/${suffix}`;
+      expect(await requestStatus(url, method, body)).toBe(403);
+    }
+  });
+  it('returns available:false cleanly for a non-git workspace', async () => {
+    const baseUrl = await start((app) =>
+      registerAutofixCiRoutes(app, {
+        boundWorkspace: plainDir,
+        mutate: noopMutate,
+        isWorkspaceTrusted: () => true,
+      }),
+    );
+    const res = await fetch(`${baseUrl}/autofix-ci/status`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      available: false,
+      reason: 'not-a-repository',
+    });
+  });
+  it('rejects flag-like branch, ReDoS regexes, malformed settings.json overwrite, and symlinked settings.json', async () => {
+    const baseUrl = await start((app) =>
+      registerAutofixCiRoutes(app, {
+        boundWorkspace: primaryDir,
+        mutate: noopMutate,
+        isWorkspaceTrusted: () => true,
+      }),
+    );
+    expect(
+      (await fetch(`${baseUrl}/autofix-ci/status?branch=--evil`)).status,
+    ).toBe(400);
+    const configUrl = `${baseUrl}/autofix-ci/config`;
+    expect(
+      await putStatus(configUrl, { infraFailurePatterns: ['(a+)+$'] }),
+    ).toBe(400);
+    expect(
+      await putStatus(configUrl, { pushRemote: '--upload-pack=evil' }),
+    ).toBe(400);
+    mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
+    const settingsPath = join(primaryDir, '.qwen', 'settings.json');
+    writeFileSync(
+      settingsPath,
+      '\uFEFF{ // jsonc comment\n  "theme": "dark" }\n',
+    );
+    expect(await putStatus(configUrl, { enabled: true })).toBe(200);
+    const savedJsonc = readFileSync(settingsPath, 'utf8');
+    expect(savedJsonc).toContain('// jsonc comment');
+    expect(parseJsoncObject(savedJsonc)).toMatchObject({
+      theme: 'dark',
+      ciGuard: { enabled: true },
+    });
+    const brokenContent = '{ "theme": ';
+    writeFileSync(settingsPath, brokenContent);
+    expect(await putStatus(configUrl, { enabled: true })).toBe(422);
+    expect(readFileSync(settingsPath, 'utf8')).toBe(brokenContent);
+    const targetFile = join(plainDir, 'real-settings.json');
+    writeFileSync(targetFile, '{"keep":true}\n');
+    rmSync(settingsPath, { force: true });
+    symlinkSync(targetFile, settingsPath);
+    expect(await putStatus(configUrl, { enabled: true })).toBe(400);
+    expect(readFileSync(targetFile, 'utf8')).toBe('{"keep":true}\n');
+    const subDir = join(primaryDir, 'packages', 'sub');
+    mkdirSync(subDir, { recursive: true });
+    const subUrl = await start((app) =>
+      registerAutofixCiRoutes(app, {
+        boundWorkspace: subDir,
+        mutate: noopMutate,
+        isWorkspaceTrusted: () => true,
+      }),
+    );
+    expect(
+      await (await fetch(`${subUrl}/autofix-ci/status`)).json(),
+    ).toMatchObject({ available: false, reason: 'workspace-not-repo-root' });
+    expect(
+      await putStatus(`${subUrl}/autofix-ci/config`, { enabled: true }),
+    ).toBe(422);
+    expect(await postStatus(`${subUrl}/autofix-ci/probe`, {})).toBe(422);
+  });
+});

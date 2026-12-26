@@ -104,7 +104,11 @@ describe('bundled SKILL.md files', () => {
     }
   });
 
-  function readCatalog(dir: string, level: 'bundled' | 'project') {
+  function readCatalog(
+    dir: string,
+    level: 'bundled' | 'project',
+    manager?: SkillManager,
+  ) {
     const catalog: AvailableSkillEntry[] = [];
     for (const name of fs.readdirSync(dir)) {
       if (level === 'project' && /^(auto|learned)-skill-/.test(name)) {
@@ -114,6 +118,7 @@ describe('bundled SKILL.md files', () => {
       if (!fs.existsSync(file)) continue;
       const cfg = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
       if (cfg.disableModelInvocation) continue;
+      if (manager && !manager.isSkillActive({ ...cfg, level })) continue;
       catalog.push({
         name: cfg.name,
         description: cfg.description,
@@ -154,12 +159,13 @@ describe('bundled SKILL.md files', () => {
   // Measure before runtime trimming: bundled and single-line descriptions
   // survive it verbatim. Shorten frontmatter before raising either budget.
   it('fits both model-invocable catalogs in the startup listing', () => {
+    const manager = new SkillManager(makeFakeConfig());
     const entries: AvailableSkillEntry[] = [];
     for (const [level, dir, budget] of [
-      ['bundled', bundledDir, 3_550],
+      ['bundled', bundledDir, 2_900],
       ['project', projectDir, 4_440],
     ] as const) {
-      const catalog = readCatalog(dir, level);
+      const catalog = readCatalog(dir, level, manager);
       expect(catalog.length).toBeGreaterThan(0);
       expect
         .soft(renderAvailableSkillsBlock(catalog).length)

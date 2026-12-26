@@ -49,6 +49,7 @@ const DIRECT_ONLY_TOOLS = new Set<string>([
   ToolNames.WAIT_SUB_SESSIONS,
   // Its confirmations are the user's consent to push and to run unattended.
   ToolNames.AUTOFIX_PR,
+  ToolNames.AUTOFIX_CI,
   'speak_to_user',
   'wait_threads',
 ]);

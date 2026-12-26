@@ -283,6 +283,7 @@ describe('Web Shell daemon API proxy coverage', () => {
     { prefix: '/live', url: '/live/status' },
     // The only unqualified route in this namespace is the watches listing.
     { prefix: '/autofix-pr', url: '/autofix-pr/watches' },
+    { prefix: '/autofix-ci', url: '/autofix-ci/status' },
   ])('proxies $prefix API routes', ({ prefix, url }) => {
     const proxy = loadConfig().server?.proxy?.[prefix];
     expect(proxy).not.toBeTypeOf('string');

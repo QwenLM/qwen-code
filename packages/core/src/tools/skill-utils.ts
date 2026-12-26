@@ -59,6 +59,12 @@ export function sessionSkillManager(config: Config): SkillManager | null {
   return recorded !== undefined ? recorded : config.getSkillManager();
 }
 
+export function isBundledAutofixCi(
+  skill: { level?: string; name: string } | undefined,
+): boolean {
+  return skill?.level === 'bundled' && skill.name === 'autofix-ci';
+}
+
 /**
  * Why the model cannot invoke a skill right now, or `undefined` when it can.
  * Shared by the availability filter and the resume path, so a resumed session
@@ -72,7 +78,7 @@ export function skillModelInvocationBlock(
 ): 'disabled' | 'inactive' | 'hidden' | undefined {
   if (!config.isSkillEnabled(skill)) return 'disabled';
   if (skill.disableModelInvocation) return 'hidden';
-  if (!skillManager.isSkillActive(skill)) return 'inactive';
+  if (!skillManager.isSkillActive(skill, config)) return 'inactive';
   return undefined;
 }
 
@@ -290,6 +296,8 @@ export interface CollectedAvailableSkills {
 interface CachedCollect {
   promise: Promise<CollectedAvailableSkills>;
   ts: number;
+  config: Config;
+  autofixCiActive: boolean;
 }
 
 let collectCache = new WeakMap<SkillManager, CachedCollect>();
@@ -329,13 +337,41 @@ export async function collectAvailableSkillEntries(
   skillManager: SkillManager,
   config: Config,
 ): Promise<CollectedAvailableSkills> {
+  const readAutofixCiActive = () =>
+    (
+      config as { isAutofixCiSessionActive?: () => boolean }
+    ).isAutofixCiSessionActive?.() === true;
+  const autofixCiActive = readAutofixCiActive();
   const cached = collectCache.get(skillManager);
-  if (cached && Date.now() - cached.ts < COLLECT_CACHE_TTL_MS) {
+  if (
+    cached &&
+    cached.config === config &&
+    cached.autofixCiActive === autofixCiActive &&
+    Date.now() - cached.ts < COLLECT_CACHE_TTL_MS
+  ) {
     return cached.promise;
   }
 
-  const promise = collectAvailableSkillEntriesUncached(skillManager, config);
-  collectCache.set(skillManager, { promise, ts: Date.now() });
+  const promise = collectAvailableSkillEntriesUncached(
+    skillManager,
+    config,
+  ).then((result) => {
+    // Evict if session activation flipped while listSkills() was in flight so
+    // a stale key can never serve the opposite activation state.
+    if (readAutofixCiActive() !== autofixCiActive) {
+      const entry = collectCache.get(skillManager);
+      if (entry?.promise === promise) {
+        collectCache.delete(skillManager);
+      }
+    }
+    return result;
+  });
+  collectCache.set(skillManager, {
+    promise,
+    ts: Date.now(),
+    config,
+    autofixCiActive,
+  });
 
   // If the underlying scan fails, evict the cache so the next caller retries
   // instead of getting a cached rejection.
@@ -822,6 +858,12 @@ export class AutofixPrActivationError extends Error {
   }
 }
 
+export class AutofixCiActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -847,7 +889,8 @@ export async function applySkillSideEffects(
           | 'enableReviewWorkflow'
           | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
-        >)
+        > &
+        Partial<Pick<Config, 'enableAutofixCiTool'>>)
     | null
     | undefined,
   skill: SkillConfig,
@@ -874,6 +917,22 @@ export async function applySkillSideEffects(
       );
     }
     return;
+  }
+  if (isBundledAutofixCi(skill)) {
+    try {
+      await config.enableAutofixCiTool?.();
+    } catch (error) {
+      throw new AutofixCiActivationError(error);
+    }
+    const configWithCi = config as {
+      isAutofixCiSessionActive?: () => boolean;
+    };
+    if (
+      typeof configWithCi.isAutofixCiSessionActive === 'function' &&
+      !configWithCi.isAutofixCiSessionActive()
+    ) {
+      return;
+    }
   }
   applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
     trustGated: skill.level === 'project',

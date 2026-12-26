@@ -35,6 +35,10 @@ import {
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_TRACKED_SPAWNED_SESSIONS,
 } from '@qwen-code/serve/create-sub-session.js';
+import {
+  CI_GUARD_LIMITS,
+  DEFAULT_CI_GUARD_CONFIG,
+} from '@qwen-code/serve/support/commands/autofix-ci/types.js';
 
 describe('SettingsSchema', () => {
   it('bounds dialog numeric settings that previously lacked schema limits', () => {
@@ -332,6 +336,48 @@ describe('SettingsSchema', () => {
           trustedBotReportMarkers: { type: 'array' },
         },
       });
+    });
+
+    it('keeps the ciGuard schema defaults and bounds aligned with CLI constants', () => {
+      const props = getSettingsSchema().ciGuard.properties as unknown as Record<
+        string,
+        { default?: unknown }
+      >;
+      for (const key of [
+        'enabled',
+        'branch',
+        'mode',
+        'fixStrategy',
+        'autoRerunInfra',
+        'pushRemote',
+        'closeStaleDraftOnGreen',
+      ] as const) {
+        expect(props[key].default).toBe(DEFAULT_CI_GUARD_CONFIG[key]);
+      }
+      for (const key of [
+        'workflows',
+        'ignoreWorkflows',
+        'protectedPaths',
+        'infraFailurePatterns',
+      ] as const) {
+        expect(props[key].default).toEqual(DEFAULT_CI_GUARD_CONFIG[key]);
+      }
+      for (const [key, min, max] of [
+        [
+          'pollIntervalMinutes',
+          'minPollIntervalMinutes',
+          'maxPollIntervalMinutes',
+        ],
+        ['maxOpenFixPrs', 'minMaxOpenFixPrs', 'maxMaxOpenFixPrs'],
+        ['maxChangedFiles', 'minMaxChangedFiles', 'maxMaxChangedFiles'],
+        ['maxNetLines', 'minMaxNetLines', 'maxMaxNetLines'],
+      ] as const) {
+        expect(props[key]).toMatchObject({
+          default: DEFAULT_CI_GUARD_CONFIG[key],
+          minimum: CI_GUARD_LIMITS[min],
+          maximum: CI_GUARD_LIMITS[max],
+        });
+      }
     });
 
     it('should have correct nested setting structure', () => {

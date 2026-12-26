@@ -59,6 +59,10 @@ export function formatEventHeadline(
       return item.daemonIssue?.code
         ? `${t('eventInbox.kind.daemon_issue')} · ${item.daemonIssue.code}`
         : t('eventInbox.kind.daemon_issue');
+    case 'main_ci_guard':
+      return item.ciGuardAlert?.branch
+        ? `${t('eventInbox.kind.main_ci_guard')} · ${item.ciGuardAlert.repoLabel}@${item.ciGuardAlert.branch}`
+        : t('eventInbox.kind.main_ci_guard');
     default:
       return t(`eventInbox.kind.${item.kind}`);
   }
@@ -110,6 +114,11 @@ export function formatEventDetailChip(
     ) {
       return currentLabel;
     }
+  }
+  if (item.ciGuardAlert?.prNumber) {
+    return t('eventInbox.side.draftPr', {
+      pr: item.ciGuardAlert.prNumber,
+    });
   }
   if (item.durationMs !== undefined) {
     return formatEventDuration(item.durationMs, t);

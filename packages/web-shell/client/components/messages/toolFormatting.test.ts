@@ -749,6 +749,9 @@ describe('toolFormatting', () => {
           localizeToolDisplayName(wire, tZh) === formatToolDisplayName(wire),
       );
       expect(untranslated).toEqual([]);
+      expect(
+        localizeToolDisplayName('autofix_ci', getTranslator('zh-TW')),
+      ).toBe('CI 自動修復');
     });
 
     it('localizes the tool name in the agent activity hint', () => {

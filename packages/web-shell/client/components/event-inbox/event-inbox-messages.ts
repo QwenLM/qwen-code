@@ -180,6 +180,7 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': 'Sub-session failed',
   'eventInbox.kind.turn_errored': 'Turn failed',
   'eventInbox.kind.daemon_issue': 'Daemon alert',
+  'eventInbox.kind.main_ci_guard': 'Branch CI guard',
   'eventInbox.kind.pr_attention': (v) => `PR #${v?.['pr'] ?? ''} needs action`,
   'eventInbox.kind.sub_session_completed': 'Sub-session finished',
   'eventInbox.kind.turn_completed': 'Turn finished',
@@ -212,6 +213,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': 'Done & Next',
   'eventInbox.side.doneAndNextHint':
     'Mark this event done and advance to the next item (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `Draft PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI Run',
   'eventInbox.side.ack': 'Done',
   'eventInbox.side.ackHint': 'Mark this event done',
   'eventInbox.side.stop': 'Stop',
@@ -398,6 +401,7 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': 'サブセッションが失敗しました',
   'eventInbox.kind.turn_errored': 'ターンが失敗しました',
   'eventInbox.kind.daemon_issue': 'デーモンアラート',
+  'eventInbox.kind.main_ci_guard': 'ブランチ CI ガード',
   'eventInbox.kind.pr_attention': (v) =>
     `PR #${v?.['pr'] ?? ''} には対応が必要です`,
   'eventInbox.kind.sub_session_completed': 'サブセッションが完了しました',
@@ -432,6 +436,8 @@ export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': '完了して次へ',
   'eventInbox.side.doneAndNextHint':
     'このイベントを完了にして次の項目に進む (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `ドラフト PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI 実行',
   'eventInbox.side.ack': '完了',
   'eventInbox.side.ackHint': 'このイベントを完了にする',
   'eventInbox.side.stop': '停止',
@@ -614,6 +620,7 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': '子会话出错',
   'eventInbox.kind.turn_errored': '回合出错',
   'eventInbox.kind.daemon_issue': 'Daemon 运行告警',
+  'eventInbox.kind.main_ci_guard': '主干 CI 守护',
   'eventInbox.kind.pr_attention': (v) => `PR #${v?.['pr'] ?? ''} 需要处理`,
   'eventInbox.kind.sub_session_completed': '子会话刚完成',
   'eventInbox.kind.turn_completed': '回合刚完成',
@@ -646,6 +653,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': '已处理并下一条',
   'eventInbox.side.doneAndNextHint':
     '标记当前事件已处理并自动切到下一条（Alt+E）',
+  'eventInbox.side.draftPr': (v) => `草稿 PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI 运行',
   'eventInbox.side.ack': '已处理',
   'eventInbox.side.ackHint': '标记该事件已处理',
   'eventInbox.side.stop': '停止',
@@ -827,6 +836,7 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': '子工作階段發生錯誤',
   'eventInbox.kind.turn_errored': '回合發生錯誤',
   'eventInbox.kind.daemon_issue': 'Daemon 執行警示',
+  'eventInbox.kind.main_ci_guard': '主幹 CI 守護',
   'eventInbox.kind.pr_attention': (v) => `PR #${v?.['pr'] ?? ''} 需要處理`,
   'eventInbox.kind.sub_session_completed': '子工作階段剛完成',
   'eventInbox.kind.turn_completed': '回合剛完成',
@@ -859,6 +869,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': '已處理並下一筆',
   'eventInbox.side.doneAndNextHint':
     '標記目前事件已處理並自動前往下一筆（Alt+E）',
+  'eventInbox.side.draftPr': (v) => `草稿 PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'CI 執行',
   'eventInbox.side.ack': '已處理',
   'eventInbox.side.ackHint': '標記此事件已處理',
   'eventInbox.side.stop': '停止',
@@ -1047,6 +1059,7 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': 'Ошибка подсессии',
   'eventInbox.kind.turn_errored': 'Ошибка хода',
   'eventInbox.kind.daemon_issue': 'Предупреждение демона',
+  'eventInbox.kind.main_ci_guard': 'Защита CI ветки',
   'eventInbox.kind.pr_attention': (v) =>
     `PR #${v?.['pr'] ?? ''} требует внимания`,
   'eventInbox.kind.sub_session_completed': 'Подсессия завершена',
@@ -1082,6 +1095,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': 'Готово и далее',
   'eventInbox.side.doneAndNextHint':
     'Отметить текущее событие выполненным и перейти к следующему (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `Черновик PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'Запуск CI',
   'eventInbox.side.ack': 'Готово',
   'eventInbox.side.ackHint': 'Отметить событие выполненным',
   'eventInbox.side.stop': 'Остановить',
@@ -1280,6 +1295,7 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.kind.sub_session_failed': 'فشل جلسة فرعية',
   'eventInbox.kind.turn_errored': 'فشل الجولة',
   'eventInbox.kind.daemon_issue': 'تنبيه الخدمة الخلفية',
+  'eventInbox.kind.main_ci_guard': 'حماية CI للفرع',
   'eventInbox.kind.pr_attention': (v) =>
     `طلب السحب #${v?.['pr'] ?? ''} يتطلب إجراءً`,
   'eventInbox.kind.sub_session_completed': 'اكتملت جلسة فرعية',
@@ -1314,6 +1330,8 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.side.doneAndNext': 'تم والتالي',
   'eventInbox.side.doneAndNextHint':
     'تحديد هذا الحدث كمُنجَز والانتقال إلى التالي (Alt+E)',
+  'eventInbox.side.draftPr': (v) => `مسودة PR #${v?.['pr'] ?? ''}`,
+  'eventInbox.side.ciRun': 'تشغيل CI',
   'eventInbox.side.ack': 'تم',
   'eventInbox.side.ackHint': 'تحديد هذا الحدث كمُنجَز',
   'eventInbox.side.stop': 'إيقاف',

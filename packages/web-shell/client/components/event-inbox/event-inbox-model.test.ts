@@ -32,7 +32,6 @@ import {
   writeInboxAckMap,
   type EventInboxAckMap,
 } from './event-inbox-model';
-
 function makeCard(overrides: Partial<SessionCard> = {}): SessionCard {
   return {
     sessionId: 'sess-1',
@@ -50,7 +49,6 @@ function makeCard(overrides: Partial<SessionCard> = {}): SessionCard {
     ...overrides,
   };
 }
-
 describe('event-inbox-model', () => {
   it('synthesizes baseline P0/P1/P2 events sorted by severity and kind priority', () => {
     const cards: SessionCard[] = [
@@ -677,6 +675,48 @@ describe('event-inbox-model', () => {
     }
   });
 
+  it('tracks main_ci_guard alerts, scopes them by workspace, filters under error/pr/ops, and auto-resolves on recovery', () => {
+    const t0 = 1_700_000_000_000;
+    const s0 = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [],
+      ciGuardAlerts: [
+        {
+          workspaceCwd: '/repo/alpha',
+          repoLabel: 'acme/alpha',
+          branch: 'main',
+          sig12: 'deadbeef1234',
+          reason: 'Unit tests failed on main',
+          prNumber: 91,
+          prUrl: 'https://github.com/acme/alpha/pull/91',
+        },
+      ],
+      ackMap: {},
+      now: t0,
+    });
+    expect(s0.activeItems).toHaveLength(1);
+    const alertItem = s0.activeItems[0]!;
+    expect(alertItem.kind).toBe('main_ci_guard');
+    expect(matchesEventInboxFilter(alertItem, 'error')).toBe(true);
+    expect(matchesEventInboxFilter(alertItem, 'pr')).toBe(true);
+    expect(matchesEventInboxFilter(alertItem, 'ops')).toBe(true);
+    expect(matchesWorkspaceScope(alertItem, '/repo/alpha')).toBe(true);
+    expect(matchesWorkspaceScope(alertItem, '/repo/beta')).toBe(false);
+    expect(matchesSearchQuery(alertItem, 'acme/alpha')).toBe(true);
+    expect(matchesSearchQuery(alertItem, 'deadbeef1234')).toBe(true);
+    expect(matchesSearchQuery(alertItem, 'unit tests failed')).toBe(true);
+    expect(matchesSearchQuery(alertItem, '#91')).toBe(true);
+
+    // Branch recovers -> alert auto-resolves into resolvedItems.
+    const s1 = reconcileEventInbox(s0, {
+      cards: [],
+      ciGuardAlerts: [],
+      ackMap: {},
+      now: t0 + 60_000,
+    });
+    expect(s1.activeItems).toHaveLength(0);
+    expect(s1.resolvedItems[0]?.item.kind).toBe('main_ci_guard');
+    expect(s1.resolvedItems[0]?.reason).toBe('auto_resolved');
+  });
   it('ranks pr_ready_to_merge ahead of pr_merged_cleanup in both reconcileEventInbox and compareEventInboxItems', () => {
     const cards: SessionCard[] = [
       makeCard({
@@ -703,7 +743,6 @@ describe('event-inbox-model', () => {
         },
       }),
     ];
-
     const state = reconcileEventInbox(createInitialEventInboxEngineState(), {
       cards,
       ackMap: {},
@@ -716,7 +755,6 @@ describe('event-inbox-model', () => {
     ]);
     expect(inbox[0]?.severity).toBe('p1');
     expect(inbox[1]?.severity).toBe('p2');
-
     // KIND_RANK alone also keeps pr_ready_to_merge ahead even under equal severity.
     const sameSevReady = { ...inbox[0]!, severity: 'p2' as const };
     const sameSevMerged = { ...inbox[1]!, severity: 'p2' as const };

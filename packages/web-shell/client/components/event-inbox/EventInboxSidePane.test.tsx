@@ -19,7 +19,6 @@ import type {
   EventInboxSideSessionHost,
 } from './event-inbox-types';
 import { indexInboxRelations } from './InboxRelations';
-
 const mocks = vi.hoisted(() => ({
   innerConnection: {
     status: 'connected' as 'connected' | 'disconnected' | 'connecting',
@@ -29,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   },
   providerProps: undefined as Record<string, unknown> | undefined,
 }));
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({
     status: 'connected',
@@ -60,7 +58,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     return <div data-testid="mock-session-provider">{children}</div>;
   },
 }));
-
 vi.mock('../ChatPane', () => ({
   ChatPane: ({
     sessionId,
@@ -80,9 +77,7 @@ vi.mock('../ChatPane', () => ({
     </div>
   ),
 }));
-
 import { EventInboxSidePane } from './EventInboxSidePane';
-
 const card: SessionCard = {
   sessionId: 'sess-1',
   label: 'Alpha Session',
@@ -97,7 +92,6 @@ const card: SessionCard = {
   hasPrNeedsAction: false,
   hasPrMergedPendingCleanup: false,
 };
-
 const item: EventInboxItem = {
   id: 'evt-1',
   entityKey: 'alpha\0sess-1',
@@ -111,21 +105,23 @@ const item: EventInboxItem = {
   occurrences: 1,
   card,
 };
-
 const relations = indexInboxRelations([card], new Set(['/repo/alpha']));
-
 function pane(options?: {
   sideSessionHost?: EventInboxSideSessionHost;
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
   onTerminalArchived?: ReturnType<typeof vi.fn>;
   cardOverride?: SessionCard;
+  itemOverride?: EventInboxItem;
+  language?: 'en' | 'zh-CN' | 'zh-TW' | 'ru' | 'ar';
 }) {
   const activeCard = options?.cardOverride ?? card;
-  const activeItem: EventInboxItem =
-    activeCard === card
-      ? item
+  const baseItem = options?.itemOverride ?? item;
+  const activeItem: EventInboxItem = options?.itemOverride
+    ? baseItem
+    : activeCard === card
+      ? baseItem
       : {
-          ...item,
+          ...baseItem,
           entityKey: `standalone\0${activeCard.sessionId}`,
           card: activeCard,
         };
@@ -134,7 +130,7 @@ function pane(options?: {
       ? relations
       : indexInboxRelations([activeCard], new Set([activeCard.workspaceCwd]));
   return (
-    <I18nProvider language="en">
+    <I18nProvider language={options?.language ?? 'en'}>
       <EventInboxSidePane
         relations={activeRelations}
         onPrChange={vi.fn()}
@@ -164,7 +160,6 @@ function pane(options?: {
     </I18nProvider>
   );
 }
-
 describe('EventInboxSidePane embedded reporters and provider defaults', () => {
   beforeEach(() => {
     mocks.innerConnection = {
@@ -175,7 +170,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     };
     mocks.providerProps = undefined;
   });
-
   afterEach(() => {
     cleanup();
   });
@@ -189,7 +183,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       suppressOwnUserEcho: true,
       autoConnect: true,
     });
-
     rerender(
       pane({
         sideSessionHost: { historyPageSize: 120, restartSseOnPrompt: true },
@@ -204,7 +197,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       autoConnect: true,
     });
   });
-
   it('never reports archived for a non-archived item and reports a not-yet-connected mount once', () => {
     mocks.innerConnection = {
       status: 'disconnected',
@@ -217,11 +209,9 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     const { rerender, unmount } = render(
       pane({ onLiveSessionChange, onTerminalArchived }),
     );
-
     expect(onTerminalArchived).not.toHaveBeenCalled();
     expect(onLiveSessionChange).toHaveBeenCalledTimes(1);
     expect(onLiveSessionChange).toHaveBeenCalledWith(null);
-
     mocks.innerConnection = {
       status: 'connected',
       sessionId: 'sess-1',
@@ -235,7 +225,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       isStandalone: false,
     });
     expect(onTerminalArchived).not.toHaveBeenCalled();
-
     mocks.innerConnection = {
       status: 'disconnected',
       sessionId: undefined,
@@ -245,11 +234,9 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     rerender(pane({ onLiveSessionChange, onTerminalArchived }));
     expect(onTerminalArchived).toHaveBeenCalledExactlyOnceWith('sess-1');
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
-
     unmount();
     expect(onTerminalArchived).toHaveBeenCalledTimes(1);
   });
-
   it('clears the live session report when a connected pane unmounts', () => {
     const onLiveSessionChange = vi.fn();
     const { unmount } = render(pane({ onLiveSessionChange }));
@@ -258,12 +245,10 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       workspaceCwd: '/repo/alpha',
       isStandalone: false,
     });
-
     unmount();
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     expect(onLiveSessionChange).toHaveBeenCalledTimes(2);
   });
-
   it('reports standalone cards as standalone live sessions without a workspace path', () => {
     const standaloneCard: SessionCard = {
       ...card,
@@ -278,11 +263,9 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       isStandalone: true,
     });
   });
-
   it('pins the session-id and archive clause guards of the shared presence hook', () => {
     const onLiveSessionChange = vi.fn();
     const onTerminalArchived = vi.fn();
-
     mocks.innerConnection = {
       status: 'connected',
       sessionId: 'other-sess',
@@ -295,7 +278,6 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     expect(onLiveSessionChange).toHaveBeenCalledTimes(1);
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     otherSession.unmount();
-
     onLiveSessionChange.mockClear();
     onTerminalArchived.mockClear();
     mocks.innerConnection = {

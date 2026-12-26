@@ -437,6 +437,10 @@ import {
   type ReadWatchEvidence,
 } from './routes/autofix-pr-watches.js';
 import {
+  registerAutofixCiRoutes,
+  registerWorkspaceQualifiedAutofixCiRoutes,
+} from './routes/autofix-ci.js';
+import {
   registerAutofixPrFleetRoutes,
   type AutofixPrFleetAuditRouteHooks,
 } from './routes/autofix-pr-fleet.js';
@@ -3710,6 +3714,10 @@ export function createServeApp(
     workspaceRegistry,
     readWatchEvidence: deps.readWatchEvidence,
   });
+  registerWorkspaceQualifiedAutofixCiRoutes(app, {
+    workspaceRegistry,
+    mutate,
+  });
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
@@ -4749,6 +4757,12 @@ export function createServeApp(
   registerAutofixPrWatchesRoutes(app, {
     readWatchEvidence: deps.readWatchEvidence,
     boundWorkspace: primaryBoundWorkspace,
+    isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+    captureGenerationAssertion: capturePrimaryGenerationAssertion,
+  });
+  registerAutofixCiRoutes(app, {
+    boundWorkspace: primaryBoundWorkspace,
+    mutate,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });

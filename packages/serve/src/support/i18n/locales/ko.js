@@ -377,6 +377,7 @@ export default {
   'toolDisplayName.CronList': '예약 작업 목록',
   'toolDisplayName.CronDelete': '예약 작업 삭제',
   'toolDisplayName.AutofixPr': 'PR 자동 수정',
+  'toolDisplayName.AutofixCi': 'CI 자동 수정',
   'toolDisplayName.LoopWakeup': '루프 깨우기',
   'toolDisplayName.CreateSubSession': '하위 세션 생성',
   'toolDisplayName.ListSubSessions': '하위 세션 목록',

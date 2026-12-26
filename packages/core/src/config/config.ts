@@ -170,6 +170,7 @@ import {
   autofixPrWatchGateSession,
   forgetAutofixPrSession,
 } from '../tools/autofix-pr-grants.js';
+import { shouldAutoEnableAutofixCiTool } from '../tools/autofix-ci-tool-activation.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
@@ -2676,6 +2677,7 @@ export class Config {
     | Readonly<ResolvedExecutionSandboxPolicy>
     | undefined;
   private sessionId: string;
+  private autofixCiSessionActive = false;
   private sessionSourceType?: string;
   private sessionSourceId?: string;
   private sessionData?: ResumedSessionData;
@@ -6535,6 +6537,8 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
+      this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_CI);
+      this.autofixCiSessionActive = false;
       // Its scheduled watch tasks stay here: this rotation may be the
       // rollback of a failed switch. The caller drops them through
       // `dropSessionWatchTasks` once the switch commits, or on `/clear`.
@@ -11722,8 +11726,9 @@ export class Config {
    * Registers the `autofix_pr` tool on demand when the bundled `/autofix-pr`
    * skill activates, so ordinary sessions do not carry it in their tool list.
    */
-  async enableAutofixPrTool(): Promise<void> {
-    if (
+  private canEnableAutofixHelperTool(): boolean {
+    return !(
+      isDerivedConfig(this) ||
       this.sessionExecutionEngine === 'managed' ||
       this.getExecutionEnvironment() ||
       this.shellExecutionSandbox ||
@@ -11731,9 +11736,11 @@ export class Config {
       this.provisionalWorkspace ||
       this.isWorkspaceAgentSession() ||
       !isTopLevelSession()
-    ) {
-      return;
-    }
+    );
+  }
+
+  async enableAutofixPrTool(): Promise<void> {
+    if (!this.canEnableAutofixHelperTool()) return;
     const registry = this.getToolRegistry();
     if (!registry) return;
     if (await this.registerAutofixPrTool(registry)) {
@@ -11754,6 +11761,29 @@ export class Config {
       return;
     }
     await this.enableAutofixPrTool();
+  }
+
+  isAutofixCiSessionActive(): boolean {
+    return this.autofixCiSessionActive && this.canEnableAutofixHelperTool();
+  }
+
+  async enableAutofixCiTool(prompt?: string): Promise<void> {
+    if (prompt !== undefined && !shouldAutoEnableAutofixCiTool(prompt)) return;
+    if (!this.canEnableAutofixHelperTool()) return;
+    const registry = this.getToolRegistry();
+    if (!registry) return;
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
+      this.autofixCiSessionActive = true;
+      return;
+    }
+    await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
+      const { AutofixCiTool } = await import('../tools/autofix-ci.js');
+      return new AutofixCiTool(this);
+    });
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
+      this.autofixCiSessionActive = true;
+      await this.getLlmClient()?.setTools();
+    }
   }
 
   /**

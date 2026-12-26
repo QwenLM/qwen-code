@@ -19,6 +19,7 @@ import {
   type SessionIdentity,
 } from '../overview/overview-model';
 import type {
+  EventInboxCiGuardAlert,
   EventInboxFilter,
   EventInboxItem,
   EventInboxKind,
@@ -74,6 +75,9 @@ export interface LiveCompletedRecord {
 export interface EventInboxEngineState {
   cardsInitialized: boolean;
   issuesInitialized: boolean;
+  ciGuardInitialized: boolean;
+  ciGuardInitializedCwds?: readonly string[];
+  ciGuardScopeKey?: string;
   previousCards: Record<string, PreviousCardSnapshot>;
   runningSinceByEntity: Record<string, number>;
   liveCompletedByEntity: Record<string, LiveCompletedRecord>;
@@ -97,19 +101,21 @@ const KIND_RANK: Record<EventInboxKind, number> = {
   sub_session_failed: 2,
   turn_errored: 3,
   daemon_issue: 4,
-  pr_attention: 5,
-  sub_session_completed: 6,
-  turn_completed: 7,
-  pr_ready_to_merge: 8,
-  pr_merged_cleanup: 9,
-  background_running: 10,
-  session_idle_resident: 11,
+  main_ci_guard: 5,
+  pr_attention: 6,
+  sub_session_completed: 7,
+  turn_completed: 8,
+  pr_ready_to_merge: 9,
+  pr_merged_cleanup: 10,
+  background_running: 11,
+  session_idle_resident: 12,
 };
 
 export function createInitialEventInboxEngineState(): EventInboxEngineState {
   return {
     cardsInitialized: false,
     issuesInitialized: false,
+    ciGuardInitialized: false,
     previousCards: {},
     runningSinceByEntity: {},
     liveCompletedByEntity: {},
@@ -397,12 +403,21 @@ export function isEventAcked(
 export interface ReconcileEventInboxInput {
   cards: readonly SessionCard[];
   daemonIssues?: readonly DaemonStatusReportIssue[];
+  ciGuardAlerts?: readonly EventInboxCiGuardAlert[];
   ackMap: Readonly<EventInboxAckMap>;
   now: number;
   /** False while the initial session catalog fetch is still in flight. */
   cardsLoaded?: boolean;
   /** False while the initial daemon status summary has not arrived yet. */
   issuesLoaded?: boolean;
+  /** True once the branch CI guard status fetch has settled at least once. */
+  ciGuardLoaded?: boolean;
+  /** Identifies the daemon/capability scope so switching daemons drops stale alerts cleanly. */
+  ciGuardScopeKey?: string;
+  /** Currently watched workspace cwds; alerts for removed workspaces are dropped without auto-resolving. */
+  ciGuardTargetCwds?: readonly string[];
+  /** Workspaces whose status fetch actually succeeded in this scope (excludes failed initial polls). */
+  ciGuardLoadedCwds?: readonly string[];
 }
 
 export function reconcileEventInbox(
@@ -410,12 +425,31 @@ export function reconcileEventInbox(
   {
     cards,
     daemonIssues = [],
+    ciGuardAlerts,
     ackMap,
     now,
     cardsLoaded = true,
     issuesLoaded = true,
+    ciGuardLoaded,
+    ciGuardScopeKey,
+    ciGuardTargetCwds,
+    ciGuardLoadedCwds,
   }: ReconcileEventInboxInput,
 ): EventInboxEngineState {
+  const guardAlerts = ciGuardAlerts ?? [];
+  const guardLoaded = ciGuardLoaded ?? ciGuardAlerts !== undefined;
+  const guardScopeChanged =
+    ciGuardScopeKey !== undefined &&
+    prev.ciGuardScopeKey !== undefined &&
+    prev.ciGuardScopeKey !== ciGuardScopeKey;
+  const guardTargetSet =
+    ciGuardTargetCwds !== undefined ? new Set(ciGuardTargetCwds) : null;
+  const guardPrevInitialized = guardScopeChanged
+    ? false
+    : prev.ciGuardInitialized;
+  const guardPrevInitializedCwds = new Set<string>(
+    guardScopeChanged ? [] : (prev.ciGuardInitializedCwds ?? []),
+  );
   const nextPreviousCards: Record<string, PreviousCardSnapshot> = {};
   const nextRunningSince: Record<string, number> = {};
   const nextLiveCompleted: Record<string, LiveCompletedRecord> = {};
@@ -430,8 +464,10 @@ export function reconcileEventInbox(
     labelByWorkspaceSession.set(`${scope}\0${card.sessionId}`, card.label);
   }
 
-  const upsertEvent = (candidate: EventInboxItem) => {
-    const existing = prev.rawActiveById[candidate.id];
+  const upsertEvent = (candidate: EventInboxItem, ignorePrevious = false) => {
+    const existing = ignorePrevious
+      ? undefined
+      : prev.rawActiveById[candidate.id];
     if (existing) {
       const fingerprintChanged = existing.fingerprint !== candidate.fingerprint;
       nextRawActiveById[candidate.id] = {
@@ -719,15 +755,68 @@ export function reconcileEventInbox(
     });
   }
 
+  // 9. Branch CI guard alerts (main/default-branch CI failure or Draft fix PR).
+  if (!guardScopeChanged && !guardLoaded) {
+    for (const oldItem of Object.values(prev.rawActiveById)) {
+      if (
+        oldItem.kind === 'main_ci_guard' &&
+        (guardTargetSet === null ||
+          (oldItem.ciGuardAlert !== undefined &&
+            guardTargetSet.has(oldItem.ciGuardAlert.workspaceCwd)))
+      ) {
+        upsertEvent(oldItem);
+      }
+    }
+  } else {
+    for (const alert of guardAlerts) {
+      if (guardTargetSet !== null && !guardTargetSet.has(alert.workspaceCwd)) {
+        continue;
+      }
+      const entityKey = `ci-guard:${alert.workspaceCwd}:${alert.branch}`;
+      const id = makeEventInboxId(entityKey, 'main_ci_guard');
+      const prevExisting = guardScopeChanged
+        ? undefined
+        : prev.rawActiveById[id];
+      const cwdWasInitialized =
+        ciGuardTargetCwds !== undefined
+          ? guardPrevInitializedCwds.has(alert.workspaceCwd)
+          : guardPrevInitialized;
+      const edgeTriggered = cwdWasInitialized && !prevExisting;
+      upsertEvent(
+        {
+          id,
+          entityKey,
+          kind: 'main_ci_guard',
+          severity: alert.severity ?? 'p1',
+          inInbox: true,
+          ackable: true,
+          fingerprint: `ci-guard:${alert.branch}:${alert.sig12 ?? alert.reason}:${alert.prNumber ?? ''}`,
+          occurredAt: edgeTriggered ? now : (prevExisting?.occurredAt ?? now),
+          isLiveEdge: edgeTriggered,
+          occurrences: 1,
+          ciGuardAlert: alert,
+        },
+        guardScopeChanged,
+      );
+    }
+  }
+
   // Auto-resolve actionable inbox events whose condition no longer holds.
   // Ambient activity entries (`inInbox: false`, such as `background_running`)
   // are omitted so every completed turn does not flood Resolved with noise.
   const newlyResolved: ResolvedInboxItem[] = [];
   for (const [id, oldItem] of Object.entries(prev.rawActiveById)) {
     const domainInitialized =
-      oldItem.kind === 'daemon_issue'
-        ? prev.issuesInitialized
-        : prev.cardsInitialized;
+      oldItem.kind === 'main_ci_guard'
+        ? guardLoaded &&
+          (ciGuardTargetCwds !== undefined
+            ? oldItem.ciGuardAlert !== undefined &&
+              guardTargetSet!.has(oldItem.ciGuardAlert.workspaceCwd) &&
+              guardPrevInitializedCwds.has(oldItem.ciGuardAlert.workspaceCwd)
+            : guardPrevInitialized)
+        : oldItem.kind === 'daemon_issue'
+          ? prev.issuesInitialized
+          : prev.cardsInitialized;
     if (
       domainInitialized &&
       oldItem.inInbox &&
@@ -770,10 +859,35 @@ export function reconcileEventInbox(
     .filter((item) => !isEventAcked(item, ackMap))
     .sort(compareEventInboxItems);
 
+  const nextGuardInitializedCwds = new Set<string>(
+    guardTargetSet !== null
+      ? [...guardPrevInitializedCwds].filter((cwd) => guardTargetSet.has(cwd))
+      : guardPrevInitializedCwds,
+  );
+  if (guardLoaded) {
+    const confirmedCwds = ciGuardLoadedCwds ?? ciGuardTargetCwds ?? [];
+    for (const cwd of confirmedCwds) {
+      if (guardTargetSet === null || guardTargetSet.has(cwd)) {
+        nextGuardInitializedCwds.add(cwd);
+      }
+    }
+    for (const alert of guardAlerts) {
+      if (guardTargetSet === null || guardTargetSet.has(alert.workspaceCwd)) {
+        nextGuardInitializedCwds.add(alert.workspaceCwd);
+      }
+    }
+  }
+
   return {
     cardsInitialized: prev.cardsInitialized || cardsLoaded || cards.length > 0,
     issuesInitialized:
       prev.issuesInitialized || issuesLoaded || daemonIssues.length > 0,
+    ciGuardInitialized:
+      guardPrevInitialized ||
+      (guardLoaded &&
+        (ciGuardTargetCwds === undefined || ciGuardTargetCwds.length > 0)),
+    ciGuardInitializedCwds: [...nextGuardInitializedCwds],
+    ciGuardScopeKey: ciGuardScopeKey ?? prev.ciGuardScopeKey,
     previousCards: nextPreviousCards,
     runningSinceByEntity: nextRunningSince,
     liveCompletedByEntity: nextLiveCompleted,
@@ -837,7 +951,8 @@ export function matchesEventInboxFilter(
       return (
         item.kind === 'turn_errored' ||
         item.kind === 'sub_session_failed' ||
-        item.kind === 'daemon_issue'
+        item.kind === 'daemon_issue' ||
+        item.kind === 'main_ci_guard'
       );
     case 'completed':
       return (
@@ -847,11 +962,13 @@ export function matchesEventInboxFilter(
       return (
         item.kind === 'pr_attention' ||
         item.kind === 'pr_merged_cleanup' ||
-        item.kind === 'pr_ready_to_merge'
+        item.kind === 'pr_ready_to_merge' ||
+        item.kind === 'main_ci_guard'
       );
     case 'ops':
       return (
         item.kind === 'daemon_issue' ||
+        item.kind === 'main_ci_guard' ||
         item.kind === 'background_running' ||
         item.kind === 'session_idle_resident'
       );
@@ -866,6 +983,9 @@ export function matchesWorkspaceScope(
 ): boolean {
   if (workspaceFilter === '__all__') return true;
   if (item.daemonIssue) return true;
+  if (item.ciGuardAlert) {
+    return item.ciGuardAlert.workspaceCwd === workspaceFilter;
+  }
   if (workspaceFilter === '__standalone__') {
     return item.card?.sourceType === 'standalone';
   }
@@ -909,6 +1029,18 @@ export function matchesSearchQuery(
       item.daemonIssue.code,
       item.daemonIssue.message,
       item.daemonIssue.section ?? '',
+    );
+  }
+  if (item.ciGuardAlert) {
+    const alert = item.ciGuardAlert;
+    haystacks.push(
+      alert.repoLabel,
+      alert.branch,
+      alert.reason,
+      alert.sig12 ?? '',
+      alert.prNumber !== undefined ? `#${alert.prNumber}` : '',
+      alert.prUrl ?? '',
+      alert.runUrl ?? '',
     );
   }
   return haystacks.some((value) => value.toLowerCase().includes(trimmed));

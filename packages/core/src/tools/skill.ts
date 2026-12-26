@@ -41,6 +41,8 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  isBundledAutofixCi,
+  AutofixCiActivationError,
   isTextOnlySkill,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
@@ -111,6 +113,25 @@ const SKILL_RESTORE_BLOCK_REASONS = {
   inactive: 'its `paths:` activation has not fired',
   hidden: 'it is hidden from model invocation',
 } as const;
+
+const AUTOFIX_CI_INACTIVE_HINT =
+  'Skill "autofix-ci" is offered only while this session has activated ' +
+  '/autofix-ci. Start one with /autofix-ci.';
+
+const AUTOFIX_CI_CRON_DISABLED_HINT =
+  'Skill "autofix-ci" is unavailable while cron is disabled in this ' +
+  'session. Re-enable cron to use /autofix-ci.';
+
+const AUTOFIX_CI_SANDBOX_HINT =
+  'Skill "autofix-ci" is unavailable in a session with ' +
+  'tools.executionSandbox enabled. Run /autofix-ci in a session without it.';
+
+function autofixCiInactiveHint(config: Config): string {
+  if (config.getShellExecutionSandbox()) return AUTOFIX_CI_SANDBOX_HINT;
+  return config.isCronEnabled()
+    ? AUTOFIX_CI_INACTIVE_HINT
+    : AUTOFIX_CI_CRON_DISABLED_HINT;
+}
 
 /**
  * What the model is told when it names the bundled /autofix-pr skill while
@@ -433,6 +454,21 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         return null;
       }
       return autofixPrInactiveHint(this.config);
+    }
+    if (
+      isBundledAutofixCi(knownSkill) &&
+      this.config.isSkillEnabled(knownSkill!)
+    ) {
+      if (
+        skillModelInvocationBlock(
+          this.config,
+          this.skillManager,
+          knownSkill!,
+        ) === undefined
+      ) {
+        return null;
+      }
+      return autofixCiInactiveHint(this.config);
     }
 
     // Check file-based skills
@@ -833,7 +869,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       this.skillManager,
       skill,
     );
-    if (blocked) {
+    const canRehydrateAutofixCi =
+      blocked === 'inactive' &&
+      skill.level === 'bundled' &&
+      skill.name === 'autofix-ci';
+    if (blocked && !canRehydrateAutofixCi) {
       logSkillNotRestored(skill, SKILL_RESTORE_BLOCK_REASONS[blocked]);
       return;
     }
@@ -850,6 +890,13 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       if (error instanceof AutofixPrActivationError) {
         debugLogger.warn(
           `autofix_pr tool activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
+      if (error instanceof AutofixCiActivationError) {
+        debugLogger.warn(
+          `autofix_ci tool activation failed while restoring skill "${skill.name}" on resume:`,
           error,
         );
         return;
@@ -1359,6 +1406,11 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           this.isSkillLoaded(this.skillName)
         ) {
           activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
+        } else if (
+          error instanceof AutofixCiActivationError &&
+          this.isSkillLoaded(this.skillName)
+        ) {
+          activationWarning = ` Warning: autofix_ci tool activation failed (${error.message}); autofix_ci tool may be unavailable.`;
         } else {
           throw error;
         }
