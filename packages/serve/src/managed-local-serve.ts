@@ -19,7 +19,10 @@ import {
   writeStderrLine,
   writeStdoutLine,
 } from './support/utils/stdioHelpers.js';
-import { parseAllowOriginPatterns } from './auth.js';
+import {
+  createPrimaryRuntimeCredentialGate,
+  parseAllowOriginPatterns,
+} from './auth.js';
 import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
@@ -55,10 +58,13 @@ import { consumeExecveProcessStartedAt } from './daemon-identity.js';
 import {
   assertWorkerGatewaySpawnPortsAvailable,
   buildManagedLocalWorkerGatewayJavaEnv,
+  isManagedWorkerGatewayEntry,
   resolveManagedLocalWorkerGatewayConfig,
   startManagedLocalWorkerGateway,
   type ManagedLocalWorkerGatewayHandle,
 } from './managed-local-worker-gateway.js';
+import { ManagedLocalPersonalWorker } from './managed-local-personal-worker.js';
+import { isManagedLocalWorkerManagementUrl } from './managed-local-worker-management.js';
 import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
@@ -90,13 +96,20 @@ import {
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
 } from './run-qwen-serve.js';
-import { validateDistinctNonNestedWorkspaces } from './serve-option-validation.js';
+import {
+  createRestartWorkspaceValidator,
+  validateDistinctNonNestedWorkspaces,
+} from './serve-option-validation.js';
 import { loadServingTlsFiles } from './serving-tls-options.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import {
   loadManagedLocalModels,
   type ManagedLocalModel,
 } from './managed-local-models.js';
+import {
+  MANAGED_LOCAL_TELEMETRY_DIR_ENV,
+  resolveManagedLocalTelemetryDir,
+} from './managed-local-telemetry.js';
 import {
   ensureManagedLocalAssetManifestPaths,
   readManagedLocalAssetManifestActivity,
@@ -277,6 +290,7 @@ export function managedLocalJavaEnvironment(
       'qwen.managed-agent.harness.approval-mode': resolvedApprovalMode,
       'qwen.managed-agent.runtime-broker.session-worktrees-enabled':
         process.platform !== 'win32',
+      'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
       ...(hasExplicitComponentTimingsEnv
@@ -612,8 +626,18 @@ export async function runManagedLocalServe(
   let pendingWorkerGatewayStartup: Promise<unknown> | undefined;
   let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let managedChannels: ManagedLocalChannelSupervisorHandle | undefined;
+  let personalWorker: ManagedLocalPersonalWorker | undefined;
   let workerGateway: ManagedLocalWorkerGatewayHandle | undefined;
-  let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
+  let frontDoor:
+    | Pick<
+        RunHandle,
+        | 'url'
+        | 'server'
+        | 'close'
+        | 'getStartupWorkspaces'
+        | 'getConversationsRootPath'
+      >
+    | undefined;
   let ready = false;
   let failure: Error | undefined;
   let harnessStartupFailure: Error | undefined;
@@ -679,6 +703,7 @@ export async function runManagedLocalServe(
       // adapter cleanly deregisters its channel row on SIGTERM.
       await cleanup(async () => pendingChannelStartup);
       await cleanup(async () => managedChannels?.stopAll());
+      await cleanup(async () => personalWorker?.close());
       await cleanup(async () => pendingWorkerGatewayStartup);
       await cleanup(async () => workerGateway?.stop());
       // Wait for any in-flight extraction, cache-fallback cleanup, startup
@@ -924,6 +949,8 @@ export async function runManagedLocalServe(
       QWEN_MANAGED_RUNTIME_BROKER_URL: internalUrl,
       QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
       QWEN_RUNTIME_DIR: harnessDir,
+      [MANAGED_LOCAL_TELEMETRY_DIR_ENV]:
+        resolveManagedLocalTelemetryDir(directory),
       [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: managedLocalEnvExclusions,
     };
     const startHarness = (isRestart: boolean): ChildProcess => {
@@ -1021,10 +1048,30 @@ export async function runManagedLocalServe(
       'logs',
       'worker-gateway.log',
     );
+    const managedSpawn =
+      workerGatewayConfig.mode === 'spawn' &&
+      workerGatewayConfig.managementToken &&
+      isManagedWorkerGatewayEntry(workerGatewayConfig)
+        ? {
+            ...workerGatewayConfig,
+            args: [path.resolve(workerGatewayConfig.args[0])],
+            javaApiUrl: internalUrl,
+            javaOperatorToken: state.brokerToken,
+          }
+        : undefined;
     const workerGatewayStartupPromise = startManagedLocalWorkerGateway(
-      workerGatewayConfig,
+      managedSpawn ?? workerGatewayConfig,
       {
-        baseEnv: harnessBaseEnv,
+        baseEnv: managedSpawn
+          ? {
+              SystemRoot: (() => {
+                const key = Object.keys(launcherBaseEnv).find(
+                  (candidate) => candidate.toLowerCase() === 'systemroot',
+                );
+                return key ? launcherBaseEnv[key] : undefined;
+              })(),
+            }
+          : harnessBaseEnv,
         signal: shutdownAbort.signal,
         onOutput: (_stream, chunk) => {
           try {
@@ -1375,10 +1422,7 @@ export async function runManagedLocalServe(
       if (workerGateway.config.providerToken) {
         workerGatewaySecrets.push(workerGateway.config.providerToken);
       }
-      if (
-        workerGateway.config.mode === 'spawn' &&
-        workerGateway.config.managementToken
-      ) {
+      if (workerGateway.config.managementToken) {
         workerGatewaySecrets.push(workerGateway.config.managementToken);
       }
     }
@@ -1395,7 +1439,51 @@ export async function runManagedLocalServe(
         ...workerGatewaySecrets,
       ]),
     ];
+    personalWorker = new ManagedLocalPersonalWorker(
+      directory,
+      runtime.cliEntry,
+      launcherBaseEnv,
+    );
+    const management =
+      workerGatewayConfig.mode === 'external'
+        ? workerGatewayConfig
+        : managedSpawn;
+    const managementSupported = Boolean(
+      management?.managementToken &&
+        management.publicUrl &&
+        isManagedLocalWorkerManagementUrl(management.publicUrl) &&
+        state.brokerToken,
+    );
+    const managementTokenRequested =
+      workerGatewayConfig.mode !== 'disabled' &&
+      Boolean(workerGatewayConfig.managementTokenExplicit);
+    if (managementTokenRequested && !managementSupported) {
+      writeStderrLine(
+        'qwen serve --managed: same-origin Worker management is disabled because the configured Gateway is unsupported for same-origin management.',
+      );
+    }
     const managedLocalWeb = {
+      ...(managementSupported
+        ? {
+            workerManagement: {
+              publicUrl: management!.publicUrl,
+              managementToken: management!.managementToken,
+              tenantId,
+              actorId,
+              authorized: createPrimaryRuntimeCredentialGate(frontDoorToken),
+              java: {
+                url: javaUrl,
+                internalUrl,
+                signingKey: state.signingKey,
+                operatorToken: state.brokerToken,
+              },
+            },
+          }
+        : {}),
+      personalWorker: {
+        controller: personalWorker,
+        authorized: createPrimaryRuntimeCredentialGate(frontDoorToken),
+      },
       javaUrl,
       signingKey: state.signingKey,
       tenantId,
@@ -1468,6 +1556,28 @@ export async function runManagedLocalServe(
         managedLocalDbPassword: options.databasePassword,
         processStartedAt,
         getPort: () => resolvedFrontDoorPort,
+        ...(!options.managedOnly
+          ? {
+              getStartupWorkspaces: () => {
+                const live = frontDoor?.getStartupWorkspaces?.();
+                if (live && live.length > 0) return live;
+                return Array.isArray(validated.workspace)
+                  ? validated.workspace
+                  : [validated.workspace];
+              },
+              validateWorkspace: (raw) => {
+                const conversationsRootPath =
+                  frontDoor?.getConversationsRootPath?.();
+                return conversationsRootPath === undefined
+                  ? validateAndCanonicalizeWorkspaceInput(raw)
+                  : createRestartWorkspaceValidator(
+                      validateAndCanonicalizeWorkspaceInput,
+                      conversationsRootPath,
+                    )(raw);
+              },
+              logWarning: writeStderrLine,
+            }
+          : {}),
         close: async () => {
           if (closing) {
             throw new Error('Managed server is already shutting down');
@@ -1574,6 +1684,11 @@ export async function runManagedLocalServe(
       await frontDoor.close();
       throw failure ?? new Error('Managed startup interrupted.');
     }
+    void personalWorker.resume().catch(() => {
+      writeStderrLine(
+        'qwen serve --managed: could not resume personal worker.',
+      );
+    });
     if (javaLaunch.needsCdsTraining) {
       cdsTraining = startManagedLocalCdsTraining({
         dataDirectory: directory,
