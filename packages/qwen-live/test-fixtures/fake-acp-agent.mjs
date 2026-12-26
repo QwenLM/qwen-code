@@ -15,6 +15,8 @@
 //   echo              chunked reply then end_turn; prompts containing
 //                     "permission:" raise session/request_permission first
 //   crash-after-init  process.exit(42) inside initialize
+//   reject-init       throw an internal protocol error from initialize (process stays up)
+//   slow-init         sleep 200ms inside initialize before succeeding
 
 import process from 'node:process';
 import { setTimeout } from 'node:timers/promises';
@@ -42,6 +44,14 @@ new AgentSideConnection(
     async initialize() {
       if (mode === 'crash-after-init') {
         process.exit(42);
+      }
+      if (mode === 'reject-init') {
+        throw RequestError.internalError({
+          reason: 'synthetic handshake rejection',
+        });
+      }
+      if (mode === 'slow-init') {
+        await setTimeout(200);
       }
       return {
         protocolVersion: PROTOCOL_VERSION,
