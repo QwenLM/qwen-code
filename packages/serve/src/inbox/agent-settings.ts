@@ -76,16 +76,15 @@ export function createInboxAgentSettingsService(
         writing ? undefined : revision,
       );
     }
-    for (const id of [
-      settings.modelServiceId,
-      settings.executionModelServiceId,
-    ]) {
-      if (id !== undefined && !modelServiceIds.includes(id)) {
-        throw new InboxAgentSettingsError(
-          writing ? 400 : 503,
-          'Model service unavailable',
-          writing ? undefined : revision,
-        );
+    if (writing) {
+      const models = new Set(modelServiceIds);
+      for (const id of [
+        settings.modelServiceId,
+        settings.executionModelServiceId,
+      ]) {
+        if (id !== undefined && !models.has(id)) {
+          throw new InboxAgentSettingsError(400, 'Model service unavailable');
+        }
       }
     }
     return {
@@ -99,7 +98,28 @@ export function createInboxAgentSettingsService(
       const settings = bootSettings ?? readUserInboxAgentSettings();
       observe(settings);
       const scope = scopeFor(settings, false);
-      return { revision, settings, ...scope };
+      const available = new Set(scope.modelServiceIds);
+      if (
+        [settings.modelServiceId, settings.executionModelServiceId].every(
+          (id) => id === undefined || available.has(id),
+        )
+      ) {
+        return { revision, settings, ...scope };
+      }
+      const next = { ...settings };
+      if (
+        next.modelServiceId !== undefined &&
+        !available.has(next.modelServiceId)
+      ) {
+        delete next.modelServiceId;
+      }
+      if (
+        next.executionModelServiceId !== undefined &&
+        !available.has(next.executionModelServiceId)
+      ) {
+        delete next.executionModelServiceId;
+      }
+      return { revision, settings: next, ...scope };
     },
     update(input: unknown): SettingsView {
       bootSettings = undefined;
