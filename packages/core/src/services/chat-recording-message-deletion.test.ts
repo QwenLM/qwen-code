@@ -727,6 +727,7 @@ it('keeps the existing summary boundary through actual fast compression', async 
   Object.assign(config, {
     isInteractive: () => false,
     getExperimentalZedIntegration: () => false,
+    getChatCompression: () => undefined,
     getClearContextOnIdle: () => ({
       toolResultsThresholdMinutes: 30,
       toolResultsNumToKeep: 1,
