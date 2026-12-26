@@ -63,6 +63,7 @@
    - 判定源 worktree 与目标 workspace 的仓库关系：
      - `shared_common_dir`：两者 `git rev-parse --git-common-dir` 的 realpath 相同。
      - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。归一化键包含协议、用户、主机、有效端口（缺省时取协议默认端口）与路径，因此不同协议、用户或端口的远端保持为不同仓库。
+     - 本地远端使用相对路径时，始终以 Git 工作树根目录为起点，即使工作区是其子目录。保留 POSIX 文件名中的反斜杠。
      - 若源分支名以短横线开头，拒绝独立克隆间的迁移并返回 `worktree_conflict`，防止 Git 将分支名解析为命令选项。
      - `different_repo`：目标不是 Git 仓库或属于不同仓库。
    - **同仓库（`shared_common_dir`）**：
@@ -88,7 +89,7 @@
    - 转移分支或清理源目录前，检查 `git worktree list --porcelain -z` 中的源记录。若源工作树已锁定，保留原目录和分支并返回 `preservedWorktreePath`。清理或回滚时若 Git 拒绝删除工作树，则保留该目录。
    - **清理保护**：移除已迁移源 worktree 前复核已捕获的快照、不可携带状态检查与嵌套 worktree/会话标记检查；若复制后出现任何改动，或源 worktree 内含其他已注册 workspace 或嵌套 worktree，则保留源目录、移除其 session marker、回报 `preservedWorktreePath`，且共享分支留在保留源时目标保持 detached。删除分支始终以实际迁入目标的 `plan.headCommit` 作为 CAS 旧值（`update-ref -d refs/heads/<branch> <plan.headCommit>`），绝不用更晚的快照或分支当前位置。
    - **后代会话**：组内没有自身 sidecar、且转录首条记录 cwd 位于被迁移源 worktree 内的会话，会跟随父 worktree 重定位到目标 worktree 下对应路径，而不是落在目标 workspace 根目录。
-   - 若发布失败且回滚后仍有目标会话记录，保留已创建的目标工作树和这些记录对应的新 sidecar。成功撤回全部目标记录后，按逆序回滚已创建的目标工作树。仅当对应工作树已删除且分支仍指向迁移时的提交，才删除本次新建的目标分支。
+   - 部分回滚后，保留目标会话记录仍引用的工作树和对应的新 sidecar。后代会话的工作目录位于 `..cache` 这类子目录时，仍需保留祖先工作树。按逆序清理不再被引用的目标工作树。仅当对应工作树已删除且分支仍指向迁移时的提交，才删除本次新建的目标分支。
    - **聚合响应**：组搬迁保留 `movedSessionIds`，并在任意会话存在 worktree 处置时补充请求根会话的 `worktree` / `worktreeOutcome` 及首个 `preservedWorktreePath`（优先根会话）。
 
 ### 4. Web Shell 体验增强（`packages/web-shell`）

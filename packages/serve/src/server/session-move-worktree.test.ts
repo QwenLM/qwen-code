@@ -11,6 +11,7 @@ import fs, {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -147,6 +148,44 @@ describe('session-move-worktree', () => {
       classifyRepoRelationship(localSource, localShallow),
     ).resolves.toBe('separate_clone');
   });
+
+  it('resolves relative origins from the checkout root for shallow clones', async () => {
+    const origin = path.join(root, 'origin.git');
+    const source = path.join(root, 'source');
+    const dest = path.join(root, 'dest');
+    const workspace = path.join(dest, 'pkg');
+    const other = path.join(dest, 'origin.git');
+    initRepo(origin, 'original');
+    git(origin, ['commit', '--allow-empty', '-m', 'second']);
+    git(root, ['clone', origin, source]);
+    git(root, ['clone', '--no-local', '--depth=1', origin, dest]);
+    git(dest, ['remote', 'set-url', 'origin', '../origin.git']);
+    mkdirSync(workspace);
+    initRepo(other, 'unrelated');
+    git(other, ['remote', 'add', 'origin', other]);
+    await expect(classifyRepoRelationship(other, workspace)).resolves.toBe(
+      'different_repo',
+    );
+    await expect(classifyRepoRelationship(source, workspace)).resolves.toBe(
+      'separate_clone',
+    );
+    const relocated = path.join(dest, 'mirror.git');
+    renameSync(origin, relocated);
+    git(source, ['remote', 'set-url', 'origin', relocated]);
+    git(dest, ['remote', 'set-url', 'origin', 'mirror.git']);
+    await expect(classifyRepoRelationship(source, workspace)).resolves.toBe(
+      'separate_clone',
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps literal backslashes in POSIX origins',
+    () => {
+      const origin = normalizeGitRemoteUrl('/tmp/team\\repo.git');
+      expect(origin).toBe(normalizeGitRemoteUrl('file:///tmp/team%5Crepo.git'));
+      expect(origin).not.toBe(normalizeGitRemoteUrl('/tmp/team/repo.git'));
+    },
+  );
 
   it('migrates branch, exclusive commits, dirty edits, and untracked files across linked workspaces sharing .git', async () => {
     const repoMain = path.join(root, 'qwen-code');
@@ -722,17 +761,13 @@ describe('session-move-worktree', () => {
     );
     const wt = created.worktree!;
     await createWorktreeSessionMarkerExclusive(wt.path, SESSION_ID);
-    mkdirSync(path.join(wt.path, 'pkg'), { recursive: true });
-    writeFileSync(path.join(wt.path, 'pkg', 'child.txt'), 'child\n');
+    const childCwd = path.join(wt.path, '..cache');
+    mkdirSync(childCwd);
+    writeFileSync(path.join(childCwd, 'child.txt'), 'child\n');
     const source = new SessionService(repoA, { runtimeBaseDir });
     const target = new SessionService(sibling, { runtimeBaseDir });
     writeSessionTranscript(source, SESSION_ID, wt.path);
-    writeSessionTranscript(
-      source,
-      secondId,
-      path.join(wt.path, 'pkg'),
-      SESSION_ID,
-    );
+    writeSessionTranscript(source, secondId, childCwd, SESSION_ID);
     await writeWorktreeSession(source.getWorktreeSessionPath(SESSION_ID), {
       slug: 'ancestor-a',
       worktreePath: wt.path,
@@ -780,9 +815,11 @@ describe('session-move-worktree', () => {
         readFileSync(targetB, 'utf8').split('\n')[0]!,
       ) as { cwd: string };
       expect(first.cwd).toContain(
-        path.join('.qwen', 'worktrees', 'ancestor-a', 'pkg'),
+        path.join('.qwen', 'worktrees', 'ancestor-a', '..cache'),
       );
-      expect(existsSync(first.cwd)).toBe(true);
+      expect(readFileSync(path.join(first.cwd, 'child.txt'), 'utf8')).toBe(
+        'child\n',
+      );
     } finally {
       unlinkSpy.mockRestore();
     }

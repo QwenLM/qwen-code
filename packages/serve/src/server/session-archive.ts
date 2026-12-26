@@ -6,6 +6,7 @@
 
 import { readdir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { withWorktreeSnapshotAnchorOp } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
@@ -1878,10 +1879,7 @@ export async function moveDaemonSession(params: {
           const targetWorktreePath = entry.staged.targetWorktreePath;
           if (!targetWorktreePath) continue;
           const relative = path.relative(path.resolve(targetWorktreePath), cwd);
-          if (
-            relative === '' ||
-            (!relative.startsWith('..') && !path.isAbsolute(relative))
-          ) {
+          if (isContainedRelative(relative)) {
             keep.add(entry.persistedSessionId);
             keep.add(entry.sessionId);
           }

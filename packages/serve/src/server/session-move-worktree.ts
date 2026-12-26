@@ -460,13 +460,17 @@ const DEFAULT_GIT_PROTOCOL_PORTS: Record<string, string> = {
 };
 
 function isLocalPathLike(value: string): boolean {
-  return /^([A-Za-z]:[\\/]|[./\\]|\/)/.test(value);
+  // A relative remote can be just "mirror.git". Leave tilde expansion
+  // to Git and distinguish scp-style host:path from local paths.
+  if (!value || value.startsWith('~')) return false;
+  return !value.includes(':') || /^([A-Za-z]:[\\/]|[./\\])/.test(value);
 }
 
 function normalizeLocalPathKey(rawLocal: string): string | null {
-  let localPath = rawLocal.replace(/\\/g, '/');
+  // Backslashes are literal filename characters on POSIX.
+  let localPath = path.sep === '\\' ? rawLocal.replace(/\\/g, '/') : rawLocal;
   let host = '';
-  if (localPath.startsWith('//')) {
+  if (path.sep === '\\' && localPath.startsWith('//')) {
     const rest = localPath.slice(2);
     const slash = rest.indexOf('/');
     host = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase();
@@ -538,14 +542,19 @@ async function getNormalizedOriginUrl(dir: string): Promise<string | null> {
     const raw = (
       await runGitText(dir, ['remote', 'get-url', 'origin'])
     ).replace(/\r?\n$/, '');
-    const trimmed = raw.trim();
     if (
-      isLocalPathLike(trimmed) &&
-      !trimmed.includes('://') &&
-      !trimmed.startsWith('/') &&
-      !/^[A-Za-z]:[\\/]/.test(trimmed)
+      isLocalPathLike(raw) &&
+      !raw.includes('://') &&
+      !path.isAbsolute(raw) &&
+      !/^[A-Za-z]:[\\/]/.test(raw)
     ) {
-      return normalizeGitRemoteUrl(path.resolve(dir, trimmed));
+      // Git resolves relative remotes from the checkout root, even when
+      // the registered workspace is a subdirectory of that checkout.
+      const root = (
+        await runGitText(dir, ['rev-parse', '--show-toplevel'])
+      ).replace(/\n$/, '');
+      if (!path.isAbsolute(root)) return null;
+      return normalizeGitRemoteUrl(path.resolve(root, raw));
     }
     return normalizeGitRemoteUrl(raw);
   } catch {
