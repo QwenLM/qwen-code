@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import { AgentTerminateMode } from './runtime/agent-types.js';
-import { toModelVisibleSubagentResult } from './subagent-result.js';
+import {
+  terminatedAgentNotice,
+  toModelVisibleSubagentResult,
+} from './subagent-result.js';
 
 describe('toModelVisibleSubagentResult', () => {
   it.each([
@@ -57,6 +60,20 @@ describe('toModelVisibleSubagentResult', () => {
 
     expect(toModelVisibleSubagentResult(raw, AgentTerminateMode.ERROR)).toBe(
       raw,
+    );
+  });
+});
+
+describe('terminatedAgentNotice', () => {
+  it('names the stop, then the answer the agent gave before it', () => {
+    expect(terminatedAgentNotice(AgentTerminateMode.TIMEOUT, 'Done.')).toBe(
+      'Agent terminated with mode: TIMEOUT\n\nDone.',
+    );
+  });
+
+  it('names the stop alone when the agent answered nothing', () => {
+    expect(terminatedAgentNotice(AgentTerminateMode.TIMEOUT, '')).toBe(
+      'Agent terminated with mode: TIMEOUT',
     );
   });
 });

@@ -152,3 +152,12 @@ export function toModelVisibleSubagentResult(
 
   return stripVisibleTags(stripAnalysisOutsideSummary(text).trim()).trim();
 }
+
+/** The failure text of a stopped agent: the stop first, then what it answered before it. */
+export function terminatedAgentNotice(
+  terminateMode: AgentTerminateMode,
+  text: string,
+): string {
+  const notice = `Agent terminated with mode: ${terminateMode}`;
+  return text ? `${notice}\n\n${text}` : notice;
+}

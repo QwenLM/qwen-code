@@ -144,7 +144,10 @@ import {
   formatStopHookBlockingCapWarning,
 } from '../../hooks/stopHookCap.js';
 import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
-import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
+import {
+  terminatedAgentNotice,
+  toModelVisibleSubagentResult,
+} from '../../agents/subagent-result.js';
 import {
   ApprovalMode,
   deriveConfig,
@@ -4512,11 +4515,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                   ? await cleanupAfterExecution()
                   : '';
               // The usage notice is a suffix, not part of the model-visible
-              // text: baking it into finalText would make the `finalText ||
-              // <reason>` fallbacks below see a non-empty string and publish
-              // the notice in place of the real failure reason for any
-              // non-GOAL external run that produced no text. The foreground
-              // path already appends it after its fallbacks; mirror that.
+              // text: baking it into finalText would make the stopped-agent
+              // notice below carry it as the run's answer for any non-GOAL
+              // external run that produced no text. The foreground path
+              // already appends it after its fallbacks; mirror that.
               const externalSuffix =
                 subagentConfig.executor !== undefined
                   ? EXTERNAL_USAGE_NOTICE +
@@ -4606,8 +4608,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
                 );
               } else {
                 const failureText =
-                  (finalText ||
-                    `Agent terminated with mode: ${terminateMode}`) +
+                  terminatedAgentNotice(terminateMode, finalText) +
                   wtSuffix +
                   externalSuffix;
                 registry.fail(hookOpts.agentId, failureText, completionStats);
