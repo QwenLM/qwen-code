@@ -8,6 +8,7 @@ import type { ColumnAlign } from './TableRenderer.js';
 import {
   CODE_FENCE_RE,
   isClosingCodeFence,
+  hasUnclosedBacktickRun,
   splitMarkdownTableRow,
   TABLE_ROW_RE,
   TABLE_SEPARATOR_RE,
@@ -123,9 +124,13 @@ export function* parseInkMarkdownBlocks(
           isPending &&
           index === lines.length - 1 &&
           /^\s*\|/.test(line) &&
-          (!cells || cells.length < table.headers.length)
+          (!cells ||
+            cells.length < table.headers.length ||
+            (row && hasUnclosedBacktickRun(row[1])))
         ) {
-          // Hold an incomplete frontier row until it has all its columns.
+          // Hold an incomplete frontier row until it has all its columns. An
+          // unclosed backtick may still turn pipes counted as column breaks
+          // into code.
           continue;
         }
         if (cells) {
