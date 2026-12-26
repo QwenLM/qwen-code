@@ -652,9 +652,14 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
     ).toEqual(workspace);
     expect(() =>
       buildManagedLocalServeOptionsFromArgv(
-        managedOnlyBaseArgv({ workspace: [' '] }),
+        managedOnlyBaseArgv({ workspace: [''] }),
       ),
     ).toThrow(/--workspace must not be empty/u);
+    expect(() =>
+      buildManagedLocalServeOptionsFromArgv(
+        managedOnlyBaseArgv({ workspace: [' '] }),
+      ),
+    ).toThrow(/--workspace must not have leading or trailing whitespace/u);
     for (const badArgv of [
       managedOnlyBaseArgv({ 'max-sessions': 16 }),
       managedOnlyBaseArgv({ 'max-connections': 128 }),

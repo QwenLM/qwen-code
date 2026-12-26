@@ -136,6 +136,7 @@ qwen serve --managed \
 qwen serve --managed --managed-only --open
 ```
 
+- **路径中的空白**：`--workspace` 拒绝首尾含空白的路径，避免误选其他目录。路径中间可以有空格，例如 `--workspace "/projects/my repo"`。
 - **适用场景**：适合希望获得单轨纯 Managed WebShell、降低内存占用，且不需要启动旧
   `WorkspaceRegistry`、旧 ACP bridge 或扫描 `~/.qwen/projects` JSONL 历史的用户。
 - **与双轨 `--managed` 的差异**：
