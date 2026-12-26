@@ -27,6 +27,7 @@ import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtecto
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -756,6 +757,56 @@ class ManagedGitHubPrServiceTest {
         assertThat(resolved.source()).isEqualTo(Source.CHANNEL);
         assertThat(resolved.token()).isEqualTo("ghp_mixed_tok");
         assertThat(resolved.host()).isEqualTo("ghe.example.com");
+    }
+
+    @Test
+    void channelRegistrationRollsBackInstanceRowWhenCredentialWriteFails() {
+        SecretProtector failingProtector = mock(SecretProtector.class);
+        when(failingProtector.protect(any(), any())).thenThrow(new RuntimeException("kms down"));
+        var failingCredStore = new JdbcWorkspaceGitHubCredentialStore(
+                jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), json, failingProtector);
+        var channelStore = new JdbcChannelInstanceStore(jdbc);
+        properties.getChannels().setEnabled(true);
+        var channelService = new ManagedChannelService(
+                channelStore,
+                new JdbcChannelRouteRepository(jdbc),
+                new JdbcChannelDeliveryRepository(jdbc),
+                new JdbcChannelSegmentRepository(jdbc),
+                sessions,
+                workspaces,
+                mock(HarnessConnector.class),
+                json,
+                properties);
+        channelService.configureGitHubCredentials(failingCredStore);
+        var policy = new ChannelPolicy("github", "allowlist", List.of("octocat"), "followup");
+
+        assertThatThrownBy(() -> channelService.register(TENANT, "ch-rollback", new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_fail_tok", "github.com"))))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("kms down");
+        assertThat(channelStore.findInstance(TENANT, "ch-rollback")).isEmpty();
+    }
+
+    @Test
+    void bindSessionPrByUrlAndNumberCanonicalizesAndRejectsNumberMismatch() {
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, null, 42, "https://github.com/org/repo/pull/42/files",
+                "OPEN", "feat/42", "main", false, "author"));
+        assertThat(bound.prs()).hasSize(1);
+        assertThat(bound.prs().getFirst().url()).isEqualTo("https://github.com/org/repo/pull/42");
+        assertThat(bound.prs().getFirst().state()).isEqualTo("open");
+
+        assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, null, 43, "https://github.com/org/repo/pull/42",
+                "open", null, null, null, null)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_pr_reference");
+                });
+        assertThat(prStore.findSessionPrs(TENANT, SESSION)).hasSize(1);
     }
 
     private void insertChannel(String channelId, String platform, String state, long accountGeneration) {

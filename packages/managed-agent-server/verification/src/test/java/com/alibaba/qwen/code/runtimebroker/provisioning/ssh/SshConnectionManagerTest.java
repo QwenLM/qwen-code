@@ -745,6 +745,40 @@ class SshConnectionManagerTest {
         }
     }
 
+    @Test
+    void githubBootstrapRequiresCapabilityAndAllowsResponsesAbove64KiB() {
+        AtomicBoolean supported = new AtomicBoolean();
+        AtomicInteger dispatches = new AtomicInteger();
+        String largeTitle = "t".repeat(70_000);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            if (command.getLast().endsWith(" --help")) {
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities",
+                        Map.of("workspaceFiles", 1, "workspaceGitHub", supported.get() ? 1 : 0))));
+            }
+            dispatches.incrementAndGet();
+            assertEquals(Duration.ofSeconds(30), timeout);
+            return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
+                    "protocolVersion", 1,
+                    "ok", true,
+                    "result", Map.of("github", Map.of("kind", "ok", "title", largeTitle)))));
+        })) {
+            var request = Map.<String, Object>of(
+                    "operation", "probe",
+                    "github", Map.of("protocolVersion", 1, "operation", "list"));
+            supported.set(false);
+            assertEquals("workspace_files_unsupported",
+                    assertThrows(RuntimeBrokerException.class, () -> manager.bootstrap(NODE, request)).getCode());
+            assertEquals(0, dispatches.get());
+            supported.set(true);
+            var response = manager.bootstrap(NODE, request);
+            assertEquals(1, dispatches.get());
+            assertEquals(largeTitle, ((Map<?, ?>) response.get("github")).get("title"));
+        }
+    }
+
     private static HostCommandRunner.Result success() {
         return new HostCommandRunner.Result(0, new byte[0]);
     }

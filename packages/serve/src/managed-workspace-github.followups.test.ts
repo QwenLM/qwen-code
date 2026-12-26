@@ -222,4 +222,47 @@ describe('managed-workspace-github follow-up fixes', () => {
       message: expect.stringMatching(/files or github, not both/i),
     });
   });
+
+  it('rejects mismatched identity.root and propagates managed_github_invalid_auth in executeSshBootstrap', async () => {
+    await expect(
+      executeSshBootstrap({
+        protocolVersion: 1,
+        nodeId: 'test-node',
+        stateDirectory: stateDir,
+        operation: 'probe',
+        root: rootDir,
+        allowedRoots: [path.dirname(rootDir)],
+        cwdRelative: '.',
+        identity: { root: path.join(rootDir, 'other'), hostId: 'h1' },
+        marker: {
+          markerId: 'm1',
+          token: 't1',
+          path: '.qwen-marker',
+        },
+        github: {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'ghp_tok' },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'ssh_runtime_identity_conflict' });
+
+    await expect(
+      executeSshBootstrap({
+        protocolVersion: 1,
+        nodeId: 'test-node',
+        stateDirectory: stateDir,
+        operation: 'probe',
+        root: rootDir,
+        allowedRoots: [path.dirname(rootDir)],
+        cwdRelative: '.',
+        localRootIdentity: rootIdentity,
+        github: {
+          protocolVersion: 1,
+          operation: 'list',
+          auth: { mode: 'token', token: 'bad\ntoken' },
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'managed_github_invalid_auth' });
+  });
 });
