@@ -1017,3 +1017,61 @@ it('shares the review hold between canAutoCancel and resolveByEventRefs and trac
   expect(settled.map((c) => c.id)).toEqual(['case-review-hold']);
   expect(store.openEventIds().size).toBe(0);
 });
+
+it('applies workspaceId, correlationKey and visibility before recent ordering and pagination', () => {
+  const hiddenSet = new Set<string>();
+  const listStore = createInboxCaseStore({
+    file,
+    visible: (ws) => !hiddenSet.has(ws),
+    settingsRevision: () => 1,
+    canRedirect: () => true,
+  });
+  let now = 1000;
+  const add = (workspaceId: string, pr: number) =>
+    listStore.ingest(
+      {
+        workspaceId,
+        source: { repository: 'github.com/o/r', pr },
+        event: { id: `ev-${workspaceId}-${pr}`, version: `${++now}` },
+        title: `PR ${pr}`,
+        summary: `PR ${pr}`,
+      },
+      false,
+    ).case;
+
+  const a1 = add('ws-a', 7);
+  const a2 = add('ws-a', 9);
+  const b1 = add('ws-b', 7);
+  const hidden = add('hidden-ws', 11);
+  hiddenSet.add('hidden-ws');
+
+  const narrowed = listStore.list({
+    workspaceId: 'ws-a',
+    correlationKey: a1.correlationKey,
+    order: 'recent',
+    limit: 1,
+  });
+  expect(narrowed.items.map((c) => c.id)).toEqual([a1.id]);
+  expect(narrowed.nextCursor).toBeUndefined();
+
+  const first = listStore.list({
+    workspaceId: 'ws-a',
+    order: 'recent',
+    limit: 1,
+  });
+  expect(first.items.map((c) => c.id)).toHaveLength(1);
+  expect(first.nextCursor).toBeDefined();
+  const second = listStore.list({
+    workspaceId: 'ws-a',
+    order: 'recent',
+    limit: 1,
+    cursor: first.nextCursor,
+  });
+  expect(second.items.map((c) => c.id)).toHaveLength(1);
+  expect(second.nextCursor).toBeUndefined();
+  const pagedIds = new Set([...first.items, ...second.items].map((c) => c.id));
+  expect(pagedIds).toEqual(new Set([a1.id, a2.id]));
+  for (const id of [b1.id, hidden.id]) {
+    expect(pagedIds.has(id)).toBe(false);
+  }
+});

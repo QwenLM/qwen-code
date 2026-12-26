@@ -270,6 +270,16 @@ type RefreshPendingPromptsResult =
     }
   | { status: 'skipped' | 'superseded' | 'failed' };
 
+function onceCallback(cb?: () => void): (() => void) | undefined {
+  if (!cb) return undefined;
+  let called = false;
+  return () => {
+    if (called) return;
+    called = true;
+    cb();
+  };
+}
+
 function areQueuedPromptsEqual(
   left: readonly QueuedPrompt[],
   right: readonly QueuedPrompt[],
@@ -2337,6 +2347,7 @@ export function useQueuedPrompts({
    */
   const submitPendingPrompt = useCallback(
     (prompt: QueuedPrompt): Promise<void> => {
+      const runAdmitted = onceCallback(prompt.onAdmitted);
       const { id: localId, sessionId: targetSessionId } = prompt;
       const ownerToken = ownerTokenRef.current;
       const submitAbort = new AbortController();
@@ -2382,9 +2393,9 @@ export function useQueuedPrompts({
               admissionStarted = true;
             },
             onAdmitted: () => {
+              runAdmitted?.();
               if (!isCurrentOwnerTokenRef.current(ownerToken)) return;
               removeLocalRow();
-              prompt.onAdmitted?.();
             },
           })
           .then(() => {
@@ -2433,6 +2444,15 @@ export function useQueuedPrompts({
         .then(async (result) => {
           if (submitAbortControllersRef.current.get(localId) === submitAbort) {
             submitAbortControllersRef.current.delete(localId);
+          }
+          if (
+            !result.removedAfterAbort &&
+            !(
+              removedBeforeResponsePromptIdsRef.current.has(result.promptId) &&
+              !pendingStartedByPromptIdRef.current.has(result.promptId)
+            )
+          ) {
+            runAdmitted?.();
           }
           if (
             !isCurrentOwnerTokenRef.current(ownerToken) ||
@@ -2487,7 +2507,7 @@ export function useQueuedPrompts({
             appendLocalQueuedPrompt(prompt, result.promptId);
             localMessageAppended = true;
           }
-          prompt.onAdmitted?.();
+          runAdmitted?.();
           if (settledBeforeResponse) {
             const next = queuedPromptsRef.current.filter(
               (item) => item.id !== localId,
@@ -3203,6 +3223,7 @@ export function useQueuedPrompts({
       extraBlocks?: readonly PromptContentBlock[],
       promptLink?: PromptLinkSubmissionMeta,
     ) => {
+      const onAdmittedOnce = onceCallback(onAdmitted);
       const trimmed = text.trim();
       if (
         !trimmed &&
@@ -3275,6 +3296,7 @@ export function useQueuedPrompts({
           midTurnState: 'submitting',
           payloadCompleteness:
             annotatedFileList.length > 0 ? 'summary-only' : 'complete',
+          onAdmitted: onAdmittedOnce,
         };
         pendingMidTurnAdmissionsRef.current.set(midTurnMessageId, {
           prompt: pendingAdmission,
@@ -3492,7 +3514,7 @@ export function useQueuedPrompts({
                     ? { resubmittedAfterIdleRejection: true }
                     : {}),
                   onComplete,
-                  onAdmitted,
+                  onAdmitted: onAdmittedOnce,
                 };
                 const requeued = [...next, prompt];
                 queuedPromptsRef.current = requeued;
@@ -3512,8 +3534,8 @@ export function useQueuedPrompts({
               );
               return;
             }
+            onAdmittedOnce?.();
             if (targetIsCurrent()) {
-              onAdmitted?.();
               const alreadyHandled =
                 displayedServerPromptIdsRef.current.has(midTurnMessageId) ||
                 settledServerPromptIdsRef.current.has(midTurnMessageId);
@@ -3641,7 +3663,7 @@ export function useQueuedPrompts({
           extraBlocks && extraBlocks.length > 0 ? [...extraBlocks] : undefined,
         inputAnnotations: inputAnnotations ? [...inputAnnotations] : undefined,
         onComplete,
-        onAdmitted,
+        onAdmitted: onAdmittedOnce,
         payloadCompleteness: 'complete',
         ...(holdQueuedPromptsLocallyRef.current
           ? {}
@@ -3685,6 +3707,7 @@ export function useQueuedPrompts({
           ...(promptLink ?? {}),
         })
         .then((result) => {
+          if (result.accepted) prompt.onAdmitted?.();
           if (!isCurrentOwnerTokenRef.current(ownerToken)) return;
           const current = queuedPromptsRef.current;
           const index = current.findIndex((item) => item.id === prompt.id);

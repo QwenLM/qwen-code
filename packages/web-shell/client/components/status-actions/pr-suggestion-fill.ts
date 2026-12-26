@@ -264,7 +264,9 @@ function prFillShorthandInfo(text: string): {
     });
     coveredPull.add(m.index + m[1].length + m[2].length + 2);
   }
-  for (const m of text.matchAll(/([\w.-]{1,255})\/([\w.-]{1,255})#(\d+)/g)) {
+  for (const m of text.matchAll(
+    /([\w.-]{1,255})\/([\w.-]{1,255})[ \t]*#[ \t]*(\d+)/g,
+  )) {
     repoRefs.push({
       repo: `${m[1]}/${m[2]}`.toLowerCase(),
       number: Number(m[3]),

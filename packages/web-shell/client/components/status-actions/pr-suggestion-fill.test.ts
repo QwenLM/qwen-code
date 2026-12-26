@@ -433,6 +433,8 @@ describe('isDerivedFromPrSuggestionFill', () => {
     'https://gitlab.com/other/repo/merge_requests/42',
     'other/repo/pulls/42',
     'other/repo/merge_requests/42',
+    'other/repo #42',
+    'other/repo# 42',
   ])('rejects cross-repo pull variants targeting %s', (url) => {
     expect(
       isDerivedFromPrSuggestionFill(

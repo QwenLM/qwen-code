@@ -431,4 +431,96 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
+
+  it.each([
+    ['modern mid-turn', true],
+    ['legacy mid-turn', false],
+  ] as const)(
+    'fires onAdmitted once after owner change during %s admission',
+    async (_label, canQueryMidTurn) => {
+      let release:
+        | ((v: { accepted: boolean; messageId: string }) => void)
+        | undefined;
+      const pending = new Promise<{ accepted: boolean; messageId: string }>(
+        (r) => {
+          release = r;
+        },
+      );
+      sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+        () => pending,
+      );
+      const harness = createHarness();
+      const onAdmitted = vi.fn();
+      try {
+        await harness.render({
+          streamingState: 'responding',
+          sessionHasActivePrompt: true,
+          canQueryMidTurn,
+        });
+        await act(async () => {
+          harness
+            .result()
+            .enqueuePrompt(
+              'fix PR CI',
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              onAdmitted,
+            );
+          for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        });
+        expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(1);
+        expect(release).toBeDefined();
+        expect(onAdmitted).not.toHaveBeenCalled();
+        sdkMock.ownerVersion += 1;
+        await act(async () => {
+          release?.({ accepted: true, messageId: 'm-1' });
+          for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        });
+        expect(onAdmitted).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
+
+  it('fires onAdmitted once for native queued submit when owner changes in flight', async () => {
+    let release: ((v: { promptId: string }) => void) | undefined;
+    const pending = new Promise<{ promptId: string }>((r) => {
+      release = r;
+    });
+    sdkMock.actions.submitPrompt.mockImplementationOnce(() => pending);
+    const harness = createHarness();
+    const onAdmitted = vi.fn();
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      await act(async () => {
+        harness
+          .result()
+          .enqueuePrompt(
+            'fix PR CI',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            onAdmitted,
+          );
+        await Promise.resolve();
+      });
+      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledTimes(1);
+      expect(onAdmitted).not.toHaveBeenCalled();
+      sdkMock.ownerVersion += 1;
+      await act(async () => {
+        release?.({ promptId: 'prompt-1' });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+      expect(onAdmitted).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.dispose();
+    }
+  });
 });

@@ -31,6 +31,7 @@ import {
 import { usePrSuggestions } from './PrSuggestions';
 
 const HEAD_A = 'a'.repeat(40);
+const cancel123 = { choice: 'cancel', revision: 1, expectedHead: HEAD_A };
 const HEAD_B = 'b'.repeat(40);
 const NOW_ISO = '2026-12-25T00:00:00Z';
 const PR_A_URL = 'https://github.com/owner/repo/pull/123';
@@ -176,14 +177,21 @@ type HarnessProps = Parameters<typeof HookHarness>[0];
 
 function renderHarness(
   stage: ReturnType<typeof mountStage>,
-  props: Omit<HarnessProps, 'watch' | 'portalRoot'> &
-    Partial<Pick<HarnessProps, 'watch'>>,
+  session: DaemonSessionSummary,
+  tracker: PrSuggestionFillTracker,
+  editor: HarnessProps['editor'],
+  client: DaemonClient,
+  extra?: Pick<HarnessProps, 'details' | 'submit'>,
 ) {
   return stage.render(
     <HookHarness
       watch={readyWatch()}
       portalRoot={stage.portalRoot}
-      {...props}
+      session={session}
+      tracker={tracker}
+      editor={editor}
+      client={client}
+      {...extra}
     />,
   );
 }
@@ -308,12 +316,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
     try {
       const session = makeSession('s1', pr);
-      renderHarness(stage, {
-        session,
-        tracker,
-        editor,
-        client,
-      });
+      renderHarness(stage, session, tracker, editor, client);
       const ciButton = stage.host.querySelector<HTMLButtonElement>(
         '[data-web-shell-pr-suggestion-action="ci"]',
       );
@@ -349,11 +352,10 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       expect(commit).toBeDefined();
       await act(async () => commit!());
       expect(readInboxAckMap()[inboxId]).toBeDefined();
-      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith('case-123', {
-        choice: 'cancel',
-        revision: 1,
-        expectedHead: HEAD_A,
-      });
+      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith(
+        'case-123',
+        cancel123,
+      );
     } finally {
       stage.cleanup();
     }
@@ -371,12 +373,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const inboxA = makeEventInboxId('/repo\0s1', 'pr_attention');
     const inboxB = makeEventInboxId('/repo\0s2', 'pr_attention');
     try {
-      renderHarness(stage, {
-        session: makeSession('s1', prA),
-        tracker,
-        editor,
-        client,
-      });
+      renderHarness(stage, makeSession('s1', prA), tracker, editor, client);
       const ciButton = stage.host.querySelector<HTMLButtonElement>(
         '[data-web-shell-pr-suggestion-action="ci"]',
       );
@@ -384,12 +381,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       act(() => ciButton!.click());
       const fill = tracker.getLastFill()!;
 
-      renderHarness(stage, {
-        session: makeSession('s2', prB),
-        tracker,
-        editor,
-        client,
-      });
+      renderHarness(stage, makeSession('s2', prB), tracker, editor, client);
       const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
@@ -397,11 +389,10 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       await act(async () => commit!());
       expect(readInboxAckMap()[inboxA]).toBeDefined();
       expect(readInboxAckMap()[inboxB]).toBeUndefined();
-      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith('case-123', {
-        choice: 'cancel',
-        revision: 1,
-        expectedHead: HEAD_A,
-      });
+      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith(
+        'case-123',
+        cancel123,
+      );
       expect(fill.sessionId).toBe('s1');
     } finally {
       stage.cleanup();
@@ -430,12 +421,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     try {
       expect(tracker.fill(editor, legacy)).toBe(true);
       draftEd.setDraft(legacyPrompt);
-      renderHarness(stage, {
-        session: makeSession('s1', pr),
-        tracker,
-        editor,
-        client,
-      });
+      renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
       const commit = tracker.prepareSubmit(draftEd.getDraft(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
@@ -459,12 +445,13 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const inboxA = makeEventInboxId('/repo\0s1', 'pr_attention');
     const inboxB = makeEventInboxId('/repo-b\0s1', 'pr_attention');
     try {
-      renderHarness(stage, {
-        session: makeSession('s1', pr, '/repo'),
+      renderHarness(
+        stage,
+        makeSession('s1', pr, '/repo'),
         tracker,
         editor,
         client,
-      });
+      );
       act(() => {
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -473,12 +460,13 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
           .click();
       });
       // Switch to another workspace with the SAME sessionId and PR head.
-      renderHarness(stage, {
-        session: makeSession('s1', pr, '/repo-b'),
+      renderHarness(
+        stage,
+        makeSession('s1', pr, '/repo-b'),
         tracker,
         editor,
         client,
-      });
+      );
       const commit = tracker.prepareSubmit(draftEd.getDraft(), {
         sessionId: 's1',
         workspaceCwd: '/repo',
@@ -525,11 +513,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       });
     };
     try {
-      renderHarness(stage, {
-        session: makeSession('s1', pr),
-        tracker,
-        editor,
-        client,
+      renderHarness(stage, makeSession('s1', pr), tracker, editor, client, {
         details: true,
         submit,
       });
@@ -572,11 +556,10 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
 
       await act(async () => capturedAdmission!());
       expect(readInboxAckMap()[inboxId]).toBeDefined();
-      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith('case-123', {
-        choice: 'cancel',
-        revision: 1,
-        expectedHead: HEAD_A,
-      });
+      expect(decideInboxCase).toHaveBeenCalledExactlyOnceWith(
+        'case-123',
+        cancel123,
+      );
     } finally {
       stage.cleanup();
     }
@@ -591,12 +574,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const submit = vi.fn((_prompt: string, _commit: () => void) => false);
     const stage = mountStage();
     try {
-      renderHarness(stage, {
-        session: makeSession('s1', pr),
-        tracker,
-        editor,
-        client,
-      });
+      renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
       act(() => {
         stage.host
           .querySelector<HTMLButtonElement>(
@@ -607,11 +585,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       const previous = tracker.getLastFill()!;
       expect(previous).not.toBeNull();
 
-      renderHarness(stage, {
-        session: makeSession('s1', pr),
-        tracker,
-        editor,
-        client,
+      renderHarness(stage, makeSession('s1', pr), tracker, editor, client, {
         details: true,
         submit,
       });
@@ -652,12 +626,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const inboxId = makeEventInboxId('/repo\0s1', 'pr_attention');
     try {
       expect(tracker.fill(editor, commentRecord)).toBe(true);
-      renderHarness(stage, {
-        session: makeSession('s1', pr),
-        tracker,
-        editor,
-        client,
-      });
+      renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
       const commit = tracker.prepareSubmit(commentRecord.prompt, {
         sessionId: 's1',
         workspaceCwd: '/repo',
