@@ -214,8 +214,7 @@ describe('FileCommandLoader', () => {
     const mockConfig = {
       getProjectRoot: vi.fn(() => '/path/to/project'),
       getExtensions: vi.fn(() => []),
-      getFolderTrustFeature: vi.fn(() => false),
-      getFolderTrust: vi.fn(() => false),
+      isTrustedFolder: vi.fn(() => true),
     } as unknown as Config;
     const loader = new FileCommandLoader(mockConfig);
     const commands = await loader.loadCommands(signal);
@@ -259,8 +258,7 @@ describe('FileCommandLoader', () => {
     const mockConfig = {
       getProjectRoot: vi.fn(() => process.cwd()),
       getExtensions: vi.fn(() => []),
-      getFolderTrustFeature: vi.fn(() => false),
-      getFolderTrust: vi.fn(() => false),
+      isTrustedFolder: vi.fn(() => true),
     } as unknown as Config;
     const loader = new FileCommandLoader(mockConfig);
     const commands = await loader.loadCommands(signal);
@@ -315,8 +313,7 @@ describe('FileCommandLoader', () => {
     const mockConfig = {
       getProjectRoot: vi.fn(() => process.cwd()),
       getExtensions: vi.fn(() => []),
-      getFolderTrustFeature: vi.fn(() => false),
-      getFolderTrust: vi.fn(() => false),
+      isTrustedFolder: vi.fn(() => true),
       getBareMode: vi.fn(() => true),
     } as unknown as Config;
     const loader = new FileCommandLoader(mockConfig);
@@ -592,8 +589,7 @@ describe('FileCommandLoader', () => {
             path: extensionDir,
           },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
@@ -630,8 +626,7 @@ describe('FileCommandLoader', () => {
             format: 'agent-plugins-v1',
           },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
 
       const commands = await new FileCommandLoader(mockConfig).loadCommands(
@@ -679,8 +674,7 @@ describe('FileCommandLoader', () => {
             path: extensionDir,
           },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
@@ -788,8 +782,7 @@ describe('FileCommandLoader', () => {
             path: extensionDir2,
           },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
@@ -826,8 +819,7 @@ describe('FileCommandLoader', () => {
             path: extensionDir,
           },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
@@ -857,8 +849,7 @@ describe('FileCommandLoader', () => {
         getExtensions: vi.fn(() => [
           { name: 'bom', version: '1.0.0', isActive: true, path: extensionDir },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
@@ -894,8 +885,7 @@ describe('FileCommandLoader', () => {
         getExtensions: vi.fn(() => [
           { name: 'a', version: '1.0.0', isActive: true, path: extensionDir },
         ]),
-        getFolderTrustFeature: vi.fn(() => false),
-        getFolderTrust: vi.fn(() => false),
+        isTrustedFolder: vi.fn(() => true),
       } as unknown as Config;
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
@@ -1285,46 +1275,101 @@ describe('FileCommandLoader', () => {
   });
 
   describe('with folder trust enabled', () => {
-    it('loads multiple commands', async () => {
-      const mockConfig = {
-        getProjectRoot: vi.fn(() => '/path/to/project'),
-        getExtensions: vi.fn(() => []),
-        getFolderTrustFeature: vi.fn(() => true),
-        getFolderTrust: vi.fn(() => true),
-      } as unknown as Config;
+    it('loads user, project, and extension commands when folder is trusted', async () => {
+      const projectRoot = '/path/to/project';
       const userCommandsDir = Storage.getUserCommandsDir();
+      const projectCommandsDir = new Storage(
+        projectRoot,
+      ).getProjectCommandsDir();
+      const extensionDir = path.join(
+        projectRoot,
+        '.qwen/extensions/trusted-ext',
+      );
       mock({
         [userCommandsDir]: {
-          'test1.toml': 'prompt = "Prompt 1"',
-          'test2.toml': 'prompt = "Prompt 2"',
+          'user.toml': 'prompt = "User prompt"',
+        },
+        [projectCommandsDir]: {
+          'project.toml': 'prompt = "Project prompt"',
+        },
+        [extensionDir]: {
+          'qwen-extension.json': JSON.stringify({
+            name: 'trusted-ext',
+            version: '1.0.0',
+          }),
+          commands: {
+            'ext.toml': 'prompt = "Extension prompt"',
+          },
         },
       });
+      const mockConfig = {
+        getProjectRoot: vi.fn(() => projectRoot),
+        getExtensions: vi.fn(() => [
+          {
+            name: 'trusted-ext',
+            version: '1.0.0',
+            isActive: true,
+            path: extensionDir,
+          },
+        ]),
+        isTrustedFolder: vi.fn(() => true),
+      } as unknown as Config;
 
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
 
-      expect(commands).toHaveLength(2);
+      expect(commands.map((cmd) => cmd.name)).toEqual([
+        'user',
+        'project',
+        'ext',
+      ]);
     });
 
-    it('does not load when folder is not trusted', async () => {
-      const mockConfig = {
-        getProjectRoot: vi.fn(() => '/path/to/project'),
-        getExtensions: vi.fn(() => []),
-        getFolderTrustFeature: vi.fn(() => true),
-        getFolderTrust: vi.fn(() => false),
-      } as unknown as Config;
+    it('skips project commands while still loading user and extension commands when folder is not trusted', async () => {
+      const projectRoot = '/path/to/project';
       const userCommandsDir = Storage.getUserCommandsDir();
+      const projectCommandsDir = new Storage(
+        projectRoot,
+      ).getProjectCommandsDir();
+      const extensionDir = path.join(
+        projectRoot,
+        '.qwen/extensions/trusted-ext',
+      );
       mock({
         [userCommandsDir]: {
-          'test1.toml': 'prompt = "Prompt 1"',
-          'test2.toml': 'prompt = "Prompt 2"',
+          'user.toml': 'prompt = "User prompt"',
+        },
+        [projectCommandsDir]: {
+          'project.toml': 'prompt = "Project prompt"',
+          'project-md.md': '---\ndescription: Untrusted md\n---\nPrompt',
+        },
+        [extensionDir]: {
+          'qwen-extension.json': JSON.stringify({
+            name: 'trusted-ext',
+            version: '1.0.0',
+          }),
+          commands: {
+            'ext.toml': 'prompt = "Extension prompt"',
+          },
         },
       });
+      const mockConfig = {
+        getProjectRoot: vi.fn(() => projectRoot),
+        getExtensions: vi.fn(() => [
+          {
+            name: 'trusted-ext',
+            version: '1.0.0',
+            isActive: true,
+            path: extensionDir,
+          },
+        ]),
+        isTrustedFolder: vi.fn(() => false),
+      } as unknown as Config;
 
       const loader = new FileCommandLoader(mockConfig);
       const commands = await loader.loadCommands(signal);
 
-      expect(commands).toHaveLength(0);
+      expect(commands.map((cmd) => cmd.name)).toEqual(['user', 'ext']);
     });
   });
 
