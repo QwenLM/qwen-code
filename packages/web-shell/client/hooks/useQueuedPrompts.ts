@@ -1546,8 +1546,8 @@ export function useQueuedPrompts({
         // A failed pending-prompt refresh leaves no row for a later start
         // event to recover media from, so retain the hidden payload until the
         // server row is available.
+        fireMidTurnAdmission(messageId);
         if (applyPromoted) {
-          fireMidTurnAdmission(messageId);
           pendingMidTurnAdmissionsRef.current.delete(messageId);
         }
       }
@@ -2322,7 +2322,11 @@ export function useQueuedPrompts({
           promptId,
           'removed',
         );
-        midTurnAdmissionCallbacksRef.current.delete(promptId);
+        if (
+          removedBeforeAdmissionStart(admissionLifecycleRef.current, promptId)
+        ) {
+          midTurnAdmissionCallbacksRef.current.delete(promptId);
+        }
         hideSettledServerPrompt(promptId);
         const callback = completionCallbacksRef.current.get(promptId);
         completionCallbacksRef.current.delete(promptId);
