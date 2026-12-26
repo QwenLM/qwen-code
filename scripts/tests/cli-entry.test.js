@@ -516,7 +516,7 @@ describe('scripts/cli-entry.js production entry', () => {
       process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
       await import('../cli-entry.js?worker-inherited-compile-cache');
       const inheritedEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
-      expect('NODE_COMPILE_CACHE' in inheritedEnv).toBe(false);
+      expect(inheritedEnv.NODE_COMPILE_CACHE).toBe('/tmp/inherited-cache');
     } finally {
       if (inherited === undefined) delete process.env.NODE_COMPILE_CACHE;
       else process.env.NODE_COMPILE_CACHE = inherited;
@@ -616,6 +616,11 @@ describe('scripts/cli-entry.js production entry', () => {
       ['managed-runtime-bootstrap'],
       ['managed-runtime-bootstrap', '--workspace-file-upload'],
       ['managed-runtime-bootstrap-worker', '/private/runtime/resource'],
+      [
+        '/repo/dist/cli.js',
+        'managed-runtime-bootstrap-worker',
+        '/private/runtime/resource',
+      ],
     ])(
       'keeps pinned %s commands in this process and skips active updates',
       async (...args) => {

@@ -626,10 +626,14 @@ export async function runCliEntry(
       nodeModule.constants?.compileCacheStatus?.ENABLED,
     );
   }
-  const workerRole = resolveWorkerRole(rawArgv);
+  const workerRole = resolveWorkerRole(normalizeServeFastPathArgv(rawArgv));
   if (workerRole?.skipsStartup) {
-    if (rawArgv[0] === 'managed-runtime-bootstrap-worker') {
+    if (
+      normalizeServeFastPathArgv(rawArgv)[0] ===
+      'managed-runtime-bootstrap-worker'
+    ) {
       await enableEntryCompileCache(false);
+      delete process.env['NODE_COMPILE_CACHE'];
     }
     await workerRole.run();
     return;

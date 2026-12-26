@@ -213,6 +213,7 @@ function rig(
     async finish(_identity: unknown, envelope: ToolResultEnvelope) {
       publisher.finished.push(envelope);
     },
+    discardWorkerRun: vi.fn(),
   };
   const supervisor = {
     start: vi.fn(
@@ -1089,7 +1090,7 @@ describe('managed v3 pre-launch cancellation', () => {
       const closing = phase === 'close' ? ctx.executor.close() : undefined;
       if (phase !== 'close')
         expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
-      let terminate: ReturnType<typeof vi.spyOn> | undefined;
+      let terminate: unknown;
       if (phase === 'prepare') {
         release({ identity: IDENTITY, sink: ctx.sink, publisher: undefined });
       } else {
@@ -1103,6 +1104,7 @@ describe('managed v3 pre-launch cancellation', () => {
         phase === 'prepare' ? 0 : 1,
       );
       expect(ctx.sink.started).toBe(false);
+      expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledTimes(1);
       if (terminate) expect(terminate).toHaveBeenCalled();
     },
   );

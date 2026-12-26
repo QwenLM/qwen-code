@@ -321,7 +321,9 @@ export const handleManagedRuntimeJsonError: ErrorRequestHandler = (
       typeof error === 'object' &&
       'type' in error &&
       (error.type === 'charset.unsupported' ||
-        error.type === 'encoding.unsupported'))
+        error.type === 'encoding.unsupported' ||
+        error.type === 'request.size.invalid' ||
+        error.type === 'request.aborted'))
   ) {
     res.status(400).json({
       code: 'managed_runtime_attestation_invalid',
