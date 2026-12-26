@@ -179,14 +179,24 @@ async function buildReplayEnvelopeForSelection(
     | { kind: 'recent'; limit: number; hideInheritedHistory: boolean },
   maxReplayBytes: number,
 ): Promise<
-  { envelope: BridgeLoadReplayEnvelope; maxBytes: number } | undefined
+  | {
+      envelope: BridgeLoadReplayEnvelope;
+      maxBytes: number;
+      hasInheritedHistory: boolean;
+    }
+  | undefined
 > {
+  // If the reader rejects the full projection, a shorter hidden view may still fit.
+  let hasInheritedHistory = true;
   try {
     const projection = await config
       .getSessionService?.()
       ?.readRestoreProjection?.(sessionId, { replay: selection });
     const replayPage = projection?.replay;
     if (!projection || !replayPage) return undefined;
+    hasInheritedHistory = replayPage.records.some(
+      (record) => record.forkedFrom !== undefined,
+    );
     const goalBootstrap = goalBootstrapForProjection(projection);
     const replay = await collectHistoryReplayUpdates({
       sessionId,
@@ -217,6 +227,7 @@ async function buildReplayEnvelopeForSelection(
     return {
       envelope,
       maxBytes: maxReplayBytes - responseHeadroomForProjection(projection),
+      hasInheritedHistory,
     };
   } catch (error) {
     if (
@@ -226,16 +237,17 @@ async function buildReplayEnvelopeForSelection(
         error instanceof SessionTranscriptTooLargeError)
     ) {
       // Only fall back if the full history already exceeded a limit.
-      return buildReplayEnvelopeForSelection(
+      const recent = await buildReplayEnvelopeForSelection(
         config,
         sessionId,
         {
           kind: 'recent',
           limit: RECENT_REPLAY_LIMIT,
-          hideInheritedHistory: false,
+          hideInheritedHistory: selection.hideInheritedHistory,
         },
         LOAD_REPLAY_MAX_BYTES,
       );
+      return recent && { ...recent, hasInheritedHistory };
     }
     debugLogger.debug(
       `Could not size replay for recovered shells: ${
@@ -253,27 +265,32 @@ async function liveOnlyShellIds(
 ): Promise<Set<string>> {
   const liveOnly = new Set<string>();
   if (notices.length === 0) return liveOnly;
-  const capacity = await buildReplayEnvelopeForSelection(
-    config,
-    sessionId,
-    { kind: 'all', hideInheritedHistory: false },
-    UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
-  );
-  if (!capacity) return new Set(notices.map((notice) => notice.taskId));
-  const { envelope, maxBytes } = capacity;
   const byteMargin =
     REPLAY_BYTE_MARGIN + notices.length * RECORD_REPLAY_BYTE_MARGIN;
-  for (const notice of notices) {
-    if (
-      !appendReplayUpdatesWithinLimits(
-        sessionId,
-        envelope,
-        [notice.update],
-        maxBytes - byteMargin,
-      )
-    ) {
-      liveOnly.add(notice.taskId);
+  // A later load can switch views even after an unfiltered load or resume.
+  for (const hideInheritedHistory of [false, true]) {
+    const capacity = await buildReplayEnvelopeForSelection(
+      config,
+      sessionId,
+      { kind: 'all', hideInheritedHistory },
+      UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
+    );
+    if (!capacity) return new Set(notices.map((notice) => notice.taskId));
+    for (const notice of notices) {
+      if (liveOnly.has(notice.taskId)) continue;
+      if (
+        !appendReplayUpdatesWithinLimits(
+          sessionId,
+          capacity.envelope,
+          [notice.update],
+          capacity.maxBytes - byteMargin,
+        )
+      ) {
+        liveOnly.add(notice.taskId);
+      }
     }
+    if (!capacity.hasInheritedHistory || liveOnly.size === notices.length)
+      break;
   }
   return liveOnly;
 }

@@ -184,29 +184,37 @@ describe('cold load replay with recovered shells', () => {
     }
   });
 
+  function replayOneUpdatePerRecord() {
+    mockHistoryReplay.mockImplementation(
+      async (
+        context: { sendUpdate: (update: unknown) => Promise<void> },
+        records: unknown[],
+      ) => {
+        for (let i = 0; i < records.length; i++) {
+          await context.sendUpdate({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'chunk' },
+          });
+        }
+      },
+    );
+  }
+
   it.each([
-    { count: 9999, inherited: 0, persist: true },
-    { count: 10000, inherited: 0, persist: false },
-    { count: 10001, inherited: 0, persist: true },
-    { count: 10000, inherited: 9800, persist: false },
+    { count: 9999, inherited: 0, hide: false, persist: true },
+    { count: 10000, inherited: 0, hide: false, persist: false },
+    { count: 10001, inherited: 0, hide: false, persist: true },
+    { count: 10000, inherited: 9800, hide: true, persist: false },
+    { count: 10004, inherited: 5, hide: true, persist: true },
+    { count: 10005, inherited: 5, hide: true, persist: false },
+    { count: 10005, inherited: 5, hide: false, persist: false },
+    { count: 10006, inherited: 5, hide: true, persist: true },
   ])(
-    'checks all $count updates before recording a notice ($inherited inherited)',
-    async ({ count, inherited, persist }) => {
+    'checks all $count updates before recording a notice ($inherited inherited, hide=$hide)',
+    async ({ count, inherited, hide, persist }) => {
       const { temp, dir, recordBackgroundTaskCompleted } =
         await setupInterruptedShell(count, inherited);
-      mockHistoryReplay.mockImplementation(
-        async (
-          context: { sendUpdate: (update: unknown) => Promise<void> },
-          records: unknown[],
-        ) => {
-          for (let i = 0; i < records.length; i++) {
-            await context.sendUpdate({
-              sessionUpdate: 'agent_message_chunk',
-              content: { type: 'text', text: 'chunk' },
-            });
-          }
-        },
-      );
+      replayOneUpdatePerRecord();
       const { agent, agentPromise } = await spawnAgent();
       try {
         const response = (await agent.loadSession({
@@ -215,9 +223,10 @@ describe('cold load replay with recovered shells', () => {
           mcpServers: [],
           _meta: {
             'qwen.session.loadReplayMode': 'bulk',
-            ...(inherited
-              ? { 'qwen.session.loadReplayHideInherited': true }
-              : { 'qwen.session.loadReplayPageSize': 200 }),
+            'qwen.session.loadReplayHideInherited': hide,
+            ...(count - inherited > 200
+              ? { 'qwen.session.loadReplayPageSize': 200 }
+              : {}),
           },
         })) as { _meta?: Record<string, { updates: unknown[] }> };
         const updates = response._meta?.['qwen.session.loadReplay']?.updates;
@@ -242,6 +251,25 @@ describe('cold load replay with recovered shells', () => {
       }
     },
   );
+
+  it('keeps the complete non-inherited replay loadable after resume', async () => {
+    const { temp, dir, recordBackgroundTaskCompleted } =
+      await setupInterruptedShell(10005, 5);
+    replayOneUpdatePerRecord();
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.resumeSession({ cwd: '/tmp', sessionId: 'persisted-1' });
+      expect(recordBackgroundTaskCompleted).not.toHaveBeenCalled();
+      expect(lastSessionMock?.sendUpdate).toHaveBeenCalledOnce();
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).resolves.toContain('1');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
 
   it('avoids a transcript write when full history cannot be measured', async () => {
     const { temp, dir, recordBackgroundTaskCompleted } =
