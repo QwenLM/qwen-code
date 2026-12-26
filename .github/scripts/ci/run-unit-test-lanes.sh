@@ -185,6 +185,86 @@ report_workspace_times() {
   ' "$1" >> "$GITHUB_STEP_SUMMARY" || true
 }
 
+# Filter out unchanged workspaces whose current test signature matches a
+# trusted `main` cache marker (pull_request only; never skips on push or
+# merge_group, and fails closed to running all workspaces on any error).
+FILTERED_WORKSPACE_ARGS=()
+filter_cached_workspaces() {
+  FILTERED_WORKSPACE_ARGS=("$@")
+  if [ "${GITHUB_EVENT_NAME:-}" != 'pull_request' ] ||
+    [ -z "${QWEN_CI_TEST_CACHE_FILE:-}" ] ||
+    [ ! -f "${QWEN_CI_TEST_CACHE_FILE}" ] ||
+    [ ! -f scripts/ci/workspace-test-cache.mjs ]; then
+    return 0
+  fi
+
+  local -a tokens=()
+  local arg
+  for arg in "$@"; do
+    tokens+=("${arg#--workspace=}")
+  done
+  if ((${#tokens[@]} == 0)); then
+    return 0
+  fi
+
+  local cache_json=''
+  if ! cache_json="$(node scripts/ci/workspace-test-cache.mjs filter-passed "${QWEN_CI_TEST_CACHE_FILE}" --json "${tokens[@]}" 2>/dev/null)"; then
+    echo '::warning::workspace-test-cache filter-passed failed; running all workspaces.'
+    return 0
+  fi
+
+  local parsed_lines=''
+  if ! parsed_lines="$(
+    printf '%s' "${cache_json}" | node -e '
+      const raw = require("node:fs").readFileSync(0, "utf8");
+      const data = JSON.parse(raw);
+      if (!data || data.cacheValid !== true || !Array.isArray(data.pending) || !Array.isArray(data.skipped)) {
+        process.exit(2);
+      }
+      for (const ws of data.skipped) console.log("SKIP\t" + ws);
+      for (const ws of data.pending) console.log("RUN\t" + ws);
+    ' 2>/dev/null
+  )"; then
+    echo '::warning::workspace-test-cache returned invalid or mismatched cache state; running all workspaces.'
+    return 0
+  fi
+
+  local -a pending_args=()
+  local kind ws
+  while IFS=$'\t' read -r kind ws; do
+    [ -n "${kind}" ] || continue
+    case "${kind}" in
+      SKIP)
+        echo "[cache-hit] ${ws}"
+        ;;
+      RUN)
+        pending_args+=("--workspace=${ws}")
+        ;;
+    esac
+  done <<< "${parsed_lines}"
+
+  FILTERED_WORKSPACE_ARGS=("${pending_args[@]+"${pending_args[@]}"}")
+}
+
+# Build a copy of `suite_args` with `--shard=...` removed for workspaces whose
+# selected test files were already partitioned across shards.
+NON_SHARD_SUITE_ARGS=()
+compute_non_shard_suite_args() {
+  NON_SHARD_SUITE_ARGS=()
+  local skip_next=0 arg
+  for arg in "${suite_args[@]+"${suite_args[@]}"}"; do
+    if [ "${skip_next}" -eq 1 ]; then
+      skip_next=0
+      continue
+    fi
+    case "${arg}" in
+      --shard=*) ;;
+      --shard) skip_next=1 ;;
+      *) NON_SHARD_SUITE_ARGS+=("${arg}") ;;
+    esac
+  done
+}
+
 # Run a lane's workspace suites in ONE npm call, exactly as before, then re-run
 # only the workspaces npm names as failed when each of their reports shows no
 # failed test and only the RPC error. The first attempt keeps npm's own
@@ -196,7 +276,7 @@ report_workspace_times() {
 # workspaces failed, and each one's own report block to learn WHY. A batch log
 # holds every workspace's summary, so judging the whole log — or just its last
 # summary — would let one workspace's green report license another's retry.
-run_lane_suites() {
+run_lane_suites_batch() {
   local log rc failed name block block_rc
   log="$(mktemp "${TMPDIR:-/tmp}/unit-lane-suite.XXXXXX")" || {
     echo "::error::Could not create a suite log under ${TMPDIR:-/tmp}."
@@ -285,6 +365,88 @@ run_lane_suites() {
     return "$rc"
   fi
   return "$status"
+}
+
+run_lane_suites() {
+  filter_cached_workspaces "$@"
+  if ((${#FILTERED_WORKSPACE_ARGS[@]} == 0)); then
+    return 0
+  fi
+
+  local -a pending_args=("${FILTERED_WORKSPACE_ARGS[@]}")
+  if [ "${GITHUB_EVENT_NAME:-}" != 'pull_request' ] ||
+    [ -z "${QWEN_CI_AFFECTED_TESTS_FILE:-}" ] ||
+    [ ! -f "${QWEN_CI_AFFECTED_TESTS_FILE}" ] ||
+    [ ! -f .github/scripts/ci/resolve-affected-shard.mjs ]; then
+    run_lane_suites_batch "${pending_args[@]}"
+    return $?
+  fi
+
+  local ws_csv='' arg token
+  for arg in "${pending_args[@]}"; do
+    token="${arg#--workspace=}"
+    ws_csv="${ws_csv:+${ws_csv},}${token}"
+  done
+
+  local plan=''
+  if ! plan="$(node .github/scripts/ci/resolve-affected-shard.mjs "${QWEN_CI_AFFECTED_TESTS_FILE}" --workspaces "${ws_csv}" -- "${suite_args[@]+"${suite_args[@]}"}" 2>/dev/null)"; then
+    echo '::warning::select-affected-tests resolution failed closed; running full workspace suites.'
+    run_lane_suites_batch "${pending_args[@]}"
+    return $?
+  fi
+
+  compute_non_shard_suite_args
+
+  local -a full_args=()
+  local status=0 attempt=0 line
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    local -a fields=()
+    IFS=$'\t' read -r -a fields <<< "${line}"
+    local kind="${fields[0]:-}"
+    local ws="${fields[1]:-}"
+    case "${kind}" in
+      SKIP_EMPTY)
+        echo "[affected-tests] ${ws}: 0 affected test files (skipping)"
+        ;;
+      SKIP_SHARD)
+        echo "[affected-tests] ${ws}: 0 of ${fields[2]:-0} selected test file(s) assigned to shard ${fields[3]:-unknown} (skipping)"
+        ;;
+      FULL)
+        full_args+=("--workspace=${ws}")
+        ;;
+      SELECTED)
+        local strip_shard="${fields[2]:-0}"
+        local total_selected="${fields[3]:-0}"
+        local -a ws_files=("${fields[@]:4}")
+        if ((${#ws_files[@]} == 0)); then
+          full_args+=("--workspace=${ws}")
+          continue
+        fi
+        local -a ws_suite_args=()
+        if [ "${strip_shard}" = '1' ]; then
+          ws_suite_args=("${NON_SHARD_SUITE_ARGS[@]+"${NON_SHARD_SUITE_ARGS[@]}"}")
+        else
+          ws_suite_args=("${suite_args[@]+"${suite_args[@]}"}")
+        fi
+        echo "[affected-tests] ${ws}: running ${#ws_files[@]} of ${total_selected} selected test file(s)"
+        run_suite npm run test:ci "--workspace=${ws}" -- "${ws_files[@]}" "${ws_suite_args[@]+"${ws_suite_args[@]}"}"
+        attempt=$?
+        if [ "${status}" -eq 0 ] && [ "${attempt}" -ne 0 ]; then
+          status="${attempt}"
+        fi
+        ;;
+    esac
+  done <<< "${plan}"
+
+  if ((${#full_args[@]} > 0)); then
+    run_lane_suites_batch "${full_args[@]}"
+    attempt=$?
+    if [ "${status}" -eq 0 ] && [ "${attempt}" -ne 0 ]; then
+      status="${attempt}"
+    fi
+  fi
+  return "${status}"
 }
 
 # True only for an all-green report whose unhandled errors are all the RPC
