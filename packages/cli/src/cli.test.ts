@@ -30,6 +30,7 @@ import {
   resetServeHost,
   type ServeHost,
 } from '@qwen-code/serve/host.js';
+import { registerMcpPrefixTests } from './cli.mcp-prefix.test-utils.js';
 import { AlreadyReportedError } from './utils/errors.js';
 import { cliServeHost } from './serve-host.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
@@ -144,16 +145,24 @@ vi.mock('./commands/mcp.js', () => ({
           handler: mocks.mcpListHandler,
         })
         .command({
-          // Mirror the real add command's variadic tail and
-          // `unknown-options-as-args` so version-looking server args are
-          // captured into `args` exactly like production.
-          command: 'add <name> <commandOrUrl> [args...]',
+          // Mirror the real add command's raw tail handling.
+          command: 'add <name> <commandOrUrl>',
           describe: 'Add a server',
           builder: (subYargs: Argv) =>
-            subYargs.parserConfiguration({
-              'unknown-options-as-args': true,
-              'populate--': true,
-            }),
+            subYargs
+              .parserConfiguration({
+                'unknown-options-as-args': true,
+                'populate--': true,
+                'parse-positional-numbers': false,
+              })
+              .strict(false)
+              .strictCommands(false)
+              .middleware((argv) => {
+                const args = argv._.slice(argv._.indexOf('add') + 1);
+                argv['args'] = argv['--']
+                  ? [...args, ...(argv['--'] as string[])]
+                  : args;
+              }),
           handler: mocks.mcpAddHandler,
         })
         .command({
@@ -1155,6 +1164,8 @@ describe('runCliEntry', () => {
     expect(mocks.initStartupProfiler).not.toHaveBeenCalled();
     expect(mocks.initCpuProfiler).not.toHaveBeenCalled();
   });
+
+  registerMcpPrefixTests(mocks, () => ({ stdout, stderr }));
 
   it('uses the full CLI when global flags precede MCP commands', async () => {
     await runCliEntry(['--safe-mode', 'mcp', 'list']);

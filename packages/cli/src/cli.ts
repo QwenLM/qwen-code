@@ -23,6 +23,7 @@ import {
   DEFAULT_COMMAND_DESC,
   QUERY_POSITIONAL,
   TOP_LEVEL_DEPRECATED_OPTIONS,
+  TOP_LEVEL_GLOBAL_OPTIONS,
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
@@ -467,9 +468,45 @@ async function printBootstrapVersion(): Promise<void> {
 }
 
 async function runMcpFastPath(rawArgv: readonly string[]): Promise<void> {
-  const argv: readonly string[] = normalizeMcpFastPathArgv(
-    normalizeServeFastPathArgv(rawArgv),
-  );
+  const normalized = normalizeServeFastPathArgv(rawArgv);
+  let safeMode = false;
+  const hasSeparator = normalized[1] === '--';
+  let argv: readonly string[] = normalizeMcpFastPathArgv(normalized);
+  if (
+    !hasSeparator &&
+    argv[1]?.startsWith('-') &&
+    argv[1] !== '--help' &&
+    argv[1] !== '-h'
+  ) {
+    const { default: yargsInstance } = await import('yargs');
+    let invalidPrefix = false;
+    // Parse only the prefix: root options must not consume MCP server args.
+    const prefix = await yargsInstance([])
+      .options(TOP_LEVEL_GLOBAL_OPTIONS)
+      .parserConfiguration({
+        'halt-at-non-option': true,
+        'parse-positional-numbers': false,
+      })
+      .help(false)
+      .version(false)
+      .option('help', { alias: 'h', type: 'boolean' })
+      .strictOptions()
+      .exitProcess(false)
+      .fail((message, error) => {
+        invalidPrefix = true;
+        writeStderrLine(message || error?.message || 'Unknown argument error');
+        printMcpHelp();
+        process.exitCode = 1;
+      })
+      .parseAsync(argv.slice(1));
+    if (invalidPrefix) return;
+    if (prefix.help) {
+      printMcpHelp();
+      return;
+    }
+    safeMode = prefix['safe-mode'] === true;
+    argv = ['mcp', ...prefix._.map(String)];
+  }
   const hasSubcommand = argv.length > 1 && !argv[1]!.startsWith('-');
   if (!hasSubcommand) {
     printMcpHelp();
@@ -502,7 +539,20 @@ async function runMcpFastPath(rawArgv: readonly string[]): Promise<void> {
     return;
   }
 
-  await parseYargsCommand(parser, argv);
+  if (!safeMode) {
+    await parseYargsCommand(parser, argv);
+    return;
+  }
+
+  // MCP subcommands have different strict option sets. Scope the shared guard to this dispatch.
+  const previous = process.env['QWEN_CODE_SAFE_MODE'];
+  process.env['QWEN_CODE_SAFE_MODE'] = '1';
+  try {
+    await parseYargsCommand(parser, argv);
+  } finally {
+    if (previous === undefined) delete process.env['QWEN_CODE_SAFE_MODE'];
+    else process.env['QWEN_CODE_SAFE_MODE'] = previous;
+  }
 }
 
 async function runMemoryFastPath(rawArgv: readonly string[]): Promise<void> {
