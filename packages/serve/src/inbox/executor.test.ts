@@ -806,6 +806,7 @@ describe('createInboxActionExecutor', () => {
       '   ',
       '\nmodel',
       'bad\u0007id',
+      ' inbox-http:channel ',
       'a'.repeat(257),
       ' '.repeat(513) + 'a',
       99 as unknown as string,

@@ -485,6 +485,17 @@ const SETTINGS_SCHEMA = {
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
       inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
       inboxAgent: SERVE_INBOX_AGENT_SETTING,
+      inboxHttpModelBaseUrls: {
+        type: 'array',
+        items: { type: 'string' },
+        label: 'Inbox HTTP Model Base URLs',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: [] as string[],
+        description:
+          'User-only exact HTTP base URLs for explicitly selected Inbox models. Plaintext exposes prompts and API keys; prefer HTTPS.',
+        showInDialog: false,
+      },
       restartRecovery: SERVE_RESTART_RECOVERY_SETTING,
     },
   },
