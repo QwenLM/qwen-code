@@ -113,12 +113,16 @@ export class ModelTurnBoundary {
     return this.switchRecords.some((record) => record.guarded);
   }
 
-  async waitForApplying(abortSignal?: AbortSignal) {
-    while (
+  private hasApplyingOrHeld() {
+    return (
       this.applying.size > 0 ||
       this.takenPending !== undefined ||
       this.hasGuardedSwitch()
-    ) {
+    );
+  }
+
+  async waitForApplying(abortSignal?: AbortSignal) {
+    while (this.hasApplyingOrHeld()) {
       if (abortSignal?.aborted) throw abortWaitError(abortSignal);
       if (this.applying.size > 0) {
         await waitForSettledPromise(
@@ -240,12 +244,11 @@ export class ModelTurnBoundary {
     return this.start(apply);
   }
 
-  drain(owner: ModelTurnBoundaryOwner) {
+  drain(owner: ModelTurnBoundaryOwner, preemptAutomatic = false) {
     if (
       !this.pending ||
       owner.promptActive ||
-      owner.goalTurnActive ||
-      owner.backgroundTurn
+      (!preemptAutomatic && (owner.goalTurnActive || owner.backgroundTurn))
     )
       return;
     const { apply } = this.pending;
@@ -364,11 +367,13 @@ export class ModelTurnBoundary {
     owner: T,
     abortSignal?: AbortSignal,
   ) {
-    const waited =
-      this.applying.size > 0 ||
-      this.takenPending !== undefined ||
-      this.hasGuardedSwitch();
-    await this.waitForApplying(waited ? abortSignal : undefined);
+    this.drain(owner, true);
+    await Promise.resolve();
+    let waited = false;
+    while (this.hasApplyingOrHeld()) {
+      waited = true;
+      await this.waitForApplying(abortSignal);
+    }
     assertLive(sessionId, owner);
     if (isClosing()) throw new SessionNotFoundError(sessionId);
     if (waited && abortSignal?.aborted) {
@@ -399,6 +404,27 @@ export class ModelTurnBoundary {
     });
     return work;
   }
+}
+
+export async function waitForBackgroundModelBoundary(
+  modelBoundary: ModelTurnBoundary,
+  preceding: { promptId: string; promise: Promise<void> } | undefined,
+  afterPromptId: string | undefined,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (preceding && preceding.promptId === afterPromptId) {
+    try {
+      await waitForSettledPromise(preceding.promise, signal);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    await modelBoundary.waitForApplying(signal);
+  } catch {
+    return false;
+  }
+  return !signal?.aborted;
 }
 
 export function runModelSwitchBoundary<

@@ -5171,14 +5171,13 @@ export function createSessionControlPlane(
         const preceding = entry.activePromptTerminal;
         if (entry.promptActive && preceding?.promptId !== afterPromptId)
           return false;
-        if (preceding && preceding.promptId === afterPromptId)
-          await preceding.promise;
-        try {
-          await entry.modelBoundary.waitForApplying(admissionSignal);
-        } catch {
-          return false;
-        }
-        if (admissionSignal?.aborted) return false;
+        const admitted = await boundary.waitForBackgroundModelBoundary(
+          entry.modelBoundary,
+          preceding,
+          afterPromptId,
+          admissionSignal,
+        );
+        if (!admitted) return false;
         if (
           byId.get(sessionId) !== entry ||
           entry.closing ||

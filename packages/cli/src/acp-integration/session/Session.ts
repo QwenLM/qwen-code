@@ -1153,7 +1153,7 @@ function recordDaemonPartialEditRefusal(
 // means the client silently drops unknown methods; without a deadline the
 // await would wedge the prompt turn forever.
 const MID_TURN_QUEUE_DRAIN_TIMEOUT_MS = 2_000;
-const GOAL_START_TURN_TIMEOUT_MS = 5_000;
+const GOAL_START_TURN_TIMEOUT_MS = 12_000;
 // Secondary deadline for recovering a drain whose response arrives AFTER the
 // 2s race timeout: within this window the late answer is re-injected on the next
 // batch; beyond it (e.g. degraded transport) it is dropped rather than pushed
@@ -12327,6 +12327,7 @@ export class Session implements SessionContext {
     } finally {
       if (timer) clearTimeout(timer);
     }
+    // Legacy bridges reject the request form; the notification also keeps the Goal alive if the fence bound expires.
     try {
       await this.client.extNotification(START_TURN_METHOD, params);
     } catch (error) {

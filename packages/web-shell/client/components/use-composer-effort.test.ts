@@ -156,7 +156,6 @@ describe('composer model and effort choices', () => {
 
   it('drops a pending effort instead of writing it to another session', async () => {
     const { result, rerender, write, initialProps } = setup();
-    const onEffort = vi.fn(() => true);
     act(() => {
       void result.current.selectModel('b', 'high');
     });
@@ -169,11 +168,10 @@ describe('composer model and effort choices', () => {
         scope: { workspaceCwd: '/one', sessionId: 'second' },
         currentModel: 'b',
         reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
-        onEffort,
       });
       await Promise.resolve();
     });
-    expect(onEffort).not.toHaveBeenCalled();
+    expect(initialProps.onEffort).not.toHaveBeenCalled();
     expect(result.current.busy).toBe(false);
     expect(localStorage.length).toBe(0);
   });

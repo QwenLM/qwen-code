@@ -16,18 +16,25 @@ type ConfirmationConnection = Pick<
   'sessionId' | 'currentModel' | 'modelBoundary'
 >;
 
+const boundary = {
+  sessionId: 'session-1',
+  revision: 1,
+  id: 'intent-1',
+  modelId: 'beta',
+};
+const queuedResult = { _meta: { modelBoundary: boundary } };
+const clearedResult = {
+  _meta: { modelBoundary: { sessionId: 'session-1', revision: 2 } },
+};
+const cancelSelection = { cancelPending: 'intent-1' };
+
 function connection(
   overrides: Partial<ConfirmationConnection> = {},
 ): ConfirmationConnection {
   return {
     sessionId: 'session-1',
     currentModel: 'alpha',
-    modelBoundary: {
-      sessionId: 'session-1',
-      revision: 1,
-      id: 'intent-1',
-      modelId: 'beta',
-    },
+    modelBoundary: boundary,
     ...overrides,
   };
 }
@@ -37,21 +44,10 @@ function withBoundary(
   overrides: Partial<ConfirmationConnection> = {},
 ): ConfirmationConnection {
   return connection({
-    modelBoundary: { sessionId: 'session-1', revision },
     ...overrides,
+    modelBoundary: { sessionId: 'session-1', revision },
   });
 }
-
-const queuedResult = {
-  _meta: {
-    modelBoundary: {
-      sessionId: 'session-1',
-      revision: 1,
-      id: 'intent-1',
-      modelId: 'beta',
-    },
-  },
-};
 
 function setup() {
   const onConfirmed = vi.fn();
@@ -59,28 +55,32 @@ function setup() {
     ({ conn }) => useQueuedModelConfirmation(conn, onConfirmed),
     { initialProps: { conn: connection() } },
   );
-  const track = () =>
-    act(() => {
-      hook.result.current.resolve('session-1', undefined, queuedResult, 'beta');
-    });
-  return { onConfirmed, ...hook, track };
+  return {
+    onConfirmed,
+    ...hook,
+    track: () =>
+      act(() => {
+        hook.result.current.resolve(
+          'session-1',
+          undefined,
+          queuedResult,
+          'beta',
+        );
+      }),
+  };
 }
 
 describe('useQueuedModelConfirmation', () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
 
   it('confirms a queued pick once the model switches', () => {
     const { result, rerender, onConfirmed } = setup();
-    let queued = false;
-    act(() => {
-      queued = result.current.resolve(
-        'session-1',
-        undefined,
-        queuedResult,
-        'beta',
-      );
-    });
-    expect(queued).toBe(true);
+    expect(
+      result.current.resolve('session-1', undefined, queuedResult, 'beta'),
+    ).toBe(true);
     expect(onConfirmed).not.toHaveBeenCalled();
     rerender({ conn: withBoundary(2, { currentModel: 'beta' }) });
     expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
@@ -89,27 +89,18 @@ describe('useQueuedModelConfirmation', () => {
   it('does not confirm a cancelled queued pick', () => {
     const { result, rerender, onConfirmed, track } = setup();
     track();
-    act(() => {
-      expect(
-        result.current.resolve(
-          'session-1',
-          { cancelPending: 'intent-1' },
-          { _meta: { modelBoundary: { sessionId: 'session-1', revision: 2 } } },
-          '',
-        ),
-      ).toBe(false);
-    });
+    expect(
+      result.current.resolve('session-1', cancelSelection, clearedResult, ''),
+    ).toBe(false);
     rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 
   it('confirms an immediate non-queued selection', () => {
     const { result, onConfirmed } = setup();
-    let queued = true;
-    act(() => {
-      queued = result.current.resolve('session-1', undefined, {}, 'beta');
-    });
-    expect(queued).toBe(false);
+    expect(result.current.resolve('session-1', undefined, {}, 'beta')).toBe(
+      false,
+    );
     expect(onConfirmed).toHaveBeenCalledExactlyOnceWith('beta');
   });
 
@@ -128,7 +119,7 @@ describe('useQueuedModelConfirmation', () => {
     rerender({
       conn: connection({
         modelBoundary: {
-          sessionId: 'session-1',
+          ...boundary,
           revision: 2,
           id: 'intent-2',
           modelId: 'gamma',
@@ -145,6 +136,18 @@ describe('useQueuedModelConfirmation', () => {
     rerender({ conn: withBoundary(2) });
     rerender({ conn: withBoundary(3, { currentModel: 'gamma' }) });
     rerender({ conn: withBoundary(4, { currentModel: 'beta' }) });
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
+  it('drops an abandoned pending pick after the clear grace window', () => {
+    vi.useFakeTimers();
+    const { rerender, onConfirmed, track } = setup();
+    track();
+    rerender({ conn: withBoundary(2) });
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    rerender({ conn: withBoundary(3, { currentModel: 'beta' }) });
     expect(onConfirmed).not.toHaveBeenCalled();
   });
 });

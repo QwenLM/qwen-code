@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { DaemonConnectionState } from '../daemon/session/types.js';
 
 type QueuedPick = { sessionId: string; id: string; modelId: string };
+const PENDING_CONFIRM_GRACE_MS = 10_000;
 
 function readBoundary(
   result: unknown,
@@ -33,20 +34,31 @@ export function useQueuedModelConfirmation(
   onConfirmed: (modelId: string) => void,
 ) {
   const queuedRef = useRef<QueuedPick | undefined>(undefined);
+  const clearTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const lastModelRef = useRef(connection.currentModel);
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
   const onConfirmedRef = useRef(onConfirmed);
   onConfirmedRef.current = onConfirmed;
 
+  const clearQueued = useCallback(() => {
+    queuedRef.current = undefined;
+    if (clearTimerRef.current !== undefined) {
+      clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = undefined;
+    }
+  }, []);
+
   const cancelQueued = useCallback(
     (sessionId: string | undefined, id: string) => {
       const queued = queuedRef.current;
       if (queued && queued.sessionId === sessionId && queued.id === id) {
-        queuedRef.current = undefined;
+        clearQueued();
       }
     },
-    [],
+    [clearQueued],
   );
 
   const resolve = useCallback(
@@ -62,6 +74,7 @@ export function useQueuedModelConfirmation(
       }
       const boundary = readBoundary(result);
       if (!sessionId || !boundary) {
+        clearQueued();
         onConfirmedRef.current(modelId);
         return false;
       }
@@ -71,9 +84,11 @@ export function useQueuedModelConfirmation(
         current.sessionId === sessionId &&
         current.currentModel === targetModelId
       ) {
+        clearQueued();
         onConfirmedRef.current(targetModelId);
         return true;
       }
+      clearQueued();
       queuedRef.current = {
         sessionId,
         id: boundary.id,
@@ -81,7 +96,16 @@ export function useQueuedModelConfirmation(
       };
       return true;
     },
-    [cancelQueued],
+    [cancelQueued, clearQueued],
+  );
+
+  useEffect(
+    () => () => {
+      if (clearTimerRef.current !== undefined) {
+        clearTimeout(clearTimerRef.current);
+      }
+    },
+    [],
   );
 
   useEffect(() => {
@@ -90,11 +114,11 @@ export function useQueuedModelConfirmation(
     lastModelRef.current = connection.currentModel;
     if (!queued) return;
     if (connection.sessionId !== queued.sessionId) {
-      queuedRef.current = undefined;
+      clearQueued();
       return;
     }
     if (connection.currentModel === queued.modelId) {
-      queuedRef.current = undefined;
+      clearQueued();
       onConfirmedRef.current(queued.modelId);
       return;
     }
@@ -102,16 +126,42 @@ export function useQueuedModelConfirmation(
     if (
       boundary &&
       boundary.sessionId === queued.sessionId &&
+      boundary.id === queued.id
+    ) {
+      if (clearTimerRef.current !== undefined) {
+        clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = undefined;
+      }
+      return;
+    }
+    if (
+      boundary &&
+      boundary.sessionId === queued.sessionId &&
       boundary.id &&
       boundary.id !== queued.id
     ) {
-      queuedRef.current = undefined;
+      clearQueued();
       return;
     }
     if (connection.currentModel !== previousModel) {
-      queuedRef.current = undefined;
+      clearQueued();
+      return;
     }
-  }, [connection.sessionId, connection.currentModel, connection.modelBoundary]);
+    if (
+      (!boundary || boundary.sessionId === queued.sessionId) &&
+      clearTimerRef.current === undefined
+    ) {
+      clearTimerRef.current = setTimeout(() => {
+        clearTimerRef.current = undefined;
+        queuedRef.current = undefined;
+      }, PENDING_CONFIRM_GRACE_MS);
+    }
+  }, [
+    connection.sessionId,
+    connection.currentModel,
+    connection.modelBoundary,
+    clearQueued,
+  ]);
 
   return { resolve };
 }

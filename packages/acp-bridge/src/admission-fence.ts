@@ -5,7 +5,9 @@
  */
 
 export const BACKGROUND_TURN_ADMISSION_WAIT_TIMEOUT_MS = 1_500;
-export const GOAL_TURN_FENCE_TIMEOUT_MS = 3_500;
+// Covers the ~10s ACP model-switch timeout before the CLI falls back to its
+// legacy notification path (intentional fail-open once this bound expires).
+export const GOAL_TURN_FENCE_TIMEOUT_MS = 11_000;
 
 export function goalTurnIdOf(
   params: Record<string, unknown>,
@@ -35,6 +37,24 @@ export async function waitForBoundaryFence(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function admitGoalStart<
+  E extends {
+    closing?: boolean;
+    modelBoundary?: {
+      waitForApplying(abortSignal?: AbortSignal): Promise<void>;
+    };
+  },
+>(
+  entry: E | undefined,
+  isCurrent: () => boolean,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (!entry || entry.closing || !isCurrent()) return false;
+  if (!(await waitForBoundaryFence(entry.modelBoundary, timeoutMs)))
+    return false;
+  return !entry.closing && isCurrent();
 }
 
 export async function waitForAdmissionFence(

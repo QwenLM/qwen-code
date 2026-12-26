@@ -1818,17 +1818,16 @@ export class BridgeClient implements Client {
     if (method === START_TURN_METHOD) {
       const sessionId = params['sessionId'];
       if (typeof sessionId === 'string' && params['source'] === 'goal') {
-        if (!this.ownsSession(sessionId)) return { accepted: false };
         const entry = this.resolveEntry(sessionId);
-        if (!entry) return { accepted: false };
-        const ready = await admissionFence.waitForBoundaryFence(
-          entry.modelBoundary,
-          admissionFence.GOAL_TURN_FENCE_TIMEOUT_MS,
-        );
-        if (!ready) return { accepted: false };
         if (
-          !this.ownsSession(sessionId) ||
-          this.resolveEntry(sessionId) !== entry
+          !entry ||
+          !(await admissionFence.admitGoalStart(
+            entry,
+            () =>
+              this.ownsSession(sessionId) &&
+              this.resolveEntry(sessionId) === entry,
+            admissionFence.GOAL_TURN_FENCE_TIMEOUT_MS,
+          ))
         )
           return { accepted: false };
         this.activateGoalTurn(sessionId, entry, params);
@@ -3385,7 +3384,7 @@ export class BridgeClient implements Client {
         return;
       }
       const entry = this.resolveEntry(sessionId);
-      if (!entry || !this.ownsSession(sessionId)) return;
+      if (!entry || !this.ownsSession(sessionId) || entry.closing) return;
       this.activateGoalTurn(sessionId, entry, params);
       return;
     }
@@ -4174,6 +4173,7 @@ export class BridgeClient implements Client {
     entry: BridgeClientSessionEntry,
     params: Record<string, unknown>,
   ): void {
+    if (entry.closing) return;
     const goalTurnId = admissionFence.goalTurnIdOf(params);
     if (entry.goalTurnActive && entry.goalTurnId === goalTurnId) return;
     if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);

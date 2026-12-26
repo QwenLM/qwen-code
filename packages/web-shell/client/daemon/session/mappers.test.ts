@@ -2265,14 +2265,18 @@ describe('model turn boundary mapping', () => {
         modelId: 'beta',
       },
     };
+    const baseData = { sessionId: 'session-1', epoch: 'e1' };
+    const huge = Number.MAX_SAFE_INTEGER + 1;
     for (const data of [
-      { sessionId: 'session-1', revision: -1, epoch: 'e1' },
-      { sessionId: 'session-1', revision: 1.5, epoch: 'e1' },
-      { sessionId: 'session-1', revision: '3', epoch: 'e1' },
-      { sessionId: 'session-1', revision: 4, epoch: 123 },
-      { sessionId: 'session-1', revision: 4, epoch: 'e1', id: '' },
-      { sessionId: 'session-1', revision: 4, epoch: 'e1', id: 7 },
-      { sessionId: 'session-1', revision: 4, epoch: 'e1', modelId: '' },
+      { ...baseData, revision: -1 },
+      { ...baseData, revision: 1.5 },
+      { ...baseData, revision: '3' },
+      { ...baseData, revision: 4, epoch: 123 },
+      { ...baseData, revision: 4, id: '' },
+      { ...baseData, revision: 4, id: 7 },
+      { ...baseData, revision: 4, id: 'intent' },
+      { ...baseData, revision: 4, modelId: '' },
+      { ...baseData, revision: huge },
     ]) {
       const next = applyEvent(base, {
         v: 1,

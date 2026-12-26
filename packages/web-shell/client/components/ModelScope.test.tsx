@@ -13,21 +13,28 @@ import { normalizeDaemonEvent } from '@qwen-code/sdk/daemon';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+type Pending = {
+  sessionId: string;
+  revision: number;
+  id?: string;
+  modelId?: string;
+};
+
+const triggerProps = {
+  ariaLabel: 'Select Model: Alpha',
+  chipLabel: 'Alpha',
+  displayText: 'Alpha',
+  pendingLabel: 'Beta',
+  pendingNotice: 'Next turn: Beta',
+  icon: <span />,
+  health: undefined,
+  language: 'en',
+};
+
 describe('model selection scope and turn boundary', () => {
   it('renders nothing in idle picker state and shows busy hint or pending cancel row inside the picker', () => {
     const onSelect = vi.fn();
-    function Picker({
-      busy,
-      pending,
-    }: {
-      busy: boolean;
-      pending?: {
-        sessionId: string;
-        revision: number;
-        id?: string;
-        modelId?: string;
-      };
-    }) {
+    function Picker({ busy, pending }: { busy: boolean; pending?: Pending }) {
       const { scopeControl, selectModel, pendingLabel, pendingNotice } =
         useModelScope(
           { busy, pending },
@@ -48,15 +55,7 @@ describe('model selection scope and turn boundary', () => {
     }
     const container = document.createElement('div');
     const root = createRoot(container);
-    const render = (
-      busy: boolean,
-      pending?: {
-        sessionId: string;
-        revision: number;
-        id?: string;
-        modelId?: string;
-      },
-    ) =>
+    const render = (busy: boolean, pending?: Pending) =>
       act(() => {
         root.render(
           <I18nProvider language="zh-CN">
@@ -180,19 +179,7 @@ describe('model selection scope and turn boundary', () => {
     const root = createRoot(container);
     try {
       act(() => {
-        root.render(
-          <ModelTriggerButton
-            ariaLabel="Select Model: Alpha"
-            chipLabel="Alpha"
-            displayText="Alpha"
-            pendingLabel="Beta"
-            pendingNotice="Next turn: Beta"
-            showModelLabel
-            icon={<span />}
-            health={undefined}
-            language="en"
-          />,
-        );
+        root.render(<ModelTriggerButton {...triggerProps} showModelLabel />);
       });
       const desktopBtn = container.querySelector<HTMLButtonElement>(
         '[data-web-shell-model-button]',
@@ -219,17 +206,7 @@ describe('model selection scope and turn boundary', () => {
 
       act(() => {
         root.render(
-          <ModelTriggerButton
-            ariaLabel="Select Model: Alpha"
-            chipLabel="Alpha"
-            displayText="Alpha"
-            pendingLabel="Beta"
-            pendingNotice="Next turn: Beta"
-            showModelLabel={false}
-            icon={<span />}
-            health={undefined}
-            language="en"
-          />,
+          <ModelTriggerButton {...triggerProps} showModelLabel={false} />,
         );
       });
       const mobileBtn = container.querySelector<HTMLButtonElement>(
@@ -275,13 +252,33 @@ describe('model selection scope and turn boundary', () => {
     expect(
       readModelBoundary(
         'a',
-        { epoch: 'old', revision: 1, id: 'late' },
+        { epoch: 'old', revision: 1, id: 'late', modelId: 'm' },
         cleared,
       ),
     ).toBe(cleared);
     expect(
       readModelBoundary('a', { epoch: 'new', revision: 0 }, cleared)?.revision,
     ).toBe(0);
+    const older = { ...cleared, revision: 5, id: 'p', modelId: 'm' };
+    expect(readModelBoundary('a', { revision: 6 }, older)).toMatchObject({
+      epoch: 'old',
+      revision: 6,
+    });
+    expect(readModelBoundary('a', { epoch: 'old', revision: 4 }, older)).toBe(
+      older,
+    );
+    expect(
+      readModelBoundary('a', {
+        epoch: 'e',
+        revision: Number.MAX_SAFE_INTEGER + 1,
+      }),
+    ).toBeUndefined();
+    expect(
+      readModelBoundary('a', Object.create({ epoch: 'e', revision: 2 })),
+    ).toBeUndefined();
+    expect(
+      readModelBoundary('a', { epoch: 'e', revision: 2, id: 'p' }),
+    ).toBeUndefined();
     const connection = {
       status: 'connected' as const,
       sessionId: 'a',
