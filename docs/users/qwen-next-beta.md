@@ -15,7 +15,9 @@ Windows, Intel Macs and Linux with musl, such as Alpine, are not supported. Keep
 
 ## Before you start
 
-The beta uses the same `~/.qwen` directory as the stable CLI. When it starts, it adds its own keys to `~/.qwen/settings.json` and keeps the existing ones. Settings you change later in one CLI do not reach the other. To keep them apart, set `QWEN_HOME` to another directory when you run the beta.
+The beta uses the same `~/.qwen` directory as the stable CLI. Both read and write `~/.qwen/settings.json`, so a setting you change in one CLI also applies to the other. A value that the stable CLI does not know is stored under a key of its own, which only the beta reads. To keep them apart, set `QWEN_HOME` to another directory when you run the beta.
+
+Usage statistics are on by default, as in the stable CLI, but the beta sends them to another service. To turn them off, set `privacy.usageStatisticsEnabled` to `false` in the settings or `QWEN_USAGE_STATISTICS_ENABLED=false` in the environment. The [privacy notice](./support/tos-privacy.md#next-qwen-code-cli) lists what is sent and where.
 
 ## Install
 

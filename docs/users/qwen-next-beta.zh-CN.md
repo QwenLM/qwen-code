@@ -15,7 +15,9 @@ beta 以 prerelease 的形式发布在 [Releases 页面](https://github.com/Qwen
 
 ## 开始之前
 
-beta 和稳定版共用 `~/.qwen` 目录。它启动时会往 `~/.qwen/settings.json` 里补充自己的键，并保留原有的键。之后在其中一个 CLI 里改的设置不会同步到另一个。想分开使用，可以在运行 beta 时把 `QWEN_HOME` 设为另一个目录。
+beta 和稳定版共用 `~/.qwen` 目录。两者都读写 `~/.qwen/settings.json`，所以在其中一个 CLI 里改的设置，对另一个也生效。稳定版不认识的值会存到单独的键里，只有 beta 会读取。想分开使用，可以在运行 beta 时把 `QWEN_HOME` 设为另一个目录。
+
+和稳定版一样，beta 默认开启使用统计，但会发送到另一个服务。要关闭它，可以在设置里把 `privacy.usageStatisticsEnabled` 设为 `false`，或设置环境变量 `QWEN_USAGE_STATISTICS_ENABLED=false`。发送的内容和地址见[隐私说明](./support/tos-privacy.md#next-qwen-code-cli)。
 
 ## 安装
 
