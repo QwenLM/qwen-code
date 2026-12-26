@@ -247,7 +247,11 @@ export function MessageTimestamp({
     <div className={rowClassName}>
       {children}
       {showTimestamp ? (
-        <span className={styles.tip} aria-hidden="true">
+        <span
+          className={styles.tip}
+          aria-hidden="true"
+          data-selection-copy-chrome
+        >
           {formatTimestamp(timestamp)}
         </span>
       ) : (

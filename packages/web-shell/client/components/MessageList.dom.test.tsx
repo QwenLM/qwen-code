@@ -30,6 +30,7 @@ import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import { ModRowsProvider } from './messages/ModAssistantMessage';
 import { ModRowAsker, ModRowAskerContext } from './messages/mod-rows';
+import { expectTimestampSelection } from '../test/expectTimestampSelection';
 
 const virtualizerTestState = vi.hoisted(() => ({
   getItemKeys: [] as Array<(index: number) => string | number>,
@@ -43,6 +44,7 @@ const messageItemTestState = vi.hoisted(() => ({
   toolArrays: [] as unknown[][],
   shellActions: [] as unknown[],
   renderActualToolGroup: false,
+  renderActualAssistant: false,
 }));
 
 // Mock the shared context and the heavy row children so this test exercises only
@@ -66,6 +68,13 @@ vi.mock('./MessageItem', async (importOriginal) => {
       if (
         messageItemTestState.renderActualToolGroup &&
         props.message.role === 'tool_group'
+      )
+        return React.createElement(ActualMessageItem, props);
+      // Some cases need the real assistant row markup (AssistantMessage +
+      // MessageTimestamp tip), not the stub div below.
+      if (
+        messageItemTestState.renderActualAssistant &&
+        props.message.role === 'assistant'
       )
         return React.createElement(ActualMessageItem, props);
       const {
@@ -270,6 +279,7 @@ afterEach(() => {
   messageItemTestState.toolArrays.length = 0;
   messageItemTestState.shellActions.length = 0;
   messageItemTestState.renderActualToolGroup = false;
+  messageItemTestState.renderActualAssistant = false;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -9064,6 +9074,22 @@ describe('MessageList — turn collapse (DOM)', () => {
       rectSpy.mockRestore();
     }
   });
+});
+
+it('clamps a selection ending on the timestamp of a non-final reply', () => {
+  messageItemTestState.renderActualAssistant = true;
+  const container = mount(
+    [
+      userMsg('u1'),
+      { ...asstMsg('a1'), content: 'answer', timestamp: 1_750_000_000_000 },
+      toolMsg('t1'),
+      asstMsg('a1b'),
+      userMsg('u2'),
+    ],
+    undefined,
+    { customization: { collapseCompletedTurns: false } },
+  );
+  expectTimestampSelection(container);
 });
 
 it('forwards userShellActions and updates shell rows when actions change', () => {
