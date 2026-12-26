@@ -394,6 +394,14 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
 
     const request = vi.fn(async (path: string, init?: RequestInit) => {
       requestedPaths.push(`${init?.method ?? 'GET'} ${path}`);
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: {
+            enabled: true,
+            publicUrl: 'https://gw.example.com/',
+          },
+        });
+      }
       const body =
         typeof init?.body === 'string'
           ? (JSON.parse(init.body) as Record<string, unknown>)
@@ -431,7 +439,7 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     await renderWithShell(
       <RemoteComputeNodesCard
         request={request}
-        gatewayOrigin="https://gw.example.com"
+        gatewayOrigin="http://127.0.0.1:4170"
       />,
     );
     await vi.waitFor(() => {
@@ -1418,4 +1426,133 @@ describe('RemoteComputeNodesCard & Pairing/Workspace flows', () => {
     });
     expect(calls).toBe(2);
   });
+
+  it('keeps an explicitly edited Gateway URL in the enrollment command', async () => {
+    const request = vi.fn(async (path: string) => {
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: { enabled: true, publicUrl: 'http://127.0.0.1:8780' },
+        });
+      }
+      if (path === '/v1/personal-workers/enrollment-tokens') {
+        return jsonResponse({
+          pairingId: 'pair-manual',
+          enrollmentToken: 'token-manual',
+          expiresAt: Date.now() + 60_000,
+        });
+      }
+      return jsonResponse({ node: null });
+    });
+    const client = createWorkerGatewayClient({ request });
+    await renderWithShell(
+      <WorkerPairingDialog
+        open
+        onOpenChange={() => {}}
+        client={client}
+        gatewayOrigin="http://127.0.0.1:8780"
+      />,
+    );
+    const dialog = portalRoot;
+    await act(async () => {
+      setInputValue(
+        dialog.querySelector<HTMLInputElement>('#worker-enrollment-root')!,
+        '/srv/repos',
+      );
+      setInputValue(
+        dialog.querySelector<HTMLInputElement>('#worker-enrollment-server')!,
+        'https://public.example.com',
+      );
+    });
+    await act(async () => {
+      findButtonByText(dialog, 'Generate enrollment token')!.click();
+    });
+    await vi.waitFor(() => {
+      const command = dialog.querySelector(
+        '[data-testid="enrollment-command-value"]',
+      )?.textContent;
+      expect(command).toContain('--server https://public.example.com');
+    });
+  });
+
+  it.each([200, 502])(
+    'reports canonical-path workspace creation with HTTP %i',
+    async (status) => {
+      const bodies: Array<Record<string, unknown>> = [];
+      const client = createWorkerGatewayClient({
+        request: async (path, init) => {
+          if (path.endsWith('/probe-directory')) {
+            return jsonResponse({
+              exists: true,
+              isDirectory: true,
+              allowed: true,
+              canonicalPath: '/srv/repos',
+            });
+          }
+          if (path.endsWith('/workspaces') && init?.method === 'POST') {
+            bodies.push(JSON.parse(String(init.body)));
+            return status === 200
+              ? jsonResponse({
+                  workspaceId: 'ws-canonical',
+                  nodeId: 'node-alpha',
+                  canonicalRoot: '/srv/repos',
+                  virtualMountRoot: '/personal/ws-canonical',
+                  aliasPath: '/personal/ws-canonical',
+                  displayName: 'repo',
+                  isolationClass: 'session',
+                })
+              : jsonResponse(
+                  {
+                    error: {
+                      code: 'worker_gateway_request_failed',
+                      message: 'Request failed',
+                    },
+                  },
+                  502,
+                );
+          }
+          return jsonResponse({}, 404);
+        },
+      });
+      await renderWithShell(
+        <WorkerWorkspaceBindDialog
+          open
+          onOpenChange={() => {}}
+          node={makeNode({ allowedRoots: ['/srv/repos'] })}
+          client={client}
+        />,
+      );
+      const dialog = portalRoot.querySelector(
+        '[data-testid="worker-workspace-bind-dialog"]',
+      ) as HTMLElement;
+      await act(async () => {
+        setInputValue(
+          dialog.querySelector<HTMLInputElement>('#worker-workspace-path')!,
+          '/srv/repos/',
+        );
+      });
+      await act(async () => {
+        findButtonByText(dialog, 'Probe directory')!.click();
+      });
+      await vi.waitFor(() => {
+        expect(findButtonByText(dialog, 'Create workspace')!.disabled).toBe(
+          false,
+        );
+      });
+      await act(async () => {
+        findButtonByText(dialog, 'Create workspace')!.click();
+      });
+      await vi.waitFor(() => {
+        if (status === 200) {
+          expect(
+            dialog.querySelector('[data-testid="workspace-created-result"]'),
+          ).not.toBeNull();
+        } else {
+          expect(
+            dialog.querySelector('[role="alert"]')?.textContent?.trim(),
+          ).toBeTruthy();
+        }
+      });
+      expect(bodies).toEqual([expect.objectContaining({ path: '/srv/repos' })]);
+    },
+  );
 });
