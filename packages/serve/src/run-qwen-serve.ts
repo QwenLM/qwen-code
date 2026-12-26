@@ -6439,6 +6439,17 @@ async function runQwenServeImpl(
       getApp: () => runtimeApp ?? runtimeAppForCleanup,
       daemonLog,
     });
+    const isSubSessionRecoveryReady = (): boolean => {
+      const locals = (runtimeApp ?? runtimeAppForCleanup)?.locals as
+        | {
+            sessionArchiveCoordinator?: unknown;
+            requestedSessionIdAdmission?: unknown;
+          }
+        | undefined;
+      return Boolean(
+        locals?.sessionArchiveCoordinator && locals.requestedSessionIdAdmission,
+      );
+    };
     const { sessionAttachmentsRoots } = await import(
       './session-attachments-root.js'
     );
@@ -6525,6 +6536,7 @@ async function runQwenServeImpl(
       getBridge: () => bridgeRef,
       getArchiveCoordinator: getSubSessionArchiveCoordinator,
       restoreColdWorktreeSession: restorerFor(() => primaryRef.current),
+      isRecoveryReady: isSubSessionRecoveryReady,
       boundWorkspace,
       workspaceId: daemonWorkspaceHash,
       runtimeBaseDir: primarySessionRuntimeBaseDir,
@@ -7220,6 +7232,7 @@ async function runQwenServeImpl(
         getBridge: () => secondaryBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         restoreColdWorktreeSession: restorerFor(() => secondaryRef.current),
+        isRecoveryReady: isSubSessionRecoveryReady,
         boundWorkspace: workspaceInput.cwd,
         workspaceId: secondaryWorkspaceHash,
         runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
@@ -8008,6 +8021,7 @@ async function runQwenServeImpl(
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         restoreColdWorktreeSession: restorerFor(() => wsRef.current),
+        isRecoveryReady: isSubSessionRecoveryReady,
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         getDiskSpaceSnapshot: diskSpace.getSnapshot,

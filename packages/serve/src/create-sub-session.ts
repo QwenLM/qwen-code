@@ -120,7 +120,6 @@ import {
   SUB_SESSION_SOURCE_TYPE,
   WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
-import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import {
   isValidSessionId,
   normalizeSessionIdForLookup,
@@ -143,7 +142,9 @@ import {
 } from './server/session-archive.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
+  createWorktreeReadinessAsserter,
   inspectWorktreeSidecars,
+  isSessionRestoreUnavailableError,
   restoreColdParentSessionForCompletion,
   restoreColdWorktreeFollowUp,
   type ColdParentWorktreeOptions,
@@ -583,6 +584,8 @@ export interface CreateSubSessionLauncherOptions {
    * workspace root.
    */
   restoreColdWorktreeSession?: RestoreColdWorktreeSession;
+  /** Whether the daemon runtime needed to restore cold parents is ready. */
+  isRecoveryReady?: () => boolean;
 }
 
 /**
@@ -1954,6 +1957,7 @@ export function createSubSessionLauncher(
     getWorktreeRoot,
     getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
+    isRecoveryReady,
   } = opts;
   const parentWorktree: ColdParentWorktreeOptions = {
     runtimeBaseDir,
@@ -2233,7 +2237,12 @@ export function createSubSessionLauncher(
         restore: restoreColdWorktreeSession,
       });
     }
-    let checkedRoot: string | undefined;
+    const assertWorktreeReady = createWorktreeReadinessAsserter({
+      bridge,
+      persistedPaths,
+      notRestoredMessage:
+        'The destination session has not restored its worktree directory. Open the destination session and retry the follow-up.',
+    });
     const assertTargetReady = (targetId: string) => {
       if (linked) {
         const live = bridge.getSessionSummary(targetId);
@@ -2251,26 +2260,7 @@ export function createSubSessionLauncher(
           'The destination worktree changed. Retry the follow-up.',
         );
       }
-      const { effectiveCwd, worktree } =
-        bridge.getSessionExecutionSnapshot(targetId);
-      const worktreePath = worktree?.path ?? persistedPaths[0] ?? checkedRoot;
-      if (!worktreePath) return;
-      let ready = false;
-      try {
-        const root = realpathSync.native(worktreePath);
-        ready =
-          (checkedRoot === undefined || checkedRoot === root) &&
-          persistedPaths.every((path) => root === realpathSync.native(path)) &&
-          isWithinRoot(realpathSync.native(effectiveCwd), root);
-        if (ready) checkedRoot = root;
-      } catch {
-        // A path that cannot be resolved is not ready.
-      }
-      if (!ready) {
-        throw new Error(
-          'The destination session has not restored its worktree directory. Open the destination session and retry the follow-up.',
-        );
-      }
+      assertWorktreeReady(targetId);
     };
     // Recheck live targets after reading storage. If one closed in the
     // meantime, do not let the bridge fall back to restoring it cold.
@@ -4548,7 +4538,7 @@ export function createSubSessionLauncher(
               info.callerSessionId,
               notification,
               signal,
-              { assertCallerCurrent, isolatedWorkspace, parentWorktree },
+              { assertCallerCurrent, parentWorktree },
             );
           },
           ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
@@ -4733,7 +4723,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
-          { assertCallerCurrent, isolatedWorkspace, parentWorktree },
+          { assertCallerCurrent, parentWorktree },
         )
           .then(() => {
             record?.notificationDelivered?.(notification);
@@ -4889,6 +4879,7 @@ export function createSubSessionLauncher(
 
   const pendingDeliveryChains = new Map<string, Promise<void>>();
   const inFlightPending = new Set<string>();
+  let scheduleRecoveryRetry: (() => void) | undefined;
   const deliverRecoveredPending = (
     parentSessionId: string,
     entries: RecoveredPendingNotification[],
@@ -4939,7 +4930,12 @@ export function createSubSessionLauncher(
             );
             outgoingChanged(parentSessionId);
           } catch (error) {
-            if (!stopAc.signal.aborted) {
+            if (
+              isSessionRestoreUnavailableError(error) &&
+              !stopAc.signal.aborted
+            ) {
+              scheduleRecoveryRetry?.();
+            } else if (!stopAc.signal.aborted) {
               writeStderrLine(
                 `qwen serve: could not redeliver a completed sub-session notification to parent ${parentSessionId}: ${error instanceof Error ? error.message : String(error)}`,
               );
@@ -4958,13 +4954,24 @@ export function createSubSessionLauncher(
     let deliveryStarted = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDelayMs = 250;
+    const armRetry = (callback: () => void): void => {
+      if (stopAc.signal.aborted || retryTimer !== undefined) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        callback();
+      }, retryDelayMs);
+      retryTimer.unref();
+      retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
+    };
     const scheduleRecoveredDelivery = (): void => {
       if (deliveryStarted || stopAc.signal.aborted) return;
       const bridge = getBridge();
-      if (!bridge || (isTrusted && !isTrusted(bridge))) {
-        retryTimer = setTimeout(scheduleRecoveredDelivery, retryDelayMs);
-        retryTimer.unref();
-        retryDelayMs = Math.min(retryDelayMs * 2, 30_000);
+      if (
+        !bridge ||
+        (isTrusted && !isTrusted(bridge)) ||
+        (isRecoveryReady && !isRecoveryReady())
+      ) {
+        armRetry(scheduleRecoveredDelivery);
         return;
       }
       deliveryStarted = true;
@@ -4977,6 +4984,11 @@ export function createSubSessionLauncher(
       for (const [parentSessionId, entries] of byParent) {
         deliverRecoveredPending(parentSessionId, entries);
       }
+    };
+    scheduleRecoveryRetry = () => {
+      if (stopAc.signal.aborted) return;
+      deliveryStarted = false;
+      armRetry(scheduleRecoveredDelivery);
     };
     const scanTimer = setTimeout(() => {
       if (scanDone || stopAc.signal.aborted || !taskRegistry) return;
