@@ -715,7 +715,8 @@ export function createInboxCaseStore(deps: Dependencies) {
     decide(caseId: string, input: z.input<typeof caseChoice>) {
       const parsed = caseChoice.safeParse(input);
       check(parsed.success, 400);
-      const { revision, choice, decisionId, sessionId } = parsed.data;
+      const { revision, choice, decisionId, sessionId, expectedHead } =
+        parsed.data;
       const row = edit(
         caseId,
         revision,
@@ -742,7 +743,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const d = row.case.decision;
       if (choice === 'cancel') {
         check(!decisionId || d?.id === decisionId);
-        record(row, choice, 'cancelled');
+        if (expectedHead === undefined) record(row, choice, 'cancelled');
         return save(row, 'cancelled', choice, d?.id);
       }
       if (choice === 'retry') {

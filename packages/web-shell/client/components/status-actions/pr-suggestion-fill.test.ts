@@ -43,6 +43,10 @@ const fixCiRecord: PrSuggestionFillRecord = {
   prUrl: PR_URL,
 };
 
+const withUrl = (url: string) => fixCiRecord.prompt.replaceAll(PR_URL, url);
+const derived = (text: string, record: PrSuggestionFillRecord = fixCiRecord) =>
+  isDerivedFromPrSuggestionFill(text, record);
+
 function createFakeEditor(
   initial = '',
   options?: { shellMode?: boolean; withReplaceTextRange?: boolean },
@@ -172,27 +176,20 @@ describe('planPrSuggestionFill', () => {
     });
     expect(
       planPrSuggestionFill('  /compact', false, null, analyzeRecord),
-    ).toEqual({
-      kind: 'reject',
-    });
+    ).toEqual({ kind: 'reject' });
     expect(
       planPrSuggestionFill('!git status', false, null, analyzeRecord),
-    ).toEqual({
-      kind: 'reject',
-    });
+    ).toEqual({ kind: 'reject' });
     expect(planPrSuggestionFill('  !ls', false, null, analyzeRecord)).toEqual({
       kind: 'reject',
     });
     expect(
       planPrSuggestionFill('', false, null, { ...analyzeRecord, prompt: '' }),
-    ).toEqual({
-      kind: 'reject',
-    });
+    ).toEqual({ kind: 'reject' });
   });
 });
 
 describe('isDerivedFromPrSuggestionFill', () => {
-  const derived = isDerivedFromPrSuggestionFill;
   it('accepts exact, extended, and partially edited prompts while rejecting unrelated or command text', () => {
     expect(derived(analyzeRecord.prompt, analyzeRecord)).toBe(true);
     expect(
@@ -226,56 +223,22 @@ describe('isDerivedFromPrSuggestionFill', () => {
     expect(derived('!git diff', analyzeRecord)).toBe(false);
     // A prompt for a different PR sharing boilerplate lines must not match.
     const otherPr = 'https://github.com/org/repo/pull/99';
-    expect(
-      derived(fixCiRecord.prompt.replaceAll(PR_URL, otherPr), fixCiRecord),
-    ).toBe(false);
+    expect(derived(withUrl(otherPr))).toBe(false);
     // A scheme-less reference to a different PR must not match either.
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(PR_URL, 'github.com/org/repo/pull/99'),
-        fixCiRecord,
-      ),
-    ).toBe(false);
+    expect(derived(withUrl('github.com/org/repo/pull/99'))).toBe(false);
     // A different host with the same repo path and PR number must not match.
     expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(
-          PR_URL,
-          'https://github.company.test/org/repo/pull/42',
-        ),
-        fixCiRecord,
-      ),
+      derived(withUrl('https://github.company.test/org/repo/pull/42')),
     ).toBe(false);
     // Explicit cross-repo link with the same PR number must not match.
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(PR_URL, 'https://github.com/x/y/pull/42'),
-        fixCiRecord,
-      ),
-    ).toBe(false);
+    expect(derived(withUrl('https://github.com/x/y/pull/42'))).toBe(false);
     // The same PR referenced without scheme or with www still matches.
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(PR_URL, 'github.com/org/repo/pull/42'),
-        fixCiRecord,
-      ),
-    ).toBe(true);
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(
-          PR_URL,
-          'https://www.github.com/org/repo/pull/42',
-        ),
-        fixCiRecord,
-      ),
-    ).toBe(true);
+    expect(derived(withUrl('github.com/org/repo/pull/42'))).toBe(true);
+    expect(derived(withUrl('https://www.github.com/org/repo/pull/42'))).toBe(
+      true,
+    );
     // Same-PR scheme-less URL inside parentheses still matches.
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(PR_URL, '(github.com/org/repo/pull/42)'),
-        fixCiRecord,
-      ),
-    ).toBe(true);
+    expect(derived(withUrl('(github.com/org/repo/pull/42)'))).toBe(true);
     // Explicit PR shorthands (not bare #N) to a different PR must not match.
     for (const shorthand of [
       'PR 99',
@@ -288,47 +251,29 @@ describe('isDerivedFromPrSuggestionFill', () => {
       'other/repo/pull/42',
       'x/y#42',
     ]) {
-      expect(
-        derived(fixCiRecord.prompt.replaceAll(PR_URL, shorthand), fixCiRecord),
-      ).toBe(false);
+      expect(derived(withUrl(shorthand))).toBe(false);
     }
     // A PR number that extends the filled number as a prefix must not match.
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(
-          PR_URL,
-          'https://github.com/org/repo/pull/424',
-        ),
-        fixCiRecord,
-      ),
-    ).toBe(false);
+    expect(derived(withUrl('https://github.com/org/repo/pull/424'))).toBe(
+      false,
+    );
     // Host-less /pull/N paths to a different number still match number shorthand.
     for (const hostless of ['org/repo/pull/99', '/pull/99']) {
-      expect(
-        derived(fixCiRecord.prompt.replaceAll(PR_URL, hostless), fixCiRecord),
-      ).toBe(false);
+      expect(derived(withUrl(hostless))).toBe(false);
     }
     // Replacing the PR target line itself with a different PR reference (#999
     // or repo/pull/999) must not match the original PR.
     for (const targetRetarget of ['#99', 'repo/pull/999', '/pull/99']) {
-      expect(
-        derived(
-          fixCiRecord.prompt.replaceAll(PR_URL, targetRetarget),
-          fixCiRecord,
-        ),
-      ).toBe(false);
+      expect(derived(withUrl(targetRetarget))).toBe(false);
     }
     // Same-number target and incidental issue / job-name mentions do not veto.
-    expect(
-      derived(fixCiRecord.prompt.replaceAll(PR_URL, '#42'), fixCiRecord),
-    ).toBe(true);
-    expect(
-      derived(`${fixCiRecord.prompt}\nFixes issue #45 (job #2)`, fixCiRecord),
-    ).toBe(true);
+    expect(derived(withUrl('#42'))).toBe(true);
+    expect(derived(`${fixCiRecord.prompt}\nFixes issue #45 (job #2)`)).toBe(
+      true,
+    );
     expect(
       derived(
         `Fix CI & push\nCheck CI status\nbuild (#2) + Fixes issue #45\nCommit and push necessary changes to that branch only after verification passes.`,
-        fixCiRecord,
       ),
     ).toBe(true);
     // Replacing the entire target line with #99 (dropping the prefix) must not match.
@@ -338,7 +283,6 @@ describe('isDerivedFromPrSuggestionFill', () => {
           .split('\n')
           .map((line) => (line.includes(PR_URL) ? '#99' : line))
           .join('\n'),
-        fixCiRecord,
       ),
     ).toBe(false);
     // Custom template with %url% alone on its line and %pr% templates.
@@ -363,28 +307,19 @@ describe('isDerivedFromPrSuggestionFill', () => {
       derived(prTokenRecord.prompt.replace('#42', '#999'), prTokenRecord),
     ).toBe(false);
     // Bare number after the target prefix is also a target replacement.
-    expect(
-      derived(fixCiRecord.prompt.replaceAll(PR_URL, '99'), fixCiRecord),
-    ).toBe(false);
+    expect(derived(withUrl('99'))).toBe(false);
     // Same PR number with trailing issue mention on the target line still matches.
-    expect(
-      derived(
-        fixCiRecord.prompt.replaceAll(PR_URL, '#42 (fixes #99)'),
-        fixCiRecord,
-      ),
-    ).toBe(true);
+    expect(derived(withUrl('#42 (fixes #99)'))).toBe(true);
     // A second line sharing the target prefix never overrides a kept PR URL.
     expect(
       derived(
         `${fixCiRecord.prompt}\nCheck the current state and head branch of #999`,
-        fixCiRecord,
       ),
     ).toBe(true);
     // Appending another PR to an intact prompt still handles the filled PR.
     expect(
       derived(
         `${fixCiRecord.prompt}\nAlso look at https://github.com/org/repo/pull/99`,
-        fixCiRecord,
       ),
     ).toBe(true);
   });
@@ -397,12 +332,8 @@ describe('isDerivedFromPrSuggestionFill', () => {
     'other/repo/merge_requests/42',
     'other/repo #42',
     'other/repo# 42',
-    'other/repo #42',
-    'other/repo# 42',
   ])('rejects cross-repo pull variants targeting %s', (url) => {
-    expect(
-      derived(fixCiRecord.prompt.replaceAll(PR_URL, url), fixCiRecord),
-    ).toBe(false);
+    expect(derived(withUrl(url))).toBe(false);
   });
 
   it('rejects a standalone #N target line displaced from the target slot', () => {
@@ -427,6 +358,18 @@ describe('isDerivedFromPrSuggestionFill', () => {
     }
   });
 
+  it('details trackDetails checks full block with empty prior draft', () => {
+    const prompt = `Resolve conflicts\nRun tests\nPush changes\n${PR_URL}`;
+    const text = `${prompt.replace(PR_URL, 'the PR below.')}\nRun only the affected tests.\nTarget #999`;
+    const scope = { sessionId: 's1', workspaceCwd: '/repo' };
+    const tracker = createPrSuggestionFillTracker();
+    const rec = { ...fixCiRecord, prompt };
+    tracker.trackDetails(rec, text);
+    expect(tracker.prepareSubmit(text, scope)).toBeUndefined();
+    tracker.trackDetails(rec, prompt);
+    expect(tracker.prepareSubmit(prompt, scope)).toBeDefined();
+  });
+
   it('excludes displaced target refs across full block while keeping pre-fill draft refs harmless', () => {
     const url = 'https://github.com/org/repo/pull/200';
     const prompt = ['Resolve conflicts', 'Run tests', 'Push changes', url].join(
@@ -439,15 +382,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
       prompt,
     };
     const tr = createPrSuggestionFillTracker();
-    tr.fill(
-      {
-        getText: () => 'Target #45\nKeep context',
-        insertText: () => {},
-        focus: () => {},
-        isShellMode: () => false,
-      } as never,
-      base,
-    );
+    tr.fill(createFakeEditor('Target #45\nKeep context').editor, base);
     const rec = tr.getLastFill()!;
     expect(rec).toBe(base);
     const swapped = prompt.replace(url, 'the PR below.');
@@ -481,14 +416,10 @@ describe('isDerivedFromPrSuggestionFill', () => {
     expect(
       derived(
         `Please keep the patch minimal.\n${replaceTarget(fixCiRecord.prompt)}`,
-        fixCiRecord,
       ),
     ).toBe(false);
     expect(
-      derived(
-        `Please keep the patch minimal.\n${fixCiRecord.prompt}`,
-        fixCiRecord,
-      ),
+      derived(`Please keep the patch minimal.\n${fixCiRecord.prompt}`),
     ).toBe(true);
     const urlAlone = {
       ...fixCiRecord,
@@ -571,7 +502,7 @@ describe('isDerivedFromPrSuggestionFill', () => {
 
   it('does not freeze on a large slash-free paste', () => {
     const started = performance.now();
-    expect(derived('a'.repeat(100_000), fixCiRecord)).toBe(false);
+    expect(derived('a'.repeat(100_000))).toBe(false);
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });
@@ -812,10 +743,7 @@ describe('createPrSuggestionFillTracker', () => {
     const listener = vi.fn();
     tracker.subscribeHandled(listener);
     expect(tracker.fill(fake.editor, fixCiRecord)).toBe(true);
-    const otherPrompt = fixCiRecord.prompt.replaceAll(
-      PR_URL,
-      'https://github.com/org/repo/pull/99',
-    );
+    const otherPrompt = withUrl('https://github.com/org/repo/pull/99');
     expect(
       tracker.prepareSubmit(otherPrompt, {
         sessionId: 's1',

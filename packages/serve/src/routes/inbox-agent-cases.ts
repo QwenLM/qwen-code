@@ -133,7 +133,7 @@ export function registerInboxAgentCaseRoutes(
       }
       let beforeCase: InboxCase | undefined;
       let prSignals: readonly string[] | undefined;
-      if (deps.captureDecision) {
+      if (deps.captureDecision && expectedHead === undefined) {
         try {
           beforeCase = deps.store.get(id).case;
           prSignals = deps.store.journal(id).evidence?.signals;
@@ -143,7 +143,7 @@ export function registerInboxAgentCaseRoutes(
       }
       const updatedCase = deps.store.decide(id, req.body);
       const decision = caseChoice.safeParse(req.body).data;
-      if (beforeCase && decision) {
+      if (beforeCase && decision && expectedHead === undefined) {
         try {
           deps.captureDecision?.(beforeCase, decision, updatedCase, prSignals);
         } catch {

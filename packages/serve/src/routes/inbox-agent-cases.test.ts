@@ -18,6 +18,12 @@ import { InboxEvents } from '../inbox/events.js';
 import { inboxExpectedHeadCurrent } from '../inbox/expected-head.js';
 import { listenForInboxTest } from '../inbox/inbox-fixtures.test-helper.js';
 import { registerInboxAgentCaseRoutes } from './inbox-agent-cases.js';
+const cancelBody = (revision: number, expectedHead?: string) => ({
+  revision,
+  choice: 'cancel' as const,
+  ...(expectedHead ? { expectedHead } : {}),
+});
+
 const asHttpError = (e: unknown) =>
   e as { status?: number; body?: { code?: string } };
 
@@ -407,7 +413,12 @@ function prForHead(headSha: string, number = 7): PrInfo {
   };
 }
 
-async function setupHeadGuardedClient(historySize = 0) {
+async function setupHeadGuardedClient(
+  historySize = 0,
+  captureDecision?: Parameters<
+    typeof registerInboxAgentCaseRoutes
+  >[1]['captureDecision'],
+) {
   dir = mkdtempSync(join(tmpdir(), 'cases-head-guard-'));
   const file = join(dir, 'state');
   if (historySize) {
@@ -477,6 +488,7 @@ async function setupHeadGuardedClient(historySize = 0) {
     store,
     runtimeToken: 'test',
     strictGate: (_req, _res, next) => next(),
+    ...(captureDecision ? { captureDecision } : {}),
     isExpectedHeadCurrent: (caseId, expectedHead) =>
       inboxExpectedHeadCurrent(
         store,
@@ -507,11 +519,7 @@ it('rejects head-A cancel when head B arrives between list and decision (409)', 
     expect(caseB.eventRefs.at(-1)).not.toEqual(caseA.eventRefs.at(-1));
 
     const error = await client
-      .decideInboxCase(listed.id, {
-        revision: listed.revision,
-        choice: 'cancel',
-        expectedHead: HEAD_A,
-      })
+      .decideInboxCase(listed.id, cancelBody(listed.revision, HEAD_A))
       .then(() => undefined, asHttpError);
     expect(error?.status).toBe(409);
     expect(error?.body?.code).toBe('expected_head_mismatch');
@@ -533,20 +541,64 @@ it('rejects head-A cancel when head B is already current at first list, but canc
     const listed = page.items.find((c) => c.id === caseB.id)!;
 
     await expect(
-      client.decideInboxCase(listed.id, {
-        revision: listed.revision,
-        choice: 'cancel',
-        expectedHead: HEAD_A,
-      }),
+      client.decideInboxCase(listed.id, cancelBody(listed.revision, HEAD_A)),
     ).rejects.toMatchObject({ status: 409 });
     expect(store.get(caseB.id).case.state).not.toBe('cancelled');
 
-    const cancelled = await client.decideInboxCase(listed.id, {
-      revision: listed.revision,
-      choice: 'cancel',
-      expectedHead: HEAD_B,
-    });
+    const cancelled = await client.decideInboxCase(
+      listed.id,
+      cancelBody(listed.revision, HEAD_B),
+    );
     expect(cancelled.state).toBe('cancelled');
+  } finally {
+    client.dispose();
+  }
+});
+
+it('skips human feedback and learning capture for expectedHead auto-cancel but keeps both for manual cancel', async () => {
+  const captureDecision = vi.fn();
+  const { client, ingestPr, store } = await setupHeadGuardedClient(
+    0,
+    captureDecision,
+  );
+  try {
+    const propose = (c: ReturnType<typeof ingestPr>) => {
+      const a = store.analyze(c.id, c.revision);
+      return store.propose(
+        c.id,
+        a.revision,
+        {
+          action: 'dispatch_playbook',
+          playbookId: 'fix_ci',
+          targetSessionId: 's',
+          settingsRevision: 1,
+          reason: 'ci',
+          expectedOutcome: 'green',
+        },
+        [],
+        'assist',
+      );
+    };
+    const auto = propose(ingestPr(prForHead(HEAD_A)));
+    const cancelledAuto = await client.decideInboxCase(auto.id, {
+      revision: auto.revision,
+      choice: 'cancel',
+      expectedHead: HEAD_A,
+    });
+    expect(cancelledAuto.state).toBe('cancelled');
+    expect(store.journal(auto.id).feedback).toEqual([]);
+    expect(captureDecision).not.toHaveBeenCalled();
+
+    const manual = propose(ingestPr(prForHead(HEAD_A, 8)));
+    const cancelledManual = await client.decideInboxCase(manual.id, {
+      revision: manual.revision,
+      choice: 'cancel',
+    });
+    expect(cancelledManual.state).toBe('cancelled');
+    expect(store.journal(manual.id).feedback).toEqual([
+      expect.objectContaining({ feedback: 'cancel' }),
+    ]);
+    expect(captureDecision).toHaveBeenCalledTimes(1);
   } finally {
     client.dispose();
   }
@@ -565,11 +617,7 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
       true,
     );
     const holdError = await client
-      .decideInboxCase(held.id, {
-        revision: held.revision,
-        choice: 'cancel',
-        expectedHead: HEAD_A,
-      })
+      .decideInboxCase(held.id, cancelBody(held.revision, HEAD_A))
       .then(() => undefined, asHttpError);
     expect(holdError?.status).toBe(409);
     expect(holdError?.body?.code).toBe('auto_cancel_not_allowed');
@@ -587,21 +635,16 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
     };
     inboxOnlyUpdate('w', 's1', bumped);
     const deferred = await client
-      .decideInboxCase(c8.id, {
-        revision: c8.revision,
-        choice: 'cancel',
-        expectedHead: HEAD_A,
-      })
+      .decideInboxCase(c8.id, cancelBody(c8.revision, HEAD_A))
       .then(() => undefined, asHttpError);
     expect(deferred?.status).toBe(409);
     expect(deferred?.body?.code).toBe('expected_head_unavailable');
     const refreshed = ingestPr(bumped);
     expect(refreshed.id).toBe(c8.id);
-    const stillValid = await client.decideInboxCase(refreshed.id, {
-      revision: refreshed.revision,
-      choice: 'cancel',
-      expectedHead: HEAD_A,
-    });
+    const stillValid = await client.decideInboxCase(
+      refreshed.id,
+      cancelBody(refreshed.revision, HEAD_A),
+    );
     expect(stillValid.state).toBe('cancelled');
 
     const cancelledExplicit = await client.decideInboxCase(held.id, {
@@ -690,11 +733,10 @@ it('ignores other sessions stale or headless pr_attention rows sharing the corre
       ...prForHead(HEAD_A),
       activity: { ...prForHead(HEAD_A).activity!, headSha: undefined },
     });
-    const cancelled = await client.decideInboxCase(c.id, {
-      revision: c.revision,
-      choice: 'cancel',
-      expectedHead: HEAD_A,
-    });
+    const cancelled = await client.decideInboxCase(
+      c.id,
+      cancelBody(c.revision, HEAD_A),
+    );
     expect(cancelled.state).toBe('cancelled');
     expect(store.get(c.id).case.state).toBe('cancelled');
   } finally {
@@ -709,11 +751,7 @@ it('does not cancel a stale head-A case by a head-B action before ingest catches
     const caseA = ingestPr(prForHead(HEAD_A));
     inboxOnlyUpdate('w', 's1', prForHead(HEAD_B));
     const error = await client
-      .decideInboxCase(caseA.id, {
-        revision: caseA.revision,
-        choice: 'cancel',
-        expectedHead: HEAD_B,
-      })
+      .decideInboxCase(caseA.id, cancelBody(caseA.revision, HEAD_B))
       .then(() => undefined, asHttpError);
     expect(error?.status).toBe(409);
     expect(error?.body?.code).toBe('expected_head_unavailable');
@@ -722,11 +760,10 @@ it('does not cancel a stale head-A case by a head-B action before ingest catches
     // Ingest updates the existing case in place rather than spawning a duplicate.
     const updated = ingestPr(prForHead(HEAD_B));
     expect(updated.id).toBe(caseA.id);
-    const cancelled = await client.decideInboxCase(updated.id, {
-      revision: updated.revision,
-      choice: 'cancel',
-      expectedHead: HEAD_B,
-    });
+    const cancelled = await client.decideInboxCase(
+      updated.id,
+      cancelBody(updated.revision, HEAD_B),
+    );
     expect(cancelled.state).toBe('cancelled');
   } finally {
     client.dispose();

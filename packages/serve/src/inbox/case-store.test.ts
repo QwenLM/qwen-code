@@ -488,10 +488,7 @@ it('cancels human-review and pending cases without a decision', () => {
     true,
   ).case;
   expect(() =>
-    store.decide(other.id, {
-      revision: other.revision + 1,
-      choice: 'cancel',
-    }),
+    store.decide(other.id, { revision: other.revision + 1, choice: 'cancel' }),
   ).toThrow('409');
   const pending = store.ingest({
     ...signal,
@@ -517,10 +514,7 @@ it('rejects retry for human-review notifications and keeps their state', () => {
     true,
   ).case;
   expect(() =>
-    store.decide(human.id, {
-      revision: human.revision,
-      choice: 'retry',
-    }),
+    store.decide(human.id, { revision: human.revision, choice: 'retry' }),
   ).toThrow('409');
   expect(store.get(human.id).case).toMatchObject({
     state: 'awaiting_user',
@@ -534,10 +528,7 @@ it('rejects retry for human-review notifications and keeps their state', () => {
   writeFileSync(file, JSON.stringify(legacy));
   store = open();
   expect(() =>
-    store.decide(human.id, {
-      revision: human.revision,
-      choice: 'retry',
-    }),
+    store.decide(human.id, { revision: human.revision, choice: 'retry' }),
   ).toThrow('409');
   const ready = store.ingest(
     {
@@ -549,10 +540,7 @@ it('rejects retry for human-review notifications and keeps their state', () => {
   ).case;
   expect(ready).toMatchObject({ state: 'awaiting_user' });
   expect(() =>
-    store.decide(ready.id, {
-      revision: ready.revision,
-      choice: 'retry',
-    }),
+    store.decide(ready.id, { revision: ready.revision, choice: 'retry' }),
   ).toThrow('409');
   expect(store.get(ready.id).case.state).toBe('awaiting_user');
 });

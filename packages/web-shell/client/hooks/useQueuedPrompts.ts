@@ -1540,6 +1540,7 @@ export function useQueuedPrompts({
         const pending = pendingMidTurnAdmissionsRef.current.get(
           message.messageId,
         );
+        pending?.prompt.onAdmitted?.();
         const images = pending?.prompt.images;
         if (images && images.length > 0) {
           salvagedImages.set(message.messageId, images);
@@ -1567,6 +1568,7 @@ export function useQueuedPrompts({
         // event to recover media from, so retain the hidden payload until the
         // server row is available.
         if (applyPromoted) {
+          pending?.prompt.onAdmitted?.();
           pendingMidTurnAdmissionsRef.current.delete(messageId);
         }
       }
@@ -3844,6 +3846,9 @@ export function useQueuedPrompts({
     if (sessionBatches.length === 0) return;
     for (const batch of sessionBatches) {
       for (const messageId of batch.messageIds ?? []) {
+        pendingMidTurnAdmissionsRef.current
+          .get(messageId)
+          ?.prompt.onAdmitted?.();
         pendingMidTurnAdmissionsRef.current.delete(messageId);
         const callback = completionCallbacksRef.current.get(messageId);
         completionCallbacksRef.current.delete(messageId);

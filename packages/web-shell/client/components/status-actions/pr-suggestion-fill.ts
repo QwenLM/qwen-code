@@ -637,7 +637,7 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       // at submit time and fires the commit only at daemon admission.
       const key = detailsSubmitKey(record, submittedText);
       detailsSubmits.delete(key);
-      detailsSubmits.set(key, record);
+      detailsSubmits.set(key, { ...record, draftBefore: '' });
       while (detailsSubmits.size > 32) {
         const oldest = detailsSubmits.keys().next().value;
         if (oldest === undefined) break;

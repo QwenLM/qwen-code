@@ -176,11 +176,7 @@ describe('event-inbox-pr-sync', () => {
       const decideInboxCase = vi
         .fn<DaemonClient['decideInboxCase']>()
         .mockRejectedValueOnce(refusal)
-        .mockResolvedValueOnce({
-          ...fresh,
-          state: 'cancelled',
-          revision: 4,
-        });
+        .mockResolvedValueOnce({ ...fresh, state: 'cancelled', revision: 4 });
       const getInboxCase = vi.fn(async () => ({
         case: fresh,
         history: [],
