@@ -5239,6 +5239,26 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channelEvents.filterChannel': 'القناة',
   'channelEvents.allChannels': 'جميع القنوات',
   'channelEvents.filterType': 'النوع',
+  'channelEvents.filterResult': 'النتيجة',
+  'channelEvents.result.all': 'كل النتائج',
+  'channelEvents.result.failed': 'فشل',
+  'channelEvents.result.filtered': 'تمت التصفية',
+  'channelEvents.result.pending': 'قيد الانتظار',
+  'channelEvents.result.success': 'نجاح',
+  'channelEvents.window':
+    'تسري تصفية النتائج على الأحداث المحمّلة فقط (حتى 200 حدث).',
+  'channelEvents.noMatch': 'لا توجد نتائج مطابقة في الأحداث المحمّلة.',
+  'channelEvents.hint.sender':
+    'قارن معرّف المرسل بقائمة المرسلين المسموح لهم في القناة.',
+  'channelEvents.hint.group': 'تحقق من وجود المجموعة في قائمة السماح للقناة.',
+  'channelEvents.hint.pairing': 'راجع طلب اقتران المرسل في إعدادات القناة.',
+  'channelEvents.hint.mention':
+    'اذكر الروبوت في المجموعة باستخدام @ للحصول على رد.',
+  'channelEvents.hint.github': 'تحقق من حدود GitHub API وأذونات المستودع.',
+  'channelEvents.hint.budget':
+    'انتظر تجدد حصة GitHub API ثم تحقق من الاستطلاع التالي.',
+  'channelEvents.hint.ambiguous':
+    'تحقق من وجود رد في الوجهة قبل إعادة المحاولة.',
   'channelEvents.typeAll': 'الكل',
   'channelEvents.type.inbound': 'وارد',
   'channelEvents.type.outbound': 'صادر',

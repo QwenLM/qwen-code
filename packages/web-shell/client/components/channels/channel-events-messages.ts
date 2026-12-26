@@ -19,6 +19,29 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
     'channelEvents.filterChannel': 'Channel',
     'channelEvents.allChannels': 'All channels',
     'channelEvents.filterType': 'Type',
+    'channelEvents.filterResult': 'Result',
+    'channelEvents.result.all': 'All results',
+    'channelEvents.result.failed': 'Failed',
+    'channelEvents.result.filtered': 'Filtered',
+    'channelEvents.result.pending': 'Pending',
+    'channelEvents.result.success': 'Successful',
+    'channelEvents.window':
+      'Result filters apply only to loaded events (up to 200).',
+    'channelEvents.noMatch': 'No matching results in the loaded events.',
+    'channelEvents.hint.sender':
+      'Compare the sender ID with the channel’s sender allowlist.',
+    'channelEvents.hint.group':
+      'Check whether the group is on the channel’s allowlist.',
+    'channelEvents.hint.pairing':
+      'Review the sender’s pairing request in channel settings.',
+    'channelEvents.hint.mention':
+      'Mention the bot in the group to trigger a reply.',
+    'channelEvents.hint.github':
+      'Check GitHub API limits and repository permissions.',
+    'channelEvents.hint.budget':
+      'Wait for the GitHub API quota to reset, then check the next poll.',
+    'channelEvents.hint.ambiguous':
+      'Check the destination for a reply before retrying.',
     'channelEvents.typeAll': 'All',
     'channelEvents.type.inbound': 'Inbound',
     'channelEvents.type.outbound': 'Outbound',
@@ -79,6 +102,30 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
     'channelEvents.filterChannel': 'チャンネル',
     'channelEvents.allChannels': 'すべてのチャンネル',
     'channelEvents.filterType': '種類',
+    'channelEvents.filterResult': '結果',
+    'channelEvents.result.all': 'すべての結果',
+    'channelEvents.result.failed': '失敗',
+    'channelEvents.result.filtered': '除外',
+    'channelEvents.result.pending': '処理待ち',
+    'channelEvents.result.success': '成功',
+    'channelEvents.window':
+      '結果の絞り込みは読み込み済みのイベント（最大 200 件）のみが対象です。',
+    'channelEvents.noMatch':
+      '読み込み済みのイベントに一致する結果はありません。',
+    'channelEvents.hint.sender':
+      '送信者 ID をチャンネルの送信者許可リストと照合してください。',
+    'channelEvents.hint.group':
+      'グループがチャンネルの許可リストにあるか確認してください。',
+    'channelEvents.hint.pairing':
+      'チャンネル設定で送信者のペアリング要求を確認してください。',
+    'channelEvents.hint.mention':
+      'グループ内でボットにメンションして返信を求めてください。',
+    'channelEvents.hint.github':
+      'GitHub API の制限とリポジトリの権限を確認してください。',
+    'channelEvents.hint.budget':
+      'GitHub API の制限がリセットされたら、次のポーリング結果を確認してください。',
+    'channelEvents.hint.ambiguous':
+      '再試行する前に送信先に返信があるか確認してください。',
     'channelEvents.typeAll': 'すべて',
     'channelEvents.type.inbound': '受信',
     'channelEvents.type.outbound': '送信',
@@ -134,6 +181,22 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.filterChannel': '频道',
     'channelEvents.allChannels': '全部频道',
     'channelEvents.filterType': '类型',
+    'channelEvents.filterResult': '结果',
+    'channelEvents.result.all': '全部结果',
+    'channelEvents.result.failed': '失败',
+    'channelEvents.result.filtered': '被过滤',
+    'channelEvents.result.pending': '待处理',
+    'channelEvents.result.success': '成功',
+    'channelEvents.window': '结果筛选仅限本次加载的事件（最多 200 条）。',
+    'channelEvents.noMatch': '本次加载的事件中没有匹配的结果。',
+    'channelEvents.hint.sender': '请对照渠道的发送者白名单核对发送者 ID。',
+    'channelEvents.hint.group': '请检查该群组是否在渠道白名单中。',
+    'channelEvents.hint.pairing': '请在渠道设置中查看该发送者的配对请求。',
+    'channelEvents.hint.mention': '请在群组中 @ 机器人以触发回复。',
+    'channelEvents.hint.github': '请检查 GitHub API 限额和仓库访问权限。',
+    'channelEvents.hint.budget':
+      '请等待 GitHub API 配额重置，再查看下一次轮询结果。',
+    'channelEvents.hint.ambiguous': '重试前请先检查目标位置是否已有回复。',
     'channelEvents.typeAll': '全部',
     'channelEvents.type.inbound': '入站',
     'channelEvents.type.outbound': '出站',
@@ -184,6 +247,30 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
     'channelEvents.filterChannel': 'Channel',
     'channelEvents.allChannels': 'Все каналы',
     'channelEvents.filterType': 'Тип',
+    'channelEvents.filterResult': 'Результат',
+    'channelEvents.result.all': 'Все результаты',
+    'channelEvents.result.failed': 'Ошибка',
+    'channelEvents.result.filtered': 'Отфильтровано',
+    'channelEvents.result.pending': 'В ожидании',
+    'channelEvents.result.success': 'Успешно',
+    'channelEvents.window':
+      'Фильтр результатов применяется только к загруженным событиям (до 200).',
+    'channelEvents.noMatch':
+      'Среди загруженных событий нет подходящих результатов.',
+    'channelEvents.hint.sender':
+      'Сверьте ID отправителя со списком разрешённых отправителей канала.',
+    'channelEvents.hint.group':
+      'Проверьте, есть ли группа в списке разрешённых групп канала.',
+    'channelEvents.hint.pairing':
+      'Проверьте запрос отправителя на сопряжение в настройках канала.',
+    'channelEvents.hint.mention':
+      'Упомяните бота в группе, чтобы получить ответ.',
+    'channelEvents.hint.github':
+      'Проверьте лимиты GitHub API и права доступа к репозиторию.',
+    'channelEvents.hint.budget':
+      'Дождитесь обновления квоты GitHub API и проверьте следующий опрос.',
+    'channelEvents.hint.ambiguous':
+      'Перед повторной попыткой проверьте, опубликован ли ответ.',
     'channelEvents.typeAll': 'Все',
     'channelEvents.type.inbound': 'Входящие',
     'channelEvents.type.outbound': 'Исходящие',

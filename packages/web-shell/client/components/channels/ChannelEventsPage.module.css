@@ -37,6 +37,7 @@
 }
 
 .pageBody {
+  container-type: inline-size;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -119,7 +120,7 @@
   min-width: 0;
   grid-template-columns:
     68px minmax(90px, max-content) max-content minmax(80px, max-content)
-    minmax(0, 1fr) max-content;
+    minmax(0, 1fr) fit-content(42%);
   align-items: center;
   gap: 10px;
   padding: 8px 12px;
@@ -190,7 +191,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .markerCode {
@@ -215,6 +218,12 @@
 
 .sessionButton:hover {
   color: var(--foreground);
+}
+
+.hint {
+  grid-column: 1 / -1;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 
 .error {
@@ -246,12 +255,13 @@
 
 /* Six columns do not fit a phone-width panel: let the target and reason wrap
    onto their own lines instead of clipping them. */
-@media (max-width: 720px) {
+@container (max-width: 820px) {
   .eventRow {
-    grid-template-columns: max-content max-content minmax(0, 1fr);
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
     row-gap: 4px;
   }
 
+  .outcome,
   .target,
   .marker {
     grid-column: 1 / -1;
