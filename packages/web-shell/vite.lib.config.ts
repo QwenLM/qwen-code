@@ -353,6 +353,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/turn-bookmarks-messages.transcript-stub.ts',
     ],
     [
+      './client/utils/reply-quote-messages.ts',
+      './client/utils/reply-quote-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/MessageBookmarkButton.tsx',
       './client/components/MessageBookmarkButton.transcript-stub.tsx',
     ],
@@ -494,6 +498,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/sidebar/working-fold-messages.ts',
+      './client/components/sidebar/working-fold-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/background-status-messages.ts',
       './client/components/background-status-messages.transcript-stub.ts',
     ],
@@ -584,6 +592,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/dialogs/scheduled-task-webhook-messages.ts',
+      './client/components/dialogs/scheduled-task-webhook-messages.transcript-stub.ts',
     ],
     [
       './client/components/pr-panel/pr-panel-messages.ts',
@@ -745,12 +757,17 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
-    // Only the managed-host pass owns its outDir, so it can safely empty it;
-    // the other passes share `dist/` with the app build.
-    emptyOutDir: mode === 'managed-host',
+    // Only the managed-host pass (or an isolated staging outDir) owns its
+    // outDir, so it can safely empty it; the other passes share `dist/` with
+    // the app build.
+    emptyOutDir:
+      mode === 'managed-host' || Boolean(process.env['WEB_SHELL_LIB_OUT_DIR']),
     // Outside `dist/`: the app build empties that directory, which would
     // silently delete a host bundle a maintainer had just produced.
-    outDir: mode === 'managed-host' ? 'dist-managed-host' : 'dist',
+    outDir:
+      mode === 'managed-host'
+        ? 'dist-managed-host'
+        : process.env['WEB_SHELL_LIB_OUT_DIR'] || 'dist',
     // Same floor as the app build: the lib bundle minifies the same xterm
     // (it is not external), and Vite 5's default target lowers its logical
     // assignments into code that throws on the first mode query. Also covers

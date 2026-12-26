@@ -4,6 +4,117 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
+test('mobile sidebar shows custom names unless opted out @smoke', async ({
+  page,
+  baseURL,
+}) => {
+  test.slow();
+  const scenario = createWebShellDaemonScenario();
+  await installMockDaemon(page, scenario, { baseURL });
+  const name = 'Engineering development environment';
+  await page.route('**/brand', (route) => route.fulfill({ json: { name } }));
+  await page.setViewportSize({ width: 320, height: 844 });
+  const sidebar = page.locator('aside[aria-label="Workspace sidebar"]');
+  const label = sidebar.getByText(name, { exact: true });
+  const openSidebar = async () => {
+    await page.goto(`/session/${scenario.sessionId}?lang=en`);
+    await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+    await expect(sidebar.getByTestId('qwen-brand-mark')).toBeVisible();
+  };
+  await openSidebar();
+  await expect(label).toHaveCSS('clip-path', 'none');
+  await expect(label).toHaveCSS('text-overflow', 'ellipsis');
+  expect(
+    await label.evaluate((el) => {
+      const row = el.parentElement!;
+      const sidebar = row.closest('aside')!;
+      const actions = row.lastElementChild!.getBoundingClientRect();
+      const bounds = sidebar.getBoundingClientRect();
+      return {
+        nameTruncated: el.clientWidth > 20 && el.scrollWidth > el.clientWidth,
+        rowFits: row.scrollWidth <= row.clientWidth,
+        actionsInside:
+          actions.left >= bounds.left && actions.right <= bounds.right,
+      };
+    }),
+  ).toEqual({ nameTruncated: true, rowFits: true, actionsInside: true });
+
+  const settings = '/settings?category=UI&scope=user&language=en';
+  const toggle = page.getByRole('switch', {
+    name: 'Show brand name on mobile',
+  });
+  await page.goto(settings);
+  await expect(toggle).toBeChecked();
+  const hitArea = await toggle.evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+    const rect = el.getBoundingClientRect();
+    const box = getComputedStyle(el);
+    const after = getComputedStyle(el, '::after');
+    const width =
+      rect.width -
+      parseFloat(box.borderLeftWidth) -
+      parseFloat(box.borderRightWidth) -
+      parseFloat(after.left) -
+      parseFloat(after.right);
+    const height =
+      rect.height -
+      parseFloat(box.borderTopWidth) -
+      parseFloat(box.borderBottomWidth) -
+      parseFloat(after.top) -
+      parseFloat(after.bottom);
+    const hits = (x: number, y: number) => {
+      const target = document.elementFromPoint(x, y);
+      return target !== null && (target === el || el.contains(target));
+    };
+    return {
+      width,
+      height,
+      hitTop: hits(rect.left + rect.width / 2, rect.top - 12.5),
+      hitBottom: hits(rect.left + rect.width / 2, rect.bottom + 12.5),
+    };
+  });
+  expect(hitArea.width).toBeGreaterThanOrEqual(44);
+  expect(hitArea.height).toBeGreaterThanOrEqual(44);
+  expect(hitArea.hitTop).toBe(true);
+  expect(hitArea.hitBottom).toBe(true);
+  await toggle.tap();
+  await page.reload();
+  await expect(toggle).not.toBeChecked();
+  await openSidebar();
+  await expect(label).toHaveCSS('clip-path', 'inset(50%)');
+  expect(
+    await label.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { width, height } = el.getBoundingClientRect();
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        width <= 1 &&
+        height <= 1
+      );
+    }),
+  ).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await expect(label).toHaveCSS('clip-path', 'none');
+  expect(
+    await label.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const { width, height } = el.getBoundingClientRect();
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        width > 20 &&
+        height > 0
+      );
+    }),
+  ).toBe(true);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(settings);
+  await toggle.tap();
+  await openSidebar();
+  await expect(label).toHaveCSS('clip-path', 'none');
+});
+
 test('mobile appearance aligns the five controls and fills the mode row @smoke', async ({
   page,
   baseURL,

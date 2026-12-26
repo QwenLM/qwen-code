@@ -161,7 +161,7 @@ async function readTypography(page: Page) {
   });
 }
 
-test('standard preset keeps the reading baseline and restores heading hierarchy @smoke', async ({
+test('standard preset keeps the reading baseline and restores heading hierarchy', async ({
   page,
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo);
@@ -210,7 +210,7 @@ test('standard preset keeps the reading baseline and restores heading hierarchy 
   expect(errors).toEqual([]);
 });
 
-test('quick switcher scales every core surface without touching the host root @smoke', async ({
+test('quick switcher scales every core surface without touching the host root', async ({
   page,
 }, testInfo) => {
   const { errors } = await openShell(page, testInfo);
