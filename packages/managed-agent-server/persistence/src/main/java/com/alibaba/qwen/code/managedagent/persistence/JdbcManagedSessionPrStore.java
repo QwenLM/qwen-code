@@ -19,6 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -49,6 +50,11 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
             "unresolvedReviewThreadsTruncated",
             "unresolvedReviewThreadAuthors",
             "unresolvedReviewThreadAuthorsTotal");
+    // Approval attribution belongs to a commit; never carry it onto a new head.
+    private static final List<String> HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS = List.of(
+            "reviewDecision",
+            "approvedBy",
+            "approvedByTotal");
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -94,7 +100,7 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                 "SELECT r.session_id, res.kind, res.state, res.storage_kind,"
                         + " res.byte_length, res.sha256, res.inline_bytes"
                         + " FROM ma_session_record r"
-                        + " JOIN ma_resource res ON res.tenant_id = r.tenant_id"
+                        + " LEFT JOIN ma_resource res ON res.tenant_id = r.tenant_id"
                         + " AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.domain = ? AND r.record_id = ?"
@@ -273,8 +279,11 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
             List<WebShellSessionPr> prs) {
         byte[] bytes = encodePayload(prs);
         if (bytes.length > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
-            throw new ManagedAgentException(400, "invalid_request",
-                    "Session PR bindings payload exceeds maximum inline resource size.");
+            Long previousLength = storedPayloadLength(tenantId, sessionId);
+            if (previousLength == null || bytes.length > previousLength) {
+                throw new ManagedAgentException(413, "payload_too_large",
+                        "Session PR bindings payload exceeds maximum inline resource size.");
+            }
         }
         String digest = DigestUtils.sha256Hex(bytes);
         String resourceId = RESOURCE_KIND + ":" + digest;
@@ -330,6 +339,21 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                         tenantId, sessionId, previous, RESOURCE_KIND, tenantId, sessionId, previous);
             }
         }
+    }
+
+    private Long storedPayloadLength(String tenantId, String sessionId) {
+        List<Long> rows = jdbc.query(
+                "SELECT res.byte_length FROM ma_session_record r"
+                        + " LEFT JOIN ma_resource res ON res.tenant_id = r.tenant_id"
+                        + " AND res.session_id = r.session_id"
+                        + " AND res.resource_id = r.record_resource_id"
+                        + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.domain = ? AND r.record_id = ?",
+                (rs, index) -> {
+                    long value = rs.getLong(1);
+                    return rs.wasNull() ? null : value;
+                },
+                tenantId, sessionId, DOMAIN, RECORD_ID);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     private byte[] encodePayload(List<WebShellSessionPr> prs) {
@@ -434,18 +458,58 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
             return incoming;
         }
         JsonNode incomingCommentsAt = incoming.get("commentsObservedAt");
-        if (incomingCommentsAt != null && incomingCommentsAt.isTextual()
-                && !incomingCommentsAt.asText().isBlank()) {
+        boolean incomingHasComments = isNonBlankText(incomingCommentsAt);
+        JsonNode existingCommentsAt = existing.get("commentsObservedAt");
+        boolean staleObservation = incomingHasComments
+                && isNonBlankText(existingCommentsAt)
+                && isOlderObservation(incomingCommentsAt.asText(), existingCommentsAt.asText());
+        if (incomingHasComments && !staleObservation) {
             return incoming;
         }
         ObjectNode merged = ((ObjectNode) incoming).deepCopy();
+        if (staleObservation) {
+            for (String field : COMMENT_ACTIVITY_FIELDS) {
+                if (existing.has(field) && !existing.get(field).isNull()) {
+                    merged.set(field, existing.get(field).deepCopy());
+                } else {
+                    merged.remove(field);
+                }
+            }
+            return merged;
+        }
+        boolean headChanged = headChanged(existing, incoming);
         for (String field : COMMENT_ACTIVITY_FIELDS) {
+            if (headChanged && HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS.contains(field)) {
+                continue;
+            }
             if ((!merged.has(field) || merged.get(field).isNull())
                     && existing.has(field) && !existing.get(field).isNull()) {
                 merged.set(field, existing.get(field).deepCopy());
             }
         }
         return merged;
+    }
+
+    private static boolean isNonBlankText(JsonNode node) {
+        return node != null && node.isTextual() && !node.asText().isBlank();
+    }
+
+    private static boolean isOlderObservation(String incoming, String existing) {
+        int comparison;
+        try {
+            comparison = Instant.parse(incoming).compareTo(Instant.parse(existing));
+        } catch (DateTimeParseException ignored) {
+            comparison = incoming.compareTo(existing);
+        }
+        return comparison < 0;
+    }
+
+    private static boolean headChanged(JsonNode existing, JsonNode incoming) {
+        JsonNode previousHead = existing.get("headSha");
+        JsonNode nextHead = incoming.get("headSha");
+        return isNonBlankText(previousHead)
+                && isNonBlankText(nextHead)
+                && !previousHead.asText().equals(nextHead.asText());
     }
 
     private static WebShellSessionPr merge(WebShellSessionPr existing, WebShellSessionPr incoming) {

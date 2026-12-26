@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.host.HostCommandRunner;
+import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.trace.data.SpanData;
@@ -749,22 +750,33 @@ class SshConnectionManagerTest {
     void githubBootstrapRequiresCapabilityAndAllowsResponsesAbove64KiB() {
         AtomicBoolean supported = new AtomicBoolean();
         AtomicInteger dispatches = new AtomicInteger();
+        List<Integer> githubResponseLimits = new ArrayList<>();
         String largeTitle = "t".repeat(70_000);
-        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
-            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
-                return success();
+        SshConnectionManager.CommandRunner runner = new SshConnectionManager.CommandRunner() {
+            @Override
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout) {
+                if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                    return success();
+                }
+                if (command.getLast().endsWith(" --help")) {
+                    return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities",
+                            Map.of("workspaceFiles", 1, "workspaceGitHub", supported.get() ? 1 : 0))));
+                }
+                dispatches.incrementAndGet();
+                assertEquals(Duration.ofSeconds(30), timeout);
+                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
+                        "protocolVersion", 1,
+                        "ok", true,
+                        "result", Map.of("github", Map.of("kind", "ok", "title", largeTitle)))));
             }
-            if (command.getLast().endsWith(" --help")) {
-                return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "capabilities",
-                        Map.of("workspaceFiles", 1, "workspaceGitHub", supported.get() ? 1 : 0))));
+
+            @Override
+            public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout, int maxOutputBytes) {
+                githubResponseLimits.add(maxOutputBytes);
+                return run(command, input, timeout);
             }
-            dispatches.incrementAndGet();
-            assertEquals(Duration.ofSeconds(30), timeout);
-            return new HostCommandRunner.Result(0, JsonCodec.encode(Map.of(
-                    "protocolVersion", 1,
-                    "ok", true,
-                    "result", Map.of("github", Map.of("kind", "ok", "title", largeTitle)))));
-        })) {
+        };
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), runner)) {
             var request = Map.<String, Object>of(
                     "operation", "probe",
                     "github", Map.of("protocolVersion", 1, "operation", "list"));
@@ -776,6 +788,7 @@ class SshConnectionManagerTest {
             var response = manager.bootstrap(NODE, request);
             assertEquals(1, dispatches.get());
             assertEquals(largeTitle, ((Map<?, ?>) response.get("github")).get("title"));
+            assertEquals(List.of(WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES), githubResponseLimits);
         }
     }
 

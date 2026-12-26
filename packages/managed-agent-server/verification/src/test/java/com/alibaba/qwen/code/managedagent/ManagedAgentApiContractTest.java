@@ -2149,6 +2149,10 @@ class ManagedAgentApiContractTest {
         exchange(drift, "bindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"ref\":\"https://github.com/o/r/pull/1\"}");
+        exchange(drift, "bindWebShellSessionPr", 400,
+                post(WEB_SHELL + "/sessions/prs/bind").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"" + missingPrSession
+                        + "\",\"ref\":null,\"url\":\"https://github.com/o/r/pull/1\",\"number\":1}");
         exchange(drift, "unbindWebShellSessionPr", 404,
                 post(WEB_SHELL + "/sessions/prs/unbind").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"sessionId\":\"" + missingPrSession + "\",\"number\":1}");

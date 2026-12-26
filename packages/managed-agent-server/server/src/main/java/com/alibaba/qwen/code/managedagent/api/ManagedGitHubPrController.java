@@ -1,10 +1,12 @@
 package com.alibaba.qwen.code.managedagent.api;
 
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.BindSessionPrCommand;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.CredentialStatusResponse;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.SessionPrsResponse;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -27,9 +29,9 @@ public class ManagedGitHubPrController {
 
     public record BindRequest(
             String sessionId,
-            String ref,
-            Integer number,
-            String url,
+            JsonNode ref,
+            JsonNode number,
+            JsonNode url,
             String state,
             String headRefName,
             String baseRefName,
@@ -81,14 +83,46 @@ public class ManagedGitHubPrController {
                 tenant.requireActorId(),
                 new BindSessionPrCommand(
                         request.sessionId(),
-                        request.ref(),
-                        request.number(),
-                        request.url(),
+                        optionalTextIdentifier(request.ref(), "ref", 2048),
+                        optionalIntegerIdentifier(request.number(), "number", 999_999_999),
+                        optionalTextIdentifier(request.url(), "url", 2048),
                         request.state(),
                         request.headRefName(),
                         request.baseRefName(),
                         request.isDraft(),
                         request.role()));
+    }
+
+    private static String optionalTextIdentifier(JsonNode value, String field, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        if (value.isNull()) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must not be null.");
+        }
+        if (!value.isTextual() || value.textValue().length() > maxLength) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    field + " must be a string of at most " + maxLength + " characters.");
+        }
+        return value.textValue();
+    }
+
+    private static Integer optionalIntegerIdentifier(JsonNode value, String field, int maximum) {
+        if (value == null) {
+            return null;
+        }
+        if (value.isNull()) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must not be null.");
+        }
+        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+            throw new ManagedAgentException(400, "invalid_request", field + " must be an integer.");
+        }
+        int number = value.intValue();
+        if (number < 1 || number > maximum) {
+            throw new ManagedAgentException(400, "invalid_request",
+                    field + " must be between 1 and " + maximum + ".");
+        }
+        return number;
     }
 
     @PostMapping(WEB_SHELL_BASE + "/sessions/prs/unbind")
