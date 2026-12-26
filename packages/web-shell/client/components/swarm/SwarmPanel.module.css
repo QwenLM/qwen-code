@@ -1143,9 +1143,22 @@
   background: color-mix(in srgb, var(--swarm-accent-run) 22%, transparent);
 }
 
+.coordinatorHeader .seqRefLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 24px;
+  padding: 2px 6px;
+}
+
 .inlineActionLink {
+  display: inline-flex;
+  align-items: center;
   align-self: flex-start;
-  padding: 0;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 4px;
   border: 0;
   background: transparent;
   color: var(--swarm-accent-run);
@@ -1202,7 +1215,9 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 0;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 2px 4px;
   border: 0;
   background: transparent;
   color: var(--muted-foreground);
