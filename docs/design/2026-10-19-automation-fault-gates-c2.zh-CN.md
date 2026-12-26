@@ -9,12 +9,13 @@ Issue #14446 是 #12380 的 Stage F 第 FG11 轮，覆盖自动化域 `schedule`
 的三个 revision 上各 SIGKILL 一次，跑在打包栈上。本片覆盖住在 Spring 里的格——
 scanner 及其租约所在处：
 
-| 用例                           | 注入                                                                                                    | 期望                                                                                                                                                                                                   |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spring-kill-before-answer`    | occurrence 处于 `firing`，Harness 已提交 run，夹具在 Spring 结算前扣住应答；SIGKILL Spring 子进程后重启 | 重新驱动的 fire 复用已提交的 `arun_` 身份：一条已提交的 `automation_run` 与一个被接受的 input，occurrence 恰好 `fired` 一次。杀进程会断开 Harness 会话，wake turn 可能被中止，因此不断言 Turn 数       |
-| `spring-kill-before-watermark` | 应答已落（revision 2 已提交），夹具把 `advanceWatermark` 挂起；SIGKILL Spring 子进程后重启              | 同一 slot 不出现第二次 fire；watermark 追上，账本只有一条 run 链。杀进程会断开 Harness 的会话，wake turn 可能被中止，因此这一格不断言模型 Turn                                                         |
-| `two-scanner-race`             | 两个 Spring 子进程共用一台 MySQL 与同一 tenant，只有一个到期 slot，二者都被驱动一次                     | 账本去重：一行 occurrence、一条已提交的 `automation_run`、一次模型 Turn。本用例不构造租约接管；fencing 由 store 在 `claim`、`settleOccurrence`、`advanceWatermark` 上的 `lease_owner`/`fence` 谓词保证 |
-| `parked-tool-harness-kill`     | wake turn 停在 Runtime 工具调用上时 SIGKILL Harness 子进程                                              | 延期：见预算段说明                                                                                                                                                                                     |
+| 用例                           | 注入                                                                                                                                                                                        | 期望                                                                                                                                                                                                                                                                              |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spring-kill-before-answer`    | occurrence 处于 `firing`，Harness 已提交 run，夹具在 Spring 结算前扣住应答；SIGKILL Spring 子进程后重启                                                                                     | 重新驱动的 fire 复用已提交的 `arun_` 身份：一条已提交的 `automation_run` 与一个被接受的 input，occurrence 恰好 `fired` 一次。杀进程会断开 Harness 会话，wake turn 可能被中止，因此不断言 Turn 数                                                                                  |
+| `spring-kill-before-watermark` | 应答已落（revision 2 已提交），夹具把 `advanceWatermark` 挂起；SIGKILL Spring 子进程后重启                                                                                                  | 同一 slot 不出现第二次 fire；watermark 追上，账本只有一条 run 链。杀进程会断开 Harness 的会话，wake turn 可能被中止，因此这一格不断言模型 Turn                                                                                                                                    |
+| `two-scanner-race`             | 两个 Spring 子进程共用一台 MySQL 与同一 tenant，只有一个到期 slot，二者都被驱动一次                                                                                                         | 账本去重：一行 occurrence、一条已提交的 `automation_run`、一次模型 Turn                                                                                                                                                                                                           |
+| `stale-lease-takeover`         | scanner A 认领 schedule 租约（4 秒测试租约）并停在夹具的 `HoldStore.recordOccurrence`；MySQL 时钟上租约过期后，scanner B 认领更高 fence 并同样停在 `recordOccurrence` 前；先放行 A 再放行 B | scanner A 过期的 `recordOccurrence`、`advanceWatermark`、`release` 全部被 `(lease_owner, fence)` 拦截：0 条 occurrence、scanner B 的租约与 `NULL` watermark 完好，放行 B 前无任何 Harness/模型调用；随后放行 B 按更高 fence 恰好触发、结算、推进 watermark 并释放一次（`#15750`） |
+| `parked-tool-harness-kill`     | wake turn 停在 Runtime `run_shell_command` 工具调用上时 SIGKILL Harness 子进程                                                                                                              | 已在第 1 片交付（`HostedAutomationFaultGatesIT.fg11cParkedToolHarnessKillNeverReplaysOnMySql`，`#15750`），复用该类已有的持久化本地 Runtime Broker 与 tool-call 模型桩                                                                                                            |
 
 live-run reconcile 格（存活 turn 经 overlap-`skip` slot 驱动 `reconcile_run`，run
 保持 `running`）已由 #14480 的路由测试钉住，本片不重复。
@@ -26,9 +27,9 @@ live-run reconcile 格（存活 turn 经 overlap-`skip` slot 驱动 `reconcile_r
 产生第二条 run。wake turn 已结算的 run 必须按 journal 的 `turn.settled` 结算，
 绝不写成 `failed`/`outcome_unknown`，即使结算进程在写 revision 3 之前就死了。
 
-这些用例门控的是去重，不是租约接管：fencing 由 store 在 `claim`、
-`settleOccurrence`、`advanceWatermark` 上的 `lease_owner`/`fence` 谓词保证，
-本片不构造 stale writer 的接管。
+除去重外，`stale-lease-takeover`（`#15750`）还在两个真实 Spring 子进程间直接构造
+租约过期与接管，在真实 MySQL 上端到端验证 store 在 `recordOccurrence`、
+`advanceWatermark` 与 `release` 上的 `(lease_owner, fence)` fencing 谓词。
 
 ## 夹具
 
@@ -51,7 +52,12 @@ live-run reconcile 格（存活 turn 经 overlap-`skip` slot 驱动 `reconcile_r
   的 `AutomationLedgerStore`，其 `advanceWatermark` 停在闩锁上。schedule 行锁
   表达不了这个窗口：`settleOccurrence` 的 `HELD` 子查询会读同一行，外部锁把
   occurrence 的写入也堵住，崩溃点永远到不了。
-- **两个子进程。** `two-scanner-race` 起两个夹具 JVM，共用同一 MySQL 与 tenant，
+- **recordOccurrence 挂起。** `stale-lease-takeover`（`#15750`）在 `HoldStore`
+  中为 `recordOccurrence` 增加一次性闩锁，由 `/control/arm-record`、
+  `/control/record-reached` 与 `/control/release-record` 控制；夹具支持可选的
+  `FG11C_LEASE`、`FG11C_SCAN_DELAY` 与 `FG11C_LATE_TOLERANCE` 覆盖，并为控制面
+  HTTP 服务配置虚拟线程执行器，避免挂起的 `/control/scan` 阻塞状态查询或放行请求。
+- **两个子进程。** `two-scanner-race` 与 `stale-lease-takeover` 起两个夹具 JVM，共用同一 MySQL 与 tenant，
   并指向同一个 Harness。只有第一个绑定内部 listener；第二个关闭该 listener，并使用
   第一个子进程的 session-store URL——会话正是建在那个 store 上。
 
@@ -65,11 +71,12 @@ prompt。
 
 每个见证单独对各自的用例运行，并逐字节恢复。
 
-| 见证 | 变异                                                                       | 预期变红处                                                         |
-| ---- | -------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| s1   | `automationRunId` 每次调用加 nonce，重新驱动会派生出新的 run id            | `spring-kill-before-answer`：重新驱动的那条链旁边出现第二条 run 链 |
-| s2   | `CronSlots.occurrenceKey` 每次调用加 nonce，使两个 scanner 派生出不同 slot | `two-scanner-race`：出现两行 occurrence 与两条 run 链              |
-| s3   | 随延期格移除（结算顺序仍由第 1 片钉住）                                    | -                                                                  |
+| 见证 | 变异                                                                                                                              | 预期变红处                                                                                  |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| s1   | `automationRunId` 每次调用加 nonce，重新驱动会派生出新的 run id                                                                   | `spring-kill-before-answer`：重新驱动的那条链旁边出现第二条 run 链                          |
+| s2   | `CronSlots.occurrenceKey` 每次调用加 nonce，使两个 scanner 派生出不同 slot                                                        | `two-scanner-race`：出现两行 occurrence 与两条 run 链                                       |
+| s3   | 随早期延期移除；`parked-tool-harness-kill` 现由第 1 片见证 `c4`（`settleCrashedWakeTurnAftermath` 跳过挂起 Runtime 停止分支）覆盖 | `parked-tool-crash`：挂起的 Runtime shell 进程保持存活                                      |
+| s4   | `JdbcAutomationLedgerStore.recordOccurrence` 去掉 `AND s.lease_owner = ? AND s.fence = ?`                                         | `stale-lease-takeover`：`stale scanner A inserted no occurrence`（放行 scanner B 前即变红） |
 
 ## 预算
 
@@ -79,11 +86,13 @@ Harness 与最多两个 Spring 子进程。整类在 JDK 21 + MySQL 8.0.46 上�
 升到 8109 秒（方法本身 600 秒上限不变），Verify 步骤由 137 分钟升到 146 分钟，
 job 上限由 230 分钟升到 239 分钟。
 
-`parked-tool-harness-kill` 延期：第 1 片的 `turn-crash` 已钉住「Harness 在 turn
-中途死掉、run 恰好结算一次 `failed`/`outcome_unknown`」，已合入的 #14526 门禁
-钉住按 run 取消的路径（被取消的 occurrence 不调用模型、不会重复执行）。
-本格真正的增量只剩「Runtime 工具调用不重放」，
-需要另造会发 tool-call 的模型桩与 broker 交互，成本高于增量价值。
+`parked-tool-harness-kill` 与 `stale-lease-takeover` 现已在 `#15750` 下交付
+（在 Linux JDK 21 + MySQL 8.0.46 上分别测得 `HostedAutomationFaultGatesIT`
+38.96 秒 / 41.31 秒与 `HostedAutomationSpringCrashIT` 34.21 秒 / 34.94 秒）。
+两者合计新增 153 秒（较慢合并样本 76.25 秒的 2×），将
+`hostedForkHealthySeconds` 由 13123 秒调至 13276 秒，Hosted fork 由 14023 秒调至
+14176 秒，Verify 步骤上限由 244 分钟调至 247 分钟（job 上限保持 360 分钟，setup
+余量 23 分钟）。
 
 ## 验收
 
@@ -100,6 +109,6 @@ job 上限由 230 分钟升到 239 分钟。
 
 - 崩溃的 scanner 是否应在启动时 reconcile 而不是等下一个到期 slot，是 #14116 的
   范围，不在本片。
-- 受控的租约接管——一个 scanner 丢掉租约后再尝试写过期数据——不在这些用例的
-  构造范围内；它需要在 scanner 认领内部设暂停点，产品未暴露该点。fencing 本身
-  由 store 的 `lease_owner`/`fence` 谓词保证。
+- 受控的旧租约接管问题已由 `fg11c2StaleLeaseTakeoverFencesFirstScannerOnMySql`
+  （`#15750`）通过仅限测试夹具的 `HoldStore.recordOccurrence` 闩锁解决，未在生产
+  代码中暴露暂停点。

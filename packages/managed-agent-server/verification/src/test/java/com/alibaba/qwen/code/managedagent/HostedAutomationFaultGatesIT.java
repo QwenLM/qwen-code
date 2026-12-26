@@ -454,6 +454,153 @@ class HostedAutomationFaultGatesIT {
         assertNoModelFailure();
     }
 
+    // parked-tool-crash (issue #15750): the Harness is SIGKILLed while a
+    // wake turn's Runtime Shell tool call is actively parked inside the
+    // durable local-process Runtime Broker. A later slot's reconcile reloads
+    // the Session; settleCrashedWakeTurnAftermath settles the run once as
+    // failed/outcome_unknown, terminates the parked Runtime execution, and
+    // consumes the input without ever replaying the tool call or model turn.
+    @Test
+    @Timeout(600)
+    void fg11cParkedToolHarnessKillNeverReplaysOnMySql() throws Exception {
+        assumeTrue(selected("fg11c", "parked-tool-crash"));
+        assertThat(System.getProperty("os.name"))
+                .as("FG11c parked-tool-crash runs POSIX shell choreography")
+                .doesNotContainIgnoringCase("windows");
+        shellSessions = true;
+        springExtras.add("--qwen.managed-agent.session-store.writer-lease-duration=15s");
+        boot("fg11c");
+        String agentDef = request("POST", "/v1/agents", Map.of(
+                "model", Map.of(),
+                "instructions", "Run the Shell command the prompt names.",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default")), "fg11c-tool-definition", 202)
+                .path("id").asText();
+        String session = request("POST", "/api/agent/web-shell/v1/sessions/create", Map.of(
+                "agentId", agentDef, "idempotencyKey", "fg11c-tool-session", "input", List.of(),
+                "workspace", Map.of("workspaceId", "workspace-0", "cwdRelative", "child")),
+                "fg11c-tool-session", 202).path("sessionId").asText();
+        waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                "SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
+                session)).isEqualTo("ACTIVE"));
+        request("POST", "/v1/agents/sessions/" + session + "/events", Map.of(
+                "type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "FG11_WARM parked-tool"))),
+                "fg11c-tool-warm", 202);
+        waiting().atMost(Duration.ofSeconds(90)).untilAsserted(() -> assertThat(jdbc.queryForList(
+                "SELECT status FROM ma_turn WHERE tenant_id = ? AND session_id = ?", String.class, tenant, session))
+                .containsExactly("COMPLETED"));
+        // Park the scanner until the manual run reaches the parked-tool crash point.
+        scannerHold = SchedulerHold.hold(spring.getBean("managedAutomationScheduler",
+                ThreadPoolTaskScheduler.class), Duration.ofSeconds(30));
+        String id = create(session, "FG11C_PARKED_TOOL", "* * * * *", "parked-tool-base");
+        java.util.Set<String> answeredActions = ConcurrentHashMap.newKeySet();
+        Thread approver = Thread.ofVirtual().start(() -> {
+            for (int attempt = 0; attempt < 240 && !Thread.currentThread().isInterrupted(); attempt++) {
+                try {
+                    JsonNode page = request("POST", "/api/agent/web-shell/v1/actions/query",
+                            Map.of("sessionId", session), "fg11c-tool-actions-" + attempt, 200);
+                    for (JsonNode action : page.path("data")) {
+                        String actionId = action.path("actionId").asText();
+                        if (!answeredActions.add(actionId)) {
+                            continue;
+                        }
+                        request("POST", "/api/agent/web-shell/v1/actions/respond", Map.of(
+                                "sessionId", session,
+                                "actionId", actionId,
+                                "idempotencyKey", "fg11c-tool-respond-" + actionId,
+                                "requestId", "fg11c-parked-tool",
+                                "response", Map.of("kind", "permission", "optionId", "allow",
+                                        "inputRevision", action.path("inputRevision").asLong(),
+                                        "policyRevision", action.path("policyRevision").asText())),
+                                "fg11c-tool-respond-" + actionId, 202);
+                    }
+                    Thread.sleep(500);
+                } catch (InterruptedException stopped) {
+                    return;
+                } catch (Exception transientFailure) {
+                    // The action may not exist yet; keep polling.
+                }
+            }
+        });
+        Path childDir = temporary.resolve("workspace-0").resolve("child");
+        Path startedMarker = childDir.resolve("tool-started");
+        Path runsLog = childDir.resolve("tool-runs.log");
+        Path releaseMarker = childDir.resolve("tool-release");
+        long toolPid = -1L;
+        try {
+            String key = "parked-tool-run";
+            String runId = request("POST", "/v1/agent-automations/" + id + "/runs", null, key, 202)
+                    .path("id").asText();
+            waiting().atMost(Duration.ofSeconds(90)).until(() -> Files.exists(startedMarker));
+            List<String> startedPids = Files.readAllLines(runsLog);
+            assertThat(startedPids).as("Runtime shell tool started once").hasSize(1);
+            toolPid = Long.parseLong(startedPids.getFirst().trim());
+            long observedPid = toolPid;
+            assertThat(ProcessHandle.of(observedPid).map(ProcessHandle::isAlive).orElse(false))
+                    .as("Runtime shell process %d is parked before Harness SIGKILL", observedPid)
+                    .isTrue();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_tool_execution"
+                    + " WHERE harness_session_id = ?", Integer.class, session))
+                    .as("one Runtime tool execution admitted before SIGKILL").isEqualTo(1);
+            assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                    .containsExactly(runId + ":1", runId + ":2");
+
+            long generation = coldRestart(session);
+            // Let the next minute slot drive reconcile_run on the restarted Harness.
+            scannerHold.countDown();
+            waiting().atMost(Duration.ofSeconds(210)).untilAsserted(() -> {
+                assertNoModelFailure();
+                assertThat(runState(runId)).isEqualTo("failed");
+            });
+            assertThat(writerGeneration(session)).as("the reloaded Session's writer")
+                    .isGreaterThan(generation);
+            assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                    .containsExactly(runId + ":3");
+            assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                    .containsExactly(runId + ":input:accepted");
+            assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
+                    && prompt.contains("Occurrence: manual:" + key))
+                    .as("model Turns of the crashed run").hasSize(1);
+            // The parked Runtime execution must be stopped and never replayed.
+            waiting().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertThat(ProcessHandle.of(observedPid).map(ProcessHandle::isAlive).orElse(false))
+                        .as("parked Runtime shell process %d was stopped by aftermath", observedPid)
+                        .isFalse();
+                List<Map<String, Object>> executions = jdbc.queryForList(
+                        "SELECT execution_state, is_cancel_requested FROM ma_tool_execution"
+                                + " WHERE harness_session_id = ?", session);
+                assertThat(executions).as("one Runtime tool execution, never replayed").hasSize(1);
+                assertThat(executions.getFirst().get("execution_state"))
+                        .as("parked Runtime execution reached a terminal state")
+                        .isIn("SETTLED", "ABANDONED");
+                assertThat(executions.getFirst().get("is_cancel_requested"))
+                        .as("aftermath requested cancellation of the parked Runtime execution")
+                        .isIn(Boolean.TRUE, 1, 1L);
+            });
+            assertThat(Files.readAllLines(runsLog))
+                    .as("Runtime shell command executed once and was never replayed").hasSize(1);
+            request("DELETE", "/v1/agent-automations/" + id, null, "parked-tool-retire", 202);
+            assertThat(jdbc.queryForList("SELECT CONCAT(occurrence_key, ' ', reason) FROM ma_schedule_occurrence"
+                    + " WHERE tenant_id = ? AND outcome = 'unknown'", String.class, tenant))
+                    .as("unknown occurrences").isEmpty();
+            assertNoModelFailure();
+        } finally {
+            approver.interrupt();
+            try {
+                Files.writeString(releaseMarker, "release\n");
+            } catch (IOException ignored) {
+                // Best-effort release if the shell process was still waiting.
+            }
+            if (toolPid > 0) {
+                ProcessHandle.of(toolPid).ifPresent(process -> {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                });
+            }
+        }
+    }
+
     // claim-crash: the Harness dies between the run's claim (revision 1) and its dispatch
     // (revision 2), which it was holding before the store. The scanner re-drives the same
     // claim, the replay completes the dispatch on the reloaded Session, and the run executes
@@ -2750,9 +2897,12 @@ class HostedAutomationFaultGatesIT {
         try {
             JsonNode body = json.readTree(exchange.getRequestBody());
             String prompt = "";
+            boolean hasToolMessage = false;
             for (JsonNode message : body.path("messages")) {
                 if ("user".equals(message.path("role").asText())) {
                     prompt = message.path("content").toString();
+                } else if ("tool".equals(message.path("role").asText())) {
+                    hasToolMessage = true;
                 }
             }
             modelPrompts.add(prompt);
@@ -2763,6 +2913,29 @@ class HostedAutomationFaultGatesIT {
                 // Outlive the whole method: a crash case releases this in teardown, and a
                 // timeout here would surface as a broken pipe during the NEXT case.
                 heldModel.await(900, TimeUnit.SECONDS);
+            }
+            if (prompt.contains("FG11C_PARKED_TOOL") && prompt.contains("Occurrence: manual:")
+                    && !hasToolMessage) {
+                var call = json.createObjectNode().put("id", "fg11").put("object", "chat.completion.chunk")
+                        .put("created", 1).put("model", "fg11-fixture");
+                var callChoice = call.putArray("choices").addObject().put("index", 0);
+                callChoice.putObject("delta").put("role", "assistant").putArray("tool_calls").addObject()
+                        .put("index", 0).put("id", "fg11c-parked-tool").put("type", "function")
+                        .putObject("function").put("name", "run_shell_command")
+                        .put("arguments", json.writeValueAsString(Map.of(
+                                "command", "echo $$ >> tool-runs.log && : > tool-started"
+                                        + " && while [ ! -f tool-release ]; do sleep 0.2; done",
+                                "description", "Park a Runtime Shell execution for FG11c crash recovery")));
+                callChoice.putNull("finish_reason");
+                String first = "data: " + json.writeValueAsString(call) + "\n\n";
+                callChoice.putObject("delta");
+                callChoice.put("finish_reason", "tool_calls");
+                byte[] toolCall = (first + "data: " + json.writeValueAsString(call)
+                        + "\n\ndata: [DONE]\n\n").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, toolCall.length);
+                exchange.getResponseBody().write(toolCall);
+                return;
             }
             if (prompt.contains("FG11F_SHELL") && shellSteps.getAndIncrement() == 0) {
                 var call = json.createObjectNode().put("id", "fg11").put("object", "chat.completion.chunk")

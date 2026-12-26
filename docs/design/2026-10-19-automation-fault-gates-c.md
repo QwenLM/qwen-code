@@ -20,14 +20,16 @@ No second run, no second accepted input, no second model Turn. A crash
 after `turn.settled` settles from the journal, not as
 `failed`/`outcome_unknown`.
 
-Three cases ship, all in one boot, in
-`fg11cHarnessCrashesNeverRunTwiceOnMySql`:
+Three cases ship in `fg11cHarnessCrashesNeverRunTwiceOnMySql` (sharing one
+boot), and a fourth durable-Runtime case ships in
+`fg11cParkedToolHarnessKillNeverReplaysOnMySql` (carried over via #15750):
 
-| Case            | Injection                                                                                                            | Expect                                                                                                                                                                                            |
-| --------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claim-crash`   | SIGKILL between revision 1 (the claim) and revision 2 (the dispatch), which the Harness was holding before the store | The scanner re-drives the same claim; the replay completes revision 2 on the reloaded Session. One run chain (`:1`, `:2`, `:3`), one accepted input, one model Turn, occurrence `fired`           |
-| `turn-crash`    | SIGKILL with the wake turn's model call in flight. A later slot of the same every-minute definition then comes due   | The later slot's reconcile loads the Session; the aftermath settles the run once as `failed`/`outcome_unknown`. One settle revision, one accepted input, one model Turn; the turn is never re-run |
-| `settled-crash` | SIGKILL after `turn.settled`, before revision 3 reached the store                                                    | On reload the open path's `reconcileRuns` settles the run from the journal's `turn.settled` as `completed`, exactly once. One settle revision, one accepted input, one model Turn                 |
+| Case                | Injection                                                                                                            | Expect                                                                                                                                                                                                                                                                                                        |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claim-crash`       | SIGKILL between revision 1 (the claim) and revision 2 (the dispatch), which the Harness was holding before the store | The scanner re-drives the same claim; the replay completes revision 2 on the reloaded Session. One run chain (`:1`, `:2`, `:3`), one accepted input, one model Turn, occurrence `fired`                                                                                                                       |
+| `turn-crash`        | SIGKILL with the wake turn's model call in flight. A later slot of the same every-minute definition then comes due   | The later slot's reconcile loads the Session; the aftermath settles the run once as `failed`/`outcome_unknown`. One settle revision, one accepted input, one model Turn; the turn is never re-run                                                                                                             |
+| `settled-crash`     | SIGKILL after `turn.settled`, before revision 3 reached the store                                                    | On reload the open path's `reconcileRuns` settles the run from the journal's `turn.settled` as `completed`, exactly once. One settle revision, one accepted input, one model Turn                                                                                                                             |
+| `parked-tool-crash` | SIGKILL with a wake turn's Runtime `run_shell_command` actively parked inside the durable local-process Broker       | The later slot's reconcile loads the Session; `settleCrashedWakeTurnAftermath` settles the run once as `failed`/`outcome_unknown`, stops the parked Runtime shell process (`ma_tool_execution` terminal with `is_cancel_requested = 1`), and consumes the input without replaying the tool call or model Turn |
 
 Every case ends with the tenant holding no `unknown` occurrence.
 
@@ -101,11 +103,12 @@ failed ... Hosted Harness generation changed` WARN in the measured
 Each witness has been run against its own case alone and restored byte
 for byte; the table records the expected red.
 
-| Witness | Mutation                                                                  | Expected red at                                                                                                            |
-| ------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| c1      | A replay of an `intent` run answers the committed run without dispatching | `claim-crash`: revisions stay `:1`; the run never completes                                                                |
-| c2      | `wakeHasPriorAttempt` always answers false                                | `turn-crash`: the pump re-runs the turn instead of settling it, so the run is not `failed` and a second model Turn appears |
-| c3      | `HostedAutomationSession.reconcileRuns()` returns early                   | `settled-crash`: revision 3 never commits and the run stays `running`                                                      |
+| Witness | Mutation                                                                                   | Expected red at                                                                                                                                           |
+| ------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| c1      | A replay of an `intent` run answers the committed run without dispatching                  | `claim-crash`: revisions stay `:1`; the run never completes                                                                                               |
+| c2      | `wakeHasPriorAttempt` always answers false                                                 | `turn-crash`: the pump re-runs the turn instead of settling it, so the run is not `failed` and a second model Turn appears                                |
+| c3      | `HostedAutomationSession.reconcileRuns()` returns early                                    | `settled-crash`: revision 3 never commits and the run stays `running`                                                                                     |
+| c4      | `settleCrashedWakeTurnAftermath` skips the `runtimeItems` `in_progress` stop/cancel branch | `parked-tool-crash`: the parked Runtime shell process stays alive past the aftermath wait (`parked Runtime shell process <pid> was stopped by aftermath`) |
 
 **c3 must target the method, not one call site.** The mutation skipped only
 the lifecycle handler's call (`POST /session/:id/lifecycle`,
@@ -131,6 +134,15 @@ composed onto
 `main`'s healthy sum: 6285 s → 6835 s, and the Hosted fork from 6885 s to
 7435 s with the method's 600 s ceiling. The Verify step moves from 125 to
 134 minutes, and the job ceiling from 218 to 227 minutes.
+
+The #15750 carry-over `parked-tool-crash` case
+(`fg11cParkedToolHarnessKillNeverReplaysOnMySql`) measured 38.96 s and
+41.31 s locally on Linux JDK 21 + MySQL 8.0.46; together with slice 2's
+`stale-lease-takeover` case (34.21 s and 34.94 s), the two remaining FG11c
+cells add 153 s (2× the 76.25 s slower combined sample), moving
+`hostedForkHealthySeconds` from 13123 s to 13276 s, the Hosted fork from
+14023 s to 14176 s, and the Verify step ceiling from 244 to 247 minutes
+(job ceiling unchanged at 360 minutes, setup allowance 23 minutes).
 
 ## Acceptance
 
