@@ -837,7 +837,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     });
     const requestAndSwitch = async (onHeld: () => void) => {
       const before = reportStarted;
-      const pending = getDecision(app).then((res) => res);
+      const req = getDecision(app, 'primary', 42).query('refresh=1');
+      const pending = req.then((res) => res);
       await vi.waitFor(() => expect(reportStarted).toBe(before + 1));
       onHeld();
       releases.shift()!({ reports: [] });
@@ -870,7 +871,8 @@ describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
     setResolveError(false);
     const run = async (onHeld: () => void) => {
       const before = fetchDiscussion.mock.calls.length;
-      const pending = getDiscussion(app).then((response) => response);
+      const req = getDiscussion(app, 'primary', 42).query('refresh=1');
+      const pending = req.then((response) => response);
       await vi.waitFor(() =>
         expect(fetchDiscussion).toHaveBeenCalledTimes(before + 1),
       );

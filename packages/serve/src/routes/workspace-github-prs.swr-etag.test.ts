@@ -15,6 +15,7 @@ import {
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import { gzipJsonResponses } from '../gzip-response.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
   WorkspaceGenerationClosedError,
@@ -26,6 +27,7 @@ import {
 import {
   registerWorkspaceQualifiedGitHubPrsRoutes,
   repositoryScopeResolvesSameRepo,
+  repositoryScopeStillCurrent,
   resolveWorkspacePrRepositoryScope,
 } from './workspace-github-prs.js';
 import { registerWorkspaceGitHubPrViewedRoutes } from './workspace-github-pr-viewed.js';
@@ -127,8 +129,10 @@ type PrsRouteDeps = Parameters<
 function mount(
   target: string | WorkspaceRegistry,
   overrides: Partial<Omit<PrsRouteDeps, 'workspaceRegistry'>> = {},
+  gzip = false,
 ) {
   const app = express();
+  if (gzip) app.use(gzipJsonResponses());
   const workspaceRegistry =
     typeof target === 'string'
       ? createWorkspaceRegistry([makeRuntime('primary', target)])
@@ -189,11 +193,15 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
           }),
       )
       .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V2] });
-    const { app } = mount('/work/swr-prs', {
-      cacheTtlMs: 30_000,
-      staleTtlMs: 300_000,
-      now: () => clock,
-    });
+    const { app } = mount(
+      '/work/swr-prs',
+      {
+        cacheTtlMs: 30_000,
+        staleTtlMs: 300_000,
+        now: () => clock,
+      },
+      true,
+    );
     const first = await request(app).get('/workspaces/primary/github/prs');
     expect(first.status).toBe(200);
     expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
@@ -237,6 +245,18 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
     expect(forced.status).toBe(200);
     expect(forced.body.fetchedAt).toBe(47_000);
     expect(fetchPrsMock).toHaveBeenCalledTimes(3);
+    const bigPr = { ...PR_V1, title: 'x'.repeat(1_500) };
+    fetchPrsMock.mockResolvedValueOnce({ kind: 'ok', pullRequests: [bigPr] });
+    clock = 377_000;
+    const compressed = await getPrs(app).set('Accept-Encoding', 'gzip');
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(compressed.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
+    expect(compressed.body.fetchedAt).toBe(377_000);
+    const gzipNotMod = await getPrs(app)
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', compressed.headers['etag']!);
+    expect(gzipNotMod.status).toBe(304);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(4);
   });
   it('aborts background SWR refresh on invalidate and blocks commit when generationGuard closes', async () => {
     let clock = 1_000;
@@ -613,6 +633,8 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
         fetchViewedFiles: unavailableViewedFiles,
       });
       const first = await getFiles(app);
+      expect((await getFiles(app)).status).toBe(200);
+      expect(fetchFilesMock).toHaveBeenCalledTimes(1);
       name = 'b';
       writeGitConfig(dir, cfg.replace('/a.git', '/b.git'));
       const second = await getFiles(app).set(
@@ -622,6 +644,14 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(second.status).toBe(200);
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchFilesMock).toHaveBeenCalledTimes(2);
+      const scope = () =>
+        resolveWorkspacePrRepositoryScope(worktreeDir, undefined, {});
+      const scopeBefore = await scope();
+      fs.writeFileSync(path.join(dir, '.git', 'extra.inc'), configFor('c'));
+      expect(await scope()).not.toBe(scopeBefore);
+      expect(
+        await repositoryScopeStillCurrent(worktreeDir, scopeBefore, {}),
+      ).toBe(false);
       writeGitConfig(
         dir,
         '[remote "origin"]\n\turl = https://github.com/org/a.git\n',
@@ -774,9 +804,8 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
   });
   it('rejects an implicit viewed write after a mid-request remote switch and writes explicit repo A', async () => {
     await withTempDir('pr-viewed-mid-switch-', async (repoDir) => {
-      const cfg = '[remote "origin"]\n\turl = https://github.com/org/a.git\n';
-      fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
-      fs.writeFileSync(path.join(repoDir, '.git', 'config'), cfg);
+      const cfg = configFor('a');
+      writeGitConfig(repoDir, cfg);
       let resolveUrl!: (value: unknown) => void;
       const resolvePullRequestUrl = vi.fn().mockImplementationOnce(
         () =>
@@ -813,10 +842,7 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       await vi.waitFor(() =>
         expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1),
       );
-      fs.writeFileSync(
-        path.join(repoDir, '.git', 'config'),
-        cfg.replace('/org/a.git', '/org/b.git'),
-      );
+      writeGitConfig(repoDir, cfg.replace('/org/a.git', '/org/b.git'));
       resolveUrl({
         kind: 'ok',
         number: 42,
@@ -864,5 +890,14 @@ describe('workspace GitHub PR list and files SWR + ETag/304', () => {
       expect(second.body.headSha).toBe('2'.repeat(40));
       expect(fetchViewedFiles).toHaveBeenCalledTimes(2);
     });
+  });
+  it('does not cache a failed PR list result', async () => {
+    fetchPrsMock
+      .mockResolvedValueOnce({ kind: 'failed', message: 'x', gitRoot: '/w' })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V1] });
+    const { app } = mount('/w');
+    expect((await getPrs(app)).status).toBe(502);
+    expect((await getPrs(app)).body.pullRequests).toEqual([PR_V1]);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(2);
   });
 });

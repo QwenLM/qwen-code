@@ -14,7 +14,10 @@ import {
   parseGitHubPullRequestTarget,
   type GitHubPullRequestTarget,
 } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
-import { resolveLocalGitHubRepoFromConfig } from '@qwen-code/qwen-code-core/utils/github-pr-local-repo.js';
+import {
+  getLocalGitHubRepoConfigStamp,
+  resolveLocalGitHubRepoFromConfig,
+} from '@qwen-code/qwen-code-core/utils/github-pr-local-repo.js';
 import { resolveWorkspacePullRequestUrl } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
 import {
   fetchWorkspaceGitHubPullRequestViewedFiles,
@@ -295,7 +298,11 @@ export async function resolveWorkspacePrRepositoryScope(
   if (local) {
     return inferredRepoScope(local.host, local.owner, local.repo);
   }
-  return hasHiddenGitConfig(cwd) ? `unresolved:${randomUUID()}` : undefined;
+  if (!hasHiddenGitConfig(cwd)) return undefined;
+  const stamp = await getLocalGitHubRepoConfigStamp(cwd, env);
+  return stamp !== undefined
+    ? `unresolved:${stamp}`
+    : `unresolved:random:${randomUUID()}`;
 }
 
 function inferredRepoScope(host: string, owner: string, repo: string): string {
@@ -370,7 +377,12 @@ export async function repositoryScopeStillCurrent(
   expectedScope: string | undefined,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): Promise<boolean> {
-  if (expectedScope === undefined || !expectedScope.startsWith('inferred:')) {
+  if (
+    expectedScope === undefined ||
+    expectedScope.startsWith('unresolved:random:') ||
+    (!expectedScope.startsWith('inferred:') &&
+      !expectedScope.startsWith('unresolved:'))
+  ) {
     return true;
   }
   return (
@@ -386,7 +398,10 @@ export function repositoryScopeResolvesSameRepo(
   if (recorded === current) return true;
   if (recorded === undefined || current === undefined) return false;
   if (recorded.startsWith('unresolved:') && current.startsWith('unresolved:')) {
-    return true;
+    return (
+      recorded.startsWith('unresolved:random:') ||
+      current.startsWith('unresolved:random:')
+    );
   }
   if (!current.startsWith('inferred:')) return false;
   const [host, owner, repo] = current.slice('inferred:'.length).split('/');
@@ -440,10 +455,7 @@ export function isRuntimeCommitAllowed(
 const runtimeScopeIds = new WeakMap<WorkspaceRuntime, number>();
 let nextRuntimeScopeId = 0;
 
-export function runtimeScopeKey(
-  _workspaceRegistry: WorkspaceRegistry,
-  runtime: WorkspaceRuntime,
-): string {
+export function runtimeScopeKey(runtime: WorkspaceRuntime): string {
   let id = runtimeScopeIds.get(runtime);
   if (id === undefined) {
     id = ++nextRuntimeScopeId;

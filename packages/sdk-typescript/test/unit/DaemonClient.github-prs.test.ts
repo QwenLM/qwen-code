@@ -10,18 +10,34 @@ const jsonResponse = (body: unknown, headers: Record<string, string> = {}) =>
     status: 200,
     headers: { 'content-type': 'application/json', ...headers },
   });
+const listPayload = (extra: Record<string, unknown> = {}) => ({
+  v: 1,
+  workspaceCwd: '/repo',
+  available: true,
+  pullRequests: [],
+  ...extra,
+});
+const filesPayload = (extra: Record<string, unknown> = {}) => ({
+  v: 1,
+  workspaceCwd: '/repo',
+  available: true,
+  files: [],
+  hiddenCount: 0,
+  additions: 0,
+  deletions: 0,
+  headSha: 'a'.repeat(40),
+  ...extra,
+});
 describe('workspaceGitHubPullRequests query serialization', () => {
   it('omits the query string when called with no arguments', async () => {
     const fetch = vi.fn(async () =>
-      jsonResponse({
-        v: 1,
-        workspaceCwd: '/repo',
-        available: true,
-        pullRequests: [],
-        fetchedAt: 1_800_000_123_456,
-        truncated: false,
-        limit: 30,
-      }),
+      jsonResponse(
+        listPayload({
+          fetchedAt: 1_800_000_123_456,
+          truncated: false,
+          limit: 30,
+        }),
+      ),
     );
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     const result = await client
@@ -35,19 +51,8 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     expect(init?.method ?? 'GET').toBe('GET');
   });
   it('serializes state, author, search, limit, and refresh query parameters', async () => {
-    const fetch = vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            v: 1,
-            workspaceCwd: '/repo',
-            available: true,
-            pullRequests: [],
-            truncated: true,
-            limit: 60,
-          }),
-          { headers: { 'content-type': 'application/json' } },
-        ),
+    const fetch = vi.fn(async () =>
+      jsonResponse(listPayload({ truncated: true, limit: 60 })),
     );
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
     const result = await client
@@ -74,15 +79,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     const urls: string[] = [];
     const fetchImpl: typeof fetch = async (input) => {
       urls.push(String(input));
-      return new Response(
-        JSON.stringify({
-          v: 1,
-          workspaceCwd: '/work/repo',
-          available: true,
-          pullRequests: [],
-        }),
-        { headers: { 'content-type': 'application/json' } },
-      );
+      return jsonResponse(listPayload({ workspaceCwd: '/work/repo' }));
     };
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
@@ -101,15 +98,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     const controller = new AbortController();
     const fetchImpl: typeof fetch = async (_input, init) => {
       observedSignal = init?.signal ?? undefined;
-      return new Response(
-        JSON.stringify({
-          v: 1,
-          workspaceCwd: '/work/repo',
-          available: true,
-          pullRequests: [],
-        }),
-        { headers: { 'content-type': 'application/json' } },
-      );
+      return jsonResponse(listPayload({ workspaceCwd: '/work/repo' }));
     };
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
@@ -125,25 +114,13 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     expect(observedSignal?.aborted).toBe(true);
   });
   it('revalidates PR list and file reads with If-None-Match and reuses the cached body on 304', async () => {
-    const listV1 = {
-      v: 1,
+    const listV1 = listPayload({
       workspaceCwd: '/work/repo',
-      available: true,
-      pullRequests: [],
       fetchedAt: 1_800_000_000_000,
       truncated: false,
       limit: 30,
-    };
-    const filesV1 = {
-      v: 1,
-      workspaceCwd: '/work/repo',
-      available: true,
-      files: [],
-      hiddenCount: 0,
-      additions: 0,
-      deletions: 0,
-      headSha: 'a'.repeat(40),
-    };
+    });
+    const filesV1 = filesPayload({ workspaceCwd: '/work/repo' });
     const seen: Array<{ url: string; inm: string | null }> = [];
     const fetchImpl: typeof fetch = async (input, init) => {
       const url = String(input);
@@ -215,16 +192,7 @@ describe('workspaceGitHubPullRequests query serialization', () => {
         });
       }
       return new Response(
-        JSON.stringify({
-          v: 1,
-          workspaceCwd: '/work/repo',
-          available: true,
-          files: [],
-          hiddenCount: 0,
-          additions: 0,
-          deletions: 0,
-          headSha,
-        }),
+        JSON.stringify(filesPayload({ workspaceCwd: '/work/repo', headSha })),
         {
           status: 200,
           headers: {
@@ -262,19 +230,13 @@ describe('workspaceGitHubPullRequests query serialization', () => {
     const fetchImpl: typeof fetch = async (_input, init) => {
       step += 1;
       if (step === 1 || step === 3) {
-        return jsonResponse({
-          v: 1,
-          workspaceCwd: '/repo',
-          available: true,
-          files: [],
-          hiddenCount: 0,
-          additions: 0,
-          deletions: 0,
-          headSha: 'a'.repeat(40),
-          ...(step === 1
-            ? { prNodeId: 'PR_A' }
-            : { viewedStateStatus: 'unavailable' }),
-        });
+        return jsonResponse(
+          filesPayload({
+            ...(step === 1
+              ? { prNodeId: 'PR_A' }
+              : { viewedStateStatus: 'unavailable' }),
+          }),
+        );
       }
       bodies.push(JSON.parse(String(init?.body ?? '{}')));
       return jsonResponse({
@@ -357,18 +319,13 @@ describe('workspaceGitHubPullRequests query serialization', () => {
       ) {
         prNodeId = 'PR_B';
       }
-      return jsonResponse({
-        v: 1,
-        workspaceCwd: '/repo',
-        available,
-        files: [],
-        hiddenCount: 0,
-        additions: 0,
-        deletions: 0,
-        headSha: 'a'.repeat(40),
-        ...(available || prNumber === 88 ? { prNodeId } : {}),
-        ...(available ? { viewedStateStatus: 'available' } : {}),
-      });
+      return jsonResponse(
+        filesPayload({
+          available,
+          ...(available || prNumber === 88 ? { prNodeId } : {}),
+          ...(available ? { viewedStateStatus: 'available' } : {}),
+        }),
+      );
     };
     const client = new DaemonClient({
       baseUrl: 'http://daemon',

@@ -635,7 +635,7 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprint}\u0000${repoScope ?? ''}`;
-        const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
+        const runtimeScope = runtimeScopeKey(runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
         const checkRepositoryScope = async (
@@ -704,6 +704,8 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           sendWorkspaceRuntimeUnavailable(res);
         };
         const localRepositoryScopeStable = async (): Promise<boolean> => {
+          // Unresolved scopes are re-probed through gh in checkRepositoryScope
+          // after the load instead of being resolved from local config here.
           if (
             repo !== undefined ||
             repoScope?.startsWith('unresolved:') === true

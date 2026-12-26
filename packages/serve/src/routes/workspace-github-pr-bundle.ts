@@ -185,7 +185,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
         throw new Error('The GitHub request was aborted.');
       }
       const rootKey = findGitRoot(runtime.workspaceCwd) ?? runtime.workspaceCwd;
-      const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
+      const runtimeScope = runtimeScopeKey(runtime);
       const cacheKey = `${runtimeScope}\u0000${rootKey}\u0000${runtime.workspaceCwd}\u0000${decision.url}\u0000${decision.headSha ?? ''}`;
       const now = Date.now();
       if (opts?.refresh) {

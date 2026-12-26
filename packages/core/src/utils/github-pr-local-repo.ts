@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
+import { homedir } from 'node:os';
 import * as path from 'node:path';
 import { findGitRoot, readFirstLineNoFollow } from './gitUtils.js';
 import { parseGitHubPullRequestTarget } from './github-pr-actions.js';
@@ -229,9 +231,14 @@ export function normalizeGhHostEnv(
   }
 }
 
-async function resolveGitConfigPath(
+interface GitConfigLayout {
+  commonConfigPath: string;
+  worktreeConfigPath?: string;
+}
+
+async function resolveGitConfigLayout(
   gitRoot: string,
-): Promise<string | undefined> {
+): Promise<GitConfigLayout | undefined> {
   const dotGit = path.join(gitRoot, '.git');
   let dotGitStat: Awaited<ReturnType<typeof fsPromises.lstat>>;
   try {
@@ -271,16 +278,179 @@ async function resolveGitConfigPath(
     commonDir = path.resolve(gitDir, trimmed);
   }
 
-  // Per-worktree config can override remotes (including in the main worktree
-  // when extensions.worktreeConfig is enabled); defer to `gh`.
+  const worktreeConfigPath = path.join(gitDir, 'config.worktree');
+  let hasWorktreeConfig = false;
   try {
-    await fsPromises.lstat(path.join(gitDir, 'config.worktree'));
-    return undefined;
+    await fsPromises.lstat(worktreeConfigPath);
+    hasWorktreeConfig = true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
   }
 
-  return path.join(commonDir, 'config');
+  return {
+    commonConfigPath: path.join(commonDir, 'config'),
+    ...(hasWorktreeConfig ? { worktreeConfigPath } : {}),
+  };
+}
+
+async function resolveGitConfigPath(
+  gitRoot: string,
+): Promise<string | undefined> {
+  const layout = await resolveGitConfigLayout(gitRoot);
+  if (!layout) return undefined;
+  // Per-worktree config can override remotes (including in the main worktree
+  // when extensions.worktreeConfig is enabled); defer to `gh`.
+  if (layout.worktreeConfigPath !== undefined) return undefined;
+  return layout.commonConfigPath;
+}
+
+const MAX_GIT_CONFIG_INCLUDE_DEPTH = 8;
+const MAX_GIT_CONFIG_INCLUDE_FILES = 32;
+
+function parseGitConfigIncludePaths(content: string): string[] | undefined {
+  const includes: string[] = [];
+  let section = '';
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (/\\\s*$/.test(rawLine)) return undefined;
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith(';')) {
+      continue;
+    }
+    if (trimmed.startsWith('[')) {
+      const headerMatch =
+        /^\[([A-Za-z0-9-]+)(?:\s+"((?:\\.|[^"\\])*)")?\]\s*(?:[#;].*)?$/.exec(
+          trimmed,
+        );
+      if (!headerMatch) return undefined;
+      section = headerMatch[1]!.toLowerCase();
+      continue;
+    }
+    if (section !== 'include' && section !== 'includeif') continue;
+    const eq = rawLine.indexOf('=');
+    if (eq === -1) continue;
+    if (rawLine.slice(0, eq).trim().toLowerCase() !== 'path') continue;
+    const value = parseGitConfigValue(rawLine.slice(eq + 1));
+    if (value === undefined) return undefined;
+    if (value.length > 0) includes.push(value);
+  }
+  return includes;
+}
+
+function expandConfigIncludePath(
+  rawPath: string,
+  configDir: string,
+  home: string | undefined,
+): string | undefined {
+  if (rawPath === '~' || rawPath.startsWith('~/')) {
+    if (!home) return undefined;
+    return rawPath === '~' ? home : path.join(home, rawPath.slice(2));
+  }
+  if (rawPath.startsWith('~') || rawPath.startsWith('%(prefix)/')) {
+    return undefined;
+  }
+  return path.isAbsolute(rawPath) ? rawPath : path.resolve(configDir, rawPath);
+}
+
+async function readGitConfigFileContent(
+  filePath: string,
+): Promise<
+  { kind: 'ok'; content: string } | { kind: 'missing' } | { kind: 'unreadable' }
+> {
+  let fh: fsPromises.FileHandle;
+  try {
+    fh = await fsPromises.open(
+      filePath,
+      (fsConstants.O_RDONLY ?? 0) |
+        (fsConstants.O_NOFOLLOW ?? 0) |
+        (fsConstants.O_NONBLOCK ?? 0),
+    );
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+      ? { kind: 'missing' }
+      : { kind: 'unreadable' };
+  }
+  try {
+    const stat = await fh.stat({ bigint: true });
+    if (!stat.isFile() || stat.size > BigInt(MAX_GIT_CONFIG_BYTES)) {
+      return { kind: 'unreadable' };
+    }
+    const maxRead = MAX_GIT_CONFIG_BYTES + 1;
+    const buf = Buffer.allocUnsafe(maxRead);
+    let offset = 0;
+    while (offset < maxRead) {
+      const { bytesRead } = await fh.read(
+        buf,
+        offset,
+        maxRead - offset,
+        offset,
+      );
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > MAX_GIT_CONFIG_BYTES) return { kind: 'unreadable' };
+    return { kind: 'ok', content: buf.toString('utf8', 0, offset) };
+  } catch {
+    return { kind: 'unreadable' };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+/**
+ * Content fingerprint of the local Git config and its `[include]` files for
+ * scoping fallback caches when no single repository can be resolved. Returns
+ * undefined when the config graph cannot be scanned, so callers keep issuing
+ * unique scopes and never reuse another repository's cached response.
+ */
+export async function getLocalGitHubRepoConfigStamp(
+  cwd: string,
+  env?: Readonly<Record<string, string | undefined>>,
+): Promise<string | undefined> {
+  const gitRoot = findGitRoot(cwd);
+  if (!gitRoot) return undefined;
+  const layout = await resolveGitConfigLayout(gitRoot);
+  if (!layout) return undefined;
+  const home = env?.['HOME'] ?? process.env['HOME'] ?? homedir();
+  const hash = createHash('sha256');
+  const visited = new Set<string>();
+  const pending: Array<{ filePath: string; depth: number }> = [
+    { filePath: layout.commonConfigPath, depth: 0 },
+  ];
+  if (layout.worktreeConfigPath !== undefined) {
+    pending.push({ filePath: layout.worktreeConfigPath, depth: 0 });
+  }
+  while (pending.length > 0) {
+    const current = pending.shift()!;
+    const resolvedPath = path.resolve(current.filePath);
+    if (visited.has(resolvedPath)) continue;
+    visited.add(resolvedPath);
+    if (
+      visited.size > MAX_GIT_CONFIG_INCLUDE_FILES ||
+      current.depth > MAX_GIT_CONFIG_INCLUDE_DEPTH
+    ) {
+      return undefined;
+    }
+    const read = await readGitConfigFileContent(resolvedPath);
+    if (read.kind === 'unreadable') return undefined;
+    hash.update(resolvedPath).update('\0');
+    if (read.kind === 'missing') {
+      hash.update('missing').update('\n');
+      continue;
+    }
+    hash.update(read.content).update('\n');
+    const includes = parseGitConfigIncludePaths(read.content);
+    if (includes === undefined) return undefined;
+    for (const rawInclude of includes) {
+      const expanded = expandConfigIncludePath(
+        rawInclude,
+        path.dirname(resolvedPath),
+        home,
+      );
+      if (expanded === undefined) return undefined;
+      pending.push({ filePath: expanded, depth: current.depth + 1 });
+    }
+  }
+  return hash.digest('hex').slice(0, 24);
 }
 
 function buildConfigStatStamp(stat: {

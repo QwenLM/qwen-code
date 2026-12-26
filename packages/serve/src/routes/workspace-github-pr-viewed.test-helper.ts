@@ -26,14 +26,16 @@ export function singleFileFilesResult(
 export function viewedFilesResult(
   prNodeId: string,
   url: string,
+  headSha = VIEWED_TEST_HEAD_SHA,
+  viewedState: 'VIEWED' | 'DISMISSED' | 'UNVIEWED' = 'UNVIEWED',
 ): FetchGitHubPullRequestViewedFilesResult {
   return {
     kind: 'ok',
     snapshot: {
       prNodeId,
       url,
-      headSha: VIEWED_TEST_HEAD_SHA,
-      files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+      headSha,
+      files: [{ path: 'src/a.ts', viewedState }],
       truncated: false,
     },
   };

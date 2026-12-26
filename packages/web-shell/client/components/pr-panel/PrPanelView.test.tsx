@@ -134,6 +134,16 @@ function mount(
 }
 const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
   container.querySelector<T>(`[data-testid="${id}"]`);
+const unmount = () => {
+  act(() => root.unmount());
+  container.remove();
+};
+const expectHidden = (...ids: string[]) => {
+  for (const id of ids) expect(byId(id)).toBeNull();
+};
+const expectVisible = (...ids: string[]) => {
+  for (const id of ids) expect(byId(id)).not.toBeNull();
+};
 const flush = () =>
   act(async () => {
     await Promise.resolve();
@@ -416,8 +426,7 @@ describe('PrPanelView', () => {
     await flush();
     const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
     act(() => setControlValue(input, 'persisted draft'));
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount(props);
     await flush();
     expect(
@@ -440,8 +449,7 @@ describe('PrPanelView', () => {
     await flush();
     const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
     act(() => setControlValue(input, 'draft from workspace A'));
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount({ ...props, workspaceCwd: '/repo-b' });
     await flush();
     expect(
@@ -471,15 +479,13 @@ describe('PrPanelView', () => {
     await flush();
     const input = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
     act(() => setControlValue(input, 'Repo A draft'));
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount({ ...baseProps, repo: 'OrgB/RepoB', prUrl: urlB });
     await flush();
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
     ).toBe('');
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount({ ...baseProps, repo: 'OrgA/RepoA', prUrl: urlA });
     await flush();
     expect(
@@ -509,11 +515,11 @@ describe('PrPanelView', () => {
     act(() => setControlValue(input, 'reply across layout'));
     await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
     expect(replyToReviewThread).toHaveBeenCalledTimes(1);
+    expect(replyToReviewThread.mock.calls[0]?.[2]).toBe('org/repo');
     expect(
       byId<HTMLTextAreaElement>('pr-review-thread-reply-input-rt-1')?.disabled,
     ).toBe(true);
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount(props);
     await flush();
     const inputAfter = byId<HTMLTextAreaElement>(
@@ -562,8 +568,7 @@ describe('PrPanelView', () => {
     act(() => setControlValue(input, 'comment across layout'));
     await act(async () => byId('pr-discussion-composer-submit')!.click());
     expect(createComment).toHaveBeenCalledTimes(1);
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount(props);
     await flush();
     expect(
@@ -607,8 +612,7 @@ describe('PrPanelView', () => {
     )!;
     act(() => setControlValue(input, 'reply kept after failure'));
     await act(async () => byId('pr-review-thread-reply-submit-rt-1')!.click());
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount(props);
     await flush();
     await act(async () => {
@@ -642,8 +646,8 @@ describe('PrPanelView', () => {
     mount(props);
     await flush();
     await act(async () => byId('pr-review-thread-resolve-rt-1')!.click());
-    act(() => root.unmount());
-    container.remove();
+    expect(setReviewThreadResolution.mock.calls[0]?.[2]).toBe('org/repo');
+    unmount();
     mount(props);
     await flush();
     const pendingResolve = byId<HTMLButtonElement>(
@@ -707,8 +711,8 @@ describe('PrPanelView', () => {
     mount(props);
     await flush();
     await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
-    act(() => root.unmount());
-    container.remove();
+    expect(toggleReaction.mock.calls[0]?.[3]).toBe('org/repo');
+    unmount();
     mount(props);
     await flush();
     const pendingPill = byId<HTMLButtonElement>(
@@ -737,8 +741,7 @@ describe('PrPanelView', () => {
     expect(updatedPill.getAttribute('aria-pressed')).toBe('true');
     // A failed reaction after another layout switch surfaces its error.
     await act(async () => byId('pr-reaction-pill-IC_NEW-THUMBS_UP')!.click());
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mount(props);
     await flush();
     await act(async () => {
@@ -1102,8 +1105,7 @@ describe('PrPanelView', () => {
     const filesText = byId('pr-panel-files-list')?.textContent;
     expect(filesText).toContain('new-B.ts');
     expect(filesText).not.toContain('old-A.ts');
-    expect(byId('pr-panel-review-btn')).not.toBeNull();
-    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+    expectVisible('pr-panel-review-btn', 'pr-panel-merge-btn');
   });
   it('blocks Review and Merge and discards files while the files snapshot head keeps mismatching', async () => {
     const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -1126,8 +1128,7 @@ describe('PrPanelView', () => {
     );
     mount();
     await flush();
-    expect(byId('pr-panel-review-btn')).not.toBeNull();
-    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+    expectVisible('pr-panel-review-btn', 'pr-panel-merge-btn');
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
     expect(byId('pr-panel-files-list')).toBeNull();
@@ -1136,8 +1137,7 @@ describe('PrPanelView', () => {
     expect(byId('pr-panel-merge-btn')).toBeNull();
     await clickId('pr-panel-files-retry');
     expect(byId('pr-panel-files-list')?.textContent).toContain('mismatched.ts');
-    expect(byId('pr-panel-review-btn')).not.toBeNull();
-    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+    expectVisible('pr-panel-review-btn', 'pr-panel-merge-btn');
   });
   it('keeps a posted comment when an earlier refresh snapshot settles late', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
@@ -1251,10 +1251,34 @@ describe('PrPanelView', () => {
       '/github/prs/108/decision?refresh=1',
     ]);
   });
+  it('disables action and comment controls when the displayed URL cannot bind to this PR', async () => {
+    const url = 'https://github.com/org/other/pull/999';
+    workspaceJsonRequest.mockResolvedValue(
+      makeSampleDecisionResponse({}, { url, state: 'draft', isDraft: true }),
+    );
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse({ url }));
+    mount({
+      repo: undefined,
+      prUrl: url,
+      discussionSupported: true,
+      fetchDiscussion,
+      createComment: vi.fn(),
+    });
+    await flush();
+    expectHidden(
+      'pr-panel-review-btn',
+      'pr-panel-mark-ready-btn',
+      'pr-panel-overflow-trigger',
+    );
+    setDraft('blocked draft');
+    const submit = byId<HTMLButtonElement>('pr-discussion-composer-submit');
+    expect(submit?.disabled).toBe(true);
+  });
   it('respects permissions, shows Mark ready on draft PRs, confirms Close PR, and handles triage/legacy/repo selectors', async () => {
     const remount = (props?: Partial<PrPanelViewProps>) => {
-      act(() => root.unmount());
-      container.remove();
+      unmount();
       mount(props);
     };
     workspaceJsonRequest.mockResolvedValue(
@@ -1467,16 +1491,17 @@ describe('PrPanelView', () => {
     mount({ discussionSupported: true, fetchDiscussion, createComment });
     await flush();
     expect(byId('pr-panel-labels')?.querySelector('button')).not.toBeNull();
-    expect(byId('pr-panel-merge-btn')).not.toBeNull();
-    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    expectVisible('pr-panel-merge-btn', 'pr-discussion-composer-submit');
     setDraft('Draft on A.');
     await clickId('pr-discussion-composer-submit');
     expect(createComment).toHaveBeenCalledWith('Draft on A.', 'org/repo');
     await clickId('pr-panel-refresh');
-    expect(byId('pr-panel-labels')).toBeNull();
-    expect(byId('pr-panel-merge-btn')).toBeNull();
-    expect(byId('pr-panel-overflow-trigger')).toBeNull();
-    expect(byId('pr-discussion-composer-submit')).toBeNull();
+    expectHidden(
+      'pr-panel-labels',
+      'pr-panel-merge-btn',
+      'pr-panel-overflow-trigger',
+      'pr-discussion-composer-submit',
+    );
     expect(container.textContent).not.toContain('Other PR body.');
     expect(createComment).toHaveBeenCalledTimes(1);
     expect(byId('pr-panel-decision-error')?.textContent).toContain(
@@ -1484,8 +1509,7 @@ describe('PrPanelView', () => {
     );
     expect(workspaceJsonRequest).toHaveBeenCalledTimes(2);
     await clickId('pr-panel-decision-retry');
-    expect(byId('pr-panel-merge-btn')).not.toBeNull();
-    expect(byId('pr-discussion-composer-submit')).not.toBeNull();
+    expectVisible('pr-panel-merge-btn', 'pr-discussion-composer-submit');
     expect(container.textContent).toContain('Other PR body.');
     expect(
       byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
@@ -1503,9 +1527,8 @@ describe('PrPanelView', () => {
     const refresh = Promise.withResolvers();
     workspaceJsonRequest.mockReturnValueOnce(refresh.promise);
     await clickId('pr-panel-refresh');
-    expect(byId('pr-panel-merge-btn')).toBeNull();
+    expectHidden('pr-panel-merge-btn', 'pr-discussion-composer-submit');
     expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
-    expect(byId('pr-discussion-composer-submit')).toBeNull();
     await act(async () => {
       refresh.reject({
         status: 502,
@@ -1516,8 +1539,7 @@ describe('PrPanelView', () => {
     await flush();
     expect(byId('pr-panel-labels')).not.toBeNull();
     expect(byId('pr-panel-labels')?.querySelector('button')).toBeNull();
-    expect(byId('pr-panel-merge-btn')).toBeNull();
-    expect(byId('pr-discussion-composer-submit')).toBeNull();
+    expectHidden('pr-panel-merge-btn', 'pr-discussion-composer-submit');
   });
   it('resets the discussion draft and ignores stale decision/comments when a successful refresh changes target', async () => {
     workspaceGitHubPullRequestFiles
@@ -1690,8 +1712,7 @@ describe('PrPanelView', () => {
         expect(container.textContent).toContain('Other PR body.');
         expect(byId('pr-discussion-composer-submit')).not.toBeNull();
       }
-      act(() => root.unmount());
-      container.remove();
+      unmount();
     };
     await run(true);
     await run(false);

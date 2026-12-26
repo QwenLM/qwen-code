@@ -166,15 +166,18 @@ export interface PrPanelViewProps {
   replyToReviewThread?: (
     threadId: string,
     body: string,
+    repo?: string,
   ) => Promise<PrReviewThreadReplyResult>;
   setReviewThreadResolution?: (
     threadId: string,
     resolved: boolean,
+    repo?: string,
   ) => Promise<PrReviewThreadResolutionResult>;
   toggleReaction?: (
     subjectId: string,
     content: PrReactionContent,
     action: 'add' | 'remove',
+    repo?: string,
   ) => Promise<PrReactionMutationResult>;
   fileDiffSupported?: boolean;
   fetchFileDiff?: PrFileDiffFetcher;
@@ -1640,6 +1643,7 @@ export function PrPanelView({
     deliverReactionSuccess,
     setReviewThreadResolution,
     toggleReaction,
+    actionRepo,
     draftStore,
     draftKey: discussionIdentityKey,
     formatErrorMessage: extractPrActionErrorMessage,

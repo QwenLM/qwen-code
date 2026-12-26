@@ -674,6 +674,8 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
             message: REPOSITORY_CHANGED_MESSAGE,
           };
         const localScopeStable = async (): Promise<boolean> => {
+          // Unresolved scopes are re-probed through gh in checkRepositoryScope
+          // after the load instead of being resolved from local config here.
           if (
             repo !== undefined ||
             repoScope?.startsWith('unresolved:') === true

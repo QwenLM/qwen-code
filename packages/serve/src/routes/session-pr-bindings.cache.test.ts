@@ -142,6 +142,16 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     });
     return { atGate, release };
   }
+  const collect = async (
+    runtime: ReturnType<typeof makeRuntime>,
+    view?: 'delivery' | 'links',
+  ) => {
+    const out: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out, undefined, view)).toBe(
+      false,
+    );
+    return out;
+  };
   it('hits memory cache with zero transcript/sidecar reads on unchanged stamps and invalidates on edits', async () => {
     const { prPath } = await seedSession(SESSION_A, [101]);
     const runtime = makeRuntime(workspaceCwd);
@@ -156,23 +166,18 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
       'getSessionListItem',
     );
     const readPrSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
-    const firstOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, firstOut)).toBe(false);
+    const firstOut = await collect(runtime);
     expect(firstOut).toHaveLength(1);
     expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
     expect(belongsSpy).toHaveBeenCalledTimes(1);
     expect(listItemSpy).toHaveBeenCalledTimes(1);
     expect(readPrSpy).toHaveBeenCalledTimes(1);
-    const secondOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, secondOut)).toBe(false);
+    const secondOut = await collect(runtime);
     expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([101]);
     expect(belongsSpy).toHaveBeenCalledTimes(1);
     expect(listItemSpy).toHaveBeenCalledTimes(1);
     expect(readPrSpy).toHaveBeenCalledTimes(1);
-    const linksOut: SessionPrBindingSummary[] = [];
-    expect(
-      await scanWorkspaceBindings(runtime, linksOut, undefined, 'links'),
-    ).toBe(false);
+    const linksOut = await collect(runtime, 'links');
     expect(linksOut[0]!.prs[0]?.activity?.unresolvedReviewThreads).toBe(1);
     expect(firstOut[0]!.prs[0]?.activity).toBeUndefined();
     expect(readPrSpy).toHaveBeenCalledTimes(1);
@@ -182,8 +187,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
       state: 'open',
     });
     fakeNow += 10_000;
-    const thirdOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, thirdOut)).toBe(false);
+    const thirdOut = await collect(runtime);
     expect(thirdOut[0]!.prs.map((p) => p.number)).toEqual([101, 202]);
     expect(belongsSpy).toHaveBeenCalledTimes(1);
     expect(listItemSpy).toHaveBeenCalledTimes(1);
@@ -244,8 +248,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     await seedSession(SESSION_A, [55]);
     await seedSession(SESSION_B, [77]);
     fakeNow += 1_000;
-    const recoveredOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, recoveredOut)).toBe(false);
+    const recoveredOut = await collect(runtime);
     expect(recoveredOut).toHaveLength(2);
     await fsp.writeFile(prPathB, '{broken-again', 'utf8');
     fakeNow += 1_000;
@@ -257,8 +260,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
   it('does not poison the cache from a scan inside the racy timestamp window', async () => {
     const { prPath } = await seedSession(SESSION_A, [101]);
     const runtime = makeRuntime(workspaceCwd);
-    const firstOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, firstOut)).toBe(false);
+    const firstOut = await collect(runtime);
     expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
     const raw = await fsp.readFile(prPath, 'utf8');
     const updated = raw.replaceAll('101', '102');
@@ -266,8 +268,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     await fsp.writeFile(prPath, updated, 'utf8');
     const futureNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockReturnValue(futureNow);
-    const secondOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, secondOut)).toBe(false);
+    const secondOut = await collect(runtime);
     expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([102]);
   });
   it('does not let an older concurrent scan overwrite a newer cached transcript snapshot', async () => {
@@ -318,13 +319,11 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
       'utf8',
     );
     await fsp.utimes(transcriptPath, newMtime, newMtime);
-    const outB: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
+    const outB = await collect(runtime);
     expect(outB[0]!.updatedAt).toBe(newMtime.toISOString());
     releaseFirst();
     expect(await scanA).toBe(false);
-    const outC: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, outC)).toBe(false);
+    const outC = await collect(runtime);
     expect(outC[0]!.updatedAt).toBe(newMtime.toISOString());
     expect(calls).toBe(2);
   });
@@ -348,10 +347,8 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
       'getSessionListItem',
     );
     const readPrSpy = vi.spyOn(sessionPrService, 'readSessionPrsDetailed');
-    const firstOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, firstOut)).toBe(false);
-    const secondOut: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, secondOut)).toBe(false);
+    const firstOut = await collect(runtime);
+    const secondOut = await collect(runtime);
     expect(firstOut[0]!.prs.map((p) => p.number)).toEqual([101]);
     expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([101]);
     expect(listItemSpy).toHaveBeenCalledTimes(2);
@@ -366,8 +363,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     const runtime = makeRuntime(workspaceCwd);
     let fakeNow = Date.now() + 10_000;
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
-    const out1: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, out1)).toBe(false);
+    const out1 = await collect(runtime);
     expect(out1[0]?.prs.map((p) => p.number)).toEqual([101]);
     await fsp.unlink(runtimeStatusPath);
     fakeNow += 10_000;
@@ -376,8 +372,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(out2).toHaveLength(0);
     await writeStatus();
     fakeNow += 10_000;
-    const out3: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, out3)).toBe(false);
+    const out3 = await collect(runtime);
     expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
   });
   it('retries a transient sidecar read error instead of pinning it to the fingerprint', async () => {
@@ -393,8 +388,7 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(await scanWorkspaceBindings(runtime, out1)).toBe(true);
     expect(out1).toHaveLength(0);
     fakeNow += 7 * 24 * 60 * 60 * 1000;
-    const out2: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, out2)).toBe(false);
+    const out2 = await collect(runtime);
     expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
     expect(readSpy).toHaveBeenCalledTimes(2);
   });
@@ -414,19 +408,14 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     await atGate;
     await options.duringGate(options.transcriptPath);
     fakeNow += 10_000;
-    const outB: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
+    const outB = await collect(runtime);
     options.expectNew(outB);
     release();
     const slow = await scanA;
     if (!options.skipSlowScanAssertion) expect(slow).toBe(false);
     options.expectOld?.(outA);
     for (const view of ['delivery', 'links'] as const) {
-      const outC: SessionPrBindingSummary[] = [];
-      expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
-        false,
-      );
-      options.expectNew(outC);
+      options.expectNew(await collect(runtime, view));
     }
   };
   it('prevents a slow earlier scan from overwriting newer ownership after runtime status appears', async () => {
@@ -467,15 +456,12 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
         'sessionPrSidecarBelongsToCurrentProject',
       )
       .mockResolvedValueOnce(false);
-    const out1: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, out1)).toBe(false);
+    const out1 = await collect(runtime);
     expect(out1).toHaveLength(0);
-    const out2: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, out2)).toBe(false);
+    const out2 = await collect(runtime);
     expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
     fakeNow += 7 * 24 * 60 * 60 * 1000;
-    const out3: SessionPrBindingSummary[] = [];
-    expect(await scanWorkspaceBindings(runtime, out3)).toBe(false);
+    const out3 = await collect(runtime);
     expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
     expect(belongsSpy).toHaveBeenCalledTimes(2);
   });

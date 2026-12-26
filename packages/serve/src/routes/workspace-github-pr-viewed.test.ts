@@ -435,16 +435,9 @@ describe('workspace GitHub PR viewed files routes', () => {
     }
   });
   it('degrades GET /files gracefully to viewedStateStatus=unavailable on viewed-state failure or headSha mismatch', async () => {
-    fetchGitHubPullRequestFilesMock.mockResolvedValue({
-      kind: 'ok',
-      files: {
-        files: [{ path: 'src/a.ts', additions: 2, deletions: 0 }],
-        hiddenCount: 0,
-        additions: 2,
-        deletions: 0,
-        headSha: HEAD_SHA,
-      },
-    });
+    fetchGitHubPullRequestFilesMock.mockResolvedValue(
+      singleFileFilesResult('https://github.com/org/repo/pull/42', 2, 0),
+    );
     const fetchViewedFiles = vi
       .fn()
       .mockResolvedValueOnce({
@@ -452,16 +445,14 @@ describe('workspace GitHub PR viewed files routes', () => {
         reason: 'rate_limited',
         message: 'rate limited',
       })
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        snapshot: {
-          prNodeId: 'PR_kwDO42',
-          url: 'https://github.com/org/repo/pull/42',
-          headSha: OTHER_SHA,
-          files: [{ path: 'src/a.ts', viewedState: 'DISMISSED' }],
-          truncated: false,
-        },
-      });
+      .mockResolvedValueOnce(
+        viewedFilesResult(
+          'PR_kwDO42',
+          'https://github.com/org/repo/pull/42',
+          OTHER_SHA,
+          'DISMISSED',
+        ),
+      );
     const { app } = makeApp({ fetchViewedFiles });
     const r1 = await getWorkspaceFiles(app);
     expect(r1.status).toBe(200);
@@ -590,27 +581,18 @@ describe('workspace GitHub PR viewed files routes', () => {
         isAllowedHost,
       },
     });
-    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce({
-      kind: 'ok',
-      files: {
-        files: [{ path: 'src/a.ts', additions: 1, deletions: 0 }],
-        hiddenCount: 0,
-        additions: 1,
-        deletions: 0,
-        headSha: HEAD_SHA,
-      },
-    });
+    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+      singleFileFilesResult('https://github.com/org/repo/pull/42', 1, 0),
+    );
     const appWithWarmCache = makeApp({
-      fetchViewedFiles: vi.fn().mockResolvedValue({
-        kind: 'ok',
-        snapshot: {
-          prNodeId: 'PR_STALE_42',
-          url: 'https://github.com/org/repo/pull/42',
-          headSha: HEAD_SHA,
-          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
-          truncated: false,
-        },
-      }),
+      fetchViewedFiles: vi
+        .fn()
+        .mockResolvedValue(
+          viewedFilesResult(
+            'PR_STALE_42',
+            'https://github.com/org/repo/pull/42',
+          ),
+        ),
       deps: {
         prNodeIdCache,
         resolvePullRequestUrl,
@@ -641,27 +623,18 @@ describe('workspace GitHub PR viewed files routes', () => {
       number: 42,
     });
     const isAllowedHost = vi.fn(async (host: string) => host === 'github.com');
-    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce({
-      kind: 'ok',
-      files: {
-        files: [{ path: 'src/a.ts', additions: 1, deletions: 0 }],
-        hiddenCount: 0,
-        additions: 1,
-        deletions: 0,
-        headSha: HEAD_SHA,
-      },
-    });
+    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce(
+      singleFileFilesResult('https://github.com/org/repo/pull/42', 1, 0),
+    );
     const warmApp = makeApp({
-      fetchViewedFiles: vi.fn().mockResolvedValue({
-        kind: 'ok',
-        snapshot: {
-          prNodeId: 'PR_EVIL_42',
-          url: 'https://evil.example/org/repo/pull/42',
-          headSha: HEAD_SHA,
-          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
-          truncated: false,
-        },
-      }),
+      fetchViewedFiles: vi
+        .fn()
+        .mockResolvedValue(
+          viewedFilesResult(
+            'PR_EVIL_42',
+            'https://evil.example/org/repo/pull/42',
+          ),
+        ),
       deps: {
         prNodeIdCache,
         resolvePullRequestUrl,
