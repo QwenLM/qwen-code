@@ -193,6 +193,14 @@ const cases: Case[] = [
     edited: { model: 'inherit' },
   },
   {
+    next: 'permissions.additionalDirectories',
+    legacy: 'context.includeDirectories',
+    value: ['/extra/one'],
+    stored: ['/extra/one'],
+    edit: ['/extra/two'],
+    edited: ['/extra/two'],
+  },
+  {
     next: 'context.loadMemoryFromIncludeDirectories',
     legacy: 'context.loadFromIncludeDirectories',
     value: true,
