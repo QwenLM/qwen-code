@@ -572,6 +572,9 @@ describe('Managed standalone application', () => {
             ],
           },
         }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ paired: false, running: false, enabled: false }),
       );
     await act(async () =>
       root.render(
@@ -590,6 +593,13 @@ describe('Managed standalone application', () => {
     );
     expect(opsSlot?.textContent).toContain('Local Managed runtime');
     expect(opsSlot?.textContent).toContain('Ready (UP)');
+    expect(opsSlot?.textContent).toContain('Pair this machine');
+    const workerCall = fetch.mock.calls.find(
+      ([url]) => url === `${window.location.origin}/managed/local/worker`,
+    );
+    expect(new Headers(workerCall?.[1]?.headers).get('Authorization')).toBe(
+      'Bearer browser-token-3',
+    );
     const opsCall = fetch.mock.calls.find(([url]) =>
       String(url).endsWith('/managed/local/ops/status'),
     );
