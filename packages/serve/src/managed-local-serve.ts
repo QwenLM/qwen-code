@@ -455,6 +455,54 @@ function buildManagedLocalManualUpdateInstructions(
   return undefined;
 }
 
+export function validateManagedWorkspace(
+  entry: string,
+  managedOnly: boolean,
+): string {
+  const cwd = validateAndCanonicalizeWorkspaceInput(entry);
+  if (!managedOnly) return cwd;
+  // A trailing separator can hide whitespace until the child trims the canonical path.
+  if (cwd !== cwd.trim()) {
+    throw new Error(
+      '--workspace must not have leading or trailing whitespace.',
+    );
+  }
+  const input = translateWindowsWorkspaceForPosixSandbox(entry);
+  const resolved = path.resolve(input);
+  // The legacy canonicalizer collapses '..' before following symlinks.
+  if (input !== resolved && realpathSync.native(input) !== cwd) {
+    throw new Error(
+      `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
+    );
+  }
+  // lstat follows a trailing slash. Keep POSIX parent traversal for the leaf check.
+  let leaf = process.platform === 'win32' ? resolved : input;
+  while (process.platform !== 'win32' && leaf.length > 1) {
+    if (leaf.endsWith('/')) leaf = leaf.slice(0, -1);
+    else if (leaf.endsWith('/.')) leaf = leaf.slice(0, -2) || '/';
+    else break;
+  }
+  if (
+    lstatSync(resolved).isSymbolicLink() ||
+    (leaf !== resolved && lstatSync(leaf).isSymbolicLink())
+  ) {
+    throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
+  }
+  return cwd;
+}
+
+export function validateManagedWorkspaces(
+  entries: readonly string[],
+  managedOnly: boolean,
+): string[] {
+  const canonical = entries.map((entry) =>
+    validateManagedWorkspace(entry, managedOnly),
+  );
+  const workspaces = managedOnly ? [...new Set(canonical)] : canonical;
+  validateDistinctNonNestedWorkspaces(workspaces);
+  return workspaces;
+}
+
 export async function runManagedLocalServe(
   options: ManagedLocalServeOptions,
   deps: ManagedLocalServeDeps = {},
@@ -486,26 +534,8 @@ export async function runManagedLocalServe(
   const workspaceEntries = Array.isArray(validated.workspace)
     ? validated.workspace
     : [validated.workspace];
-  const validateWorkspace = (entry: string) => {
-    const canonical = validateAndCanonicalizeWorkspaceInput(entry);
-    if (!options.managedOnly) return canonical;
-    const requested = translateWindowsWorkspaceForPosixSandbox(entry);
-    const resolved = path.resolve(requested);
-    // The legacy canonicalizer collapses '..' before following symlinks.
-    if (
-      requested !== resolved &&
-      realpathSync.native(requested) !== canonical
-    ) {
-      throw new Error(
-        `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
-      );
-    }
-    // Java rejects a final symlink, which realpath would otherwise hide.
-    if (lstatSync(resolved).isSymbolicLink()) {
-      throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
-    }
-    return canonical;
-  };
+  const validateWorkspace = (entry: string) =>
+    validateManagedWorkspace(entry, options.managedOnly === true);
   const canonicalWorkspaces = workspaceEntries.map(validateWorkspace);
   const imports = options.managedOnly ? [...new Set(canonicalWorkspaces)] : [];
   validateDistinctNonNestedWorkspaces(
@@ -1662,6 +1692,7 @@ export async function runManagedLocalServe(
     }
     frontDoor = options.managedOnly
       ? await startManagedLocalGateway({
+          managedOnlyWorkspaces: imports,
           port: options.port,
           hostname: validated.hostname,
           token: frontDoorToken,
