@@ -68,11 +68,14 @@ function buildInitialTrail(
     .filter((root) => Boolean(root?.trim()))
     .map((root) => ({ root, norm: norm(root) }))
     .sort((a, b) => b.norm.length - a.norm.length)
-    .find(
-      ({ norm: rootNorm }) =>
-        normPath === rootNorm ||
-        normPath.startsWith(rootNorm === '/' ? '/' : `${rootNorm}/`),
-    );
+    .find(({ norm: rootNorm }) => {
+      const caseInsensitive = /^[A-Za-z]:\//.test(rootNorm);
+      const left = caseInsensitive ? normPath.toLowerCase() : normPath;
+      const right = caseInsensitive ? rootNorm.toLowerCase() : rootNorm;
+      return (
+        left === right || left.startsWith(right === '/' ? '/' : `${right}/`)
+      );
+    });
   if (!match) return [{ label: rawPath, path: rawPath }];
   const sep =
     match.root.includes('\\') && !match.root.includes('/') ? '\\' : '/';
@@ -80,7 +83,7 @@ function buildInitialTrail(
     match.root === '/' || /^[A-Za-z]:[\\/]$/.test(match.root)
       ? match.root
       : match.root.replace(/[\\/]+$/, '');
-  const rel = normPath === match.norm ? '' : normPath.slice(match.norm.length);
+  const rel = normPath.slice(match.norm.length);
   const trail: BreadcrumbEntry[] = [{ label: match.root, path: match.root }];
   let current = baseRoot;
   for (const seg of rel.split('/').filter(Boolean)) {

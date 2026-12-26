@@ -98,4 +98,41 @@ describe('PersonalWorkerDirectoryBrowser remount breadcrumbs', () => {
     );
     expect(onPathChange).toHaveBeenCalledWith('/Users/alice/Work/sub');
   });
+
+  it('matches Windows drive roots case-insensitively when initial path casing differs', async () => {
+    const node = { ...makeNode(), allowedRoots: ['C:\\Users\\Alice\\Work'] };
+    const listDirectory = vi.fn(async (_id: string, p: string) => ({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: p,
+      directories: [],
+      truncated: false,
+    }));
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <PersonalWorkerDirectoryBrowser
+            node={node}
+            client={{ listDirectory, probeDirectory: vi.fn() }}
+            path={'c:\\users\\alice\\work\\sub'}
+            onPathChange={() => {}}
+            isolationClass="session"
+            onIsolationClassChange={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+
+    const navButtons = [...container.querySelectorAll('nav button')].map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(navButtons).toEqual(['C:\\Users\\Alice\\Work', 'sub']);
+    expect(
+      [...container.querySelectorAll('button')].some(
+        (b) => b.textContent?.trim() === 'Up',
+      ),
+    ).toBe(true);
+  });
 });
