@@ -80,26 +80,31 @@ describe('kittyProtocolDetector', () => {
     expect(mod.isKittyProtocolSupported()).toBe(true);
     expect(mod.isKittyProtocolEnabled()).toBe(true);
     expect(writes).toContain(KITTY_PUSH);
+    mod.disableKittyProtocol();
   });
 
-  it('re-pushes the flags on demand (alternate-screen re-entry)', async () => {
+  it('restores the main screen only once and removes the exit fallback', async () => {
     const { stdin, writes } = installMockStreams();
     const mod = await detectWithSupport(stdin);
 
     writes.length = 0;
-    mod.pushKittyProtocolFlags();
+    mod.disableKittyProtocol();
+    mod.disableKittyProtocol();
 
-    expect(writes).toEqual([KITTY_PUSH]);
+    expect(writes).toEqual(['\x1b[<u']);
+    expect(mod.isKittyProtocolEnabled()).toBe(false);
+    expect(process.listeners('exit')).not.toContain(mod.disableKittyProtocol);
   });
 
-  it('is a no-op when the protocol is unsupported', async () => {
-    const { writes } = installMockStreams();
+  it('does not pop flags when only device attributes arrive', async () => {
+    const { stdin, writes } = installMockStreams();
     const mod = await import('./kittyProtocolDetector.js');
-    // No detection ran → unsupported. Re-push must not write anything.
-    writes.length = 0;
-    mod.pushKittyProtocolFlags();
+    const detection = mod.detectAndEnableKittyProtocol();
+    stdin.emit('data', Buffer.from('\x1b[?62;c'));
+    expect(await detection).toBe(false);
+    mod.disableKittyProtocol();
 
-    expect(writes).toEqual([]);
+    expect(writes).toEqual(['\x1b[?u', '\x1b[c']);
     expect(mod.isKittyProtocolSupported()).toBe(false);
   });
 });

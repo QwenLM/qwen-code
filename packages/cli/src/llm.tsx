@@ -229,6 +229,7 @@ import {
   isExpectedPtyRaceError,
 } from './utils/uncaught-exception-handler.js';
 
+let unmountKittyScreen: (() => void) | undefined;
 let uncaughtExceptionHandler: ((error: unknown) => void) | undefined;
 
 export function setupUncaughtExceptionHandler(config: Config) {
@@ -268,8 +269,13 @@ export function setupUncaughtExceptionHandler(config: Config) {
     // isTTY: with stdout redirected to a file the escapes would corrupt it.
     if (process.stdout.isTTY) {
       try {
-        process.stdout.write('\x1b[?1049l'); // leave alternate screen
-        process.stdout.write('\x1b[?25h'); // show cursor
+        if (unmountKittyScreen) {
+          // Ink must pop its flags while the alternate screen is still active.
+          unmountKittyScreen();
+        } else {
+          process.stdout.write('\x1b[?1049l'); // leave alternate screen
+          process.stdout.write('\x1b[?25h'); // show cursor
+        }
       } catch {
         // stdout may be broken; the debug log above is the primary record.
       }
@@ -1609,7 +1615,7 @@ export async function main() {
         debugLogger.debug(`TUI renderer: ${selection.reason}`);
       }
       const { startInteractiveUI } = await import('./ui/startInteractiveUI.js');
-      await startInteractiveUI(
+      unmountKittyScreen = await startInteractiveUI(
         config,
         settings,
         startupWarnings,
