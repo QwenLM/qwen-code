@@ -788,6 +788,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `POST /session/:id/move` moves an idle session's storage into another
   // registered workspace, which then lists, loads and runs it.
   session_move_v1: { since: 'v1' },
+  // `POST /session/:id/move` also moves idle worktree-bound sessions across
+  // workspaces (migrating branch/commits/uncommitted changes when source and
+  // target belong to the same repository, or detaching to target root across
+  // different repositories).
+  session_move_worktree_v1: { since: 'v1' },
   // Workspace-qualified ACP transport (issue #6378 Phase 4):
   // `/workspaces/:workspace/acp` mounts a per-runtime ACP dispatcher (HTTP +
   // WebSocket) for each registered workspace, with per-runtime device-flow and
