@@ -437,6 +437,34 @@ it('retries a transient cold proc read race', async () => {
   expect(delay.mock.calls).toEqual([[5000], [250]]);
 });
 
+it('returns unknown when cold retries never reach archive inspection', async () => {
+  launchManaged();
+  const read = fs.readFileSync.getMockImplementation();
+  fs.readFileSync.mockImplementation((file) => {
+    if (file === '/proc/43/cmdline') {
+      const error = new Error('gone');
+      error.code = 'ENOENT';
+      throw error;
+    }
+    return read(file);
+  });
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  delay
+    .mockImplementationOnce(() => {
+      now += 5000;
+    })
+    .mockImplementationOnce(() => {
+      now += 60000;
+    });
+  expect((await measure('managed-only', 'cold')).cds).toEqual({
+    training: 'unknown',
+    archivePresent: null,
+  });
+  expect(fs.lstatSync).not.toHaveBeenCalled();
+  expect(rssMb).toHaveBeenCalledTimes(1);
+});
+
 it('omits post-training measurements on timeout without publication', async () => {
   launchManaged();
   fs.lstatSync.mockReturnValue(undefined);

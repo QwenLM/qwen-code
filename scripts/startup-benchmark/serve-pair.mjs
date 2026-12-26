@@ -149,7 +149,8 @@ async function observeCds(rootPid, cache, readyAt) {
     }
     await delay(250);
   }
-  return cache === 'cold' ? { training: 'timeout', archivePresent } : unknown;
+  if (cache !== 'cold' || archivePresent === null) return unknown;
+  return { training: 'timeout', archivePresent };
 }
 
 export async function measure(mode, cdsCache) {
