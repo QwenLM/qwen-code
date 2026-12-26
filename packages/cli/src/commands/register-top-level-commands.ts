@@ -55,6 +55,9 @@ export async function registerTopLevelCommands(
   await register(commandMetadata.mcp, () =>
     import('./mcp.js').then((module) => module.mcpCommand),
   );
+  await register(commandMetadata.backup, () =>
+    import('./backup.js').then((module) => module.backupCommand),
+  );
   await register(commandMetadata.memory, () =>
     import('./memory.js').then((module) => module.memoryCommand),
   );

@@ -68,6 +68,10 @@ export const TOP_LEVEL_COMMANDS = [
   ],
   ['auth', 'Configure authentication (removed)'],
   [
+    'backup',
+    'Back up and restore Qwen data in a directory (no OSS or Managed)',
+  ],
+  [
     'batch <command>',
     'Run many independent requests through the DashScope Batch API',
   ],

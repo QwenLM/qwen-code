@@ -1,0 +1,184 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, statSync } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { restoreBackup } from './backup-restore.js';
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    writeFile: vi.fn(actual.writeFile),
+    rmdir: vi.fn(actual.rmdir),
+  };
+});
+
+const files = [
+  { source: 'global', path: 'QWEN.md', data: Buffer.from('first') },
+  { source: 'user-memory', path: 'memories/a', data: Buffer.from('second') },
+];
+let root: string;
+let target: string;
+
+beforeEach(async () => {
+  root = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'restore-')),
+  );
+  target = path.join(root, 'new');
+  vi.stubEnv('HOME', root);
+  vi.stubEnv('USERPROFILE', root);
+});
+
+afterEach(async () => {
+  vi.resetAllMocks();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+function fallback() {
+  vi.mocked(spawnSync).mockReturnValue({
+    status: 77,
+    signal: null,
+    pid: 1,
+    output: [],
+    stdout: Buffer.alloc(0),
+    stderr: Buffer.alloc(0),
+  });
+  return vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+}
+
+it.each(['chunks', 'manifest'])(
+  'cleans staged output on a late %s failure',
+  async (phase) => {
+    async function* stream() {
+      yield {
+        source: 'global',
+        path: 'QWEN.md',
+        size: 5,
+        chunks: (async function* () {
+          yield Buffer.from('first');
+          if (phase === 'chunks') throw new Error('interrupted');
+        })(),
+      };
+      throw new Error('interrupted');
+    }
+    await expect(restoreBackup(target, stream())).rejects.toThrow(
+      'interrupted',
+    );
+    expect(await fs.readdir(root)).toEqual([]);
+    expect(spawnSync).not.toHaveBeenCalled();
+  },
+);
+
+it('publishes only one complete tree under contention', async () => {
+  const results = await Promise.allSettled([
+    restoreBackup(target, files),
+    restoreBackup(target, files.slice().reverse()),
+  ]);
+  expect(results.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
+  expect(await fs.readdir(root)).toEqual(['new']);
+  for (const file of files)
+    expect(await fs.readFile(path.join(target, file.path))).toEqual(file.data);
+});
+
+it.runIf(process.platform === 'linux')(
+  'never replaces an empty directory created at publication',
+  async () => {
+    const { spawnSync: real } =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    let inode: number | undefined;
+    vi.mocked(spawnSync).mockImplementationOnce((command, args, options) => {
+      mkdirSync(target);
+      inode = statSync(target).ino;
+      return real(command, args, options);
+    });
+    await expect(restoreBackup(target, files)).rejects.toThrow();
+    expect((await fs.stat(target)).ino).toBe(inode);
+    expect(await fs.readdir(target)).toEqual([]);
+    expect(await fs.readdir(root)).toEqual(['new']);
+  },
+);
+
+it('rejects a staged readback mismatch before publication', async () => {
+  const real = await vi.importActual<typeof fs>('node:fs/promises');
+  vi.mocked(fs.writeFile).mockImplementationOnce((file, _, options) =>
+    real.writeFile(file, 'wrong', options),
+  );
+  await expect(restoreBackup(target, files)).rejects.toThrow('bytes');
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it('does not clean up a replacement staging tree', async () => {
+  const real = await vi.importActual<typeof fs>('node:fs/promises');
+  vi.mocked(fs.writeFile).mockImplementationOnce(async (file) => {
+    const data = path.dirname(String(file));
+    await fs.rename(data, path.join(root, 'moved'));
+    await fs.mkdir(data);
+    await real.writeFile(path.join(data, 'sentinel'), 'other');
+    throw new Error('interrupted');
+  });
+  const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  await expect(restoreBackup(target, files)).rejects.toThrow('interrupted');
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining('cleanup failed'),
+  );
+  const staging = (await fs.readdir(root)).find((name) =>
+    name.startsWith('.qwen-restore-'),
+  )!;
+  expect(
+    await fs.readFile(path.join(root, staging, 'data/sentinel'), 'utf8'),
+  ).toBe('other');
+});
+
+it('leaves recovery instructions and preserves a competing file on fallback failure', async () => {
+  const warning = fallback();
+  const real = await vi.importActual<typeof fs>('node:fs/promises');
+  const sentinel = path.join(target, files[1].path);
+  vi.mocked(fs.writeFile).mockImplementation(async (file, data, options) => {
+    if (file === sentinel) await real.writeFile(file, 'other');
+    await real.writeFile(file, data, options);
+  });
+  await expect(restoreBackup(target, files)).rejects.toMatchObject({
+    code: 'EEXIST',
+  });
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining('Non-atomic'));
+  expect(await fs.readFile(sentinel, 'utf8')).toBe('other');
+  const staging = (await fs.readdir(root)).find((name) =>
+    name.startsWith('.qwen-restore-'),
+  )!;
+  const marker = await fs.readFile(
+    path.join(root, staging, 'INCOMPLETE'),
+    'utf8',
+  );
+  expect(marker).toContain(JSON.stringify(target));
+  expect(marker).toContain('Retry into a new directory');
+  await expect(restoreBackup(target, files)).rejects.toThrow();
+  expect(await fs.readFile(sentinel, 'utf8')).toBe('other');
+});
+
+it('reports a published restore even if staging cleanup fails', async () => {
+  const warning = fallback();
+  vi.mocked(fs.rmdir).mockRejectedValueOnce(new Error('private path'));
+  expect(await restoreBackup(target, files)).toBe('exclusive-non-atomic');
+  expect(await fs.readFile(path.join(target, files[0].path))).toEqual(
+    files[0].data,
+  );
+  expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining('cleanup failed'),
+  );
+});
