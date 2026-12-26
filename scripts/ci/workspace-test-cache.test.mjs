@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  ARCH_SENSITIVE_WORKSPACES,
   CACHE_SCHEMA_VERSION,
   EXTRA_WORKSPACE_TEST_DEPS,
   EXTRA_WORKSPACE_TEST_INPUTS,
@@ -26,6 +27,7 @@ import {
   discoverWorkspaces,
   filterPassedWorkspaces,
   isWorkspaceVitestConfig,
+  parseNodeMajor,
   readTestCache,
   recordPassedWorkspaces,
   resolveWorkspaceTargets,
@@ -38,6 +40,8 @@ const sampleContext = {
   platform: 'linux',
   arch: 'x64',
   nodeVersion: 'v22.22.3',
+  nodeMajor: 22,
+  shard: '1/2',
   coverage: false,
 };
 
@@ -338,21 +342,57 @@ describe('computeWorkspaceTestSignatures', () => {
     assert.deepEqual(changedDirs(base, withDocs), []);
   });
 
-  it('changes signatures when runtime context (platform, arch, node, coverage) changes', () => {
-    const base = computeWorkspaceTestSignatures(sampleWorkspaces, sampleFiles, {
-      context: sampleContext,
-      extraInputs: {},
-    });
-    const allDirs = sampleWorkspaces.map((w) => w.dir).sort();
+  it('changes signatures globally on platform, nodeMajor, shard, and coverage changes while sharing across patch versions and pure-JS arches', () => {
+    const workspacesWithNative = [
+      ...sampleWorkspaces,
+      {
+        name: '@test/audio-capture',
+        dir: 'packages/audio-capture',
+        deps: [],
+        hasTestCi: true,
+      },
+      {
+        name: '@test/node-repl',
+        dir: 'packages/node-repl',
+        deps: [],
+        hasTestCi: true,
+      },
+      {
+        name: '@test/qwen-live',
+        dir: 'packages/qwen-live',
+        deps: [],
+        hasTestCi: true,
+      },
+    ];
+    const filesWithNative = [
+      ...sampleFiles,
+      { path: 'packages/audio-capture/src/index.ts', blob: 'audio-src' },
+      { path: 'packages/audio-capture/src/index.test.ts', blob: 'audio-test' },
+      { path: 'packages/node-repl/src/index.ts', blob: 'repl-src' },
+      { path: 'packages/node-repl/src/index.test.ts', blob: 'repl-test' },
+      { path: 'packages/qwen-live/src/index.ts', blob: 'live-src' },
+      { path: 'packages/qwen-live/src/index.test.ts', blob: 'live-test' },
+    ];
+    const base = computeWorkspaceTestSignatures(
+      workspacesWithNative,
+      filesWithNative,
+      {
+        context: sampleContext,
+        extraInputs: {},
+      },
+    );
+    const allDirs = workspacesWithNative.map((w) => w.dir).sort();
+
+    // Platform, Node major, shard, and coverage invalidate EVERY workspace.
     for (const override of [
       { platform: 'darwin' },
-      { arch: 'arm64' },
-      { nodeVersion: 'v22.23.0' },
+      { nodeVersion: 'v24.0.0', nodeMajor: 24 },
+      { shard: '2/2' },
       { coverage: true },
     ]) {
       const next = computeWorkspaceTestSignatures(
-        sampleWorkspaces,
-        sampleFiles,
+        workspacesWithNative,
+        filesWithNative,
         {
           context: { ...sampleContext, ...override },
           extraInputs: {},
@@ -360,6 +400,57 @@ describe('computeWorkspaceTestSignatures', () => {
       );
       assert.deepEqual(changedDirs(base, next), allDirs);
     }
+
+    // Node patch bumps within the same major preserve all signatures.
+    const sameMajor = computeWorkspaceTestSignatures(
+      workspacesWithNative,
+      filesWithNative,
+      {
+        context: { ...sampleContext, nodeVersion: 'v22.14.0', nodeMajor: 22 },
+        extraInputs: {},
+      },
+    );
+    assert.deepEqual(changedDirs(base, sameMajor), []);
+
+    // Arch change (x64 -> arm64) invalidates ONLY ARCH_SENSITIVE_WORKSPACES,
+    // keeping pure JS/TS workspaces identical for cross-arch cache sharing.
+    const arm64 = computeWorkspaceTestSignatures(
+      workspacesWithNative,
+      filesWithNative,
+      {
+        context: { ...sampleContext, arch: 'arm64' },
+        extraInputs: {},
+      },
+    );
+    assert.deepEqual(changedDirs(base, arm64), [
+      'packages/audio-capture',
+      'packages/core',
+      'packages/node-repl',
+      'packages/qwen-live',
+    ]);
+    assert.equal(base['packages/core'].archSensitive, true);
+    assert.equal(base['packages/cli'].archSensitive, false);
+    assert.equal(base['packages/audio-capture'].archSensitive, true);
+    assert.equal(base['packages/node-repl'].archSensitive, true);
+    assert.equal(base['packages/qwen-live'].archSensitive, true);
+    assert.equal(parseNodeMajor('v22.22.3'), 22);
+    assert.equal(parseNodeMajor('invalid'), null);
+  });
+
+  it('ignores .qwen-unit-test-cache entries when computing signatures', () => {
+    const base = computeWorkspaceTestSignatures(sampleWorkspaces, sampleFiles, {
+      context: sampleContext,
+      extraInputs: {},
+    });
+    const withCacheFile = computeWorkspaceTestSignatures(
+      sampleWorkspaces,
+      [
+        ...sampleFiles,
+        { path: '.qwen-unit-test-cache/passed.json', blob: 'cache-blob-1' },
+      ],
+      { context: sampleContext, extraInputs: {} },
+    );
+    assert.deepEqual(changedDirs(base, withCacheFile), []);
   });
 
   it('recognizes workspace vitest config filenames accurately', () => {
@@ -425,22 +516,37 @@ describe('cache persistence and fail-closed filtering', () => {
       'schema-mismatch',
     );
 
-    const wrongOsPath = join(dir, 'wrong-os.json');
-    writeFileSync(
-      wrongOsPath,
-      JSON.stringify({
-        schemaVersion: CACHE_SCHEMA_VERSION,
-        context: { ...sampleContext, platform: 'win32' },
-        passed: { 'packages/core': sigs['packages/core'] },
-      }),
-    );
-    const wrongOs = readTestCache(wrongOsPath, sampleContext);
-    assert.equal(wrongOs.valid, false);
-    assert.equal(wrongOs.reason, 'context-mismatch');
-    assert.equal(
-      filterPassedWorkspaces(targets, sigs, wrongOs).skipped.length,
-      0,
-    );
+    for (const [label, badCtx] of [
+      ['os', { ...sampleContext, platform: 'win32' }],
+      [
+        'nodeMajor',
+        { ...sampleContext, nodeVersion: 'v20.19.0', nodeMajor: 20 },
+      ],
+      [
+        'conflicting-node',
+        { ...sampleContext, nodeVersion: 'v24.0.0', nodeMajor: 22 },
+      ],
+      ['shard', { ...sampleContext, shard: '2/2' }],
+      ['coverage', { ...sampleContext, coverage: true }],
+    ]) {
+      const ctxPath = join(dir, `wrong-${label}.json`);
+      writeFileSync(
+        ctxPath,
+        JSON.stringify({
+          schemaVersion: CACHE_SCHEMA_VERSION,
+          context: badCtx,
+          passed: { 'packages/core': sigs['packages/core'] },
+        }),
+      );
+      const loaded = readTestCache(ctxPath, sampleContext);
+      assert.equal(loaded.valid, false, label);
+      assert.equal(loaded.reason, 'context-mismatch', label);
+      assert.equal(
+        filterPassedWorkspaces(targets, sigs, loaded).skipped.length,
+        0,
+        label,
+      );
+    }
 
     const badSigPath = join(dir, 'bad-sig.json');
     writeFileSync(
@@ -457,6 +563,110 @@ describe('cache persistence and fail-closed filtering', () => {
       filterPassedWorkspaces(targets, sigs, badSig).skipped.length,
       0,
     );
+  });
+
+  it('shares X64 -> ARM64 hits for pure JS/TS workspaces while missing arch-sensitive workspaces', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'ws-test-cache-xarch-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const cacheFile = join(dir, '.qwen-unit-test-cache', 'passed.json');
+
+    const workspaces = [
+      {
+        name: '@test/settings',
+        dir: 'packages/settings',
+        deps: [],
+        hasTestCi: true,
+      },
+      {
+        name: '@test/audio-capture',
+        dir: 'packages/audio-capture',
+        deps: [],
+        hasTestCi: true,
+      },
+      {
+        name: '@test/node-repl',
+        dir: 'packages/node-repl',
+        deps: [],
+        hasTestCi: true,
+      },
+      {
+        name: '@test/qwen-live',
+        dir: 'packages/qwen-live',
+        deps: [],
+        hasTestCi: true,
+      },
+    ];
+    const files = [
+      { path: 'package.json', blob: 'root-pkg' },
+      { path: 'packages/settings/src/index.ts', blob: 'settings-src' },
+      { path: 'packages/audio-capture/src/index.ts', blob: 'audio-src' },
+      { path: 'packages/node-repl/src/index.ts', blob: 'repl-src' },
+      { path: 'packages/qwen-live/src/index.ts', blob: 'live-src' },
+    ];
+    const arm64Ctx = {
+      platform: 'linux',
+      arch: 'arm64',
+      nodeVersion: 'v22.14.0',
+      nodeMajor: 22,
+      shard: '1/2',
+      coverage: false,
+    };
+    const x64Ctx = {
+      platform: 'linux',
+      arch: 'x64',
+      nodeVersion: 'v22.22.3',
+      nodeMajor: 22,
+      shard: '1/2',
+      coverage: false,
+    };
+
+    const arm64Sigs = computeWorkspaceTestSignatures(workspaces, files, {
+      context: arm64Ctx,
+      extraInputs: {},
+    });
+    const x64Sigs = computeWorkspaceTestSignatures(workspaces, files, {
+      context: x64Ctx,
+      extraInputs: {},
+    });
+    const allTargets = resolveWorkspaceTargets(workspaces, []);
+
+    // Record on X64 (as push: main does on the persistent ecs-qwen fleet).
+    recordPassedWorkspaces(cacheFile, allTargets, x64Sigs, x64Ctx);
+
+    // Filter on an ARM64 fork-PR runner: pure JS/TS settings hits; native
+    // audio-capture, node-repl, and qwen-live fail closed and remain pending.
+    const loadedOnArm64 = readTestCache(cacheFile, arm64Ctx);
+    assert.equal(loadedOnArm64.valid, true);
+    const filteredOnArm64 = filterPassedWorkspaces(
+      allTargets,
+      arm64Sigs,
+      loadedOnArm64,
+    );
+    assert.deepEqual(
+      filteredOnArm64.skipped.map((entry) => entry.dir),
+      ['packages/settings'],
+    );
+    assert.deepEqual(filteredOnArm64.pending.map((entry) => entry.dir).sort(), [
+      'packages/audio-capture',
+      'packages/node-repl',
+      'packages/qwen-live',
+    ]);
+
+    // Filter on the X64 arch that recorded: all four hit.
+    const loadedOnX64 = readTestCache(cacheFile, x64Ctx);
+    assert.equal(loadedOnX64.valid, true);
+    const filteredOnX64 = filterPassedWorkspaces(
+      allTargets,
+      x64Sigs,
+      loadedOnX64,
+    );
+    assert.deepEqual(filteredOnX64.pending, []);
+    assert.deepEqual(filteredOnX64.skipped.map((entry) => entry.dir).sort(), [
+      'packages/audio-capture',
+      'packages/node-repl',
+      'packages/qwen-live',
+      'packages/settings',
+    ]);
   });
 
   it('accumulates passing workspaces across recordPassedWorkspaces calls', (t) => {
@@ -664,6 +874,33 @@ describe('workspace-test-cache CLI end-to-end', () => {
     );
   });
 
+  it('keeps workspace digests unchanged when .qwen-unit-test-cache/passed.json exists in repo root', (t) => {
+    const { root, cli } = createFixtureRepo(t);
+    // Note: fixture .gitignore deliberately omits `.qwen-unit-test-cache/` to
+    // prove collectRepoFiles() ignores it even when unignored in git!
+    const beforeHash = JSON.parse(cli('hash').stdout);
+    const inRepoCache = join(root, '.qwen-unit-test-cache', 'passed.json');
+
+    const rec = cli(
+      'record-passed',
+      inRepoCache,
+      'packages/core',
+      'packages/cli',
+    );
+    assert.equal(rec.status, 0, rec.stderr);
+    assert.equal(existsSync(inRepoCache), true);
+
+    const afterHash = JSON.parse(cli('hash').stdout);
+    assert.deepEqual(afterHash.workspaces, beforeHash.workspaces);
+
+    const filtered = JSON.parse(
+      cli('filter-passed', inRepoCache, '--json').stdout,
+    );
+    assert.equal(filtered.cacheValid, true);
+    assert.deepEqual(filtered.pending, []);
+    assert.deepEqual(filtered.skipped, ['packages/cli', 'packages/core']);
+  });
+
   it('fails loudly on invalid CLI arguments or unknown workspaces', (t) => {
     const { root, cli } = createFixtureRepo(t);
     const cacheFile = join(root, '.cache', 'test-passed.json');
@@ -712,6 +949,13 @@ describe('repository integration invariants', () => {
           `Unknown dep workspace in EXTRA_WORKSPACE_TEST_DEPS[${wsDir}]: ${depDir}`,
         );
       }
+    }
+
+    for (const archDir of ARCH_SENSITIVE_WORKSPACES) {
+      assert.ok(
+        workspaces.some((w) => w.dir === archDir),
+        `Unknown workspace in ARCH_SENSITIVE_WORKSPACES: ${archDir}`,
+      );
     }
 
     for (const sharedPath of [
