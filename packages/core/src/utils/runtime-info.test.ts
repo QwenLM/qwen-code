@@ -164,6 +164,26 @@ describe('getJsInterpreterCommand', () => {
     }
   });
 
+  it('refuses in a single-file executable, whatever lies beside it', () => {
+    const root = writeStandaloneLayout({
+      manifest: { runtime: 'bun' },
+      withBun: true,
+    });
+    vi.stubGlobal('process', {
+      ...process,
+      versions: { bun: '1.5.0' },
+      execPath: path.join(root, 'lib', 'qwen'),
+    });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    try {
+      expect(() => resolvedFor(root, 'lib/worker.js')).toThrow(
+        'not supported in the single-file executable',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('falls back to process.execPath when no standalone manifest exists', () => {
     const moduleDir = mkdtempSync(path.join(tempRoot, 'plain-'));
     const modulePath = path.join(moduleDir, 'worker.js');
