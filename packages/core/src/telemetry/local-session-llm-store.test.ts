@@ -14,6 +14,12 @@ import {
   resolveSessionTelemetryFilePath,
 } from './local-session-llm-store.js';
 
+const TRIM_WHITESPACE_CODE_POINTS = [
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002,
+  0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028,
+  0x2029, 0x202f, 0x205f, 0x3000, 0xfeff,
+];
+
 describe('local-session-llm-store', () => {
   const dirs: string[] = [];
 
@@ -45,16 +51,18 @@ describe('local-session-llm-store', () => {
       durationMs: 100,
       outcome: 'success',
     };
-    await writeFile(
-      filePath,
-      `${JSON.stringify(record)}\n\ufeff\u3000\n`,
-      'utf8',
-    );
-    expect(await countLocalSessionLlmRecordLines(dir, 'sess-blank')).toBe(1);
-    expect(
-      (await readLocalSessionLlmRecords(dir, 'sess-blank')).records.map(
-        (r) => r.executionId,
-      ),
-    ).toEqual(['exec-1']);
+    for (const cp of TRIM_WHITESPACE_CODE_POINTS) {
+      await writeFile(
+        filePath,
+        `${JSON.stringify(record)}\n${String.fromCharCode(cp)}\n`,
+        'utf8',
+      );
+      expect(await countLocalSessionLlmRecordLines(dir, 'sess-blank')).toBe(1);
+      expect(
+        (await readLocalSessionLlmRecords(dir, 'sess-blank')).records.map(
+          (r) => r.executionId,
+        ),
+      ).toEqual(['exec-1']);
+    }
   });
 });
