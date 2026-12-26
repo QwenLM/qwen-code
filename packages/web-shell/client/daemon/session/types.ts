@@ -6,6 +6,11 @@
 
 import type { ReactNode } from 'react';
 import type {
+  SwarmSnapshotQuery,
+  SwarmSnapshotResponse,
+  SwarmUpdatedSignal,
+} from '../../components/swarm/swarm-types.js';
+import type {
   CreateSessionRequest,
   DaemonBranchSessionRequest,
   DaemonWorktreeBranchResult,
@@ -175,6 +180,8 @@ export interface DaemonConnectionState {
   tokenUsage?: DaemonTokenUsage;
   /** Authoritative Goal v2 state for the current session. */
   goalState?: GoalSnapshotV2;
+  /** Latest SSE `swarm_updated` notification for the current session. */
+  swarmUpdate?: SwarmUpdatedSignal;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Live model-retry backoff state; `null` records an SSE clear that supersedes a snapshot. */
   retryStatus?: DaemonConnectionRetryStatus;
@@ -1031,6 +1038,7 @@ export interface DaemonSessionActions {
   getGoal(): Promise<GoalStateResponse>;
   getGoalStages(): Promise<DaemonSessionGoalStagesResponse>;
   getTeam(query?: DaemonSessionTeamQuery): Promise<DaemonSessionTeamResponse>;
+  getSwarm(query?: SwarmSnapshotQuery): Promise<SwarmSnapshotResponse>;
   acknowledgeGoalStage(
     request?: DaemonSessionGoalStageAckRequest,
   ): Promise<DaemonSessionGoalStagesResponse | undefined>;

@@ -540,6 +540,7 @@ import {
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
 import * as teamTabs from './components/team/team-tab-persistence';
+import * as swarmTabs from './components/swarm/swarm-tab-persistence';
 import {
   buildUnifiedChangesTab,
   dedupeRestoredChangesTabs,
@@ -2269,6 +2270,7 @@ type PersistedArtifactPanelTab =
       'id' | 'kind' | 'title' | 'sessionId'
     >
   | teamTabs.TeamPanelTabData
+  | swarmTabs.SwarmPanelTabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'artifacts' }>,
       'id' | 'kind' | 'title' | 'sessionId'
@@ -2628,6 +2630,8 @@ function parsePersistedArtifactPanelTab(
       } as PersistedArtifactPanelTab;
     case 'team':
       return teamTabs.parsePersistedTeamTab(tab, common);
+    case 'swarm':
+      return swarmTabs.parsePersistedSwarmTab(tab, common);
     case 'artifacts':
       return {
         ...common,
@@ -2808,6 +2812,8 @@ function serializeArtifactPanelTabs(
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'team':
         return [teamTabs.serializePersistedTeamTab(tab)];
+      case 'swarm':
+        return [swarmTabs.serializePersistedSwarmTab(tab)];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'pr':
@@ -8310,6 +8316,7 @@ export function App({
         (tab) =>
           previousSessionId === nextSessionId &&
           ((tab.kind === 'team' && tab.sessionId === nextSessionId) ||
+            (tab.kind === 'swarm' && tab.sessionId === nextSessionId) ||
             (trajectoryAvailable &&
               tab.kind === 'trajectory' &&
               tab.loadPage ===
@@ -8761,6 +8768,8 @@ export function App({
                     : undefined;
                 case 'team':
                   return teamTabs.restoreTeamTab(tab, connection.sessionId);
+                case 'swarm':
+                  return swarmTabs.restoreSwarmTab(tab, connection.sessionId);
                 case 'artifacts':
                   // A stored tab outlives the host's opt-in, like the sibling
                   // restore arms: a host that hides the artifacts header entry
@@ -9294,6 +9303,22 @@ export function App({
         if (!tab) return;
         rememberArtifactPanelTrigger();
         setArtifactPanelTabs((t) => teamTabs.upsertTeamPanelTab(t, tab));
+        setActiveArtifactPanelTabId(tab.id);
+        setArtifactPanelWidth((w) =>
+          artifactPanelOpenRef.current ? w : getDefaultReviewPanelWidth(),
+        );
+        setArtifactPanelOpen(true);
+        return;
+      }
+      if (request.kind === 'swarm') {
+        const tab = swarmTabs.createSwarmPanelTab(
+          request,
+          connection.sessionId,
+          connection.workspaceCwd,
+        );
+        if (!tab) return;
+        rememberArtifactPanelTrigger();
+        setArtifactPanelTabs((t) => swarmTabs.upsertSwarmPanelTab(t, tab));
         setActiveArtifactPanelTabId(tab.id);
         setArtifactPanelWidth((w) =>
           artifactPanelOpenRef.current ? w : getDefaultReviewPanelWidth(),

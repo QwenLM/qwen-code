@@ -65,6 +65,7 @@ import {
   type DaemonUnrecognizedDiagnostic,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import { parseSwarmUpdatedEvent } from './actions-swarm.js';
 import {
   prefetchHistoryPage,
   readHistoryPage,
@@ -4530,6 +4531,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (event.type === 'session_rewound') {
                 invalidateGeneratedUi(activeSession, 'rewound');
                 clearSidechannelFollowupSuggestion(followupScope);
+              }
+              const swarmUpdated = parseSwarmUpdatedEvent(
+                event,
+                activeSession.sessionId,
+              );
+              if (swarmUpdated.matched) {
+                if (swarmUpdated.signal) {
+                  setConnection((current) =>
+                    sessionRef.current === activeSession
+                      ? { ...current, swarmUpdate: swarmUpdated.signal }
+                      : current,
+                  );
+                }
+                continue;
               }
 
               const followupSuggestion =
