@@ -868,7 +868,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
-                && !((!"qwen-code".equals(agentId) || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
+                && !((!"qwen-code".equals(agentId)
+                        || requestedToolProfile == null
+                        || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }

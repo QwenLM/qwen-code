@@ -80,7 +80,11 @@ final class ExternalWorkspaceSessionPolicies {
         }
         if (external) {
             String profile = resolvedPin.digest() != null ? resolvedPin.toolProfile()
-                    : requested == null ? WorkspaceToolProfiles.EXTERNAL_FILES : requested;
+                    : requested == null
+                            ? (externalProfileAllowedOrRefuse(workspaces, binding, WorkspaceToolProfiles.EXTERNAL_SHELL)
+                                    ? WorkspaceToolProfiles.EXTERNAL_SHELL
+                                    : WorkspaceToolProfiles.EXTERNAL_FILES)
+                            : requested;
             if (!WorkspaceToolProfiles.isExternal(profile)
                     || !WorkspaceToolProfiles.hasAgentIdentity(command.agentId(), resolvedPin.digest())
                     || !externalProfileAllowedOrRefuse(workspaces, binding, profile)

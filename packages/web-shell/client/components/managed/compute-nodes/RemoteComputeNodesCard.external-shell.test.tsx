@@ -1,0 +1,360 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../../i18n';
+import { WebShellPortalRootContext } from '../../../portalRoot';
+import { RemoteComputeNodesCard } from './RemoteComputeNodesCard';
+import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
+import {
+  createWorkerGatewayClient,
+  resolveEffectiveNodeWorkspaceMode,
+  type WorkerGatewayNode,
+  type WorkerGatewayRequester,
+} from './worker-gateway-client';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function makeNode(
+  overrides: Partial<WorkerGatewayNode> = {},
+): WorkerGatewayNode {
+  return {
+    nodeId: 'node-mac-1',
+    displayName: 'Mac Studio',
+    platform: 'darwin-arm64',
+    clientVersion: '0.32.0',
+    status: 'ACTIVE',
+    onlineState: 'ONLINE',
+    online: true,
+    tokenGeneration: 1,
+    protocolVersion: 1,
+    capabilities: ['files/1', 'fg-shell/1', 'terminal/1'],
+    allowedRoots: ['/Users/alice/projects'],
+    lastHeartbeatAt: Date.now(),
+    revokedAt: null,
+    createdAt: Date.now() - 60_000,
+    updatedAt: Date.now(),
+    activeSessions: 0,
+    draining: false,
+    ...overrides,
+  };
+}
+
+describe('RemoteComputeNodesCard & WorkerWorkspaceBindDialog effective Shell capabilities', () => {
+  let root: Root;
+  let container: HTMLDivElement;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  async function renderInShell(element: React.ReactNode) {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={container}>
+            {element}
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('classifies effective node workspace mode accurately across node and server states', () => {
+    expect(
+      resolveEffectiveNodeWorkspaceMode(['files/1', 'fg-shell/1'], true),
+    ).toBe('files-and-shell');
+    expect(
+      resolveEffectiveNodeWorkspaceMode(['files/1', 'fg-shell/1'], false),
+    ).toBe('files-only-server-disabled');
+    expect(resolveEffectiveNodeWorkspaceMode(['files/1'], true)).toBe(
+      'files-only-node-disabled',
+    );
+    expect(resolveEffectiveNodeWorkspaceMode(['files/1'], null)).toBe(
+      'files-only-node-disabled',
+    );
+    expect(
+      resolveEffectiveNodeWorkspaceMode(['files/1', 'fg-shell/1'], null),
+    ).toBe('unknown');
+    expect(
+      resolveEffectiveNodeWorkspaceMode(
+        ['files/1', 'fg-shell/1'],
+        true,
+        'workspace',
+      ),
+    ).toBe('files-only-workspace-isolation');
+    expect(
+      resolveEffectiveNodeWorkspaceMode(
+        ['files/1', 'fg-shell/1'],
+        true,
+        'session',
+      ),
+    ).toBe('files-and-shell');
+    expect(resolveEffectiveNodeWorkspaceMode([], false)).toBe('unknown');
+    expect(resolveEffectiveNodeWorkspaceMode(undefined, false)).toBe('unknown');
+    expect(
+      resolveEffectiveNodeWorkspaceMode(undefined, true, 'workspace'),
+    ).toBe('files-only-workspace-isolation');
+  });
+
+  it('shows Files only on node row, bound workspace, and bind dialog when server disables External Shell despite fg-shell/1', async () => {
+    const node = makeNode();
+    const request: WorkerGatewayRequester = vi.fn(async (path) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({
+          workspaces: [
+            {
+              workspaceId: 'pw_ws_1',
+              nodeId: node.nodeId,
+              displayName: 'Remote Repo',
+              canonicalRoot: '/Users/alice/projects/repo',
+              isolationClass: 'session',
+              createdAt: '2026-12-26T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: {
+            enabled: true,
+            mode: 'spawn',
+            healthy: true,
+            externalShellEnabled: false,
+            publicUrl: 'http://127.0.0.1:8780',
+          },
+        });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    await renderInShell(<RemoteComputeNodesCard request={request} />);
+
+    await vi.waitFor(() => {
+      const nodeBadge = container.querySelector(
+        '[data-node-execution-mode="files-only-server-disabled"]',
+      );
+      expect(nodeBadge).not.toBeNull();
+      expect(nodeBadge?.textContent).toBe('Files only');
+      expect(nodeBadge?.getAttribute('title')).toContain(
+        'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true',
+      );
+    });
+
+    const inlineCapNote = container.querySelector(
+      `[data-testid="compute-node-shell-cap-note-${node.nodeId}"]`,
+    );
+    expect(inlineCapNote).not.toBeNull();
+    expect(inlineCapNote?.textContent).toContain('Files only');
+    expect(inlineCapNote?.textContent).toContain(
+      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true',
+    );
+
+    const boundWsBadge = container.querySelector(
+      '[data-bound-workspace-execution-mode="files-only-server-disabled"]',
+    );
+    expect(boundWsBadge?.textContent).toBe('Files only');
+
+    const bindBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Bind workspace'),
+    );
+    expect(bindBtn).toBeDefined();
+    await act(async () => {
+      bindBtn!.click();
+    });
+
+    const callout = container.querySelector(
+      '[data-testid="bind-workspace-execution-mode"]',
+    );
+    expect(callout?.getAttribute('data-bind-workspace-execution-mode')).toBe(
+      'files-only-server-disabled',
+    );
+    expect(callout?.textContent).toContain('Files only');
+    expect(callout?.textContent).toContain(
+      'QWEN_MANAGED_LOCAL_WORKER_GATEWAY_EXTERNAL_SHELL=true',
+    );
+  });
+
+  it('shows Files + Shell (approval required) when server enables External Shell and node supports fg-shell/1', async () => {
+    const node = makeNode();
+    const request: WorkerGatewayRequester = vi.fn(async (path) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: {
+            enabled: true,
+            mode: 'spawn',
+            healthy: true,
+            externalShellEnabled: true,
+            publicUrl: 'http://127.0.0.1:8780',
+          },
+        });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    await renderInShell(<RemoteComputeNodesCard request={request} />);
+
+    await vi.waitFor(() => {
+      const nodeBadge = container.querySelector(
+        '[data-node-execution-mode="files-and-shell"]',
+      );
+      expect(nodeBadge).not.toBeNull();
+      expect(nodeBadge?.textContent).toBe('Files + Shell (approval required)');
+    });
+  });
+
+  it('shows Files only in WorkerWorkspaceBindDialog when node lacks fg-shell/1 even if server enables External Shell', async () => {
+    const noShellNode = makeNode({ capabilities: ['files/1'] });
+    const client = createWorkerGatewayClient({
+      request: vi.fn(async () => jsonResponse({}, 404)),
+    });
+
+    await renderInShell(
+      <WorkerWorkspaceBindDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        node={noShellNode}
+        client={client}
+        externalShellEnabled={true}
+      />,
+    );
+
+    const callout = container.querySelector(
+      '[data-testid="bind-workspace-execution-mode"]',
+    );
+    expect(callout?.getAttribute('data-bind-workspace-execution-mode')).toBe(
+      'files-only-node-disabled',
+    );
+    expect(callout?.textContent).toContain('Files only');
+    expect(callout?.textContent).toContain('fg-shell/1');
+  });
+
+  it('shows Files only with session-isolation hint for workspace-isolated bindings even when External Shell is enabled', async () => {
+    const node = makeNode();
+    const request: WorkerGatewayRequester = vi.fn(async (path) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({
+          workspaces: [
+            {
+              workspaceId: 'pw_ws_shared',
+              nodeId: node.nodeId,
+              displayName: 'Shared Repo',
+              canonicalRoot: '/Users/alice/projects/shared',
+              isolationClass: 'workspace',
+              createdAt: '2026-12-26T00:00:00Z',
+            },
+          ],
+        });
+      }
+      if (path === '/managed/local/ops/status') {
+        return jsonResponse({
+          workerGateway: {
+            enabled: true,
+            mode: 'spawn',
+            healthy: true,
+            externalShellEnabled: true,
+            publicUrl: 'http://127.0.0.1:8780',
+          },
+        });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    await renderInShell(<RemoteComputeNodesCard request={request} />);
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-node-execution-mode="files-and-shell"]'),
+      ).not.toBeNull();
+    });
+    const boundBadge = container.querySelector(
+      '[data-bound-workspace-execution-mode="files-only-workspace-isolation"]',
+    );
+    expect(boundBadge?.textContent).toBe('Files only');
+    expect(boundBadge?.getAttribute('title')).toContain('session isolation');
+
+    const bindBtn = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Bind workspace'),
+    );
+    await act(async () => {
+      bindBtn!.click();
+    });
+
+    expect(
+      container
+        .querySelector('[data-testid="bind-workspace-execution-mode"]')
+        ?.getAttribute('data-bind-workspace-execution-mode'),
+    ).toBe('files-and-shell');
+
+    const workspaceBtn = Array.from(
+      container.querySelectorAll('[role="group"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'workspace');
+    expect(workspaceBtn).toBeDefined();
+    await act(async () => {
+      workspaceBtn!.click();
+    });
+
+    const callout = container.querySelector(
+      '[data-testid="bind-workspace-execution-mode"]',
+    );
+    expect(callout?.getAttribute('data-bind-workspace-execution-mode')).toBe(
+      'files-only-workspace-isolation',
+    );
+    expect(callout?.textContent).toContain('Files only');
+    expect(callout?.textContent).toContain('session isolation');
+  });
+
+  it('omits effective execution badge for fg-shell/1 node when /managed/local/ops/status returns 404 (unknown policy)', async () => {
+    const node = makeNode();
+    const request: WorkerGatewayRequester = vi.fn(async (path) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    });
+
+    await renderInShell(<RemoteComputeNodesCard request={request} />);
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector(
+          `[data-testid="compute-node-row-${node.nodeId}"]`,
+        ),
+      ).not.toBeNull();
+    });
+    expect(container.querySelector('[data-node-execution-mode]')).toBeNull();
+    expect(
+      container.querySelector(
+        `[data-testid="compute-node-shell-cap-note-${node.nodeId}"]`,
+      ),
+    ).toBeNull();
+  });
+});

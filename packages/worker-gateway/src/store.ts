@@ -134,6 +134,10 @@ export interface GatewayStore {
     tenantId: string,
     actorId: string,
   ): PersonalWorkspaceRecord[];
+  listWorkspacesByNode(
+    tenantId: string,
+    nodeId: string,
+  ): PersonalWorkspaceRecord[];
 
   // Runtime leases
   upsertLease(record: RuntimeLeaseRecord): void;
@@ -950,6 +954,20 @@ export class SqliteGatewayStore implements GatewayStore {
          ORDER BY created_at DESC`,
       )
       .all(tenantId, actorId);
+    return rows.map(mapWorkspaceRow);
+  }
+
+  listWorkspacesByNode(
+    tenantId: string,
+    nodeId: string,
+  ): PersonalWorkspaceRecord[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT * FROM personal_workspaces
+         WHERE tenant_id = ? AND node_id = ?
+         ORDER BY created_at DESC`,
+      )
+      .all(tenantId, nodeId);
     return rows.map(mapWorkspaceRow);
   }
 

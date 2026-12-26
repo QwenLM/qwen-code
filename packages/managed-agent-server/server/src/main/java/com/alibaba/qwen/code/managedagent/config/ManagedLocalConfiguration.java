@@ -1,7 +1,10 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.druid.pool.DruidDataSource;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.context.annotation.Bean;
@@ -141,16 +144,17 @@ public class ManagedLocalConfiguration {
             throw new IllegalStateException(
                     "Managed local does not support RocketMQ event transport, OSS object storage, or session resource GC");
         }
+        if (properties.getToolPublication().isEnabled()) {
+            requireLoopbackUrl(properties.getToolPublication().getServiceBaseUrl());
+        }
         List<String> directories = mysql
                 ? List.of("runtime", "workspaces", "legacy")
                 : List.of("database", "runtime", "workspaces", "legacy");
         for (String name : directories) {
-            Path child = directory.resolve(name);
-            if (!Files.exists(child, LinkOption.NOFOLLOW_LINKS)) {
-                Files.createDirectory(child, PosixFilePermissions.asFileAttribute(
-                        PosixFilePermissions.fromString("rwx------")));
-            }
-            requirePrivateDirectory(child);
+            ensurePrivateChildDirectory(directory, name);
+        }
+        if (properties.getToolPublication().isEnabled()) {
+            ensurePrivateChildDirectory(directory, "tool-publications");
         }
         if (!mysql) {
             try (var files = Files.list(directory.resolve("database"))) {
@@ -178,6 +182,32 @@ public class ManagedLocalConfiguration {
             dataSource.setKeepAlive(true);
         }
         return dataSource;
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.tool-publication",
+            name = "enabled", havingValue = "true")
+    @ConditionalOnMissingBean(ToolPublicationObjectStore.class)
+    public ToolPublicationObjectStore managedLocalToolPublicationObjectStore(
+            Environment environment) throws IOException {
+        Path root = Path.of(environment.getRequiredProperty(
+                "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY"));
+        if (!root.isAbsolute()) {
+            throw new IllegalStateException("Managed local data directory must be absolute");
+        }
+        requirePrivateDirectory(root);
+        Path storeRoot = ensurePrivateChildDirectory(root, "tool-publications");
+        return new ManagedLocalToolPublicationObjectStore(storeRoot);
+    }
+
+    private static Path ensurePrivateChildDirectory(Path parent, String name) throws IOException {
+        Path child = parent.resolve(name);
+        if (!Files.exists(child, LinkOption.NOFOLLOW_LINKS)) {
+            Files.createDirectory(child, PosixFilePermissions.asFileAttribute(
+                    PosixFilePermissions.fromString("rwx------")));
+        }
+        requirePrivateDirectory(child);
+        return child;
     }
 
     static String jdbcUrl(Path directory) {

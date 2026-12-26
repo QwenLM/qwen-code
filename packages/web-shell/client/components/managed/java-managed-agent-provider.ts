@@ -1861,6 +1861,9 @@ function toSessionSummary(
       ...(session.capabilities?.clientFiles === true
         ? { clientFiles: true }
         : {}),
+      ...(typeof session.capabilities?.foregroundShell === 'boolean'
+        ? { foregroundShell: session.capabilities.foregroundShell }
+        : {}),
       canSend:
         sessionActive &&
         !active &&

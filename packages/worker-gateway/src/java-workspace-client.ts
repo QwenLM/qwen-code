@@ -22,6 +22,7 @@ export interface RegisterExternalStorageInput {
   readonly isolationClass: WorkspaceIsolationClass;
   readonly privateOwnerActorId: string;
   readonly ownerSelfRecovery: boolean;
+  readonly foregroundShellSupported?: boolean;
   readonly idempotencyKey: string;
   readonly requestId: string;
 }
@@ -35,12 +36,23 @@ export interface MaterializeExternalWorkspaceInput {
   readonly requestId: string;
 }
 
+export interface UpdateExternalStorageCapabilitiesInput {
+  readonly tenantId: string;
+  readonly providerId: string;
+  readonly tenantWorkspaceId: string;
+  readonly foregroundShellSupported: boolean;
+  readonly requestId: string;
+}
+
 export interface JavaWorkspaceRegistrationClient {
   registerExternalStorage(
     input: RegisterExternalStorageInput,
   ): Promise<Record<string, unknown>>;
   materializeExternalWorkspace(
     input: MaterializeExternalWorkspaceInput,
+  ): Promise<Record<string, unknown>>;
+  updateExternalStorageCapabilities?(
+    input: UpdateExternalStorageCapabilitiesInput,
   ): Promise<Record<string, unknown>>;
 }
 
@@ -102,6 +114,9 @@ export class HttpJavaWorkspaceClient
         isolationClass: input.isolationClass,
         privateOwnerActorId: input.privateOwnerActorId,
         ownerSelfRecovery: input.ownerSelfRecovery,
+        ...(input.foregroundShellSupported === false
+          ? { foregroundShellSupported: false }
+          : {}),
       },
       idempotencyKey: input.idempotencyKey,
       requestId: input.requestId,
@@ -129,6 +144,23 @@ export class HttpJavaWorkspaceClient
       input.tenantId,
       body,
       'java_workspace_materialization_failed',
+    );
+  }
+
+  async updateExternalStorageCapabilities(
+    input: UpdateExternalStorageCapabilitiesInput,
+  ): Promise<Record<string, unknown>> {
+    const body = {
+      providerId: input.providerId,
+      tenantWorkspaceId: input.tenantWorkspaceId,
+      foregroundShellSupported: input.foregroundShellSupported,
+      requestId: input.requestId,
+    };
+    return this.#postJson(
+      '/internal/managed-workspaces/v1/storage:update-capabilities',
+      input.tenantId,
+      body,
+      'java_storage_capability_update_failed',
     );
   }
 

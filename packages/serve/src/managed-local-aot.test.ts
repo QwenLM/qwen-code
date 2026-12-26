@@ -274,12 +274,16 @@ describe('managed-local-aot', () => {
       ),
     ).toBe(false);
 
-    // Dynamic telemetry @ConditionalOnProperty flags fall back to non-AOT mode.
+    // Dynamic telemetry & tool-publication/external-shell @ConditionalOnProperty flags fall back to non-AOT mode.
     for (const envKey of [
       'QWEN_MANAGED_AGENT_TELEMETRY_ENABLED',
       'qwen.managed-agent.telemetry.enabled',
       'QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED',
       'qwen.managed-agent.telemetry.metrics-export-enabled',
+      'QWEN_MANAGED_AGENT_TOOL_PUBLICATION_ENABLED',
+      'qwen.managed-agent.tool-publication.enabled',
+      'QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED',
+      'qwen.managed-agent.harness.external-workspace-shell-enabled',
     ]) {
       expect(
         shouldEnableManagedLocalAot(

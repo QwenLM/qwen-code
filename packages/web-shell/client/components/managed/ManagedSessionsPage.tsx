@@ -103,6 +103,10 @@ import { isNonRetryableClientError } from './managed-request-error';
 import { ManagedSessionProgress } from './ManagedSessionProgress';
 import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
 import { ManagedWorktreeStatus } from './ManagedSessionWorktrees';
+import {
+  buildManagedSessionHeaderLocation,
+  ExternalWorkspaceExecutionBadge,
+} from './ExternalWorkspaceExecutionBadge';
 import type { ManagedCreationSkillsSource } from './managed-creation-skills';
 import {
   ManagedGatewayContext,
@@ -3642,27 +3646,17 @@ function ManagedSessionsContent({
                         })
                     : undefined
                 }
-                location={
-                  showManagedSessionHeader
-                    ? (() => {
-                        const phaseLabel = `${t(`managed.phase.${summary.phase}`)}${
-                          summary.lifecycleStatus &&
-                          summary.lifecycleStatus !== 'active'
-                            ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
-                            : ''
-                        }`;
-                        return (
-                          <Badge
-                            variant="secondary"
-                            className="min-w-0 max-w-full shrink"
-                            title={phaseLabel}
-                          >
-                            <span className="truncate">{phaseLabel}</span>
-                          </Badge>
-                        );
-                      })()
-                    : undefined
-                }
+                location={buildManagedSessionHeaderLocation({
+                  summary,
+                  language,
+                  showManagedSessionHeader,
+                  phaseLabel: `${t(`managed.phase.${summary.phase}`)}${
+                    summary.lifecycleStatus &&
+                    summary.lifecycleStatus !== 'active'
+                      ? ` · ${t(`managed.sessionState.${summary.lifecycleStatus}`)}`
+                      : ''
+                  }`,
+                })}
                 environmentOpen={taskPanelOpen}
                 environmentAvailable={Boolean(
                   provider.tasks &&
@@ -3806,6 +3800,10 @@ function ManagedSessionsContent({
                 <Badge variant="secondary">
                   {t(`managed.phase.${summary.phase}`)}
                 </Badge>
+                <ExternalWorkspaceExecutionBadge
+                  summary={summary}
+                  language={language}
+                />
                 {summary.phase !== 'created' && (
                   <span className="text-muted-foreground">
                     {t('managed.runtime')}:{' '}
