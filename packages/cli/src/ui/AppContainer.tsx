@@ -213,6 +213,7 @@ import { useTerminalProgress } from './hooks/useTerminalProgress.js';
 import { useProgramStatus } from './hooks/use-program-status.js';
 import { useFolderTrust } from './hooks/useFolderTrust.js';
 import { useMcpApproval } from './hooks/useMcpApproval.js';
+import { useSwarmUi } from './hooks/use-swarm-approvals.js';
 import { useProjectHooksApproval } from './hooks/use-project-hooks-approval.js';
 import { useIdeTrustListener } from './hooks/useIdeTrustListener.js';
 import { type IdeIntegrationNudgeResult } from './IdeIntegrationNudge.js';
@@ -2194,6 +2195,8 @@ export const AppContainer = (props: AppContainerProps) => {
     setIsDiffDialogOpen(false);
   }, []);
 
+  const swarmUi = useSwarmUi(config);
+
   // Skill-review dialog: confirms auto-generated skills before they enter the
   // skill library. This state is populated by the skill-review subscription
   // effect below; the dialog component itself lives in SkillReviewDialog.tsx.
@@ -2336,6 +2339,7 @@ export const AppContainer = (props: AppContainerProps) => {
         openRewindSelectorRef.current(origin),
       openArtifactsDialog,
       openDiffDialog,
+      openSwarmBoard: swarmUi.openSwarmBoard,
       handleResume,
       handleBranch,
       openDeleteDialog,
@@ -2373,6 +2377,7 @@ export const AppContainer = (props: AppContainerProps) => {
       openHelpDialog,
       openArtifactsDialog,
       openDiffDialog,
+      swarmUi.openSwarmBoard,
       config,
     ],
   );
@@ -4520,6 +4525,7 @@ export const AppContainer = (props: AppContainerProps) => {
     isRewindSelectorOpen ||
     isArtifactsDialogOpen ||
     isDiffDialogOpen ||
+    swarmUi.hasOverlayOpen ||
     isSkillReviewDialogOpen ||
     bgTasksDialogOpen ||
     showWorktreeExitDialog ||
@@ -4968,6 +4974,8 @@ export const AppContainer = (props: AppContainerProps) => {
     isDiffDialogOpen,
     closeArtifactsDialog,
     closeDiffDialog,
+    isSwarmBoardOpen: swarmUi.isSwarmBoardOpen,
+    closeSwarmBoard: swarmUi.closeSwarmBoard,
     isStatsDialogOpen,
     closeStatsDialog,
     showWorktreeExitDialog,
@@ -5084,6 +5092,8 @@ export const AppContainer = (props: AppContainerProps) => {
         refreshStatic();
         return;
       }
+
+      if (swarmUi.handleSwarmToggleKey(key)) return;
 
       if (
         isCommandCommitting() &&
@@ -5313,6 +5323,7 @@ export const AppContainer = (props: AppContainerProps) => {
       showToolDescriptions,
       setShowToolDescriptions,
       config,
+      swarmUi,
       ideContextState,
       handleExit,
       isCommandCommitting,
@@ -5574,6 +5585,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // Artifact and diff dialogs
       isArtifactsDialogOpen,
       isDiffDialogOpen,
+      ...swarmUi.uiState,
     }),
     [
       isThemeDialogOpen,
@@ -5729,6 +5741,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // Artifact and diff dialogs
       isArtifactsDialogOpen,
       isDiffDialogOpen,
+      swarmUi.uiState,
     ],
   );
 
@@ -5831,6 +5844,7 @@ export const AppContainer = (props: AppContainerProps) => {
       openDiffDialog,
       closeArtifactsDialog,
       closeDiffDialog,
+      ...swarmUi.uiActions,
     }),
     [
       openThemeDialog,
@@ -5925,6 +5939,7 @@ export const AppContainer = (props: AppContainerProps) => {
       openDiffDialog,
       closeArtifactsDialog,
       closeDiffDialog,
+      swarmUi.uiActions,
     ],
   );
 

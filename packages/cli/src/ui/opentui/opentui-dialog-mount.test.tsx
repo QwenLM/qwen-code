@@ -346,6 +346,18 @@ const REQUESTS: Array<[string, OpenTuiDialogRequest]> = [
 ];
 
 describe('OpenTuiDialogMount routing', () => {
+  it('notifies and closes for swarm_board in OpenTUI', () => {
+    const notify = vi.fn();
+    const onClose = vi.fn();
+    const ui = mount({ dialog: 'swarm_board' }, { notify, onClose });
+    expect(notify).toHaveBeenCalledWith(
+      expect.stringContaining('/swarm status'),
+      'info',
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+    ui.unmount();
+  });
+
   it('preserves subscription success metadata in history', () => {
     const ui = mount({ dialog: 'auth' });
     dialogProp('auth', 'notify')('new member login', 'subscription-success');

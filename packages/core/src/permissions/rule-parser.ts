@@ -287,6 +287,18 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   team_plan_approval: 'team_plan_approval',
   TeamPlanApproval: 'team_plan_approval',
 
+  // Swarm tools
+  swarm: 'swarm',
+  Swarm: 'swarm',
+  swarm_plan: 'swarm_plan',
+  SwarmPlan: 'swarm_plan',
+  post_message: 'post_message',
+  PostMessage: 'post_message',
+  read_board: 'read_board',
+  ReadBoard: 'read_board',
+  swarm_wait: 'swarm_wait',
+  SwarmWait: 'swarm_wait',
+
   // Image generation tool
   image_gen: 'image_gen',
   ImageGen: 'image_gen',

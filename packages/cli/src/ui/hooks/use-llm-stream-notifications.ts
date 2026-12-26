@@ -16,6 +16,9 @@ import {
   backgroundNoticePolicy,
   interimTurnWaitMs,
 } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import type { SwarmManager } from '@qwen-code/qwen-code-core/agents/swarm/swarm-manager.js';
+import type { SwarmCoordinatorWakeEvent } from '@qwen-code/qwen-code-core/agents/swarm/types.js';
 
 /**
  * One entry in the unified notification queue. `kind`, `taskId` and `interim`
@@ -30,6 +33,9 @@ export interface QueuedNotification {
   kind: BackgroundNotificationKind;
   taskId?: string;
   interim?: boolean;
+  persisted?: boolean;
+  /** Optional key for in-place coalescing (e.g., per-swarm coordinator wakes). */
+  coalesceKey?: string;
   monitor?: { id: string; status: string };
   todoWorkChainId?: string;
   cancelSignal?: AbortSignal;
@@ -50,8 +56,105 @@ export function pruneCancelledCronNotifications(
 
 export function isProtectedNotification(item: QueuedNotification): boolean {
   return (
-    item.kind === 'agent' || item.kind === 'workflow' || item.kind === 'cron'
+    item.kind === 'agent' ||
+    item.kind === 'workflow' ||
+    item.kind === 'cron' ||
+    (item.kind === 'peer' && item.persisted === true)
   );
+}
+
+/**
+ * If an incoming notification carries a `coalesceKey` matching an already-queued
+ * entry, updates that entry in-place and returns true so bursts coalesce into
+ * one protected wake without consuming extra queue slots.
+ */
+export function coalesceNotificationInQueue(
+  queue: QueuedNotification[],
+  incoming: QueuedNotification,
+): boolean {
+  if (!incoming.coalesceKey) return false;
+  const idx = queue.findIndex(
+    (existing) => existing.coalesceKey === incoming.coalesceKey,
+  );
+  if (idx < 0) return false;
+  queue[idx] = incoming;
+  return true;
+}
+
+export function formatSwarmCoordinatorWakeNotification(
+  event: SwarmCoordinatorWakeEvent,
+): QueuedNotification {
+  const senders =
+    event.fromAgents.length > 0
+      ? event.fromAgents.map((a) => `@${a}`).join(', ')
+      : 'swarm';
+  const displayText =
+    event.reason === 'stall'
+      ? `Swarm stalled at #${event.latestSeq}: ${event.summary}`
+      : `Swarm board update (#${event.latestSeq}, ${event.unreadCount} unread from ${senders}): ${event.summary}`;
+  const modelText = [
+    '<swarm-wake>',
+    `<swarm-id>${event.swarmId}</swarm-id>`,
+    `<reason>${event.reason}</reason>`,
+    `<latest-seq>${event.latestSeq}</latest-seq>`,
+    `<unread-count>${event.unreadCount}</unread-count>`,
+    `<from>${event.fromAgents.join(', ')}</from>`,
+    `<summary>${event.summary}</summary>`,
+    'Use `read_board` to inspect the new board messages and respond or coordinate next steps.',
+    '</swarm-wake>',
+  ].join('\n');
+
+  return {
+    displayText,
+    modelText,
+    sendMessageType: SendMessageType.Notification,
+    kind: 'peer',
+    persisted: true,
+    taskId: `swarm:${event.swarmId}`,
+    coalesceKey: `swarm:${event.swarmId}`,
+  };
+}
+
+/**
+ * Subscribe to the session's SwarmManager Coordinator wake callback and forward
+ * wakes into the shared BackgroundNotification queue as protected, per-swarm
+ * coalesced `kind: 'peer'`, `persisted: true` notifications.
+ */
+export function subscribeSwarmCoordinatorWakes(
+  config: Config,
+  admitNotification: (item: QueuedNotification) => void,
+): () => void {
+  let detachWake: (() => void) | null = null;
+  const handleSwarmManagerChange = (manager: SwarmManager | null) => {
+    detachWake?.();
+    detachWake = null;
+    if (!manager) return;
+    detachWake = manager.onCoordinatorWake((event) => {
+      admitNotification(formatSwarmCoordinatorWakeNotification(event));
+    });
+  };
+
+  const swarmConfig = config as {
+    onSwarmManagerChange?: (
+      cb: ((manager: SwarmManager | null) => void) | null,
+      previous?: (manager: SwarmManager | null) => void,
+    ) => void;
+    getSwarmManager?: () => SwarmManager | null;
+  };
+  if (typeof swarmConfig.onSwarmManagerChange === 'function') {
+    swarmConfig.onSwarmManagerChange(handleSwarmManagerChange);
+  }
+  if (typeof swarmConfig.getSwarmManager === 'function') {
+    handleSwarmManagerChange(swarmConfig.getSwarmManager() ?? null);
+  }
+
+  return () => {
+    if (typeof swarmConfig.onSwarmManagerChange === 'function') {
+      swarmConfig.onSwarmManagerChange(null, handleSwarmManagerChange);
+    }
+    detachWake?.();
+    detachWake = null;
+  };
 }
 
 export function restoreNotifications(

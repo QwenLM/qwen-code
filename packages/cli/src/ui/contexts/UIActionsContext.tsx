@@ -168,6 +168,9 @@ export interface UIActions {
   openDiffDialog: () => void;
   closeArtifactsDialog: () => void;
   closeDiffDialog: () => void;
+  // Swarm board TUI
+  openSwarmBoard?: () => void;
+  closeSwarmBoard?: () => void;
 }
 
 export const UIActionsContext = createContext<UIActions | null>(null);

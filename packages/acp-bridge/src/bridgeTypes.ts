@@ -72,6 +72,8 @@ import type {
   BridgeModRowAnswer,
   ServeSessionAgentsStatus,
   ServeSessionTeamStatus,
+  ServeSessionSwarmQuery,
+  ServeSessionSwarmStatus,
   ServeSessionAgentTrace,
   ServeSessionContextStatus,
   ServeSessionHooksStatus,
@@ -3038,6 +3040,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     opts?: { teamName?: string; createdAt?: number },
   ): Promise<ServeSessionTeamStatus>;
+
+  /** Read live Swarm snapshot state for a live session, when supported. */
+  getSessionSwarmStatus?(
+    sessionId: string,
+    opts?: ServeSessionSwarmQuery,
+  ): Promise<ServeSessionSwarmStatus>;
 
   /** Read the persisted subagent lineage for a live session. */
   getSessionAgentTrace(

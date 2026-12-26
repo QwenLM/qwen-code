@@ -29,6 +29,7 @@ import {
 } from '../utils/backgroundWorkUtils.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { waitForGoalRuntime } from '../utils/goal-runtime.js';
+import { SwarmActivation } from '@qwen-code/qwen-code-core/tools/swarm-activation.js';
 import { flushRunUsageOnSessionSwap } from '../../utils/usage-persistence.js';
 
 export interface UseResumeCommandOptions {
@@ -234,6 +235,11 @@ export function useResumeCommand(
           recoveredBackgroundAgentsNotice = config
             .getBackgroundAgentResumeService()
             .buildRecoveredBackgroundAgentsNotice(recovered.length);
+        }
+        try {
+          await SwarmActivation.maybeReactivateOnResume(config, sessionId);
+        } catch {
+          // Best-effort Swarm reattachment on resume; never block session load.
         }
 
         // 2. Swap UI. Once this commits, rolling core back is unsafe —
