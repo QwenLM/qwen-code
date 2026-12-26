@@ -196,11 +196,12 @@ describe('Session — moved shells on close', () => {
     const done = startPrompt();
     await running;
     session.sendMidTurnInputNow();
-    const releaseGate = session.beginClose('gate');
+    const releaseGate = session.beginCloseIfAvailable('gate');
+    expect(releaseGate).not.toBeNull();
     finishHook({ decision: 'block', continue: false });
     await done;
 
     expect(requestCancel.mock.calls).toEqual([[shellId]]);
-    releaseGate();
+    releaseGate?.();
   });
 });

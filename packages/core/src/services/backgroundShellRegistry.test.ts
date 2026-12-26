@@ -800,6 +800,45 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.get('a')!.interruptedBy).toBeUndefined();
     });
 
+    it('keeps the observed outcome when the child already exited and output is flushing', () => {
+      const callback = vi.fn();
+      reg.setNotificationCallback(callback);
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.get('a')!.settlePendingExit = settle;
+
+      reg.requestCancel('a', 'session_dispose');
+
+      const e = reg.get('a')!;
+      expect(ac.signal.aborted).toBe(false);
+      expect(e.status).toBe('running');
+      expect(e.notified).toBe(true);
+      expect(e.interruptedBy).toBeUndefined();
+      expect(settle).not.toHaveBeenCalled();
+
+      settle();
+      expect(reg.get('a')!.status).toBe('completed');
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it('lets a plain stop leave a pending exit to settle with its real outcome', () => {
+      const ac = addWithController('a');
+      const settle = vi.fn(() => {
+        reg.complete('a', 0, 2000);
+      });
+      reg.get('a')!.settlePendingExit = settle;
+
+      reg.requestCancel('a');
+      expect(ac.signal.aborted).toBe(false);
+      expect(reg.get('a')!.notified).toBe(false);
+      expect(settle).not.toHaveBeenCalled();
+
+      settle();
+      expect(reg.get('a')!.status).toBe('completed');
+    });
+
     it('is a no-op on a terminal entry', () => {
       const ac = addWithController('a');
       reg.complete('a', 0, 1500);

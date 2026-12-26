@@ -9828,7 +9828,9 @@ export function createSessionControlPlane(
             ? { backgroundTurn: racedEntry.backgroundTurn }
             : {}),
           ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
-          ...replayFieldsFor(racedEntry, action, liveReplayMode),
+          ...replayFieldsFor(racedEntry, action, liveReplayMode, {
+            freshResume: action === 'resume',
+          }),
         };
       }
 

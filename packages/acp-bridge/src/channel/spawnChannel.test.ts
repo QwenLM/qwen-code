@@ -279,6 +279,34 @@ describe('createSpawnChannelFactory env policy', () => {
     expect(attachmentOptions).toEqual({ ownsProcessTree: true });
   });
 
+  it('forwards the daemon shutdown flag to the tracked child terminate', async () => {
+    const child = createFakeChildProcess();
+    mockSpawn.mockReturnValue(child);
+    const registry = new ProcessRegistry();
+    const reserve = registry.reserve.bind(registry);
+    const terminate = vi.fn(async () => {});
+    vi.spyOn(registry, 'reserve').mockImplementation(() => {
+      const reservation = reserve();
+      const attach = reservation.attach.bind(reservation);
+      vi.spyOn(reservation, 'attach').mockImplementation(
+        (attachedChild, options) => {
+          const tracked = attach(attachedChild, options);
+          tracked.terminate = terminate;
+          return tracked;
+        },
+      );
+      return reservation;
+    });
+
+    const channel = await createSpawnChannelFactory({
+      processRegistry: registry,
+    })('/tmp/project');
+    await channel.kill(true);
+    await channel.kill();
+
+    expect(terminate.mock.calls).toEqual([[true], [false]]);
+  });
+
   it('passes optional child args after --acp', async () => {
     mockSpawn.mockReturnValue(createFakeChildProcess());
 

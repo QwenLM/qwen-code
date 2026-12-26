@@ -910,6 +910,14 @@ export class BackgroundShellRegistry {
   ): void {
     const entry = this.entries.get(shellId);
     if (!entry || entry.status !== 'running') return;
+    if (entry.settlePendingExit) {
+      // The child already exited and only stream flush remains. Keep the
+      // observed outcome instead of aborting into a cancelled status.
+      if (interruptedBy && !entry.abortController.signal.aborted) {
+        entry.notified = true;
+      }
+      return;
+    }
     if (interruptedBy && !entry.abortController.signal.aborted) {
       entry.interruptedBy = interruptedBy;
       // The recovery notice replaces the generic cancellation notification.

@@ -206,4 +206,16 @@ describe('shellOwnerIdentity', () => {
     );
     expect(identity).toEqual({ ownerAgentId: 'agent-a' });
   });
+
+  it('falls back to the owner agent id when session lookup itself throws', async () => {
+    const config = {
+      getSessionId: () => {
+        throw new Error('session id unavailable');
+      },
+    } as unknown as Config;
+    const identity = await runWithAgentContext('agent-a', () =>
+      shellOwnerIdentity(config),
+    );
+    expect(identity).toEqual({ ownerAgentId: 'agent-a' });
+  });
 });
