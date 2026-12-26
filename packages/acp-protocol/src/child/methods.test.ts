@@ -62,6 +62,7 @@ const DAEMON_TO_CHILD_REQUESTS = [
   'qwen/control/session/mod_row',
   'qwen/control/session/model-usage',
   'qwen/control/session/recap',
+  'qwen/control/session/recovered-shells-delivered',
   'qwen/control/session/restrictedTurn',
   'qwen/control/session/rewind',
   'qwen/control/session/shell_history',

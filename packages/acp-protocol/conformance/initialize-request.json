@@ -27,6 +27,7 @@
       "qwen.structuredQuestions": true,
       "qwen.videoArtifacts": true,
       "qwen.mcpAppHost": true,
+      "qwen.recoveredShellReportsAck": true,
       "qwen.modRows": ["AssistantMessage", "Thinking"]
     },
     "fs": { "readTextFile": false, "writeTextFile": true }

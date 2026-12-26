@@ -5004,7 +5004,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     entryAc.signal.addEventListener('abort', () => void cancelChild(), {
       once: true,
     });
-    const owner = await shellOwnerIdentity(this.config);
     const entry: ShellTaskRegistration = {
       shellId,
       // Use `commandToExecute` (post-co-author transform) so the registry
@@ -5016,7 +5015,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ? { description: this.params.description.trim() }
         : {}),
       ...(this.callId ? { toolUseId: this.callId } : {}),
-      ...owner,
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5219,6 +5217,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
       promoteArtifacts.onSettleWired(queued);
     }
     promoteReason?.onRegistered?.(shellId);
+
+    const owner = await shellOwnerIdentity(this.config);
+    if (owner.ownerAgentId) registry.setOwnerIdentity(shellId, owner);
 
     // Build the model-facing status line based on whether the settle
     // was observed synchronously (i.e. the child has exited). Branch

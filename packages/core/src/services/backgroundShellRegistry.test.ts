@@ -129,6 +129,40 @@ describe('BackgroundShellRegistry', () => {
       expect(reg.get('missing')).toBeUndefined();
     });
 
+    it('enriches owner identity after registration and rewrites the status sidecar', () => {
+      const entry = makeEntry({ shellId: 'a' });
+      reg.register(entry);
+
+      reg.setOwnerIdentity('a', {
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+
+      expect(reg.get('a')).toMatchObject({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+      const sidecar = JSON.parse(
+        readFileSync(statusFilePathFor(entry.outputPath), 'utf8'),
+      );
+      expect(sidecar).toMatchObject({
+        ownerAgentId: 'agent-a',
+        ownerPromptId: 'prompt-1',
+        ownerCallId: 'call-agent',
+        ownerRecordUuid: 'record-1',
+      });
+    });
+
+    it('ignores owner enrichment for an unknown shell id', () => {
+      expect(() =>
+        reg.setOwnerIdentity('missing', { ownerAgentId: 'agent-a' }),
+      ).not.toThrow();
+    });
+
     it('lists all entries via getAll', () => {
       const a = makeEntry({ shellId: 'a' });
       const b = makeEntry({ shellId: 'b' });

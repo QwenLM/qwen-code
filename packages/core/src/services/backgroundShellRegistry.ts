@@ -600,6 +600,19 @@ export class BackgroundShellRegistry {
     return entry;
   }
 
+  setOwnerIdentity(
+    shellId: string,
+    owner: Pick<
+      ShellTask,
+      'ownerAgentId' | 'ownerPromptId' | 'ownerCallId' | 'ownerRecordUuid'
+    >,
+  ): void {
+    const entry = this.entries.get(shellId);
+    if (!entry) return;
+    Object.assign(entry, owner);
+    this.writeStatusFile(entry);
+  }
+
   get(shellId: string): ShellTask | undefined {
     return this.entries.get(shellId);
   }

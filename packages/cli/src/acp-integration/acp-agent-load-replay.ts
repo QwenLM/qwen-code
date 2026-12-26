@@ -34,6 +34,7 @@ import {
   recordInterruptedShellNotice,
   type InterruptedShellNotice,
 } from './session/interrupted-shells.js';
+import { deferInterruptedShellReported } from './session/recovered-shell-reports.js';
 import type { Session } from './session/Session.js';
 
 const debugLogger = createDebugLogger('ACP_AGENT');
@@ -301,12 +302,17 @@ async function deliverLiveShellNotices(
   liveNotices: InterruptedShellNotice[],
   markAllReported: boolean,
   markReported?: Set<string>,
+  deferReported = false,
 ): Promise<void> {
   for (const notice of liveNotices) {
     try {
       await session.sendUpdate(notice.update);
       if (markAllReported || markReported?.has(notice.taskId)) {
-        await markInterruptedShellReported(config, notice.taskId);
+        if (deferReported) {
+          deferInterruptedShellReported(config, notice.taskId);
+        } else {
+          await markInterruptedShellReported(config, notice.taskId);
+        }
       }
     } catch (error) {
       debugLogger.debug(
@@ -322,13 +328,17 @@ export async function restoreBackgroundAgentsOnResume(
   config: Config,
   session: Session,
   recoveredShells?: RecoveredShellNotices,
+  options?: { deferReported?: boolean },
 ): Promise<void> {
+  const deferReported = options?.deferReported === true;
   if (recoveredShells) {
     await deliverLiveShellNotices(
       config,
       session,
       recoveredShells.liveNotices,
       true,
+      undefined,
+      deferReported,
     );
   } else {
     const notices = await collectInterruptedShells(config);
@@ -342,7 +352,14 @@ export async function restoreBackgroundAgentsOnResume(
         recordInterruptedShellNotice(config, notice);
       }
     }
-    await deliverLiveShellNotices(config, session, notices, false, liveOnly);
+    await deliverLiveShellNotices(
+      config,
+      session,
+      notices,
+      false,
+      liveOnly,
+      deferReported,
+    );
   }
   await config.loadPausedBackgroundAgents(config.getSessionId());
   session.pendingRecoveredAgentsNotice =

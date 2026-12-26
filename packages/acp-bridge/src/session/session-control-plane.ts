@@ -155,6 +155,8 @@ import {
   type JournalGrowthSessionLimit,
 } from '../replay/compactionEngine.js';
 import { buildSessionEventBus } from './session-event-bus.js';
+import { transferRacedEvents } from './raced-restore-events.js';
+import { ackShells, ackShellsOnSubscribe } from './recovered-shell-ack.js';
 import {
   attachPromptTerminalReconciliation,
   createPromptSettledCloseController,
@@ -1185,6 +1187,7 @@ interface SessionEntry {
   automaticMemoryOptOut?: boolean;
   /** Response-mode `session/load` can return a partial replay prefix. */
   restoreReplayPartial?: true;
+  resumeFromZero?: boolean;
   restoreReplayError?: string;
   restoreHistoryHasMore?: true;
   restoreHistoryAnchorRecordId?: string;
@@ -8110,11 +8113,12 @@ export function createSessionControlPlane(
       | 'restoreReplayError'
       | 'restoreHistoryHasMore'
       | 'restoreHistoryAnchorRecordId'
+      | 'resumeFromZero'
       | 'activePromptId'
     >,
     action: 'load' | 'resume',
     liveReplayMode: 'full' | 'summary' = 'full',
-    options?: { freshResume?: boolean },
+    freshResume = false,
   ): Pick<
     BridgeRestoredSession,
     | 'compactedReplay'
@@ -8144,10 +8148,7 @@ export function createSessionControlPlane(
     // and the first subscribe is detected (stale cursor + dead epoch).
     const eventEpoch = entry.events.epoch;
     const snapshot = entry.events.snapshotReplay(liveReplayMode);
-    // A fresh resume subscription has seen nothing from this epoch yet, and
-    // resume responses carry no replay arrays. Keep the cursor before any
-    // restore-time events so the client's first subscribe replays them.
-    const resumeCursor = options?.freshResume ? 0 : undefined;
+    const resumeCursor = freshResume || entry.resumeFromZero ? 0 : undefined;
     if (!snapshot) {
       return {
         lastEventId: resumeCursor ?? entry.events.lastEventId,
@@ -9720,8 +9721,10 @@ export function createSessionControlPlane(
       }
       const racedEntry = byId.get(req.sessionId);
       if (racedEntry) {
-        restoreEvents.close();
         assertAttachableSessionEntry(req.sessionId, racedEntry);
+        transferRacedEvents(restoreEvents, racedEntry, action, historyReplay);
+        racedEntry.resumeFromZero ||= action === 'resume';
+        restoreEvents.close();
         // Self + any coalescers we accumulated while the restore was
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
@@ -9806,6 +9809,7 @@ export function createSessionControlPlane(
         // A restore that raced another registration attaches to the live
         // entry; carry the same early artifact snapshot as a fresh restore.
         const racedArtifacts = await racedEntry.artifacts.listRestored();
+        await ackShells(racedEntry, ci?.connection, action);
         return {
           sessionId: racedEntry.sessionId,
           workspaceCwd: racedEntry.workspaceCwd,
@@ -9828,9 +9832,12 @@ export function createSessionControlPlane(
             ? { backgroundTurn: racedEntry.backgroundTurn }
             : {}),
           ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
-          ...replayFieldsFor(racedEntry, action, liveReplayMode, {
-            freshResume: action === 'resume',
-          }),
+          ...replayFieldsFor(
+            racedEntry,
+            action,
+            liveReplayMode,
+            action === 'resume',
+          ),
         };
       }
 
@@ -9870,6 +9877,7 @@ export function createSessionControlPlane(
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
       hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
+      entry.resumeFromZero = action === 'resume';
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -9930,9 +9938,6 @@ export function createSessionControlPlane(
             !deferArtifactWorkspace &&
             (restoredArtifactSnapshot === undefined || artifactRestoreFailed),
         });
-        // seedSessionUpdates seeds synchronously before awaiting artifact
-        // ingestion; republishing here keeps restore-time events ordered
-        // before anything ingestion or the live child publishes next.
         for (const event of pendingLiveEvents) {
           entry.events.publish(event);
         }
@@ -10037,10 +10042,9 @@ export function createSessionControlPlane(
         ...(entry.backgroundTurn
           ? { backgroundTurn: entry.backgroundTurn }
           : {}),
-        ...replayFieldsFor(entry, action, liveReplayMode, {
-          freshResume: action === 'resume',
-        }),
+        ...replayFieldsFor(entry, action, liveReplayMode, action === 'resume'),
       };
+      await ackShells(entry, entry.connection, action);
       return attachPromptTerminalReconciliation(
         restored,
         promptTerminalReconciliation,
@@ -13025,6 +13029,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       const raw = entry.events.subscribe(subOpts);
+      ackShellsOnSubscribe(entry, subOpts);
       // DAEMON-005: a reconnecting poll-based client stops the deferred timer
       // but keeps the grace-hold stamp alive so the session survives the
       // subscribe → drain → detach cycle. `detachClient` re-arms the timer

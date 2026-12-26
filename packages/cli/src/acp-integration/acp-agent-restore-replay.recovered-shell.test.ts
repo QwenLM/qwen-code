@@ -17,7 +17,10 @@ import {
   lastSessionMock,
   spawnAgent,
 } from './__tests__/acp-restore-fixture.js';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { collectInterruptedShells } from './session/interrupted-shells.js';
+import { flushInterruptedShellReported } from './session/recovered-shell-reports.js';
 import {
   appendRecoveredShellsToReplay,
   restoreBackgroundAgentsOnResume,
@@ -388,8 +391,13 @@ describe('cold load replay with recovered shells', () => {
         innerConfig,
         sessionArg(sendUpdate),
         { liveNotices: staged.liveNotices },
+        { deferReported: true },
       );
       expect(sendUpdate).toHaveBeenCalledOnce();
+      await expect(
+        readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      await flushInterruptedShellReported(innerConfig);
       await expect(
         readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
       ).resolves.toContain('1');
@@ -476,6 +484,59 @@ describe('cold load replay with recovered shells', () => {
       await expect(
         readFile(join(dir, 'shell-bg_aaaa0001.reported'), 'utf8'),
       ).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('defers the reported marker until the acknowledging client confirms restore', async () => {
+    const { temp, dir, innerConfig } = await setupInterruptedShell(3);
+    mockHistoryReplay
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(new Error('replay unavailable'));
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      await agent.initialize({
+        clientCapabilities: {
+          _meta: { [RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY]: true },
+        },
+      });
+      await agent.loadSession({
+        cwd: '/tmp',
+        sessionId: 'persisted-1',
+        mcpServers: [],
+        _meta: {
+          'qwen.session.loadReplayMode': 'bulk',
+          'qwen.session.loadReplayPageSize': 1,
+        },
+      });
+      expect(lastSessionMock?.sendUpdate).toHaveBeenCalledOnce();
+      const marker = join(dir, 'shell-bg_aaaa0001.reported');
+      await expect(readFile(marker, 'utf8')).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+
+      await (
+        agent as unknown as {
+          extMethod: (
+            method: string,
+            params: Record<string, unknown>,
+          ) => Promise<unknown>;
+        }
+      ).extMethod(SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered, {
+        sessionId: 'persisted-1',
+      });
+
+      await expect(readFile(marker, 'utf8')).resolves.toContain('1');
+      await expect(
+        collectInterruptedShells(
+          innerConfig as unknown as Parameters<
+            typeof collectInterruptedShells
+          >[0],
+        ),
+      ).resolves.toEqual([]);
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

@@ -303,6 +303,7 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import type { InterruptedShellNotice } from './session/interrupted-shells.js';
+import { flushInterruptedShellReported } from './session/recovered-shell-reports.js';
 import {
   LOAD_RESPONSE_FRAME_MARGIN_BYTES,
   UNPAGED_BULK_LOAD_REPLAY_MAX_BYTES,
@@ -628,7 +629,10 @@ import {
   SESSION_LOAD_UPDATES_METHOD,
   SESSION_SOURCES_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
-import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  META_KEYS,
+  RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
@@ -7145,6 +7149,12 @@ class QwenAgent implements Agent {
                   bulkReplay
                     ? { liveNotices: interruptedShellLiveNotices }
                     : undefined,
+                  {
+                    deferReported:
+                      this.clientCapabilities?._meta?.[
+                        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
+                      ] === true && !provisionalStandalone,
+                  },
                 );
               });
             },
@@ -7447,7 +7457,17 @@ class QwenAgent implements Agent {
                 if (!provisionalStandalone && !suppressWorktreeContextRestore) {
                   await this.#restoreWorktreeOnResume(config, createdSession);
                 }
-                await restoreBackgroundAgentsOnResume(config, createdSession);
+                await restoreBackgroundAgentsOnResume(
+                  config,
+                  createdSession,
+                  undefined,
+                  {
+                    deferReported:
+                      this.clientCapabilities?._meta?.[
+                        RECOVERED_SHELL_REPORTS_ACK_CAPABILITY_KEY
+                      ] === true && !provisionalStandalone,
+                  },
+                );
               });
             },
           }),
@@ -15418,6 +15438,21 @@ class QwenAgent implements Agent {
           cwd,
           readSettledTurnResult,
         );
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionRecoveredShellsDelivered: {
+        const sessionId = params['sessionId'];
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Invalid or missing sessionId',
+          );
+        }
+        const config = this.sessions
+          .get(normalizeSessionIdForLookup(sessionId))
+          ?.getConfig();
+        return {
+          flushed: config ? await flushInterruptedShellReported(config) : 0,
+        };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionFeedback: {
         const sessionId = params['sessionId'];
