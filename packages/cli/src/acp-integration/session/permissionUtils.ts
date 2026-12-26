@@ -80,7 +80,9 @@ function filterAlwaysAllowOptions(
     (confirmation.type === 'info' &&
       confirmation.permissionRules?.length === 0) ||
     (supportsHideAlwaysAllow(confirmation) &&
-      confirmation.hideAlwaysAllow === true);
+      confirmation.hideAlwaysAllow === true) ||
+    ('permissionRules' in confirmation &&
+      confirmation.permissionRules?.length === 0);
   const visibleOptions = hideAlwaysAllow
     ? options.filter((option) => option.kind !== 'allow_always')
     : options;

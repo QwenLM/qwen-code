@@ -4206,6 +4206,21 @@ describe('approval-mode helpers', () => {
     expect(approved.map((c) => c.callId)).toEqual(['a', 'b']);
   });
 
+  it('keeps YOLO approval separate from an empty persistent rule set', () => {
+    const call = waitingCall('no-persistent-rule', 'run_shell_command');
+    const waiting = [
+      {
+        ...call,
+        confirmationDetails: {
+          ...call.confirmationDetails,
+          permissionRules: [],
+        },
+      },
+    ];
+    expect(selectAutoApprovals(ApprovalMode.YOLO, waiting)).toEqual(waiting);
+    expect(selectAutoApprovals(ApprovalMode.DEFAULT, waiting)).toEqual([]);
+  });
+
   it.each(['/notes.txt', '/project/notes.txt'])(
     'YOLO can approve a pending read of %s once',
     (filePath) => {

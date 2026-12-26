@@ -69,7 +69,7 @@ export const ToolConfirmationMessage: React.FC<
   const hidesAlwaysAllow =
     ('hideAlwaysAllow' in confirmationDetails &&
       confirmationDetails.hideAlwaysAllow === true) ||
-    (confirmationDetails.type === 'info' &&
+    ('permissionRules' in confirmationDetails &&
       confirmationDetails.permissionRules?.length === 0);
 
   // An open right-click context menu owns the keyboard while it is up. The
