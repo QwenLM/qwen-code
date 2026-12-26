@@ -94,6 +94,234 @@ describe('PrSuggestionBar', () => {
     }
   });
 
+  it('shows the blocked message for synchronous fill failures', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const onFill = vi.fn(() => false);
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      const fillButton = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      act(() => fillButton.click());
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(host.textContent).toContain(text.bar.fillBlocked);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('waits for an async fill result before showing the blocked message', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      const fillButton = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      act(() => {
+        fillButton.click();
+        fillButton.click();
+      });
+      expect(onFill).toHaveBeenCalledOnce();
+      expect(fillButton.disabled).toBe(true);
+      expect(host.textContent).not.toContain(text.bar.fillBlocked);
+
+      await act(async () => {
+        resolveFill(false);
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain(text.bar.fillBlocked);
+      expect(fillButton.disabled).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('clears in-flight state and shows the blocked message when an async fill rejects', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let rejectFill!: (error: Error) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((_resolve, reject) => {
+          rejectFill = reject;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      const fillButton = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      act(() => fillButton.click());
+      expect(fillButton.disabled).toBe(true);
+
+      await act(async () => {
+        rejectFill(new Error('offline'));
+        await Promise.resolve();
+      });
+      expect(host.textContent).toContain(text.bar.fillBlocked);
+      expect(fillButton.disabled).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('ignores a late async fill resolution after unmount', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click(),
+      );
+      act(() => root.unmount());
+      await act(async () => {
+        resolveFill(true);
+        await Promise.resolve();
+      });
+      expect(onFill).toHaveBeenCalledOnce();
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('ignores a late async fill failure after switching to another PR', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let resolveFill!: (filled: boolean) => void;
+    const onFill = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFill = resolve;
+        }),
+    );
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-action="conflict"]',
+          )!
+          .click(),
+      );
+      expect(onFill).toHaveBeenCalledOnce();
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={78}
+            reasonSummary="conflict"
+            stale={false}
+            text={text}
+            actions={makeActions(['conflict'])}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+
+      await act(async () => {
+        resolveFill(false);
+        await Promise.resolve();
+      });
+      expect(host.textContent).not.toContain(text.bar.fillBlocked);
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        )?.disabled,
+      ).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
   it('prevents double Watch dispatch while in flight and displays inline error on failure', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -1129,6 +1357,85 @@ describe('PrSuggestionBar', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders localized conflictSummary metadata and blocks duplicate fix clicks while resolvingConflict', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const q = <T extends HTMLElement>(s: string) => host.querySelector<T>(s);
+    const onFill = vi.fn(() => true);
+    const onDismiss = vi.fn();
+    const onInspect = vi.fn();
+    try {
+      act(() =>
+        root.render(
+          <PrSuggestionBar
+            prNumber={21894}
+            reasonSummary={prMessages['zh-CN'].reasons.conflict}
+            stale={false}
+            text={prMessages['zh-CN']}
+            conflictSummary={{
+              conflictingFileCount: 2,
+              behindCount: 404,
+              shallowUnrelatedHistories: true,
+            }}
+            resolvingConflict
+            actions={makeActions(['conflict', 'analyze', 'deep'])}
+            onFill={onFill}
+            onInspect={onInspect}
+            onDismiss={onDismiss}
+          />,
+        ),
+      );
+      const bar = q('[data-web-shell-pr-suggestion-bar]')!;
+      expect(bar.getAttribute('data-resolving-conflict')).toBe('true');
+      expect(bar.getAttribute('aria-busy')).toBe('true');
+      const meta = q('[data-web-shell-pr-suggestion-conflict-summary]')!;
+      expect(meta.textContent).toBe('2 文件 · 落后 404 · 浅克隆');
+      expect(meta.className).toContain('tabular-nums');
+      const fixBtn = q<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      expect(fixBtn.disabled).toBe(true);
+      expect(
+        q<HTMLButtonElement>('[data-web-shell-pr-suggestion-more]')!.disabled,
+      ).toBe(true);
+      expect(fixBtn.textContent).toContain('处理中…');
+      expect(
+        host.querySelectorAll('[data-web-shell-pr-suggestion-resolving]'),
+      ).toHaveLength(1);
+      act(() => {
+        fixBtn.click();
+        q<HTMLButtonElement>('[data-web-shell-pr-suggestion-summary]')!.click();
+        q<HTMLButtonElement>('[data-web-shell-pr-suggestion-dismiss]')!.click();
+      });
+      expect(onFill).not.toHaveBeenCalled();
+      expect(onInspect).toHaveBeenCalledOnce();
+      expect(onDismiss).toHaveBeenCalledOnce();
+      act(() =>
+        root.render(
+          <PrSuggestionBar
+            prNumber={21894}
+            reasonSummary={text.reasons.conflict}
+            stale={false}
+            text={text}
+            conflictSummary={{ conflictingFileCount: 0, behindCount: 0 }}
+            resolvingConflict
+            actions={makeActions(['analyze'])}
+            onFill={onFill}
+            onDismiss={onDismiss}
+          />,
+        ),
+      );
+      expect(q('[data-web-shell-pr-suggestion-conflict-summary]')).toBeNull();
+      expect(
+        q('[data-web-shell-pr-suggestion-resolving]')?.textContent,
+      ).toContain('Resolving…');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });
 
 describe('pr-suggestion-dismiss store', () => {
@@ -1239,6 +1546,50 @@ describe('pr-suggestion-dismiss store', () => {
       expect(persisted['owner-a']?.fingerprint).toBe('fp-a-disk-newer');
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('PrSuggestionBar parked dispatch controls', () => {
+  it('disables suggestion actions while keeping refresh and watch available', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <PrSuggestionBar
+            prNumber={77}
+            reasonSummary="conflict"
+            stale
+            text={text}
+            actions={makeActions(['conflict'])}
+            actionsDisabled
+            onFill={vi.fn(() => true)}
+            onRefresh={vi.fn(async () => undefined)}
+            onWatch={vi.fn(async () => undefined)}
+            onDismiss={vi.fn()}
+          />,
+        );
+      });
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        )!.disabled,
+      ).toBe(true);
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-refresh]',
+        )!.disabled,
+      ).toBe(false);
+      expect(
+        host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-watch]',
+        )!.disabled,
+      ).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
     }
   });
 });

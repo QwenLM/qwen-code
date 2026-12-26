@@ -776,7 +776,7 @@ ${v.url}`
         'gitMode.worktreeBaseRefLabel': 'ベース参照',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          '任意 — base が空の場合は現在の HEAD を使用し、branch が空の場合は detached のままになります',
+          'ベースが空の場合は自動選択されます。現在のコミットを使うには HEAD を入力してください。ブランチが空の場合は分離状態になります。',
         'gitMode.confirmWorktree': 'ワークツリーを作成',
       }),
   'gitMode.resetToCurrent': '現在のブランチにリセット',

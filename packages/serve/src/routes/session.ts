@@ -201,6 +201,7 @@ import {
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import { registerSessionPrActionsRoutes } from './session-pr-actions-route.js';
 import { registerSessionPrMergeRoutes } from './session-pr-merge-route.js';
+import { scheduleBoundPrBindRefreshFromLocals as schedulePrBind } from '../server/session-pr-fast-refresh.js';
 import {
   HiddenRestartRecoverySessionError,
   mapRestartRecoveryContinueError,
@@ -434,6 +435,7 @@ import {
 import { registerSessionWorktreeOwnershipRoutes } from './session/worktree-ownership-routes.js';
 import { registerSessionWorktreeHandoffRoutes } from './session/worktree-handoff-routes.js';
 import { parseWorktreeCreateOptions } from './session/worktree-create-options.js';
+import { resolveSessionWorktreeBase } from './session/worktree-default-base.js';
 import {
   registerSessionTranscriptRoutes,
   workspaceTranscriptCursorExceedsLimit,
@@ -2695,7 +2697,8 @@ export function registerSessionRoutes(
           baseBranch?: string;
         }
       | undefined;
-    let worktreeBaseBranch: string | undefined;
+    let originalBranch: string | undefined;
+    let originalHeadCommit: string | undefined;
     let worktreeBaseCommit: string | undefined;
     let worktreeRootParsed: ParsedWorktreeRoot | undefined;
     let worktreeAllowedRoots: string[] | undefined;
@@ -3048,14 +3051,25 @@ export function registerSessionRoutes(
           });
           return;
         }
-        const [baseBranch, headCommit] = await Promise.all([
+        [originalBranch, originalHeadCommit] = await Promise.all([
           wtService.getCurrentBranch().catch(() => undefined),
           getHeadCommit(workspaceCwd),
         ]);
+        const resolvedBase = await resolveSessionWorktreeBase({
+          workspaceCwd,
+          headCommit: originalHeadCommit,
+          baseBranch: originalBranch,
+          explicitBaseRef: createOptions.baseRef,
+          resolvedBaseCommit: createOptions.resolvedBaseCommit,
+          explicitBranch: createOptions.branch,
+          env: runtime.env?.effectiveEnv,
+          daemonLog,
+        });
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
-        worktreeBaseBranch = baseBranch;
-        worktreeBaseCommit = createOptions.resolvedBaseCommit ?? headCommit;
+        worktreeBaseCommit = resolvedBase.worktreeBaseCommit;
+        const { carryDirtyState, createBaseRef, worktreeBaseBranch } =
+          resolvedBase;
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.
@@ -3088,27 +3102,21 @@ export function registerSessionRoutes(
           ? await worktreeStandbyPools.claimForWorkspace(workspaceCwd, {
               worktreeRoot: worktreeRootParsed.normalized,
               slug,
-              baseBranch,
+              baseBranch: worktreeBaseBranch,
               baseCommit: worktreeBaseCommit,
               detached: true,
-              carryDirtyState: true,
+              carryDirtyState,
             })
           : null;
         const wtResult = claimed
           ? { success: true as const, ...claimed }
-          : await wtService.createUserWorktree(
-              slug,
-              createOptions.baseRef !== undefined
-                ? createOptions.resolvedBaseCommit
-                : baseBranch,
-              {
-                carryDirtyState: createOptions.baseRef === undefined,
-                detached: createOptions.branch === undefined,
-                ...(createOptions.branch !== undefined
-                  ? { branchName: createOptions.branch }
-                  : {}),
-              },
-            );
+          : await wtService.createUserWorktree(slug, createBaseRef, {
+              carryDirtyState,
+              detached: createOptions.branch === undefined,
+              ...(createOptions.branch !== undefined
+                ? { branchName: createOptions.branch }
+                : {}),
+            });
         if (!wtResult.success || !wtResult.worktree) {
           wtInit.retireUnusedWorktreePreheat(runtime.bridge, coldPreheatHandle);
           if (
@@ -3143,6 +3151,7 @@ export function registerSessionRoutes(
           void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
             worktreeRoot: worktreeRootParsed.normalized,
             env: runtime.env?.effectiveEnv,
+            baseCommit: worktreeBaseCommit,
           });
         }
         worktreeAllowedRoots = await wtInit.resolveWorktreeCreateAllowedRoots(
@@ -3328,8 +3337,8 @@ export function registerSessionRoutes(
             worktreeBranch: meta.branch,
             originalCwd: workspaceCwd,
             workspaceCwd,
-            originalBranch: worktreeBaseBranch ?? '',
-            originalHeadCommit: worktreeBaseCommit ?? '',
+            originalBranch: originalBranch ?? '',
+            originalHeadCommit: originalHeadCommit ?? '',
             worktreeBase: worktreeBaseCommit,
             // Record the carried overlay so the orphan reaper can exempt it
             // (R9-6). Absent when the creation carried nothing.
@@ -8096,6 +8105,7 @@ export function registerSessionRoutes(
               prs: persisted.prs,
               ...(unboundPr ? { unboundPr } : {}),
             };
+            if (pr) schedulePrBind(app.locals, runtime, sessionId, pr.number);
           }
         } finally {
           invalidateSessionLists(runtime, ['active'], {
@@ -8239,6 +8249,7 @@ export function registerSessionRoutes(
             let effective: ReturnType<
               AcpSessionBridge['updateSessionMetadata']
             >;
+            let boundPr: number | undefined;
             const service = createWorkspaceRuntimeSessionService(runtime);
             try {
               // Bridge entries are re-created without prs on daemon
@@ -8304,6 +8315,7 @@ export function registerSessionRoutes(
                   prs: persisted.prs,
                   ...(unboundPr ? { unboundPr } : {}),
                 };
+                if (pr) boundPr = pr.number;
               }
             } catch (err) {
               if (!(err instanceof SessionNotFoundError)) throw err;
@@ -8332,6 +8344,7 @@ export function registerSessionRoutes(
                 if (persisted.removedPr) {
                   effective.unboundPr = persisted.removedPr;
                 }
+                if (pr) boundPr = pr.number;
               }
               if (displayName !== undefined) {
                 const renamed = await service.renameSession(
@@ -8355,6 +8368,8 @@ export function registerSessionRoutes(
             invalidateSessionLists(runtime, ['active', 'archived'], {
               sessionIds: [sessionId],
             });
+            if (boundPr)
+              schedulePrBind(app.locals, runtime, sessionId, boundPr);
             res.status(200).json({ sessionId, ...effective });
           });
         });

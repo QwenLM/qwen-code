@@ -666,7 +666,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'gitMode.confirmBranch': '建立分支',
   'gitMode.worktreeBaseRefLabel': '基準參照',
   'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
-  'gitMode.worktreeHint': '可選——基準留空使用目前 HEAD；分支留空保持分離檢出',
+  'gitMode.worktreeHint':
+    '基準留空自動選擇，輸入 HEAD 使用目前提交；分支留空保持分離檢出',
   'gitMode.confirmWorktree': '建立工作樹',
   'gitMode.resetToCurrent': '恢復當前分支',
   'gitLog.title': '提交歷史',

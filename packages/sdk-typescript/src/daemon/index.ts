@@ -134,6 +134,18 @@ export type {
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
 export type {
+  DaemonGitConflictPreflightOptions,
+  DaemonGitConflictPreflightResult,
+  DaemonGitConflictPreflightStatus,
+  DaemonGitConflictPreflightUnavailableReason,
+} from './git-conflict-preflight.js';
+export type {
+  DaemonSessionCompactOptions,
+  DaemonSessionCompactResult,
+  DaemonSessionCompactStatus,
+  DaemonWorkspaceSessionCompactOptions,
+} from './session-compact.js';
+export type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionReason,
   DaemonSessionTitleSuggestionResult,

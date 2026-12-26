@@ -736,7 +736,7 @@ export const ZH: Messages = {
         'gitMode.worktreeBaseRefLabel': '基准引用',
         'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
         'gitMode.worktreeHint':
-          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+          '基准留空自动选择，输入 HEAD 使用当前提交；分支留空保持分离检出',
         'gitMode.confirmWorktree': '创建工作树',
       }),
   'gitMode.resetToCurrent': '恢复当前分支',
