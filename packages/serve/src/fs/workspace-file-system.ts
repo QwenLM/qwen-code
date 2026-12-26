@@ -124,6 +124,21 @@ async function materializeLazyRoots(
   return true;
 }
 
+async function pathTraversesSymlink(absolute: string): Promise<boolean> {
+  let current = absolute;
+  for (;;) {
+    try {
+      if ((await fsp.lstat(current)).isSymbolicLink()) return true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return true;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
 async function materializeLazyWorktreeInput(
   input: string,
   primaryWorkspace: string,
@@ -142,7 +157,8 @@ async function materializeLazyWorktreeInput(
   const absolute = path.resolve(primaryWorkspace, input);
   if (
     findLazyWorktreeRoot(absolute) === undefined &&
-    !workspaces.some((workspace) => isWithinRoot(absolute, workspace))
+    !workspaces.some((workspace) => isWithinRoot(absolute, workspace)) &&
+    !(await pathTraversesSymlink(absolute))
   ) {
     return false;
   }

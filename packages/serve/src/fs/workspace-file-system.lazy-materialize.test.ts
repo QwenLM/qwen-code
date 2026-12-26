@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   isLazyWorktree,
@@ -124,6 +124,31 @@ async function createNestedLazyHarness(): Promise<{
   return { scratch, workspace, worktree, factory };
 }
 
+function request(h: { factory: WorkspaceFileSystemFactory }) {
+  return h.factory.forRequest({
+    originatorClientId: 'client',
+    sessionId: 'session',
+    route: 'TEST',
+  });
+}
+
+async function linkNestedAlias(
+  h: {
+    scratch: string;
+    workspace: string;
+    worktree: string;
+  },
+  kind: 'workspace' | 'outside' | 'symlinked-parent',
+): Promise<string> {
+  const linkRoot = kind === 'outside' ? h.scratch : h.workspace;
+  const alias = path.join(linkRoot, 'alias');
+  await fsp.symlink(path.relative(linkRoot, h.worktree), alias);
+  if (kind !== 'symlinked-parent') return path.join(alias, 'README.md');
+  const wsLink = path.join(h.scratch, 'ws-link');
+  await fsp.symlink(path.relative(h.scratch, h.workspace), wsLink);
+  return path.join(wsLink, 'alias', 'README.md');
+}
+
 describe.runIf(process.platform === 'linux')(
   'WorkspaceFileSystem lazy materialization',
   () => {
@@ -138,11 +163,7 @@ describe.runIf(process.platform === 'linux')(
     it('materializes before createDirectory can poison a deferred path', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
+      const fs = request(h);
       await expect(
         fs.createDirectory!(path.join(h.worktreeRel, 'README.md')),
       ).rejects.toMatchObject({ kind: 'file_already_exists' });
@@ -155,11 +176,7 @@ describe.runIf(process.platform === 'linux')(
     it('materializes before deleting a deferred file', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
+      const fs = request(h);
       await fs.deleteFile!(path.join(h.worktreeRel, 'src/a'));
       expect(await isLazyWorktree(h.worktree)).toBe(false);
       await expect(
@@ -183,24 +200,33 @@ describe.runIf(process.platform === 'linux')(
       ).toBe('updated');
     });
 
-    it('materializes when fileScope uses the worktree itself as root', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      const scoped = h.factory.forFileScope?.(h.worktree);
-      expect(scoped).toBeDefined();
-      const fs = scoped!.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      expect(await fs.resolve('README.md', 'read')).toBe(
-        path.join(h.worktree, 'README.md'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      expect(
-        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
-      ).toBe('readme');
-    });
+    it.each(['resolve', 'glob'] as const)(
+      'materializes when fileScope uses the worktree itself as root for %s',
+      async (mode) => {
+        const h = await createLazyHarness();
+        scratch = h.scratch;
+        const scoped = h.factory.forFileScope?.(h.worktree);
+        expect(scoped).toBeDefined();
+        const fs = scoped!.forRequest({
+          originatorClientId: 'client',
+          sessionId: 'session',
+          route: 'TEST',
+        });
+        if (mode === 'resolve') {
+          expect(await fs.resolve('README.md', 'read')).toBe(
+            path.join(h.worktree, 'README.md'),
+          );
+        } else {
+          expect(await fs.glob('src/**/*.ts')).toContain(
+            path.join(h.worktree, 'src/thing.ts'),
+          );
+        }
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+        expect(
+          await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+        ).toBe('readme');
+      },
+    );
 
     it.each(['./', ''])(
       'materializes for a lazy worktree glob with prefix %j',
@@ -223,11 +249,7 @@ describe.runIf(process.platform === 'linux')(
     it('materializes before resolving a path with internal .. segments', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
+      const fs = request(h);
       expect(
         await fs.resolve(`${h.worktreeRel}/src/../README.md`, 'read'),
       ).toBe(path.join(h.worktree, 'README.md'));
@@ -237,56 +259,56 @@ describe.runIf(process.platform === 'linux')(
       ).toBe('readme');
     });
 
-    it('materializes when glob runs from a scoped lazy worktree root', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      const scoped = h.factory.forFileScope?.(h.worktree);
-      expect(scoped).toBeDefined();
-      const fs = scoped!.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      expect(await fs.glob('src/**/*.ts')).toContain(
-        path.join(h.worktree, 'src/thing.ts'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-    });
-
     it('rejects an invalid path without materializing', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
+      const fs = request(h);
       await expect(
         fs.resolve(`${h.worktreeRel}/README.md\0`, 'read'),
       ).rejects.toThrow();
       expect(await isLazyWorktree(h.worktree)).toBe(true);
     });
 
-    it('materializes a nested lazy worktree reached through a directory symlink alias', async () => {
-      const h = await createNestedLazyHarness();
-      scratch = h.scratch;
-      await fsp.symlink(
-        path.relative(h.workspace, h.worktree),
-        path.join(h.workspace, 'alias'),
-      );
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      expect(await fs.resolve('alias/README.md', 'read')).toBe(
-        path.join(h.worktree, 'README.md'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      expect(
-        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
-      ).toBe('nested readme');
-    });
+    it.each(['workspace', 'outside', 'symlinked-parent'] as const)(
+      'materializes a nested lazy worktree through a %s symlink alias on read',
+      async (kind) => {
+        const h = await createNestedLazyHarness();
+        scratch = h.scratch;
+        const target = await linkNestedAlias(h, kind);
+        const fs = h.factory.forRequest({
+          originatorClientId: 'client',
+          sessionId: 'session',
+          route: 'TEST',
+        });
+        expect(await fs.resolve(target, 'read')).toBe(
+          path.join(h.worktree, 'README.md'),
+        );
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+        expect(
+          await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+        ).toBe('nested readme');
+      },
+    );
+
+    it.each(['workspace', 'outside', 'symlinked-parent'] as const)(
+      'materializes before same-host write through a %s symlink alias',
+      async (kind) => {
+        const h = await createNestedLazyHarness();
+        scratch = h.scratch;
+        const target = await linkNestedAlias(h, kind);
+        await h.factory.writeSameHostToolText?.(
+          { originatorClientId: 'client', sessionId: 'session', route: 'TEST' },
+          { path: target, content: 'updated' },
+        );
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+        await expect(
+          materializeLazyWorktree(h.worktree),
+        ).resolves.toBeUndefined();
+        expect(
+          await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+        ).toBe('updated');
+      },
+    );
 
     it('materializes a deferred file reached through a dangling symlink alias', async () => {
       const h = await createLazyHarness();
@@ -295,162 +317,107 @@ describe.runIf(process.platform === 'linux')(
         path.join(h.worktreeRel, 'README.md'),
         path.join(h.workspace, 'alias.md'),
       );
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
+      const fs = request(h);
       expect(await fs.resolve('alias.md', 'write')).toBe(
         path.join(h.worktree, 'README.md'),
       );
       expect(await isLazyWorktree(h.worktree)).toBe(false);
     });
 
-    it('materializes through a symlink into a missing deferred directory', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      await fsp.symlink(
-        path.join(h.worktreeRel, 'src'),
-        path.join(h.workspace, 'alias-src'),
-      );
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      expect(await fs.resolve('alias-src/a', 'read')).toBe(
-        path.join(h.worktree, 'src/a'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      expect(await fsp.readFile(path.join(h.worktree, 'src/a'), 'utf8')).toBe(
-        'original',
-      );
-    });
-
-    it('materializes through a missing deferred directory alias for write intent', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      await fsp.symlink(
-        path.join(h.worktreeRel, 'src'),
-        path.join(h.workspace, 'alias-src'),
-      );
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      expect(await fs.resolve('alias-src/thing.ts', 'write')).toBe(
-        path.join(h.worktree, 'src/thing.ts'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-    });
-
-    it('materializes through a missing deferred directory alias for stat intent', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      await fsp.symlink(
-        path.join(h.worktreeRel, 'src'),
-        path.join(h.workspace, 'alias-src'),
-      );
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      expect(await fs.resolve('alias-src/thing.ts', 'stat')).toBe(
-        path.join(h.worktree, 'src/thing.ts'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-    });
+    it.each(['read', 'write', 'stat'] as const)(
+      'materializes through a missing deferred directory alias for %s intent',
+      async (intent) => {
+        const h = await createLazyHarness();
+        scratch = h.scratch;
+        await fsp.symlink(
+          path.join(h.worktreeRel, 'src'),
+          path.join(h.workspace, 'alias-src'),
+        );
+        const fs = h.factory.forRequest({
+          originatorClientId: 'client',
+          sessionId: 'session',
+          route: 'TEST',
+        });
+        const relative =
+          intent === 'read' ? 'alias-src/a' : 'alias-src/thing.ts';
+        const expected = path.join(
+          h.worktree,
+          'src',
+          intent === 'read' ? 'a' : 'thing.ts',
+        );
+        expect(await fs.resolve(relative, intent)).toBe(expected);
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+        if (intent === 'read') {
+          expect(await fsp.readFile(expected, 'utf8')).toBe('original');
+        }
+      },
+    );
 
     it('does not materialize an ENOTDIR path under a lazy worktree', async () => {
       const h = await createLazyHarness();
       scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
+      const fs = request(h);
       await expect(
         fs.resolve(`${h.worktreeRel}/AGENTS.md/child`, 'write'),
       ).rejects.toThrow();
       expect(await isLazyWorktree(h.worktree)).toBe(true);
     });
 
-    it('materializes a lazy worktree of a nested repository on read', async () => {
-      const h = await createNestedLazyHarness();
-      scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      const rel = path.relative(
-        h.workspace,
-        path.join(h.worktree, 'README.md'),
-      );
-      expect(await fs.resolve(rel, 'read')).toBe(
-        path.join(h.worktree, 'README.md'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      expect(
-        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
-      ).toBe('nested readme');
-    });
+    it.each(['read', 'write'] as const)(
+      'materializes a lazy worktree of a nested repository on %s',
+      async (intent) => {
+        const h = await createNestedLazyHarness();
+        scratch = h.scratch;
+        const fs = h.factory.forRequest({
+          originatorClientId: 'client',
+          sessionId: 'session',
+          route: 'TEST',
+        });
+        const rel = path.relative(
+          h.workspace,
+          path.join(h.worktree, 'README.md'),
+        );
+        expect(await fs.resolve(rel, intent)).toBe(
+          path.join(h.worktree, 'README.md'),
+        );
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+        if (intent === 'read') {
+          expect(
+            await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+          ).toBe('nested readme');
+        } else {
+          await expect(
+            materializeLazyWorktree(h.worktree),
+          ).resolves.toBeUndefined();
+        }
+      },
+    );
 
-    it('materializes a lazy worktree of a nested repository before a write resolves', async () => {
-      const h = await createNestedLazyHarness();
-      scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      const rel = path.relative(
-        h.workspace,
-        path.join(h.worktree, 'README.md'),
-      );
-      expect(await fs.resolve(rel, 'write')).toBe(
-        path.join(h.worktree, 'README.md'),
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      await expect(
-        materializeLazyWorktree(h.worktree),
-      ).resolves.toBeUndefined();
-    });
-
-    it('materializes a nested lazy worktree reached through a symlink alias for glob', async () => {
-      const h = await createNestedLazyHarness();
-      scratch = h.scratch;
-      await fsp.symlink(
-        path.relative(h.workspace, h.worktree),
-        path.join(h.workspace, 'alias'),
-      );
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      const hits = await fs.glob('alias/src/**', {
-        includeIgnored: true,
-      });
-      expect(hits).toContain(path.join(h.worktree, 'src/data.txt'));
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-    });
-
-    it('materializes a nested lazy worktree for an explicit glob target', async () => {
-      const h = await createNestedLazyHarness();
-      scratch = h.scratch;
-      const fs = h.factory.forRequest({
-        originatorClientId: 'client',
-        sessionId: 'session',
-        route: 'TEST',
-      });
-      const rel = path.relative(h.workspace, h.worktree);
-      const hits = await fs.glob(`${rel}/src/**`, { includeIgnored: true });
-      expect(hits).toContain(path.join(h.worktree, 'src/data.txt'));
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-    });
+    it.each(['alias', 'explicit'] as const)(
+      'materializes a nested lazy worktree for %s glob target',
+      async (mode) => {
+        const h = await createNestedLazyHarness();
+        scratch = h.scratch;
+        let pattern: string;
+        if (mode === 'alias') {
+          await fsp.symlink(
+            path.relative(h.workspace, h.worktree),
+            path.join(h.workspace, 'alias'),
+          );
+          pattern = 'alias/src/**';
+        } else {
+          pattern = `${path.relative(h.workspace, h.worktree)}/src/**`;
+        }
+        const fs = h.factory.forRequest({
+          originatorClientId: 'client',
+          sessionId: 'session',
+          route: 'TEST',
+        });
+        const hits = await fs.glob(pattern, { includeIgnored: true });
+        expect(hits).toContain(path.join(h.worktree, 'src/data.txt'));
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+      },
+    );
 
     it('materializes a nested lazy worktree and its lazy parent workspace', async () => {
       const h = await createLazyHarness();
@@ -491,6 +458,23 @@ describe.runIf(process.platform === 'linux')(
       expect(
         await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
       ).toBe('readme');
+    });
+
+    it('does not canonicalize an ordinary write outside the workspace', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const outside = path.join(h.scratch, 'outside.txt');
+      await fsp.writeFile(outside, 'outside');
+      const fs = request(h);
+      const spy = vi.spyOn(fsp, 'realpath');
+      try {
+        await expect(fs.resolve(outside, 'write')).rejects.toThrow();
+        expect(
+          spy.mock.calls.filter(([candidate]) => String(candidate) === outside),
+        ).toHaveLength(1);
+      } finally {
+        spy.mockRestore();
+      }
     });
   },
 );
