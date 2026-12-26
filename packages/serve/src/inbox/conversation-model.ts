@@ -552,6 +552,7 @@ export function completeInboxDecision(
     [{ role: 'user', content: prompt }],
     signal,
     {
+      allowAnthropicThinking: true,
       requireAnthropicEndTurn: true,
       requireExplicitStop: true,
     },
