@@ -443,10 +443,11 @@ export class ToolRegistry {
   private mcpToolsVersion = 0;
 
   /**
-   * Counts changes to the set of MCP tools in this registry, whatever path made
-   * them (discovery, a pool replay, a runtime add, a disconnect). A caller that
-   * remembers the value can tell whether the tools changed since it last
-   * looked without being told by whoever changed them.
+   * Counts changes to the model-visible MCP tools in this registry, whatever
+   * path made them (discovery, a pool replay, a runtime add, a disconnect).
+   * App-only MCP tools don't count. A caller that remembers the value can tell
+   * whether the tools changed since it last looked without being told by
+   * whoever changed them.
    */
   getMcpToolsVersion(): number {
     return this.mcpToolsVersion;
