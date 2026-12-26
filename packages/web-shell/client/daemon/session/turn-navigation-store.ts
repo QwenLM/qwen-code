@@ -59,6 +59,7 @@ const REPLAY_PASSIVE_EVENT_TYPES = new Set([
   'source_changed',
   'sub_session_task_changed',
   'model_switched',
+  'model_pending_changed',
   'permission_request',
   'permission_resolved',
 ]);

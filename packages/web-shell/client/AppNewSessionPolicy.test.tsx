@@ -593,6 +593,47 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
     );
   });
 
+  it('records the last-used model when a switch is queued for the next turn', async () => {
+    configureWelcomeWithPolicy({
+      modelMode: 'last-used',
+      modelScope: 'user',
+      effortMode: 'last-used',
+      effortScope: 'user',
+    });
+    mockConnection.sessionId = 'active-session-queued';
+    mockConnection.currentModel = 'alpha(openai)';
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'active-session-queued',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockSessionActions.setModel.mockResolvedValueOnce({
+      _meta: {
+        modelBoundary: {
+          revision: 1,
+          id: 'intent-1',
+          modelId: 'beta(openai)',
+        },
+      },
+    });
+
+    renderApp();
+    await flush();
+
+    await act(async () => {
+      await testState.latestChatEditorProps?.onSelectModel?.('beta(openai)');
+    });
+
+    const storageKey = newSessionLastUsedStorageKey({
+      daemonBaseUrl: '',
+      workspaceCwd: '/tmp/project',
+    });
+    expect(readLastUsedSessionSelection(storageKey)?.modelId).toBe(
+      'beta(openai)',
+    );
+  });
+
   it('captures active session model and effort on createNewSession for inherit policy and submits startupConfig', async () => {
     configureWelcomeWithPolicy({
       modelMode: 'inherit',

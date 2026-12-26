@@ -458,4 +458,96 @@ describe('DaemonSessionProvider session-open scheduling integration', () => {
       expect(sessionB.listSources).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('refreshes session context after a live model_switched event repopulates reasoning', async () => {
+    const session = createPendingTranscriptSession(
+      'sess-model-switch',
+      Promise.resolve({
+        v: 1,
+        sessionId: 'sess-model-switch',
+        events: [],
+        hasMore: false,
+      }),
+    );
+    // Start from a live stream (no replay window) so model_switched is live.
+    (session as { lastEventId?: number }).lastEventId = undefined;
+    const queued: DaemonEvent[] = [];
+    let wake: (() => void) | undefined;
+    session.events = vi.fn(async function* (opts?: { signal?: AbortSignal }) {
+      while (!opts?.signal?.aborted) {
+        if (queued.length > 0) {
+          yield queued.shift()!;
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          opts?.signal?.addEventListener('abort', () => resolve(), {
+            once: true,
+          });
+        });
+      }
+    });
+    let currentModelId = 'model-a';
+    let effort = 'low';
+    session.context = vi.fn(async () => ({
+      v: 1,
+      sessionId: 'sess-model-switch',
+      workspaceCwd: '/mock-workspace',
+      state: {
+        models: {
+          currentModelId,
+          availableModels: [{ modelId: 'model-a' }, { modelId: 'model-b' }],
+        },
+        configOptions: [
+          {
+            id: 'reasoning_effort',
+            currentValue: effort,
+            options: [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+          },
+        ],
+      },
+    }));
+    sdkMocks.sessions.push(session);
+
+    let latest: ReturnType<typeof useDaemonConnection> | undefined;
+    function Probe() {
+      latest = useDaemonConnection();
+      return null;
+    }
+    await renderProvider(<Probe />, 'sess-model-switch');
+    await vi.waitFor(() =>
+      expect(latest?.reasoning).toMatchObject({ effort: 'low' }),
+    );
+    // A benign live frame consumes the one-shot initial config read without
+    // changing the model, so the next context read can only come from the
+    // model_switched refresh.
+    await act(async () => {
+      queued.push({ v: 1, type: 'heartbeat', data: {} } as DaemonEvent);
+      wake?.();
+      wake = undefined;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    const readsBefore = session.context.mock.calls.length;
+
+    currentModelId = 'model-b';
+    effort = 'high';
+    await act(async () => {
+      queued.push({
+        v: 1,
+        id: 1,
+        type: 'model_switched',
+        data: { sessionId: 'sess-model-switch', modelId: 'model-b' },
+      } as DaemonEvent);
+      wake?.();
+      wake = undefined;
+    });
+
+    await vi.waitFor(() =>
+      expect(session.context.mock.calls.length).toBeGreaterThan(readsBefore),
+    );
+    await vi.waitFor(() => {
+      expect(latest?.currentModel).toBe('model-b');
+      expect(latest?.reasoning).toMatchObject({ effort: 'high' });
+    });
+  });
 });

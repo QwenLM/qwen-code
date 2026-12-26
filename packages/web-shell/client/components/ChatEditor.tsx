@@ -883,6 +883,7 @@ function ToolbarPopover({
   reasoningControls,
   currentReasoning,
   effortBusy = false,
+  modelSwitchBusy = false,
   onSelectEffort,
   compact = false,
   modePopover = false,
@@ -909,6 +910,7 @@ function ToolbarPopover({
   reasoningControls?: ReactNode;
   currentReasoning?: DaemonReasoningControls;
   effortBusy?: boolean;
+  modelSwitchBusy?: boolean;
   onSelectEffort?: (
     modelId: string,
     value: ReasoningSelection,
@@ -984,6 +986,7 @@ function ToolbarPopover({
     activeId,
     currentReasoning,
     effortBusy,
+    modelSwitchBusy,
     modelPicker,
     pickerContext,
     overlayRoot,
@@ -3255,7 +3258,11 @@ export const ChatEditor = memo(
                 ? `${label} · ${t('reasoning.thinkingOff')}`
                 : undefined
             }
-            disabled={choices.busy || modelControlsDisabled}
+            disabled={
+              choices.busy ||
+              modelControlsDisabled ||
+              (Boolean(modelScope?.busy) && id !== currentModel)
+            }
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
@@ -4491,6 +4498,7 @@ export const ChatEditor = memo(
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
               effortBusy={modelBusy || modelControlsDisabled}
+              modelSwitchBusy={Boolean(modelScope?.busy)}
               onSelectEffort={
                 onSelectReasoningEffort
                   ? (modelId, value) => choices.selectModel(modelId, value)

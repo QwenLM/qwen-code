@@ -110,15 +110,17 @@ export function useModelScope(
     ? t('model.pending', { model: pendingLabel })
     : undefined;
   const selectModel = useCallback(
-    (modelId: string): SelectionResult => onSelect?.(modelId),
+    (modelId: string): SelectionResult =>
+      onSelect ? onSelect(modelId) : false,
     [onSelect],
   );
   const cancelPending = useCallback(
     (modelId: string, id: string) => {
+      if (!onSelect) return;
       setCancelling(true);
-      void Promise.resolve(onSelect?.(modelId, { cancelPending: id })).finally(
-        () => setCancelling(false),
-      );
+      void Promise.resolve(onSelect(modelId, { cancelPending: id }))
+        .catch(() => {})
+        .finally(() => setCancelling(false));
     },
     [onSelect],
   );

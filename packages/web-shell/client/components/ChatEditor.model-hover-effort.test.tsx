@@ -170,6 +170,7 @@ interface RenderProps
     | 'currentModel'
     | 'availableModels'
     | 'modelPickerScope'
+    | 'modelScope'
     | 'onSelectModel'
     | 'reasoning'
     | 'onSelectReasoningEffort'
@@ -1176,6 +1177,125 @@ describe('ChatEditor model hover card and mobile slider', () => {
       document.querySelector('[data-model-id="channel-model"]'),
     ).not.toBeNull();
     expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
+    localStorage.clear();
+  });
+
+  it('disables hover-card effort for other models while busy and keeps the active model adjustable', () => {
+    const onSelectModel = vi.fn(() => 'queued' as const);
+    const onSelectReasoningEffort = vi.fn(() => true);
+    const props: RenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [
+        {
+          id: 'model-a',
+          label: 'Model A',
+          reasoningPreview: {
+            enabled: true,
+            effort: 'low',
+            efforts: ['low', 'high'],
+          },
+        },
+        {
+          id: 'model-b',
+          label: 'Model B',
+          description: 'Flagship',
+          reasoningPreview: {
+            enabled: true,
+            effort: 'high',
+            efforts: ['low', 'high'],
+          },
+        },
+      ],
+      reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+      modelScope: {
+        busy: true,
+        pending: {
+          sessionId: 'session-1',
+          revision: 1,
+          id: 'intent-1',
+          modelId: 'model-b',
+        },
+      },
+      onSelectModel,
+      onSelectReasoningEffort,
+    };
+    const container = renderChatEditor(props);
+    open(container);
+    act(() => row('model-b').focus());
+    const otherCard = document.querySelector(
+      '[data-web-shell-model-hover-card]',
+    )!;
+    expect(otherCard.textContent).toContain('Flagship');
+    const otherEffort = Array.from(
+      otherCard.querySelectorAll<HTMLButtonElement>('[data-web-shell-effort]'),
+    );
+    expect(otherEffort.length).toBeGreaterThan(0);
+    expect(
+      otherEffort.every(
+        (button) => button.getAttribute('aria-disabled') === 'true',
+      ),
+    ).toBe(true);
+    act(() => otherEffort[0]!.click());
+    expect(onSelectModel).not.toHaveBeenCalled();
+
+    act(() => row('model-a').focus());
+    const activeEffort = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-model-hover-card] [data-web-shell-effort]',
+      ),
+    );
+    expect(activeEffort.length).toBeGreaterThan(0);
+    expect(
+      activeEffort.some(
+        (button) => button.getAttribute('aria-disabled') !== 'true',
+      ),
+    ).toBe(true);
+  });
+
+  it('disables recent model combinations for other models while busy but keeps the current model recent', () => {
+    localStorage.clear();
+    const key = `qwen:composer-effort:${JSON.stringify([
+      'http://127.0.0.1:4170',
+      'workspace-1',
+      '/repo',
+    ])}`;
+    localStorage.setItem(
+      key,
+      JSON.stringify([
+        { id: 'model-b', effort: 'high' },
+        { id: 'model-a', effort: 'high' },
+      ]),
+    );
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [
+        { id: 'model-a', label: 'Model A' },
+        { id: 'model-b', label: 'Model B' },
+      ],
+      modelPickerScope: scope,
+      modelScope: {
+        busy: true,
+        pending: {
+          sessionId: 'session-1',
+          revision: 1,
+          id: 'intent-1',
+          modelId: 'model-b',
+        },
+      },
+      onSelectModel: vi.fn(),
+      reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+    });
+    open(container);
+    const other = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-recent-model="model-b"]',
+    )!;
+    const active = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-recent-model="model-a"]',
+    )!;
+    expect(other.disabled).toBe(true);
+    expect(active.disabled).toBe(false);
     localStorage.clear();
   });
 });

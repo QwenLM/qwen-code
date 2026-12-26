@@ -23859,16 +23859,14 @@ export function App({
               const owner = sessionOwnerGuard.capture();
               sessionActions
                 .setModel(modelArg, {})
-                .then((result) => {
+                .then(() => {
                   if (!owner.isCurrent()) return;
                   recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
-                  if (!isQueuedModelSwitch(result)) {
-                    welcomePolicyRef.current?.recordConfirmedModel(
-                      connectionRef.current.sessionContext?.kind,
-                      modelArg,
-                      modelRoutes,
-                    );
-                  }
+                  welcomePolicyRef.current?.recordConfirmedModel(
+                    connectionRef.current.sessionContext?.kind,
+                    modelArg,
+                    modelRoutes,
+                  );
                 })
                 .catch((error: unknown) => {
                   if (!owner.isCurrent()) return;
@@ -25824,18 +25822,15 @@ export function App({
           ) {
             return false;
           }
-          const queued = isQueuedModelSwitch(result);
           if (!selection?.cancelPending) {
             recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-            if (!queued) {
-              welcomePolicyRef.current?.recordConfirmedModel(
-                connectionRef.current.sessionContext?.kind,
-                modelId,
-                modelRoutes,
-              );
-            }
+            welcomePolicyRef.current?.recordConfirmedModel(
+              connectionRef.current.sessionContext?.kind,
+              modelId,
+              modelRoutes,
+            );
           }
-          return queued ? 'queued' : true;
+          return isQueuedModelSwitch(result) ? 'queued' : true;
         })
         .catch((error: unknown) => {
           if (owner.isCurrent()) reportError(error, t('model.switch'));

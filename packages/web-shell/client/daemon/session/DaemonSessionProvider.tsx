@@ -4639,6 +4639,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   kind: 'prompt',
                 });
               }
+              if (event.type === 'model_switched' && !replayingEvents) {
+                // A queued switch applies server-side between HTTP calls;
+                // re-read the context so reasoning controls and the context
+                // window follow the newly active model.
+                refreshConfig();
+              }
               if (
                 event.type === 'model_switched' &&
                 isRecord(event.data) &&

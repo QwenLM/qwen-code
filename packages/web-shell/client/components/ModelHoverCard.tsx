@@ -549,6 +549,7 @@ export function useModelHoverCard<T extends HoverCardModelItem>({
   activeId,
   currentReasoning,
   effortBusy,
+  modelSwitchBusy,
   modelPicker,
   pickerContext,
   overlayRoot,
@@ -564,6 +565,7 @@ export function useModelHoverCard<T extends HoverCardModelItem>({
   activeId: string;
   currentReasoning?: DaemonReasoningControls;
   effortBusy: boolean;
+  modelSwitchBusy?: boolean;
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: Omit<WebShellModelPickerContext, 'overlayContainer'>;
   overlayRoot: HTMLElement | null;
@@ -788,7 +790,10 @@ export function useModelHoverCard<T extends HoverCardModelItem>({
         collisionBoundary={collisionBoundary}
         isRtl={isRtl}
         reasoning={hoveredReasoning}
-        busy={effortBusy}
+        busy={
+          effortBusy ||
+          (Boolean(modelSwitchBusy) && hoveredItem.id !== activeId)
+        }
         modelPicker={modelPicker}
         pickerContext={pickerContext}
         overlayRoot={overlayRoot}

@@ -3611,15 +3611,11 @@ describe('ChatPane', () => {
       },
     });
     await act(async () => {
-      expect(
-        await latestChatEditorProps.onSelectModel('model-d', {
-          defaultScope: 'User',
-        }),
-      ).toBe('queued');
+      expect(await latestChatEditorProps.onSelectModel('model-d')).toBe(
+        'queued',
+      );
     });
-    expect(setModel).toHaveBeenLastCalledWith('model-d', {
-      defaultScope: 'User',
-    });
+    expect(setModel).toHaveBeenLastCalledWith('model-d', {});
   });
 
   it('renders no maximize toggle without onToggleMaximize', () => {
