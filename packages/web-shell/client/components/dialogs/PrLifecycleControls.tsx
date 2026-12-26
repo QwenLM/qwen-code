@@ -18,11 +18,13 @@ export function PrLifecycleControls({
   workspaceId,
   reload,
   onError,
+  onOpenSession,
 }: {
   task: DaemonScheduledTask;
   workspaceId?: string;
   reload: () => void;
   onError: (error: unknown, fallback: string) => void;
+  onOpenSession?: () => void;
 }) {
   const { changePrLifecycle } = useWorkspaceActions();
   const { t } = useI18n();
@@ -52,6 +54,7 @@ export function PrLifecycleControls({
       type="button"
       size="sm"
       variant="outline"
+      className="min-h-11 md:min-h-8"
       disabled={busy}
       onClick={async () => {
         setBusy(true);
@@ -87,6 +90,17 @@ export function PrLifecycleControls({
       {link.state === 'active' && button('pause')}
       {link.state === 'paused' && button('resume')}
       {link.state && button('stop')}
+      {onOpenSession && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 md:min-h-8"
+          onClick={onOpenSession}
+        >
+          {t('autofixPrWatches.openSession')}
+        </Button>
+      )}
     </div>
   );
 }
