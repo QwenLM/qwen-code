@@ -1976,21 +1976,22 @@ describe('PR failing-checks label parity', () => {
   // the key and from English, so any single catalog could drift back to its own
   // wording while the suite stays green. Pin the exact values and the agreement
   // with the dialog/autofix surfaces that render the same failing state.
-  it('pins the sidebar failing label to the dialog wording in all five locales', () => {
+  it('pins the sidebar failing label to the dialog wording in all six locales', () => {
     const expected = {
-      en: 'Checks failing',
-      'zh-CN': '检查失败',
-      'zh-TW': '檢查失敗',
-      ru: 'Проверки не проходят',
-      ar: 'الفحوصات فاشلة',
+      en: ['Checks failing', 'Checks failing (2)'],
+      'zh-CN': ['检查失败', '检查失败（2）'],
+      'zh-TW': ['檢查失敗', '檢查失敗（2）'],
+      ru: ['Проверки не проходят', 'Проверки не проходят (2)'],
+      ar: ['الفحوصات فاشلة', 'الفحوصات فاشلة (2)'],
+      ja: ['チェック失敗', 'チェック失敗 (2)'],
     } as const;
-    for (const [language, label] of Object.entries(expected)) {
+    for (const [language, [label, countLabel]] of Object.entries(expected)) {
       const lang = language as keyof typeof expected;
       expect(getTranslator(lang)('sidebar.sessionPrCiFailed')).toBe(label);
       expect(getTranslator(lang)('githubPrs.checksFailing')).toBe(label);
       expect(
         getTranslator(lang)('sidebar.sessionPrCiFailedCount', { count: 2 }),
-      ).toContain(label);
+      ).toBe(countLabel);
     }
   });
 });

@@ -989,7 +989,7 @@ test('promotes active PRs ahead of merged tail PRs in badge, tooltip summary, an
   await expect(otherSection).toBeVisible();
   await expect(
     otherSection.locator('[data-web-shell-pr-badge-other-pr="101"]'),
-  ).toContainText('CI failing (1)');
+  ).toContainText('Checks failing (1)');
   await expect(
     otherSection.locator('[data-web-shell-pr-badge-other-pr="104"]'),
   ).toContainText('Closed');

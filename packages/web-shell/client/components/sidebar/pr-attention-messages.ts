@@ -240,8 +240,9 @@ export const PR_ATTENTION_MESSAGES_JA: Record<string, MessageEntry> = {
     '監視の更新に失敗しました。ステータスが古い可能性があります',
   'sidebar.sessionPrStateDraft': '下書き',
   'sidebar.sessionPrConflict': 'マージ競合',
-  'sidebar.sessionPrCiFailed': 'CI 失敗中',
-  'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗中 (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrCiFailed': 'チェック失敗',
+  'sidebar.sessionPrCiFailedCount': (v) =>
+    `チェック失敗 (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} 件追加`,
   'sidebar.sessionPrCiPending': 'チェック保留中',
   'sidebar.sessionPrRefresh': '更新',
