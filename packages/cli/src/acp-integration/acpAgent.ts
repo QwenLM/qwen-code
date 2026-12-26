@@ -381,7 +381,9 @@ import { applyHooksReloadToConfigs } from './hooks-settings-reload.js';
 import {
   applyStandbyDeferredInitOptions,
   createAcpHooksSettingsWatcherLifecycle,
+  deferBehindFirstTurnGate,
   ensureStandbyBootstrapSkillManager,
+  resolveSessionDeferMcpDiscovery,
   type AcpHooksSettingsWatcherLifecycle,
   type AcpStandbyBootstrapOptions,
 } from './standby/bootstrap-watchers.js';
@@ -3280,7 +3282,11 @@ export async function runAcpAgent(
       disableBundledGeneratedUi: true,
       workspaceSessionCache: standbyCache,
       ...(options?.standbyOnlyLightweightBootstrap
-        ? { skipSkillManager: true, lenientToolWarmup: true }
+        ? {
+            skipSkillManager: true,
+            lenientToolWarmup: true,
+            lightweightBootstrap: true,
+          }
         : {}),
       // Bind the workspace-level manager's SDK callback so a runtime-added
       // client-hosted MCP server (#5626) round-trips over the parent WS.
@@ -6455,6 +6461,11 @@ class QwenAgent implements Agent {
               );
             const configProviderRevision =
               settingsSnapshot.providerReloadRevision;
+            const deferMcpDiscovery = resolveSessionDeferMcpDiscovery(
+              params._meta,
+              this.standbyWatcherLifecycle?.isStandbyDeferMcpDiscovery() ??
+                false,
+            );
             const config = await profiler.time('config_setup', () =>
               this.newSessionConfig(
                 cwd,
@@ -6471,6 +6482,7 @@ class QwenAgent implements Agent {
                 initialWorkingDir,
                 automaticMemory,
                 settingsSnapshot,
+                deferMcpDiscovery,
               ),
             );
             let session: Session;
@@ -17696,6 +17708,7 @@ class QwenAgent implements Agent {
     initialWorkingDir?: string,
     automaticMemory?: SessionAutomaticMemoryPolicy,
     settingsSnapshot?: SessionSettingsSnapshotState,
+    deferMcpDiscovery?: boolean,
   ): Promise<Config> {
     // Transcript replay is the only recording-disabled Config and must remain
     // id-less; it borrows the validated target session context from extMethod.
@@ -17737,6 +17750,7 @@ class QwenAgent implements Agent {
             initialWorkingDir,
             automaticMemory,
             settingsSnapshot,
+            deferMcpDiscovery,
           );
         }),
       );
@@ -17782,6 +17796,7 @@ class QwenAgent implements Agent {
     initialWorkingDir?: string,
     automaticMemory?: SessionAutomaticMemoryPolicy,
     settingsSnapshot?: SessionSettingsSnapshotState,
+    deferMcpDiscovery?: boolean,
   ): Promise<Config> {
     const provisionalWorkspace = isReservedStandaloneSessionSourceType(
       sessionSource?.sourceType,
@@ -18005,8 +18020,12 @@ class QwenAgent implements Agent {
         automaticMemory ||
         workflowAncestorTrustProvider ||
         useModelPreferences ||
-        readGeneratedUiStartupSetting
+        readGeneratedUiStartupSetting ||
+        deferMcpDiscovery
         ? {
+            ...(deferMcpDiscovery && !provisionalWorkspace && !agentHostReadOnly
+              ? { deferMcpDiscovery: true }
+              : {}),
             ...(readGeneratedUiStartupSetting
               ? { readGeneratedUiStartupSetting }
               : {}),
@@ -18365,7 +18384,9 @@ class QwenAgent implements Agent {
       );
     }
     if (!provisionalWorkspace && !agentHostReadOnly) {
-      startNonInteractiveOpenAILogHousekeeping(config, settings);
+      const hk = () =>
+        startNonInteractiveOpenAILogHousekeeping(config, settings);
+      deferBehindFirstTurnGate(config, hk, hk);
     }
     // ACP sessions served to browser clients are interactive: MCP tools can
     // arrive progressively, but session creation/loading must not wait for a
@@ -19283,9 +19304,11 @@ class QwenAgent implements Agent {
       }
       session.startCronScheduler();
 
-      setTimeout(() => {
-        void session.sendAvailableCommandsUpdate();
-      }, 0);
+      deferBehindFirstTurnGate(
+        config,
+        () => setTimeout(() => void session.sendAvailableCommandsUpdate(), 0),
+        () => void session.sendAvailableCommandsUpdate(),
+      );
       return session;
     } catch (error) {
       if (!published) {

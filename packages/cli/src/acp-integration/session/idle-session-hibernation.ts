@@ -24,6 +24,7 @@ import {
   markApiHistoryPrompt,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isFirstTurnYieldActive } from '@qwen-code/qwen-code-core/utils/first-turn-yield-gate.js';
 
 const debugLogger = createDebugLogger('ACP_IDLE_HIBERNATION');
 
@@ -498,7 +499,7 @@ export class IdleSessionHibernationManager {
       return;
     }
     this.timer = setInterval(() => {
-      void this.sweepOnce();
+      if (!isFirstTurnYieldActive()) void this.sweepOnce();
     }, this.sweepIntervalMs);
     this.timer.unref?.();
   }

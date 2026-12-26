@@ -76,6 +76,8 @@ export const SESSION_INITIALIZATION_DEADLINE_META_KEY =
 export const SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY =
   'qwen.session.startupSubscriptionModel';
 export const WORKTREE_MCP_DEFER_META_KEY = 'qwen.session.deferMcpDiscovery';
+export const SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY =
+  'qwen.session.deferMcpUntilDispatch';
 /** Also on the new, load and resume responses, as the policy in effect. */
 export const SESSION_AUTOMATIC_MEMORY_META_KEY = 'automaticMemory';
 

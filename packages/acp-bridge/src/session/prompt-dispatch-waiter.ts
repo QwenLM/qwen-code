@@ -17,6 +17,53 @@ interface PendingWaiter {
   readonly cleanup: () => void;
 }
 
+export function matchesNewSessionActiveModel(
+  currentModelId: string | undefined,
+  modelsResp:
+    | { currentModelId?: unknown; availableModels?: unknown }
+    | null
+    | undefined,
+  requestedModelId: string,
+): boolean {
+  if (!currentModelId || !requestedModelId) return false;
+  if (currentModelId === requestedModelId) return true;
+  const avail = modelsResp?.availableModels;
+  if (!Array.isArray(avail)) return false;
+  let baseMatchCount = 0;
+  let currentMatchesBase = false;
+  for (const item of avail) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as {
+      modelId?: unknown;
+      _meta?: Record<string, unknown> | null;
+    };
+    if (rec._meta?.['baseModelId'] !== requestedModelId) continue;
+    baseMatchCount += 1;
+    if (rec.modelId === currentModelId) currentMatchesBase = true;
+  }
+  return currentMatchesBase && baseMatchCount === 1;
+}
+
+export const canSkipSuppressedSpawnRpc = {
+  model: (
+    suppress: boolean,
+    entry: { currentModelId?: string },
+    resp: {
+      models?: { currentModelId?: unknown; availableModels?: unknown } | null;
+    },
+    requested: string,
+  ): boolean =>
+    suppress &&
+    matchesNewSessionActiveModel(entry.currentModelId, resp.models, requested),
+  approval: (
+    suppress: boolean,
+    planMode: boolean | undefined,
+    entry: { currentApprovalMode?: string },
+    requested: string,
+  ): boolean =>
+    suppress && !planMode && entry.currentApprovalMode === requested,
+};
+
 export function handleLlmRequestDispatchedNotification(
   params: Record<string, unknown>,
   onDispatch?: (

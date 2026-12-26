@@ -63,6 +63,8 @@ import {
 } from './turn-timing-tracker.js';
 import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
+import { observeRequestDispatch } from './loggingContentGenerator/request-dispatch.js';
+import { flushDeferredRecordingBarrier } from '../services/chat-recording-async-init.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
   appendPermissionContext,
@@ -6736,7 +6738,7 @@ export class LlmChat {
       );
       this.dispatchedRequest = {
         model: dispatchedModel,
-        generationConfig: structuredClone(dispatchedConfig),
+        generationConfig: { ...dispatchedConfig },
         ...(active.config && {
           runtimeView: {
             contentGenerator: active.generator,
@@ -6748,10 +6750,14 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      return chatChannel.observeChatChannelDispatch(
-        this.config.getSessionId(),
-        channelTracker.current,
-        () => active.generator.generateContentStream(active.request, prompt_id),
+      const release = () => this.config.getFirstTurnYieldGate?.().release();
+      return observeRequestDispatch(release, () =>
+        chatChannel.observeChatChannelDispatch(
+          this.config.getSessionId(),
+          channelTracker.current,
+          () =>
+            active.generator.generateContentStream(active.request, prompt_id),
+        ),
       );
     };
     const authType = active.authType;
@@ -7777,6 +7783,9 @@ export class LlmChat {
 
     try {
       for await (const chunk of streamResponse) {
+        if (this.chatRecordingService?.hasDeferredInitialWrite?.()) {
+          await flushDeferredRecordingBarrier(this.chatRecordingService);
+        }
         const preparations = getToolCallPreparations(chunk);
         if (stalledError && stalled.attemptsTool(chunk, preparations.length))
           throw stalledError;

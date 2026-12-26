@@ -203,6 +203,7 @@ import {
 import {
   META_KEYS,
   QWEN_AGENT_MESSAGE_META_KEY,
+  SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { WorkspaceChangeParams } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import {
@@ -439,7 +440,10 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from '../bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
-import { PromptDispatchWaiter } from './prompt-dispatch-waiter.js';
+import {
+  PromptDispatchWaiter,
+  canSkipSuppressedSpawnRpc as skipRpc,
+} from './prompt-dispatch-waiter.js';
 import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
@@ -5949,6 +5953,10 @@ export function createSessionControlPlane(
                     }
                   : {}),
                 ...(automaticMemory ? { automaticMemory } : {}),
+                ...(worktreeInit?.deferMcpDiscovery !== undefined && {
+                  [SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY]:
+                    worktreeInit.deferMcpDiscovery,
+                }),
               },
             });
             const newSessionRequest = harness.withWorktreeInitialization(
@@ -6276,16 +6284,23 @@ export function createSessionControlPlane(
       // silent fallback to the agent default model.
       let modelApplied: boolean | undefined;
       if (modelServiceId) {
-        modelApplied = await applyModelServiceId(
-          entry,
-          modelServiceId,
-          initTimeoutMs,
-          clientId,
+        modelApplied = skipRpc.model(
           suppressStartup,
-        ).then(
-          () => true,
-          () => false,
-        );
+          entry,
+          newSessionResp,
+          modelServiceId,
+        )
+          ? true
+          : await applyModelServiceId(
+              entry,
+              modelServiceId,
+              initTimeoutMs,
+              clientId,
+              suppressStartup,
+            ).then(
+              () => true,
+              () => false,
+            );
       }
 
       const closeAfterInitFailure = async (reason: string) => {
@@ -6312,7 +6327,10 @@ export function createSessionControlPlane(
         }
       }
 
-      if (approvalMode) {
+      if (
+        approvalMode &&
+        !skipRpc.approval(suppressStartup, planMode, entry, approvalMode)
+      ) {
         try {
           const applied = await applyApprovalMode(
             entry,

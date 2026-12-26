@@ -30,6 +30,8 @@ const KEYS_ON_THE_WIRE = {
   SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY:
     'qwen.session.startupSubscriptionModel',
   WORKTREE_MCP_DEFER_META_KEY: 'qwen.session.deferMcpDiscovery',
+  SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY:
+    'qwen.session.deferMcpUntilDispatch',
   SESSION_AUTOMATIC_MEMORY_META_KEY: 'automaticMemory',
   LOAD_REPLAY_MODE_META_KEY: 'qwen.session.loadReplayMode',
   LOAD_REPLAY_PAGE_SIZE_META_KEY: 'qwen.session.loadReplayPageSize',

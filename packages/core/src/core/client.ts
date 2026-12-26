@@ -43,6 +43,7 @@ import type {
   Tool,
 } from '@google/genai';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
+import * as fastStart from './session-start-hook-fast-path.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import {
   hasDeferredToolBridge,
@@ -3366,7 +3367,13 @@ export class LlmClient {
 
       const sessionStartAdditionalContext = await profiler.time(
         'session_start_hook',
-        () => this.fireSessionStartHook(sessionStartSource, signal),
+        () =>
+          fastStart.runOrDeferSessionStartHooks(
+            this.config,
+            sessionStartSource,
+            () => this.fireSessionStartHook(sessionStartSource),
+            () => this.fireSessionStartHook(sessionStartSource, signal),
+          ),
       );
       this.lastSessionStartContext = sessionStartAdditionalContext;
       this.lastSessionStartSource = sessionStartAdditionalContext
@@ -4106,6 +4113,7 @@ export class LlmClient {
       SendMessageType.UserQuery,
   ): AsyncGenerator<ServerLlmStreamEvent, Turn> {
     const messageType = options?.type ?? SendMessageType.UserQuery;
+    fastStart.armFirstTurnYield(this.config, options?.isConcurrentSideQuery);
     const retainedAsyncHookParts = this.retainedAsyncHookParts;
     const humanInput =
       messageType === SendMessageType.UserQuery &&
@@ -5289,7 +5297,11 @@ export class LlmClient {
       }
 
       if (!options?.isConcurrentSideQuery) {
-        await this.startupGitStatus.ensureApplied(this.getChat(), signal);
+        await this.startupGitStatus.ensureApplied(
+          this.getChat(),
+          signal,
+          fastStart.firstTurnGitWaitOptions(this.config, this.sessionTurnCount),
+        );
       }
 
       // Prevent context updates from being sent while a tool call is
@@ -6737,6 +6749,10 @@ export class LlmClient {
       }
       throw error;
     } finally {
+      await fastStart.finishFirstTurnYield(
+        this.config,
+        options?.isConcurrentSideQuery,
+      );
       settleMemoryDelivery();
       if (messageType === SendMessageType.ToolResult && !modelRequestAccepted) {
         this.restoreMemoryBodyStateFromHistory();

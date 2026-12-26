@@ -55,6 +55,7 @@ import {
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
   type StandbyChannelPool,
   type StandbyExtensionPin,
+  type StandbyModelSpec,
 } from './standby-channel-pool.js';
 
 let cachedMemoryArgs: string[] | undefined;
@@ -413,6 +414,8 @@ export interface DirectBindRequest {
   readonly standbyOnlyLightweightBootstrap?: boolean;
   readonly compiledIndexPath?: string;
   readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
+  readonly deferMcpDiscovery?: boolean;
 }
 
 export interface SpawnChannelFactoryOptions {
@@ -710,6 +713,12 @@ export function createSpawnChannelFactory(
               ...(directBind.extensionPins &&
               directBind.extensionPins.length > 0
                 ? { extensionPins: directBind.extensionPins }
+                : {}),
+              ...(directBind.modelSpec
+                ? { modelSpec: directBind.modelSpec }
+                : {}),
+              ...(directBind.deferMcpDiscovery
+                ? { deferMcpDiscovery: true }
                 : {}),
             }
           : {}),

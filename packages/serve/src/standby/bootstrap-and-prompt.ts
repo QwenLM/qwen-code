@@ -137,6 +137,7 @@ interface ParsedBootstrapBody {
   readonly bootstrapWaitMs: number;
   readonly model: string;
   readonly mode: ApprovalMode;
+  readonly deferMcpDiscovery: boolean;
   readonly promptBlocks: Array<Record<string, unknown>>;
 }
 
@@ -328,6 +329,7 @@ function parseBootstrapAndPromptBody(
     bootstrapWaitMs,
     model,
     mode: mode as ApprovalMode,
+    deferMcpDiscovery,
     promptBlocks,
   };
 }
@@ -742,6 +744,7 @@ export function registerBootstrapAndPromptRoutes(
               modelServiceId: parsed.model,
               approvalMode: parsed.mode,
               suppressStartupEvents: true,
+              deferMcpDiscovery: parsed.deferMcpDiscovery,
               ...(requestedClientId !== undefined
                 ? { clientId: requestedClientId }
                 : {}),

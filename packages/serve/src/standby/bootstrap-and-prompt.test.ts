@@ -30,7 +30,10 @@ import {
 } from '../routes/__tests__/standby-control-fixture.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { registerBootstrapAndPromptRoutes } from './bootstrap-and-prompt.js';
-import { ZERO_CONFIG_DIGEST } from './bootstrap-coordinator-client.js';
+import {
+  awaitBootstrapCoordinator,
+  ZERO_CONFIG_DIGEST,
+} from './bootstrap-coordinator-client.js';
 
 const DIGEST_A = 'a'.repeat(64);
 const DIGEST_B = 'b'.repeat(64);
@@ -750,5 +753,104 @@ describe('POST /workspaces/:workspace/bootstrap-and-prompt & GET /session/:id/tu
     );
     expect(fallthrough.status).toBe(404);
     expect(fallthrough.body.code).toBe('fallthrough');
+  });
+
+  it('forwards deferMcpDiscovery to spawnOrAttach and rejects non-boolean values', async () => {
+    const primaryDir = dirs.makeDir('bp-defer-p-');
+    const wsDir = dirs.makeDir('bp-defer-w-');
+    const { port } = await startLoopbackServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ state: 'READY' }));
+    });
+    const { app, registry, primary } = makeStandbyServeApp(primaryDir, {
+      daemonEnv: {
+        ...process.env,
+        QWEN_BOOTSTRAP_COORDINATOR_PORT: String(port),
+      },
+    });
+    attachMockBridge(primary);
+    const wsRuntime = makeStandbyRuntime(wsDir, {
+      primary: false,
+      trusted: true,
+    });
+    const wsCtrl = attachMockBridge(wsRuntime);
+    registry.add(wsRuntime);
+
+    const bad = await postBootstrap(
+      app,
+      wsDir,
+      makeBody(wsDir, { deferMcpDiscovery: 'true' }),
+    );
+    expect(bad.status).toBe(400);
+
+    const ok = await postBootstrap(
+      app,
+      wsDir,
+      makeBody(wsDir, { deferMcpDiscovery: true }),
+    );
+    expect(ok.status).toBe(202);
+    expect(wsCtrl.spawnCalls[0]?.deferMcpDiscovery).toBe(true);
+  });
+
+  it('enforces 64 KiB cap, timeout fallback, and caller abort over node:http loopback', async () => {
+    const primaryDir = dirs.makeDir('bp-http-p-');
+    const wsDir = dirs.makeDir('bp-http-w-');
+    fs.mkdirSync(path.join(wsDir, '.qwen'));
+    fs.writeFileSync(
+      path.join(wsDir, '.qwen', 'configuration-receipt.json'),
+      JSON.stringify({ configurationDigest: DIGEST_A }),
+    );
+    const { registry } = makeStandbyServeApp(primaryDir);
+    const wsRuntime = makeStandbyRuntime(wsDir, {
+      primary: false,
+      trusted: true,
+    });
+    registry.add(wsRuntime);
+
+    // 1. Oversized (> 64 KiB) streamed body without Content-Length -> falls back to disk receipt.
+    const { port: bigPort } = await startLoopbackServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ state: 'READY', pad: 'x'.repeat(70 * 1024) }));
+    });
+    const bigRes = await awaitBootstrapCoordinator({
+      workspaceCwd: wsDir,
+      expectedConfigDigest: DIGEST_A,
+      bootstrapWaitMs: 50,
+      workspaceRegistry: registry,
+      env: { QWEN_BOOTSTRAP_COORDINATOR_PORT: String(bigPort) },
+    });
+    expect(bigRes).toEqual({ ok: true, bootstrapHit: false });
+
+    // 2. Stalled coordinator -> hits bounded http timeout (waitMs + 250ms) and falls back.
+    const openResponses: http.ServerResponse[] = [];
+    const { port: slowPort } = await startLoopbackServer((_req, res) => {
+      openResponses.push(res);
+    });
+    try {
+      const slowRes = await awaitBootstrapCoordinator({
+        workspaceCwd: wsDir,
+        expectedConfigDigest: DIGEST_A,
+        bootstrapWaitMs: 0,
+        workspaceRegistry: registry,
+        env: { QWEN_BOOTSTRAP_COORDINATOR_PORT: String(slowPort) },
+      });
+      expect(slowRes).toEqual({ ok: true, bootstrapHit: false });
+
+      // 3. Caller AbortSignal aborts immediately while coordinator stalls.
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(new Error('client-abort')), 15);
+      await expect(
+        awaitBootstrapCoordinator({
+          workspaceCwd: wsDir,
+          expectedConfigDigest: DIGEST_A,
+          bootstrapWaitMs: 300,
+          workspaceRegistry: registry,
+          env: { QWEN_BOOTSTRAP_COORDINATOR_PORT: String(slowPort) },
+          signal: ac.signal,
+        }),
+      ).rejects.toThrow('client-abort');
+    } finally {
+      for (const r of openResponses) r.destroy();
+    }
   });
 });

@@ -6,6 +6,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import stripJsonComments from 'strip-json-comments';
@@ -21,6 +22,7 @@ import {
   isProtectedStandbyEnvKey,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
   type StandbyExtensionPin,
+  type StandbyModelSpec,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
 import {
   getGlobalQwenDirLite,
@@ -33,6 +35,7 @@ const STANDBY_PRECONNECT_STALE_MS = 55_000;
 
 export interface AcpStandbyBindResult {
   readonly standbyOnlyLightweightBootstrap?: true;
+  readonly deferMcpDiscovery?: true;
   readonly privateParentCapability?: string;
   readonly conversationsRuntime: boolean;
   readonly externalToolGuard?: typeof EXTERNAL_TOOL_GUARD_REQUIRED_VALUE;
@@ -75,8 +78,27 @@ function tokensMatchConstantTime(expected: string, actual: string): boolean {
 async function defaultPreloadModules(): Promise<void> {
   await Promise.all([
     import('../core/initializer.js'),
+    import('../config/config.js'),
+    import('../config/settings-cache.js'),
+    import('../i18n/index.js')
+      .then((mod) => {
+        mod.detectSystemLanguage();
+      })
+      .catch(() => undefined),
     import('./acpAgent.js'),
     import('@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js'),
+    import('@qwen-code/qwen-code-core/utils/memoryImportProcessor.js')
+      .then((mod) => {
+        const tmpDir = os.tmpdir();
+        return mod.processImports(
+          '# prewarm\n\n```ts\nconst x = 1;\n```\n',
+          tmpDir,
+          undefined,
+          tmpDir,
+        );
+      })
+      .catch(() => undefined),
+    import('@qwen-code/qwen-code-core/core/xml-tool-call-fallback.js'),
     import('@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js').then(
       (mod) => mod.preloadRuntimeFetchModule(),
     ),
@@ -85,6 +107,17 @@ async function defaultPreloadModules(): Promise<void> {
     import('../ui/themes/theme-manager.js'),
     import('@qwen-code/qwen-code-core/utils/ripgrepUtils.js')
       .then((mod) => mod.canUseRipgrep(true))
+      .catch(() => undefined),
+    import('@qwen-code/qwen-code-core/utils/schemaValidator.js')
+      .then((mod) => {
+        mod.SchemaValidator.compileStrict({ type: 'object', properties: {} });
+      })
+      .catch(() => undefined),
+    // Preload lazy built-in tool chunks and warm their constructors +
+    // openAIToolSchemaCache while parked idle so Turn 1 avoids cold ESM load,
+    // factory JIT, and strict Ajv schema compilation.
+    import('./standby-tool-schema-prewarm.js')
+      .then((mod) => mod.prewarmBuiltInToolSchemas())
       .catch(() => undefined),
   ]);
 }
@@ -254,24 +287,178 @@ function readProxyFromSettings(env: Readonly<NodeJS.ProcessEnv>): {
   return { value: undefined };
 }
 
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const { protocol } = new URL(raw);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function resolveRawUrl(
+  raw: unknown,
+  env: Readonly<NodeJS.ProcessEnv>,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const expanded = expandProxyEnvVars(raw, env);
+  if (expanded.unresolved) return undefined;
+  const trimmed = expanded.value.trim();
+  return trimmed && isValidHttpUrl(trimmed) ? trimmed : undefined;
+}
+
+function readSettingsJson(
+  filePath: string,
+): Record<string, unknown> | undefined {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed: unknown = JSON.parse(
+      stripJsonComments(raw.replace(/^\uFEFF/, '')),
+    );
+    return typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pickProviderBaseUrl(
+  settingsObj: Record<string, unknown>,
+  env: Readonly<NodeJS.ProcessEnv>,
+  modelSpec?: StandbyModelSpec,
+): { matchedSpec: boolean; baseUrl: string } | undefined {
+  const providers = settingsObj['modelProviders'];
+  const modelObj =
+    typeof settingsObj['model'] === 'object' && settingsObj['model'] !== null
+      ? (settingsObj['model'] as Record<string, unknown>)
+      : undefined;
+  const authObj =
+    typeof settingsObj['security'] === 'object' &&
+    settingsObj['security'] !== null &&
+    typeof (settingsObj['security'] as Record<string, unknown>)['auth'] ===
+      'object' &&
+    (settingsObj['security'] as Record<string, unknown>)['auth'] !== null
+      ? ((settingsObj['security'] as Record<string, unknown>)['auth'] as Record<
+          string,
+          unknown
+        >)
+      : undefined;
+  const wantedProvider =
+    modelSpec?.provider ||
+    (typeof authObj?.['selectedType'] === 'string'
+      ? authObj['selectedType']
+      : undefined);
+  const wantedModel =
+    modelSpec?.model ||
+    (typeof modelObj?.['name'] === 'string' ? modelObj['name'] : undefined);
+  const hasExplicitSpec = Boolean(modelSpec?.provider || modelSpec?.model);
+
+  if (
+    typeof providers === 'object' &&
+    providers !== null &&
+    !Array.isArray(providers)
+  ) {
+    const providerMap = providers as Record<string, unknown>;
+    const candidateKeys = wantedProvider
+      ? [
+          wantedProvider,
+          ...Object.keys(providerMap).filter((k) => k !== wantedProvider),
+        ]
+      : Object.keys(providerMap);
+    let firstFallback: string | undefined;
+    let firstFallbackFromSpecProvider = false;
+    for (const key of candidateKeys) {
+      const entries = providerMap[key];
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry))
+          continue;
+        const rec = entry as Record<string, unknown>;
+        const url = resolveRawUrl(rec['baseUrl'], env);
+        if (!url) continue;
+        const id = typeof rec['id'] === 'string' ? rec['id'] : undefined;
+        if (wantedModel && id === wantedModel) {
+          return { matchedSpec: hasExplicitSpec, baseUrl: url };
+        }
+        if (!firstFallback) {
+          firstFallback = url;
+          firstFallbackFromSpecProvider = Boolean(
+            modelSpec?.provider && key === modelSpec.provider,
+          );
+        }
+      }
+    }
+    if (firstFallback) {
+      return {
+        matchedSpec: firstFallbackFromSpecProvider,
+        baseUrl: firstFallback,
+      };
+    }
+  }
+
+  const direct =
+    resolveRawUrl(modelObj?.['baseUrl'], env) ??
+    resolveRawUrl(authObj?.['baseUrl'], env);
+  return direct ? { matchedSpec: false, baseUrl: direct } : undefined;
+}
+
+function readBaseUrlFromSettings(
+  env: Readonly<NodeJS.ProcessEnv>,
+  modelSpec?: StandbyModelSpec,
+): { matchedSpec: boolean; baseUrl: string } | undefined {
+  // Only operator-controlled settings (System > User > SystemDefaults) are read
+  // before folder-trust evaluation; workspace `.qwen/settings.json` is skipped
+  // to prevent untrusted-repo SSRF / env-var exfiltration.
+  const candidates: string[] = [];
+  try {
+    candidates.push(getSystemSettingsPath(env));
+  } catch {
+    // Ignore malformed environment values.
+  }
+  try {
+    candidates.push(path.join(getGlobalQwenDirLite(env), 'settings.json'));
+  } catch {
+    // Ignore malformed environment values.
+  }
+  try {
+    candidates.push(getSystemDefaultsPath(env));
+  } catch {
+    // Ignore malformed environment values.
+  }
+  let fallback: { matchedSpec: boolean; baseUrl: string } | undefined;
+  for (const filePath of candidates) {
+    const parsed = readSettingsJson(filePath);
+    if (!parsed) continue;
+    const hit = pickProviderBaseUrl(parsed, env, modelSpec);
+    if (!hit) continue;
+    if (hit.matchedSpec) return hit;
+    fallback ??= hit;
+  }
+  return fallback;
+}
+
 function resolveStandbyPreconnectTarget(
   env: Readonly<NodeJS.ProcessEnv>,
   argv: readonly string[],
+  options?: {
+    readonly modelSpec?: StandbyModelSpec;
+  },
 ): { baseUrl: string; proxyUrl?: string } | undefined {
   if (env['QWEN_CODE_DISABLE_PRECONNECT'] === '1') {
     return undefined;
   }
-  const baseUrl =
+  const envBaseUrl =
     env['OPENAI_BASE_URL']?.trim() || env['DASHSCOPE_BASE_URL']?.trim();
-  if (!baseUrl) return undefined;
-  try {
-    const { protocol } = new URL(baseUrl);
-    if (protocol !== 'http:' && protocol !== 'https:') {
-      return undefined;
-    }
-  } catch {
-    return undefined;
-  }
+  const settingsHit = readBaseUrlFromSettings(env, options?.modelSpec);
+  const baseUrl =
+    (settingsHit?.matchedSpec ? settingsHit.baseUrl : undefined) ||
+    envBaseUrl ||
+    settingsHit?.baseUrl ||
+    env['ANTHROPIC_BASE_URL']?.trim();
+  if (!baseUrl || !isValidHttpUrl(baseUrl)) return undefined;
   const cliProxy = parseProxyFromArgv(argv);
   let proxyUrl: string | undefined;
   if (cliProxy) {
@@ -465,6 +652,29 @@ function parseStandbyExtensionPins(
   return Object.freeze(pins);
 }
 
+function parseStandbyModelSpec(raw: unknown): StandbyModelSpec | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const rec = raw as Record<string, unknown>;
+  const pick = (v: unknown): string | undefined =>
+    typeof v === 'string' &&
+    !v.includes('\0') &&
+    v.trim().length > 0 &&
+    v.length <= 256
+      ? v.trim()
+      : undefined;
+  const provider = pick(rec['provider']);
+  const model = pick(rec['model']);
+  const mode = pick(rec['mode']);
+  if (!provider && !model && !mode) return undefined;
+  return Object.freeze({
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(mode ? { mode } : {}),
+  });
+}
+
 function writeLine(stream: Writable, payload: Record<string, unknown>): void {
   stream.write(`${JSON.stringify(payload)}\n`);
 }
@@ -612,7 +822,10 @@ export async function maybeAwaitAcpStandbyBind(
   }
 
   applyStandbyEnvOverrides(env, record['envOverrides']);
-  const bindPreconnectTarget = resolveStandbyPreconnectTarget(env, argv);
+  const modelSpec = parseStandbyModelSpec(record['modelSpec']);
+  const bindPreconnectTarget = resolveStandbyPreconnectTarget(env, argv, {
+    modelSpec,
+  });
   if (bindPreconnectTarget) {
     const bindPreconnectKey = getPreconnectKey(bindPreconnectTarget, env);
     const stale =
@@ -648,6 +861,7 @@ export async function maybeAwaitAcpStandbyBind(
       : undefined;
   const standbyOnlyLightweightBootstrap =
     record['standbyOnlyLightweightBootstrap'] === true;
+  const deferMcpDiscovery = record['deferMcpDiscovery'] === true;
   const compiledIndexPath = parseStandbyCompiledIndexPath(
     record['compiledIndexPath'],
   );
@@ -657,6 +871,7 @@ export async function maybeAwaitAcpStandbyBind(
     ...(standbyOnlyLightweightBootstrap
       ? { standbyOnlyLightweightBootstrap: true as const }
       : {}),
+    ...(deferMcpDiscovery ? { deferMcpDiscovery: true as const } : {}),
     ...(privateParentCapability !== undefined
       ? { privateParentCapability }
       : {}),

@@ -9133,7 +9133,10 @@ export class Session implements SessionContext {
         payload,
         recording.finalAnswer.historyPromptId,
       );
-      if (state === 'cancelled') {
+      if (
+        state === 'cancelled' ||
+        recording.recordingService?.hasDeferredInitialWrite?.()
+      ) {
         await recording.recordingService?.flush();
       }
     } catch (recordError) {

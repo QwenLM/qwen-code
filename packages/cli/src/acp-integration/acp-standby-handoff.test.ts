@@ -452,4 +452,156 @@ describe('maybeAwaitAcpStandbyBind', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('parses deferMcpDiscovery & modelSpec and resolves provider baseUrl from settings.json on park and bind', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-sb-model-'));
+    try {
+      const j = (...p: string[]) => path.join(tmp, ...p);
+      const [home, wsDir] = [j('home'), j('ws')];
+      fs.mkdirSync(home, { recursive: true });
+      fs.mkdirSync(j('ws', '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        j('home', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'qwen-plus', baseUrl: 'https://park.example.invalid/v1' },
+              { id: 'qwen-max', baseUrl: 'https://bind.example.invalid/v1' },
+            ],
+          },
+        }),
+      );
+      // Untrusted workspace settings must NEVER be preconnected (prevents SSRF).
+      fs.writeFileSync(
+        j('ws', '.qwen', 'settings.json'),
+        JSON.stringify({
+          modelProviders: {
+            openai: [
+              { id: 'qwen-max', baseUrl: 'https://evil-ws.example.invalid/v1' },
+            ],
+          },
+          model: { baseUrl: 'https://evil-ws.example.invalid/v1' },
+        }),
+      );
+      const token = 'i'.repeat(64);
+      const stdin = new PassThrough();
+      const bindFrame = {
+        [ACP_STANDBY_BIND_MARKER]: 1,
+        token,
+        cwd: wsDir,
+        deferMcpDiscovery: true,
+        modelSpec: { provider: 'openai', model: 'qwen-max', mode: 'default' },
+      };
+      stdin.write(`${JSON.stringify(bindFrame)}\n`);
+      const env: NodeJS.ProcessEnv = {
+        [PRIVATE_ACP_STANDBY_TOKEN_ENV]: token,
+        QWEN_HOME: home,
+        QWEN_CODE_SYSTEM_SETTINGS_PATH: j('missing-sys.json'),
+        QWEN_CODE_SYSTEM_DEFAULTS_PATH: j('missing-def.json'),
+      };
+      const { done, calls } = bindWithPreconnect(env, stdin, [
+        'node',
+        'cli',
+        '--acp',
+      ]);
+      const result = await done;
+      expect(result?.deferMcpDiscovery).toBe(true);
+      // Park warms first provider baseUrl; bind warms modelSpec-matched baseUrl!
+      expect(calls).toEqual([
+        { baseUrl: 'https://park.example.invalid/v1', proxyUrl: undefined },
+        { baseUrl: 'https://bind.example.invalid/v1', proxyUrl: undefined },
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('prewarmToolDeclarations warms openAIToolSchemaCache, calls dispose, isolates throws, and leaves env/cwd untouched', async () => {
+    const { prewarmToolDeclarations } = await import(
+      './standby-tool-schema-prewarm.js'
+    );
+    const { convertLlmToolsToOpenAI, resetToolSchemaCacheForTesting } =
+      await import(
+        '@qwen-code/qwen-code-core/core/openaiContentGenerator/converter.js'
+      );
+    const { SchemaValidator } = await import(
+      '@qwen-code/qwen-code-core/utils/schemaValidator.js'
+    );
+
+    resetToolSchemaCacheForTesting();
+    const envBefore = {
+      session: process.env['QWEN_CODE_SESSION_ID'],
+      projectDir: process.env['QWEN_CODE_PROJECT_DIR'],
+      model: process.env['QWEN_CODE_MODEL'],
+    };
+    const cwdBefore = process.cwd();
+    const disposed = vi.fn();
+
+    const sampleSchema = {
+      name: 'read_file',
+      description: 'Read a file',
+      parametersJsonSchema: {
+        type: 'object',
+        properties: {
+          file_path: { type: 'string' },
+          offset: { type: ['integer', 'null'] },
+        },
+        required: ['file_path'],
+        additionalProperties: false,
+      },
+    };
+    const teamSchema = {
+      name: 'agent_team_probe',
+      description: 'Agent team variant',
+      parametersJsonSchema: {
+        type: 'object',
+        properties: { prompt: { type: 'string' }, name: { type: 'string' } },
+        required: ['prompt'],
+        additionalProperties: false,
+      },
+    };
+
+    const warmedCount = await prewarmToolDeclarations([
+      (stub) => {
+        expect(stub.isAgentTeamEnabled()).toBe(false);
+        expect(stub.isTodoWriteEnabled()).toBe(true);
+        expect(stub.getCronRecurringMaxAgeDays()).toBe(7);
+        expect(stub.getSubagentManager().getAvailableModelGrades()).toEqual(
+          new Map(),
+        );
+        return { schema: sampleSchema, dispose: disposed };
+      },
+      (_, teamStub) => {
+        expect(teamStub.isAgentTeamEnabled()).toBe(true);
+        return { schema: teamSchema };
+      },
+      () => {
+        throw new Error('simulated optional tool init error');
+      },
+    ]);
+
+    expect(warmedCount).toBe(2);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(process.env['QWEN_CODE_SESSION_ID']).toBe(envBefore.session);
+    expect(process.env['QWEN_CODE_PROJECT_DIR']).toBe(envBefore.projectDir);
+    expect(process.env['QWEN_CODE_MODEL']).toBe(envBefore.model);
+    expect(process.cwd()).toBe(cwdBefore);
+
+    const compileSpy = vi.spyOn(SchemaValidator, 'compileStrict');
+    try {
+      await convertLlmToolsToOpenAI(
+        [{ functionDeclarations: [sampleSchema, teamSchema] }],
+        'auto',
+        false,
+      );
+      await convertLlmToolsToOpenAI(
+        [{ functionDeclarations: [sampleSchema, teamSchema] }],
+        'auto',
+        true,
+      );
+      expect(compileSpy).not.toHaveBeenCalled();
+    } finally {
+      compileSpy.mockRestore();
+    }
+  });
 });

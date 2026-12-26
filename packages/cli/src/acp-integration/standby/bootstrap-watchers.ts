@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import type { StandbyExtensionPin } from '@qwen-code/acp-bridge/standbyChannelPool';
 import type {
   Config,
@@ -18,6 +19,7 @@ import { startAcpHooksSettingsWatcher } from '../hooks-settings-reload.js';
 export interface AcpStandbyBootstrapOptions {
   settingsWatcher?: SettingsWatcher;
   standbyOnlyLightweightBootstrap?: boolean;
+  deferMcpDiscovery?: boolean;
   onFirstTurnSettled?: () => SettingsWatcher | undefined;
   compiledIndexPath?: string;
   extensionPins?: readonly StandbyExtensionPin[];
@@ -27,9 +29,40 @@ export interface AcpHooksSettingsWatcherLifecycle {
   startImmediateIfEnabled(): void;
   onFirstTurnSettled(): void;
   hasFirstTurnSettled(): boolean;
+  isStandbyDeferMcpDiscovery(): boolean;
   armSessionIfSettled(sessionConfig: Config): void;
   markClosing(): void;
   stop(): void;
+}
+
+export function resolveSessionDeferMcpDiscovery(
+  meta: unknown,
+  standbyDefault: boolean,
+): boolean {
+  if (typeof meta === 'object' && meta !== null && !Array.isArray(meta)) {
+    const raw = (meta as Record<string, unknown>)[
+      SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY
+    ];
+    if (typeof raw === 'boolean') return raw;
+  }
+  return standbyDefault;
+}
+
+export function deferBehindFirstTurnGate(
+  config: Config,
+  fallback: () => void,
+  task: () => void,
+): void {
+  if (config.isDeferMcpDiscoveryEnabled?.()) {
+    const gate = config.getFirstTurnYieldGate?.();
+    if (gate) {
+      gate.runAfterDispatch(() => {
+        if (!config.isShutdownRequested?.()) task();
+      });
+      return;
+    }
+  }
+  fallback();
 }
 
 export function applyStandbyDeferredInitOptions(
@@ -93,6 +126,9 @@ export function createAcpHooksSettingsWatcherLifecycle(params: {
     },
     hasFirstTurnSettled() {
       return firstTurnSettled;
+    },
+    isStandbyDeferMcpDiscovery() {
+      return options?.deferMcpDiscovery === true;
     },
     armSessionIfSettled(sessionConfig: Config) {
       if (

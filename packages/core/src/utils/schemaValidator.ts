@@ -210,6 +210,18 @@ function isExactJsonValue(value: unknown): boolean {
 // Each strict schema gets its own isolated Ajv instance cached by object
 // identity so distinct schema objects never collide on `$id` and short-lived
 // schemas are garbage-collected.
+const strictCompileAjvCache = new Map<string, Ajv>();
+function hasStringSchemaId(v: unknown, seen = new Set<unknown>()): boolean {
+  if (!v || typeof v !== 'object' || seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) return v.some((x) => hasStringSchemaId(x, seen));
+  return Object.entries(v).some(
+    ([k, val]) =>
+      ((k === '$id' || k === 'id') && typeof val === 'string') ||
+      hasStringSchemaId(val, seen),
+  );
+}
+
 const strictValidators = new WeakMap<
   object,
   { ajv: Ajv; validate: ValidateFunction }
@@ -292,6 +304,7 @@ export class SchemaValidator {
     // or anything using a custom `format`. Keep typo detection;
     // tolerate the looser-but-still-spec-valid patterns users actually
     // ship in `--json-schema`.
+    const draft2020 = isDraft2020Uri((schema as { $schema?: unknown }).$schema);
     const strictOptions = {
       strictSchema: true, // catches unknown keywords (typos)
       strictRequired: false, // allow `required` without `properties`
@@ -300,17 +313,24 @@ export class SchemaValidator {
       allowUnionTypes: true, // type: ["a","b"]
       allowMatchingProperties: options.allowMatchingProperties === true,
     };
-    const strictAjv: Ajv = isDraft2020Uri(
-      (schema as { $schema?: unknown }).$schema,
-    )
-      ? new Ajv2020Class(strictOptions)
-      : new AjvClass(strictOptions);
-    addFormatsFunc(strictAjv);
+    const reuse = !hasStringSchemaId(schema);
+    const key = `${draft2020}:${strictOptions.allowMatchingProperties}`;
+    let strictAjv = reuse ? strictCompileAjvCache.get(key) : undefined;
+    if (!strictAjv) {
+      const created: Ajv = new (draft2020 ? Ajv2020Class : AjvClass)(
+        strictOptions,
+      );
+      addFormatsFunc(created);
+      if (reuse) strictCompileAjvCache.set(key, created);
+      strictAjv = created;
+    }
     try {
       strictAjv.compile(schema as AnySchema);
       return null;
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
+    } finally {
+      if (reuse) strictAjv.removeSchema(schema as AnySchema);
     }
   }
 
