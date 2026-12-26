@@ -2410,7 +2410,10 @@ export abstract class ChannelBase {
       this.bindNamedTurn(syntheticEnvelope, sessionId);
     }
     this.markPreflighted(syntheticEnvelope);
-    void this.processPreflightedInbound(syntheticEnvelope).catch((err) => {
+    const replay = this.runInInboundContext(syntheticEnvelope, () =>
+      this.processPreflightedInbound(syntheticEnvelope),
+    );
+    void replay.catch((err) => {
       process.stderr.write(
         `[${this.name}] dropped ${lost} buffered message(s) after ${taskLabel} for session ${sessionId} (last sender ${lastEnvelope.senderId}): ${
           err instanceof Error ? err.message : String(err)
@@ -7015,6 +7018,18 @@ export abstract class ChannelBase {
     } catch {
       process.stderr.write(`${prefix} could not be serialized.\n`);
     }
+  }
+
+  /**
+   * Run an inbound message's work inside the adapter's per-message context.
+   *
+   * Adapters that keep request-scoped state (Telegram's forum topic) override
+   * this. A collect-buffer replay starts from the draining turn's callback, so
+   * it must re-enter the replayed message's context; otherwise the response is
+   * addressed with the draining turn's route.
+   */
+  protected runInInboundContext<T>(_envelope: Envelope, callback: () => T): T {
+    return callback();
   }
 
   async handleInbound(envelope: Envelope): Promise<void> {
