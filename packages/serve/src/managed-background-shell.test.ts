@@ -213,6 +213,7 @@ function rig(
     async finish(_identity: unknown, envelope: ToolResultEnvelope) {
       publisher.finished.push(envelope);
     },
+    discardWorkerRun: vi.fn(),
   };
   const supervisor = {
     start: vi.fn(
@@ -1039,4 +1040,159 @@ describe('managed v3 background Shell', () => {
     // drain-case marking (#13930 R1-15).
     expect(sink.stopRequested).toBe(false);
   });
+});
+
+describe('managed v3 pre-launch cancellation', () => {
+  const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+  const notStarted = {
+    state: 'settled',
+    lastSequence: 1,
+    result: {
+      executionStatus: 'not_started',
+      responseParts: [],
+      capture: null,
+    },
+  };
+  it.each([
+    ['monitor during prepare', MONITOR_INPUT, 'prepare'],
+    ['background during prepare', INPUT, 'prepare'],
+    ['monitor during start', MONITOR_INPUT, 'start'],
+    ['background during start', INPUT, 'start'],
+    ['monitor close during start', MONITOR_INPUT, 'close'],
+    ['background close during start', INPUT, 'close'],
+  ] as const)(
+    'settles %s as not_started without registering a run',
+    async (_label, input, phase) => {
+      const ctx = rig();
+      const callId = `call-cancel-${phase}`;
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      if (phase === 'prepare') {
+        vi.spyOn(ctx.publisher, 'prepare').mockImplementationOnce(
+          () => gate as never,
+        );
+      } else {
+        ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      }
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(
+          phase === 'prepare' ? ctx.publisher.prepare : ctx.supervisor.start,
+        ).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      const closing = phase === 'close' ? ctx.executor.close() : undefined;
+      if (phase !== 'close')
+        expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      let terminate: unknown;
+      if (phase === 'prepare') {
+        release({ identity: IDENTITY, sink: ctx.sink, publisher: undefined });
+      } else {
+        const process = fakeProcess('qwen-bg-other');
+        terminate = vi.spyOn(process, 'terminate');
+        release(process);
+      }
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await closing;
+      expect(ctx.supervisor.start).toHaveBeenCalledTimes(
+        phase === 'prepare' ? 0 : 1,
+      );
+      expect(ctx.sink.started).toBe(false);
+      expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledTimes(1);
+      expect(ctx.publisher.discardWorkerRun).toHaveBeenCalledWith(
+        CAPTURE.executionCallId,
+      );
+      if (terminate) expect(terminate).toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['monitor cancel', MONITOR_INPUT, 'cancel'],
+    ['background cancel', INPUT, 'cancel'],
+    ['monitor close', MONITOR_INPUT, 'close'],
+    ['background close', INPUT, 'close'],
+  ] as const)(
+    'keeps an unproven %s stop accounted after post-start refusal',
+    async (_label, input, phase) => {
+      const ctx = rig();
+      const callId = 'call-unproven';
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(ctx.supervisor.start).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      const closing = phase === 'close' ? ctx.executor.close() : undefined;
+      if (phase === 'cancel')
+        expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      release(fakeProcess('qwen-bg-unproven', { proveTerminate: false }));
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await closing;
+      expect(ctx.sink.started).toBe(true);
+      expect(ctx.publisher.discardWorkerRun).not.toHaveBeenCalled();
+      const internal = ctx.executor as unknown as {
+        backgroundRegistry: { size: number; hasHolds(id: string): boolean };
+        monitorRegistry: { size: number; hasHolds(id: string): boolean };
+      };
+      expect(
+        internal.backgroundRegistry.size + internal.monitorRegistry.size,
+      ).toBe(1);
+      expect(
+        internal.backgroundRegistry.hasHolds('rs-1') ||
+          internal.monitorRegistry.hasHolds('rs-1'),
+      ).toBe(true);
+    },
+  );
+
+  it.each([
+    ['monitor', MONITOR_INPUT],
+    ['background', INPUT],
+  ] as const)(
+    'keeps a pending %s start active until the release drain waits for it',
+    async (_kind, input) => {
+      const ctx = rig();
+      const callId = 'call-pending-start';
+      let release!: (value: unknown) => void;
+      const gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      ctx.supervisor.start.mockImplementationOnce(() => gate as never);
+      const pending = execute(ctx, input, callId);
+      await vi.waitFor(() =>
+        expect(ctx.supervisor.start).toHaveBeenCalledTimes(1),
+      );
+      const reference = {
+        ...REFERENCE,
+        callId,
+        argsDigest: `sha256:${managedToolDigest(input)}`,
+      };
+      expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+      let drained = false;
+      const draining = ctx.executor.stopBackgroundSession('rs-1').then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      release(fakeProcess('qwen-bg-pending', { proveTerminate: false }));
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await draining;
+      expect(drained).toBe(true);
+      expect(ctx.executor.hasActiveSession('rs-1')).toBe(true);
+    },
+  );
 });
