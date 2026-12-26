@@ -1,0 +1,575 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  AgentSideConnection,
+  AvailableCommand,
+  SessionNotification,
+} from '@agentclientprotocol/sdk';
+import { CoreEvent, coreEvents } from '@qwen-code/core';
+import { normalizeSessionId } from './session-id.js';
+
+export interface UpdateMetaThreadEvent {
+  kind: string;
+  state?: string;
+  message?: unknown;
+}
+
+export type ReadSessionMessages = (sessionId: string) => readonly unknown[];
+
+interface ParsedUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+}
+
+interface StreamRoundState {
+  startedAt: number;
+  parentToolCallId?: string;
+  messageId?: string;
+  assistantIds: Set<string>;
+  usage: ParsedUsage;
+}
+
+interface SessionUsageState {
+  roundStartedAt?: number;
+  pendingApiErrors: number;
+  pendingApiRetries: number;
+  activeStreams: Map<string, StreamRoundState>;
+  emittedInTurn: boolean;
+  seenAssistantIds: Set<string>;
+  seenErrorAssistantIds: Set<string>;
+}
+
+const MAX_SEEN_ASSISTANT_IDS = 256;
+const ROOT_STREAM_KEY = '';
+
+/**
+ * Tracks per-session ACP updates and emits live `_meta.usage` frames on the
+ * shape `BridgeClient.recordLiveTokenUsage` expects (`_meta.usage.{inputTokens,
+ * outputTokens}` plus sibling `_meta.{durationMs, apiErrors, apiRetries}`).
+ */
+export class UpdateMetaTracker {
+  private readonly states = new Map<string, SessionUsageState>();
+  private readonly commands = new Map<string, AvailableCommand[]>();
+  private readonly onRetryAttempt: (payload: { sessionId?: string }) => void;
+  private readMessages?: ReadSessionMessages;
+  private disposed = false;
+
+  constructor(
+    private readonly sendUpdate: (params: SessionNotification) => Promise<void>,
+  ) {
+    this.onRetryAttempt = (payload) => {
+      if (typeof payload.sessionId !== 'string' || !payload.sessionId) return;
+      this.stateFor(payload.sessionId).pendingApiRetries += 1;
+    };
+    coreEvents.on(CoreEvent.RetryAttempt, this.onRetryAttempt);
+  }
+
+  /**
+   * Connects a reader for the session's durable runner messages. Harness masks
+   * token counts to 0 on public SDK stream/result frames by default, while the
+   * runner's own assistant messages keep the unmasked usage for each round.
+   */
+  setMessageReader(reader: ReadSessionMessages): void {
+    this.readMessages = reader;
+  }
+
+  observeOutboundUpdate(notification: SessionNotification): void {
+    if (notification.update.sessionUpdate === 'available_commands_update') {
+      this.commands.set(
+        normalizeSessionId(notification.sessionId),
+        notification.update.availableCommands,
+      );
+    }
+  }
+
+  getAvailableCommands(sessionId: string): AvailableCommand[] | undefined {
+    return this.commands.get(normalizeSessionId(sessionId));
+  }
+
+  onThreadEvent(sessionId: string, event: UpdateMetaThreadEvent): void {
+    if (this.disposed) return;
+
+    if (event.kind === 'commandLifecycle') {
+      if (event.state === 'started') {
+        const state = this.stateFor(sessionId);
+        state.roundStartedAt = Date.now();
+        state.pendingApiErrors = 0;
+        state.pendingApiRetries = 0;
+        state.emittedInTurn = false;
+        state.activeStreams.clear();
+        this.seedExistingAssistantIds(sessionId, state);
+      }
+      return;
+    }
+
+    if (event.kind !== 'threadMessage') return;
+
+    const message = event.message as
+      | {
+          type?: string;
+          subtype?: string;
+          uuid?: string;
+          parent_tool_use_id?: string | null;
+          isApiErrorMessage?: boolean;
+          duration_api_ms?: unknown;
+          duration_ms?: unknown;
+          usage?: unknown;
+          event?: {
+            type?: string;
+            message?: { id?: string; usage?: unknown };
+            usage?: unknown;
+          };
+          message?: {
+            id?: string;
+            usage?: unknown;
+          };
+        }
+      | undefined;
+
+    if (!message) return;
+
+    if (message.type === 'system' && message.subtype === 'api_retry') {
+      this.stateFor(sessionId).pendingApiRetries += 1;
+      return;
+    }
+
+    if (message.type === 'user') {
+      const state = this.stateFor(sessionId);
+      this.flushDurableAssistantUsage(sessionId, state);
+      state.roundStartedAt = Date.now();
+      return;
+    }
+
+    const parentToolCallId =
+      typeof message.parent_tool_use_id === 'string' &&
+      message.parent_tool_use_id.length > 0
+        ? message.parent_tool_use_id
+        : undefined;
+    const streamKey = parentToolCallId ?? ROOT_STREAM_KEY;
+
+    if (message.type === 'stream_event') {
+      this.handleStreamEvent(
+        sessionId,
+        streamKey,
+        parentToolCallId,
+        message.event,
+      );
+      return;
+    }
+
+    if (message.type === 'assistant') {
+      const state = this.stateFor(sessionId);
+      const ids = collectAssistantIds(message.uuid, message.message?.id);
+      if (message.isApiErrorMessage === true) {
+        this.recordApiError(state, ids);
+      }
+
+      const usage = parseUsage(message.message?.usage);
+      const activeStream = state.activeStreams.get(streamKey);
+      if (activeStream) {
+        for (const id of ids) activeStream.assistantIds.add(id);
+        // Per-block assistant frames arrive before `message_delta`; merge any
+        // non-zero counts and let `message_stop` emit once for the round.
+        if (usage) mergeUsage(activeStream.usage, usage);
+        return;
+      }
+
+      if (!usage || !hasNonZeroUsage(usage)) return;
+
+      if (hasSeenAny(state.seenAssistantIds, ids)) return;
+      this.rememberIds(state.seenAssistantIds, ids);
+
+      const now = Date.now();
+      const durationMs =
+        state.roundStartedAt !== undefined
+          ? Math.max(0, now - state.roundStartedAt)
+          : 0;
+      state.roundStartedAt = now;
+      this.emitUsageFrame(
+        sessionId,
+        state,
+        usage,
+        durationMs,
+        parentToolCallId,
+      );
+      return;
+    }
+
+    if (message.type === 'result') {
+      const state = this.stateFor(sessionId);
+      const resultDuration =
+        finiteNumber(message.duration_api_ms) ??
+        finiteNumber(message.duration_ms);
+      if (this.flushDurableAssistantUsage(sessionId, state, resultDuration)) {
+        return;
+      }
+      const durationMs =
+        resultDuration ??
+        (state.roundStartedAt !== undefined
+          ? Math.max(0, Date.now() - state.roundStartedAt)
+          : 0);
+      if (!state.emittedInTurn) {
+        const usage = parseUsage(message.usage);
+        if (usage && hasNonZeroUsage(usage)) {
+          this.emitUsageFrame(
+            sessionId,
+            state,
+            usage,
+            durationMs,
+            parentToolCallId,
+          );
+          return;
+        }
+      }
+      if (state.pendingApiErrors > 0 || state.pendingApiRetries > 0) {
+        this.emitUsageFrame(
+          sessionId,
+          state,
+          { inputTokens: 0, outputTokens: 0 },
+          durationMs,
+          parentToolCallId,
+        );
+      }
+    }
+  }
+
+  clearSession(sessionId: string): void {
+    const key = normalizeSessionId(sessionId);
+    this.states.delete(key);
+    this.commands.delete(key);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    coreEvents.off(CoreEvent.RetryAttempt, this.onRetryAttempt);
+    this.states.clear();
+    this.commands.clear();
+  }
+
+  private handleStreamEvent(
+    sessionId: string,
+    streamKey: string,
+    parentToolCallId: string | undefined,
+    streamEvent:
+      | {
+          type?: string;
+          message?: { id?: string; usage?: unknown };
+          usage?: unknown;
+        }
+      | undefined,
+  ): void {
+    if (!streamEvent?.type) return;
+    const state = this.stateFor(sessionId);
+
+    if (streamEvent.type === 'message_start') {
+      const usage: ParsedUsage = {};
+      const initial = parseUsage(streamEvent.message?.usage);
+      if (initial) mergeUsage(usage, initial);
+      const messageId =
+        typeof streamEvent.message?.id === 'string' && streamEvent.message.id
+          ? streamEvent.message.id
+          : undefined;
+      state.activeStreams.set(streamKey, {
+        startedAt: state.roundStartedAt ?? Date.now(),
+        parentToolCallId,
+        messageId,
+        assistantIds: new Set(messageId ? [messageId] : []),
+        usage,
+      });
+      return;
+    }
+
+    if (streamEvent.type === 'message_delta') {
+      const stream = state.activeStreams.get(streamKey);
+      const deltaUsage = parseUsage(streamEvent.usage);
+      if (stream && deltaUsage) {
+        mergeUsage(stream.usage, deltaUsage);
+      }
+      return;
+    }
+
+    if (streamEvent.type === 'message_stop') {
+      const stream = state.activeStreams.get(streamKey);
+      if (!stream) return;
+      state.activeStreams.delete(streamKey);
+      if (!hasNonZeroUsage(stream.usage)) return;
+      this.rememberIds(state.seenAssistantIds, [...stream.assistantIds]);
+      const now = Date.now();
+      state.roundStartedAt = now;
+      const durationMs = Math.max(0, now - stream.startedAt);
+      this.emitUsageFrame(
+        sessionId,
+        state,
+        stream.usage,
+        durationMs,
+        stream.parentToolCallId,
+      );
+    }
+  }
+
+  private emitUsageFrame(
+    sessionId: string,
+    state: SessionUsageState,
+    usage: ParsedUsage,
+    durationMs: number,
+    parentToolCallId?: string,
+  ): void {
+    const apiErrors = state.pendingApiErrors;
+    const apiRetries = state.pendingApiRetries;
+    state.pendingApiErrors = 0;
+    state.pendingApiRetries = 0;
+    state.emittedInTurn = true;
+
+    const inputTokens = usage.inputTokens ?? 0;
+    const outputTokens = usage.outputTokens ?? 0;
+
+    const meta: Record<string, unknown> = {
+      usage: {
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        ...(usage.cachedReadTokens !== undefined
+          ? { cachedReadTokens: usage.cachedReadTokens }
+          : {}),
+        ...(usage.cachedWriteTokens !== undefined
+          ? { cachedWriteTokens: usage.cachedWriteTokens }
+          : {}),
+      },
+      durationMs,
+      ...(apiErrors > 0 ? { apiErrors } : {}),
+      ...(apiRetries > 0 ? { apiRetries } : {}),
+      ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
+    };
+
+    void this.sendUpdate({
+      sessionId,
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: '' },
+        _meta: meta,
+      },
+    }).catch(() => {
+      // Advisory: the connection is closed.
+    });
+  }
+
+  private seedExistingAssistantIds(
+    sessionId: string,
+    state: SessionUsageState,
+  ): void {
+    const messages = this.readMessages?.(sessionId);
+    if (!messages) return;
+    for (const raw of messages) {
+      const msg = raw as
+        | { type?: string; uuid?: string; message?: { id?: string } }
+        | undefined;
+      if (msg?.type === 'assistant') {
+        this.rememberIds(
+          state.seenAssistantIds,
+          collectAssistantIds(msg.uuid, msg.message?.id),
+        );
+      }
+    }
+  }
+
+  private flushDurableAssistantUsage(
+    sessionId: string,
+    state: SessionUsageState,
+    fallbackDurationMs?: number,
+  ): boolean {
+    const messages = this.readMessages?.(sessionId);
+    if (!messages || messages.length === 0) return false;
+    let emitted = false;
+    for (const raw of messages) {
+      const msg = raw as
+        | {
+            type?: string;
+            uuid?: string;
+            parent_tool_use_id?: string | null;
+            isApiErrorMessage?: boolean;
+            message?: { id?: string; usage?: unknown };
+          }
+        | undefined;
+      if (msg?.type !== 'assistant') continue;
+      const ids = collectAssistantIds(msg.uuid, msg.message?.id);
+      if (hasSeenAny(state.seenAssistantIds, ids)) continue;
+      if (msg.isApiErrorMessage === true) {
+        this.recordApiError(state, ids);
+      }
+      const usage = parseUsage(msg.message?.usage);
+      if (!usage || !hasNonZeroUsage(usage)) continue;
+      this.rememberIds(state.seenAssistantIds, ids);
+      const now = Date.now();
+      const durationMs =
+        state.roundStartedAt !== undefined
+          ? Math.max(0, now - state.roundStartedAt)
+          : (fallbackDurationMs ?? 0);
+      state.roundStartedAt = now;
+      const parentToolCallId =
+        typeof msg.parent_tool_use_id === 'string' &&
+        msg.parent_tool_use_id.length > 0
+          ? msg.parent_tool_use_id
+          : undefined;
+      this.emitUsageFrame(
+        sessionId,
+        state,
+        usage,
+        durationMs,
+        parentToolCallId,
+      );
+      emitted = true;
+    }
+    return emitted;
+  }
+
+  private recordApiError(
+    state: SessionUsageState,
+    ids: readonly string[],
+  ): void {
+    if (ids.length > 0) {
+      if (hasSeenAny(state.seenErrorAssistantIds, ids)) return;
+      this.rememberIds(state.seenErrorAssistantIds, ids);
+    }
+    state.pendingApiErrors += 1;
+  }
+
+  private rememberIds(set: Set<string>, ids: readonly string[]): void {
+    for (const key of ids) {
+      if (set.has(key)) continue;
+      if (set.size >= MAX_SEEN_ASSISTANT_IDS) {
+        const oldest = set.values().next().value;
+        if (oldest !== undefined) set.delete(oldest);
+      }
+      set.add(key);
+    }
+  }
+
+  private stateFor(sessionId: string): SessionUsageState {
+    const key = normalizeSessionId(sessionId);
+    let state = this.states.get(key);
+    if (!state) {
+      state = {
+        pendingApiErrors: 0,
+        pendingApiRetries: 0,
+        activeStreams: new Map(),
+        emittedInTurn: false,
+        seenAssistantIds: new Set(),
+        seenErrorAssistantIds: new Set(),
+      };
+      this.states.set(key, state);
+    }
+    return state;
+  }
+}
+
+/**
+ * Wraps `AgentSideConnection` with a Proxy (its methods live on the prototype,
+ * so object spreading would drop them) and returns the paired tracker.
+ */
+export function wrapConnectionWithUpdateMeta(connection: AgentSideConnection): {
+  connection: AgentSideConnection;
+  tracker: UpdateMetaTracker;
+} {
+  const tracker = new UpdateMetaTracker((notification) =>
+    connection.sessionUpdate(notification),
+  );
+  const proxied = new Proxy(connection, {
+    get(target, prop, _receiver) {
+      if (prop === 'sessionUpdate') {
+        return async (notification: SessionNotification): Promise<void> => {
+          tracker.observeOutboundUpdate(notification);
+          await target.sessionUpdate(notification);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { connection: proxied, tracker };
+}
+
+function parseUsage(raw: unknown): ParsedUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const record = raw as Record<string, unknown>;
+  const inputTokens =
+    finiteNumber(record['input_tokens']) ?? finiteNumber(record['inputTokens']);
+  const outputTokens =
+    finiteNumber(record['output_tokens']) ??
+    finiteNumber(record['outputTokens']);
+  const cachedReadTokens =
+    finiteNumber(record['cache_read_input_tokens']) ??
+    finiteNumber(record['cacheReadInputTokens']) ??
+    finiteNumber(record['cachedReadTokens']);
+  const cachedWriteTokens =
+    finiteNumber(record['cache_creation_input_tokens']) ??
+    finiteNumber(record['cacheCreationInputTokens']) ??
+    finiteNumber(record['cachedWriteTokens']);
+  if (
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cachedReadTokens === undefined &&
+    cachedWriteTokens === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+    ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+  };
+}
+
+function mergeUsage(target: ParsedUsage, incoming: ParsedUsage): void {
+  if (incoming.inputTokens !== undefined && incoming.inputTokens > 0) {
+    target.inputTokens = incoming.inputTokens;
+  }
+  if (incoming.outputTokens !== undefined && incoming.outputTokens > 0) {
+    target.outputTokens = incoming.outputTokens;
+  }
+  if (
+    incoming.cachedReadTokens !== undefined &&
+    incoming.cachedReadTokens > 0
+  ) {
+    target.cachedReadTokens = incoming.cachedReadTokens;
+  }
+  if (
+    incoming.cachedWriteTokens !== undefined &&
+    incoming.cachedWriteTokens > 0
+  ) {
+    target.cachedWriteTokens = incoming.cachedWriteTokens;
+  }
+}
+
+function hasNonZeroUsage(usage: ParsedUsage): boolean {
+  return (usage.inputTokens ?? 0) > 0 || (usage.outputTokens ?? 0) > 0;
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+function collectAssistantIds(uuid: unknown, messageId: unknown): string[] {
+  const ids: string[] = [];
+  if (typeof uuid === 'string' && uuid) ids.push(uuid);
+  if (typeof messageId === 'string' && messageId && messageId !== uuid) {
+    ids.push(messageId);
+  }
+  return ids;
+}
+
+function hasSeenAny(set: ReadonlySet<string>, ids: readonly string[]): boolean {
+  for (const id of ids) {
+    if (set.has(id)) return true;
+  }
+  return false;
+}

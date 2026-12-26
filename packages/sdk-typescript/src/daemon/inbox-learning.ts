@@ -266,6 +266,7 @@ export type DaemonInboxProposalDecideRequest =
   | {
       settingsRevision: number;
       choice: 'accept';
+      expectedReplayId: string;
       editedPolicy?: DaemonInboxAgentPolicy;
       snoozeDays?: never;
     }

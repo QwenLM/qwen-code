@@ -36,6 +36,12 @@ import {
   type GitHubPullRequestReviewDecision,
   type GitHubPullRequestState,
 } from './github-prs.js';
+import {
+  extractRepositoryIsFork,
+  resolveCanonicalPullRequestUrl,
+  resolveDecisionPullRequestNumber,
+  resolveDirectDecisionTarget,
+} from './github-pr-local-repo.js';
 import type { SessionPrMergeStateStatus } from '../services/session-pr-service.js';
 import {
   DECISION_COMMENTS_WINDOW,
@@ -189,6 +195,7 @@ export type FetchGitHubPullRequestDecisionResult =
 const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $repo) {
+    isFork
     viewerPermission
     mergeCommitAllowed
     squashMergeAllowed
@@ -1717,9 +1724,21 @@ export function parseGitHubPullRequestDecisionGraphQl(
     ? firstCommit['statusCheckRollup']
     : undefined;
   const rawContexts = isRecord(rollup) ? rollup['contexts'] : undefined;
-  const checks = buildChecksDetail(rawContexts, location);
 
-  const number = positiveSafeInteger(pullRequest['number']) ?? target.number;
+  const resolvedNumber = resolveDecisionPullRequestNumber(
+    positiveSafeInteger(pullRequest['number']),
+    target.number,
+  );
+  if (resolvedNumber.kind === 'error') return resolvedNumber;
+  const number = resolvedNumber.number;
+  const effectiveCanonicalUrl = resolveCanonicalPullRequestUrl(
+    canonicalUrl,
+    target.host,
+    typeof pullRequest['url'] === 'string' ? pullRequest['url'] : undefined,
+    target.number,
+  );
+  const effectiveLocation = buildPrLocation(effectiveCanonicalUrl) ?? location;
+  const checks = buildChecksDetail(rawContexts, effectiveLocation);
   const rawTitle =
     typeof pullRequest['title'] === 'string' ? pullRequest['title'] : '';
   const title = sanitizeBoundedText(rawTitle, DECISION_TITLE_MAX);
@@ -1779,7 +1798,7 @@ export function parseGitHubPullRequestDecisionGraphQl(
       ...(viewerLogin ? { viewerLogin } : {}),
       ...(viewerCanMergeAsAdmin !== undefined ? { viewerCanMergeAsAdmin } : {}),
       number,
-      url: canonicalUrl,
+      url: effectiveCanonicalUrl,
       title,
       state,
       isDraft,
@@ -1818,15 +1837,13 @@ export function parseGitHubPullRequestDecisionGraphQl(
   };
 }
 
-/**
- * Fetch the full PR decision read model in one bounded GraphQL request.
- */
-export async function fetchGitHubPullRequestDecision(
+async function loadGitHubPullRequestDecision(
   prUrl: string,
   cwd: string,
   options?: {
     env?: Readonly<Record<string, string | undefined>>;
     signal?: AbortSignal;
+    onRepositoryIsFork?: (isFork: boolean) => void;
   },
 ): Promise<FetchGitHubPullRequestDecisionResult> {
   const target = parseGitHubPullRequestTarget(prUrl);
@@ -1885,6 +1902,7 @@ export async function fetchGitHubPullRequestDecision(
       cwd,
     );
   }
+  options?.onRepositoryIsFork?.(extractRepositoryIsFork(raw.stdout));
   const expandedComments = await expandDecisionCommentWindow(
     raw.stdout,
     target.number,
@@ -1926,7 +1944,7 @@ export async function fetchGitHubPullRequestDecision(
       parsed.decision.verificationWindowTruncated = true;
     }
     const firstPage = extractContextsPage(raw.stdout);
-    const location = buildPrLocation(canonicalUrl);
+    const location = buildPrLocation(parsed.decision.url);
     if (firstPage?.hasNextPage && firstPage.endCursor && location) {
       const allNodes = [...firstPage.nodes];
       let cursor = firstPage.endCursor;
@@ -1984,9 +2002,23 @@ export async function fetchGitHubPullRequestDecision(
 }
 
 /**
- * Resolve a PR number (optionally in an explicit repository) to its canonical
- * URL through gh, then load the decision read model. No session binding
- * required.
+ * Fetch the full PR decision read model in one bounded GraphQL request.
+ */
+export async function fetchGitHubPullRequestDecision(
+  prUrl: string,
+  cwd: string,
+  options?: {
+    env?: Readonly<Record<string, string | undefined>>;
+    signal?: AbortSignal;
+  },
+): Promise<FetchGitHubPullRequestDecisionResult> {
+  return loadGitHubPullRequestDecision(prUrl, cwd, options);
+}
+
+/**
+ * Resolve a PR number (optionally in an explicit repository) and load the
+ * decision read model via direct GraphQL when the canonical repo is known,
+ * falling back to `gh pr view` on ambiguity or `not_found`.
  */
 export async function fetchWorkspaceGitHubPullRequestDecision(
   cwd: string,
@@ -1995,6 +2027,7 @@ export async function fetchWorkspaceGitHubPullRequestDecision(
     repo?: string;
     env?: Readonly<Record<string, string | undefined>>;
     signal?: AbortSignal;
+    isResolvedHostAllowed?: (host: string) => boolean | Promise<boolean>;
   },
 ): Promise<FetchGitHubPullRequestDecisionResult> {
   if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
@@ -2026,6 +2059,53 @@ export async function fetchWorkspaceGitHubPullRequestDecision(
       message: 'The workspace is not a git repository.',
     };
   }
+  const checkHostAllowed = async (
+    host: string,
+  ): Promise<FetchGitHubPullRequestDecisionResult | undefined> =>
+    options?.isResolvedHostAllowed &&
+    !(await options.isResolvedHostAllowed(host))
+      ? {
+          kind: 'error',
+          reason: 'invalid_input',
+          message: 'pull request host is not configured for this workspace',
+        }
+      : undefined;
+  const loadOptions = {
+    ...(options?.env !== undefined ? { env: options.env } : {}),
+    ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+  };
+
+  const directTarget = await resolveDirectDecisionTarget(
+    gitRoot,
+    prNumber,
+    repoArg,
+    options?.env,
+    options?.isResolvedHostAllowed !== undefined,
+  );
+  if (directTarget !== undefined) {
+    const disallowed = await checkHostAllowed(directTarget.host);
+    if (disallowed !== undefined) return disallowed;
+    let isFork = false;
+    const directResult = await loadGitHubPullRequestDecision(
+      directTarget.url,
+      cwd,
+      {
+        ...loadOptions,
+        onRepositoryIsFork: (value) => {
+          isFork = value;
+        },
+      },
+    );
+    if (directResult.kind === 'ok') {
+      if (directTarget.authoritative || !isFork) return directResult;
+    } else if (
+      options?.signal?.aborted ||
+      directResult.reason !== 'not_found'
+    ) {
+      return directResult;
+    }
+  }
+
   const args = ['pr', 'view', String(prNumber), '--json', 'url'];
   if (repoArg !== undefined) args.push('--repo', repoArg);
   const raw = await runGhRaw(
@@ -2075,8 +2155,7 @@ export async function fetchWorkspaceGitHubPullRequestDecision(
       message: 'GitHub resolved a different pull request number.',
     };
   }
-  return fetchGitHubPullRequestDecision(canonicalUrl, cwd, {
-    ...(options?.env !== undefined ? { env: options.env } : {}),
-    ...(options?.signal !== undefined ? { signal: options.signal } : {}),
-  });
+  const disallowed = await checkHostAllowed(target.host);
+  if (disallowed !== undefined) return disallowed;
+  return fetchGitHubPullRequestDecision(canonicalUrl, cwd, loadOptions);
 }

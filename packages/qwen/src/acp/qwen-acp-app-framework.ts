@@ -13,26 +13,56 @@ import {
   TOOL_GUARD_PROVIDER_ENV,
   TOOL_GUARD_REQUIRED_VALUE,
 } from './daemon-protocol.js';
+import { DaemonHookRunner } from './daemon-hook-runner.js';
+import { DaemonMidTurnPlugin } from './daemon-mid-turn.js';
 import { DaemonToolGuardPlugin } from './daemon-tool-guard.js';
 import { QwenAcpServer } from './qwen-acp-server.js';
+import { wrapConnectionWithUpdateMeta } from './update-meta.js';
 
 export class QwenAcpAppFramework extends AcpAppFramework {
   // Read here, before the framework starts MCP servers and hooks that would
   // otherwise inherit these variables.
   private readonly parentCapability = takeEnv(PRIVATE_PARENT_CAPABILITY_ENV);
   private readonly toolGuard = createToolGuard();
+  private readonly midTurn = new DaemonMidTurnPlugin();
+
+  constructor(
+    ...[signal, settings, input]: ConstructorParameters<typeof AcpAppFramework>
+  ) {
+    super(
+      signal,
+      settings,
+      process.env[PRIVATE_PARENT_CAPABILITY_ENV] === undefined
+        ? input
+        : {
+            ...input,
+            createHookRunner: (config) => new DaemonHookRunner(config),
+          },
+    );
+  }
 
   protected override createAppPlugins(): readonly AppPlugin[] {
-    const plugins = super.createAppPlugins();
-    return this.toolGuard ? [...plugins, this.toolGuard] : plugins;
+    return [
+      ...super.createAppPlugins(),
+      this.midTurn,
+      ...(this.toolGuard ? [this.toolGuard] : []),
+    ];
   }
 
   override createAcpServer(params: AcpServerParams): AcpServer {
-    this.toolGuard?.connect(params.connection);
-    return new QwenAcpServer(params, {
-      parentCapability: this.parentCapability,
-      toolGuardInstalled: this.toolGuard !== undefined,
-    });
+    const { connection, tracker } = wrapConnectionWithUpdateMeta(
+      params.connection,
+    );
+    this.toolGuard?.connect(connection);
+    return new QwenAcpServer(
+      { ...params, connection },
+      {
+        parentCapability: this.parentCapability,
+        toolGuardInstalled: this.toolGuard !== undefined,
+        midTurn: this.midTurn,
+        updateMeta: tracker,
+      },
+    );
   }
 }
 

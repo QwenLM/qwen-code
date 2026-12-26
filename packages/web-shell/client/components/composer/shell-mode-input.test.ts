@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  isCommandPrefix,
   isShellBang,
   removeLastMobileShellDraftItem,
   resolveEditorShellInsert,
@@ -10,6 +11,15 @@ import {
   stripLeadingShellBang,
 } from './shell-mode-input';
 describe('shell-mode-input', () => {
+  it('checks only the first non-whitespace character for command prefixes', () => {
+    expect(isCommandPrefix(' !pwd')).toBe(true);
+    expect(isCommandPrefix('\uFEFF　！pwd')).toBe(true);
+    expect(isCommandPrefix('\t/clear')).toBe(true);
+    expect(isCommandPrefix('完成！')).toBe(false);
+    expect(isCommandPrefix('a/b')).toBe(false);
+    expect(isCommandPrefix('　')).toBe(false);
+  });
+
   it('recognizes half-width and full-width bangs', () => {
     expect(isShellBang('!')).toBe(true);
     expect(isShellBang('！')).toBe(true);

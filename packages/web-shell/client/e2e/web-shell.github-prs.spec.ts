@@ -81,7 +81,7 @@ test('opens the Pull requests tab via /prs and renders the list @smoke', async (
   await expect(dialog).toContainText('Changes requested');
 });
 
-test('switches between the Changes, History, and Pull requests tabs @smoke', async ({
+test('switches between the Changes, History, and Pull requests tabs', async ({
   page,
 }, testInfo) => {
   const scenario = prsScenario();
@@ -114,7 +114,7 @@ test('switches between the Changes, History, and Pull requests tabs @smoke', asy
   );
 });
 
-test('shows the not-a-repository state when the daemon reports unavailable @smoke', async ({
+test('shows the not-a-repository state when the daemon reports unavailable', async ({
   page,
 }, testInfo) => {
   const scenario = prsScenario({
@@ -135,7 +135,7 @@ test('shows the not-a-repository state when the daemon reports unavailable @smok
   );
 });
 
-test('hides the Pull requests tab when the daemon lacks the capability @smoke', async ({
+test('hides the Pull requests tab when the daemon lacks the capability', async ({
   page,
 }, testInfo) => {
   const scenario = prsScenario({

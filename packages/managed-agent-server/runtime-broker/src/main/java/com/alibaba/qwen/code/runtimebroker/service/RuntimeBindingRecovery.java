@@ -189,6 +189,9 @@ final class RuntimeBindingRecovery {
             if (claimed == null || claimed.getGeneration() != expectedGeneration) {
                 return failed(unavailable("runtime_reconcile_in_progress", "Another Broker owns Runtime recovery"));
             }
+            if (lookupOnly) {
+                bindingRegistry.trackObservationClaim(claimed);
+            }
             // claimOperation 的原子版本递增必须紧接快照；恢复期间若有变更，
             // 不能把这个绑定重新放回 READY。
             if (firstLeaseTarget != null && firstLeaseAlreadyPublished(claimed, firstLeaseTarget)) {

@@ -120,10 +120,10 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
     id: 'github',
     category: 'configuration',
     issue: 15084,
-    label: ['GitHub setup and pull requests', 'GitHub 设置与 Pull Request'],
+    label: ['GitHub setup and PR write actions', 'GitHub 设置与 PR 写操作'],
     reason: [
-      'Managed has no GitHub setup, pull-request list or pull-request files surface.',
-      'Managed 没有 GitHub 设置、Pull Request 列表或 Pull Request 文件界面。',
+      'Managed supports Session PR bindings, status refresh and read-only Workspace PR list/files via the shared GitHub engine. GitHub Actions setup, PR merge/update-branch write actions and autofix watches remain daemon-only.',
+      'Managed 已通过共用 GitHub 引擎支持会话 PR 绑定、状态刷新与工作区 PR 只读列表/文件。GitHub Actions 初始化、PR 合并/更新分支等写操作以及 autofix 监视仍仅在 daemon 提供。',
     ],
   },
   {

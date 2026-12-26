@@ -49,7 +49,7 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 
 - 有未完成的 Hook 操作（`hooks.hasPendingOperations`）；
 - 有未完成的 MCP 操作，或未落定的 MCP 配置；
-- 生命周期协议 1 下的公开 Shell profile 带 MCP，空闲挂起同样排除这种情况。
+- 生命周期协议 1 下的公开 Shell profile 带 MCP，空闲挂起同样排除这种情况。[2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.zh-CN.md) 去掉了这一条。
 
 其他条件不变。实例上报的 `heldResources` 计数也不变：仍挂在本进程上的 Session 仍然占有它的 owner。
 
@@ -86,7 +86,6 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 - **退出期间 Broker 不可用。** owner 无法关闭，进程会等到退出上限。这正是所有 Hook 与 MCP Session 今天的行为。
 - **退出开始时 Broker 负载增加。** 每个 Harness 最多同时关闭八个 Session。
 - **下一条消息要重新获取 Hook owner。** 早前在预发环境测得约 230 毫秒（p50），而现在要等待退出和租约到期。
-- **进程刚退出时发来的消息仍可能等约 30 秒。** 控制面会保留已退出进程的最后一次长轮询，并在该轮询到达后的 2 秒内仍允许它领取 Session。这样领走的 Session 要等 30 秒预留过期，下一个 Harness 才能接管。不带 Hook 的 Session 本来就会遇到；带 Hook 或 MCP server 的 Session 现在也会遇到，但不再需要等待更久的退出和租约到期。修复它需要单独修改工作轮询。
 - **回滚。** 撤销改动即恢复旧行为。已交接的 Session 就是普通的已封存 Session，两个版本都能打开。
 
 ## 5. 验证
@@ -95,12 +94,12 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 
 - 带 Hook 的空闲 Session 和带 MCP server 的空闲 Session 都会被释放。owner 在请求 Store 静默之前关闭，实例到达 `DRAINED`。
 - 未完成的 Hook 操作、未完成的 MCP 操作、未落定的 MCP 配置，都会让 Session 留在本进程，且不动它的 owner。工作落定后，Session 被释放。
-- 生命周期协议 1 下，公开 Shell profile 带 MCP 的 Session 留在本进程。
+- 生命周期协议 1 下，公开 Shell profile 带 MCP 的 Session 留在本进程。从 [2026-12-25-hosted-step-handover](2026-12-25-hosted-step-handover.zh-CN.md) 起，它会被释放。
 - 关闭失败后，Session 留在本进程并拒绝请求，由之后的某一轮释放。
 - 只有 placement 释放失败时，用相同的请求重试，不会再次关闭 owner。
 - 一个 owner 仍在关闭时，另一个空闲 Session 可以先释放；在此期间工作才落定的 Session 也可以。
 
-`HostedHookMessageDisplayReloadIT` 中的 `sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql` 使用真实进程：MySQL、打包后的 Harness、持久 Worker 和命令 Hook。一个执行过 Hook 的 Turn 结束后，启动第二个 Harness，并向第一个发送 SIGTERM。第一个进程必须远早于退出上限就退出，且 placement 为 `RELEASED`；下一条消息必须由第二个 Harness 应答，且该次 Hook 只执行一次。测试在进程退出 3 秒后才发送这条消息，以避开第 4 节所述的窗口。
+`HostedHookMessageDisplayReloadIT` 中的 `sigtermHandsAnIdleHookSessionToTheNextHarnessOnMySql` 使用真实进程：MySQL、打包后的 Harness、持久 Worker 和命令 Hook。一个执行过 Hook 的 Turn 结束后，启动第二个 Harness，并向第一个发送 SIGTERM。第一个进程必须远早于退出上限就退出，且 placement 为 `RELEASED`；下一条消息必须由第二个 Harness 应答，且该次 Hook 只执行一次。测试在进程退出后立即发送这条消息。
 
 同一测试环境，写租约改为默认的 60 秒，在一台 Linux 主机上各运行一次：
 
@@ -110,6 +109,8 @@ Harness 收到 SIGTERM 后停止接收新工作，把空闲的 Session 交接给
 | 退出时的 placement                  | `ACTIVE` | `RELEASED` |
 | 退出时立即发送的消息，到 Turn 完成  | 57.2 秒  | 32.3 秒    |
 | 退出 3 秒后发送的消息，到 Turn 完成 | 未运行   | 0.6 秒     |
+
+32.3 秒来自已退出进程的最后一次长轮询：它当时仍能领走该 Session。[领取设计](2026-12-14-managed-harness-fresh-poll-claims.zh-CN.md)的第 10 节消除了这段等待。
 
 预发环境的运行不包含在本次改动中。
 

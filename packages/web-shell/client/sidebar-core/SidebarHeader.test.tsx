@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { APPEARANCE_KEY } from '../themes/browser-theme';
+import {
+  BrowserAppearanceContext,
+  useBrowserAppearance,
+} from '../themes/useBrowserAppearance';
 import { I18nProvider } from '../i18n';
 import { BrandProvider, type WebShellBrand } from '../brandContext';
 import { WebShellThemeId } from '../themeContext';
@@ -11,9 +16,26 @@ import { SidebarHeader, type SidebarHeaderProps } from './SidebarHeader';
 let root: Root | undefined;
 let host: HTMLDivElement | undefined;
 
+function BrowserAppearanceShell({ children }: { children: ReactNode }) {
+  const browser = useBrowserAppearance();
+  return (
+    <BrowserAppearanceContext.Provider value={browser}>
+      {children}
+    </BrowserAppearanceContext.Provider>
+  );
+}
+
+function cleanup() {
+  if (root) act(() => root!.unmount());
+  root = undefined;
+  host?.remove();
+  host = undefined;
+}
+
 function mount(
   props: Partial<SidebarHeaderProps> = {},
   brand: WebShellBrand = {},
+  withBrowserAppearance = false,
 ) {
   host = document.createElement('div');
   document.body.append(host);
@@ -23,23 +45,28 @@ function mount(
     showBrandName: true,
     ...props,
   };
+  const content = (
+    <I18nProvider language="en">
+      <BrandProvider value={brand}>
+        <SidebarHeader {...resolved} />
+      </BrandProvider>
+    </I18nProvider>
+  );
   act(() => {
     root!.render(
-      <I18nProvider language="en">
-        <BrandProvider value={brand}>
-          <SidebarHeader {...resolved} />
-        </BrandProvider>
-      </I18nProvider>,
+      withBrowserAppearance ? (
+        <BrowserAppearanceShell>{content}</BrowserAppearanceShell>
+      ) : (
+        content
+      ),
     );
   });
   return host!;
 }
 
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
-  host?.remove();
-  host = undefined;
+  cleanup();
+  localStorage.clear();
 });
 
 describe('SidebarHeader', () => {
@@ -51,6 +78,32 @@ describe('SidebarHeader', () => {
       'Qwen Code',
     );
     expect(row.querySelector(`.${styles.topRowActions}`)).not.toBeNull();
+  });
+
+  it('keeps compact headers icon-only without browser appearance settings', () => {
+    mount();
+    expect(
+      host!
+        .querySelector(`.${styles.brandName}`)!
+        .getAttribute('data-hide-on-mobile'),
+    ).toBe('true');
+  });
+
+  it('shows the mobile brand name by default and marks an explicit opt-out', () => {
+    mount({}, {}, true);
+    expect(
+      host!
+        .querySelector(`.${styles.brandName}`)!
+        .hasAttribute('data-hide-on-mobile'),
+    ).toBe(false);
+    cleanup();
+    localStorage.setItem(APPEARANCE_KEY, '{"showMobileBrandName":false}');
+    mount({}, {}, true);
+    expect(
+      host!
+        .querySelector(`.${styles.brandName}`)!
+        .getAttribute('data-hide-on-mobile'),
+    ).toBe('true');
   });
 
   it('hides the brand name when the host collapses it', () => {
