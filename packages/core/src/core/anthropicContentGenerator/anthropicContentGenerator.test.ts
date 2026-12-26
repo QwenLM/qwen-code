@@ -24,6 +24,19 @@ const mockReportAnthropicFollowingRequest = vi.hoisted(() => vi.fn());
 const mockReportAnthropicResponse = vi.hoisted(() => vi.fn());
 const mockReportAnthropicEvent = vi.hoisted(() => vi.fn());
 
+const debugWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => ({
+      ...actual.createDebugLogger(tag),
+      warn: debugWarn,
+    }),
+  };
+});
+
 vi.mock('../../telemetry/gen-ai-request.js', () => ({
   reportAnthropicRequest: mockReportAnthropicRequest,
   reportAnthropicFollowingRequest: mockReportAnthropicFollowingRequest,
@@ -1510,6 +1523,22 @@ describe('AnthropicContentGenerator', () => {
       );
       if (kept) expect(req).toEqual(expect.objectContaining({ temperature }));
       else expect(req).not.toHaveProperty('temperature');
+    });
+
+    it('omits temperature when the caller set none on a temperature-accepting model (#12928)', async () => {
+      const { req } = await send(nativeCfg('claude-opus-4-7'));
+      expect(req).not.toHaveProperty('temperature');
+    });
+
+    it('warns once per generator instance when a caller temperature is dropped (#12928)', async () => {
+      debugWarn.mockClear();
+      const { generator } = await send(nativeCfg('claude-opus-4-8'));
+      createImpl.mockResolvedValue(reply('claude-opus-4-8'));
+      await generator.generateContent(hello({ config: { temperature: 0.7 } }));
+      expect(debugWarn).toHaveBeenCalledTimes(1);
+      expect(debugWarn.mock.calls[0]?.[0]).toContain(
+        "temperature=0.7 is not supported by 'claude-opus-4-8'",
+      );
     });
 
     describe('adaptive thinking (Claude 4.6+ models)', () => {
