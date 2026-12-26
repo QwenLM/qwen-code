@@ -228,6 +228,38 @@ it('uses the request-start sidebar baseline for subscription heads so rows added
   );
 });
 
+it('keeps the exact read baseline across unrelated workspace churn', async () => {
+  const { options, list } = fixture('/a');
+  const head = Promise.withResolvers<DaemonSessionListPage>();
+  const closed = withPr('pr', 'closed');
+  options.sessions = [row('old'), closed];
+  list.mockResolvedValueOnce({ sessions: [...options.sessions] });
+  await render(options);
+  list.mockReturnValueOnce(head.promise);
+  const store = getSessionCatalogStore(options.client);
+  const read = (workspaceCwd: string) =>
+    store.loadOnce(
+      {
+        routeKind: 'qualified',
+        workspaceCwd,
+        options: { archiveState: 'active', pageSize: 1000 },
+      },
+      { fresh: true },
+    );
+  const pending = read('/a');
+  for (let i = 0; i < 130; i++) {
+    await read('/b');
+    await render({ ...options, sessions: [row('old'), closed, row('new')] });
+  }
+  await act(async () => {
+    head.resolve({ sessions: [withPr('pr', 'open')] });
+    await pending;
+  });
+  const rows = result.entries.map(({ session }) => session);
+  expect(rows.map((s) => s.sessionId).sort()).toEqual(['new', 'pr']);
+  expect(rows.find((s) => s.sessionId === 'pr')?.prs?.[0].state).toBe('open');
+});
+
 it('re-enables head reuse on subsequent scope changes after an earlier refreshKey bump (R1-39)', async () => {
   const { options, list } = fixture('/a');
   list.mockResolvedValue({ sessions: [row('a')] });

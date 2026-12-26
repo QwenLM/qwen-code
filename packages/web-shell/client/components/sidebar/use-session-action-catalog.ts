@@ -183,9 +183,8 @@ export function useSessionActionCatalog({
       history.entries = [];
       return;
     }
-    const seq = getSessionCatalogStore(
-      scope.client,
-    ).getWorkspaceRequestSequence();
+    const store = getSessionCatalogStore(scope.client);
+    const seq = store.getWorkspaceRequestSequence();
     if (history.client !== scope.client) {
       history.client = scope.client;
       history.entries = [{ seq, snapshot }];
@@ -194,7 +193,19 @@ export function useSessionActionCatalog({
       if (last && last.seq === seq) last.snapshot = snapshot;
       else {
         history.entries.push({ seq, snapshot });
-        if (history.entries.length > 128) history.entries.shift();
+        // A delayed head needs the last snapshot strictly before its enqueue,
+        // not the oldest snapshot left after unrelated workspaces refresh.
+        if (history.entries.length > 128) {
+          const requests = store.getPendingHeadSequences(scope.cwds);
+          let index = 0;
+          history.entries = history.entries.filter(({ seq }, i, entries) => {
+            const next = entries[i + 1];
+            while (index < requests.length && requests[index]! <= seq) index++;
+            return (
+              !next || (index < requests.length && requests[index]! <= next.seq)
+            );
+          });
+        }
       }
     }
   }, [active, scope, sessions, standalone, standaloneSessions]);

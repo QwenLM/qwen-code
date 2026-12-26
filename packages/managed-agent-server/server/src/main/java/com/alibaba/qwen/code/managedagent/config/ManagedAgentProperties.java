@@ -538,6 +538,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Workspace creation requires Workspace files, durable"
                     + " local-process execution and verified Workspace recovery");
         }
+        if (runtimeBroker.isLocalGithubAuthEnabled()
+                && (!runtimeBroker.isEnabled()
+                        || !"local-process".equals(runtimeBroker.getProvisioner())
+                        || runtimeBroker.getSsh().isEnabled())) {
+            throw new IllegalStateException(
+                    "Local GitHub auth fallback requires an enabled local-process Runtime Broker without SSH provisioners");
+        }
         // A definition Session publishes its instructions through the
         // Session Store at Harness create, so the Harness implies the
         // Store even when Workspace files are off (D8c-2).
@@ -1166,6 +1173,7 @@ public class ManagedAgentProperties
         private List<WorkspaceMount> workspaceMounts = List.of();
         private String workspaceCreationRoot = "";
         private boolean localDirectoryImportEnabled;
+        private boolean localGithubAuthEnabled;
         private String isolationClass = "session";
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
