@@ -163,7 +163,7 @@ for (const retryFrom of ['owner', 'foreign', 'restored-foreign']) {
     ).toHaveAttribute('aria-current', 'page');
     await expect(editor).toHaveAttribute('contenteditable', 'true');
     await expect(editor).not.toContainText('Accepted A input');
-    await expect(send).toBeDisabled();
+    await expect(send).toBeHidden();
     expect(requests).toHaveLength(2);
     expect(requests[1]).toMatchObject({
       sessionId: 'session-a',

@@ -3194,6 +3194,11 @@
   .toolbarRight
   button[data-web-shell-live-inline-trigger][data-active='false']:hover {
   background-color: var(--muted);
+}
+
+.editorShell
+  .toolbarRight
+  button[data-web-shell-live-inline-trigger][data-active='false'][data-available='true']:hover {
   color: var(--foreground);
 }
 
