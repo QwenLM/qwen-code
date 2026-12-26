@@ -1012,3 +1012,34 @@ describe('Hard non-escalation invariants (403 enforcement)', () => {
     }
   });
 });
+
+describe('outcome milestone deduplication in mining', () => {
+  it('counts one human choice when a matching outcome milestone shares case and decision', async () => {
+    const h = createHarness({
+      initialSettings: makeSettings({}, { minAgreementRate: 0.8 }),
+    });
+    for (let i = 0; i < 3; i++) {
+      h.episodeStore.append({
+        source: 'live',
+        correlationKey: `c-${i}`,
+        recordedAt: h.state.nowMs - 60_000 + i * 1000,
+        ...dismissTurn,
+        caseId: `case-${i}`,
+        decisionId: `dec-${i}`,
+      });
+    }
+    h.episodeStore.append({
+      source: 'live',
+      correlationKey: 'c-milestone',
+      recordedAt: h.state.nowMs - 55_000,
+      ...dismissTurn,
+      humanAction: 'none',
+      caseId: 'case-0',
+      decisionId: 'dec-0',
+      summary: 'Outcome milestone',
+    });
+    const mined = await h.service.mine();
+    expect(mined.created).toHaveLength(1);
+    expect(mined.created[0]?.supportCount).toBe(3);
+  });
+});
