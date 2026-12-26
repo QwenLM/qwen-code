@@ -31,6 +31,21 @@ function setupBridge(
   } satisfies ClientMcpBridge;
 }
 
+function parkSessionAdd(bridge: ReturnType<typeof setupBridge>) {
+  type Result = Awaited<
+    ReturnType<ClientMcpBridge['addSessionRuntimeMcpServer']>
+  >;
+  let resolve!: (result: Result) => void;
+  let reject!: (error: Error) => void;
+  bridge.addSessionRuntimeMcpServer.mockReturnValueOnce(
+    new Promise<Result>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    }),
+  );
+  return { resolve, reject };
+}
+
 describe('session-scoped client MCP lifetime', () => {
   function setup() {
     const bus = new EventBus();
@@ -192,6 +207,160 @@ describe('session-scoped client MCP lifetime', () => {
     expect(newConnection.registeredServers()).toEqual(['desktop-node-repl']);
     expect(frames).toEqual([]);
     await newConnection.dispose();
+    expect(bus.subscriberCount).toBe(0);
+  });
+
+  it.each(['skipped', 'invalid_config', 'mcp_budget_would_exceed'])(
+    'keeps the old sender and hold on a refused replacement (%s)',
+    async (reason) => {
+      const { bus, registry, bridge, frames, connect, register } = setup();
+      const old = connect('old');
+      const next = connect('next');
+      await register(old);
+      if (reason === 'skipped') {
+        bridge.addSessionRuntimeMcpServer.mockResolvedValueOnce({
+          skipped: true,
+          reason: 'budget_warning_only',
+        });
+      } else {
+        bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
+          Object.assign(new Error(reason), { data: { errorKind: reason } }),
+        );
+      }
+      expect(await register(next)).toMatchObject({ code: 'register_failed' });
+      await next.dispose();
+      const reply = registry.lookup('desktop-node-repl')!(msg(7), {
+        sessionId: 'session-1',
+      });
+      expect(old.pendingCount()).toBe(1);
+      const { id } = frames.at(-1) as { id: string };
+      const payload = { jsonrpc: '2.0', id: 7, result: {} };
+      await old.handleFrame({ type: 'mcp_message', id, payload });
+      await expect(reply).resolves.toEqual(payload);
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+      expect(bus.subscriberCount).toBe(1);
+      await old.dispose();
+      expect(bus.subscriberCount).toBe(0);
+      expect(bridge.removeSessionRuntimeMcpServer).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['refused', 'budget_warning_only'],
+    ['failed', 'discovery failed'],
+  ])(
+    'keeps a newer registration after a late add (%s)',
+    async (outcome, reason) => {
+      const { bus, registry, bridge, connect, register } = setup();
+      await register(connect('old'));
+      const add = parkSessionAdd(bridge);
+      const pending = register(connect('next'));
+      const latest = connect('latest');
+      expect(await register(latest)).toMatchObject({ kind: 'registered' });
+      if (outcome === 'refused') {
+        add.resolve({ skipped: true, reason: 'budget_warning_only' });
+      } else {
+        add.reject(new Error('discovery failed'));
+      }
+      expect(await pending).toMatchObject({
+        code: 'register_failed',
+        message: expect.stringContaining(reason),
+      });
+      expect(
+        registry.ownsSession('desktop-node-repl', 'session-1', 'latest'),
+      ).toBe(true);
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+      expect(bus.subscriberCount).toBe(1);
+      await latest.dispose();
+    },
+  );
+
+  it('does not restore an unconfirmed predecessor when the latest add is refused', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    await register(connect('old'));
+    const add = parkSessionAdd(bridge);
+    const pending = register(connect('next'));
+    bridge.addSessionRuntimeMcpServer.mockResolvedValueOnce({
+      skipped: true,
+      reason: 'budget_warning_only',
+    });
+    expect(await register(connect('latest'))).toMatchObject({
+      code: 'register_failed',
+      message: expect.stringContaining('budget_warning_only'),
+    });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    add.reject(new Error('discovery failed'));
+    expect(await pending).toMatchObject({
+      code: 'register_failed',
+      message: 'discovery failed',
+    });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    expect(bus.subscriberCount).toBe(0);
+    expect(
+      bridge.removeSessionRuntimeMcpServer,
+    ).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      'desktop-node-repl',
+      'latest',
+    );
+  });
+
+  it('drops a closed predecessor while its replacement is pending', async () => {
+    const { bus, registry, bridge, frames, connect, register } = setup();
+    // Only the old subscription observes the close before the add settles.
+    const oldBus = new EventBus();
+    bridge.subscribeEvents.mockImplementationOnce((_, options) =>
+      oldBus.subscribe(options),
+    );
+    expect(await register(connect('old'))).toMatchObject({
+      kind: 'registered',
+    });
+    const add = parkSessionAdd(bridge);
+    const pending = register(connect('next'));
+    oldBus.publish({ type: 'session_closed', data: {} });
+    await vi.waitFor(() =>
+      expect(bridge.detachClient).toHaveBeenCalledTimes(1),
+    );
+    expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    expect(frames).toEqual([]);
+    expect(bus.subscriberCount).toBe(1);
+
+    add.resolve({ skipped: true, reason: 'budget_warning_only' });
+    expect(await pending).toMatchObject({ code: 'register_failed' });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    expect(bus.subscriberCount).toBe(0);
+    expect(
+      bridge.removeSessionRuntimeMcpServer,
+    ).toHaveBeenCalledExactlyOnceWith('session-1', 'desktop-node-repl', 'next');
+  });
+
+  it('does not restore a sender that disconnected during replacement', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    const old = connect('old');
+    await register(old);
+    bridge.addSessionRuntimeMcpServer.mockImplementationOnce(async () => {
+      await old.dispose();
+      return { skipped: true, reason: 'budget_warning_only' };
+    });
+    expect(await register(connect('next'))).toMatchObject({
+      code: 'register_failed',
+    });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    expect(bus.subscriberCount).toBe(0);
+  });
+
+  it('does not restore a sender after the child has torn down the old transport', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    await register(connect('old'));
+    bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
+      Object.assign(new Error('spawn failed'), {
+        data: { errorKind: 'mcp_server_spawn_failed' },
+      }),
+    );
+    expect(await register(connect('next'))).toMatchObject({
+      code: 'register_failed',
+    });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
     expect(bus.subscriberCount).toBe(0);
   });
 
@@ -449,45 +618,56 @@ describe('createClientMcpServerProvider (session scope)', () => {
     expect(sender).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a live re-registration when a stale earlier registration fails late', async () => {
-    const registry = new ClientMcpSenderRegistry();
-    const bridge = setupBridge({ toolCount: 1 });
-    let releaseFirstAdd: ((ok: boolean) => void) | undefined;
-    let addCalls = 0;
-    bridge.addSessionRuntimeMcpServer.mockImplementation(
-      () =>
-        new Promise((resolve, reject) => {
-          addCalls += 1;
-          if (addCalls === 1) {
-            releaseFirstAdd = (ok) =>
-              ok ? resolve({ toolCount: 1 }) : reject(new Error('deadline'));
-          } else {
-            resolve({ toolCount: 1 });
-          }
-        }),
-    );
-    const provider = createClientMcpServerProvider(registry, bridge, 'connA');
+  it.each([
+    ['fails', 'accepted'],
+    ['succeeds', 'accepted'],
+    ['succeeds', 'pending'],
+  ])(
+    'keeps the newer sender when a stale add %s and the replacement is %s',
+    async (outcome, replacement) => {
+      const registry = new ClientMcpSenderRegistry();
+      const bridge = setupBridge({ toolCount: 1 });
+      const firstAdd = parkSessionAdd(bridge);
+      const provider = createClientMcpServerProvider(registry, bridge, 'connA');
 
-    // Register #1 parks inside the (slow) child-side add; the user reconnects
-    // and register #2 re-installs the route on the same connection.
-    const first = provider.registerClientMcpServer(
-      'local-files',
-      vi.fn(async () => msg(1)),
-      { sessionId: SESSION },
-    );
-    const secondSender = vi.fn(async () => msg(2));
-    await provider.registerClientMcpServer('local-files', secondSender, {
-      sessionId: SESSION,
-    });
+      // Register #1 parks inside the (slow) child-side add; the user reconnects
+      // and register #2 re-installs the route on the same connection.
+      const first = provider.registerClientMcpServer(
+        'local-files',
+        vi.fn(async () => msg(1)),
+        { sessionId: SESSION },
+      );
+      const secondSender = vi.fn(async () => msg(2));
+      const secondAdd =
+        replacement === 'pending' ? parkSessionAdd(bridge) : undefined;
+      const registered = vi.fn();
+      const second = provider
+        .registerClientMcpServer('local-files', secondSender, {
+          sessionId: SESSION,
+        })
+        .then(registered);
+      if (!secondAdd) await second;
 
-    // The stale add finally rejects; its rollback must not tear down the
-    // live second registration.
-    releaseFirstAdd!(false);
-    await expect(first).rejects.toThrow(/deadline/);
+      if (outcome === 'fails') {
+        firstAdd.reject(new Error('deadline'));
+        await expect(first).rejects.toThrow(/deadline/);
+      } else {
+        firstAdd.resolve({ toolCount: 1 });
+        await expect(first).rejects.toThrow(/superseded/);
+      }
+      if (secondAdd) {
+        expect(registered).not.toHaveBeenCalled();
+        secondAdd.resolve({ toolCount: 1 });
+        await second;
+      }
 
-    expect(registry.lookup('local-files')).toBeTypeOf('function');
-    expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
-  });
+      const sender = registry.lookup('local-files');
+      expect(sender).toBeTypeOf('function');
+      await sender!(msg(7), { sessionId: SESSION });
+      expect(secondSender).toHaveBeenCalledWith('local-files', msg(7));
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    },
+  );
 
   it('removes the session server on scoped unregister', async () => {
     const registry = new ClientMcpSenderRegistry();
