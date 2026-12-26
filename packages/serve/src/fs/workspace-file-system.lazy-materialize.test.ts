@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { isLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
+import {
+  isLazyWorktree,
+  materializeLazyWorktree,
+} from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
   createWorkspaceFileSystemFactory,
   type WorkspaceFileSystemFactory,
@@ -70,6 +73,51 @@ async function createLazyHarness(): Promise<{
     worktreeRel: path.relative(workspace, worktree),
     factory,
   };
+}
+
+async function initRepo(cwd: string, readme: string): Promise<void> {
+  git(cwd, 'init', '-q', '-b', 'main');
+  git(cwd, 'config', 'core.hooksPath', path.join(cwd, '.git/hooks'));
+  git(cwd, 'config', 'user.name', 'Test');
+  git(cwd, 'config', 'user.email', 'test@example.invalid');
+  await fsp.writeFile(path.join(cwd, 'README.md'), readme);
+  git(cwd, 'add', '.');
+  git(cwd, 'commit', '-qm', 'initial');
+}
+
+async function createNestedLazyHarness(): Promise<{
+  scratch: string;
+  workspace: string;
+  worktree: string;
+  factory: WorkspaceFileSystemFactory;
+}> {
+  const scratch = await fsp.mkdtemp(
+    path.join(tmpdir(), 'qwen-wfs-lazy-nested-'),
+  );
+  const workspace = canonicalizeWorkspace(path.join(scratch, 'ws'));
+  await fsp.mkdir(workspace);
+  git(workspace, 'init', '-q', '-b', 'main');
+  const nested = path.join(workspace, 'inner');
+  await fsp.mkdir(nested);
+  await initRepo(nested, 'nested readme');
+  const base = git(nested, 'rev-parse', 'HEAD');
+  const result = await new GitWorktreeService(nested).createUserWorktree(
+    'lazy',
+    base,
+    { detached: true, lazy: true },
+  );
+  expect(result.success).toBe(true);
+  const worktree = result.worktree!.path;
+  expect(await isLazyWorktree(worktree)).toBe(true);
+  await expect(
+    fsp.access(path.join(workspace, '.qwen', 'worktrees')),
+  ).rejects.toMatchObject({ code: 'ENOENT' });
+  const factory = createWorkspaceFileSystemFactory({
+    boundWorkspaces: [workspace],
+    trusted: true,
+    emit: () => {},
+  });
+  return { scratch, workspace, worktree, factory };
 }
 
 describe.runIf(process.platform === 'linux')(
@@ -320,6 +368,89 @@ describe.runIf(process.platform === 'linux')(
         fs.resolve(`${h.worktreeRel}/AGENTS.md/child`, 'write'),
       ).rejects.toThrow();
       expect(await isLazyWorktree(h.worktree)).toBe(true);
+    });
+
+    it('materializes a lazy worktree of a nested repository on read', async () => {
+      const h = await createNestedLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      const rel = path.relative(
+        h.workspace,
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await fs.resolve(rel, 'read')).toBe(
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('nested readme');
+    });
+
+    it('materializes a lazy worktree of a nested repository before a write resolves', async () => {
+      const h = await createNestedLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      const rel = path.relative(
+        h.workspace,
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await fs.resolve(rel, 'write')).toBe(
+        path.join(h.worktree, 'README.md'),
+      );
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      await expect(
+        materializeLazyWorktree(h.worktree),
+      ).resolves.toBeUndefined();
+    });
+
+    it('materializes a nested lazy worktree and its lazy parent workspace', async () => {
+      const h = await createLazyHarness();
+      scratch = h.scratch;
+      const nested = path.join(h.worktree, 'inner');
+      await fsp.mkdir(nested);
+      await initRepo(nested, 'child readme');
+      const base = git(nested, 'rev-parse', 'HEAD');
+      const result = await new GitWorktreeService(nested).createUserWorktree(
+        'child',
+        base,
+        { detached: true, lazy: true },
+      );
+      expect(result.success).toBe(true);
+      const childWorktree = result.worktree!.path;
+      expect(await isLazyWorktree(h.worktree)).toBe(true);
+      expect(await isLazyWorktree(childWorktree)).toBe(true);
+
+      const scoped = h.factory.forFileScope?.(h.worktree);
+      expect(scoped).toBeDefined();
+      const fs = scoped!.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      const rel = path.relative(
+        h.worktree,
+        path.join(childWorktree, 'README.md'),
+      );
+      expect(await fs.resolve(rel, 'read')).toBe(
+        path.join(childWorktree, 'README.md'),
+      );
+      expect(await isLazyWorktree(childWorktree)).toBe(false);
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
+      expect(
+        await fsp.readFile(path.join(childWorktree, 'README.md'), 'utf8'),
+      ).toBe('child readme');
+      expect(
+        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+      ).toBe('readme');
     });
   },
 );

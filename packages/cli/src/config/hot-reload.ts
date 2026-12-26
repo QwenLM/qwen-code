@@ -225,7 +225,10 @@ export function registerMcpHotReload(
     try {
       // Materialize before changing admission lists so a lazy-worktree
       // materialization failure leaves those lists untouched.
-      await config.prepareMcpServersReload?.(next, nextGating.allowed);
+      await config.prepareMcpServersReload?.(next, nextGating.allowed, {
+        excluded: nextGating.excluded,
+        pending: nextGating.pending,
+      });
       // Push the admission lists BEFORE reconcile — the discovery pass inside
       // reinitializeMcpServers reads them to skip excluded / non-allowed /
       // pending servers.

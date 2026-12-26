@@ -356,9 +356,10 @@ import type {
 } from './mcp-server-config.js';
 import { matchesAnyServerPattern } from './mcp-server-config.js';
 import {
+  filterMcpServersForDiscovery,
   getMcpServerUnavailableReason,
   isFirstPartyRuntimeMcpServer,
-  isMcpServerExcludedByConfig,
+  isMcpServerDisabledForDiscovery,
   syncFirstPartyRuntimeMcpServer,
 } from './config-first-party-mcp.js';
 import {
@@ -4494,7 +4495,13 @@ export class Config {
     if (!options?.skipMcpDiscovery) {
       await materializeLazyWorktreeForMcpIfNeeded(
         this.getWorkingDir(),
-        this.getMcpServers(),
+        filterMcpServersForDiscovery(
+          this,
+          this.getMcpServers(),
+          this.mcpServers,
+          this.excludedMcpServers,
+          this.pendingMcpServers,
+        ),
         this.bundledGeneratedUiActive,
         Boolean(this.getMcpServerCommand()),
       );
@@ -9456,25 +9463,7 @@ export class Config {
   }
 
   isMcpServerDisabled(serverName: string): boolean {
-    if (isMcpServerExcludedByConfig(this, serverName)) return true;
-    // Extension-bundled servers can be disabled individually via extension
-    // preferences. Only the extension that actually contributed the server is
-    // consulted, so a same-named server from another source (e.g. a shadowing
-    // user config) is never affected. The owner lookup mirrors the
-    // getMcpServers() merge (user/project config wins, then first active
-    // extension) without rebuilding the merged map — this predicate runs per
-    // server in discovery loops and on every resource read.
-    if (this.mcpServers?.[serverName]) return false;
-    for (const extension of this.getActiveExtensions()) {
-      if (extension.config.mcpServers?.[serverName]) {
-        return (
-          this.extensionManager
-            ?.getDisabledMcpServers(extension.config.name)
-            .includes(serverName) ?? false
-        );
-      }
-    }
-    return false;
+    return isMcpServerDisabledForDiscovery(this, serverName);
   }
 
   /**
@@ -9692,11 +9681,18 @@ export class Config {
   async prepareMcpServersReload(
     servers: Record<string, MCPServerConfig> | undefined,
     allowedMcpServers: string[] | undefined,
+    gating?: { excluded?: string[]; pending?: string[] },
   ): Promise<void> {
     if (!this.initialized) return;
     await materializeLazyWorktreeForMcpIfNeeded(
       this.getWorkingDir(),
-      this.getMcpServersWithSettings(servers, allowedMcpServers),
+      filterMcpServersForDiscovery(
+        this,
+        this.getMcpServersWithSettings(servers, allowedMcpServers),
+        servers,
+        gating?.excluded ?? this.excludedMcpServers,
+        gating?.pending ?? this.pendingMcpServers,
+      ),
       this.bundledGeneratedUiActive,
       Boolean(this.getMcpServerCommand()),
     );

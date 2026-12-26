@@ -33,6 +33,7 @@ describe('MCP checkout classification', () => {
         excludeTools: ['b'],
         timeout: 1000,
         discoveryTimeoutMs: 5000,
+        oauth: { clientId: 'id' },
         trust: true,
         description: 'remote',
         scope: 'system',

@@ -122,6 +122,61 @@ describe('Config lazy MCP reload preparation', () => {
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
   });
 
+  it('does not materialize for excluded or pending-approval local servers', async () => {
+    const excludedConfig = new Config({
+      cwd: worktree,
+      targetDir: worktree,
+      debugMode: false,
+      model: 'test-model',
+      usageStatisticsEnabled: false,
+      bareMode: false,
+      mcpServers: { local: { command: 'node' } },
+      excludedMcpServers: ['local'],
+    });
+    (excludedConfig as unknown as { initialized: boolean }).initialized = true;
+    await excludedConfig.prepareMcpServersReload(
+      { local: { command: 'node' } } as Record<string, MCPServerConfig>,
+      undefined,
+    );
+    expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+
+    await excludedConfig.prepareMcpServersReload(
+      { local: { command: 'node' } } as Record<string, MCPServerConfig>,
+      undefined,
+      { excluded: [], pending: [] },
+    );
+    expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+    materializeLazyWorktreeMock.mockClear();
+
+    const pendingConfig = new Config({
+      cwd: worktree,
+      targetDir: worktree,
+      debugMode: false,
+      model: 'test-model',
+      usageStatisticsEnabled: false,
+      bareMode: false,
+      mcpServers: { local: { command: 'node', scope: 'project' } },
+      pendingMcpServers: ['local'],
+    });
+    (pendingConfig as unknown as { initialized: boolean }).initialized = true;
+    await pendingConfig.prepareMcpServersReload(
+      {
+        local: { command: 'node', scope: 'project' },
+      } as Record<string, MCPServerConfig>,
+      undefined,
+    );
+    expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+
+    await pendingConfig.prepareMcpServersReload(
+      {
+        local: { command: 'node', scope: 'project' },
+      } as Record<string, MCPServerConfig>,
+      undefined,
+      { excluded: [], pending: [] },
+    );
+    expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+  });
+
   it('leaves the settings layer untouched when reinitialize materialization fails', async () => {
     const before = config.getSettingsMcpServers();
     materializeLazyWorktreeMock.mockRejectedValueOnce(

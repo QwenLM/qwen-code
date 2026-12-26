@@ -127,6 +127,7 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       setExcludedMcpServers: vi.fn(),
       setAllowedMcpServers: vi.fn(),
       setPendingMcpServers: vi.fn(),
+      prepareMcpServersReload: vi.fn().mockResolvedValue(undefined),
       reinitializeMcpServers: vi.fn().mockResolvedValue(undefined),
       getWorkspaceContext: vi.fn().mockReturnValue({}),
       getDebugMode: vi.fn().mockReturnValue(false),
@@ -503,6 +504,24 @@ describe('QwenAgent extMethod runtime MCP add/remove (T2.8)', () => {
       'bootstrap',
     ]);
     expect(mockConfig.setPendingMcpServers).toHaveBeenCalledWith(['persisted']);
+    expect(mockConfig.prepareMcpServersReload).toHaveBeenCalledWith(
+      { persisted: persistedServer, bootstrap: bootstrapServer },
+      ['persisted', 'bootstrap'],
+      { excluded: ['disabled'], pending: ['persisted'] },
+    );
+    expect(
+      (
+        mockConfig.prepareMcpServersReload as unknown as {
+          mock: { invocationCallOrder: number[] };
+        }
+      ).mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      (
+        mockConfig.setExcludedMcpServers as unknown as {
+          mock: { invocationCallOrder: number[] };
+        }
+      ).mock.invocationCallOrder[0],
+    );
     expect(discoveryConfig.setAllowedMcpServers).toHaveBeenCalledWith([
       'persisted',
       'bootstrap',

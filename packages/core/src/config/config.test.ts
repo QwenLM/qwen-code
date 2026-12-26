@@ -4843,6 +4843,7 @@ describe('Server Config (config.ts)', () => {
       Object.assign(config, {
         initialized: true,
         debugLogger: { debug: vi.fn() },
+        firstPartyMcp: new Map(),
         getWorkingDir: () => worktree,
         getMcpServersWithSettings: () => ({ local: srvA }),
         getMergedMcpServers: () => ({}),

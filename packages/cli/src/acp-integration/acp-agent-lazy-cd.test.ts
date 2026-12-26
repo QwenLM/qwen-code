@@ -22,7 +22,9 @@ import { statSessionCdTarget } from './acp-agent-lazy-cd.js';
 
 describe('lazy cd symlink aliases', () => {
   it('materializes a deferred directory reached through a symlink alias', async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-lazy-cd-'));
+    const root = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-lazy-cd-')),
+    );
     try {
       const workspace = path.join(root, 'repo');
       const lazyRoot = path.join(workspace, '.qwen', 'worktrees', 'lazy');
