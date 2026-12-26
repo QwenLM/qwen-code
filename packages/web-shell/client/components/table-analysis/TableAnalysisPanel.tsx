@@ -22,6 +22,8 @@ import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import type { ChartSample } from './chart-data';
+import { AnalysisReport } from './AnalysisReport';
+import type { TableSelection } from '../table-selection/selection';
 import { ColumnProfile } from './ColumnProfile';
 import { chartMessages } from './messages';
 import { handleShadowDialogTab } from './shadow-dialog-tab';
@@ -31,6 +33,9 @@ export function TableAnalysisPanel({
   preview,
   closeRef,
   sample,
+  source,
+  canReport,
+  snapshot,
   valid,
   onInvalidate,
   onClose,
@@ -42,6 +47,9 @@ export function TableAnalysisPanel({
   preview: boolean;
   closeRef: Ref<HTMLButtonElement>;
   sample: ChartSample;
+  source: TableSelection['source'];
+  canReport: () => boolean;
+  snapshot?: () => string;
   valid: boolean;
   onInvalidate: () => void;
   onClose: () => void;
@@ -158,6 +166,15 @@ export function TableAnalysisPanel({
         )}
         <ColumnProfile sample={sample} defaultOpen={!!scope} />
         {children}
+        {canReport() && (
+          <AnalysisReport
+            sample={sample}
+            source={source}
+            snapshot={snapshot}
+            canReport={canReport}
+            onInvalidate={onInvalidate}
+          />
+        )}
       </div>
     </section>
   );

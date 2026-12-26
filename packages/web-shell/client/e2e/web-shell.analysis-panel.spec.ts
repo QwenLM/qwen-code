@@ -216,8 +216,13 @@ test('@smoke loops through source details in a narrow Shadow DOM drawer', async 
   await expect(panel.locator('summary')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(panel.locator('details')).toHaveAttribute('open', '');
+  const report = panel.getByRole('button', { name: 'Analysis report' });
+  await page.keyboard.press('Tab');
+  await expect(report).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(panel.locator('[data-web-shell-analysis-close]')).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(report).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(panel.locator('summary')).toBeFocused();
   await page.keyboard.press('Escape');
@@ -409,6 +414,219 @@ for (const mobile of [false, true]) {
       if (mobile)
         await page.getByRole('menuitem', { name: 'Chart', exact: true }).tap();
     };
+    for (const mode of ['Line', 'Horizontal', 'Scatter', 'Histogram']) {
+      test(`downloaded ${mode} matches the chart-only report`, async ({
+        page,
+        baseURL,
+      }, info) => {
+        const text =
+          'data-result/v1 ' +
+          JSON.stringify({
+            columns: ['Team', 'Value', 'Other', 'PRIVATE_COLUMN'].map(
+              (name) => ({ name, type: 'mixed' }),
+            ),
+            rows: [
+              [null, -2, 3, 'PRIVATE_CELL'],
+              ['NULL', -1, 4, 'private'],
+              [false, 0, null, 'private'],
+              ['East', 2, 6, 'private'],
+            ],
+            source: '/private/path',
+            displaySql: 'SELECT PRIVATE_SQL',
+            resultId: 'PRIVATE_ID',
+            truncated: true,
+            totalRows: 150,
+          });
+        const scenario = createWebShellDaemonScenario({
+          events: [
+            sessionUpdateEvent(
+              {
+                sessionUpdate: 'tool_call',
+                toolCallId: 'plot',
+                toolName: 'Query',
+                title: 'Query',
+                kind: 'other',
+                status: 'completed',
+                content: [{ type: 'content', content: { type: 'text', text } }],
+              },
+              1,
+            ),
+            turnCompleteEvent('done', { id: 2 }),
+          ],
+        });
+        const daemon = await installMockDaemon(page, scenario, {
+          baseURL: baseURL!,
+        });
+        await page.goto(
+          `/session/${scenario.sessionId}?theme=${mobile ? 'dark' : 'light'}&lang=en`,
+        );
+        await daemon.sse.waitForConnection(scenario.sessionId);
+        await daemon.sendEvent(
+          replayCompleteEvent({
+            sessionId: scenario.sessionId,
+            replayedCount: scenario.events.length,
+          }),
+        );
+        await page.getByRole('button', { name: 'Query', exact: true }).click();
+        await openChart(page);
+        await page.locator('[data-web-shell-analysis-open]').click();
+        const chart = page.locator('[data-web-shell-table-chart]');
+        await chart.getByRole('button', { name: mode, exact: true }).click();
+        if (mode === 'Line')
+          await chart
+            .getByRole('combobox', { name: /Second line/ })
+            .selectOption('2');
+        if (mode !== 'Histogram')
+          await chart
+            .getByRole('combobox', { name: 'Number format' })
+            .selectOption(mode === 'Line' ? 'percent' : 'fixed');
+        else {
+          await chart.locator('svg[role="img"] rect').first().click();
+          await expect(
+            chart.locator(
+              '[data-web-shell-chart-point],[data-web-shell-chart-locate],[data-web-shell-chart-point-add],[data-source-row]',
+            ),
+          ).toHaveCount(0);
+        }
+        const report = page.locator('[data-web-shell-analysis-report]');
+        await report.getByRole('button', { name: 'Analysis report' }).click();
+        await report.getByLabel('Chart snapshot').check();
+        await report.getByRole('button', { name: 'Local preview' }).click();
+        const offline = await page.context().newPage();
+        const external: string[] = [];
+        await offline.route(/^https?:/, (route) => {
+          external.push(route.request().url());
+          return route.abort();
+        });
+        const preview = report
+          .frameLocator('iframe')
+          .frameLocator('iframe')
+          .locator('body > .scroll > svg');
+        const expected = await preview.evaluate((el) => el.outerHTML);
+        for (const ext of ['svg', 'html']) {
+          const save =
+            ext === 'svg'
+              ? chart.getByTitle('Save chart as SVG')
+              : report.getByRole('button', { name: 'Download HTML' });
+          const pending = page.waitForEvent('download');
+          if (mobile) await save.tap();
+          else await save.click();
+          const path = info.outputPath(`${mode}.${ext}`);
+          await (await pending).saveAs(path);
+          await offline.goto(new URL(`file://${path}`).href);
+          const image = offline.locator('svg').first();
+          const content = await offline.content();
+          expect(content).not.toMatch(
+            /PRIVATE|private|SELECT |data-source-row|<table|<script|<iframe|<foreignObject/,
+          );
+          if (ext === 'html')
+            expect(await image.evaluate((el) => el.outerHTML)).toBe(expected);
+          await expect(image).toContainText('Analysis sample: First 4 × 4');
+          await expect(image).toContainText('Result truncated');
+          if (mode === 'Line') {
+            await expect(image.locator('circle')).toHaveCount(7);
+            await expect(
+              image.locator('line[stroke-dasharray="6 4"]'),
+            ).toHaveCount(1);
+            await expect(image).toContainText('300.00%');
+            await expect(image).toContainText('∅ NULL');
+          } else if (mode === 'Horizontal') {
+            await expect(image.locator('line')).toHaveAttribute('x1', '50%');
+            await expect(image.locator('rect').first()).toHaveAttribute(
+              'x',
+              '5%',
+            );
+            await expect(image).toContainText('-2.00');
+          } else if (mode === 'Scatter') {
+            expect(
+              await image
+                .locator('circle')
+                .evaluateAll((nodes) => nodes.map((n) => n.getAttribute('cx'))),
+            ).toEqual(['5%', '35%', '95%']);
+            await expect(image).not.toContainText('East');
+          } else {
+            await expect(image.locator('rect')).toHaveCount(2);
+            await expect(image).toContainText('Count: 2 · [-2, 0)');
+            await expect(image).toContainText('Count: 2 · [0, 2]');
+            await expect(image).not.toContainText('East');
+          }
+        }
+        await offline.close();
+        expect(external).toEqual([]);
+        expect(daemon.promptRequests()).toHaveLength(0);
+        expect(daemon.modelRequests()).toHaveLength(0);
+      });
+    }
+    test('local report previews and exports only chosen material', async ({
+      page,
+      baseURL,
+    }, info) => {
+      const { daemon } = await openFile(page, baseURL!, mobile, 120);
+      await openChart(page);
+      await page.locator('[data-web-shell-analysis-open]').click();
+      const report = page.locator('[data-web-shell-analysis-report]');
+      const toggle = report.getByRole('button', { name: 'Analysis report' });
+      await expect(toggle).toBeVisible();
+      const requests: string[] = [];
+      page.on('request', (r) => {
+        if (
+          /\/(file|stat|artifacts|prompt|models?|generate|share)(\/|$)/.test(
+            new URL(r.url()).pathname,
+          )
+        )
+          requests.push(r.url());
+      });
+      if (mobile) await toggle.tap();
+      else await toggle.press('Enter');
+      const preview = report.getByRole('button', { name: 'Local preview' });
+      await expect(preview).toBeDisabled();
+      await report.getByLabel('Chart snapshot').check();
+      await report.getByLabel('Table sample').check();
+      const note =
+        '<script>alert(1)</script><img src="https://invalid.example">';
+      await report.getByLabel('Conclusion').fill(note);
+      if (mobile) await preview.tap();
+      else await preview.click();
+      const doc = report.frameLocator('iframe').frameLocator('iframe');
+      await expect(doc.locator('tbody tr')).toHaveCount(100);
+      await expect(doc.locator('body')).toContainText(note);
+      await expect(doc.locator('svg rect')).toHaveCount(100);
+      const save = report.getByRole('button', { name: 'Download HTML' });
+      await save.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath('report.png') });
+      const pending = page.waitForEvent('download');
+      if (mobile) await save.tap();
+      else await save.click();
+      const download = await pending;
+      const offline = await page.context().newPage();
+      const external: string[] = [];
+      await offline.route(/^https?:/, (route) => {
+        external.push(route.request().url());
+        return route.abort();
+      });
+      const path = info.outputPath('report.html');
+      await download.saveAs(path);
+      await offline.goto(new URL(`file://${path}`).href);
+      await expect(offline.locator('body')).toContainText('Omitted: 22 rows');
+      await expect(offline.locator('body')).not.toContainText('North');
+      expect(await offline.content()).not.toMatch(
+        /reports\/metrics|metrics\.(csv|tsv)/,
+      );
+      await expect(
+        offline.locator('tbody tr').last().locator('td').nth(1),
+      ).toHaveText('24');
+      await expect(offline.locator('body')).toContainText(note);
+      await expect(
+        offline.locator('script,img,iframe,[data-source-row]'),
+      ).toHaveCount(0);
+      await expect(offline.locator('tbody tr')).toHaveCount(100);
+      await offline.close();
+      expect(external).toEqual([]);
+      expect(requests).toEqual([]);
+      expect(daemon.modelRequests()).toHaveLength(0);
+      await report.getByLabel('Table sample').uncheck();
+      await expect(save).toHaveCount(0);
+    });
     test('W9 locates a virtual record and appends a bounded question', async ({
       page,
       baseURL,
@@ -629,7 +847,10 @@ for (const mobile of [false, true]) {
           await dialog
             .getByRole('button', { name: 'Line', exact: true })
             .click();
-          if (file) await dialog.locator('select').last().selectOption('2');
+          if (file)
+            await dialog
+              .getByRole('combobox', { name: 'Measure', exact: true })
+              .selectOption('2');
           else await dialog.locator('select').first().selectOption('1');
           await dialog.locator('[data-web-shell-chart-point="0"]').click();
           await dialog.locator('[data-web-shell-analysis-open]').click();
@@ -657,7 +878,9 @@ for (const mobile of [false, true]) {
           await expect(panel.locator('select').first()).toHaveValue(
             file ? '0' : '1',
           );
-          await expect(panel.locator('select').last()).toHaveValue('2');
+          await expect(
+            panel.getByRole('combobox', { name: 'Measure', exact: true }),
+          ).toHaveValue('2');
           const point = panel.locator(
             '[data-web-shell-chart-point-details] [role="status"]',
           );
@@ -690,7 +913,14 @@ for (const mobile of [false, true]) {
             await expect(close).toBeFocused();
           } else {
             await page.keyboard.press('Shift+Tab');
+            const report = panel.getByRole('button', {
+              name: 'Analysis report',
+            });
+            await expect(report).toBeFocused();
+            await page.keyboard.press('Shift+Tab');
             await expect(panel.locator('summary')).toBeFocused();
+            await page.keyboard.press('Tab');
+            await expect(report).toBeFocused();
             await page.keyboard.press('Tab');
             await expect(close).toBeFocused();
           }
@@ -749,7 +979,9 @@ for (const mobile of [false, true]) {
         await expect(chart.locator('select').first()).toHaveValue(
           file ? '0' : '1',
         );
-        await expect(chart.locator('select').last()).toHaveValue('2');
+        await expect(
+          chart.getByRole('combobox', { name: 'Measure', exact: true }),
+        ).toHaveValue('2');
         await expect(chart.locator('svg[role="img"]')).toHaveAttribute(
           'aria-label',
           /^Line:/,
