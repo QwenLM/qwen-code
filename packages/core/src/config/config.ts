@@ -2367,6 +2367,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getEffectiveInputModalities'
     | 'isOmniEnabled'
     | 'getFileReadCache'
+    | 'getConditionalRulesRegistry'
     | 'getFileHistoryService'
     | 'getToolRegistry'
     | 'getPermissionManager'

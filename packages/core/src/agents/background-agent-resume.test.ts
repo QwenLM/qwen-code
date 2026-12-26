@@ -5,6 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -1167,6 +1168,33 @@ describe('BackgroundAgentResumeService', () => {
       prompt: 'Legacy background task',
     });
     expect(subagentManager.loadSubagent).toHaveBeenCalledWith('researcher');
+  });
+
+  it('restores only intact scheduler reminders on the resumed branch', async () => {
+    const id = 'reader';
+    const { outputFile } = seedPaused('session', id, 'read');
+    const envelope = '<system-reminder>\nrule\n</system-reminder>';
+    const digest = hash('sha256', envelope);
+    const tool = (id: string, parent: string, output: string, key?: string) =>
+      rec(id, parent, 'session', T0, 'tool_result', {
+        message: content('user', fnResponse('read_file', { output }, id)),
+        toolCallResult: { callId: id, ruleReminderDigest: key },
+      });
+    writeJsonl(
+      outputFile,
+      userRec('session', 'read'),
+      tool('other-branch', 'u1', envelope, digest),
+      tool('file-content', 'u1', envelope),
+      tool('truncated', 'file-content', envelope.slice(0, -1), digest),
+      tool('kept', 'truncated', 'file\n\n' + envelope + '\n\nhook', digest),
+    );
+    const { service, subagentManager } = createService({
+      subagent: stubSubagent(),
+    });
+    await service.resumeBackgroundAgent(id, 'continue');
+    expect(
+      subagentManager.createAgentHeadless.mock.calls[0][2].ruleReminders,
+    ).toEqual([envelope]);
   });
 
   it('stamps the resumed prompt-avoidance policy where nested launches inherit it', async () => {
