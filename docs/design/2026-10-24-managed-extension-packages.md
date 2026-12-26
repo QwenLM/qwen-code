@@ -19,7 +19,8 @@ uses the installer's platform. Copying it would move the wrong bytes or secrets.
 The first profile supports static Skills and assets, commands, declarative agents,
 context, MCP, Hooks and versioned settings. It rejects dynamic Skill permissions,
 Hooks, model overrides and path activation, agent-private MCP/Hooks, executors,
-LSP, channels and workflows before lossy conversion. It does not build dependencies.
+LSP and channels before lossy conversion. Workflows are accepted but do not run
+([extension workflows](2026-12-25-managed-extension-workflows.md)). It does not build dependencies.
 The execution targets are local Linux, SSH Linux and opt-in native macOS developer
 process-group supervision. This is not full ordinary-CLI semantic compatibility.
 
