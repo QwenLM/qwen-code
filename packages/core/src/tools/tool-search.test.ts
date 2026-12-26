@@ -567,6 +567,7 @@ describe('tokenize', () => {
     ['查询天气', ['查询天气', '查询', '询天', '天气']],
     ['天气', ['天气']],
     ['天气，北京', ['天气，北京', '天气', '北京']],
+    ['天气--北京', ['天气--北京', '天气', '北京']],
     ['サーバーの', ['サーバーの', 'サー', 'ーバ', 'バー', 'ーの']],
     ['날씨를', ['날씨를', '날씨', '씨를']],
     ['𠮷野家', ['𠮷野家', '𠮷野', '野家']],
@@ -582,8 +583,9 @@ describe('tokenize', () => {
   });
 
   it('adds 64 parts from the head and the tail of a long query', () => {
-    const terms = tokenize('天气'.repeat(400) + 'GitHub');
+    const terms = tokenize('北京' + '天气'.repeat(400) + 'GitHub');
     expect(terms).toHaveLength(1 + 64);
+    expect(terms).toContain('北京');
     expect(terms).toContain('github');
   });
 });

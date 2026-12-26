@@ -657,7 +657,7 @@ function splitCjk(term: string): string[] {
       const chars = Array.from(part);
       return chars.slice(1).map((char, i) => chars[i] + char);
     })
-    .filter((part) => part !== text);
+    .filter((part) => part !== text && /[\p{L}\p{N}]/u.test(part));
 }
 
 function normalizeSearchTerm(raw: string): string | null {
