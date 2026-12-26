@@ -460,6 +460,12 @@ export function validateManagedWorkspaces(
 ): string[] {
   const canonical = entries.map((entry) => {
     const cwd = validateAndCanonicalizeWorkspaceInput(entry);
+    // A trailing separator can hide whitespace until the child trims the canonical path.
+    if (managedOnly && cwd !== cwd.trim()) {
+      throw new Error(
+        '--workspace must not have leading or trailing whitespace.',
+      );
+    }
     // Java rejects a final symlink, which realpath would otherwise hide.
     if (
       managedOnly &&
