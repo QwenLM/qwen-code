@@ -19,6 +19,7 @@ import {
 } from './managed-agent-provider';
 import { resolveBrowserArtifactSave } from './managed-artifact-download';
 import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
+import { MAX_SAFE_TIMESTAMP_MS } from './managed-usage-timeline';
 import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
@@ -27,10 +28,12 @@ import type {
   ManagedAgentCommandOptions,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
+  ManagedAgentRequestOptions,
   ManagedAgentRuntimeState,
   ManagedAgentSessionPhase,
   ManagedAgentSessionSummary,
   ManagedDiagnosticTurnTimingsQuery,
+  ManagedSessionModelTelemetry,
   ManagedTaskCancelOperation,
   ManagedApprovalMode,
   ManagedModelContext,
@@ -48,6 +51,11 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
+  /**
+   * Enable local OTel per-request telemetry reads (`/managed/local/telemetry/sessions/:sessionId`).
+   * Advertised via `/managed/boot` (`localTelemetryAvailable: true`) only in local `--managed` mode.
+   */
+  enableLocalTelemetry?: boolean;
   modelPresets?: readonly ManagedModelPreset[];
   /** Acquire a streaming save target during the user gesture, then call openStream. */
   saveArtifact?: ManagedArtifactSave;
@@ -119,6 +127,189 @@ async function settleActionResponse(
   throw new Error(
     `Managed Agent approval answer not confirmed yet (operation ${current.operationId} is ${current.status})`,
   );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isOptionalFiniteNumber(value: unknown): boolean {
+  return value === undefined || isFiniteNumber(value);
+}
+
+// Reject finite numbers outside ECMAScript TimeClip so date formatters never throw.
+function isValidEpochMs(value: unknown): boolean {
+  return isFiniteNumber(value) && value >= 0 && value <= MAX_SAFE_TIMESTAMP_MS;
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
+function isValidAttempt(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    value['v'] === 1 &&
+    typeof value['executionId'] === 'string' &&
+    typeof value['sessionId'] === 'string' &&
+    typeof value['model'] === 'string' &&
+    isOptionalString(value['promptId']) &&
+    isOptionalString(value['subagentName']) &&
+    isOptionalString(value['modelKey']) &&
+    isOptionalString(value['errorType']) &&
+    isOptionalString(value['failureReason']) &&
+    (value['timingExcluded'] === undefined ||
+      typeof value['timingExcluded'] === 'boolean') &&
+    isValidEpochMs(value['startedAt']) &&
+    isValidEpochMs(value['at']) &&
+    isFiniteNumber(value['durationMs']) &&
+    value['durationMs'] >= 0 &&
+    (value['source'] === 'main' ||
+      value['source'] === 'compression' ||
+      value['source'] === 'hook' ||
+      value['source'] === 'subagent' ||
+      value['source'] === 'other') &&
+    (value['outcome'] === 'success' ||
+      value['outcome'] === 'error' ||
+      value['outcome'] === 'cancelled' ||
+      value['outcome'] === 'interrupted') &&
+    isOptionalFiniteNumber(value['ttftMs']) &&
+    isOptionalFiniteNumber(value['generationMs']) &&
+    isOptionalFiniteNumber(value['firstVisibleOffsetMs']) &&
+    isOptionalFiniteNumber(value['attempt']) &&
+    isOptionalFiniteNumber(value['inputTokens']) &&
+    isOptionalFiniteNumber(value['outputTokens']) &&
+    isOptionalFiniteNumber(value['candidatesTokens']) &&
+    isOptionalFiniteNumber(value['cachedTokens']) &&
+    isOptionalFiniteNumber(value['thoughtsTokens']) &&
+    isOptionalFiniteNumber(value['errorStatusCode'])
+  );
+}
+
+function isValidTimingSample(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    isValidEpochMs(value['at']) &&
+    isFiniteNumber(value['ttftMs']) &&
+    isFiniteNumber(value['generationMs']) &&
+    isFiniteNumber(value['outputTokens']) &&
+    (value['source'] === undefined || typeof value['source'] === 'string')
+  );
+}
+
+function isValidTimingSamplesByModel(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    Object.values(value).every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.every((sample) => isValidTimingSample(sample)),
+    )
+  );
+}
+
+function isValidFailureRecentItem(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    isValidEpochMs(value['at']) &&
+    typeof value['kind'] === 'string' &&
+    (value['executionId'] === undefined ||
+      typeof value['executionId'] === 'string') &&
+    (value['source'] === undefined || typeof value['source'] === 'string')
+  );
+}
+
+function isValidFailuresByModel(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    Object.values(value).every(
+      (entry) =>
+        isPlainRecord(entry) &&
+        isPlainRecord(entry['byKind']) &&
+        Object.values(entry['byKind']).every(
+          (count) => isFiniteNumber(count) && count >= 0,
+        ) &&
+        Array.isArray(entry['recent']) &&
+        entry['recent'].every((item) => isValidFailureRecentItem(item)),
+    )
+  );
+}
+
+const USAGE_HISTORY_MINUTE_NUMERIC_FIELDS = [
+  'startMs',
+  'requests',
+  'errors',
+  'durationMs',
+  'cacheInput',
+  'cached',
+  'retry',
+  'compression',
+  'modelChange',
+] as const;
+
+function isValidUsageHistoryMinute(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    isValidEpochMs(value['startMs']) &&
+    USAGE_HISTORY_MINUTE_NUMERIC_FIELDS.filter(
+      (field) => field !== 'startMs',
+    ).every((field) => isFiniteNumber(value[field])) &&
+    isOptionalFiniteNumber(value['contextTokens'])
+  );
+}
+
+function isValidUsageHistoryTurn(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    typeof value['turnId'] === 'string' &&
+    isValidEpochMs(value['startMs']) &&
+    isFiniteNumber(value['requests']) &&
+    isFiniteNumber(value['errors']) &&
+    isFiniteNumber(value['slowestMs']) &&
+    isOptionalFiniteNumber(value['tools']) &&
+    (value['daemonPromptId'] === undefined ||
+      typeof value['daemonPromptId'] === 'string')
+  );
+}
+
+function isValidUsageHistory(value: unknown): boolean {
+  return (
+    isPlainRecord(value) &&
+    typeof value['truncated'] === 'boolean' &&
+    Array.isArray(value['minutes']) &&
+    value['minutes'].every((minute) => isValidUsageHistoryMinute(minute)) &&
+    Array.isArray(value['turns']) &&
+    value['turns'].every((turn) => isValidUsageHistoryTurn(turn))
+  );
+}
+
+function parseManagedSessionModelTelemetry(
+  raw: unknown,
+  expectedSessionId: string,
+): ManagedSessionModelTelemetry | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const body = raw;
+  if (
+    body['schemaVersion'] !== 1 ||
+    body['sessionId'] !== expectedSessionId ||
+    typeof body['recordCount'] !== 'number' ||
+    !Number.isFinite(body['recordCount']) ||
+    body['recordCount'] < 0 ||
+    typeof body['truncated'] !== 'boolean' ||
+    typeof body['timingSamplesTruncated'] !== 'boolean' ||
+    !Array.isArray(body['attempts']) ||
+    !body['attempts'].every((attempt) => isValidAttempt(attempt)) ||
+    !isValidTimingSamplesByModel(body['timingSamplesByModel']) ||
+    !isValidFailuresByModel(body['failuresByModel']) ||
+    !isValidUsageHistory(body['usageHistory'])
+  ) {
+    return undefined;
+  }
+  return raw as unknown as ManagedSessionModelTelemetry;
 }
 
 export function createJavaManagedAgentProvider(
@@ -647,6 +838,40 @@ export function createJavaManagedAgentProvider(
           sessionId,
         );
       },
+      ...(options.enableLocalTelemetry
+        ? {
+            async getModelTelemetry(
+              sessionId: string,
+              request: ManagedAgentRequestOptions,
+            ): Promise<ManagedSessionModelTelemetry | undefined> {
+              const baseUrl = options.baseUrl.replace(/\/+$/, '');
+              const url = `${baseUrl}/managed/local/telemetry/sessions/${encodeURIComponent(sessionId)}`;
+              const requester =
+                options.fetch ?? globalThis.fetch.bind(globalThis);
+              const headers = new Headers(
+                options.getHeaders ? await options.getHeaders() : undefined,
+              );
+              headers.set('Accept', 'application/json');
+              try {
+                const response = await requester(url, {
+                  method: 'GET',
+                  headers,
+                  ...(options.credentials
+                    ? { credentials: options.credentials }
+                    : {}),
+                  signal: request.signal,
+                });
+                if (!response.ok) return undefined;
+                return parseManagedSessionModelTelemetry(
+                  await response.json(),
+                  sessionId,
+                );
+              } catch {
+                return undefined;
+              }
+            },
+          }
+        : {}),
     },
     tasks: {
       list: (sessionId, request) =>

@@ -226,6 +226,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     productScope,
     enableWorkspaceBinding,
     enableTurnTimings,
+    enableLocalTelemetry,
     modelPresets,
     saveArtifact,
     navigationTarget,
@@ -284,6 +285,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
       productScope,
       enableWorkspaceBinding,
       enableTurnTimings,
+      enableLocalTelemetry,
       modelPresets,
       saveArtifact: !hasSaveArtifact
         ? undefined
@@ -299,6 +301,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     productScope,
     enableWorkspaceBinding,
     enableTurnTimings,
+    enableLocalTelemetry,
     modelPresets,
     hasFetch,
     hasGetHeaders,
