@@ -479,13 +479,25 @@ function sessionTitle(
   }
 }
 
-function cleanedSessionTitle(
+function cleanedSessionTitleInfo(
   bridge: AcpSessionBridge,
   sessionId: string,
-): string | undefined {
-  const raw = sessionTitle(bridge, sessionId);
-  if (!raw) return undefined;
-  return subSessionName(raw) || undefined;
+): { title: string; titleSource?: 'manual' | 'auto' } | undefined {
+  try {
+    const summary = bridge.getSessionSummary(sessionId);
+    const title = summary.displayName
+      ? subSessionName(summary.displayName)
+      : '';
+    if (!title) return undefined;
+    return {
+      title,
+      ...(summary.titleSource !== undefined
+        ? { titleSource: summary.titleSource }
+        : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 function promptSource(
@@ -3000,7 +3012,7 @@ export function createSubSessionLauncher(
         let settledStatus: Exclude<OutgoingSubSessionStatus, 'running'> =
           'cancelled';
         const existingTitle = reusing
-          ? cleanedSessionTitle(bridge, sessionId)
+          ? cleanedSessionTitleInfo(bridge, sessionId)?.title
           : undefined;
         const label = existingTitle ?? subSessionName(info.name ?? info.prompt);
         const promptDerivedLabel = info.name === undefined;
@@ -3009,8 +3021,15 @@ export function createSubSessionLauncher(
         // person what the target said, named by where it came from.
         const notify = reportsBack;
         const resolveCompletionTitles = () => {
-          const liveTitle = cleanedSessionTitle(bridge, sessionId);
-          const displayTitle = liveTitle ?? (byPerson ? undefined : label);
+          const live = cleanedSessionTitleInfo(bridge, sessionId);
+          const liveTitle = live?.title;
+          // A fresh /send target gets a prompt-derived auto title from the
+          // launcher; showing it as the target's name echoes the sender's text.
+          const displayTitle = byPerson
+            ? liveTitle && live?.titleSource !== 'auto'
+              ? liveTitle
+              : undefined
+            : (liveTitle ?? label);
           const completionLabel = byPerson
             ? `${basename(boundWorkspace)} · ${label}`
             : (displayTitle ?? label);
@@ -3252,7 +3271,7 @@ export function createSubSessionLauncher(
           slotFollowsTurn = remote?.link !== undefined;
           const listed = listedReport;
           const existingTitle = reusing
-            ? cleanedSessionTitle(bridge, sessionId)
+            ? cleanedSessionTitleInfo(bridge, sessionId)?.title
             : undefined;
           listed.started({
             id: completionTaskId,

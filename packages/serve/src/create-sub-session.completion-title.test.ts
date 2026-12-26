@@ -360,7 +360,10 @@ describe('sub-session completion notification titles', () => {
       sessionId: 'kid',
       prompt: 'please check',
     });
-    titles['kid'] = 'Renamed worker';
+    fake.bridge.updateSessionMetadata('kid', {
+      displayName: 'Renamed worker',
+      titleSource: 'manual',
+    });
     releaseTurn();
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     expect(fake.notifications[0]!.notification).toMatchObject({
@@ -629,6 +632,29 @@ describe('sub-session completion notification titles', () => {
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     expect(fake.notifications[0]!.notification.displayText).toBe(
       `Sub-session [PR \\_urgent\\_ \\&amp; \\<fix\\> (${launched.sessionId.slice(0, 8)})](qwen-session://${launched.sessionId}) completed.`,
+    );
+    launcher.stop();
+  });
+
+  it('does not show prompt-derived auto titles from fresh /send spawns in the reply link', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('reply'), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const promptText = 'SECRET_TOKEN_9f8e7d6c_do_not_echo_as_target_title';
+    await launcher.launchForPerson({
+      callerSessionId: 'parent-1',
+      prompt: promptText,
+    });
+    await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
+    expect(fake.notifications[0]!.notification.displayText).toMatch(
+      /^Session \[[^\]]+\]\(qwen-session:\/\/[^)]+\) replied \(completed\)\.$/,
+    );
+    expect(fake.notifications[0]!.notification.displayText).not.toContain(
+      'SECRET_TOKEN',
     );
     launcher.stop();
   });

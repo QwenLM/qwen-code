@@ -129,4 +129,12 @@ describe('inline markdown link label escape handling', () => {
       expect(frame).not.toContain('\\_');
     }
   });
+
+  it('parses balanced nested brackets inside markdown link labels (CommonMark parity)', () => {
+    const { lastFrame } = renderWithProviders(
+      <RenderInline text="see [see [1]](https://example.com) end" />,
+    );
+    const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(frame).toContain('see see [1] (https://example.com) end');
+  });
 });

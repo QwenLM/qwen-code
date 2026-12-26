@@ -135,6 +135,12 @@ export function buildSentCompletionNotification(
       : status === 'cancelled'
         ? 'was cancelled'
         : `failed (${boundedStopReason})`;
+  const displayStatusText =
+    status === 'completed'
+      ? 'completed'
+      : status === 'cancelled'
+        ? 'was cancelled'
+        : `failed (${escapeMarkdownLinkText(boundedStopReason)})`;
   const sessionUrl =
     `qwen-session://${sessionId}` +
     (workspaceCwd
@@ -161,8 +167,8 @@ export function buildSentCompletionNotification(
   return {
     displayText:
       personMessage === undefined
-        ? `Sub-session ${sessionLink} ${statusText}.`
-        : `Session ${sessionLink} replied (${statusText}).`,
+        ? `Sub-session ${sessionLink} ${displayStatusText}.`
+        : `Session ${sessionLink} replied (${displayStatusText}).`,
     modelText: formatSentCompletionModelText(modelTextPrefix, safeResult),
     taskId,
     status,

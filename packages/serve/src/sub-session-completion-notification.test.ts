@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { linkedCompletionNotification } from './sub-session-completion-notification.js';
+import {
+  buildSentCompletionNotification,
+  linkedCompletionNotification,
+} from './sub-session-completion-notification.js';
 
 describe('linkedCompletionNotification title handling', () => {
   const binding = { workspaceId: 'ws-b', workspaceGeneration: 'gen-1' };
@@ -70,5 +73,23 @@ describe('linkedCompletionNotification title handling', () => {
     expect(lost.label).toBe('local label');
     expect(lost.status).toBe('failed');
     expect(lost.displayText).toContain('lost contact.');
+  });
+
+  it('escapes markdown syntax in abnormal stopReason for displayText only', () => {
+    const n = buildSentCompletionNotification(
+      'sub-1',
+      'worker',
+      'partial result',
+      'stop [link](https://evil.com) `x`',
+    );
+    expect(n.status).toBe('failed');
+    expect(n.displayText).toBe(
+      [
+        'Sub-session [worker (sub-1)](qwen-session://sub-1) failed (stop \\[link\\](https://evil.com) \\',
+        '\u0060x\\',
+        '\u0060).',
+      ].join(''),
+    );
+    expect(n.modelText).toContain('<status>failed</status>');
   });
 });
