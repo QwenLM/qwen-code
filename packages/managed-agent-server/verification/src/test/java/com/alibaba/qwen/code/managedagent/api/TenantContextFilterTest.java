@@ -49,6 +49,23 @@ class TenantContextFilterTest {
     }
 
     @Test
+    void forwardsTenantContextWithoutAPrincipal() throws Exception {
+        MockHttpServletRequest request = request("tenant-a");
+        MockFilterChain chain = new MockFilterChain();
+        filter.doFilter(request, new MockHttpServletResponse(), chain);
+        assertThat(chain.getRequest()).isSameAs(request);
+        TenantContext context = (TenantContext) request.getAttribute(
+                TenantContextFilter.ATTRIBUTE);
+        assertThat(context.tenantId()).isEqualTo("tenant-a");
+        assertThat(context.actorId()).isNull();
+        assertThatThrownBy(context::requireActorId)
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(401);
+                    assertThat(error.getCode()).isEqualTo("actor_required");
+                });
+    }
+
+    @Test
     void doesNotAcceptAHeaderOrAnUnscopedPrincipalAsActor()
             throws ServletException, IOException {
         MockHttpServletRequest request = request("tenant-a");
@@ -68,7 +85,7 @@ class TenantContextFilterTest {
             throws ServletException, IOException {
         for (AuthenticatedTenantActor actor : new AuthenticatedTenantActor[] {
                 actor("tenant-b", "actor-a"), actor("tenant-a", "bad\nactor"),
-                actor("tenant-a", "𝄞".repeat(19)),
+                actor("tenant-a", null), actor("tenant-a", "𝄞".repeat(19)),
                 actor("tenant-a", "𝄞".repeat(37))
         }) {
             MockHttpServletRequest request = request("tenant-a");
@@ -79,6 +96,7 @@ class TenantContextFilterTest {
             assertThat(response.getStatus()).isEqualTo(403);
             assertThat(response.getContentAsString())
                     .contains("actor_scope_mismatch");
+            assertThat(request.getAttribute(TenantContextFilter.ATTRIBUTE)).isNull();
             assertThat(chain.getRequest()).isNull();
         }
     }
@@ -199,7 +217,7 @@ class TenantContextFilterTest {
         return new AuthenticatedTenantActor() {
             @Override
             public String getName() {
-                return actorId;
+                return "principal-name";
             }
 
             @Override
