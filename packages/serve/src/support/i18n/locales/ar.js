@@ -3035,6 +3035,8 @@ export default {
   'Reloaded extensions: {{summary}}': 'تمت إعادة تحميل الإضافات: {{summary}}',
   'Reload failed: {{message}}': 'فشلت إعادة التحميل: {{message}}',
   'Reload failed.': 'فشلت إعادة التحميل.',
+  'Permission rules changed on disk. Restart Qwen Code to apply them.':
+    'Permission rules changed on disk. Restart Qwen Code to apply them.',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
     'تغيّرت الإضافات على القرص. شغّل ‎/reload-plugins لتطبيق التحديثات.',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':

@@ -72,6 +72,7 @@ import {
   registerDisableAllHooksHotReload,
   registerMcpHotReload,
   registerModelProvidersHotReload,
+  registerPermissionsRestartNotice,
 } from './config/hot-reload.js';
 import { LspConfigWatcher } from './config/lsp-config-watcher.js';
 import { ExtensionFileWatcher } from './config/extension-file-watcher.js';
@@ -1248,6 +1249,9 @@ export async function main() {
         config,
       );
       registerCleanup(disposeModelProvidersHotReload);
+      registerCleanup(
+        registerPermissionsRestartNotice(settingsWatcher, settings, config),
+      );
 
       // Same plumbing for disableAllHooks edits: toggle hooks live without a
       // session restart (fail-closed in bare/safe/policy-locked sessions).

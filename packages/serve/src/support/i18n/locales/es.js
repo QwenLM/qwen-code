@@ -2930,6 +2930,8 @@ export default {
   'Reloaded extensions: {{summary}}': 'Extensiones recargadas: {{summary}}',
   'Reload failed: {{message}}': 'Error al recargar: {{message}}',
   'Reload failed.': 'Error al recargar.',
+  'Permission rules changed on disk. Restart Qwen Code to apply them.':
+    'Permission rules changed on disk. Restart Qwen Code to apply them.',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
     'Las extensiones cambiaron en disco. Ejecuta /reload-plugins para aplicar las actualizaciones.',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':

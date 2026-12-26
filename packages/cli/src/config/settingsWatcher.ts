@@ -64,6 +64,10 @@ function isRestartRequiredKey(changedPath: string): boolean {
   return false;
 }
 
+function isPermissionsKey(changedPath: string): boolean {
+  return changedPath.split('.')[0] === 'permissions';
+}
+
 export interface SettingsChangeEvent {
   scope: SettingScope;
   path: string;
@@ -88,7 +92,8 @@ export type SettingsChangeListener = (
  * Restart-required settings are filtered out before notifying: if every
  * changed key is `requiresRestart` in the schema (credentials, `env`,
  * providers, MCP servers, …), no event is emitted, since such values are read
- * once at startup and cannot take effect without a restart.
+ * once at startup and cannot take effect without a restart. `permissions` still
+ * emits, so that the user can be told to restart.
  *
  * The watcher never creates `.qwen` itself. When the directory is missing at
  * startup it bootstrap-watches the parent (depth: 0, `.qwen`-only filter) and
@@ -401,8 +406,9 @@ export class SettingsWatcher {
       // a value that cannot actually take effect without a restart. We reuse the
       // schema's `requiresRestart` flag as the single source of truth — notify
       // only when at least one changed key is genuinely hot-reloadable.
+      // `permissions` is the exception: a listener tells the user to restart.
       const hasHotReloadableChange = changedKeys.some(
-        (key) => !isRestartRequiredKey(key),
+        (key) => !isRestartRequiredKey(key) || isPermissionsKey(key),
       );
       if (!hasHotReloadableChange) {
         continue;

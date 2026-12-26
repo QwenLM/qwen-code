@@ -458,3 +458,47 @@ export function registerModelProvidersHotReload(
   void reconcile();
   return watcher.addChangeListener(reconcile);
 }
+
+const PERMISSION_RULE_TYPES = ['allow', 'ask', 'deny'] as const;
+
+/**
+ * Permission rules are read once at startup, so an edit on disk waits for a
+ * restart. Tell the user when that happens. The edit is compared with the rules
+ * the session uses, because "Always allow" and `/permissions` also write the
+ * file but take effect at once. Returns a disposer that unsubscribes.
+ */
+export function registerPermissionsRestartNotice(
+  watcher: SettingsWatcher,
+  settings: LoadedSettings,
+  config: Config,
+): () => void {
+  const readRules = () =>
+    new Set(
+      PERMISSION_RULE_TYPES.flatMap((type) =>
+        (settings.merged.permissions?.[type] ?? []).map(
+          (raw) => `${type}:${raw.trim()}`,
+        ),
+      ),
+    );
+  let previous = readRules();
+  return watcher.addChangeListener(() => {
+    const next = readRules();
+    const manager = config.getPermissionManager();
+    const active = new Set([
+      ...(manager?.listRules() ?? [])
+        .filter(({ scope }) => scope !== 'session')
+        .map(({ rule, type }) => `${type}:${rule.raw}`),
+      // AUTO mode sets broad allow rules aside; they are known, not pending.
+      ...(manager?.getStrippedDangerousRules()?.persistent ?? []).map(
+        (rule) => `allow:${rule.raw}`,
+      ),
+    ]);
+    const needsRestart =
+      [...next].some((rule) => !previous.has(rule) && !active.has(rule)) ||
+      [...previous].some((rule) => !next.has(rule) && active.has(rule));
+    previous = next;
+    if (needsRestart) {
+      appEvents.emit(AppEvent.PermissionsRestartRequired);
+    }
+  });
+}

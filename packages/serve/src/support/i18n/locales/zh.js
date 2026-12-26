@@ -2956,6 +2956,8 @@ export default {
   'Reloaded extensions: {{summary}}': '已重新加载扩展：{{summary}}',
   'Reload failed: {{message}}': '重新加载失败：{{message}}',
   'Reload failed.': '重新加载失败。',
+  'Permission rules changed on disk. Restart Qwen Code to apply them.':
+    '磁盘上的权限规则已变更。重启 Qwen Code 后生效。',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
     '磁盘上的扩展已变更。运行 /reload-plugins 来应用更新。',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':

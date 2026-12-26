@@ -646,6 +646,25 @@ describe('SettingsWatcher', () => {
       expect(listener).toHaveBeenCalledTimes(1);
     });
 
+    it('should notify when only permission rules change, so the user can be told to restart', async () => {
+      watcher.startWatching();
+      const listener = vi.fn();
+      watcher.addChangeListener(listener);
+
+      const userFile = settings.forScope(SettingScope.User);
+      userFile.settings = s({});
+
+      vi.mocked(settings.reloadScopeFromDisk).mockImplementation(() => {
+        userFile.settings = s({ permissions: { deny: ['Bash(rm *)'] } });
+        return true;
+      });
+
+      fireAllEvent(0, 'change', '/home/user/.qwen/settings.json');
+      await vi.advanceTimersByTimeAsync(SettingsWatcher.DEBOUNCE_MS + 10);
+
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
     it('should notify when only mcp.excluded changes (sub-task 3 gating hot-reload)', async () => {
       // mcp.excluded / mcp.allowed feed mcpGatingEqual; the leaf is now
       // requiresRestart:false even though the mcp parent stays true (the

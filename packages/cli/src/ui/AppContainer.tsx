@@ -213,6 +213,7 @@ import { useTerminalProgress } from './hooks/useTerminalProgress.js';
 import { useProgramStatus } from './hooks/use-program-status.js';
 import { useFolderTrust } from './hooks/useFolderTrust.js';
 import { useMcpApproval } from './hooks/useMcpApproval.js';
+import { usePermissionsRestartNotice } from './hooks/use-permissions-restart-notice.js';
 import { useProjectHooksApproval } from './hooks/use-project-hooks-approval.js';
 import { useIdeTrustListener } from './hooks/useIdeTrustListener.js';
 import { type IdeIntegrationNudgeResult } from './IdeIntegrationNudge.js';
@@ -876,6 +877,7 @@ export const AppContainer = (props: AppContainerProps) => {
   );
   const historyManager = useHistory(config.getSessionId());
   const addHistoryItem = historyManager.addItem;
+  usePermissionsRestartNotice(addHistoryItem);
   useEffect(
     () =>
       getInteractiveModSession(config)?.subscribe((text) => {

@@ -2275,6 +2275,8 @@ export default {
   'Reloaded extensions: {{summary}}': 'Reloaded extensions: {{summary}}',
   'Reload failed: {{message}}': 'Reload failed: {{message}}',
   'Reload failed.': 'Reload failed.',
+  'Permission rules changed on disk. Restart Qwen Code to apply them.':
+    'Permission rules changed on disk. Restart Qwen Code to apply them.',
   'Extensions changed on disk. Run /reload-plugins to apply updates.':
     'Extensions changed on disk. Run /reload-plugins to apply updates.',
   'Failed to refresh extension content: {{message}}. Run /reload-plugins to apply updates.':
