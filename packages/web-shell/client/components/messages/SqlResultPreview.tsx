@@ -98,6 +98,7 @@ export function SqlResultPreview({
       <div
         role="region"
         aria-label="SQL"
+        dir="ltr"
         tabIndex={0}
         className="max-h-72 overflow-auto rounded-md border border-border bg-muted p-2 focus-visible:ring-2 focus-visible:ring-ring"
       >

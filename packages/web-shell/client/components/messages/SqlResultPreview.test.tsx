@@ -88,12 +88,43 @@ it('reports only supplied facts including zero and escapes untrusted labels', ()
 it('changes only soft wrap, not literal clipboard text', async () => {
   render(result);
   const code = host.querySelector('pre')!;
+  const region = host.querySelector('[role=region]')!;
+  expect(region.getAttribute('dir')).toBe('ltr');
+  expect(region.getAttribute('tabindex')).toBe('0');
+  expect(
+    [...host.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Wrap lines')
+      ?.getAttribute('aria-pressed'),
+  ).toBe('true');
   expect(code.classList.contains('whitespace-pre-wrap')).toBe(true);
   await click('Wrap lines');
   expect(code.classList.contains('whitespace-pre')).toBe(true);
+  expect(
+    [...host.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Wrap lines')
+      ?.getAttribute('aria-pressed'),
+  ).toBe('false');
   expect(code.textContent).toBe(displaySql);
   await click('Copy SQL');
   expect(writeClipboardText).toHaveBeenCalledWith(displaySql);
+  expect(host.querySelector('[role=status]')?.textContent).toMatch(/copied/i);
+});
+
+it('ignores a second copy while the first clipboard write is pending', async () => {
+  const gate = Promise.withResolvers<void>();
+  vi.mocked(writeClipboardText).mockReturnValueOnce(gate.promise);
+  render(result);
+  const copy = [...host.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Copy SQL',
+  )!;
+  act(() => copy.click());
+  expect(copy.getAttribute('aria-disabled')).toBe('true');
+  act(() => copy.click());
+  expect(writeClipboardText).toHaveBeenCalledOnce();
+  await act(async () => {
+    gate.resolve();
+    await gate.promise;
+  });
   expect(host.querySelector('[role=status]')?.textContent).toMatch(/copied/i);
 });
 

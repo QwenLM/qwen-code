@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useToolRevealStore } from '../../toolRevealContext';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { useI18n } from '../../i18n';
@@ -29,53 +29,61 @@ export function AcpResultShelf({
     id: string;
     value: string;
   }>();
-  const loaded =
-    import.meta.env.MODE !== 'transcript' &&
-    mode === 'interactive' &&
-    !loader &&
-    sessionId.trim()
-      ? messages
-      : [];
+  const loaded = useMemo(
+    () =>
+      import.meta.env.MODE !== 'transcript' &&
+      mode === 'interactive' &&
+      !loader &&
+      sessionId.trim()
+        ? messages
+        : [],
+    [loader, messages, mode, sessionId],
+  );
 
   // MessageList searches by call ID first, including nested tools.
-  const seen = new Set<string>();
-  const ambiguous = new Set<string>();
-  function visit(tool: ACPToolCall) {
-    if (seen.has(tool.callId)) ambiguous.add(tool.callId);
-    seen.add(tool.callId);
-    tool.subTools?.forEach(visit);
-  }
-  for (const message of loaded) {
-    if (message.role === 'tool_group') message.tools.forEach(visit);
-  }
-  const entries = loaded.flatMap((message) => {
-    if (message.role !== 'tool_group' || !message.id?.trim()) return [];
-    return message.tools.flatMap((tool) => {
-      const { callId, toolName } = tool;
-      if (!callId?.trim() || ambiguous.has(callId) || tool.parentToolCallId)
-        return [];
-      const result = acpDataResult(tool);
-      return result
-        ? [
-            {
-              id: JSON.stringify([message.id, callId]),
-              sessionId,
-              messageId: message.id,
-              callId,
-              toolName,
-              result,
-            },
-          ]
-        : [];
+  const entries = useMemo(() => {
+    const seen = new Set<string>();
+    const ambiguous = new Set<string>();
+    function visit(tool: ACPToolCall) {
+      if (seen.has(tool.callId)) ambiguous.add(tool.callId);
+      seen.add(tool.callId);
+      tool.subTools?.forEach(visit);
+    }
+    for (const message of loaded) {
+      if (message.role === 'tool_group') message.tools.forEach(visit);
+    }
+    return loaded.flatMap((message) => {
+      if (message.role !== 'tool_group' || !message.id?.trim()) return [];
+      return message.tools.flatMap((tool) => {
+        const { callId, toolName } = tool;
+        if (!callId?.trim() || ambiguous.has(callId) || tool.parentToolCallId)
+          return [];
+        const result = acpDataResult(tool);
+        return result
+          ? [
+              {
+                id: JSON.stringify([message.id, callId]),
+                sessionId,
+                messageId: message.id,
+                callId,
+                toolName,
+                result,
+              },
+            ]
+          : [];
+      });
     });
-  });
-  const callId =
-    jump?.sessionId === sessionId
-      ? entries.find(
-          (entry) =>
-            entry.id === jump.id && resultValue(entry.result) === jump.value,
-        )?.callId
-      : undefined;
+  }, [loaded, sessionId]);
+  const callId = useMemo(
+    () =>
+      jump?.sessionId === sessionId
+        ? entries.find(
+            (entry) =>
+              entry.id === jump.id && resultValue(entry.result) === jump.value,
+          )?.callId
+        : undefined,
+    [entries, jump, sessionId],
+  );
   if (jump && !callId) setJump(undefined);
   useLayoutEffect(() => {
     if (!callId || !reveal) return;

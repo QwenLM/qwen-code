@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -38,27 +38,35 @@ function SessionResults({
   const [pinned, setPinned] = useState(new Set<string>());
   const [names, setNames] = useState(new Map<string, string>());
   const [selected, setSelected] = useState<string[]>([]);
-  const active = entries.filter(
-    (entry) => sessionId && entry.sessionId === sessionId,
-  );
-  const ids = new Set<string>();
-  const duplicates = new Set<string>();
-  for (const { id } of active) {
-    if (ids.has(id)) duplicates.add(id);
-    ids.add(id);
-  }
-  for (const id of duplicates) ids.delete(id);
-  const items = active
-    .filter(({ id }) => ids.has(id))
-    .map(({ id, result, toolName }, i) => {
-      const stateKey = `${JSON.stringify(id)}:${resultValue(result)}`;
-      return {
+  const items = useMemo(() => {
+    const active = entries.filter(
+      (entry) => sessionId && entry.sessionId === sessionId,
+    );
+    const ids = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { id } of active) {
+      if (ids.has(id)) duplicates.add(id);
+      ids.add(id);
+    }
+    for (const id of duplicates) ids.delete(id);
+    return active
+      .filter(({ id }) => ids.has(id))
+      .map(({ id, result, toolName }, i) => ({
         id,
-        stateKey,
+        number: i + 1,
+        stateKey: `${JSON.stringify(id)}:${resultValue(result)}`,
         result,
-        label: `#${i + 1} ${sanitizeControlChars((history ? toolName : names.get(stateKey)?.trim()) || result.source || result.resultId || '')}`,
-      };
-    });
+        toolName,
+      }));
+  }, [entries, sessionId]);
+  const labeled = useMemo(
+    () =>
+      items.map((item) => ({
+        ...item,
+        label: `#${item.number} ${sanitizeControlChars((history ? item.toolName : names.get(item.stateKey)?.trim()) || item.result.source || item.result.resultId || '')}`,
+      })),
+    [history, items, names],
+  );
   const keys = new Set(items.map((item) => item.stateKey));
   if (selected.some((key) => !keys.has(key)))
     setSelected(selected.filter((key) => keys.has(key)));
@@ -66,12 +74,14 @@ function SessionResults({
     setPinned(new Set([...pinned].filter((key) => keys.has(key))));
   if ([...names.keys()].some((key) => !keys.has(key)))
     setNames(new Map([...names].filter(([key]) => keys.has(key))));
-  if (!history)
-    items.sort(
-      (x, y) => Number(pinned.has(y.stateKey)) - Number(pinned.has(x.stateKey)),
-    );
+  const viewItems = history
+    ? labeled
+    : [...labeled].sort(
+        (x, y) =>
+          Number(pinned.has(y.stateKey)) - Number(pinned.has(x.stateKey)),
+      );
   const [a, b] = selected.map((key) =>
-    items.find((item) => item.stateKey === key),
+    viewItems.find((item) => item.stateKey === key),
   );
   return (
     <section
@@ -95,7 +105,7 @@ function SessionResults({
       </div>
       {!items.length ? <p>{m.empty}</p> : !history && <p>{m.compare}</p>}
       <ul className="divide-y divide-border">
-        {items.map(({ id, stateKey, result, label }) => {
+        {viewItems.map(({ id, stateKey, result, label }) => {
           const pin = pinned.has(stateKey);
           const checked = selected.includes(stateKey);
           return (

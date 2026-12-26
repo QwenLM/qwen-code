@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTableChartHarness } from '../../test/tableChartHarness';
 import { TableAnalysisPanel } from '../table-analysis/TableAnalysisPanel';
 import { type DataResult, parseDataResult } from './data-result';
@@ -114,6 +114,61 @@ it('only appends the displayed SQL to a live, writable, non-command draft', asyn
   expect(h.draft).not.toHaveBeenCalled();
   await render('other');
   expect(button(label)).toBeUndefined();
+});
+
+it('focuses the SQL draft when reveal ignores the callback and clears blocked status', async () => {
+  let text = '!ls';
+  const editor = h.target.editor.current!;
+  const focus = vi.mocked(editor.focus);
+  focus.mockClear();
+  const reveal = vi.fn();
+  h.target = { ...h.target, reveal };
+  editor.getText = () => text;
+  editor.isShellMode = () => false;
+  editor.insertText = vi.fn();
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  const result: DataResult = {
+    columns: [{ name: 'secret', type: 'text' }],
+    rows: [['private']],
+    truncated: false,
+    displaySql: 'SELECT 1',
+  };
+  const render = () =>
+    h.render(
+      <SqlDraftSession.Provider value="live">
+        <McpAppSessionContext.Provider value="live">
+          <DataResultCard result={result} original="private original" />
+        </McpAppSessionContext.Provider>
+      </SqlDraftSession.Provider>,
+    );
+  const label = 'Draft explanation request';
+  const draftButton = () =>
+    [...h.host.querySelectorAll('button')].find(
+      (button) => button.textContent === label,
+    );
+  await render();
+  act(() => {
+    [...h.host.querySelectorAll('button')]
+      .find((button) => button.textContent === 'SQL')!
+      .click();
+  });
+  await act(async () => draftButton()!.click());
+  expect(h.host.textContent).toContain(
+    'Switch to a message draft to draft a SQL request.',
+  );
+  expect(editor.insertText).not.toHaveBeenCalled();
+  text = 'hello';
+  h.target = { ...h.target };
+  await render();
+  expect(h.host.textContent).not.toContain(
+    'Switch to a message draft to draft a SQL request.',
+  );
+  await act(async () => draftButton()!.click());
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(focus).toHaveBeenCalled();
 });
 
 it('offers one chart action and profiles NULL separately from blank text', async () => {

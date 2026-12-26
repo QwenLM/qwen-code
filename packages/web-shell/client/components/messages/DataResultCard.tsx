@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { McpAppSessionContext } from '../../mcpAppHostContext';
 import { useI18n } from '../../i18n';
 import { writeClipboardText } from '../../utils/clipboard';
@@ -10,7 +10,7 @@ import {
 } from '../table-selection/TableSelectionAction';
 import { isCommandPrefix } from '../composer/shell-mode-input';
 import { SqlResultPreview } from './SqlResultPreview';
-import { selectionMessages } from '../table-selection/messages';
+import { sqlResultMessages } from './sql-result-messages';
 import { Button } from '../ui/button';
 import { type DataResult, resultTsv, spreadsheetCell } from './data-result';
 import { dataResultMessages } from './data-result-messages';
@@ -154,47 +154,69 @@ function CardSql({ result }: { result: DataResult }) {
   const editor = target?.editor.current;
   const { language } = useI18n();
   const [blocked, setBlocked] = useState(false);
-  const draft =
-    session &&
-    session === source &&
-    target &&
-    editor?.insertText &&
-    target.isCurrent()
-      ? (text: string) => {
-          if (
-            !target.enabled ||
-            target.scope !== scope ||
-            !target.isCurrent() ||
-            target.editor.current !== editor ||
-            !editor.insertText ||
-            editor.isShellMode()
-          ) {
-            setBlocked(true);
-            return;
+  const draft = useMemo(
+    () =>
+      session &&
+      session === source &&
+      target &&
+      editor?.insertText &&
+      target.isCurrent()
+        ? (text: string) => {
+            if (
+              !target.enabled ||
+              target.scope !== scope ||
+              !target.isCurrent() ||
+              target.editor.current !== editor ||
+              !editor.insertText ||
+              editor.isShellMode()
+            ) {
+              setBlocked(true);
+              return;
+            }
+            const original = editor.getText();
+            if (isCommandPrefix(original)) {
+              setBlocked(true);
+              return;
+            }
+            setBlocked(false);
+            editor.insertText(
+              (original && !original.endsWith('\n') ? '\n' : '') + text,
+              { position: 'end', suppressSessionSuggestion: true },
+            );
+            const focus = () => {
+              if (target.isCurrent() && target.editor.current === editor)
+                editor.focus();
+            };
+            if (target.reveal) {
+              target.reveal(focus);
+              requestAnimationFrame(focus);
+            } else focus();
           }
-          const original = editor.getText();
-          if (isCommandPrefix(original)) {
-            setBlocked(true);
-            return;
-          }
-          setBlocked(false);
-          editor.insertText(
-            (original && !original.endsWith('\n') ? '\n' : '') + text,
-            { position: 'end', suppressSessionSuggestion: true },
-          );
-          const focus = () => {
-            if (target.isCurrent() && target.editor.current === editor)
-              editor.focus();
-          };
-          if (target.reveal) target.reveal(focus);
-          else focus();
-        }
-      : undefined;
+        : undefined,
+    [editor, scope, session, source, target],
+  );
+  useEffect(() => {
+    if (!blocked) return;
+    if (
+      !draft ||
+      !target ||
+      !editor ||
+      target.editor.current !== editor ||
+      (target.enabled &&
+        target.scope === scope &&
+        target.isCurrent() &&
+        editor.insertText &&
+        !editor.isShellMode() &&
+        !isCommandPrefix(editor.getText()))
+    ) {
+      setBlocked(false);
+    }
+  }, [blocked, draft, editor, scope, target]);
   return (
     <>
       <SqlResultPreview result={result} onDraft={draft} />
       {blocked && draft && (
-        <p role="status">{selectionMessages[language].blocked}</p>
+        <p role="status">{sqlResultMessages[language].blocked}</p>
       )}
     </>
   );
