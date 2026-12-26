@@ -204,10 +204,24 @@ export async function countLocalSessionLlmRecordLines(
   );
   if (!loaded) return 0;
   let count = 0;
-  for (const rawLine of loaded.text.split('\n')) {
-    if (!rawLine.trim()) continue;
-    count += 1;
-    if (count >= maxRecords) return maxRecords;
+  let start = 0;
+  while (start < loaded.text.length) {
+    const newline = loaded.text.indexOf('\n', start);
+    const end = newline === -1 ? loaded.text.length : newline;
+    let hasContent = false;
+    for (let i = start; i < end; i++) {
+      const code = loaded.text.charCodeAt(i);
+      if (code !== 32 && code !== 9 && code !== 13) {
+        hasContent = true;
+        break;
+      }
+    }
+    if (hasContent) {
+      count += 1;
+      if (count >= maxRecords) return maxRecords;
+    }
+    if (newline === -1) break;
+    start = newline + 1;
   }
   return count;
 }

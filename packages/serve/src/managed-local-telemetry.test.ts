@@ -64,7 +64,7 @@ describe('mountManagedLocalTelemetry', () => {
     }
   });
 
-  it('validates sessionId, returns empty aggregate for missing files, refuses symlinks, and aggregates persisted spans', async () => {
+  it('validates sessionId, returns empty aggregate for missing files, and aggregates persisted spans', async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), 'qwen-local-tel-route-'));
     dirs.push(dataDir);
     const telemetryDir = resolveManagedLocalTelemetryDir(dataDir);

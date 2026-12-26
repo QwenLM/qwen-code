@@ -731,7 +731,7 @@ describe('local-session-llm-exporter', () => {
       ),
     ).toEqual(['exec-after']);
 
-    // Evict sess-heal (>256 newer sessions), append an external line, and confirm recount triggers compaction.
+    // Evict sess-heal (>256 newer sessions), append a valid + corrupt external line, and confirm raw-line recount triggers compaction that purges the corrupt line.
     for (let i = 0; i < 257; i++) {
       emit(`sess-evict-${i}`, `exec-e-${i}`, 10 + i);
       if (i % 32 === 31) await processor.forceFlush();
@@ -739,9 +739,11 @@ describe('local-session-llm-exporter', () => {
     await processor.forceFlush();
     const healPath = resolveSessionTelemetryFilePath(dir, 'sess-heal')!;
     const existingLine = (await readFile(healPath, 'utf8')).trim();
-    await appendFile(
+    const corruptLine = '{"v":1,"executionId":"corrupt-partial';
+    await writeFile(
       healPath,
-      `${existingLine.replace('exec-after', 'exec-ext')}\n`,
+      `${existingLine.replace('exec-after', 'exec-ext')}\n${corruptLine}\n`,
+      'utf8',
     );
     emit('sess-heal', 'exec-trigger', 300);
     await processor.forceFlush();
@@ -750,6 +752,9 @@ describe('local-session-llm-exporter', () => {
         (r) => r.executionId,
       ),
     ).toEqual(['exec-ext', 'exec-trigger']);
+    const rawAfterTrigger = await readFile(healPath, 'utf8');
+    expect(rawAfterTrigger.trim().split('\n').filter(Boolean)).toHaveLength(2);
+    expect(rawAfterTrigger).not.toContain(corruptLine);
     await processor.shutdown();
   });
 

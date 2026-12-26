@@ -529,6 +529,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     let lineCount = this.writesSinceCompaction.get(sessionId);
     if (lineCount === undefined) {
       lineCount = await countLocalSessionLlmRecordLines(this.dir, sessionId, {
+        maxBytes: this.compactionTriggerBytes,
         maxRecords: this.compactionTriggerRecords,
       });
     }
