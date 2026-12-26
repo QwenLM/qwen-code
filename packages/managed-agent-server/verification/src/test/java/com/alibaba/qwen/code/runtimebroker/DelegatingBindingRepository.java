@@ -33,6 +33,12 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenant, String storage,
+            String cursor, int limit) {
+        return delegate.findActiveByStorage(tenant, storage, cursor, limit);
+    }
+
+    @Override
     public void requestHarnessDrain(String tenantId, String harnessSessionId) {
         delegate.requestHarnessDrain(tenantId, harnessSessionId);
     }
@@ -151,6 +157,12 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
         return delegate.compareAndSet(expected, replacement);
+    }
+
+    @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready) {
+        return delegate.completeFirstLeaseRetry(expected, ready);
     }
 
     @Override

@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { attachVideoTasks, hasLiveVideoTasks } from './session-video-tasks.js';
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -30,7 +32,10 @@ import {
   runWithToolCallSource,
 } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import { removeFileHistorySnapshots } from '@qwen-code/qwen-code-core/utils/file-history-snapshots.js';
-import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  getErrorMessage,
+  isAbortError,
+} from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import {
@@ -46,6 +51,7 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { SessionToolSpanState } from './session-tool-span.js';
+import { InterimNoticeGate, queueMonitorNotice } from './monitor-notices.js';
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
 import {
   getToolResultErrorMessage,
@@ -106,7 +112,10 @@ import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hoo
 import { runUserPromptSubmit } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
 import { setHookTerminalSequenceSink } from '@qwen-code/qwen-code-core/hooks/hook-terminal-sequence.js';
 import { runPermissionDeniedHooks } from '@qwen-code/qwen-code-core/permissions/permission-denied-hooks.js';
-import { getChannelWorkflowOrigin } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import {
+  getChannelWorkflowOrigin,
+  parsePromptClientType,
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import { evaluateMediaPolicyToolCall } from '@qwen-code/qwen-code-core/omni/policy/model-access.js';
 
 import { Buffer } from 'node:buffer';
@@ -344,6 +353,7 @@ import {
   MANAGED_RUNTIME_OUTCOME_UNKNOWN,
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import { readGoalStages } from '@qwen-code/qwen-code-core/agents/team/goal-stages.js';
 import * as tt from './session-turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
@@ -385,6 +395,8 @@ import {
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
@@ -396,7 +408,6 @@ import {
   MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_QUEUE_DRAIN_METHOD,
   isValidTrustedModelPrompt,
-  TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -407,10 +418,14 @@ import {
   type BridgeModRowAnswer,
   type ServeSessionContextStatus,
 } from '@qwen-code/acp-bridge/status';
+import {
+  CHILD_NOTIFICATIONS,
+  START_TURN_METHOD,
+} from '@qwen-code/acp-protocol/child/methods.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
-import { normalizeChannelDeliveryText } from '../../runtime/channel-delivery.js';
 import {
   CAPTURE_SCREEN_CONTEXT_TOOL_NAME,
   CaptureScreenContextTool,
@@ -439,13 +454,20 @@ import {
 } from '../extension-skills.js';
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
+  assertUniqueMcpAppCall,
+  resolveMcpAppCallTool,
+} from './mcp-app-call-guard.js';
+import {
   AcpModSession,
   type AcpModTurn,
   parseAcpModRow,
 } from './acp-mod-session.js';
 import { modsWanted } from '../../services/display-translation-mod.js';
 import type { ModRenderSite } from '@qwen-code/qwen-code-core/mods/render-tree.js';
-import { subscriptionQuotaFromError } from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
+import {
+  subscriptionQuotaFromError,
+  type SubscriptionQuotaDisplay,
+} from '@qwen-code/qwen-code-core/utils/subscription-quota.js';
 import {
   isRepetitiveToolCallsError,
   REPETITIVE_TOOL_CALLS_HINT,
@@ -496,7 +518,10 @@ import {
   CommandKind,
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
-import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import {
+  extractAtPathCommands,
+  isAtReadDenied,
+} from '../../ui/hooks/atCommandProcessor.js';
 import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
@@ -506,6 +531,7 @@ import {
 import {
   createSessionReferencePart,
   resolveSessionReferences,
+  type SessionReference,
   SessionReferenceScope,
 } from '../../runtime/session-references.js';
 import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
@@ -541,6 +567,7 @@ import {
   applyReasoningSelection,
   clearReasoningRequestOverrides,
   getConfiguredModelReasoning,
+  restoreFixedReasoningSelection,
   getDefaultReasoningConfig,
   isReasoningSelectionSupported,
   parseReasoningSelection,
@@ -585,6 +612,7 @@ import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js
 import { deriveLedgerTurnKey } from './ledger-turn-key.js';
 import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result-boundary-diagnostics.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
+import * as toolCeiling from './tool-ceiling.js';
 import { ToolCallPreparationTracker } from './tool-call-preparation-tracker.js';
 import { PlanEmitter } from './emitters/PlanEmitter.js';
 import {
@@ -618,21 +646,23 @@ import {
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
-import { maybeAskUserViaElicitation } from './ask-user-elicitation.js';
+import {
+  hasStructuredQuestionsCapability,
+  maybeAskUserViaElicitation,
+} from './ask-user-elicitation.js';
 import { SessionPermissionQueue } from './session-permission-queue.js';
+import { SessionChannelDeliveries } from './session-channel-deliveries.js';
 import {
   prepareRestoredApiHistory,
   rehydrateSessionHistoryFromTranscript,
   SessionHibernationController,
 } from './idle-session-hibernation.js';
-import {
-  DaemonTodoStopGuard,
-  type TodoStopGuardContinuation,
-} from './daemon-todo-stop-guard.js';
 import {
   readDaemonAttachmentReferences,
   readDaemonInputAnnotations,
@@ -674,15 +704,6 @@ interface MovableShell {
 const GOAL_LOOP_STOP_FAILURE = 'loop detected';
 const GOAL_HELD_RECOVERY_COMMANDS =
   'Run:\n/goal pause\nThen, when ready:\n/goal resume';
-const DAEMON_RETRY_META_KEY = 'qwen.daemon.retry';
-const DAEMON_CONTINUE_META_KEY = 'qwen.daemon.continueLastTurn';
-const DAEMON_FOLLOWUP_SUGGESTION_COUNT_META_KEY =
-  'qwen.daemon.followupSuggestionCount';
-const TODO_STOP_GUARD_PROMPT_PREFIX = '[Todo Stop Guard] ';
-const TODO_STOP_GUARD_PROMPT_BODY_SUFFIX =
-  ' todo item(s) are still pending or in progress. Continue executing the current task now. Do not ask the user whether to continue. If progress requires user input, use the structured question or permission flow. If progress depends on external state, report the blocker explicitly.';
-const TODO_STOP_GUARD_FINAL_PROMPT_SUFFIX =
-  ' This is the final automatic continuation. Before ending, either complete/update the todos or report the completed progress and the exact blocker.';
 /**
  * Whether the entry is a tool-lap continuation: the turn's tool results being
  * sent back to the model. It belongs to the turn without starting it, so only
@@ -761,23 +782,8 @@ type MidTurnDrainResult = {
   parts: Part[];
 };
 
-type TodoStopGuardClaimResult = 'claimed' | 'queued' | 'unavailable';
-
 type NextMessageAfterToolRun = {
   message: Content | null;
-};
-
-type TodoStopGuardBackgroundBaseline = {
-  agents: Set<string>;
-  shells: Set<string>;
-  monitors: Set<string>;
-  workflows: Set<WorkflowTask>;
-  wakeups: Set<string>;
-};
-
-type TodoStopGuardPromptPreparation = {
-  startsWorkChain: boolean;
-  drainSupersededAutomaticQueues: boolean;
 };
 
 type PendingToolResultRecord = {
@@ -945,7 +951,8 @@ const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
   'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
 type ManagedConversationBinding = {
   expectation: BridgeConversationDirectoryExpectation;
-  assertIdentity: () => Promise<void>;
+  assertIdentity: (released?: boolean) => Promise<void>;
+  disposePins?: () => void;
   state: 'pending' | 'committed' | 'released';
 };
 
@@ -1392,11 +1399,13 @@ function getStructuredMidTurnDisplayText(
 
 function parseMidTurnDrainResponse(response: unknown): DrainedMidTurnMessage[] {
   if (!isRecord(response)) return [];
+  // Mid-turn input joins an already running loop and cannot narrow it.
+  if (toolCeiling.hasToolCeiling(response['_meta'])) return [];
 
   if (Array.isArray(response['items'])) {
     return capMidTurnDrainItems(response['items'], 'item(s)').flatMap(
       (item): DrainedMidTurnMessage[] => {
-        if (!isRecord(item)) {
+        if (!isRecord(item) || toolCeiling.hasToolCeiling(item['_meta'])) {
           return [];
         }
         const content = getValidMidTurnContentBlocks(
@@ -1461,14 +1470,6 @@ class MidTurnDrainTimeoutError extends Error {
   }
 }
 
-class TodoStopGuardClaimTimeoutError extends Error {
-  constructor() {
-    super(
-      `Todo Stop Guard continuation claim got no response within ${MID_TURN_QUEUE_DRAIN_TIMEOUT_MS}ms`,
-    );
-  }
-}
-
 class BackgroundTurnAdmissionTimeoutError extends Error {
   constructor() {
     super(
@@ -1485,7 +1486,7 @@ export interface BackgroundNotificationQueueItem {
   sentMessageContext?: string;
   taskId: string;
   status: string;
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'video';
   toolUseId?: string;
   todoWorkChainId?: string;
   label?: string;
@@ -1501,7 +1502,6 @@ export interface BackgroundNotificationQueueItem {
 
 interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   channelWorkflowOrigin?: ChannelWorkflowOrigin;
-  continuesTodoStopGuardWorkChain: boolean;
   recordedBy?: ChatRecordingService;
   turn?: BackgroundNotificationTurn;
   admissionRetries?: number;
@@ -1510,12 +1510,8 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
 
 /**
  * Projects a queued notification onto the slice the shared admission rule
- * reads. `interim` marks a monitor pulse, which the rule evicts before a
- * terminal result. ACP drops pulses before they are ever queued (see the
- * monitor callback in `#registerBackgroundNotificationCallbacks`), so today it
- * is always false and eviction is plain oldest-unprotected-first. Both the
- * admission decision and the dropped tally run on this projection, so pulse
- * priority takes effect on its own if that filter is ever relaxed.
+ * reads. `interim` marks a running task's notice (ACP queues only MCP Events
+ * ones), which the rule evicts before a terminal result.
  */
 function toAdmissibleNotification(
   item: QueuedBackgroundNotification,
@@ -1551,6 +1547,8 @@ interface CronFire {
   delivery?: CronTaskDelivery;
   deliveries?: CronTaskDelivery[];
   todoWorkChainId?: string;
+  createdByWorkChainId?: string;
+  cancelSignal?: AbortSignal;
 }
 
 interface CronQueueItem {
@@ -1561,6 +1559,7 @@ interface CronQueueItem {
   firedAt?: number;
   deliveryTargets?: Array<CronTaskDelivery['target']>;
   todoWorkChainId?: string;
+  cancelSignal?: AbortSignal;
 }
 
 interface PromptChannelDelivery {
@@ -1569,7 +1568,6 @@ interface PromptChannelDelivery {
 }
 
 interface ChannelTaskResponseCapture {
-  daemonPromptId?: string;
   sourceTurnId?: string;
   workChainId?: string;
   finalText?: string;
@@ -1580,6 +1578,7 @@ interface ChannelTaskResponseCapture {
 }
 
 interface AgentResponseCapture {
+  restricted?: toolCeiling.RestrictedTurnCapture;
   turnId?: string;
   asyncUserQuestions?: boolean;
   channelTask?: ChannelTaskResponseCapture;
@@ -1713,8 +1712,6 @@ function parsePromptChannelDelivery(
     },
   };
 }
-
-const MAX_DEFERRED_UNRELATED_CRON_QUEUE = 20;
 
 export function resolveExistingFile(
   resolved: string,
@@ -2178,15 +2175,6 @@ export class Session implements SessionContext {
   // the conversation if it ends before sending them.
   private readonly earlyDrainedMidTurnMessages =
     new WeakSet<DrainedMidTurnMessage>();
-  private readonly todoStopGuard: DaemonTodoStopGuard;
-  private todoStopGuardBackgroundBaseline: TodoStopGuardBackgroundBaseline;
-  private readonly relatedAgentIds = new Set<string>();
-  private readonly provisionalRelatedAgentCounts = new Map<string, number>();
-  private todoStopGuardQueuedPromptPriority = false;
-  private todoStopGuardQueuedPromptOwnerPromptId?: string;
-  private readonly todoStopGuardClaimOwnerCounts = new Map<string, number>();
-  private readonly todoStopGuardReleasedDuringClaim = new Set<string>();
-  private todoStopGuardDrainAutomaticQueuesWhenIdle = false;
 
   // Background notification drain state. ACP does not have the TUI's idle
   // hook, so the session serializes registry callbacks through this queue.
@@ -2213,6 +2201,18 @@ export class Session implements SessionContext {
   private currentShellNotificationActive = false;
   private currentNotificationWorkChainId?: string;
   private readonly channelTaskCaptures = new Set<ChannelTaskResponseCapture>();
+  private readonly channelDeliveries = new SessionChannelDeliveries({
+    submit: (params) =>
+      this.client.extMethod(SERVE_CONTROL_EXT_METHODS.channelDelivery, {
+        sessionId: this.sessionId,
+        ...params,
+      }),
+    hasPendingWork: (workChainId) =>
+      this.#hasPendingChannelTaskWork(workChainId) ||
+      this.cronQueue.some((item) => item.todoWorkChainId === workChainId) ||
+      this.config.getCronScheduler().hasWorkFromChain(workChainId),
+    isCronTurnActive: () => this.cronProcessing,
+  });
   /**
    * Set by this session's first authenticated channel prompt. A cron,
    * background-notification or runtime goal turn of such a session has no
@@ -2301,6 +2301,7 @@ export class Session implements SessionContext {
   private readonly workflowDeletionSeqByRunId = new Map<string, number>();
   #shellStatusChangeCallback: (() => void) | undefined;
   #monitorStatusChangeCallback: (() => void) | undefined;
+  readonly #noticeGate = new InterimNoticeGate();
   private readonly workflowApprovalAbortController = new AbortController();
   private activeTodoPlanRevision?: {
     planId: string;
@@ -2456,25 +2457,6 @@ export class Session implements SessionContext {
       ? STANDALONE_SLASH_COMMAND_POLICY
       : undefined;
     this.runtimeBaseDir = config.storage.getRuntimeBaseDir();
-    const todoStopGuardConfigured =
-      this.settings.merged.experimental?.todoStopGuard === true;
-    const todoStopGuardModeAllowed =
-      todoStopGuardConfigured &&
-      !this.config.getBareMode() &&
-      !this.config.isSafeMode();
-    const todoWriteEnabled =
-      this.settings.merged.tools?.todoWrite?.enabled === true;
-    const todoStopGuardEnabled =
-      todoStopGuardConfigured && todoStopGuardModeAllowed && todoWriteEnabled;
-    if (
-      todoStopGuardConfigured &&
-      todoStopGuardModeAllowed &&
-      !todoWriteEnabled
-    ) {
-      debugLogger.warn(
-        'experimental.todoStopGuard requires tools.todoWrite.enabled; the Todo Stop Guard is disabled.',
-      );
-    }
     // Capture the settings-derived gate value ONCE instead of tracking the
     // live settings view: this session's LoadedSettings is reloaded from
     // disk behind the session's back (e.g. `reloadSkillSettings` during a
@@ -2489,9 +2471,6 @@ export class Session implements SessionContext {
     this.config.setSessionWorkflowEnabledProvider?.(
       () => sessionWorkflowEnabledFromSettings,
     );
-    this.todoStopGuard = new DaemonTodoStopGuard(todoStopGuardEnabled);
-    this.todoStopGuardBackgroundBaseline =
-      this.#captureTodoStopGuardBackgroundBaseline();
 
     // Initialize modular components with this session as context
     this.toolCallEmitter = new ToolCallEmitter(this);
@@ -2935,13 +2914,22 @@ export class Session implements SessionContext {
     this.goalProcessing = true;
     this.#activeWorkChanged();
     this.activeGoalTurn = turn;
-    const parts = buildGoalContinuationParts(
-      turn,
-      this.config.getToolRegistry?.(),
-    );
     let result: PromptResponse | undefined;
     await this.#emitGoalStartTurn(turn.permit.turnId);
     try {
+      const goalTurn = this.config.isGoalStagesEnabled?.()
+        ? {
+            ...turn,
+            goalStages: {
+              enabled: true,
+              stages: await readGoalStages(this.sessionId),
+            },
+          }
+        : turn;
+      const parts = buildGoalContinuationParts(
+        goalTurn,
+        this.config.getToolRegistry?.(),
+      );
       result = await this.prompt(
         {
           sessionId: this.sessionId,
@@ -2956,6 +2944,11 @@ export class Session implements SessionContext {
         turn,
       );
     } catch (error) {
+      // Automatic turns have no prompt RPC caller to receive the error data.
+      const quota = subscriptionQuotaFromError(
+        error instanceof RequestError ? error.data : error,
+      );
+      if (quota) turn.subscriptionQuota = quota;
       // `prompt()` can reject before reaching the try whose finally settles
       // the turn -- `assertCanStartTurn` throwing 'Session is closing', or
       // the recording write barrier throwing. The turn is already shifted
@@ -2976,7 +2969,11 @@ export class Session implements SessionContext {
         }`,
       );
     } finally {
-      await this.#emitGoalEndTurn(turn.permit.turnId, result);
+      await this.#emitGoalEndTurn(
+        turn.permit.turnId,
+        result,
+        turn.subscriptionQuota,
+      );
       if (turn.controller.signal.reason === MID_TURN_SEND_NOW_ABORT_REASON) {
         this.#waitForMidTurnHandoff();
       }
@@ -3233,12 +3230,16 @@ export class Session implements SessionContext {
       goalTurnKey: turn.turnKey,
       goalSignal: roundSignal,
       goalOrigin: turn.origin,
-      getInterruptedGoalPauseReason: (interruption) =>
-        interruption?.cause === 'stop-hook-cap'
+      getInterruptedGoalPauseReason: (interruption) => {
+        // Pausing the Goal can abort its stream before the error reaches ACP.
+        if (interruption?.subscriptionQuota)
+          turn.subscriptionQuota = interruption.subscriptionQuota;
+        return interruption?.cause === 'stop-hook-cap'
           ? GOAL_PAUSE_REASON_STOP_HOOK_CAP
           : this.#goalFailurePauseReason(
               interruption?.failure ?? 'the turn was interrupted',
-            ),
+            );
+      },
     };
   }
 
@@ -3305,7 +3306,7 @@ export class Session implements SessionContext {
           toolName: approval.name,
           ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
           workflowApproval: true,
-          ...(isBackgrounded ? { backgroundWorkflowApproval: true } : {}),
+          ...(isBackgrounded ? { [META_KEYS.backgroundApproval]: true } : {}),
           ...(isBackgrounded && channelWorkflowOrigin
             ? { [CHANNEL_WORKFLOW_ORIGIN_META_KEY]: channelWorkflowOrigin }
             : {}),
@@ -3323,9 +3324,10 @@ export class Session implements SessionContext {
         signal,
         approval.subagentId,
       );
-      const outcome = resolvePermissionOutcome(
+      const { outcome } = resolvePermissionOutcome(
         response,
         offeredPermissionOptions,
+        confirmationDetails,
       );
       const resolved = await registry.resolvePendingApproval(
         runId,
@@ -3371,100 +3373,6 @@ export class Session implements SessionContext {
         error,
       );
     }
-  }
-
-  #prepareTodoStopGuardForPrompt(
-    params: PromptRequest,
-  ): TodoStopGuardPromptPreparation {
-    if (!this.todoStopGuard.enabled) {
-      return {
-        startsWorkChain: false,
-        drainSupersededAutomaticQueues: false,
-      };
-    }
-
-    const drainSupersededAutomaticQueues =
-      this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-      this.todoStopGuard.hasCommittedContinuation ||
-      this.todoStopGuardQueuedPromptPriority;
-
-    if (this.config.getApprovalMode() === ApprovalMode.PLAN) {
-      this.#clearTodoStopGuardQueuedPromptWait();
-      this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-      return {
-        startsWorkChain: false,
-        drainSupersededAutomaticQueues,
-      };
-    }
-
-    const metadata = (params as { _meta?: Record<string, unknown> })._meta;
-    const isRetry =
-      (params as { retry?: boolean }).retry === true ||
-      metadata?.[DAEMON_RETRY_META_KEY] === true;
-    const isContinue = metadata?.[DAEMON_CONTINUE_META_KEY] === true;
-    const isRestoreAskUserQuestion =
-      metadata?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] === true;
-    if (isRetry || isContinue || isRestoreAskUserQuestion) {
-      this.#clearTodoStopGuardQueuedPromptWait();
-      if (this.todoStopGuard.hasTrustedUnfinishedState) {
-        this.todoStopGuard.resumeTrustedPrompt();
-        return {
-          startsWorkChain: false,
-          drainSupersededAutomaticQueues: false,
-        };
-      }
-      this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-      return {
-        startsWorkChain: true,
-        drainSupersededAutomaticQueues,
-      };
-    }
-
-    this.#clearTodoStopGuardQueuedPromptWait();
-    this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-    return {
-      startsWorkChain: true,
-      drainSupersededAutomaticQueues,
-    };
-  }
-
-  #prepareTodoStopGuardForAutomaticTurn(
-    continuesCurrentWorkChain: boolean,
-  ): void {
-    if (!this.todoStopGuard.enabled) return;
-    if (this.config.getApprovalMode() === ApprovalMode.PLAN) {
-      this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-      return;
-    }
-    if (this.todoStopGuard.isHardSuspended) {
-      return;
-    }
-    if (
-      continuesCurrentWorkChain &&
-      this.todoStopGuard.hasTrustedUnfinishedState
-    ) {
-      this.todoStopGuard.resumeTrustedPrompt();
-      return;
-    }
-
-    this.todoStopGuard.clearTrust();
-    this.#resetTodoStopGuardBackgroundLineage();
-  }
-
-  #clearTodoStopGuardTrustAndDrainAutomaticQueues(): void {
-    const preserveQueuedPromptPriority = this.todoStopGuardQueuedPromptPriority;
-    const shouldDrain =
-      (this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-        this.todoStopGuard.hasCommittedContinuation) &&
-      !preserveQueuedPromptPriority;
-    this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-    if (preserveQueuedPromptPriority || !shouldDrain) return;
-    if (this.pendingPrompt) {
-      this.todoStopGuardDrainAutomaticQueuesWhenIdle = true;
-      return;
-    }
-    void this.#drainCronQueue();
-    void this.#drainNotificationQueue();
   }
 
   /**
@@ -3630,327 +3538,11 @@ export class Session implements SessionContext {
     }
   }
 
-  releaseTodoStopGuardQueuedPromptWait(promptId: string): boolean {
-    const matchesCurrentWait =
-      this.todoStopGuardQueuedPromptPriority &&
-      this.todoStopGuardQueuedPromptOwnerPromptId === promptId;
-    if (!matchesCurrentWait) {
-      if ((this.todoStopGuardClaimOwnerCounts.get(promptId) ?? 0) === 0) {
-        return false;
-      }
-      this.todoStopGuardReleasedDuringClaim.add(promptId);
-      if (!this.todoStopGuardQueuedPromptPriority) {
-        this.#finishTodoStopGuardQueuedPromptRelease();
-      }
-      return true;
-    }
-    this.#clearTodoStopGuardQueuedPromptWait(promptId);
-    this.#finishTodoStopGuardQueuedPromptRelease();
-    return true;
-  }
-
-  #finishTodoStopGuardQueuedPromptRelease(): void {
-    this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-    if (this.pendingPrompt) {
-      this.todoStopGuardDrainAutomaticQueuesWhenIdle = true;
-      return;
-    }
-    void this.#drainCronQueue();
-    void this.#drainNotificationQueue();
-  }
-
-  clearTodoStopGuardTrust(): void {
-    this.#clearTodoStopGuardTrustAndDrainAutomaticQueues();
-  }
-
   clearActiveTodoPlanRevision(): void {
     this.todoPlanRevisionGeneration++;
     this.activeTodoPlanRevision = undefined;
     this.activeTodoPlanStructure = undefined;
     this.config.clearSessionWorkflowPlanRevision?.();
-  }
-
-  hardSuspendTodoStopGuard(): void {
-    this.#clearTodoStopGuardQueuedPromptWait();
-    this.todoStopGuardDrainAutomaticQueuesWhenIdle = false;
-    this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-  }
-
-  #clearTodoStopGuardQueuedPromptWait(expectedOwner?: string): void {
-    if (
-      expectedOwner !== undefined &&
-      this.todoStopGuardQueuedPromptOwnerPromptId !== expectedOwner
-    ) {
-      return;
-    }
-    this.todoStopGuardQueuedPromptPriority = false;
-    this.todoStopGuardQueuedPromptOwnerPromptId = undefined;
-  }
-
-  #awaitTodoStopGuardQueuedPrompt(promptId: string): void {
-    this.todoStopGuard.awaitQueuedPrompt();
-    this.todoStopGuardQueuedPromptPriority = true;
-    this.todoStopGuardQueuedPromptOwnerPromptId = promptId;
-  }
-
-  async #claimTodoStopGuardContinuation(
-    abortSignal: AbortSignal,
-  ): Promise<TodoStopGuardClaimResult> {
-    const context = getInvocationContext();
-    const background = backgroundTurnContext.getStore();
-    const channelTask =
-      context === undefined && this.currentNotificationWorkChainId
-        ? [...this.channelTaskCaptures].find(
-            (capture) =>
-              capture.workChainId === this.currentNotificationWorkChainId &&
-              capture.daemonPromptId &&
-              !capture.signal.aborted,
-          )
-        : undefined;
-    // Only the Guard claim borrows the waiting prompt's ownership. Background
-    // tools must keep their independent invocation context.
-    const ownerPromptId =
-      background?.active && background.sessionId === this.sessionId
-        ? background.turn.turnId
-        : context?.sessionId === this.sessionId
-          ? context.promptId
-          : channelTask?.daemonPromptId;
-    if (ownerPromptId) {
-      this.todoStopGuardClaimOwnerCounts.set(
-        ownerPromptId,
-        (this.todoStopGuardClaimOwnerCounts.get(ownerPromptId) ?? 0) + 1,
-      );
-    }
-    let timeoutHandle: NodeJS.Timeout | undefined;
-    try {
-      const claimPromise = this.client.extMethod(
-        TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
-        {
-          sessionId: this.sessionId,
-          ...(ownerPromptId ? { promptId: ownerPromptId } : {}),
-        },
-      );
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutHandle = setTimeout(
-          () => reject(new TodoStopGuardClaimTimeoutError()),
-          MID_TURN_QUEUE_DRAIN_TIMEOUT_MS,
-        );
-      });
-      const response = await Promise.race([claimPromise, timeoutPromise]);
-      if (
-        abortSignal.aborted ||
-        channelTask?.signal.aborted ||
-        !isRecord(response)
-      ) {
-        return 'unavailable';
-      }
-      if (
-        ownerPromptId &&
-        response['claimed'] === false &&
-        response['hasQueuedPrompt'] === true
-      ) {
-        if (this.closing || this.disposed) return 'unavailable';
-        if (this.todoStopGuardReleasedDuringClaim.has(ownerPromptId)) {
-          return 'unavailable';
-        }
-        this.#awaitTodoStopGuardQueuedPrompt(ownerPromptId);
-        return 'queued';
-      }
-      if (this.todoStopGuard.isHardSuspended) return 'unavailable';
-      if (
-        response['claimed'] === true &&
-        response['hasQueuedPrompt'] === false
-      ) {
-        if (ownerPromptId) {
-          this.#clearTodoStopGuardQueuedPromptWait(ownerPromptId);
-        }
-        this.todoStopGuard.resumeTrustedPrompt();
-        return 'claimed';
-      }
-      return 'unavailable';
-    } catch (error) {
-      debugLogger.warn(
-        `Todo Stop Guard continuation claim unavailable [session ${this.sessionId}]: ${this.#formatError(error)}`,
-      );
-      return 'unavailable';
-    } finally {
-      clearTimeout(timeoutHandle);
-      if (ownerPromptId) {
-        const remaining =
-          (this.todoStopGuardClaimOwnerCounts.get(ownerPromptId) ?? 1) - 1;
-        if (remaining > 0) {
-          this.todoStopGuardClaimOwnerCounts.set(ownerPromptId, remaining);
-        } else {
-          this.todoStopGuardClaimOwnerCounts.delete(ownerPromptId);
-          this.todoStopGuardReleasedDuringClaim.delete(ownerPromptId);
-        }
-      }
-    }
-  }
-
-  #notificationContinuesTodoStopGuardWorkChain(
-    item: QueuedBackgroundNotification,
-  ): boolean {
-    return item.continuesTodoStopGuardWorkChain;
-  }
-
-  #cronContinuesTodoStopGuardWorkChain(item: CronQueueItem): boolean {
-    return (
-      item.source === 'loop' &&
-      item.taskId !== undefined &&
-      !this.todoStopGuardBackgroundBaseline.wakeups.has(item.taskId)
-    );
-  }
-
-  #captureTodoStopGuardBackgroundBaseline(): TodoStopGuardBackgroundBaseline {
-    const agents = this.config.getBackgroundTaskRegistry?.()?.getAll?.() ?? [];
-    const shells = this.config.getBackgroundShellRegistry?.()?.getAll?.() ?? [];
-    const monitors = this.config.getMonitorRegistry?.()?.getAll?.() ?? [];
-    const workflows = this.config.getWorkflowRunRegistry?.()?.list?.() ?? [];
-    const wakeups = this.config.isCronEnabled?.()
-      ? (this.config.getCronScheduler?.()?.list?.() ?? []).filter(
-          (job) => job.cronExpr === '@wakeup',
-        )
-      : [];
-
-    return {
-      agents: new Set([
-        ...agents.map((task) => task.id),
-        ...this.notificationQueue
-          .filter((item) => item.kind === 'agent')
-          .map((item) => item.taskId),
-      ]),
-      shells: new Set([
-        ...shells.map((task) => task.id),
-        ...this.notificationQueue
-          .filter((item) => item.kind === 'shell')
-          .map((item) => item.taskId),
-      ]),
-      monitors: new Set([
-        ...monitors.map((task) => task.id),
-        ...this.notificationQueue
-          .filter((item) => item.kind === 'monitor')
-          .map((item) => item.taskId),
-      ]),
-      workflows: new Set(workflows),
-      wakeups: new Set([
-        ...wakeups.map((job) => job.id),
-        ...this.cronQueue.flatMap((item) =>
-          item.source === 'loop' && item.taskId ? [item.taskId] : [],
-        ),
-      ]),
-    };
-  }
-
-  #resetTodoStopGuardBackgroundLineage(): void {
-    this.relatedAgentIds.clear();
-    this.provisionalRelatedAgentCounts.clear();
-    this.todoStopGuardBackgroundBaseline =
-      this.#captureTodoStopGuardBackgroundBaseline();
-    for (const item of this.notificationQueue) {
-      item.continuesTodoStopGuardWorkChain = false;
-    }
-  }
-
-  #agentContinuesTodoStopGuardWorkChain(
-    taskId: string,
-    visiting = new Set<string>(),
-  ): boolean {
-    if (
-      this.relatedAgentIds.has(taskId) ||
-      (this.provisionalRelatedAgentCounts.get(taskId) ?? 0) > 0
-    ) {
-      return true;
-    }
-    if (this.todoStopGuardBackgroundBaseline.agents.has(taskId)) return false;
-    if (visiting.has(taskId)) return false;
-    const task = this.config.getBackgroundTaskRegistry?.()?.get?.(taskId);
-    if (!task) return false;
-    if (!task.parentAgentId) return true;
-    visiting.add(taskId);
-    const related = this.#agentContinuesTodoStopGuardWorkChain(
-      task.parentAgentId,
-      visiting,
-    );
-    visiting.delete(taskId);
-    return related;
-  }
-
-  #monitorContinuesTodoStopGuardWorkChain(
-    monitorId: string,
-    ownerAgentId?: string,
-  ): boolean {
-    if (ownerAgentId) {
-      return this.#agentContinuesTodoStopGuardWorkChain(ownerAgentId);
-    }
-    return !this.todoStopGuardBackgroundBaseline.monitors.has(monitorId);
-  }
-
-  #hasRelevantTodoStopGuardBackgroundInput(): boolean {
-    if (
-      this.notificationQueue.some((item) =>
-        this.#notificationContinuesTodoStopGuardWorkChain(item),
-      ) ||
-      this.cronQueue.some((item) =>
-        this.#cronContinuesTodoStopGuardWorkChain(item),
-      )
-    ) {
-      return true;
-    }
-
-    const baseline = this.todoStopGuardBackgroundBaseline;
-    const agents = this.config.getBackgroundTaskRegistry?.()?.getAll?.() ?? [];
-    if (
-      agents.some(
-        (task) =>
-          this.#agentContinuesTodoStopGuardWorkChain(task.id) &&
-          task.isBackgrounded &&
-          (task.status === 'running' ||
-            task.status === 'paused' ||
-            (task.status === 'cancelled' && !task.notified)),
-      )
-    ) {
-      return true;
-    }
-
-    const shells = this.config.getBackgroundShellRegistry?.()?.getAll?.() ?? [];
-    if (
-      shells.some(
-        (task) => !baseline.shells.has(task.id) && task.status === 'running',
-      )
-    ) {
-      return true;
-    }
-
-    const monitors = this.config.getMonitorRegistry?.()?.getAll?.() ?? [];
-    if (
-      monitors.some(
-        (task) =>
-          this.#monitorContinuesTodoStopGuardWorkChain(
-            task.id,
-            task.ownerAgentId,
-          ) && task.status === 'running',
-      )
-    ) {
-      return true;
-    }
-
-    const workflows = this.config.getWorkflowRunRegistry?.()?.list?.() ?? [];
-    if (
-      workflows.some(
-        (task) =>
-          !baseline.workflows.has(task) &&
-          !isTerminalWorkflowStatus(task.status),
-      )
-    ) {
-      return true;
-    }
-
-    if (!this.config.isCronEnabled?.()) return false;
-    const wakeups = this.config.getCronScheduler?.()?.list?.() ?? [];
-    return wakeups.some(
-      (job) => job.cronExpr === '@wakeup' && !baseline.wakeups.has(job.id),
-    );
   }
 
   /**
@@ -4009,15 +3601,6 @@ export class Session implements SessionContext {
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
             'create_sub_session: bridge returned non-string sessionId',
-          );
-        }
-        if (req.completion === 'sent') {
-          // The completion arrives under this id, so the Todo Stop Guard
-          // links it to the work that asked for it.
-          this.relatedAgentIds.add(
-            typeof resp['taskId'] === 'string' && resp['taskId']
-              ? resp['taskId']
-              : resp['sessionId'],
           );
         }
         return {
@@ -4314,7 +3897,7 @@ export class Session implements SessionContext {
           content: { type: 'text', text: entry.text },
           _meta: {
             source: 'realtime_voice',
-            qwenDiscreteMessage: true,
+            [META_KEYS.discreteMessage]: true,
           },
         });
       } catch (error) {
@@ -4554,7 +4137,7 @@ export class Session implements SessionContext {
             this.config.getCurrentModelRegistryBaseUrl(),
           )
         : '';
-      await this.client.extNotification('qwen/notify/session/model-update', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -4577,14 +4160,18 @@ export class Session implements SessionContext {
     );
     this.config.setFastModel?.(this.settings.merged.fastModel);
     this.config.setCompactionModel?.(this.settings.merged.compactionModel);
+    this.config.setVisionModel?.(this.settings.merged.visionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
+    await this.config.setVideoModel?.(this.settings.merged.videoModel);
   }
 
   installPendingManagedConversationBinding(
     expectation: BridgeConversationDirectoryExpectation,
-    assertIdentity: () => Promise<void>,
+    assertIdentity: ManagedConversationBinding['assertIdentity'],
+    disposePins?: () => void,
   ): void {
     if (
+      this.disposed ||
       !this.requiresManagedConversationBinding ||
       expectation.canonicalSessionId !== this.sessionId
     ) {
@@ -4600,9 +4187,11 @@ export class Session implements SessionContext {
     ) {
       throw managedConversationBindingError();
     }
+    this.managedConversationBinding?.disposePins?.();
     this.managedConversationBinding = {
       expectation,
       assertIdentity,
+      disposePins,
       state: 'pending',
     };
   }
@@ -4736,7 +4325,10 @@ export class Session implements SessionContext {
     ) {
       throw managedConversationBindingError();
     }
-    await binding.assertIdentity();
+    await binding.assertIdentity(true);
+    if (this.disposed || this.managedConversationBinding !== binding) {
+      throw managedConversationBindingError();
+    }
   }
 
   #isAutomaticWorkHeld(): boolean {
@@ -4822,8 +4414,9 @@ export class Session implements SessionContext {
     return (
       !this.disposed &&
       (this.config.getBackgroundTaskRegistry().hasRunningTasks() ||
+        hasLiveVideoTasks(this.config) ||
         this.config.getBackgroundShellRegistry().hasRunningEntries() ||
-        this.config.getWorkflowRunRegistry().hasRunningEntries() ||
+        this.config.getWorkflowRunRegistry().hasRunningBackgroundEntries?.() ||
         this.config
           .getMonitorRegistry()
           .getAll()
@@ -4900,14 +4493,25 @@ export class Session implements SessionContext {
       typeof options === 'object' && options.includeScheduledTasks === true;
     if (this.disposed && !includeDisposed) return [];
     const holds: ActiveWorkHoldV1[] = [];
+    if (hasLiveVideoTasks(this.config))
+      holds.push({ category: 'session', id: 'video-generation' });
     for (const agentId of this.config
       .getBackgroundTaskRegistry()
       .listUnfinalizedBackgroundAgentIds()) {
       holds.push({ category: 'agent', id: agentId });
     }
+    for (const monitor of this.config.getMonitorRegistry().getAll()) {
+      if (monitor.status === 'running') {
+        holds.push({ category: 'monitor', id: monitor.id });
+      }
+    }
     const notificationIds = new Set<string>();
     for (const item of this.notificationQueue) {
-      if (item.kind === 'agent' || item.kind === 'workflow') {
+      if (
+        item.kind === 'agent' ||
+        item.kind === 'workflow' ||
+        item.kind === 'video'
+      ) {
         notificationIds.add(item.taskId);
       }
     }
@@ -5009,6 +4613,7 @@ export class Session implements SessionContext {
 
   #activeWorkChanged(): void {
     this.hibernation.touchActivity();
+    this.channelDeliveries.settleRuns();
     this.onActiveWorkChanged?.();
   }
 
@@ -5180,6 +4785,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    this.managedConversationBinding?.disposePins?.();
     this.retryStatusNotifier.clear();
     disposeSessionRecap(this);
     this.disposed = true;
@@ -5214,7 +4820,6 @@ export class Session implements SessionContext {
     this.resolveCloseGate?.();
     this.resolveCloseGate = null;
     this.closeGateCompletion = null;
-    this.hardSuspendTodoStopGuard();
     this.notificationQueue = [];
     this.droppedNotifications.clear();
     this.cronQueue = [];
@@ -5246,6 +4851,7 @@ export class Session implements SessionContext {
       this.#stopCronSchedulerInRuntime();
     }
 
+    this.#stopVideoTasks?.();
     this.config.getBackgroundTaskRegistry().abortAll({ notify: false });
     this.config.getBackgroundTaskRegistry().setNotificationCallback(undefined);
     if (this.#statusChangeCallback) {
@@ -5461,12 +5067,6 @@ export class Session implements SessionContext {
     // The todo chain head and retry counts belong to the rewound-away turns.
     this.activeTodoWorkChainPromptId = undefined;
     resetAcpToolRetryCounts(this);
-    const preserveQueuedPromptPriority = this.todoStopGuardQueuedPromptPriority;
-    const shouldDrainAutomaticQueues =
-      (this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-        this.todoStopGuard.hasCommittedContinuation) &&
-      !preserveQueuedPromptPriority;
-    this.todoStopGuard.blockUntilOrdinaryPromptStarts();
 
     const rewindFiles = opts?.rewindFiles !== false;
     const fileHistoryService = this.config.getFileHistoryService();
@@ -5504,10 +5104,6 @@ export class Session implements SessionContext {
       },
     );
 
-    if (shouldDrainAutomaticQueues) {
-      void this.#drainCronQueue();
-      void this.#drainNotificationQueue();
-    }
     this.#cancelAndClearFollowupSuggestion();
 
     return {
@@ -5640,7 +5236,6 @@ export class Session implements SessionContext {
     // described: clear the chain head so the next turn starts fresh instead
     // of continuing work the restore removed.
     this.activeTodoWorkChainPromptId = undefined;
-    this.#clearTodoStopGuardTrustAndDrainAutomaticQueues();
   }
 
   #classifyPromptCancelAbortReason(requestedReason: string): string {
@@ -5705,7 +5300,6 @@ export class Session implements SessionContext {
       throw new Error(NOT_CURRENTLY_GENERATING_CANCEL_MESSAGE);
     }
 
-    this.todoStopGuard.suspend();
     const abortReason =
       this.#classifyPromptCancelAbortReason(requestedAbortReason);
     for (const capture of this.channelTaskCaptures) {
@@ -5810,47 +5404,46 @@ export class Session implements SessionContext {
     admissionCancellation?: AbortSignal,
     modelPrompt?: string,
     scheduledGoalTurn?: AcpGoalTurn,
+    restricted?: toolCeiling.RestrictedTurnCapture,
   ): Promise<PromptResponse> {
-    if (invocationContext?.sessionId === this.sessionId) {
-      // `/clear` rotates Config's internal id while the daemon keeps this
-      // transport id. Rebind that trusted context before tools and hooks run.
-      invocationContext = {
-        ...invocationContext,
-        sessionId: this.config.getSessionId(),
-      };
-    }
-    if (
-      invocationContext !== undefined &&
-      invocationContext.sessionId !== this.config.getSessionId()
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        'Invocation context session does not match the active session',
-      );
-    }
+    ({ params, invocationContext } = toolCeiling.prepareSessionPrompt(
+      params,
+      this.config,
+      this.sessionId,
+      invocationContext,
+      modelPrompt === undefined && !scheduledGoalTurn,
+      restricted,
+    ));
     this.#assertExpectedApprovalMode(params);
     const managedSessionBlock = this.config.getManagedSessionBlock?.();
     if (managedSessionBlock) {
       throw managedOutcomeUnknownError(managedSessionBlock);
     }
     await this.hibernation.ensureHydrated();
-    if (params._meta?.[DAEMON_CONTINUE_META_KEY] === true) {
+    if (params._meta?.[META_KEYS.continueLastTurn] === true) {
       if (
         (await this.#isContinueBlocked(
-          params._meta?.['qwen.daemon.confirmCancellation'],
+          params._meta?.[META_KEYS.confirmCancellation],
         )) ||
         !this.#getRecoveryPlan(true)?.continuation
       ) {
         return { stopReason: 'end_turn' };
       }
     }
+    if (restricted) {
+      invocationContext = toolCeiling.restrictedInvocation(
+        this.config,
+        params.sessionId,
+        restricted,
+      );
+    }
     const turnRecording = this.#beginTurnRecording(params, invocationContext);
+    const promptAbort: { controller?: AbortController } = {};
     const controller = new AbortController();
     const channelTask =
       params._meta?.[CHANNEL_PROMPT_META_KEY] === true &&
       params._meta?.[CHANNEL_OUTPUT_MODE_META_KEY] === 'per_task'
         ? {
-            daemonPromptId: invocationContext?.promptId,
             controller,
             signal: admissionCancellation
               ? AbortSignal.any([admissionCancellation, controller.signal])
@@ -5886,7 +5479,16 @@ export class Session implements SessionContext {
         scheduledGoalTurn,
         turnRecording,
         channelTask,
+        restricted,
+        promptAbort,
       );
+      if (
+        restricted &&
+        (admissionCancellation?.aborted ||
+          turnRecording?.abortController?.signal.aborted)
+      ) {
+        result = { stopReason: 'cancelled' };
+      }
       if (channelTask && result.stopReason === 'end_turn') {
         result = await this.#waitForChannelTaskResult(channelTask, result);
       }
@@ -5903,7 +5505,8 @@ export class Session implements SessionContext {
           ? managedOutcomeUnknownError(caught)
           : caught;
       recordAdmissionCancellation();
-      const pendingSend = turnRecording?.abortController;
+      const pendingSend =
+        turnRecording?.abortController ?? promptAbort.controller;
       const abortReason =
         pendingSend?.signal.aborted === true
           ? pendingSend.signal.reason
@@ -5927,8 +5530,7 @@ export class Session implements SessionContext {
           (this.#isUserPromptCancellation(admissionCancellation) ||
             admissionCancellation.reason === SESSION_DISPOSE_ABORT_REASON)) ||
           isControlledPromptAbortReason(abortReason) ||
-          (abortReason === NEW_PROMPT_ABORT_REASON &&
-            this.#isAbortError(error)));
+          (abortReason === NEW_PROMPT_ABORT_REASON && isAbortError(error)));
       if (controlledAbort) {
         const result = { stopReason: 'cancelled' as const };
         await this.#settleTurnRecording('cancelled', turnRecording, result);
@@ -5984,10 +5586,7 @@ export class Session implements SessionContext {
             !isTerminalWorkflowStatus(task.status),
         ) ||
       this.notificationQueue.some(
-        (item) =>
-          item.todoWorkChainId === workChainId &&
-          (!this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-            this.#notificationContinuesTodoStopGuardWorkChain(item)),
+        (item) => item.todoWorkChainId === workChainId,
       ) ||
       this.currentNotificationWorkChainId === workChainId
     );
@@ -6001,15 +5600,6 @@ export class Session implements SessionContext {
       // Registry completion and notification enqueue happen in the same turn.
       // Let both settle before interpreting an empty work set as terminal.
       await new Promise<void>((resolve) => setImmediate(resolve));
-      if (
-        capture.daemonPromptId &&
-        this.todoStopGuardQueuedPromptPriority &&
-        this.todoStopGuardQueuedPromptOwnerPromptId === capture.daemonPromptId
-      ) {
-        // The daemon FIFO cannot admit the queued prompt until this request
-        // settles; its priority also keeps background notifications queued.
-        capture.controller.abort(NEW_PROMPT_ABORT_REASON);
-      }
       if (capture.signal.aborted || this.disposed) {
         return { ...result, stopReason: 'cancelled' };
       }
@@ -6050,6 +5640,8 @@ export class Session implements SessionContext {
     scheduledGoalTurn: AcpGoalTurn | undefined,
     turnRecording: InFlightTurnRecording | null,
     channelTask?: ChannelTaskResponseCapture,
+    restricted?: toolCeiling.RestrictedTurnCapture,
+    abortCapture?: { controller?: AbortController },
   ): Promise<PromptResponse> {
     this.assertHistoryContextAvailable();
     if (this.closing) {
@@ -6093,8 +5685,9 @@ export class Session implements SessionContext {
     if (admissionCancellation?.aborted) {
       return { stopReason: 'cancelled' };
     }
-    const todoStopGuardPreparation =
-      this.#prepareTodoStopGuardForPrompt(params);
+    if (toolCeiling.hasToolCeiling(params._meta)) {
+      toolCeiling.assertNoActiveGoal(this.config);
+    }
     let goalTurn = scheduledGoalTurn;
     let reservedGoalRuntime: GoalRuntime | undefined;
     let reservedGoalTurnKey: string | undefined;
@@ -6144,6 +5737,7 @@ export class Session implements SessionContext {
       this.activeGoalTurn?.controller.abort(NEW_PROMPT_ABORT_REASON);
     const pendingSend = goalTurn?.controller ?? new AbortController();
     if (turnRecording) turnRecording.abortController = pendingSend;
+    if (abortCapture) abortCapture.controller = pendingSend;
     const recordCancellation = () => {
       if (
         turnRecording &&
@@ -6275,7 +5869,6 @@ export class Session implements SessionContext {
           );
         } finally {
           releasePendingSend();
-          this.todoStopGuard.suspend();
         }
         throw error;
       }
@@ -6295,7 +5888,6 @@ export class Session implements SessionContext {
         await reservedGoalRuntime.releaseTurn(reservedGoalTurnKey);
       }
       releasePendingSend();
-      this.todoStopGuard.suspend();
       return { stopReason: 'cancelled' };
     }
 
@@ -6309,15 +5901,10 @@ export class Session implements SessionContext {
         ? recording?.getBranchCheckpointCursor()
         : undefined;
 
-    if (todoStopGuardPreparation.startsWorkChain) {
-      this.#clearTodoStopGuardQueuedPromptWait();
-      this.todoStopGuard.startOrdinaryPrompt();
-      this.#resetTodoStopGuardBackgroundLineage();
-    }
-
     this.duplicateProviderToolCallResponseIds.clear();
     const channelDelivery = parsePromptChannelDelivery(params);
     const responseCapture: AgentResponseCapture = {
+      restricted,
       ...(channelTask ? { channelTask } : {}),
       ...(channelDelivery ? { channelDelivery: { finalText: '' } } : {}),
       ...(turnRecording ? { turnResult: turnRecording.finalAnswer } : {}),
@@ -6353,8 +5940,8 @@ export class Session implements SessionContext {
       if (
         scheduledGoalTurn === undefined &&
         !(params as { retry?: boolean }).retry &&
-        !reasoningMeta?.[DAEMON_RETRY_META_KEY] &&
-        !reasoningMeta?.[DAEMON_CONTINUE_META_KEY] &&
+        !reasoningMeta?.[META_KEYS.retry] &&
+        !reasoningMeta?.[META_KEYS.continueLastTurn] &&
         !reasoningMeta?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] &&
         this.config.applyReasoningOverrides?.()
       ) {
@@ -6400,7 +5987,7 @@ export class Session implements SessionContext {
             ...result,
             _meta: {
               ...result._meta,
-              'qwen.branchPoint': {
+              [META_KEYS.branchPoint]: {
                 assistantRecordUuid: branchPoint.assistantRecordUuid,
                 checkpointUuid: branchPoint.checkpointUuid,
               },
@@ -6458,12 +6045,15 @@ export class Session implements SessionContext {
         this.config.getLlmClient().captureCacheSafeParams();
       }
       const followupCount = invocationContext
-        ? params._meta?.[DAEMON_FOLLOWUP_SUGGESTION_COUNT_META_KEY]
+        ? params._meta?.[META_KEYS.followupSuggestionCount]
         : undefined;
       this.#maybeEmitFollowupSuggestion(
         completedResult,
         pendingSend.signal,
-        channelPromptTurn || scheduledGoalTurn !== undefined,
+        !!restricted ||
+          toolCeiling.hasToolCeiling(params._meta) ||
+          channelPromptTurn ||
+          scheduledGoalTurn !== undefined,
         invocationContext?.promptId,
         followupCount === 0 ||
           followupCount === 1 ||
@@ -6473,14 +6063,11 @@ export class Session implements SessionContext {
           : undefined,
       );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
-        this.#scheduleChannelDelivery({
-          sessionId: this.sessionId,
+        void this.channelDeliveries.submit({
           deliveryId: channelDelivery.deliveryId,
           source: 'prompt',
           target: channelDelivery.target,
-          text: normalizeChannelDeliveryText(
-            responseCapture.channelDelivery?.finalText ?? '',
-          ),
+          text: responseCapture.channelDelivery?.finalText ?? '',
           promptId: channelDelivery.deliveryId,
         });
       }
@@ -6527,23 +6114,13 @@ export class Session implements SessionContext {
       }
       const stillOwnsPendingPrompt = this.pendingPrompt === pendingSend;
       releasePendingSend();
-      const shouldDrainAutomaticQueues =
-        // Loop-detected turns resolved end_turn (and drained) before loop
-        // stops became rejections; keep that invariant on the new path so
-        // queued cron/notification work is not stranded.
-        rejectedByLoopProtection ||
-        todoStopGuardPreparation.drainSupersededAutomaticQueues ||
-        this.todoStopGuardDrainAutomaticQueuesWhenIdle ||
-        this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-        this.todoStopGuard.hasCommittedContinuation ||
-        this.todoStopGuardQueuedPromptPriority;
-      if (stillOwnsPendingPrompt) {
-        this.todoStopGuardDrainAutomaticQueuesWhenIdle = false;
-      }
+      // Loop-detected turns resolved end_turn (and drained) before loop
+      // stops became rejections; keep that invariant on the new path so
+      // queued cron/notification work is not stranded.
       // The success path drains after releasePendingSend; mirror that on the
       // error path so a background-shell completion that queued mid-turn is
       // not stranded when the turn ends with a provider error.
-      if (shouldDrainAutomaticQueues || stillOwnsPendingPrompt) {
+      if (rejectedByLoopProtection || stillOwnsPendingPrompt) {
         void this.#drainCronQueue();
         void this.#drainNotificationQueue();
       }
@@ -6792,11 +6369,6 @@ export class Session implements SessionContext {
         if (this.closing) return report('closing');
         if (automaticTurn) return report('automatic');
         if (followupCount === 0) return report('disabled');
-        if (
-          this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-          this.todoStopGuardQueuedPromptPriority
-        )
-          return report('todo_guard');
         if (this.config.getApprovalMode() === ApprovalMode.PLAN)
           return report('plan');
         const chat = this.config.getLlmClient()?.getChat();
@@ -6877,7 +6449,7 @@ export class Session implements SessionContext {
           );
           if (ac.signal.aborted) return report('aborted');
           await this.client.extNotification(
-            'qwen/notify/session/prompt-suggestion',
+            CHILD_NOTIFICATIONS.promptSuggestion,
             { v: 1, ...payload },
           );
         } else {
@@ -6958,6 +6530,7 @@ export class Session implements SessionContext {
           }),
         channelWorkflowOrigin,
         backgroundWorkflowBlocked,
+        parsePromptClientType(params._meta?.['qwen.clientType']),
       );
     return goalTurn
       ? goalTurnContext.run(goalTurn.permit, execute)
@@ -7085,7 +6658,7 @@ export class Session implements SessionContext {
         if (
           !goalTurn &&
           !channelTurn &&
-          params._meta?.['qwen.goalProposalApproval'] === true
+          params._meta?.[META_KEYS.goalProposalApproval] === true
         ) {
           responseCapture.goalProposalTurn = {
             turnKey: promptId,
@@ -7100,7 +6673,7 @@ export class Session implements SessionContext {
           !goalTurn &&
           !channelTurn &&
           !this.midTurnDrainUnavailable &&
-          params._meta?.['qwen.asyncUserQuestions'] === true &&
+          params._meta?.[META_KEYS.asyncQuestions] === true &&
           this.config.getAsyncUserQuestionHostSupported()
         ) {
           responseCapture.asyncUserQuestions = true;
@@ -7123,8 +6696,8 @@ export class Session implements SessionContext {
           ._meta;
         const continuesCurrentWorkChain =
           (params as { retry?: boolean }).retry === true ||
-          promptMetadata?.[DAEMON_RETRY_META_KEY] === true ||
-          promptMetadata?.[DAEMON_CONTINUE_META_KEY] === true ||
+          promptMetadata?.[META_KEYS.retry] === true ||
+          promptMetadata?.[META_KEYS.continueLastTurn] === true ||
           promptMetadata?.[DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY] === true;
         responseCapture.turnId = continuesCurrentWorkChain
           ? getLastApiHistoryPromptId(
@@ -7198,6 +6771,17 @@ export class Session implements SessionContext {
               ),
             );
 
+            if (toolCeiling.hasToolCeiling(params._meta)) {
+              return await toolCeiling.runToolFreePrompt(
+                this.config,
+                promptText,
+                promptId,
+                pendingSend.signal,
+                (text) => this.emitModelText(text, {}),
+                responseCapture,
+              );
+            }
+
             // Retry: strip orphaned user entries so the model sees a clean
             // history (no dangling user message from the failed attempt).
             // Also skip recordUserMessage to avoid duplicating the user
@@ -7205,7 +6789,7 @@ export class Session implements SessionContext {
             const isRetry =
               (params as { retry?: boolean }).retry === true ||
               (params as { _meta?: Record<string, unknown> })._meta?.[
-                DAEMON_RETRY_META_KEY
+                META_KEYS.retry
               ] === true;
 
             // Continue an interrupted previous turn without a synthetic user
@@ -7218,7 +6802,7 @@ export class Session implements SessionContext {
             // nonInteractiveCli.ts so both surfaces behave identically.
             const isContinue =
               (params as { _meta?: Record<string, unknown> })._meta?.[
-                DAEMON_CONTINUE_META_KEY
+                META_KEYS.continueLastTurn
               ] === true;
             const isRestoreAskUserQuestion =
               this.config.getRestoreAskUserQuestion?.() === true &&
@@ -7309,7 +6893,7 @@ export class Session implements SessionContext {
               });
             } else if (isContinue) {
               const recoveryPlan = (await this.#isContinueBlocked(
-                promptMetadata?.['qwen.daemon.confirmCancellation'],
+                promptMetadata?.[META_KEYS.confirmCancellation],
               ))
                 ? undefined
                 : this.#getRecoveryPlan(true);
@@ -7487,7 +7071,6 @@ export class Session implements SessionContext {
                 pendingSend.signal.aborted &&
                 slashCommandResult.type === 'message'
               ) {
-                this.todoStopGuard.suspend();
                 logConversationFinishedEvent(
                   this.config,
                   new ConversationFinishedEvent(
@@ -7693,7 +7276,7 @@ export class Session implements SessionContext {
                 });
                 return {
                   stopReason: 'end_turn',
-                  _meta: { 'qwen.promptBlocked': true },
+                  _meta: { [META_KEYS.promptBlocked]: true },
                 };
               }
             }
@@ -7728,9 +7311,6 @@ export class Session implements SessionContext {
             // On the shared round `LlmClient` starts the recall itself.
             managedMemoryRecallStarted = isFreshUserTurn;
 
-            if (!continuesCurrentWorkChain && !this.todoStopGuard.enabled) {
-              this.#resetTodoStopGuardBackgroundLineage();
-            }
             // A registered reminder means the previous chain's plan still
             // has unfinished items (todo_write deletes it on completion):
             // continue that chain instead of discarding its context with the
@@ -8059,43 +7639,33 @@ export class Session implements SessionContext {
               toolLoopState = createDaemonToolLoopState();
             };
             let stopHookCapped = false;
-            // The shared round's stop point is the client's: the Stop hook,
-            // then the Todo Stop Guard.
-            const todoStopGuardPolicy = this.#todoStopGuardStopPolicy(
-              () => emitResponseUsage(),
-              () => roundTookInput(),
-              resetToolLoopState,
-              () => {
-                stopHookCapped = true;
-                if (goalTurn) goalPermitReleasedByClient = true;
-              },
-              // A Goal proposal is not settled from a turn that gave way.
-              () => this.#blockGoalProposalSettlement(responseCapture),
-            );
-            const stopPolicies = [
-              goalTurn
-                ? {
-                    ...todoStopGuardPolicy,
-                    // A Goal turn that took input goes on to answer it
-                    // under the same permit, so the client must not
-                    // finish the turn at this stop: the round ends, and
-                    // the turn stays with the session.
-                    continueAt: async (stop: {
-                      promptId: string;
-                      signal: AbortSignal;
-                    }) => {
-                      // The client finishes the Goal turn right after its
-                      // stop policies, so delivery is marked here, not on
-                      // a later model event that may never come.
-                      roundMarkGoalModelStarted();
-                      const parts = await todoStopGuardPolicy.continueAt(stop);
-                      if (!parts?.length && (await roundTookInput())) {
-                        roundKeepTurnForInput();
-                      }
-                      return parts;
-                    },
+            // Asked once the Stop hook lets a response stop. It never continues
+            // the turn: it settles what must precede the client's own finish.
+            const stopPolicies: StopPolicy[] = [
+              {
+                continueAt: async () => {
+                  // The client finishes a Goal turn right after its stop
+                  // policies, so delivery is marked here, not on a later model
+                  // event that may never come.
+                  roundMarkGoalModelStarted();
+                  await emitResponseUsage();
+                  if (await roundTookInput()) {
+                    // A Goal proposal is not settled from a turn that gave way.
+                    this.#blockGoalProposalSettlement(responseCapture);
+                    // A Goal turn that took input goes on to answer it under
+                    // the same permit, so the client must not finish the turn
+                    // at this stop: the round ends, and the turn stays with
+                    // the session.
+                    if (goalTurn) roundKeepTurnForInput();
                   }
-                : todoStopGuardPolicy,
+                  return undefined;
+                },
+                onStopHookCap: () => {
+                  this.#blockGoalProposalSettlement(responseCapture);
+                  stopHookCapped = true;
+                  if (goalTurn) goalPermitReleasedByClient = true;
+                },
+              },
             ];
             // Whether the client ran the turn's memory tasks, which it does
             // when a round's response stops on its own.
@@ -8170,7 +7740,6 @@ export class Session implements SessionContext {
                   toolRun.stopAfterPermissionCancel ||
                   pendingSend.signal.aborted
                 ) {
-                  this.todoStopGuard.suspend();
                   await this.#preserveStoppedToolRun(
                     toolRun,
                     pendingSend.signal,
@@ -8185,11 +7754,10 @@ export class Session implements SessionContext {
                   toolRun,
                   pendingSend.signal,
                   promptId,
-                  onFullTurnModel,
+                  { onFullTurnModel },
                 );
                 nextMessage = nextAfterTools.message;
                 if (toolRun.loopDetected) {
-                  this.todoStopGuard.suspend();
                   await this.#preserveStoppedToolRun(
                     toolRun,
                     pendingSend.signal,
@@ -8247,7 +7815,6 @@ export class Session implements SessionContext {
                 const restoresOriginalRetry =
                   isRetry && turnCount === 1 && strippedRetryEntries.length > 0;
                 if (pendingSend.signal.aborted) {
-                  this.todoStopGuard.suspend();
                   if (
                     !restoresOriginalRetry &&
                     !(turnCount === 1 && putBackUnsentContinue())
@@ -8483,7 +8050,6 @@ export class Session implements SessionContext {
                     toolRun.stopAfterPermissionCancel ||
                     pendingSend.signal.aborted
                   ) {
-                    this.todoStopGuard.suspend();
                     await this.#preserveStoppedToolRun(
                       toolRun,
                       pendingSend.signal,
@@ -8520,13 +8086,12 @@ export class Session implements SessionContext {
                       toolRun,
                       pendingSend.signal,
                       promptId,
-                      onFullTurnModel,
+                      { onFullTurnModel },
                     );
                   nextMessage = nextAfterTools.message;
                   if (toolRun.loopDetected) {
                     modTurn?.fail();
                     pauseGoalForLoopStop();
-                    this.todoStopGuard.suspend();
                     await this.#preserveStoppedToolRun(
                       toolRun,
                       pendingSend.signal,
@@ -8734,6 +8299,8 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: (sample) =>
+              this.#publishModelChannelSample(sample),
             ...round.options,
           },
         },
@@ -8950,7 +8517,6 @@ export class Session implements SessionContext {
     // A round that stopped before its request pushed the message
     // keeps it in history.
     if (signal.aborted) {
-      this.todoStopGuard.suspend();
       if (!pushed) {
         markApiHistoryPrompt(message, responseCapture.turnId);
         keepUnsent(message, true);
@@ -8958,7 +8524,6 @@ export class Session implements SessionContext {
       return { ended: { stopReason: 'cancelled' } };
     }
     if (roundStop === 'user_prompt_blocked') {
-      this.todoStopGuard.suspend();
       return { ended: { stopReason: 'end_turn' } };
     }
     if (
@@ -8966,7 +8531,6 @@ export class Session implements SessionContext {
       roundStop === 'max_session_turns' ||
       roundStop === 'loop_detected'
     ) {
-      this.todoStopGuard.suspend();
       await showBackgroundResponse();
       if (!pushed) {
         keepUnsent(message, round.keepFullOnStop === true || keepsWhole);
@@ -9004,11 +8568,10 @@ export class Session implements SessionContext {
   /**
    * A cron or background-notification turn on the shared agent loop: its
    * rounds go through `LlmClient`, its tool batches run as a prompt's do, and
-   * its stop point is the client's, with the Todo Stop Guard as the session's
-   * stop policy. Queued input never cuts its responses short and does not
-   * continue it at its stop point; input is taken at a tool boundary as
-   * today. The session keeps the turn's message, its record and its
-   * settlement.
+   * its stop point is the client's. Queued input never cuts its responses short
+   * and does not continue it at its stop point. A turn bound for a Channel
+   * leaves user input with the host for a separate prompt even at a tool
+   * boundary, so a private reply cannot become the scheduled report.
    */
   async #runAutomaticTurnOnSharedLoop(turn: {
     message: Content;
@@ -9040,14 +8603,14 @@ export class Session implements SessionContext {
       toolLoopState = createDaemonToolLoopState();
     };
     let emitResponseUsage = async () => {};
-    const stopPolicies = [
-      this.#todoStopGuardStopPolicy(
-        () => emitResponseUsage(),
-        async () => false,
-        resetToolLoopState,
-        () => {},
-        () => {},
-      ),
+    // Shows a response and its usage before the client finishes the turn.
+    const stopPolicies: StopPolicy[] = [
+      {
+        continueAt: async () => {
+          await emitResponseUsage();
+          return undefined;
+        },
+      },
     ];
     let messageKept = false;
     const keepMessage = (sent: boolean) => {
@@ -9073,7 +8636,6 @@ export class Session implements SessionContext {
         const message: Content = nextMessage;
         nextMessage = null;
         if (signal.aborted) {
-          this.todoStopGuard.suspend();
           // The results of the tools that ran stay in history, as a
           // cancelled prompt keeps them.
           this.#preserveUnsentMessageHistory(message, true);
@@ -9159,7 +8721,6 @@ export class Session implements SessionContext {
           toolLoopState,
         );
         if (toolRun.stopAfterPermissionCancel || signal.aborted) {
-          this.todoStopGuard.suspend();
           await this.#preserveStoppedToolRun(toolRun, signal);
           return (outcome = {
             stopReason: getAbortAwareEndTurnStopReason(signal),
@@ -9182,11 +8743,11 @@ export class Session implements SessionContext {
           toolRun,
           signal,
           promptId,
+          { skipMidTurnInput: responseCapture.channelDelivery !== undefined },
         );
         nextMessage = next.message;
         if (toolRun.loopDetected) {
           if (turn.goal) turn.goal.loopStopped = true;
-          this.todoStopGuard.suspend();
           await this.#preserveStoppedToolRun(toolRun, signal);
           return (outcome = {
             stopReason: getAbortAwareEndTurnStopReason(signal),
@@ -9229,11 +8790,8 @@ export class Session implements SessionContext {
       (signalAbortedBySession ||
         isControlledPromptAbortReason(turnSignal.reason))
     ) {
-      this.todoStopGuard.suspend();
       return { stopReason: 'cancelled' };
     }
-
-    this.todoStopGuard.pauseForTrustedRetry();
 
     const errorStatus = getErrorStatus(error);
     const errorMessage = getErrorMessage(error);
@@ -9276,116 +8834,6 @@ export class Session implements SessionContext {
     throw repetitiveToolCallsRequestError(errorMessage) ?? error;
   }
 
-  /**
-   * The Todo Stop Guard at the client's stop point: once the Stop hook lets a
-   * response stop, it continues while todos remain, up to its attempts, and
-   * yields to a prompt the host has queued or to input the round took.
-   */
-  #todoStopGuardStopPolicy(
-    beforeDecision: () => Promise<void>,
-    tookInput: () => Promise<boolean>,
-    onContinuation: () => void,
-    onStopHookCap: () => void,
-    // The guard gave way to other input or stopped trying.
-    onYield: () => void,
-  ): StopPolicy {
-    return {
-      continueAt: async ({ signal }) => {
-        await beforeDecision();
-        const planMode = this.config.getApprovalMode() === ApprovalMode.PLAN;
-        if (planMode) {
-          this.#clearTodoStopGuardTrustAndDrainAutomaticQueues();
-        }
-        // Input already shown as delivered is answered first. Plan mode
-        // yields to it too, so a Goal proposal still stays unsettled.
-        if (this.todoStopGuardQueuedPromptPriority || (await tookInput())) {
-          onYield();
-          return undefined;
-        }
-        if (planMode) return undefined;
-        const decision = this.todoStopGuard.decide(
-          this.todoStopGuard.needsStopInspection
-            ? this.#hasRelevantTodoStopGuardBackgroundInput()
-            : false,
-        );
-        if (decision.kind === 'exhausted') {
-          onYield();
-          await this.#emitTodoStopGuardExhausted(decision);
-          return undefined;
-        }
-        if (decision.kind !== 'continue') return undefined;
-        const claim = await this.#claimTodoStopGuardContinuation(signal);
-        if (claim === 'unavailable') {
-          this.todoStopGuard.blockUntilOrdinaryPromptStarts();
-        } else if (claim === 'queued') {
-          onYield();
-        }
-        if (
-          claim !== 'claimed' ||
-          !this.todoStopGuard.commitContinuation(decision.attempt)
-        ) {
-          return undefined;
-        }
-        onContinuation();
-        await this.#emitTodoStopGuardContinuation(decision);
-        return [{ text: this.#buildTodoStopGuardPrompt(decision) }];
-      },
-      onStopHookCap: () => {
-        this.todoStopGuard.suspend();
-        onYield();
-        onStopHookCap();
-      },
-    };
-  }
-
-  #buildTodoStopGuardPrompt(state: TodoStopGuardContinuation): string {
-    const prompt = `${TODO_STOP_GUARD_PROMPT_PREFIX}${state.unfinishedCount}${TODO_STOP_GUARD_PROMPT_BODY_SUFFIX}`;
-    if (state.attempt < state.maxAttempts) return prompt;
-    return prompt + TODO_STOP_GUARD_FINAL_PROMPT_SUFFIX;
-  }
-
-  async #emitTodoStopGuardContinuation(
-    state: TodoStopGuardContinuation,
-  ): Promise<void> {
-    await this.#emitTodoStopGuardMessageSafely(
-      `[Todo Stop Guard] Automatic continuation ${state.attempt}/${state.maxAttempts} started; ${state.unfinishedCount} todo item(s) remain unfinished.`,
-      state,
-    );
-  }
-
-  async #emitTodoStopGuardExhausted(
-    state: TodoStopGuardContinuation,
-  ): Promise<void> {
-    if (!this.todoStopGuard.markExhaustionReported()) return;
-    await this.#emitTodoStopGuardMessageSafely(
-      `[Todo Stop Guard] Automatic continuation stopped after ${state.maxAttempts} attempts; ${state.unfinishedCount} todo item(s) remain unfinished.`,
-      state,
-    );
-  }
-
-  async #emitTodoStopGuardMessageSafely(
-    text: string,
-    state: TodoStopGuardContinuation,
-  ): Promise<void> {
-    try {
-      await this.sendUpdate({
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text },
-        _meta: {
-          source: 'todo_stop_guard',
-          qwenDiscreteMessage: true,
-          attempt: state.attempt,
-          maxAttempts: state.maxAttempts,
-          unfinishedCount: state.unfinishedCount,
-        },
-      });
-    } catch (error) {
-      debugLogger.warn(
-        `Failed to emit Todo Stop Guard status: ${this.#formatError(error)}`,
-      );
-    }
-  }
-
   isDisposed(): boolean {
     return this.disposed;
   }
@@ -9409,7 +8857,7 @@ export class Session implements SessionContext {
       execution?.sessionId === this.sessionId &&
       (execution.active || deferredToolUpdate) &&
       update._meta?.['source'] !== 'background_task_completed' &&
-      update._meta?.['backgroundWorkflowApproval'] !== true
+      update._meta?.[META_KEYS.backgroundApproval] !== true
     ) {
       update = {
         ...update,
@@ -9525,9 +8973,8 @@ export class Session implements SessionContext {
     const plan = isRecord(meta?.['qwenTodoPlan'])
       ? meta['qwenTodoPlan']
       : undefined;
-    const transcript = isRecord(meta?.['qwenTranscript'])
-      ? meta['qwenTranscript']
-      : undefined;
+    const transcriptMeta = meta?.[META_KEYS.transcript];
+    const transcript = isRecord(transcriptMeta) ? transcriptMeta : undefined;
     const planId = plan?.['id'];
     const sourceCallId = transcript?.['planToolCallId'];
     const workflowPlan = meta?.['qwenSessionWorkflow'] === true;
@@ -9584,26 +9031,6 @@ export class Session implements SessionContext {
     };
   }
 
-  #scheduleChannelDelivery(params: Record<string, unknown>): void {
-    // Best-effort: the unref'd timer means delivery is silently dropped
-    // if the process exits before the next tick — consistent with the
-    // no-retry delivery contract.
-    const timer = setTimeout(() => {
-      void this.client
-        .extMethod(SERVE_CONTROL_EXT_METHODS.channelDelivery, params)
-        .catch((error) => {
-          try {
-            debugLogger.warn(
-              `Channel delivery submission failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
-          } catch {
-            // Delivery diagnostics must not create an unhandled rejection.
-          }
-        });
-    }, 0);
-    timer.unref();
-  }
-
   #beginTurnRecording(
     params: PromptRequest,
     invocationContext: InvocationContextV1 | undefined,
@@ -9649,7 +9076,7 @@ export class Session implements SessionContext {
     if (cancelledAt !== undefined && response) {
       response._meta = {
         ...response._meta,
-        'qwen.promptCancelled': {
+        [META_KEYS.promptCancelled]: {
           reason: 'user',
           cancelledAt,
           elapsedMs: Math.max(
@@ -9704,6 +9131,13 @@ export class Session implements SessionContext {
 
   #getCurrentChat(): LlmChat {
     return this.config.getLlmClient()!.getChat();
+  }
+
+  #publishModelChannelSample(sample: ChannelSample): void {
+    void this.sendUpdate({
+      sessionUpdate: 'session_info_update',
+      _meta: { modelChannel: sample },
+    }).catch(() => undefined);
   }
 
   async #runWithFullTurnModel<T>(
@@ -9829,7 +9263,6 @@ export class Session implements SessionContext {
     ) {
       return false;
     }
-    this.todoStopGuard.suspend();
     this.#preserveUnsentMessageHistory(
       { role: 'user', parts: toolRun.parts },
       true,
@@ -9889,22 +9322,22 @@ export class Session implements SessionContext {
     toolRun: RunToolResult,
     abortSignal: AbortSignal,
     promptId: string,
-    onFullTurnModel?: (model: string) => boolean,
+    options: {
+      onFullTurnModel?: (model: string) => boolean;
+      skipMidTurnInput?: boolean;
+    },
   ): Promise<NextMessageAfterToolRun> {
     if (toolRun.loopDetected) {
       debugLogger.debug('Stopping ACP turn after daemon loop detection.');
       return { message: null };
     }
-    const drained = await this.#drainMidTurnInput(abortSignal, {
-      onFullTurnModel,
-    });
+    const drained = options.skipMidTurnInput
+      ? { parts: [] }
+      : await this.#drainMidTurnInput(abortSignal, options);
     const backgroundParts = await this.#takeCurrentTurnBackgroundParts(
       promptId,
       abortSignal,
     );
-    if (drained.parts.length > 0) {
-      this.todoStopGuard.acceptMidTurnUserInput();
-    }
     return {
       message: {
         role: 'user',
@@ -10053,19 +9486,6 @@ export class Session implements SessionContext {
     }
     this.lastPromptTokenCountChat = chat;
     this.lastPromptTokenCountRouteKey = routeKey;
-  }
-
-  #isAbortError(error: unknown): boolean {
-    return (
-      (error instanceof Error && error.name === 'AbortError') ||
-      (typeof DOMException !== 'undefined' &&
-        error instanceof DOMException &&
-        error.name === 'AbortError') ||
-      (typeof error === 'object' &&
-        error !== null &&
-        'name' in error &&
-        (error as { name?: unknown }).name === 'AbortError')
-    );
   }
 
   #formatError(error: unknown): string {
@@ -10411,7 +9831,6 @@ export class Session implements SessionContext {
             : MID_TURN_RESPONSE_USER_MESSAGE_PREFIX,
         });
         if (drained.parts.length === 0) return null;
-        this.todoStopGuard.acceptMidTurnUserInput();
         return { role: 'user', parts: drained.parts };
       },
     };
@@ -10671,6 +10090,32 @@ export class Session implements SessionContext {
     return parts;
   }
 
+  async #resolveWorkspaceSessionReference(
+    sessionId: string,
+  ): Promise<SessionReference['readPage']> {
+    const promptId = getInvocationContext()?.promptId;
+    if (!promptId || process.env[QWEN_CODE_SERVE_ENV] !== '1') return;
+    if (this.config.getShellExecutionSandbox?.()) return;
+    const method = SERVE_CONTROL_EXT_METHODS.sessionReference;
+    const request = { callerSessionId: this.sessionId, promptId, sessionId };
+    const { workspaceGeneration } = await this.client.extMethod(
+      method,
+      request,
+    );
+    if (typeof workspaceGeneration !== 'string' || !workspaceGeneration) return;
+
+    return async (cursor, signal) => {
+      const params = { ...request, workspaceGeneration, cursor };
+      const page = await raceWithAbort(signal, () =>
+        this.client.extMethod(method, params),
+      );
+      const { text, truncated, nextCursor } = page;
+      if (typeof text !== 'string' || typeof truncated !== 'boolean') return;
+      if (nextCursor !== undefined && typeof nextCursor !== 'string') return;
+      return { text, truncated, nextCursor };
+    };
+  }
+
   async #prepareSessionReferencePart(
     text: string,
     turnSignal: AbortSignal,
@@ -10690,6 +10135,8 @@ export class Session implements SessionContext {
       extractAtPathCommands(text),
       this.config,
       signal,
+      undefined,
+      (id) => this.#resolveWorkspaceSessionReference(id),
     );
     if (references.length === 0 || !ownsTurn() || signal.aborted) return [];
 
@@ -10759,8 +10206,16 @@ export class Session implements SessionContext {
 
     if (!scheduler.hasPendingWork) return;
 
+    scheduler.setJobCancelledListener?.(() => {
+      this.#pruneCancelledCronQueue();
+      this.channelDeliveries.settleRuns();
+    });
+    scheduler.setGateSkippedListener?.(() => {
+      this.channelDeliveries.settleRuns();
+    });
     scheduler.start((job: CronFire) => {
       if (this.cronDisabledByTokenLimit) return;
+      if (job.cancelSignal?.aborted) return;
       if (job.missed && detectAutonomousSentinel(job.prompt)) return;
       const deliveryTargets = getCronTaskDeliveries(job).map(
         ({ target }) => target,
@@ -10788,9 +10243,8 @@ export class Session implements SessionContext {
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
         ...(deliveryTargets.length > 0 ? { deliveryTargets } : {}),
-        ...(job.todoWorkChainId
-          ? { todoWorkChainId: job.todoWorkChainId }
-          : {}),
+        todoWorkChainId: job.todoWorkChainId ?? job.createdByWorkChainId,
+        ...(job.cancelSignal ? { cancelSignal: job.cancelSignal } : {}),
       });
       void this.#drainCronQueue();
     });
@@ -10944,17 +10398,18 @@ export class Session implements SessionContext {
         await restoreOneShot();
         return;
       }
+      if (job.cancelSignal?.aborted) return;
       this.#enqueueCronPrompt({
         prompt: job.prompt,
         source: 'cron',
         ...(job.id ? { taskId: job.id } : {}),
         taskSessionId: job.boundSessionId ?? null,
         ...(job.lastFiredAt !== undefined ? { firedAt: job.lastFiredAt } : {}),
+        ...(job.cancelSignal ? { cancelSignal: job.cancelSignal } : {}),
       });
       void this.#drainCronQueue();
       return;
     }
-    this.relatedAgentIds.add(sessionId);
     await record({ sessionId });
   }
 
@@ -10970,58 +10425,30 @@ export class Session implements SessionContext {
     Storage.runWithRuntimeBaseDir(
       this.runtimeBaseDir,
       this.config.getWorkingDir(),
-      () => this.config.getCronScheduler().stop(),
+      () => {
+        const scheduler = this.config.getCronScheduler();
+        scheduler.setJobCancelledListener?.(null);
+        scheduler.setGateSkippedListener?.(null);
+        scheduler.stop();
+      },
     );
   }
 
   #enqueueCronPrompt(item: CronQueueItem): void {
-    const automaticWorkDeferred =
-      this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-      this.todoStopGuardQueuedPromptPriority;
-    let shouldAppend = true;
-    let evictedLoop = false;
-    if (automaticWorkDeferred) {
-      const incomingIsRelated = this.#cronContinuesTodoStopGuardWorkChain(item);
-      if (!incomingIsRelated && item.taskId) {
-        const duplicateIndex = this.cronQueue.findIndex(
-          (queued) =>
-            queued.taskId === item.taskId &&
-            (queued.taskSessionId ?? null) === (item.taskSessionId ?? null) &&
-            queued.source === item.source &&
-            !this.#cronContinuesTodoStopGuardWorkChain(queued),
-        );
-        if (duplicateIndex >= 0) {
-          this.cronQueue[duplicateIndex] = item;
-          shouldAppend = false;
-        }
-      }
+    if (item.cancelSignal?.aborted) return;
+    this.cronQueue.push(item);
+    if (item.source === 'loop') this.#activeWorkChanged();
+  }
 
-      const maxBeforeAppend =
-        MAX_DEFERRED_UNRELATED_CRON_QUEUE -
-        (shouldAppend && !incomingIsRelated ? 1 : 0);
-      let unrelatedCount = this.cronQueue.filter(
-        (queued) => !this.#cronContinuesTodoStopGuardWorkChain(queued),
-      ).length;
-      const evictedTaskIds: string[] = [];
-      while (unrelatedCount > maxBeforeAppend) {
-        const evictedIndex = this.cronQueue.findIndex(
-          (queued) => !this.#cronContinuesTodoStopGuardWorkChain(queued),
-        );
-        if (evictedIndex < 0) break;
-        const [evicted] = this.cronQueue.splice(evictedIndex, 1);
-        if (evicted?.source === 'loop') evictedLoop = true;
-        evictedTaskIds.push(evicted?.taskId ?? 'unknown');
-        unrelatedCount--;
-      }
-      if (evictedTaskIds.length > 0) {
-        debugLogger.warn(
-          `Cron queue overflow while automatic work is deferred: evicted ${evictedTaskIds.length} unrelated task(s): ${evictedTaskIds.join(', ')}`,
-        );
-      }
+  #pruneCancelledCronQueue(): void {
+    const before = this.cronQueue.length;
+    if (before === 0) return;
+    this.cronQueue = this.cronQueue.filter(
+      (item) => !item.cancelSignal?.aborted,
+    );
+    if (this.cronQueue.length !== before) {
+      this.#activeWorkChanged();
     }
-
-    if (shouldAppend) this.cronQueue.push(item);
-    if (item.source === 'loop' || evictedLoop) this.#activeWorkChanged();
   }
 
   /**
@@ -11040,7 +10467,7 @@ export class Session implements SessionContext {
     if (this.goalProcessing) return;
     if (this.notificationProcessing) return;
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
-    if (this.#nextCronQueueIndex() < 0 || !this.#admitAutomaticTurn()) return;
+    if (!this.#canRunCronPrompt() || !this.#admitAutomaticTurn()) return;
     await this.runExclusiveAutomaticHistoryMutation(() =>
       this.#drainCronQueueExclusive(),
     );
@@ -11052,7 +10479,7 @@ export class Session implements SessionContext {
     if (this.#isAutomaticWorkHeld()) return;
     if (this.pendingPrompt || this.notificationProcessing) return;
     if (this.#deferAutomaticQueueDrainUntilTurnsSettle()) return;
-    if (this.#nextCronQueueIndex() < 0) return;
+    if (!this.#canRunCronPrompt()) return;
     try {
       await this.assertCanStartTurn();
     } catch (error) {
@@ -11068,7 +10495,7 @@ export class Session implements SessionContext {
       this.pendingPrompt ||
       this.goalProcessing ||
       this.notificationProcessing ||
-      this.#nextCronQueueIndex() < 0
+      !this.#canRunCronPrompt()
     ) {
       return;
     }
@@ -11083,11 +10510,11 @@ export class Session implements SessionContext {
     });
 
     try {
-      while (this.cronQueue.length > 0) {
-        const nextIndex = this.#nextCronQueueIndex();
-        if (nextIndex < 0 || !this.#admitAutomaticTurn()) break;
-        const [item] = this.cronQueue.splice(nextIndex, 1);
+      while (this.#canRunCronPrompt()) {
+        if (!this.#admitAutomaticTurn()) break;
+        const item = this.cronQueue.shift();
         if (!item) break;
+        if (item.cancelSignal?.aborted) continue;
         const goalTurn = this.#admitAutomaticTurn(true)?.goalTurn;
         try {
           await this.#executeCronPrompt(item, goalTurn);
@@ -11117,13 +10544,9 @@ export class Session implements SessionContext {
     }
   }
 
-  #nextCronQueueIndex(): number {
-    if (this.cronQueue.length === 0 || this.midTurnHandoff) return -1;
-    if (this.todoStopGuardQueuedPromptPriority) return -1;
-    if (!this.todoStopGuard.blocksUnrelatedAutomaticTurns) return 0;
-    return this.cronQueue.findIndex((item) =>
-      this.#cronContinuesTodoStopGuardWorkChain(item),
-    );
+  #canRunCronPrompt(): boolean {
+    this.#pruneCancelledCronQueue();
+    return this.cronQueue.length > 0 && !this.midTurnHandoff;
   }
 
   #getLoopTickResolver(): LoopTickResolver {
@@ -11184,21 +10607,25 @@ export class Session implements SessionContext {
     goalTurn?: AcpGoalTurn,
   ): Promise<void> {
     const { prompt } = item;
+    const owesReply = this.channelDeliveries.owesLastReply(
+      item.todoWorkChainId,
+    );
+    // A recurring job's checks belong to the run that created it only while
+    // that run still owes its report; any other check is a turn of its own.
+    const todoWorkChainId =
+      item.source === 'loop' || owesReply ? item.todoWorkChainId : undefined;
     return Storage.runWithRuntimeBaseDir(
       this.runtimeBaseDir,
       this.config.getWorkingDir(),
       async () => {
         const ac = goalTurn?.controller ?? new AbortController();
         this.cronAbortController = ac;
-        const continuesCurrentWorkChain =
-          this.#cronContinuesTodoStopGuardWorkChain(item);
-        this.#prepareTodoStopGuardForAutomaticTurn(continuesCurrentWorkChain);
         const promptId =
           this.config.getSessionId() + '########cron' + Date.now();
         let cronHadError = false;
         let cronCompleted = false;
         const responseCapture: AgentResponseCapture = {
-          ...(item.deliveryTargets
+          ...(item.deliveryTargets || owesReply
             ? { channelDelivery: { finalText: '' } }
             : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
@@ -11221,7 +10648,7 @@ export class Session implements SessionContext {
               void recordDaemonSessionApprovalModeFromConfig(this.config);
               this.config.startAutomaticActiveTodoWorkChain(
                 promptId,
-                item.todoWorkChainId,
+                todoWorkChainId,
               );
               // A `<<loop.md>>` / `<<loop.md-dynamic>>` sentinel is expanded at
               // fire time into the loop.md task block — full on the first or a
@@ -11366,7 +10793,7 @@ export class Session implements SessionContext {
                 type: SendMessageType.Cron,
                 options: {
                   userTurn: { promptId },
-                  todoWorkChainId: item.todoWorkChainId,
+                  todoWorkChainId,
                 },
                 interactionSpan: getActiveInteractionSpan(promptId),
                 promptId,
@@ -11397,10 +10824,8 @@ export class Session implements SessionContext {
                 !ac.signal.aborted;
             } catch (error) {
               if (ac.signal.aborted) {
-                this.todoStopGuard.suspend();
                 return;
               }
-              this.todoStopGuard.pauseForTrustedRetry();
               cronHadError = true;
               debugLogger.error('Error processing cron prompt:', error);
               const msg = `[${item.source} error] ${
@@ -11434,32 +10859,28 @@ export class Session implements SessionContext {
           getCronOutcome,
         );
         await cronTurnTiming.settleCron(cronInteractionPromise, getCronOutcome);
-        if (
-          cronCompleted &&
-          item.deliveryTargets &&
-          item.taskId &&
-          item.firedAt !== undefined
-        ) {
-          this.#scheduleChannelDelivery({
-            sessionId: this.sessionId,
-            deliveryId: `${item.taskId}:${item.firedAt}`,
-            source: 'scheduled',
-            ...(item.deliveryTargets.length === 1
-              ? { target: item.deliveryTargets[0] }
-              : { targets: item.deliveryTargets }),
-            text: normalizeChannelDeliveryText(
-              responseCapture.channelDelivery?.finalText ?? '',
-            ),
-            taskId: item.taskId,
-            firedAt: item.firedAt,
-          });
+        if (cronCompleted && responseCapture.channelDelivery) {
+          const { finalText } = responseCapture.channelDelivery;
+          const { taskId, firedAt, deliveryTargets: targets } = item;
+          if (targets && taskId && firedAt !== undefined) {
+            this.channelDeliveries.submitScheduledRun(
+              promptId,
+              { taskId, firedAt, targets },
+              finalText,
+            );
+          } else {
+            this.channelDeliveries.recordReply(
+              todoWorkChainId,
+              finalText,
+              item.cancelSignal?.aborted === false ? item.taskId : undefined,
+            );
+          }
         }
       },
     );
   }
 
   #stopCronAfterTokenLimit(): void {
-    this.todoStopGuard.suspend();
     this.cronDisabledByTokenLimit = true;
     this.cronQueue = [];
     if (!this.config.isCronEnabled()) return;
@@ -11473,7 +10894,16 @@ export class Session implements SessionContext {
     );
   }
 
+  #stopVideoTasks?: () => void;
   #registerBackgroundNotificationCallbacks(): void {
+    if (this.clientCapabilities?._meta?.[META_KEYS.videoArtifacts] === true) {
+      this.#stopVideoTasks = attachVideoTasks(
+        this,
+        this.client,
+        () => this.#activeWorkChanged(),
+        () => this.disposed || this.closing,
+      );
+    }
     const backgroundRegistry = this.config.getBackgroundTaskRegistry();
     // Single-slot setter, so remember exactly what we installed and only ever
     // retract that. Under ACP nothing else claims the slot today, but a Session
@@ -11498,8 +10928,6 @@ export class Session implements SessionContext {
           sourceTurnId: meta.sourceTurnId,
           status: meta.status,
           kind: 'agent',
-          continuesTodoStopGuardWorkChain:
-            this.#agentContinuesTodoStopGuardWorkChain(meta.agentId),
           toolUseId: meta.toolUseId,
           todoWorkChainId: meta.todoWorkChainId,
           label: label ? truncateNotificationLabel(label) : undefined,
@@ -11519,39 +10947,15 @@ export class Session implements SessionContext {
     monitorRegistry.setStatusChangeCallback?.(
       this.#monitorStatusChangeCallback,
     );
-    monitorRegistry.setNotificationCallback((displayText, modelText, meta) => {
-      if (meta.status === 'running') {
-        return;
-      }
-
-      const entry = monitorRegistry.get(meta.monitorId);
-      const monitorLabel = entry
-        ? truncateNotificationLabel(entry.description)
-        : undefined;
-      this.#enqueueBackgroundNotification({
-        displayText,
-        modelText,
-        taskId: meta.monitorId,
-        sourceTurnId: meta.sourceTurnId,
-        status: meta.status,
-        kind: 'monitor',
-        continuesTodoStopGuardWorkChain:
-          this.#monitorContinuesTodoStopGuardWorkChain(
-            meta.monitorId,
-            meta.ownerAgentId,
-          ),
-        toolUseId: meta.toolUseId,
-        label: monitorLabel,
-        todoWorkChainId: meta.todoWorkChainId,
-        structured: entry
-          ? {
-              description: monitorLabel,
-              eventCount: meta.eventCount,
-              droppedLines: entry.droppedLines || undefined,
-            }
-          : undefined,
-      });
-    });
+    monitorRegistry.setNotificationCallback((displayText, modelText, meta) =>
+      queueMonitorNotice(
+        this.notificationQueue,
+        monitorRegistry.get(meta.monitorId),
+        { displayText, modelText },
+        meta,
+        (item) => this.#enqueueBackgroundNotification(item),
+      ),
+    );
 
     const shellRegistry = this.config.getBackgroundShellRegistry();
     this.#shellStatusChangeCallback = () => {
@@ -11570,8 +10974,6 @@ export class Session implements SessionContext {
         sourceTurnId: meta.sourceTurnId,
         status: meta.status,
         kind: 'shell',
-        continuesTodoStopGuardWorkChain:
-          !this.todoStopGuardBackgroundBaseline.shells.has(meta.shellId),
         toolUseId: meta.toolUseId ?? entry?.toolUseId,
         label: shellLabel,
         todoWorkChainId: meta.todoWorkChainId,
@@ -11605,8 +11007,6 @@ export class Session implements SessionContext {
         status: meta.status,
         kind: 'workflow',
         channelWorkflowOrigin: entry?.channelWorkflowOrigin,
-        continuesTodoStopGuardWorkChain:
-          !entry || !this.todoStopGuardBackgroundBaseline.workflows.has(entry),
         todoWorkChainId: meta.todoWorkChainId,
       });
     });
@@ -11615,7 +11015,7 @@ export class Session implements SessionContext {
       .getChatRecordingService()
       ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/recency', {
+          .extNotification(CHILD_NOTIFICATIONS.recency, {
             v: 1,
             sessionId,
             timestamp,
@@ -11627,7 +11027,7 @@ export class Session implements SessionContext {
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.((timestamp, sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/last-user-prompt', {
+          .extNotification(CHILD_NOTIFICATIONS.lastUserPrompt, {
             v: 1,
             sessionId,
             timestamp: timestamp ?? null,
@@ -11657,30 +11057,33 @@ export class Session implements SessionContext {
     // update for clients that do not implement Qwen extensions.
     this.config
       .getChatRecordingService()
-      ?.setTitleRecordedCallback((customTitle, titleSource, sessionId) => {
-        const update: SessionUpdate = {
-          sessionUpdate: 'session_info_update',
-          title: customTitle,
-        };
-        void this.messageEmitter
-          .runNonCoalesced(() =>
-            this.client.sessionUpdate({ sessionId, update }),
-          )
-          .catch(() => {
-            // Best-effort, matching the vendor notification below.
-          });
-        void this.client
-          .extNotification('qwen/notify/session/title-update', {
-            v: 1,
-            sessionId,
+      ?.setTitleRecordedCallback(
+        (customTitle, titleSource, sessionId, explicitRename) => {
+          const update: SessionUpdate = {
+            sessionUpdate: 'session_info_update',
             title: customTitle,
-            titleSource,
-          })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the title
-            // until the client's next session-list refresh.
-          });
-      });
+          };
+          void this.messageEmitter
+            .runNonCoalesced(() =>
+              this.client.sessionUpdate({ sessionId, update }),
+            )
+            .catch(() => {
+              // Best-effort, matching the vendor notification below.
+            });
+          void this.client
+            .extNotification(CHILD_NOTIFICATIONS.titleUpdate, {
+              v: 1,
+              sessionId,
+              title: customTitle,
+              titleSource,
+              ...(explicitRename ? { explicitRename: true } : {}),
+            })
+            .catch(() => {
+              // Best-effort: a dropped notification only delays the title
+              // until the client's next session-list refresh.
+            });
+        },
+      );
 
     // Shell-detected `gh pr create` bindings persist in the child's own
     // sidecar write; the daemon never sees it, so carry the catalog-clock
@@ -11690,7 +11093,7 @@ export class Session implements SessionContext {
       .getSessionService()
       .setSessionPrBoundCallback((sessionId, pr) => {
         void this.client
-          .extNotification('qwen/notify/session/pr-binding', {
+          .extNotification(CHILD_NOTIFICATIONS.prBinding, {
             v: 1,
             sessionId,
             pr: { number: pr.number, url: pr.url },
@@ -11709,10 +11112,7 @@ export class Session implements SessionContext {
       .getSessionService()
       .setSessionGoalChangedCallback((sessionId) => {
         void this.client
-          .extNotification('qwen/notify/session/goal-changed', {
-            v: 1,
-            sessionId,
-          })
+          .extNotification(CHILD_NOTIFICATIONS.goalChanged, { v: 1, sessionId })
           .catch(() => {
             // Best-effort: a dropped notification only delays the marker
             // until the client's next catalog refresh.
@@ -11722,14 +11122,11 @@ export class Session implements SessionContext {
     if (typeof this.config.onChatRecordingFailure === 'function') {
       this.unsubscribeChatRecordingFailure = this.config.onChatRecordingFailure(
         (event) =>
-          this.client.extNotification(
-            'qwen/notify/session/recording-degraded',
-            {
-              v: 1,
-              sessionId: event.sessionId,
-              reason: 'write_failed',
-            },
-          ),
+          this.client.extNotification(CHILD_NOTIFICATIONS.recordingDegraded, {
+            v: 1,
+            sessionId: event.sessionId,
+            reason: 'write_failed',
+          }),
       );
     }
   }
@@ -11739,37 +11136,17 @@ export class Session implements SessionContext {
       (queued) => queued.kind !== 'peer',
     );
     while (backgroundQueue.length >= MAX_BACKGROUND_NOTIFICATION_QUEUE) {
-      // While the todo-stop guard defers unrelated automatic turns, a queued
-      // notification that continues the current work chain is the one thing
-      // that can release it — so those are protected and the unrelated ones
-      // absorb the overflow.
-      const guardDefersUnrelatedWork =
-        this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-        this.todoStopGuardQueuedPromptPriority;
       // Decide over the projection, not the raw queue: `interim` lives only on
       // the projection, so passing raw entries would silently disable pulse
-      // priority if the monitor filter below is ever relaxed. `isProtected`
-      // reads the original entry by index, since the guard predicate needs
-      // fields the projection deliberately drops.
+      // priority if the monitor filter below is ever relaxed.
       const admission = decideNotificationAdmission(
         backgroundQueue.map(toAdmissibleNotification),
         toAdmissibleNotification(item),
-        {
-          max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
-          isProtected: (_projected, index) =>
-            guardDefersUnrelatedWork &&
-            this.#notificationContinuesTodoStopGuardWorkChain(
-              backgroundQueue[index]!,
-            ),
-        },
+        { max: MAX_BACKGROUND_NOTIFICATION_QUEUE },
       );
       if (admission.action === 'drop') {
-        const incomingIsRelated =
-          this.#notificationContinuesTodoStopGuardWorkChain(item);
         debugLogger.warn(
-          incomingIsRelated
-            ? `Notification queue overflow: dropping related task=${item.taskId} kind=${item.kind} because all queued items are related`
-            : `Notification queue overflow: dropping unrelated task=${item.taskId} kind=${item.kind} while automatic work is deferred`,
+          `Notification queue overflow: dropping task=${item.taskId} kind=${item.kind}`,
         );
         this.droppedNotifications.record(toAdmissibleNotification(item));
         return;
@@ -11840,7 +11217,6 @@ export class Session implements SessionContext {
       // sender chose, so a client that shows the label alone cannot be
       // misled about where the message came from.
       label: truncateNotificationLabel(displayText),
-      continuesTodoStopGuardWorkChain: false,
       peer: { sessionId: this.config.getSessionId(), delivery },
     });
     this.#activeWorkChanged();
@@ -11871,7 +11247,11 @@ export class Session implements SessionContext {
 
     const acceptance = this.#persistDaemonBackgroundNotification(item);
     this.backgroundNotificationAcceptances.set(item.taskId, acceptance);
-    if (item.kind === 'agent' || item.kind === 'workflow') {
+    if (
+      item.kind === 'agent' ||
+      item.kind === 'workflow' ||
+      item.kind === 'video'
+    ) {
       this.activeNotificationAcceptances.add(item.taskId);
       this.#activeWorkChanged();
     }
@@ -11882,7 +11262,11 @@ export class Session implements SessionContext {
         this.backgroundNotificationAcceptances.get(item.taskId) === acceptance
       ) {
         this.backgroundNotificationAcceptances.delete(item.taskId);
-        if (item.kind === 'agent' || item.kind === 'workflow') {
+        if (
+          item.kind === 'agent' ||
+          item.kind === 'workflow' ||
+          item.kind === 'video'
+        ) {
           this.activeNotificationAcceptances.delete(item.taskId);
           this.#activeWorkChanged();
         }
@@ -12166,8 +11550,6 @@ export class Session implements SessionContext {
     if (!this.disposed && !this.closing) {
       this.#enqueueBackgroundNotification({
         ...item,
-        continuesTodoStopGuardWorkChain:
-          this.#agentContinuesTodoStopGuardWorkChain(item.taskId),
         recordedBy: recording,
       });
     }
@@ -12346,6 +11728,7 @@ export class Session implements SessionContext {
         if (nextIndex < 0 || !this.#admitAutomaticTurn()) break;
         const [item] = this.notificationQueue.splice(nextIndex, 1);
         if (!item) break;
+        this.#noticeGate.started(item);
         const goalTurn = this.#admitAutomaticTurn(true)?.goalTurn;
         this.currentAgentNotificationTaskId =
           item.kind === 'agent' ? item.taskId : null;
@@ -12450,7 +11833,6 @@ export class Session implements SessionContext {
 
   #nextNotificationQueueIndex(): number {
     if (this.notificationQueue.length === 0) return -1;
-    if (this.todoStopGuardQueuedPromptPriority) return -1;
     const channelTasks = [...this.channelTaskCaptures].filter(
       (capture) => capture.workChainId && !capture.signal.aborted,
     );
@@ -12459,15 +11841,18 @@ export class Session implements SessionContext {
     if (this.midTurnHandoff && channelTasks.length === 0) return -1;
     // Independent admission waits for the parent RPC to settle. Do not let
     // an unrelated queue head block the related results that RPC awaits.
-    return this.notificationQueue.findIndex(
+    const index = this.notificationQueue.findIndex(
       (item) =>
-        (!this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
-          this.#notificationContinuesTodoStopGuardWorkChain(item)) &&
-        (channelTasks.length === 0 ||
-          channelTasks.some(
-            (capture) => capture.workChainId === item.todoWorkChainId,
-          )),
+        channelTasks.length === 0 ||
+        channelTasks.some(
+          (capture) => capture.workChainId === item.todoWorkChainId,
+        ),
     );
+    const retry = () => void this.#drainNotificationQueue();
+    const held =
+      index >= 0 &&
+      this.#noticeGate.holds(this.notificationQueue[index]!, retry);
+    return held ? -1 : index;
   }
 
   async #executeBackgroundNotificationPromptInner(
@@ -12524,9 +11909,6 @@ export class Session implements SessionContext {
           responseSegmentEmitted = true;
         };
         this.notificationAbortController = ac;
-        const continuesCurrentWorkChain =
-          this.#notificationContinuesTodoStopGuardWorkChain(item);
-        this.#prepareTodoStopGuardForAutomaticTurn(continuesCurrentWorkChain);
         // No-op until the recorder is built: an earlier throw persists nothing.
         let recordNotificationTurn: (sent: boolean) => void = () => undefined;
         try {
@@ -12549,7 +11931,7 @@ export class Session implements SessionContext {
               // prompt, and the settle/close loop. A timeout rethrows into the
               // outer catch, which retains the item via #deferBackgroundAdmission.
               admission = await Promise.race([
-                this.client.extMethod('_qwencode/start_turn', {
+                this.client.extMethod(START_TURN_METHOD, {
                   sessionId: this.sessionId,
                   source: 'background_notification',
                   ...turn,
@@ -12685,6 +12067,11 @@ export class Session implements SessionContext {
           // The turn's rounds go through `LlmClient` as a Notification send.
           // The session keeps the notification's record and reminders, and
           // shows each response as one background message once it ended.
+          const channelDelivery = this.channelDeliveries.owesLastReply(
+            item.todoWorkChainId,
+          )
+            ? { finalText: '' }
+            : undefined;
           const result = await this.#runAutomaticTurnOnSharedLoop({
             message,
             type: SendMessageType.Notification,
@@ -12697,6 +12084,7 @@ export class Session implements SessionContext {
             responseCapture: {
               agentOutput: new AgentOutputMessageCapture(this.config),
               backgroundResponse: emitBackgroundResponse,
+              ...(channelDelivery ? { channelDelivery } : {}),
             },
             label: 'background notification',
             onMessageKept: (sent) => {
@@ -12706,11 +12094,19 @@ export class Session implements SessionContext {
           });
           // A refused round keeps nothing whole, so onMessageKept never fires.
           recordNotificationTurn(false);
+          const partial =
+            ac.signal.aborted ||
+            result.stopReason !== 'end_turn' ||
+            result.stoppedShort === true;
+          if (channelDelivery && !partial) {
+            this.channelDeliveries.recordReply(
+              item.todoWorkChainId,
+              channelDelivery.finalText,
+            );
+          }
           await finishBackgroundNotificationTurn(
             ac.signal.aborted ? 'cancelled' : result.stopReason,
-            ac.signal.aborted ||
-              result.stopReason !== 'end_turn' ||
-              result.stoppedShort === true,
+            partial,
           );
         } catch (error) {
           if (!admitted) {
@@ -12725,11 +12121,9 @@ export class Session implements SessionContext {
           // write the admitted turn's unmarked record here (idempotent).
           recordNotificationTurn(false);
           if (ac.signal.aborted) {
-            this.todoStopGuard.suspend();
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }
-          this.todoStopGuard.pauseForTrustedRetry();
           debugLogger.error('Error processing background notification:', error);
           const msg = error instanceof Error ? error.message : String(error);
           try {
@@ -12768,7 +12162,7 @@ export class Session implements SessionContext {
       content: { type: 'text', text: summary.displayText },
       _meta: {
         source: 'background_notification',
-        qwenDiscreteMessage: true,
+        [META_KEYS.discreteMessage]: true,
         backgroundTask: { kind: 'queue', status: summary.status },
       },
     }).catch((error: unknown) => {
@@ -12788,7 +12182,7 @@ export class Session implements SessionContext {
       content: { type: 'text', text: item.displayText },
       _meta: {
         source,
-        qwenDiscreteMessage: true,
+        [META_KEYS.discreteMessage]: true,
         backgroundTask: {
           taskId: item.taskId,
           sourceTurnId: item.sourceTurnId,
@@ -12853,7 +12247,7 @@ export class Session implements SessionContext {
       content: { type: 'text', text },
       _meta: {
         source: 'background_notification_response',
-        qwenDiscreteMessage: true,
+        [META_KEYS.discreteMessage]: true,
         ...(channelTaskOutput ? { [CHANNEL_TASK_OUTPUT_META_KEY]: true } : {}),
         backgroundTask: {
           taskId: item.taskId,
@@ -12880,7 +12274,7 @@ export class Session implements SessionContext {
     turnId?: string,
   ): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/end_turn', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason,
         ...(turnId ? { turnId } : {}),
@@ -12901,7 +12295,7 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/start_turn', {
+      await this.client.extNotification(START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
@@ -12916,12 +12310,16 @@ export class Session implements SessionContext {
   async #emitGoalEndTurn(
     turnId: string,
     result: PromptResponse | undefined,
+    subscriptionQuota?: SubscriptionQuotaDisplay,
   ): Promise<void> {
     try {
-      await this.client.extNotification('_qwencode/end_turn', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.endTurn, {
         sessionId: this.sessionId,
         reason: result?.stopReason ?? 'cancelled',
         source: 'goal',
+        ...(subscriptionQuota
+          ? { subscriptionQuota: { ...subscriptionQuota } }
+          : {}),
         turnId,
         promptId: this.config.getSessionId() + '########' + String(this.turn),
       });
@@ -13038,7 +12436,7 @@ export class Session implements SessionContext {
   #withPermissionTurn(
     params: RequestPermissionRequest,
   ): RequestPermissionRequest {
-    if (params.toolCall._meta?.['backgroundWorkflowApproval'] === true) {
+    if (params.toolCall._meta?.[META_KEYS.backgroundApproval] === true) {
       return params;
     }
     const execution = backgroundTurnContext.getStore();
@@ -13065,6 +12463,10 @@ export class Session implements SessionContext {
     signal: AbortSignal,
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
+    stripFallbackQuestionData(
+      params.toolCall,
+      hasStructuredQuestionsCapability(this.clientCapabilities),
+    );
     return tt.wrapUserWait(() =>
       this.permissionQueue.run(
         this.client,
@@ -13179,14 +12581,11 @@ export class Session implements SessionContext {
     ) {
       this.clearActiveTodoPlanRevision();
     }
-    if (approvalMode === ApprovalMode.PLAN) {
-      this.clearTodoStopGuardTrust();
-    }
 
     // A2 (#4511): notify attached clients of an in-session mode switch.
     // Mirrors the model-update extNotification in `setModel`.
     void this.client
-      .extNotification('qwen/notify/session/mode-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: approvalMode,
@@ -13390,7 +12789,7 @@ export class Session implements SessionContext {
     // the change (the HTTP path also flows through this method), avoiding a
     // double publish. Fire-and-forget, matching the MCP-budget extNotification.
     void this.client
-      .extNotification('qwen/notify/session/model-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId: currentAcpModelId,
@@ -13450,7 +12849,7 @@ export class Session implements SessionContext {
 
     return {
       _meta: {
-        qwenModelSwitch: {
+        [META_KEYS.modelSwitch]: {
           authType: effectiveAuthType,
           modelId: effectiveModelId,
           baseUrl: after?.baseUrl ?? '(default)',
@@ -13510,7 +12909,7 @@ export class Session implements SessionContext {
         : this.config.getCurrentModelRegistryBaseUrl?.(),
     );
     void this.client
-      .extNotification('qwen/notify/session/model-update', {
+      .extNotification(CHILD_NOTIFICATIONS.modelUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModelId,
@@ -13648,6 +13047,14 @@ export class Session implements SessionContext {
       : parseReasoningSelection(rawSelection);
     const generation = this.config.getContentGeneratorConfig?.();
     const modelReasoning = getConfiguredModelReasoning(this.config, modelId);
+    if (
+      restoreFixedReasoningSelection(
+        this.config,
+        this.settings,
+        this.sessionReasoningSelection,
+      )
+    )
+      return;
     const requestModel = getRequestModel(generation ?? {}, modelId);
     const thinkingMandatory =
       requestModel === (generation?.model ?? modelId) &&
@@ -13760,7 +13167,7 @@ export class Session implements SessionContext {
     // legacy frame for this change, not two. `setMode` omits the flag, so
     // its dual-emit still fires (it has no `sendUpdate`).
     try {
-      await this.client.extNotification('qwen/notify/session/mode-update', {
+      await this.client.extNotification(CHILD_NOTIFICATIONS.modeUpdate, {
         v: 1,
         sessionId: this.sessionId,
         currentModeId: newModeId,
@@ -13842,7 +13249,6 @@ export class Session implements SessionContext {
       sendModeUpdate: () => this.sendCurrentModeUpdateNotification(),
       onPlanModeEntered: () => {
         this.clearActiveTodoPlanRevision();
-        this.#clearTodoStopGuardTrustAndDrainAutomaticQueues();
       },
       todoPlanApproval: () => {
         const workflowPlanRevision =
@@ -13863,43 +13269,6 @@ export class Session implements SessionContext {
           configRevision?.planId === revision.planId &&
           configRevision?.sourceCallId === revision.sourceCallId
         );
-      },
-      onTodoWriteSettled: (status, resultDisplay) => {
-        const tool = this.config
-          .getToolRegistry()
-          .getTool(ToolNames.TODO_WRITE);
-        const trusted =
-          tool?.kind === Kind.Think &&
-          tool.constructor.name === 'TodoWriteTool';
-        if (trusted && status === 'success') {
-          this.todoStopGuard.observeTodoWrite(
-            resultDisplay as ToolResultDisplay,
-            this.config.getApprovalMode() !== ApprovalMode.PLAN,
-          );
-        } else if (trusted && status === 'cancelled') {
-          this.todoStopGuard.suspend();
-        }
-      },
-      continueRelatedAgent: (args) => {
-        const agentId =
-          typeof args['task_id'] === 'string' && args['task_id'].length > 0
-            ? args['task_id']
-            : undefined;
-        if (!agentId || this.relatedAgentIds.has(agentId)) return undefined;
-        this.provisionalRelatedAgentCounts.set(
-          agentId,
-          (this.provisionalRelatedAgentCounts.get(agentId) ?? 0) + 1,
-        );
-        return (succeeded) => {
-          const remaining =
-            (this.provisionalRelatedAgentCounts.get(agentId) ?? 1) - 1;
-          if (remaining > 0) {
-            this.provisionalRelatedAgentCounts.set(agentId, remaining);
-          } else {
-            this.provisionalRelatedAgentCounts.delete(agentId);
-          }
-          if (succeeded) this.relatedAgentIds.add(agentId);
-        };
       },
       refuseToolCall: (request) => {
         const name = canonicalToolName(request.name);
@@ -14972,22 +14341,17 @@ export class Session implements SessionContext {
       arguments: Record<string, unknown>;
     },
   ): Promise<McpAppToolResult> {
-    if (this.mcpAppCalls.has(callId)) throw new Error('Duplicate MCP App call');
+    assertUniqueMcpAppCall(this.mcpAppCalls, callId);
     const controller = new AbortController();
     this.mcpAppCalls.set(callId, controller);
     this.#activeWorkChanged();
     try {
       await this.assertCanStartTurn();
       controller.signal.throwIfAborted();
-      const registry = this.config.getToolRegistry();
-      if (
-        !registry.hasMcpAppResource(request.serverName, request.resourceUri)
-      ) {
-        throw new Error('MCP App resource is not available in this session');
-      }
-      const tool = registry.getMcpAppTool(request.serverName, request.name);
-      if (!tool)
-        throw new Error('MCP App tool is not available on this server');
+      const tool = resolveMcpAppCallTool(
+        this.config.getToolRegistry(),
+        request,
+      );
       let rawResult: McpAppToolResult | undefined;
       let delivered = false;
       const recordResult: QueueToolResultRecord = (_fc, record) => {
@@ -15340,7 +14704,9 @@ export class Session implements SessionContext {
       const modelErrorParts = withHookContext(errorParts, opts.status);
       if (toolName !== ToolNames.TODO_WRITE) {
         try {
-          if (opts.settledMetadata) {
+          const cancelledMcp =
+            opts.status === 'cancelled' && toolName.startsWith('mcp__');
+          if (opts.settledMetadata || cancelledMcp) {
             await this.toolCallEmitter.emitResult({
               callId,
               toolName,
@@ -15350,8 +14716,9 @@ export class Session implements SessionContext {
               message: errorParts,
               error,
               success: false,
-              artifacts: opts.settledMetadata.artifacts,
-              persistedOutputFiles: opts.settledMetadata.persistedOutputFiles,
+              ...(cancelledMcp ? { wasCancelled: true } : {}),
+              artifacts: opts.settledMetadata?.artifacts,
+              persistedOutputFiles: opts.settledMetadata?.persistedOutputFiles,
             });
           } else {
             await this.toolCallEmitter.emitError(
@@ -15762,12 +15129,6 @@ export class Session implements SessionContext {
 
         // Detect TodoWriteTool early - route to plan updates instead of tool_call events
         const isTodoWriteTool = tool.name === ToolNames.TODO_WRITE;
-        // Core exposes TodoWriteTool as a type only. The bundle's keepNames
-        // preserves this class check; name and kind also reject MCP shadows.
-        const isTrustedTodoWriteTool =
-          isTodoWriteTool &&
-          tool.kind === Kind.Think &&
-          tool.constructor.name === 'TodoWriteTool';
         const isAgentTool = tool.name === ToolNames.AGENT;
         const isExitPlanModeTool = tool.name === ToolNames.EXIT_PLAN_MODE;
         const isEnterPlanModeTool = tool.name === ToolNames.ENTER_PLAN_MODE;
@@ -16218,12 +15579,14 @@ export class Session implements SessionContext {
               isDenialFallbackReason(outcome.reason) ||
               outcome.reason === 'classifier_unavailable' ||
               outcome.reason === 'external_write' ||
+              outcome.reason === 'external_read' ||
               outcome.reason === 'external_directory';
 
             if (
               outcome.message &&
               (outcome.reason === 'classifier_unavailable' ||
                 outcome.reason === 'external_write' ||
+                outcome.reason === 'external_read' ||
                 outcome.reason === 'external_directory' ||
                 isDenialFallbackReason(outcome.reason) ||
                 (outcome.reason === 'safety_check' &&
@@ -16902,8 +16265,13 @@ export class Session implements SessionContext {
               }
 
               // Show permission dialog via ACP requestPermission
-              const content =
-                buildPermissionRequestContent(confirmationDetails);
+              const structuredQuestions = hasStructuredQuestionsCapability(
+                this.clientCapabilities,
+              );
+              const content = buildPermissionRequestContent(
+                confirmationDetails,
+                structuredQuestions,
+              );
 
               // Map tool kind, using switch_mode for exit_plan_mode per ACP spec
               const mappedKind = this.toolCallEmitter.mapToolKind(
@@ -16934,6 +16302,7 @@ export class Session implements SessionContext {
                 this.requiresManagedConversationBinding
                   ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
                   : undefined,
+                structuredQuestions,
               );
               const offeredPermissionOptions = permissionOptions.map(
                 (option) => ({ ...option }),
@@ -17016,6 +16385,7 @@ export class Session implements SessionContext {
                 expectedPlanExecutionMode?: string;
               };
               let outcome: ToolConfirmationOutcome;
+              let answers: Record<string, string> | undefined;
               try {
                 const elicitation = await maybeAskUserViaElicitation({
                   ctx: this,
@@ -17042,9 +16412,16 @@ export class Session implements SessionContext {
                 const staleTodoPlanApproval =
                   await cancelStaleTodoPlanApproval();
                 if (staleTodoPlanApproval) return staleTodoPlanApproval;
-                outcome =
-                  elicitation?.outcome ??
-                  resolvePermissionOutcome(output, offeredPermissionOptions);
+                if (elicitation) {
+                  outcome = elicitation.outcome;
+                  answers = elicitation.output.answers;
+                } else {
+                  ({ outcome, answers } = resolvePermissionOutcome(
+                    output,
+                    offeredPermissionOptions,
+                    confirmationDetails,
+                  ));
+                }
               } catch (error) {
                 debugLogger.error(
                   `Permission request failed for tool ${toolName}:`,
@@ -17078,7 +16455,7 @@ export class Session implements SessionContext {
                       )}. The command was not run; Plan mode remains active.`
                     : `Permission request failed for "${toolName}": ${this.#formatError(
                         error,
-                      )}`;
+                      )}${permissionFailureHint(error)}`;
                 return earlyErrorResponse(
                   new Error(
                     wasAborted
@@ -17103,7 +16480,13 @@ export class Session implements SessionContext {
               }
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
-                answers: output.answers,
+                answers,
+                ...(toolName === CREATE_PROJECT_TOOL_NAME
+                  ? {
+                      hostResult:
+                        output._meta?.[DESKTOP_PROJECT_RESULT_META_KEY],
+                    }
+                  : {}),
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:
@@ -17173,7 +16556,7 @@ export class Session implements SessionContext {
                     ?.recordTrustedUserAnswers(
                       callId,
                       confirmationDetails.questions,
-                      output.answers,
+                      answers,
                     );
                 }
               } catch (error) {
@@ -17362,48 +16745,6 @@ export class Session implements SessionContext {
               cancelBeforeExecutionIfAborted(toolName);
             if (persistenceCancellation) return persistenceCancellation;
           }
-
-          const continuedAgentId =
-            toolName === ToolNames.SEND_MESSAGE &&
-            typeof args['task_id'] === 'string' &&
-            args['task_id'].length > 0
-              ? args['task_id']
-              : undefined;
-          const provisionalRelatedAgent =
-            continuedAgentId !== undefined &&
-            !this.relatedAgentIds.has(continuedAgentId);
-          if (provisionalRelatedAgent) {
-            this.provisionalRelatedAgentCounts.set(
-              continuedAgentId,
-              (this.provisionalRelatedAgentCounts.get(continuedAgentId) ?? 0) +
-                1,
-            );
-          }
-          let relatedAgentSettled = false;
-          const settleRelatedAgent = (succeeded: boolean) => {
-            if (
-              relatedAgentSettled ||
-              !provisionalRelatedAgent ||
-              !continuedAgentId
-            ) {
-              return;
-            }
-            relatedAgentSettled = true;
-            const remaining =
-              (this.provisionalRelatedAgentCounts.get(continuedAgentId) ?? 1) -
-              1;
-            if (remaining > 0) {
-              this.provisionalRelatedAgentCounts.set(
-                continuedAgentId,
-                remaining,
-              );
-            } else {
-              this.provisionalRelatedAgentCounts.delete(continuedAgentId);
-            }
-            if (succeeded) {
-              this.relatedAgentIds.add(continuedAgentId);
-            }
-          };
 
           let toolResult: ToolResult;
           let resultErrorMessage: string | undefined;
@@ -17813,7 +17154,6 @@ export class Session implements SessionContext {
                     ? ToolErrorType.MCP_TOOL_ERROR
                     : ToolErrorType.UNKNOWN))
                 : undefined;
-              settleRelatedAgent(executionStatus === 'success');
               endToolExecutionSpan(execSpan, {
                 success: executionStatus === 'success',
                 error: aborted
@@ -17845,7 +17185,6 @@ export class Session implements SessionContext {
                       ? ToolErrorType.MCP_TOOL_ERROR
                       : ToolErrorType.UNHANDLED_EXCEPTION))
                   : undefined;
-              settleRelatedAgent(false);
               endToolExecutionSpan(execSpan, {
                 success: false,
                 error:
@@ -17910,7 +17249,6 @@ export class Session implements SessionContext {
             await this.sendCurrentModeUpdateNotification();
             if (this.config.getApprovalMode() === ApprovalMode.PLAN) {
               this.clearActiveTodoPlanRevision();
-              this.#clearTodoStopGuardTrustAndDrainAutomaticQueues();
             }
           }
 
@@ -17985,14 +17323,6 @@ export class Session implements SessionContext {
             });
           }
 
-          if (isTrustedTodoWriteTool && !failed) {
-            this.todoStopGuard.observeTodoWrite(
-              toolResult.returnDisplay,
-              this.config.getApprovalMode() !== ApprovalMode.PLAN,
-            );
-            if (aborted) this.todoStopGuard.suspend();
-          }
-
           // A shell moved to the background keeps running when its turn ends,
           // so a cancelled call keeps the result that names its task.
           const movedToBackground = toolResult.keptWhenCancelled === true;
@@ -18055,7 +17385,6 @@ export class Session implements SessionContext {
               debugLogger.info(
                 `PostToolUse hook requested stop for ${toolName}: ${stopMessage}`,
               );
-              this.todoStopGuard.suspend();
               toolSpanState.markPostHookStopped();
               return earlyErrorResponse(new Error(stopMessage), toolName, {
                 status: 'error',
@@ -18196,9 +17525,6 @@ export class Session implements SessionContext {
               : status === 'cancelled'
                 ? new Error(cancelReason)
                 : undefined;
-          if (isTrustedTodoWriteTool && status === 'cancelled') {
-            this.todoStopGuard.suspend();
-          }
 
           // Handle TodoWriteTool: extract todos and send plan update
           if (isTodoWriteTool) {
@@ -18237,6 +17563,9 @@ export class Session implements SessionContext {
                 resultDisplay: toolResult.returnDisplay,
                 error: responseError,
                 success: succeeded,
+                ...(status === 'cancelled' && toolName.startsWith('mcp__')
+                  ? { wasCancelled: true }
+                  : {}),
                 artifacts: settledArtifacts,
                 persistedOutputFiles: settledPersistedOutputFiles,
               });
@@ -18873,6 +18202,20 @@ export class Session implements SessionContext {
           continue;
         }
         const stats = statSync(textPath);
+        const suppliedPath = path.resolve(
+          this.config.getTargetDir(),
+          displayPath,
+        );
+        if (
+          await isAtReadDenied(
+            this.config,
+            suppliedPath,
+            stats.isDirectory(),
+            textPath,
+          )
+        ) {
+          continue;
+        }
         revalidatedTextPaths.push(textPath);
         displayPaths.set(textPath, displayPath);
         acceptedFileUris.add(displayPath);
@@ -19307,7 +18650,7 @@ export class Session implements SessionContext {
 
   #sendTerminalSequence(terminalSequence: string): void {
     void this.client
-      .extNotification('qwen/notify/session/terminal-sequence', {
+      .extNotification(CHILD_NOTIFICATIONS.terminalSequence, {
         v: 1,
         sessionId: this.sessionId,
         terminalSequence,

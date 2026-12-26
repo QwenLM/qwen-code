@@ -11,6 +11,7 @@ import {
   countFilteredCategoryItems,
   isSettingVisibleInScope,
   matchModelManagementFilter,
+  matchesCodexDiagnosticsQuery,
   matchesLocalSettingQuery,
   matchesModelEntryQuery,
   matchesModelManagementKeyword,
@@ -18,34 +19,82 @@ import {
   type SearchableModelEntry,
 } from './settings-search';
 
-it.each(['serve.newSessionModel', 'serve.subSessionModel'])(
-  'only offers %s on writable workspaces',
-  (key) => {
-    const setting: Parameters<typeof isSettingVisibleInScope>[0] = {
-      key,
-      label: key,
-      category: 'Model',
-      type: 'enum',
-      default: 'default',
-      requiresRestart: false,
-      values: { effective: 'default' },
-      writableScopes: ['workspace'],
-    };
-    expect(isSettingVisibleInScope(setting, 'workspace', true)).toBe(true);
-    expect(isSettingVisibleInScope(setting, 'workspace', false)).toBe(false);
-    expect(isSettingVisibleInScope(setting, 'user', true)).toBe(false);
-    expect(
-      isSettingVisibleInScope(
-        { ...setting, writableScopes: [] },
-        'workspace',
-        true,
-      ),
-    ).toBe(false);
-    expect(getTranslator('zh-CN')(`settings.option.${key}.default`)).toBe(
-      '沿用代理默认模型',
-    );
-  },
-);
+it.each([
+  'serve.newSessionModel',
+  'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
+])('scopes %s across user and writable workspace settings', (key) => {
+  const twoScope: Parameters<typeof isSettingVisibleInScope>[0] = {
+    key,
+    label: key,
+    category: 'Model',
+    type: 'enum',
+    default: 'default',
+    requiresRestart: false,
+    values: { effective: 'default' },
+    writableScopes: ['workspace', 'user'],
+  };
+  expect(isSettingVisibleInScope(twoScope, 'workspace', true)).toBe(true);
+  expect(isSettingVisibleInScope(twoScope, 'workspace', false)).toBe(false);
+  expect(isSettingVisibleInScope(twoScope, 'user', true)).toBe(true);
+  expect(isSettingVisibleInScope(twoScope, 'user', false)).toBe(true);
+  // Older daemons that only advertise workspace scope stay hidden in User tab.
+  expect(
+    isSettingVisibleInScope(
+      { ...twoScope, writableScopes: ['workspace'] },
+      'user',
+      true,
+    ),
+  ).toBe(false);
+  expect(
+    isSettingVisibleInScope(
+      { ...twoScope, writableScopes: [] },
+      'workspace',
+      true,
+    ),
+  ).toBe(false);
+});
+
+it('localizes all 4 session policy keys and options across all 5 locales without Simplified glyphs in zh-TW', () => {
+  const en = getTranslator('en');
+  const optionKey = (policy: string, option: string) =>
+    `settings.option.${policy}.${option}`;
+  const optionKeys = (policy: string, options: string) =>
+    options.split(' ').map((option) => optionKey(policy, option));
+  const keys = [
+    ...'serve.newSessionModel serve.subSessionModel serve.newSessionEffort serve.subSessionEffort'
+      .split(' ')
+      .flatMap((key) => [
+        `settings.label.${key}`,
+        `settings.description.${key}`,
+      ]),
+    ...optionKeys('serve.newSessionModel', 'default last-used inherit'),
+    ...optionKeys('serve.subSessionModel', 'default inherit'),
+    ...optionKeys(
+      'serve.newSessionEffort',
+      'default last-used inherit lowest balanced highest none low medium high xhigh max',
+    ),
+    ...optionKeys(
+      'serve.subSessionEffort',
+      'default model-default inherit lowest balanced highest none low medium high xhigh max',
+    ),
+  ] as const;
+  for (const lang of WEB_SHELL_LANGUAGES) {
+    const translate = getTranslator(lang);
+    for (const key of keys) {
+      const text = translate(key);
+      expect(text, `${lang}:${key}`).not.toBe(key);
+      expect(text.trim().length, `${lang}:${key}`).toBeGreaterThan(0);
+      if (lang !== 'en') {
+        expect(text, `${lang}:${key} should be localized`).not.toBe(en(key));
+      }
+      if (lang === 'zh-TW') {
+        expect(`${key}: ${text}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  }
+});
 
 describe('matchesLocalSettingQuery', () => {
   it('matches read-aloud controls including speed and voice labels across locales', () => {
@@ -59,6 +108,44 @@ describe('matchesLocalSettingQuery', () => {
     expect(matchesLocalSettingQuery('readAloud', 'auto', en)).toBe(true);
     expect(matchesLocalSettingQuery('readAloud', 'nonexistent-xyz', en)).toBe(
       false,
+    );
+  });
+
+  it('matches the mobile brand name setting by label across locales', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+
+    expect(matchesLocalSettingQuery('appearance', 'brand name', en)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'mobile brand', en)).toBe(
+      true,
+    );
+    expect(
+      matchesLocalSettingQuery('appearance', 'mobile brand name', en),
+    ).toBe(true);
+    expect(
+      matchesLocalSettingQuery('appearance', 'show brand name on mobile', en),
+    ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'mobilebrandname', en)).toBe(
+      true,
+    );
+    expect(matchesLocalSettingQuery('appearance', 'sidebar logo', en)).toBe(
+      true,
+    );
+    expect(matchesLocalSettingQuery('appearance', 'brand name', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'brand', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', '品牌名称', zh)).toBe(true);
+    expect(
+      matchesLocalSettingQuery('appearance', '移动端显示品牌名称', zh),
+    ).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', '侧边栏', zh)).toBe(true);
+    expect(matchesLocalSettingQuery('appearance', 'nonexistent-xyz', en)).toBe(
+      false,
+    );
+    expect(
+      matchesLocalSettingQuery('appearance', 'brand name', en, false),
+    ).toBe(false);
+    expect(matchesLocalSettingQuery('appearance', 'theme', en, false)).toBe(
+      true,
     );
   });
 });
@@ -239,4 +326,21 @@ describe('model-management search and filter matching', () => {
       }
     }
   });
+});
+
+it('matches Codex diagnostics by title and localized test label in every locale', () => {
+  for (const lang of WEB_SHELL_LANGUAGES) {
+    const t = getTranslator(lang);
+    expect(matchesCodexDiagnosticsQuery('codex', t)).toBe(true);
+    expect(
+      matchesCodexDiagnosticsQuery(
+        t('codexDiagnostics.title').toLowerCase(),
+        t,
+      ),
+    ).toBe(true);
+    expect(
+      matchesCodexDiagnosticsQuery(t('codexDiagnostics.test').toLowerCase(), t),
+    ).toBe(true);
+    expect(matchesCodexDiagnosticsQuery('zzzz', t)).toBe(false);
+  }
 });

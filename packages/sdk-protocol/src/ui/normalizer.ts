@@ -13,6 +13,7 @@ import type {
 } from '@qwen-code/sdk/daemon/types';
 import { DAEMON_ERROR_KINDS, parseDaemonBackgroundTurn } from '../turns.js';
 import {
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   asKnownDaemonEvent,
   isModLogData,
   isSettingsChangedData,
@@ -439,6 +440,7 @@ export function normalizeDaemonEvent(
       return normalizeApprovalModeChanged(event, base);
 
     // ── Workspace events ──────────────────────────────────────
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
     case 'git_branch_changed':
       return [];
 
@@ -1342,12 +1344,14 @@ function extractUpdateMeta(
       const sessionId = getString(annotation, 'sessionId');
       const workspaceCwd = getString(annotation, 'workspaceCwd');
       const title = getString(annotation, 'title');
+      const origin = getString(annotation, 'origin');
       if (sessionId && workspaceCwd && !displayMeta['sourceAnnotation']) {
         const source: DaemonInputSourceAnnotation = {
           type: 'source',
           sessionId,
           workspaceCwd,
           ...(title !== undefined ? { title } : {}),
+          ...(origin === 'agent' || origin === 'user' ? { origin } : {}),
         };
         displayMeta['sourceAnnotation'] = source;
       }
@@ -1464,7 +1468,14 @@ function normalizeToolUpdate(
       ? redactSensitiveFields(update['locations'])
       : undefined;
   const toolCallId = getString(update, 'toolCallId');
-  const status = getString(update, 'status');
+  const wireStatus = getString(update, 'status');
+  // ACP has no cancelled tool status. Only trust the producer's metadata.
+  const status =
+    wireStatus === 'failed' &&
+    toolName?.startsWith('mcp__') &&
+    metadata?.['wasCancelled'] === true
+      ? 'cancelled'
+      : wireStatus;
   if (!toolCallId) {
     return {
       ...base,

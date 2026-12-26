@@ -34,10 +34,12 @@ final class ManagedModelDiagnosticProjection {
     private static final String MODEL_USAGE_KIND = "managed-hosted-model-usage";
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore store;
+    private final ManagedUsageRollupStore usageRollups;
 
     ManagedModelDiagnosticProjection(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore store) {
         this.jdbc = jdbc;
         this.store = store;
+        this.usageRollups = new ManagedUsageRollupStore(jdbc);
     }
 
     static boolean hasActivityDiagnostics(List<JsonNode> records,
@@ -172,11 +174,13 @@ final class ManagedModelDiagnosticProjection {
                 + " WHERE tenant_id = ? AND session_id = ? AND domain = ? AND record_id = ?", String.class,
                 tenantId, sessionId, ManagedModelDiagnostics.STATS_DOMAIN, "latest");
         JsonNode statistics = body.get("statistics");
+        JsonNode previousStats = null;
         if (!existing.isEmpty()) {
             StoredResource previousResource = store.readResource(tenantId, sessionId, existing.getFirst());
             JsonNode previousBody = readBody(previousResource);
             ManagedModelDiagnostics.requireBody(previousResource.kind(), previousBody);
             JsonNode previous = previousBody.get("statistics");
+            previousStats = previous;
             long revision = statistics.get("snapshotRevision").longValue();
             long before = previous.get("snapshotRevision").longValue();
             if (revision <= before) {
@@ -191,6 +195,8 @@ final class ManagedModelDiagnosticProjection {
                 }
                 return;
             }
+            require(statistics.get("version").intValue() >= previous.get("version").intValue(),
+                    "Statistics version cannot decrease.");
             for (String field : List.of("totals", "sources", "overflow", "rawOutputTokensTotal")) {
                 requireMonotonicStatistics(previous.get(field), statistics.get(field));
             }
@@ -214,6 +220,15 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
+        ManagedModelRollupBridge.projectStatisticsDelta(
+                jdbc, usageRollups, tenantId, workspaceId, sessionId, previousStats, statistics, occurredAt);
+    }
+
+    long countSessionTurns(String tenantId, String sessionId) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Long.class, tenantId, sessionId);
+        return count == null ? 0L : count;
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {

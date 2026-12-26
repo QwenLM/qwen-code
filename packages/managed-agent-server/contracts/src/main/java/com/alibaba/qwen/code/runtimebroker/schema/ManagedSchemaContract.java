@@ -79,7 +79,14 @@ public final class ManagedSchemaContract {
     public static final Set<String> TABLES =
             Stream.concat(
                             TABLES_V1.stream(),
-                            Stream.of("ma_session_deliverable", "ma_session_deliverable_turn"))
+                            Stream.of(
+                                    "ma_session_deliverable",
+                                    "ma_session_deliverable_turn",
+                                    "ma_tenant_quota",
+                                    "ma_usage_rollup_hourly",
+                                    "ma_ops_audit_log",
+                                    "ma_ops_harness_drain",
+                                    "ma_ops_tenant_throttle"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}

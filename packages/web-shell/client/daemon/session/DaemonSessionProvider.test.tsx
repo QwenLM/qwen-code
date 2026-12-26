@@ -2874,6 +2874,7 @@ describe('DaemonSessionProvider', () => {
     expect(sdkMocks.daemonClientOptions).toContainEqual({
       baseUrl: 'http://127.0.0.1:4171',
       token: undefined,
+      clientType: 'unknown',
     });
     expect(
       sdkMocks.MockDaemonSessionClient.createStandalone,
@@ -7966,6 +7967,7 @@ describe('DaemonSessionProvider', () => {
       agentsVersion: 1,
       toolsVersion: 1,
       settingsVersion: 1,
+      voiceSettingsVersion: 0,
       mcpVersion: 1,
       artifactsVersion: 1,
       initVersion: 0,
@@ -8238,6 +8240,32 @@ describe('DaemonSessionProvider', () => {
     });
   });
 
+  it('counts voice invalidations even when followed by unrelated settings', async () => {
+    const session = createMockSession({
+      async *events() {
+        yield { v: 1, type: 'settings_reloaded', data: {} };
+        for (const [key, value] of [
+          ['general.voice.enabled', false],
+          ['general.vimMode', false],
+          ['general.voice', {}],
+          ['general', {}],
+          ['voiceModel', 'qwen3-asr-flash'],
+        ]) {
+          yield {
+            v: 1,
+            type: 'settings_changed',
+            data: { key, scope: 'workspace', value },
+          };
+        }
+      },
+    });
+    sdkMocks.sessions.push(session);
+    let signals: DaemonWorkspaceEventSignals | undefined;
+    const H = () => ((signals = useDaemonWorkspaceEventSignals()), null);
+    await renderWithProvider(<H />, { autoConnect: true });
+    expect(signals).toMatchObject({ voiceSettingsVersion: 5 });
+  });
+
   it('logs settings reloads without inserting daemon debug blocks', async () => {
     const debug = vi
       .spyOn(console, 'debug')
@@ -8274,6 +8302,7 @@ describe('DaemonSessionProvider', () => {
     });
 
     expect(signals?.settingsVersion).toBe(1);
+    expect(signals?.voiceSettingsVersion).toBe(1);
     expect(blocks).not.toContainEqual(
       expect.objectContaining({
         kind: 'debug',
@@ -9883,7 +9912,8 @@ describe('DaemonSessionProvider', () => {
       v: 1,
       sessionId: session.sessionId,
       events: [],
-      hasMore: false,
+      hasMore: true,
+      nextCursor: 'before:older',
     });
     let history: ReturnType<typeof useDaemonTranscriptHistory> | undefined;
 
@@ -9917,8 +9947,15 @@ describe('DaemonSessionProvider', () => {
     // ...and the pagination state initialized by the replay injection
     // survives the reconnect even though the snapshot was consumed.
     expect(history?.hasMore).toBe(true);
-    await act(async () => history?.loadMore());
-    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await history?.loadMore();
+      // The next read starts before React flushes the new list to the screen.
+      expect(sdkMocks.getSessionTranscriptPage).toHaveBeenLastCalledWith(
+        session.sessionId,
+        { cursor: 'before:older', limit: 100, clientId: session.clientId },
+      );
+    });
+    expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledTimes(2);
     expect(session.hydrateTranscriptPage).toHaveBeenCalledTimes(1);
     expect(sdkMocks.getSessionTranscriptPage).toHaveBeenCalledWith(
       session.sessionId,

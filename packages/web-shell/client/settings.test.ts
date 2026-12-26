@@ -1,10 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ZH_TW } from './i18n-zh-tw';
+import * as messages from './settings/messages';
+import * as transcriptStub from './settings/messages.transcript-stub';
 import {
   isItemVisible,
   isSettingVisible,
   WEB_SHELL_SETTING_ITEM_IDS,
   type WebShellSettingItemId,
 } from './settings';
+
+it('translates dictation in each settings catalog without adding transcript strings', () => {
+  const keys = Object.keys(messages.SETTINGS_MESSAGES_EN).filter(
+    (key) =>
+      key.includes('.general.voice.') || key.startsWith('settings.dictation.'),
+  );
+  expect(keys).toContain('settings.label.general.voice.enabled');
+  for (const catalog of [...Object.values(messages), ZH_TW]) {
+    expect(keys.filter((key) => !catalog[key])).toEqual([]);
+  }
+  expect(Object.keys(transcriptStub).sort()).toEqual(
+    Object.keys(messages).sort(),
+  );
+  for (const stub of Object.values(transcriptStub)) expect(stub).toEqual({});
+});
 
 describe('settings presentation aliases', () => {
   it('includes and excludes the Generated UI row through its public alias', () => {
@@ -178,6 +196,7 @@ describe('settings presentation aliases', () => {
       'builtin:arrow-key-history',
       'builtin:browser-notifications',
       'builtin:read-aloud',
+      'builtin:markdown-selection-actions',
       'builtin:live-setup',
       'builtin:local-control',
       'builtin:connections',
@@ -277,9 +296,12 @@ describe('settings presentation aliases', () => {
       'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
       'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
       'setting:model-health': 'ui.showModelHealth',
+      'setting:model-channels': 'ui.showModelChannels',
       'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
       'setting:new-session-model': 'serve.newSessionModel',
       'setting:sub-session-model': 'serve.subSessionModel',
+      'setting:new-session-effort': 'serve.newSessionEffort',
+      'setting:sub-session-effort': 'serve.subSessionEffort',
       'setting:fast-model': 'fastModel',
       'setting:compaction-model': 'compactionModel',
       'setting:advisor-model': 'advisorModel',
@@ -308,14 +330,17 @@ describe('settings presentation aliases', () => {
       'setting:workflow-name-only': 'tools.workflowNameOnly',
       'setting:permission-strategy': 'policy.permissionStrategy',
       'setting:max-sessions': 'serve.maxSessions',
+      'setting:pr-watch-actions': 'serve.sessionPrWatch.actions',
       'setting:model-proposed-goals': 'goals.modelProposed',
       'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
       'setting:session-workflow': 'experimental.sessionWorkflow',
+      'setting:goal-stages': 'experimental.goalStages',
       'setting:generated-ui': 'experimental.generatedUi',
       'setting:scheduled-tasks': 'experimental.cron',
       'setting:session-writer-lease': 'experimental.sessionWriterLease',
       'setting:agent-team': 'experimental.agentTeam',
       'setting:agent-collaboration': 'experimental.agentCollaboration',
+      'setting:swarm': 'experimental.swarm',
       'setting:omni-media-delivery': 'omni.enabled',
       'setting:artifacts': 'experimental.artifact',
       'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',
@@ -324,7 +349,11 @@ describe('settings presentation aliases', () => {
       'setting:model-availability-tracking':
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',
+      'setting:dictation-enabled': 'general.voice.enabled',
+      'setting:dictation-mode': 'general.voice.mode',
+      'setting:dictation-language': 'general.voice.language',
       'setting:image-model': 'imageModel',
+      'setting:video-model': 'videoModel',
       'setting:worktree-root': 'worktree.root',
       'setting:worktree-retention': 'worktree.maxRetained',
       'setting:worktree-clean-archived': 'worktree.cleanArchived',

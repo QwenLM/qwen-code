@@ -3,11 +3,15 @@ import {
   ModelRefreshError,
   type ModelRefreshState,
 } from '../ModelRefreshControl';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { SearchIcon } from 'lucide-react';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Button } from '../ui/button';
+import type { DaemonModelConfiguration } from '@qwen-code/sdk/daemon';
+import { Pencil, Plus, SearchIcon } from 'lucide-react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useFilterInput } from '../../hooks/useFilterInput';
+import { validChannelKey } from '../../utils/model-channel';
+import { ModelChannelsEnabledContext } from '../../ModelChannelsEnabledContext';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { dp } from './dialogStyles';
 import styles from './ModelDialog.module.css';
@@ -19,9 +23,15 @@ export type ModelDialogMode =
   | 'voice'
   | 'vision'
   | 'advisor'
+  | 'video'
   | 'image';
 
 interface ModelDialogProps {
+  editModel?: {
+    configurations: DaemonModelConfiguration[];
+    onClick: (configuration: DaemonModelConfiguration) => void;
+  };
+  addModel?: { label: string; onClick: () => void };
   modelRefresh?: ModelRefreshState;
   mode?: ModelDialogMode;
   loading?: boolean;
@@ -37,7 +47,9 @@ export interface ModelDialogModel {
   id: string;
   baseModelId?: string;
   label?: string;
+  channelKey?: string;
   authType?: string;
+  videoProtocol?: DaemonModelConfiguration['videoProtocol'];
   contextWindow?: number;
   modalities?: {
     image?: boolean;
@@ -127,6 +139,7 @@ function getModelKey(model: ModelDialogModel): string {
     model.id,
     model.baseUrl ?? '',
     model.envKey ?? '',
+    model.channelKey ?? '',
   ].join('\0');
 }
 
@@ -140,6 +153,8 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 }
 
 export function ModelDialog({
+  editModel,
+  addModel,
   modelRefresh,
   mode = 'main',
   loading = false,
@@ -151,6 +166,7 @@ export function ModelDialog({
   defaultOptionLabel,
 }: ModelDialogProps) {
   const connection = useConnection();
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   const currentModel =
     currentModelId ?? (mode === 'main' ? connection.currentModel : '') ?? '';
   const allModels = useMemo(() => {
@@ -205,6 +221,7 @@ export function ModelDialog({
             isVoiceMode ||
             isVisionMode ||
             mode === 'advisor' ||
+            mode === 'video' ||
             mode === 'image') &&
           currentModel
         ? -1
@@ -335,9 +352,11 @@ export function ModelDialog({
                   ? t('model.setVision')
                   : mode === 'advisor'
                     ? t('model.setAdvisor')
-                    : mode === 'image'
-                      ? t('model.setImage')
-                      : t('model.select')
+                    : mode === 'video'
+                      ? t('model.setVideo')
+                      : mode === 'image'
+                        ? t('model.setImage')
+                        : t('model.select')
         }
         data-web-shell-model-dialog
       >
@@ -362,6 +381,26 @@ export function ModelDialog({
           const isCurrent = index === currentIdx;
           const isDefaultOption = model.id === '';
           const authType = getAuthType(model);
+          const channelKey = showModelChannels
+            ? validChannelKey(model.channelKey)
+            : undefined;
+          const matches =
+            editModel &&
+            model.id &&
+            !model.disabled &&
+            !model.isRuntime &&
+            shouldShowEndpointDetails(authType)
+              ? editModel.configurations.filter(
+                  (c) =>
+                    c.authType === authType &&
+                    c.modelId === (model.baseModelId ?? model.id) &&
+                    (c.baseUrl ?? '') === (model.baseUrl ?? ''),
+                )
+              : [];
+          const editable =
+            matches.length === 1 && matches[0]?.canEditContextWindow !== false
+              ? matches[0]
+              : undefined;
           const host =
             !isDefaultOption &&
             !model.disabled &&
@@ -378,11 +417,12 @@ export function ModelDialog({
             }
           }
           const hasMeta =
+            Boolean(channelKey) ||
             Boolean(host) ||
             capabilityHints.length > 0 ||
             Boolean(model.disabled) ||
             Boolean(model.isRuntime);
-          return (
+          const option = (
             <div
               key={getModelKey(model)}
               id={`model-opt-${index}`}
@@ -401,12 +441,17 @@ export function ModelDialog({
               onMouseMove={() => moveHighlight(index)}
             >
               <span className={styles.number}>{index + 1}.</span>
-              {authType ? (
+              {authType && mode !== 'video' ? (
                 <span className={styles.provider}>[{authType}]</span>
               ) : null}
               <span className={styles.label}>{getModelName(model)}</span>
               {hasMeta ? (
                 <span className={styles.meta}>
+                  {channelKey ? (
+                    <bdi className={styles.badge} data-model-channel-key="">
+                      #{channelKey.slice(0, 8)}
+                    </bdi>
+                  ) : null}
                   {host ? (
                     <span className={styles.host} title={host}>
                       {host}
@@ -429,6 +474,27 @@ export function ModelDialog({
               ) : null}
             </div>
           );
+          return editable && editModel ? (
+            <div key={getModelKey(model)} className="flex items-center gap-1">
+              {option}
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                title={t('settings.models.editConfiguration')}
+                aria-label={`${t('settings.models.editConfiguration')} ${getModelName(model)}`}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ')
+                    event.stopPropagation();
+                }}
+                onClick={() => editModel.onClick(editable)}
+              >
+                <Pencil aria-hidden="true" />
+              </Button>
+            </div>
+          ) : (
+            option
+          );
         })}
       </div>
 
@@ -440,14 +506,29 @@ export function ModelDialog({
         <>
           <div className={styles.divider} />
           <div className={styles.detail}>
-            <DetailRow
-              label={t('model.modality')}
-              value={formatModalities(selectedModel.modalities, t)}
-            />
-            <DetailRow
-              label={t('model.contextWindow')}
-              value={formatContextWindow(selectedModel.contextWindow, t)}
-            />
+            {mode === 'video' ? (
+              <DetailRow
+                label={t('auth.videoProtocol')}
+                value={
+                  selectedModel.videoProtocol === 'dashscope-video'
+                    ? 'DashScope Video'
+                    : selectedModel.videoProtocol === 'openai-videos'
+                      ? 'OpenAI-compatible Videos'
+                      : t('model.notSet')
+                }
+              />
+            ) : (
+              <>
+                <DetailRow
+                  label={t('model.modality')}
+                  value={formatModalities(selectedModel.modalities, t)}
+                />
+                <DetailRow
+                  label={t('model.contextWindow')}
+                  value={formatContextWindow(selectedModel.contextWindow, t)}
+                />
+              </>
+            )}
             {shouldShowEndpointDetails(getAuthType(selectedModel)) ? (
               <>
                 <DetailRow
@@ -456,13 +537,30 @@ export function ModelDialog({
                 />
                 <DetailRow
                   label={t('model.apiKey')}
-                  value={selectedModel.envKey ?? t('model.notSet')}
+                  value={
+                    mode === 'video' && selectedModel.envKey
+                      ? t('settings.models.savedReference')
+                      : (selectedModel.envKey ?? t('model.notSet'))
+                  }
                 />
               </>
             ) : null}
           </div>
         </>
       ) : null}
+      {addModel && (
+        <div className="shrink-0 border-t border-border p-2">
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full justify-start"
+            onClick={addModel.onClick}
+          >
+            <Plus aria-hidden="true" />
+            {addModel.label}
+          </Button>
+        </div>
+      )}
       {modelRefresh?.refresh ? (
         <div className={styles.toolbar}>
           <ModelRefreshControl state={modelRefresh} />

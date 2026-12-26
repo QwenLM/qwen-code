@@ -9,6 +9,7 @@ import {
   MANAGED_OUTBOUND_LIMIT,
   type ManagedChannelAdapter,
   type ManagedChannelControlPlane,
+  type ManagedChannelCredential,
   type ManagedChannelPolicy,
   type ManagedClaimedDelivery,
   type ManagedInboundEvent,
@@ -222,6 +223,13 @@ export interface ManagedChannelDriverOptions {
   readonly persist: () => void;
   readonly recentLimit?: number;
   /**
+   * Maximum deliveries claimed per `pullOutbox` call. Defaults to
+   * `MANAGED_CLAIM_BATCH`. Weixin passes `1` so a failure while sending the
+   * first delivery (such as a -14 expired session) never abandons other
+   * deliveries already moved to `sending` server-side.
+   */
+  readonly claimBatchSize?: number;
+  /**
    * Noun used in refusal diagnostics (`every <noun> is refused`, `the <noun> is
    * skipped`). Defaults to `'message'`; GitHub passes `'comment'`.
    */
@@ -252,6 +260,11 @@ export interface ManagedChannelDriverOptions {
    * failure (email uses this to emit its 4xx-vs-unanswered line).
    */
   readonly onRegisterError?: (generation: number, error: unknown) => void;
+  /**
+   * Optional channel credential sent with registration. GitHub supplies its
+   * token so the control plane can offer it as a same-workspace fallback.
+   */
+  readonly registrationCredential?: () => ManagedChannelCredential | undefined;
   /**
    * When true (default, shared by DingTalk and GitHub), format local ledger
    * persistence errors via `(error.cause ?? error)` so ENOSPC/EACCES stay
@@ -373,6 +386,7 @@ export class ManagedChannelDriver<
   private readonly isRunning: () => boolean;
   private readonly persist: () => void;
   private readonly recentLimit: number;
+  private readonly claimBatchSize: number;
   private readonly itemNoun: string;
   private readonly isPendingAllowed: (event: ManagedInboundEvent) => boolean;
   private readonly policyDropReason: string;
@@ -384,6 +398,9 @@ export class ManagedChannelDriver<
     generation: number,
     error: unknown,
   ) => void;
+  private readonly registrationCredential?: () =>
+    | ManagedChannelCredential
+    | undefined;
   private readonly formatPersistError: (error: unknown) => string;
   private readonly rollbackOnSettlePersistFailure: boolean;
   private readonly containRefusalPersistFailure: boolean;
@@ -399,6 +416,12 @@ export class ManagedChannelDriver<
     this.isRunning = options.isRunning;
     this.persist = options.persist;
     this.recentLimit = options.recentLimit ?? MANAGED_RECENT_LIMIT;
+    this.claimBatchSize =
+      typeof options.claimBatchSize === 'number' &&
+      Number.isSafeInteger(options.claimBatchSize) &&
+      options.claimBatchSize >= 1
+        ? options.claimBatchSize
+        : MANAGED_CLAIM_BATCH;
     this.itemNoun = options.itemNoun ?? 'message';
     this.isPendingAllowed =
       options.isPendingAllowed ??
@@ -407,6 +430,7 @@ export class ManagedChannelDriver<
       options.policyDropReason ?? 'the current sender policy';
     this.recordSettledEvent = options.recordSettledEvent;
     this.onRegisterError = options.onRegisterError;
+    this.registrationCredential = options.registrationCredential;
     this.formatPersistError =
       (options.formatPersistErrorWithCause ?? true)
         ? managedPersistErrorText
@@ -449,11 +473,13 @@ export class ManagedChannelDriver<
   ): Promise<void> {
     if (this.registeredGeneration === generation) return;
     try {
+      const credential = this.registrationCredential?.();
       await this.controlPlane.register({
         platform,
         accountId,
         accountGeneration: generation,
         policy: this.policy,
+        ...(credential ? { credential } : {}),
       });
       this.registeredGeneration = generation;
       this.loggedRegistrationFailure = false;
@@ -709,16 +735,16 @@ export class ManagedChannelDriver<
   >(
     state: ManagedLedgerState<TPending, TOutbound> | undefined,
     callbacks: ManagedOutboxCallbacks<TTarget, TPrepared>,
-  ): Promise<void> {
+  ): Promise<number> {
     // Guard before the claim, not in the per-delivery loop: the claim itself
-    // moves up to MANAGED_CLAIM_BATCH deliveries to sending server-side, so a
+    // moves up to claimBatchSize deliveries to sending server-side, so a
     // stop that lands mid-tick must not claim a batch it would then abandon to
     // settle unknown.
-    if (!this.isRunning() || !state) return;
-    if (callbacks.canClaim && !callbacks.canClaim()) return;
+    if (!this.isRunning() || !state) return 0;
+    if (callbacks.canClaim && !callbacks.canClaim()) return 0;
     let claimed: ManagedClaimedDelivery[];
     try {
-      claimed = await this.controlPlane.claimDeliveries(MANAGED_CLAIM_BATCH);
+      claimed = await this.controlPlane.claimDeliveries(this.claimBatchSize);
     } catch (error) {
       if (isManagedRegistrationRefusal(error)) {
         this.registeredGeneration = 0;
@@ -726,14 +752,15 @@ export class ManagedChannelDriver<
           (error as { status?: unknown }).status,
           (error as { code?: unknown }).code,
         );
-        return;
+        return 0;
       }
       throw error;
     }
     for (const delivery of claimed) {
-      if (!this.isRunning()) return;
+      if (!this.isRunning()) return claimed.length;
       await this.sendDelivery(state, delivery, callbacks);
     }
+    return claimed.length;
   }
 
   private async sendDelivery<
@@ -775,6 +802,34 @@ export class ManagedChannelDriver<
         (callbacks.canSendSegment && !callbacks.canSendSegment())
       )
         return;
+      const existing = state.outbound.find(
+        (candidate) =>
+          candidate.deliveryId === delivery.deliveryId &&
+          candidate.ordinal === segment.ordinal,
+      );
+      if (existing) {
+        // This segment was already attempted on an earlier claim whose receipt
+        // could not be reported (for example a partial re-claim after a 503).
+        // The ledger entry is the double-send guard: replay the recorded
+        // receipt instead of sending the message again. An entry persisted
+        // before any outcome settles unknown, matching orphan replay.
+        const replay: ManagedReceipt = existing.receipt ?? {
+          outcome: 'unknown',
+        };
+        callbacks.onSegmentOutcome?.(delivery, segment, replay);
+        if (
+          !(await this.reportSegmentReceipt(
+            state,
+            delivery,
+            segment,
+            replay,
+            callbacks,
+          ))
+        ) {
+          return;
+        }
+        continue;
+      }
       const prepared = callbacks.prepareSegment(delivery, segment, target);
       const previousOutbound = state.outbound;
       state.outbound = [
@@ -825,39 +880,62 @@ export class ManagedChannelDriver<
           `Managed ${this.label} could not persist the receipt for ${delivery.deliveryId}: ${this.formatPersistError(error)}; it is still reported and re-driven locally.`,
         );
       }
-      let settled: unknown;
-      try {
-        settled = await this.controlPlane.receipt(delivery.deliveryId, outcome);
-      } catch (error) {
-        // One delivery's unreportable receipt never aborts the claimed batch:
-        // the entry stays outbound with the outcome persisted, so every later
-        // tick re-drives exactly this receipt — never the send. Its remaining
-        // segments wait behind the settled one, the same ordering the !accepted
-        // arm already owns.
-        this.log(
-          `Managed ${this.label} receipt for ${delivery.deliveryId} could not be reported (${String(error)}); it re-drives on the next tick.`,
-        );
+      if (
+        !(await this.reportSegmentReceipt(
+          state,
+          delivery,
+          segment,
+          outcome,
+          callbacks,
+        ))
+      ) {
         return;
       }
-      callbacks.onSegmentReported?.(delivery, segment, outcome, settled);
-      state.outbound = state.outbound.filter(
-        (candidate) =>
-          !(
-            candidate.deliveryId === delivery.deliveryId &&
-            candidate.ordinal === segment.ordinal
-          ),
-      );
-      try {
-        this.persist();
-      } catch (error) {
-        // The receipt is already reported; disk keeps the entry, so the next
-        // tick's orphan re-drive replays the receipt and removes it again.
-        this.log(
-          `Managed ${this.label} could not persist the settled segment of ${delivery.deliveryId}: ${this.formatPersistError(error)}; the orphan re-drive removes it on the next tick.`,
-        );
-      }
-      if (outcome.outcome !== 'accepted') return;
     }
+  }
+
+  private async reportSegmentReceipt<
+    TTarget,
+    TPrepared extends ManagedPreparedSegment = ManagedPreparedSegment,
+  >(
+    state: ManagedLedgerState<TPending, TOutbound>,
+    delivery: ManagedClaimedDelivery,
+    segment: ManagedClaimedDelivery['segments'][number],
+    outcome: ManagedReceipt,
+    callbacks: ManagedOutboxCallbacks<TTarget, TPrepared>,
+  ): Promise<boolean> {
+    let settled: unknown;
+    try {
+      settled = await this.controlPlane.receipt(delivery.deliveryId, outcome);
+    } catch (error) {
+      // One delivery's unreportable receipt never aborts the claimed batch:
+      // the entry stays outbound with the outcome persisted, so every later
+      // tick re-drives exactly this receipt — never the send. Its remaining
+      // segments wait behind the settled one, the same ordering the !accepted
+      // arm already owns.
+      this.log(
+        `Managed ${this.label} receipt for ${delivery.deliveryId} could not be reported (${String(error)}); it re-drives on the next tick.`,
+      );
+      return false;
+    }
+    callbacks.onSegmentReported?.(delivery, segment, outcome, settled);
+    state.outbound = state.outbound.filter(
+      (candidate) =>
+        !(
+          candidate.deliveryId === delivery.deliveryId &&
+          candidate.ordinal === segment.ordinal
+        ),
+    );
+    try {
+      this.persist();
+    } catch (error) {
+      // The receipt is already reported; disk keeps the entry, so the next
+      // tick's orphan re-drive replays the receipt and removes it again.
+      this.log(
+        `Managed ${this.label} could not persist the settled segment of ${delivery.deliveryId}: ${this.formatPersistError(error)}; the orphan re-drive removes it on the next tick.`,
+      );
+    }
+    return outcome.outcome === 'accepted';
   }
 
   async reportOrphanedOutbound(

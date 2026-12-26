@@ -44,8 +44,8 @@ public class ManagedSessionJsonConfiguration implements WebMvcConfigurer {
                         .rebuild().maxStringLength(ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BASE64_CHARS).build());
                 jackson.registerObjectMappersForType(CommitTransactionRequest.class,
                         mappings -> jackson.getSupportedMediaTypes().forEach(type -> mappings.put(type, commits)));
-                // Ingested envelopes decode as the SDK stream decoder does:
-                // decimals stay exact and duplicate keys are refused.
+                // Ingested envelopes keep exact decimals and refuse duplicate
+                // keys, matching the SDK event decoder.
                 ObjectMapper ingest = protocol.copy()
                         .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
                         .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
