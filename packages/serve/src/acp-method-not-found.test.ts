@@ -403,8 +403,9 @@ describe('HTTP routes on ACP -32601', () => {
     expect(wsMcpTools.body).toMatchObject({
       serverName: 'srv',
       initialized: false,
-      acpChannelLive: true,
+      acpChannelLive: false,
       tools: [],
+      errors: [{ kind: 'mcp_tools', status: 'not_started' }],
     });
 
     const wsMcpResources = await get('/workspace/mcp/srv/resources');
@@ -412,8 +413,9 @@ describe('HTTP routes on ACP -32601', () => {
     expect(wsMcpResources.body).toMatchObject({
       serverName: 'srv',
       initialized: false,
-      acpChannelLive: true,
+      acpChannelLive: false,
       resources: [],
+      errors: [{ kind: 'mcp_resources', status: 'not_started' }],
     });
 
     const wsTools = await get('/workspace/tools');

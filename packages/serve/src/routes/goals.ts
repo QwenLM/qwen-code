@@ -33,6 +33,7 @@ import type {
   BridgeSessionGoal,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge';
+import type { GoalSnapshotV2 } from '@qwen-code/qwen-code-core';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../support/runtime/agent-session-source.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
@@ -59,11 +60,16 @@ export interface GoalsSessionBridge {
   getSessionGoal(sessionId: string): Promise<BridgeSessionGoal>;
 }
 
+export type PersistedGoalReader = (
+  sessionId: string,
+) => Promise<GoalSnapshotV2 | 'conflict' | null | undefined>;
+
 export interface RegisterGoalsRoutesDeps {
   boundWorkspace: string;
   bridge: GoalsSessionBridge;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
+  readPersistedGoal?: PersistedGoalReader;
 }
 
 export interface RegisterWorkspaceQualifiedGoalsRoutesDeps {
@@ -72,6 +78,10 @@ export interface RegisterWorkspaceQualifiedGoalsRoutesDeps {
    * inside the gate so a drain waits for it (and seals it with 503) instead
    * of shutting the bridge down under an in-flight probe fan-out. */
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+  readPersistedGoal?: (
+    runtime: import('../workspace-registry.js').WorkspaceRuntime,
+    sessionId: string,
+  ) => Promise<GoalSnapshotV2 | 'conflict' | null | undefined>;
 }
 
 /**
@@ -137,13 +147,20 @@ interface GoalsListingTarget {
   assertGenerationOpen?: () => void;
   /** Route name used in diagnostics, so drops are attributed to a surface. */
   routeLabel: string;
+  readPersistedGoal?: PersistedGoalReader;
 }
 
 async function respondWithGoals(
   res: Response,
   target: GoalsListingTarget,
 ): Promise<void> {
-  const { workspaceCwd, bridge, assertGenerationOpen, routeLabel } = target;
+  const {
+    workspaceCwd,
+    bridge,
+    assertGenerationOpen,
+    routeLabel,
+    readPersistedGoal,
+  } = target;
   try {
     assertGenerationOpen?.();
     const sessions = bridge
@@ -166,10 +183,43 @@ async function respondWithGoals(
       // A session that died between the list and the probe simply has no
       // goal to report. Dropping it keeps one bad session from hiding the
       // others, but do not drop it silently: an empty page and a page whose
-      // probes all failed look identical from the client.
+      // probes all failed look identical from the client. Exception: when the
+      // child rejects with JSON-RPC -32601 (goal ext method not implemented),
+      // fall back to any persisted goal on disk instead of counting a
+      // permanent capability gap as an unreachable-session brownout.
       if (outcome.status !== 'fulfilled') {
-        if (isAcpMethodNotFoundError(outcome.reason)) continue;
-        const sessionId = sessions[index]?.sessionId ?? '(unknown)';
+        const session = sessions[index];
+        const sessionId = session?.sessionId ?? '(unknown)';
+        if (isAcpMethodNotFoundError(outcome.reason) && session) {
+          if (readPersistedGoal) {
+            try {
+              const persisted = await readPersistedGoal(session.sessionId);
+              if (persisted === 'conflict') {
+                dropped.push(`${sessionId}: session storage conflict`);
+              } else if (
+                persisted?.goal &&
+                persisted.goal.status !== 'complete'
+              ) {
+                const record = persisted.goal;
+                goals.push({
+                  sessionId: session.sessionId,
+                  displayName: session.displayName ?? null,
+                  condition: record.objective,
+                  iterations: record.turnCount,
+                  setAt: record.createdAt,
+                  ...(record.lastReason !== undefined
+                    ? { lastReason: record.lastReason }
+                    : {}),
+                  hasActivePrompt: session.hasActivePrompt,
+                  snapshot: persisted,
+                });
+              }
+            } catch (readErr) {
+              dropped.push(`${sessionId}: ${errorMessage(readErr)}`);
+            }
+          }
+          continue;
+        }
         dropped.push(`${sessionId}: ${errorMessage(outcome.reason)}`);
         continue;
       }
@@ -232,6 +282,9 @@ export function registerGoalsRoutes(
       bridge,
       ...(assertGenerationOpen ? { assertGenerationOpen } : {}),
       routeLabel: 'GET /goals',
+      ...(deps.readPersistedGoal
+        ? { readPersistedGoal: deps.readPersistedGoal }
+        : {}),
     });
   });
 }
@@ -267,6 +320,12 @@ export function registerWorkspaceQualifiedGoalsRoutes(
             }
           : {}),
         routeLabel: `GET /workspaces/${runtime.workspaceId}/goals`,
+        ...(deps.readPersistedGoal
+          ? {
+              readPersistedGoal: (sessionId) =>
+                deps.readPersistedGoal!(runtime, sessionId),
+            }
+          : {}),
       });
     if (runtime.provenance !== 'live-conversation') {
       await listing();

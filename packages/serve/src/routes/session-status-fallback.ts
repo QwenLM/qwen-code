@@ -24,8 +24,10 @@ import type {
   BridgeSessionGoal,
   MessageGroupsSnapshot,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { SessionConflictError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 
 export function sessionStatus(runtime: WorkspaceRuntime) {
   return {
@@ -205,10 +207,34 @@ export function sessionStatus(runtime: WorkspaceRuntime) {
     goal(sessionId: string): Promise<BridgeSessionGoal> {
       return fallbackOnAcpMethodNotFound(
         () => runtime.bridge.getSessionGoal(sessionId),
-        () => ({
-          active: null,
-          snapshot: { v: 2, goal: null, activity: 'idle' },
-        }),
+        async () => {
+          const service = createWorkspaceRuntimeSessionService(runtime);
+          const persisted = await service.readPersistedSessionGoal(sessionId);
+          if (persisted === 'conflict') {
+            throw new SessionConflictError(sessionId);
+          }
+          if (persisted) {
+            const record = persisted.goal;
+            return {
+              active:
+                record && record.status !== 'complete'
+                  ? {
+                      condition: record.objective,
+                      iterations: record.turnCount,
+                      setAt: record.createdAt,
+                      ...(record.lastReason !== undefined
+                        ? { lastReason: record.lastReason }
+                        : {}),
+                    }
+                  : null,
+              snapshot: persisted,
+            };
+          }
+          return {
+            active: null,
+            snapshot: { v: 2, goal: null, activity: 'idle' },
+          };
+        },
       );
     },
     messageGroups(sessionId: string): Promise<MessageGroupsSnapshot> {

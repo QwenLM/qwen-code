@@ -4742,12 +4742,20 @@ export function createServeApp(
     bridge: primaryBridge,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    readPersistedGoal: (sessionId) =>
+      createWorkspaceRuntimeSessionService(
+        workspaceRegistry.primary,
+      ).readPersistedSessionGoal(sessionId),
   });
   // The qualified listing lets a multi-workspace Web Shell aggregate every
   // registered project's goals, not just the primary's.
   registerWorkspaceQualifiedGoalsRoutes(app, {
     workspaceRegistry,
     conversationRuntimeActivity,
+    readPersistedGoal: (runtime, sessionId) =>
+      createWorkspaceRuntimeSessionService(runtime).readPersistedSessionGoal(
+        sessionId,
+      ),
   });
   registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 

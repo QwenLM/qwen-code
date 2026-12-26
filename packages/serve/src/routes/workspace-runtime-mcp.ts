@@ -168,8 +168,15 @@ function registerFor(
             workspaceCwd: runtime.workspaceCwd,
             serverName,
             initialized: false,
-            acpChannelLive: true,
+            acpChannelLive: false,
             tools: [],
+            errors: [
+              {
+                kind: 'mcp_tools' as const,
+                status: 'not_started' as const,
+                hint: 'ACP method not supported by this engine',
+              },
+            ],
           }),
         ),
       );
@@ -193,8 +200,15 @@ function registerFor(
             workspaceCwd: runtime.workspaceCwd,
             serverName,
             initialized: false,
-            acpChannelLive: true,
+            acpChannelLive: false,
             resources: [],
+            errors: [
+              {
+                kind: 'mcp_resources' as const,
+                status: 'not_started' as const,
+                hint: 'ACP method not supported by this engine',
+              },
+            ],
           }),
         ),
       );
