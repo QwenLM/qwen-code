@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { posix, win32 } from 'node:path';
 import type React from 'react';
 import { Box, Text } from 'ink';
 import { theme } from '../semantic-colors.js';
@@ -238,7 +239,8 @@ export const ActivityTab: React.FC<{
             ]}
           />
           {data.report.projects.slice(0, 5).map((proj) => {
-            const name = proj.path.split('/').pop() || proj.path;
+            const paths = posix.isAbsolute(proj.path) ? posix : win32;
+            const name = paths.basename(proj.path) || proj.path;
             const tokens = proj.totalTokens;
             return (
               <TableRow
