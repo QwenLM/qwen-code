@@ -35,13 +35,20 @@ import {
   importManagedBackupStream,
 } from './managed.js';
 
-const fault = vi.hoisted(() => ({ target: '' }));
+const fault = vi.hoisted(() => ({ target: '', blockDbRollback: false }));
 vi.mock('node:fs/promises', async (original) => {
   const fs = await original<typeof import('node:fs/promises')>();
   return {
     ...fs,
     rename: async (from: string, to: string) => {
       if (to === fault.target) throw new Error('Injected metadata failure');
+      if (
+        fault.blockDbRollback &&
+        from.endsWith('/database') &&
+        to.includes('.tmp-')
+      ) {
+        throw new Error('Simulated rollback failure');
+      }
       return fs.rename(from, to);
     },
   };
@@ -82,6 +89,7 @@ async function listen(port = 0) {
 
 afterEach(async () => {
   fault.target = '';
+  fault.blockDbRollback = false;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -518,4 +526,16 @@ it('rolls back a failed commit to an empty retryable directory', async () => {
   expect(await readFile(join(target, db))).toEqual(
     await readFile(join(source, db)),
   );
+});
+
+it('keeps recovery copies and original error when rollback fails to clear live database', async () => {
+  const files = await exportManagedBackup(source);
+  fault.target = join(target, 'storage-meta.json');
+  fault.blockDbRollback = true;
+  await expect(importManagedBackup(target, files)).rejects.toThrow(
+    /Injected metadata failure/,
+  );
+  const names = await readdir(target);
+  expect(names).toContain('backups');
+  expect(names).toContain('database');
 });
