@@ -52,7 +52,7 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 }));
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
-const { snapshotBulkDelete } = await import('./BulkDeleteReview');
+const { snapshotBulkDelete } = await import('./bulk-delete/BulkDeleteReview');
 installSidebarDomShims();
 
 async function renderTree(

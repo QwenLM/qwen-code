@@ -1,9 +1,9 @@
 import type { DaemonSessionSummary as Session } from '@qwen-code/sdk/daemon';
-import { useI18n } from '../../i18n';
-import { SessionPrBadge } from '../SessionPrBadge';
-import { SelectionContext } from './SelectableSessionRow';
-import { hasLiveManagedWorktree } from './session-delete-worktree-hint';
-import styles from './WebShellSidebar.module.css';
+import { useI18n } from '../../../i18n';
+import { SessionPrBadge } from '../../SessionPrBadge';
+import { SelectionContext } from '../SelectableSessionRow';
+import { hasLiveManagedWorktree } from '../session-delete-worktree-hint';
+import styles from '../WebShellSidebar.module.css';
 
 export type BulkDeleteCandidate = {
   sessions: readonly Session[];

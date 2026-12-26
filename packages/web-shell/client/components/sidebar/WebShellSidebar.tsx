@@ -294,7 +294,7 @@ import {
   BulkDeleteReview,
   snapshotBulkDelete,
   type BulkDeleteCandidate,
-} from './BulkDeleteReview';
+} from './bulk-delete/BulkDeleteReview';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionList } from './SessionList';
 import {
