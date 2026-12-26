@@ -139,6 +139,11 @@ describe('release-qwen-next.yml', () => {
     expect(step(build, 'Package').run).toContain(
       '-C "$RUNNER_TEMP/package" qwen LICENSE THIRD_PARTY_NOTICES.txt',
     );
+    // Both slots hold the same version, so only this notices a rollback that
+    // does nothing.
+    expect(step(build, 'Install and start it without Node or Bun').run).toMatch(
+      /previous="\$\(slot previous\)"\n.* --rollback\n\[ "\$\(slot current\)" = "\$previous" \]\n/,
+    );
   });
 
   it('checks for an existing release first, and passes the version on', () => {

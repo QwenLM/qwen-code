@@ -365,18 +365,22 @@ describe.skipIf(!supported)('install-qwen-next.sh', () => {
     });
   });
 
-  it('leaves a directory it did not create and a running installation alone', () => {
-    mkdirSync(path.join(dir, 'current'), { recursive: true });
-    writeFileSync(path.join(dir, 'current', 'mine'), '');
-    writeFileSync(path.join(dir, 'current', 'qwen'), '');
-    expect(install(pack('1.0.0-beta.1')).output).toContain(
-      'was not created by this script',
-    );
-    expect(readdirSync(dir)).toEqual(['current']);
-    expect(existsSync(path.join(dir, 'current', 'mine'))).toBe(true);
+  it.each(['qwen', 'THIRD_PARTY_NOTICES.txt'])(
+    'leaves a directory it did not create alone, even with a file %s',
+    (file) => {
+      mkdirSync(path.join(dir, 'current'), { recursive: true });
+      writeFileSync(path.join(dir, 'current', 'mine'), '');
+      writeFileSync(path.join(dir, 'current', file), '');
+      expect(install(pack('1.0.0-beta.1')).output).toContain(
+        'was not created by this script',
+      );
+      expect(readdirSync(dir)).toEqual(['current']);
+      expect(existsSync(path.join(dir, 'current', 'mine'))).toBe(true);
+    },
+  );
 
-    rmSync(path.join(dir, 'current'), { recursive: true });
-    mkdirSync(path.join(dir, '.lock'));
+  it('leaves a running installation alone', () => {
+    mkdirSync(path.join(dir, '.lock'), { recursive: true });
     expect(install(pack('1.0.0-beta.1')).output).toContain(
       'another installation is running',
     );
