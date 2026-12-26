@@ -19,7 +19,7 @@
 Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorization: Bearer <token>`）读取状态：
 
 - `GET /health?deep=true`：读取 daemon 就绪态、`activePrompts`、`activeWork`、`activeWorkReporting`、`activeWorkStaleMs`、`pendingPermissions`、`sessions`、`channelAlive` 以及 `status`/`reason`（包含可读的 HTTP 503 `degraded` 响应体）。
-- `POST /sessions/catalog`（请求体 `{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":100}}`）：跨全部已注册工作区读取活跃及最近更新会话，获取 `sessionId`、`workspaceCwd`、`displayName`、`hasActivePrompt`、`pendingPromptCount`、`hasRunningBackgroundTasks`、`activeWorkState`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError` 与活跃时间戳。工作区返回 `nextCursor` 时按工作区游标继续翻页（每工作区最多 5 页 / 500 条）；超过页数上限、工作区 `error`、`liveMergeFailed` 或 `truncated` 时标记探测不完整，不再把缺失行静默当作空闲。
+- `POST /sessions/catalog`（请求体 `{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":100}}`）：跨全部已注册工作区读取活跃及最近更新会话，获取 `sessionId`、`workspaceCwd`、`displayName`、`hasActivePrompt`、`pendingPromptCount`、`hasRunningBackgroundTasks`、`activeWorkState`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError` 与活跃时间戳。工作区返回 `nextCursor` 时按工作区游标继续翻页（每工作区最多 5 页 / 500 条），所有分页共享同一个 8 秒 catalog 预算；超过页数上限、工作区 `error`、`liveMergeFailed`、`truncated`，或响应结构缺少必需的 `workspaces` 数组时，标记探测不完整，不再把缺失行静默当作空闲。
 
 无需改动 CLI 服务端代码。
 
@@ -60,11 +60,11 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 #### 活跃任务探测（三态：空闲 / 活跃 / 未知）
 
-在中断本地 daemon 前，先发起 2 秒超时的 `GET /health?deep=true` 探测（允许读取 HTTP 503 `degraded` 响应体）；需要时再通过独立的 8 秒超时 catalog agent 请求 `POST /sessions/catalog`（冷缓存目录扫描会超过 2 秒 health 预算）以获取活跃会话标题。探测结果分为三态：
+在中断本地 daemon 前，先发起 2 秒超时的 `GET /health?deep=true` 探测（允许读取 HTTP 503 `degraded` 响应体）；需要时再通过独立的 8 秒 catalog 预算（分页共享）请求 `POST /sessions/catalog`（冷缓存目录扫描会超过 2 秒 health 预算）以获取活跃会话标题。探测结果分为三态：
 
 - **空闲**：`status: "ok"`、`activeWorkReporting` 为 `full`（兼容缺失该字段的旧响应）、计数为 0 且所需 catalog 响应完整。
 - **活跃**：health 计数或 catalog 行证明存在活跃工作（包括 `health.activeWork` 为 false 但仅有后台任务的会话行）。
-- **未知**：daemon 有响应但 `activeWorkReporting` 为 `partial`/`none`、health 状态为 `degraded`（即使带计数）、catalog 请求失败、单个工作区成员返回 `error`、翻页达到页数上限后仍有 `nextCursor`，或 catalog 带有 `truncated`/`liveMergeFailed`。此时对话框明确告知“无法核实是否有活跃任务”（有计数时报告“至少 N 个”），托盘渲染活跃状态未知，而不是冻结在旧快照。
+- **未知**：daemon 有响应但 `activeWorkReporting` 为 `partial`/`none`、health 状态为 `degraded`（即使带计数）、catalog 请求失败或响应结构异常、单个工作区成员返回 `error`、翻页达到页数上限后仍有 `nextCursor`，或 catalog 带有 `truncated`/`liveMergeFailed`。此时对话框明确告知“无法核实是否有活跃任务”（有计数时报告“至少 N 个”），托盘渲染活跃状态未知，而不是冻结在旧快照。
 
 若 health 请求本身无法读取（网络/鉴权/超时），回退到最近未过期的托盘活跃提示（含未知提示），否则 fail-open，避免真正卡死的 daemon 阻塞更新或退出。只有确实读到的响应才 fail-closed。
 
@@ -74,17 +74,17 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 - **Unix**：向子进程组发送 `SIGTERM`（`command_group::UnixChildExt::signal`），每 50ms 轮询 `try_wait()` 最长 5 秒，同时观测进程组存活（Linux 扫描 `/proc` 中组内非僵尸进程；其他 Unix 使用 `kill(-pgid, 0)`）；超时升级为 `SIGKILL`（`child.kill()`）+ `wait()` 并等待 2 秒确认进程组消失。只有观测到进程组已退出才返回 `Exited`，否则返回 `Unverified`。
 - **Windows**：终止进程组 Job Object（`child.kill()`）并等待 completion port 与进程句柄（`child.wait()`），按等待成功/失败映射为 `Exited`/`Unverified`。
-- `stop_runtime_gracefully` 合并 runtime 与 pending 的停止观测（`Unverified` 优先），串行化并发优雅停止，并与启动任务的 spawn/pending 登记及 finalize 阶段共享 `runtime_spawn_serial`，避免 spawn 期间误报 `NoChild`，也避免旧启动任务覆盖新状态的 origin/导航。
-- 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。`mark_stop_unconfirmed` 会置位进程级 `stop_unconfirmed`，在用户检查残留进程并重启应用前拒绝后续托盘/bootstrap/Web Shell 启动。
+- `stop_runtime_gracefully` 合并 runtime 与 pending 的停止观测（`Unverified` 优先），串行化并发优雅停止，并在启动任务的 spawn/pending 登记及 finalize 阶段共享 `graceful_stop_serial` + `runtime_spawn_serial`，避免 spawn 期间误报 `NoChild`、避免优雅停止进行中又启动新 daemon，也避免旧启动任务覆盖新状态的 origin/导航。它会在释放停止闸门前将 `Unverified` 写入 `stop_unconfirmed`。
+- 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。`mark_stop_unconfirmed` 会置位进程级 `stop_unconfirmed`，在用户检查残留进程并重启应用前拒绝后续托盘/bootstrap/Web Shell 启动及更新安装。
 
 #### 更新安装保护闸门
 
 将 `install_update` 命令、`check_updates_silently` 静默更新与托盘更新入口统一收口至受 `update_in_progress` 原子锁与共享生命周期动作锁保护的 `confirm_and_install_update`，并与托盘 daemon 启动/重启/停止操作互斥：
 
-1. 探测活跃任务；若存在活跃任务，弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
+1. 若 `stop_unconfirmed` 已置位则直接拒绝更新；否则探测活跃任务，存在活跃任务时弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
 2. 用户确认后先执行 `update.download(...)` 完成下载与签名校验，期间保持 daemon 正常运行；网络或验签失败不打断工作。下载完成后再次探测活跃任务；若期间出现新任务且此前未获活跃任务确认，则在提交前再次弹出活跃任务警告。
-3. 进入 `update.install(&bytes)` 前原子抢占 `exit_confirmed`（若并发退出已抢占则取消更新），优雅停止 bundled daemon 并要求停止观测为已验证；若为 `Unverified` 则取消更新且不自动重启 daemon（标记托盘未确认停止错误，并在重启应用前拒绝后续启动），不在可能存活的进程上继续安装。`exit_confirmed` 置位期间，bootstrap/Web Shell 的启动/重启、Conversations 目录变更及托盘 daemon 操作均被拒绝，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。bootstrap/Web Shell 的启动命令与托盘 daemon 控制共享同一生命周期动作锁。
-4. 若 `update.install` 失败（含阻塞任务 join 失败），重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若停止观测为 `Unverified`，仅重置 `exit_confirmed`、标记托盘错误并报错，不自动拉起第二个 daemon；若成功则调用 `app.request_restart()`。
+3. 进入 `update.install(&bytes)` 前原子抢占 `exit_confirmed`（若并发退出已抢占则取消更新），优雅停止 bundled daemon 并要求停止观测为已验证；若为 `Unverified` 或停止任务本身 join 失败，则取消更新且不自动重启 daemon（标记托盘未确认停止错误，并在重启应用前拒绝后续启动与更新），不在可能存活的进程上继续安装。`exit_confirmed` 置位期间，bootstrap/Web Shell 的启动/重启、Conversations 目录变更及托盘 daemon 操作均被拒绝，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。bootstrap/Web Shell 的启动命令与托盘 daemon 控制共享同一生命周期动作锁。
+4. 若 `update.install`（或其阻塞任务）在已验证停止后失败，重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若成功则调用 `app.request_restart()`。
 
 #### 退出与关窗保护闸门
 
@@ -105,7 +105,7 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 - Rust 单元测试（`cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml`）：
   - 覆盖活跃任务判定（含 fail-closed 的 `unknown`/`unsupported` 状态）、活跃/最近会话分组、等待优先排序、5 条上限截断、无可见列表时的 overflow 渲染、多工作区标识、菜单助记符转义、未知运行态、UTF-8 安全截断、tooltip/title 格式化及安全事件脚本拼装（`tray.rs`）。
-  - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析（200/503 degraded、计数、仅有后台任务行、catalog 成员错误、分页成功与翻页上限 unknown、截断标记、慢 catalog 超出 2 秒 health 预算）、三态降级语义、生命周期动作互斥、提交/失败回滚/退出守卫谓词、三按钮结果跨平台解析、托盘初始化 panic 降级及告警/更新/无更新源文案格式化（`lifecycle_gate.rs`、`main.rs`）。
+  - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析（200/503 degraded、计数、仅有后台任务行、catalog 成员错误、catalog 缺少 `workspaces` 包络、分页成功与翻页上限 unknown、共享超时预算过期、截断标记、慢 catalog 超出 2 秒 health 预算）、三态降级语义、生命周期动作互斥、提交/失败回滚/退出守卫谓词、三按钮结果跨平台解析、托盘初始化 panic 降级及告警/更新/无更新源文案格式化（`lifecycle_gate.rs`、`main.rs`）。
   - 覆盖 Unix 下 `SIGTERM` 优雅退出、超时升级强杀、leader 退出后进程组成员观测与 `NoChild`/`Exited`/`Unverified` 停止观测（`runtime.rs`）。
   - `packages/desktop/scripts/test-release.js` 覆盖 bootstrap `stopped` 状态、Retry 可见性与静态脉冲样式。
 - Web Shell 测试（`packages/web-shell`）：TypeScript `typecheck` 及定向 `vitest` 单测验证 `qwen:new-session` 在无 cwd 草稿、回退到受信任 primary workspace 和 standalone 草稿三种情况下均丢弃 Live 上下文（`leaveLive`），同时覆盖 `qwen:open-session`。

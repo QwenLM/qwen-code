@@ -528,9 +528,7 @@ pub(crate) fn format_status_header(status: &TrayDaemonStatus) -> String {
         TrayDaemonStatus::RunningActive { active_count } => {
             format!("Daemon: Running · {}", format_task_count(*active_count))
         }
-        TrayDaemonStatus::RunningUnknown { .. } => {
-            "Daemon: Running · activity unknown".to_string()
-        }
+        TrayDaemonStatus::RunningUnknown { .. } => "Daemon: Running · activity unknown".to_string(),
         TrayDaemonStatus::RunningIdle => "Daemon: Idle".to_string(),
         TrayDaemonStatus::Stopped { .. } => "Daemon: Stopped".to_string(),
     }
@@ -1060,6 +1058,10 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
     {
         return;
     }
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        show_stop_unconfirmed_error(&app);
+        return;
+    }
     if controller
         .update_checking
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1241,13 +1243,8 @@ mod tests {
             ..DaemonHealthSnapshot::default()
         };
 
-        let (snapshot, summary) = build_tray_snapshot(
-            &health,
-            &sessions,
-            Some("0.31.0".to_string()),
-            false,
-            false,
-        );
+        let (snapshot, summary) =
+            build_tray_snapshot(&health, &sessions, Some("0.31.0".to_string()), false, false);
 
         assert_eq!(
             snapshot.status,

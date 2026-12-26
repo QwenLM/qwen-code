@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -11,7 +11,7 @@ use url::Url;
 
 use crate::{
     hide_main_window, lock, runtime_credentials, save_window_state, start_runtime_async,
-    stop_runtime_gracefully, tray, ApplicationState,
+    stop_runtime_gracefully, tray, ApplicationState, STOP_UNCONFIRMED_START_ERROR,
 };
 
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -84,7 +84,6 @@ pub(crate) struct CatalogSessionEntry {
 
 #[derive(Debug, Deserialize)]
 struct SessionCatalogResponse {
-    #[serde(default)]
     workspaces: Vec<SessionCatalogWorkspace>,
     #[serde(default)]
     error: Option<serde_json::Value>,
@@ -310,21 +309,27 @@ fn build_probe_agent() -> ureq::Agent {
         .into()
 }
 
-fn build_catalog_agent() -> ureq::Agent {
+fn build_catalog_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(CATALOG_TIMEOUT))
+        .timeout_global(Some(timeout))
         .build()
         .into()
+}
+
+fn remaining_catalog_time(deadline: Instant) -> Result<Duration, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err("Session catalog request timed out".to_string())
+    } else {
+        Ok(remaining)
+    }
 }
 
 fn health_probe_incomplete(health: &DaemonHealthSnapshot) -> bool {
     if !health.status.eq_ignore_ascii_case("ok") {
         return true;
     }
-    !matches!(
-        health.active_work_reporting.as_deref(),
-        None | Some("full")
-    )
+    !matches!(health.active_work_reporting.as_deref(), None | Some("full"))
 }
 
 pub(crate) fn probe_daemon_health(
@@ -360,12 +365,13 @@ pub(crate) fn probe_daemon_health(
 }
 
 fn send_catalog_request(
-    agent: &ureq::Agent,
     url: &Url,
     token: &str,
     selector: Option<&str>,
     cursor: Option<&str>,
+    deadline: Instant,
 ) -> Result<SessionCatalogResponse, String> {
+    let agent = build_catalog_agent(remaining_catalog_time(deadline)?);
     let workspaces = match selector {
         Some(selector) => {
             let mut entry = serde_json::Map::new();
@@ -407,9 +413,8 @@ fn absorb_catalog_workspaces(
     incomplete: &mut bool,
 ) {
     for workspace in workspaces {
-        let metadata_complete = workspace.error.is_none()
-            && !workspace.live_merge_failed
-            && !workspace.truncated;
+        let metadata_complete =
+            workspace.error.is_none() && !workspace.live_merge_failed && !workspace.truncated;
         if !metadata_complete {
             *incomplete = true;
         }
@@ -446,8 +451,8 @@ pub(crate) fn fetch_session_catalog(
     let url = base_url
         .join("sessions/catalog")
         .map_err(|error| format!("Failed to construct session catalog URL: {error}"))?;
-    let agent = build_catalog_agent();
-    let first = send_catalog_request(&agent, &url, token, None, None)?;
+    let deadline = Instant::now() + CATALOG_TIMEOUT;
+    let first = send_catalog_request(&url, token, None, None, deadline)?;
     let mut incomplete = first.error.is_some();
     let mut sessions = Vec::new();
     let mut continuations = Vec::new();
@@ -468,11 +473,11 @@ pub(crate) fn fetch_session_catalog(
             }
             pages += 1;
             let page = send_catalog_request(
-                &agent,
                 &url,
                 token,
                 Some(&selector),
                 Some(&current_cursor),
+                deadline,
             )?;
             if page.error.is_some() {
                 incomplete = true;
@@ -838,6 +843,9 @@ pub(crate) async fn confirm_and_install_update(
     if state.exit_confirmed.load(Ordering::SeqCst) {
         return Ok(UpdateInstallOutcome::Cancelled);
     }
+    if state.stop_unconfirmed.load(Ordering::SeqCst) {
+        return Err(STOP_UNCONFIRMED_START_ERROR.to_string());
+    }
 
     let version = update.version.clone();
     let active_work = tauri::async_runtime::spawn_blocking({
@@ -913,9 +921,10 @@ pub(crate) async fn confirm_and_install_update(
     {
         Ok(outcome) => outcome,
         Err(error) => {
-            restore_daemon_after_failed_update(app, had_daemon, recovery_workspace.clone());
+            state.exit_confirmed.store(false, Ordering::SeqCst);
+            crate::mark_stop_unconfirmed(app);
             return Err(format!(
-                "Failed while stopping local daemon for update: {error}"
+                "Failed while stopping local daemon for update: {error}; update was cancelled without starting a second daemon."
             ));
         }
     };
@@ -948,9 +957,9 @@ mod tests {
     use super::{
         claim_commit, compute_active_task_count, fetch_session_catalog, format_active_work_warning,
         format_update_confirm_message, interpret_exit_dialog_result, is_session_active,
-        probe_active_work, probe_daemon_health, should_prevent_window_close, truncate_chars,
-        try_begin_lifecycle_action_flag, update_commit_blocks_user_exit,
-        update_confirmation_required, update_failure_recovery,
+        probe_active_work, probe_daemon_health, remaining_catalog_time,
+        should_prevent_window_close, truncate_chars, try_begin_lifecycle_action_flag,
+        update_commit_blocks_user_exit, update_confirmation_required, update_failure_recovery,
         ActiveWorkSummary, CatalogSessionEntry, DaemonHealthSnapshot, ExitDecision, CANCEL_LABEL,
         KEEP_RUNNING_IN_TRAY_LABEL, QUIT_ANYWAY_LABEL,
     };
@@ -1055,8 +1064,7 @@ mod tests {
                 } else if first_line.starts_with("GET /health?deep=true") {
                     health.clone()
                 } else if first_line.starts_with("POST /sessions/catalog") {
-                    let reply =
-                        catalog_pages[catalog_index.min(catalog_pages.len() - 1)].clone();
+                    let reply = catalog_pages[catalog_index.min(catalog_pages.len() - 1)].clone();
                     catalog_index += 1;
                     reply
                 } else {
@@ -1310,12 +1318,8 @@ mod tests {
     #[test]
     fn probe_daemon_health_parses_degraded_reporting_fields() {
         let body = r#"{"status":"degraded","reason":"acp_channel_quarantined","sessions":2,"pendingPermissions":1,"activePrompts":2,"activeWork":true,"activeWorkReporting":"partial","activeWorkStaleMs":1500,"channelAlive":true}"#;
-        let (url, server) = spawn_mock_daemon_with(
-            MockReply::status(503, body),
-            MockReply::ok("{}"),
-            "tok",
-            1,
-        );
+        let (url, server) =
+            spawn_mock_daemon_with(MockReply::status(503, body), MockReply::ok("{}"), "tok", 1);
         let health = probe_daemon_health(&url, "tok").expect("degraded health is readable");
         server.join().expect("server finishes");
         assert_eq!(health.status, "degraded");
@@ -1361,14 +1365,11 @@ mod tests {
 
     #[test]
     fn catalog_member_error_marks_probe_unknown() {
-        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
         let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","error":{"code":"workspace_runtime_unavailable","status":503}}]}"#;
-        let (url, server) = spawn_mock_daemon_with(
-            MockReply::ok(health),
-            MockReply::ok(catalog),
-            "tok",
-            2,
-        );
+        let (url, server) =
+            spawn_mock_daemon_with(MockReply::ok(health), MockReply::ok(catalog), "tok", 2);
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
         assert!(work.probe_incomplete);
@@ -1380,12 +1381,8 @@ mod tests {
     fn background_only_catalog_session_is_active_when_health_active_work_false() {
         let health = r#"{"status":"ok","sessions":1,"pendingPermissions":0,"activePrompts":0,"activeWork":false,"activeWorkReporting":"full"}"#;
         let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-bg","displayName":"Background work","hasRunningBackgroundTasks":true,"recencyAt":"2026-12-22T10:00:00.000Z"}]}]}"#;
-        let (url, server) = spawn_mock_daemon_with(
-            MockReply::ok(health),
-            MockReply::ok(catalog),
-            "tok",
-            2,
-        );
+        let (url, server) =
+            spawn_mock_daemon_with(MockReply::ok(health), MockReply::ok(catalog), "tok", 2);
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
         assert!(!work.probe_incomplete);
@@ -1403,12 +1400,8 @@ mod tests {
                 )
                 .into_boxed_str(),
             );
-            let (url, server) = spawn_mock_daemon_with(
-                MockReply::ok(health),
-                MockReply::ok(catalog),
-                "tok",
-                2,
-            );
+            let (url, server) =
+                spawn_mock_daemon_with(MockReply::ok(health), MockReply::ok(catalog), "tok", 2);
             let work = probe_active_work(&url, "tok", None);
             server.join().expect("server finishes");
             assert!(work.probe_incomplete, "reporting={reporting}");
@@ -1416,13 +1409,10 @@ mod tests {
             assert_eq!(work.active_count, 0);
         }
 
-        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
-        let (url, server) = spawn_mock_daemon_with(
-            MockReply::ok(health),
-            MockReply::ok(catalog),
-            "tok",
-            2,
-        );
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let (url, server) =
+            spawn_mock_daemon_with(MockReply::ok(health), MockReply::ok(catalog), "tok", 2);
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
         assert!(!work.probe_incomplete);
@@ -1432,7 +1422,8 @@ mod tests {
 
     #[test]
     fn catalog_follows_next_cursor_until_complete() {
-        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
         let page1 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"page-2","sessions":[{"sessionId":"s-1","displayName":"First page"}]}]}"#;
         let page2 = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-bg","displayName":"Background page two","hasRunningBackgroundTasks":true}]}]}"#;
         let (url, server) = spawn_mock_daemon_with_pages(
@@ -1451,15 +1442,11 @@ mod tests {
 
     #[test]
     fn catalog_pagination_cap_marks_probe_unknown() {
-        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
         let page = r#"{"workspaces":[{"workspace":"/repo","workspaceId":"ws-1","cwd":"/repo","nextCursor":"more","sessions":[{"sessionId":"s-1","displayName":"Page"}]}]}"#;
         let pages = (0..5).map(|_| MockReply::ok(page)).collect();
-        let (url, server) = spawn_mock_daemon_with_pages(
-            MockReply::ok(health),
-            pages,
-            "tok",
-            6,
-        );
+        let (url, server) = spawn_mock_daemon_with_pages(MockReply::ok(health), pages, "tok", 6);
         let work = probe_active_work(&url, "tok", None);
         server.join().expect("server finishes");
         assert!(work.probe_incomplete);
@@ -1468,7 +1455,8 @@ mod tests {
 
     #[test]
     fn catalog_truncation_marks_probe_unknown() {
-        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
         for marker in [r#""liveMergeFailed":true"#, r#""truncated":true"#] {
             let catalog = Box::leak(
                 format!(
@@ -1476,17 +1464,31 @@ mod tests {
                 )
                 .into_boxed_str(),
             );
-            let (url, server) = spawn_mock_daemon_with(
-                MockReply::ok(health),
-                MockReply::ok(catalog),
-                "tok",
-                2,
-            );
+            let (url, server) =
+                spawn_mock_daemon_with(MockReply::ok(health), MockReply::ok(catalog), "tok", 2);
             let work = probe_active_work(&url, "tok", None);
             server.join().expect("server finishes");
             assert!(work.probe_incomplete, "marker={marker}");
             assert!(work.needs_warning(), "marker={marker}");
         }
+    }
+
+    #[test]
+    fn catalog_missing_workspaces_envelope_marks_probe_unknown() {
+        let health =
+            r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let (url, server) =
+            spawn_mock_daemon_with(MockReply::ok(health), MockReply::ok("{}"), "tok", 2);
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+    }
+
+    #[test]
+    fn catalog_pagination_shares_one_deadline() {
+        assert!(remaining_catalog_time(Instant::now()).is_err());
+        assert!(remaining_catalog_time(Instant::now() + Duration::from_secs(5)).is_ok());
     }
 
     #[test]
@@ -1518,7 +1520,10 @@ mod tests {
         let plan = update_failure_recovery(&flag, true, Some((PathBuf::from("/ws"), true)));
         assert_eq!(plan, Some((PathBuf::from("/ws"), true)));
         assert!(!flag.load(Ordering::SeqCst));
-        assert!(claim_commit(&flag), "restart/exit is permitted after rollback");
+        assert!(
+            claim_commit(&flag),
+            "restart/exit is permitted after rollback"
+        );
 
         let stopped_flag = AtomicBool::new(true);
         assert_eq!(
