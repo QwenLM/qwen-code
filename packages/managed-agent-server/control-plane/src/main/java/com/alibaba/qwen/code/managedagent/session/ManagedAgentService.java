@@ -77,6 +77,8 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.SessionListPlacement.LocalHints;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -275,9 +277,18 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private boolean supportsClose(SessionRecord session) {
-        return session.workspace() == null || RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
-                        ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
+        return supportsClose(session, null);
+    }
+
+    private boolean supportsClose(SessionRecord session, LocalHints local) {
+        return session.workspace() == null || lifecycleClose(session,
+                local == null ? RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
+                        : local.close());
+    }
+
+    private boolean lifecycleClose(SessionRecord session, boolean placementClose) {
+        return placementClose && (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
     }
 
     private boolean hasActions(SessionRecord session) {
@@ -1571,7 +1582,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         int limit = limit(requestedLimit);
         SessionCursor decoded = decodeCursor(cursor, archiveState, titleQuery);
         SessionPage page = filteredSessions(tenantId, actorId, decoded, limit, archiveState, titleQuery);
-        return new WebShellPage<>(webShellSessions(page.sessions(), actorId, page.worktrees()),
+        return new WebShellPage<>(webShellSessions(page.sessions(), actorId, page.worktrees(),
+                runtimeWarmer instanceof SessionListPlacement placement ? placement : null),
                 nextSessionCursor(page, archiveState, titleQuery), page.hasMore());
     }
 
@@ -1989,6 +2001,11 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private List<WebShellSession> webShellSessions(List<SessionRecord> sessions, String actorId,
             Map<String, SessionWorktreeStore.Descriptor> worktrees) {
+        return webShellSessions(sessions, actorId, worktrees, null);
+    }
+
+    private List<WebShellSession> webShellSessions(List<SessionRecord> sessions, String actorId,
+            Map<String, SessionWorktreeStore.Descriptor> worktrees, SessionListPlacement placement) {
         if (sessions.isEmpty()) {
             return List.of();
         }
@@ -2103,8 +2120,20 @@ public class ManagedAgentService implements UserMessagePolicy {
         Set<String> planModeSupported = !planModeCandidates.isEmpty() && harness.supportsPlanMode()
                 ? store.planModeSupportedSessions(tenantId, planModeCandidates, childLineages)
                 : Set.of();
+        Map<String, LocalHints> hints;
+        if (placement == null) {
+            hints = Map.of();
+        } else {
+            Set<String> terminalCandidates = webTerminalEnabled.getAsBoolean() ? sessions.stream()
+                    .filter(session -> WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())
+                            && !(session.publicChildAgentsVersion() == 1 && childLineages.containsKey(session.sessionId()))
+                            && inputPolicy.maySubmitWorkspaceTurn(session, grants, executable, worktrees.get(session.sessionId()))
+                            && Boolean.TRUE.equals(foregroundShell(session, worktrees.get(session.sessionId()))))
+                    .map(SessionRecord::sessionId).collect(Collectors.toSet()) : Set.of();
+            hints = placement.localHints(tenantId, sessions, terminalCandidates);
+        }
         return sessions.stream()
-                .map(session -> webShellSession(session,
+                .map(session -> webShellSession(session, hints.get(session.sessionId()),
                         latestTurns.get(session.sessionId()),
                         environmentEvents.get(session.sessionId()),
                         retention(session, closed),
@@ -2149,7 +2178,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         return webShellSessions(List.of(session), actorId).getFirst();
     }
 
-    private WebShellSession webShellSession(SessionRecord session,
+    private WebShellSession webShellSession(SessionRecord session, LocalHints local,
             TurnSummary latestTurn, EventRecord environmentEvent,
             boolean retention, boolean lifecycleOwner, WebShellLifecycleOperation lifecycleOperation,
             boolean maySubmit, boolean mayChangeContext,
@@ -2164,7 +2193,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         boolean publicChild = session.publicChildAgentsVersion() == 1 && childSession;
         maySubmit = maySubmit && !publicChild;
         mayChangeContext = mayChangeContext && !publicChild;
-        boolean close = visible && lifecycleOwner && supportsClose(session);
+        boolean close = visible && lifecycleOwner && supportsClose(session, local);
         boolean keep = visible && lifecycleOwner && retention;
         boolean approvalExecutable = approvalSelection == null || approvalSelection.revision() == 0
                 || supportsApprovalSelection(session);
@@ -2183,7 +2212,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         Boolean terminal = terminalOn ? false : null;
         Boolean userShell = userShellOn ? false : null;
         if (shellAllowed && (terminalOn || userShellOn)) {
-            if (externalBindingPlacement.test(session)) {
+            if (local != null) {
+                if (localTerminalOn) {
+                    terminal = local.terminal();
+                    userShell = terminal;
+                }
+            } else if (externalBindingPlacement.test(session)) {
                 if ((terminalOn && extTerminalOn) || (userShellOn && extUserShellOn)) {
                     WorkspaceRuntimeResolver.ExternalTerminalHints hints =
                             externalTerminalHints.apply(session);
@@ -2226,7 +2260,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 new WebShellSessionCapabilities(visible,
                         hasArtifacts(session),
                         hasActions(session), maySubmit && approvalExecutable, close, keep, keep,
-                        visible && lifecycleOwner && supportsDelete(session, retention),
+                        visible && lifecycleOwner && supportsDelete(session, retention, local),
                         false, foregroundShell,
                         visible && session.modelConfigDigest() == null && modelSelectionSupported && mayChangeContext,
                         visible && approvalSupported && mayChangeContext && !Boolean.FALSE.equals(foregroundShell),
@@ -2260,10 +2294,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private boolean supportsDelete(SessionRecord session, boolean retention) {
-        return retention || session.workspace() != null
-                && RuntimeWarmer.supportsClose(runtimeWarmer, session.workspace())
-                && (WorkspaceToolProfiles.isExternal(session.toolProfile())
-                        ? harness.supportsSavedLifecycle(session.toolProfile()) : harness.supportsLifecycle(session.toolProfile()));
+        return supportsDelete(session, retention, null);
+    }
+
+    private boolean supportsDelete(SessionRecord session, boolean retention, LocalHints local) {
+        return retention || session.workspace() != null && supportsClose(session, local);
     }
 
     private Boolean childAgentsCapability(SessionRecord session, SessionWorktreeStore.Descriptor worktree,
