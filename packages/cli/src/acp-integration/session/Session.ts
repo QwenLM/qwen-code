@@ -13104,15 +13104,12 @@ export class Session implements SessionContext {
       hasSessionSelection = false;
       selection = parseReasoningSelection(rawSelection);
       supported = policy.supports(selection);
-      if (policy.keepOff) {
-        selection = REASONING_EFFORT_NONE;
-        supported = true;
-      }
     }
     if (
       !hasSessionSelection &&
       rawSelection !== undefined &&
       !supported &&
+      !policy.keepOff &&
       !(
         selection === REASONING_EFFORT_NONE &&
         gptCapabilities !== undefined &&
@@ -13150,7 +13147,9 @@ export class Session implements SessionContext {
     const effectiveSelection =
       (supported || appliesSessionDefault) && selection !== undefined
         ? selection
-        : REASONING_EFFORT_DEFAULT;
+        : policy.keepOff
+          ? REASONING_EFFORT_NONE
+          : REASONING_EFFORT_DEFAULT;
     const effectiveDefaultReasoning =
       defaultReasoning === false && policy.systemEnabled
         ? {}
