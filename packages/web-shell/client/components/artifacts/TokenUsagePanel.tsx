@@ -300,10 +300,36 @@ function TokenUsageBody({
       }
     />
   );
+  const heroMeta = (
+    <div className={styles.heroMeta}>
+      {status.promptCount > 0 && (
+        <span className={styles.metaText}>
+          {t('tokenUsage.bar.turns', { count: status.promptCount })}
+        </span>
+      )}
+      <button
+        type="button"
+        className={styles.refreshButton}
+        aria-label={t('tokenUsage.refresh')}
+        title={t('tokenUsage.refresh')}
+        onClick={onRefresh}
+      >
+        <RefreshCwIcon size={14} aria-hidden="true" />
+      </button>
+      {lastUpdated > 0 && (
+        <span className={styles.metaText}>
+          {t('tokenUsage.updatedAt', {
+            time: new Date(lastUpdated).toLocaleTimeString(),
+          })}
+        </span>
+      )}
+    </div>
+  );
   if (!entries.length) {
     return (
       <div key="boards" className={styles.boardsSingle}>
         <div key="secondary" className={styles.secondaryColumn}>
+          {heroMeta}
           {timeline}
         </div>
       </div>
@@ -376,29 +402,7 @@ function TokenUsageBody({
   return (
     <div key="boards" className={styles.boards}>
       <div key="primary" className={styles.primaryColumn}>
-        <div className={styles.heroMeta}>
-          {status.promptCount > 0 && (
-            <span className={styles.metaText}>
-              {t('tokenUsage.bar.turns', { count: status.promptCount })}
-            </span>
-          )}
-          <button
-            type="button"
-            className={styles.refreshButton}
-            aria-label={t('tokenUsage.refresh')}
-            title={t('tokenUsage.refresh')}
-            onClick={onRefresh}
-          >
-            <RefreshCwIcon size={14} aria-hidden="true" />
-          </button>
-          {lastUpdated > 0 && (
-            <span className={styles.metaText}>
-              {t('tokenUsage.updatedAt', {
-                time: new Date(lastUpdated).toLocaleTimeString(),
-              })}
-            </span>
-          )}
-        </div>
+        {heroMeta}
         <dl className={styles.hero} data-testid="token-usage-hero">
           {figures.map(({ label, value, wide, title }) => (
             <div

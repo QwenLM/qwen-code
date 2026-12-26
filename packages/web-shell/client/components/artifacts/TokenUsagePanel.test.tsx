@@ -193,6 +193,19 @@ describe('TokenUsagePanel', () => {
     expect(oneMeta).not.toContain('1 turns');
   });
 
+  it('keeps known turns in the timeline-only layout without model entries', async () => {
+    const container = await renderLoaded({
+      ...statsFixture(),
+      promptCount: 3,
+      models: {},
+      executionSpans: [{ id: 'w', kind: 'wait', startMs: 5, endMs: 10 }],
+    });
+    expect(
+      container.querySelector('[class*="heroMeta"]')?.textContent,
+    ).toContain('3 turns');
+    expect(container.textContent).toContain('Execution timeline');
+  });
+
   it('shows standalone waits without model totals and ignores invalid records', async () => {
     const wait = { id: 'w', kind: 'wait', startMs: 5, endMs: 10 };
     const status = {

@@ -176,6 +176,7 @@ describe('ComposerUsageStats', () => {
     );
     const describedBy = button.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.className).toBe('sr-only');
     expect(document.getElementById(describedBy!)?.textContent).toBe(
       'Total 4.36M · Input 4.2M (cache 3.86M) · Output 160K Session avg 26 tok/s',
     );
