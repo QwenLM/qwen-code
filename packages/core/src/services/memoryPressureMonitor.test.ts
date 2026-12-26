@@ -149,6 +149,7 @@ function createMockConfig(
       clearContextMinutes: number;
       toolResultsNumToKeep: number;
       toolResultsThresholdMinutes?: number;
+      toolResultsTotalCharsThreshold?: number;
     };
   } = {},
 ): Config {
@@ -1147,6 +1148,43 @@ describe('MemoryPressureMonitor', () => {
       expect(setHistory).not.toHaveBeenCalled();
     });
 
+    it('reports a size overage without replacing unchanged history or evicting state', async () => {
+      const history = ['OK', 'x'.repeat(100)].map((output, i) =>
+        content('user', fnResponse('read_file', { output }, String(i))),
+      );
+      const setHistory = vi.fn();
+      const clear = vi.fn();
+      const dropEntries = vi.fn();
+      const config = createMockConfig({
+        llmClient: chatClient(setHistory, history),
+        fileReadCache: { clear, dropEntries },
+        clearContextOnIdle: {
+          clearContextMinutes: 60,
+          toolResultsThresholdMinutes: -1,
+          toolResultsTotalCharsThreshold: 100,
+          toolResultsNumToKeep: 1,
+        },
+      });
+      const recording = vi.spyOn(config, 'getChatRecordingService');
+      const memory = vi.spyOn(config, 'getMemoryManager');
+      const monitor = new MemoryPressureMonitor(config, {
+        ...DEFAULT_PRESSURE_CONFIG,
+        cleanupCooldownMs: 0,
+      });
+
+      await checkAt(monitor, 11 * GB);
+
+      expect(mockDebugLogger.debug).toHaveBeenCalledWith(
+        expect.stringContaining('[COMPACT_HISTORY] cleared 0 tool result(s)'),
+      );
+      expect.soft(setHistory).not.toHaveBeenCalled();
+      expect.soft(recording).not.toHaveBeenCalled();
+      expect.soft(memory).not.toHaveBeenCalled();
+      expect.soft(clear).not.toHaveBeenCalled();
+      // The separate clear_file_cache step still runs under hard pressure.
+      expect(dropEntries).toHaveBeenCalledOnce();
+    });
+
     it('records a rewrite even when estimated token savings are zero', async () => {
       const history = Array.from({ length: 6 }, (_, i) =>
         content(
@@ -1176,7 +1214,7 @@ describe('MemoryPressureMonitor', () => {
       expect(recordMicrocompaction).toHaveBeenCalledWith(history, compacted);
     });
 
-    it('compacts history and clears fileReadCache when meta is non-null', async () => {
+    it('compacts history and clears fileReadCache when history changes', async () => {
       const setHistory = vi.fn();
       const clearCache = vi.fn();
       // Build history with 7 read_file tool results (keep=5, so 2 get cleared)

@@ -2596,12 +2596,12 @@ const SETTINGS_SCHEMA = {
             requiresRestart: false,
             default: 5 as number,
             description:
-              'Integer number of most-recent compactable tool results to preserve when clearing. Values below 1 are floored to 1. Older text-only results are also kept if the placeholder would be as long as or longer than the output.',
+              'Integer number of most-recent compactable tool results to preserve when clearing. Values below 1 are floored to 1. Short text-only results count toward this limit. Older text-only results are kept if replacing their text with the placeholder would not save space.',
             jsonSchemaOverride: {
               type: 'integer',
               default: 5,
               description:
-                'Integer number of most-recent compactable tool results to preserve when clearing. Values below 1 are floored to 1. Older text-only results are also kept if the placeholder would be as long as or longer than the output.',
+                'Integer number of most-recent compactable tool results to preserve when clearing. Values below 1 are floored to 1. Short text-only results count toward this limit. Older text-only results are kept if replacing their text with the placeholder would not save space.',
             },
             showInDialog: false,
           },

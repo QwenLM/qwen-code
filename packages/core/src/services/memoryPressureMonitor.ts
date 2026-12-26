@@ -13,7 +13,10 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { Config } from '../config/config.js';
 import { MemoryDiagnosticsDumper } from './memoryDiagnosticsDumper.js';
-import { microcompactHistory } from './microcompaction/microcompact.js';
+import {
+  microcompactionChanged,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import { isManagedMemoryPath } from '../memory/paths.js';
 import {
   recordMemoryUsage,
@@ -748,24 +751,24 @@ export class MemoryPressureMonitor extends EventEmitter {
             },
           );
           if (result.meta) {
-            if (result.meta.toolsCleared > 0 || result.meta.mediaCleared > 0) {
+            if (microcompactionChanged(result.meta)) {
               this.coreConfig
                 .getChatRecordingService()
                 ?.recordMicrocompaction(history, result.history);
+              chat.setHistory(result.history, chat.getCompletedToolCallIds());
+              const memoryManager = this.coreConfig.getMemoryManager();
+              if (result.meta.unresolvedEvictedMemoryBodies > 0) {
+                memoryManager.markAllMemoryBodiesEvictedFromHistory();
+              } else {
+                memoryManager.markMemoryBodiesEvictedFromHistory(
+                  result.meta.evictedMemoryBodies ?? [],
+                );
+              }
+              // Explicitly clear fileReadCache here instead of relying on
+              // the subsequent clear_file_cache step. This removes the
+              // implicit coupling between step ordering.
+              this.coreConfig.getFileReadCache().clear();
             }
-            chat.setHistory(result.history, chat.getCompletedToolCallIds());
-            const memoryManager = this.coreConfig.getMemoryManager();
-            if (result.meta.unresolvedEvictedMemoryBodies > 0) {
-              memoryManager.markAllMemoryBodiesEvictedFromHistory();
-            } else {
-              memoryManager.markMemoryBodiesEvictedFromHistory(
-                result.meta.evictedMemoryBodies ?? [],
-              );
-            }
-            // Explicitly clear fileReadCache here instead of relying on
-            // the subsequent clear_file_cache step. This removes the
-            // implicit coupling between step ordering.
-            this.coreConfig.getFileReadCache().clear();
             const m = result.meta;
             debugLogger.debug(
               `[COMPACT_HISTORY] cleared ${m.toolsCleared} tool result(s) ` +

@@ -412,7 +412,7 @@ function hasNestedMedia(part: Part): boolean {
 function canClearToolResult(
   part: Part | undefined,
   chars: number,
-  persisted = false,
+  persisted: boolean,
 ): boolean {
   return (
     (!persisted && chars > MICROCOMPACT_CLEARED_MESSAGE.length) ||
@@ -965,10 +965,10 @@ function planSizeBasedClearing(
   const compactableToolRefs = tool.filter(
     (ref) => !preservedToolRefs.has(refKey(ref)),
   );
-  // keepRecent protects the most recent committed results in charsByRef,
-  // including short outputs. Zero-char refs (errors, prior
-  // placeholders, empty output) are never cleared, so letting them absorb
-  // protection slots would strand real recent outputs unprotected.
+  // Select recent results before checking whether replacement saves space.
+  // Short outputs still occupy slots, so fewer large results may be protected.
+  // Errors, prior placeholders and empty outputs have no ordinary output
+  // to protect and are excluded from charsByRef.
   // Pending refs are excluded entirely: they are uncleared by
   // construction (contentIndex guard below), and a pending read_file
   // result may be a cache-hit placeholder rather than file bytes, so it
@@ -995,8 +995,8 @@ function planSizeBasedClearing(
       continue;
     }
 
-    // Short results still count toward the threshold and keepRecent.
-    if (!canClearToolResult(getPart(history, ref), chars)) continue;
+    // charsByRef contains only non-persisted results.
+    if (!canClearToolResult(getPart(history, ref), chars, false)) continue;
 
     clearRefs.push(ref);
     remainingChars -= chars;
@@ -1245,6 +1245,13 @@ function planModelPrune(
   return { ref: match, replacementText, callId };
 }
 
+/** A size overage can produce metadata without changing history. */
+export function microcompactionChanged(
+  meta: Pick<MicrocompactMeta, 'toolsCleared' | 'mediaCleared'>,
+): boolean {
+  return meta.toolsCleared > 0 || meta.mediaCleared > 0;
+}
+
 export function formatMicrocompactionLog(meta: MicrocompactMeta): string {
   if (meta.triggerReason === 'model') {
     const target = meta.prunedCallId ? ` call_id=${meta.prunedCallId}` : '';
@@ -1374,9 +1381,9 @@ export function microcompactHistory(
     // `toolResultsNumToKeep: 1` keeps 1 of each, not 1 total. This
     // matches what users typically expect when they configure the
     // threshold for "tool results".
-    // Zero-char tool refs (errors, already-cleared placeholders, empty
-    // output) are never clearable, so letting them absorb protection
-    // slots would strand real recent outputs unprotected. Media-carrying
+    // As on the size path, short outputs count toward keepRecent even
+    // when replacement would not save space. Errors, prior placeholders
+    // and empty outputs have no ordinary text to protect. Media-carrying
     // results (image/PDF reads) have empty text output but ARE clearable
     // on this path, so they must stay protection candidates. Media uses
     // the same budget by count but is always clearable.
@@ -1575,7 +1582,10 @@ export function microcompactHistory(
   }
 
   // Size passes report overages even when there is nothing to clear.
-  if (toolsCleared === 0 && mediaCleared === 0 && triggerReason !== 'size') {
+  if (
+    triggerReason !== 'size' &&
+    !microcompactionChanged({ toolsCleared, mediaCleared })
+  ) {
     return { history };
   }
 
