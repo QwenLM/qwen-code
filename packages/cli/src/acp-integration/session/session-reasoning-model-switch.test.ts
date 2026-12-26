@@ -33,11 +33,11 @@ const { persistSubscriptionModelMock } = vi.hoisted(() => ({
   persistSubscriptionModelMock: vi.fn(),
 }));
 vi.mock(
-  '../../config/subscription-model-persistence.js',
+  '@qwen-code/serve/support/config/subscription-model-persistence.js',
   async (importOriginal) => {
     const actual =
       await importOriginal<
-        typeof import('../../config/subscription-model-persistence.js')
+        typeof import('@qwen-code/serve/support/config/subscription-model-persistence.js')
       >();
     return {
       ...actual,
