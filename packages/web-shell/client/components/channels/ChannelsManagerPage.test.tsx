@@ -555,7 +555,7 @@ describe('ChannelsManagerPage', () => {
     });
   });
 
-  it('keeps focus inside the editor after choosing a method', async () => {
+  it('keeps focus inside the editor after choosing a method and restores it on cancel', async () => {
     channelState.current.catalog.push(webhookType);
     await renderPage();
     const trigger = container.querySelector<HTMLButtonElement>(
@@ -572,6 +572,66 @@ describe('ChannelsManagerPage', () => {
       expect(dialog?.textContent).toContain('Access control');
       expect(dialog?.contains(document.activeElement)).toBe(true);
     });
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('returns focus to the platform card after closing a direct editor', async () => {
+    await renderPage();
+    const card = container.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    )!;
+    card.focus();
+    await act(async () => card.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+        'Access control',
+      );
+    });
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).find((button) => button.textContent?.trim() === 'Cancel')!;
+    await act(async () => cancel.click());
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+      expect(document.activeElement).toBe(card);
+    });
+  });
+
+  it('does not move focus after leaving platform content for the page body', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      input.blur();
+      await Promise.resolve();
+    });
+    await renderPage('en');
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('preserves the platform search while the catalog is temporarily empty', async () => {
+    await renderPage('en');
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => setInputValue(input, 'Git'));
+    expect(input.value).toBe('Git');
+    await renderPage('en', { channelSetupTypes: [] });
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    await renderPage('en');
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('Git');
   });
 
   it('resets the platform search when switching workspaces', async () => {
@@ -604,6 +664,10 @@ describe('ChannelsManagerPage', () => {
     act(() => setInputValue(input, 'Git'));
     expect(input.value).toBe('Git');
     await renderPage('en', { workspaceCwd: '/workspace/secondary' });
+    expect(
+      container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
+    ).toBe('');
+    await renderPage('en', { workspaceCwd: '/workspace/main' });
     expect(
       container.querySelector<HTMLInputElement>('input[type="search"]')?.value,
     ).toBe('');

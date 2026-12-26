@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -41,12 +41,24 @@ const others = ['github', 'generic-webhook'].map((type) => ({
   methods: [descriptor(type)],
 }));
 
+function PickerHarness(
+  props: Pick<
+    ComponentProps<typeof ChannelPlatformPicker>,
+    'platforms' | 'disabled' | 'getPlatformName' | 'onSelect'
+  >,
+) {
+  const [query, setQuery] = useState('');
+  return (
+    <ChannelPlatformPicker {...props} query={query} onQueryChange={setQuery} />
+  );
+}
+
 function render(disabled = false, methods = ding.methods) {
   const select = vi.fn();
   act(() =>
     root.render(
       <I18nProvider language="zh-CN">
-        <ChannelPlatformPicker
+        <PickerHarness
           platforms={[{ ...ding, methods }, ...others]}
           disabled={disabled}
           getPlatformName={(p) =>

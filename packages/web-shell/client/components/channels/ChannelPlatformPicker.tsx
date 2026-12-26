@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { PlusIcon, XIcon } from 'lucide-react';
 import type { DaemonChannelTypeDescriptor } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
@@ -43,16 +43,19 @@ export function ChannelPlatformPicker({
   disabled,
   getPlatformName,
   onSelect,
+  query,
+  onQueryChange,
 }: {
   platforms: Platform[];
   disabled: boolean;
   getPlatformName: (platform: Platform) => string;
   onSelect: (platform: Platform, trigger: HTMLButtonElement) => void;
+  query: string;
+  onQueryChange: (query: string) => void;
 }) {
   const { language, t } = useI18n();
   const copy = pickerMessages[language];
   const input = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState('');
   const term = query.trim().toLowerCase();
   const matches = platforms.filter((platform) =>
     [
@@ -85,7 +88,7 @@ export function ChannelPlatformPicker({
           aria-label={copy.search}
           placeholder={copy.search}
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => onQueryChange(event.target.value)}
           className="[&::-webkit-search-cancel-button]:hidden"
         />
         {query && (
@@ -95,7 +98,7 @@ export function ChannelPlatformPicker({
             size="icon"
             aria-label={copy.clear}
             onClick={() => {
-              setQuery('');
+              onQueryChange('');
               input.current?.focus();
             }}
           >

@@ -250,10 +250,27 @@ export function ChannelsManagerPage({
     instance?: DaemonChannelInstanceSnapshot;
   }>();
   const [methodPlatformType, setMethodPlatformType] = useState<string>();
+  const [platformSearch, setPlatformSearch] = useState({
+    workspaceCwd: selectedManagementWorkspace?.cwd,
+    query: '',
+  });
+  const platformQuery =
+    platformSearch.workspaceCwd === selectedManagementWorkspace?.cwd
+      ? platformSearch.query
+      : '';
+  useLayoutEffect(() => {
+    setPlatformSearch((current) =>
+      current.workspaceCwd === selectedManagementWorkspace?.cwd
+        ? current
+        : { workspaceCwd: selectedManagementWorkspace?.cwd, query: '' },
+    );
+  }, [selectedManagementWorkspace?.cwd]);
   const methodTrigger = useRef<HTMLButtonElement | null>(null);
   const platformSection = useRef<HTMLElement>(null);
   const platformHeading = useRef<HTMLHeadingElement>(null);
   const configuredHeading = useRef<HTMLHeadingElement>(null);
+  const editorReturnTrigger = useRef<HTMLButtonElement | null>(null);
+  const pendingEditorFocus = useRef(false);
   const getPlatformName = (platform: { type: string; displayName: string }) => {
     const key = `channels.platform.name.${platform.type}`;
     const name = t(key);
@@ -262,6 +279,17 @@ export function ChannelsManagerPage({
   const editorRef = useRef(editor);
   useEffect(() => {
     editorRef.current = editor;
+  }, [editor]);
+  useLayoutEffect(() => {
+    if (editor || !pendingEditorFocus.current) return;
+    pendingEditorFocus.current = false;
+    const trigger = editorReturnTrigger.current;
+    editorReturnTrigger.current = null;
+    if (trigger?.isConnected && !trigger.disabled) {
+      trigger.focus();
+    } else {
+      (platformHeading.current ?? configuredHeading.current)?.focus();
+    }
   }, [editor]);
   const activeWorkspaceCwd =
     editor?.workspaceCwd ?? selectedManagementWorkspace?.cwd;
@@ -401,19 +429,21 @@ export function ChannelsManagerPage({
         target instanceof Node &&
         Boolean(platformSection.current?.contains(target));
     };
-    const handlePointerDown = (event: Event) => {
-      const target = resolveEventTarget(event);
-      if (
-        !(target instanceof Node && platformSection.current?.contains(target))
-      ) {
-        platformHadFocus.current = false;
-      }
+    const reconcilePlatformFocus = () => {
+      queueMicrotask(() => {
+        const active = deepActiveElement();
+        platformHadFocus.current =
+          active !== null &&
+          active !== document.body &&
+          platformSection.current?.contains(active) === true &&
+          !(active instanceof HTMLButtonElement && active.disabled);
+      });
     };
     document.addEventListener('focusin', trackPlatformFocus);
-    document.addEventListener('pointerdown', handlePointerDown, true);
+    document.addEventListener('focusout', reconcilePlatformFocus);
     return () => {
       document.removeEventListener('focusin', trackPlatformFocus);
-      document.removeEventListener('pointerdown', handlePointerDown, true);
+      document.removeEventListener('focusout', reconcilePlatformFocus);
     };
   }, []);
   useLayoutEffect(() => {
@@ -862,13 +892,14 @@ export function ChannelsManagerPage({
                             aria-label={t('channels.action.editNamed', {
                               name: channel.name,
                             })}
-                            onClick={() =>
+                            onClick={() => {
+                              editorReturnTrigger.current = null;
                               setEditor({
                                 workspaceCwd: activeWorkspaceCwd!,
                                 descriptor,
                                 instance: channel,
-                              })
-                            }
+                              });
+                            }}
                           >
                             <PencilIcon />
                             {t('channels.action.edit')}
@@ -1002,11 +1033,19 @@ export function ChannelsManagerPage({
               platforms={platformGroups}
               disabled={!canManage || !snapshot}
               getPlatformName={getPlatformName}
+              query={platformQuery}
+              onQueryChange={(query) =>
+                setPlatformSearch({
+                  workspaceCwd: selectedManagementWorkspace?.cwd,
+                  query,
+                })
+              }
               onSelect={(platform, trigger) => {
+                methodTrigger.current = trigger;
                 if (platform.methods.length > 1) {
-                  methodTrigger.current = trigger;
                   setMethodPlatformType(platform.type);
                 } else {
+                  editorReturnTrigger.current = trigger;
                   setEditor({
                     workspaceCwd: activeWorkspaceCwd!,
                     descriptor: platform.methods[0],
@@ -1051,6 +1090,7 @@ export function ChannelsManagerPage({
                 variant="outline"
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
+                  editorReturnTrigger.current = methodTrigger.current;
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
                   setMethodPlatformType(undefined);
                 }}
@@ -1080,7 +1120,10 @@ export function ChannelsManagerPage({
             )
           }
           onOpenChange={(open) => {
-            if (!open) setEditor(undefined);
+            if (!open) {
+              pendingEditorFocus.current = Boolean(editorReturnTrigger.current);
+              setEditor(undefined);
+            }
           }}
           onSave={saveChannel}
           onReload={reload}
