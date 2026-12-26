@@ -8,15 +8,15 @@ Activity logs mix routine skips with delivery and polling problems. Users can na
 
 ## Decisions
 
-Filter individual events, not final task states. Keep the existing query and channel choices. Apply the result selector to each loaded window (at most 200 events); a read budget can truncate even smaller windows. Keep the truncation notice even with no matches and distinguish that state from an empty journal.
+Filter individual events, not final task states. Keep the existing query and channel choices. Apply the result selector to each loaded window (at most 200 events); a read budget can truncate even smaller windows. Keep the truncation notice even with no matches, show a loaded-window message instead of the empty-journal state when a truncated window has no events, and retain these window messages when stale events remain after a refresh error.
 
 - All retains unfamiliar outcomes and neutral cancellations or retirements.
-- Failed includes failed or ambiguous writes, degradation, repository poll failures, cursor data loss and dead letters. Both watch recovery reasons override degradation and count as successful.
-- Filtered covers skips and suppressions, not failures. A skipped `github_api_error` is an API problem, not policy.
+- Failed includes failed or ambiguous writes, degradation, repository poll failures, cursor data loss and dead letters. Watch recovery reasons only override a degraded outcome and count as successful.
+- Filtered covers skips, suppressions and policy-rejected retirements, not failures. A skipped `github_api_error` is an API problem, not policy.
 - Pending covers running, posting and pending replies. Successful includes acceptance, posting completed, delivery and OK polls. Acceptance does not imply delivery.
 
-Keep raw markers. Give neutral, localized next steps only for recognized reasons, and advise checking the destination before retrying an ambiguous write. Never inspect message bodies for hints.
+Keep raw markers. Give neutral, localized next steps only for recognized reasons across base, GitHub and DWS channels, including group mention or pairing, sender gates, message routes, GitHub API or local state errors, and low quota. Advise checking the destination before retrying an ambiguous write. Never inspect message bodies for hints. Wrap long outcomes and markers, and truncate long sender IDs without squeezing out targets.
 
 ## Acceptance
 
-Unit tests cover classification and unknowns. Desktop and phone browser tests exercise filtering, recovery, guidance and truncated empty results. Verify sender ID copying, session navigation and existing filters still work. No open questions.
+Unit tests cover classification, guidance mappings, truncation states and unknowns. Desktop and phone browser tests exercise filtering, recovery, guidance, sender ID copying, session navigation and truncated empty results. Existing filters still work. No open questions.

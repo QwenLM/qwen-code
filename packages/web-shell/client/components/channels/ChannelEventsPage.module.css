@@ -149,8 +149,11 @@
 }
 
 .outcome {
+  min-width: 0;
+  max-width: 40ch;
   color: var(--foreground);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .outcome[data-outcome='failed'],
@@ -169,13 +172,18 @@
   white-space: nowrap;
 }
 
+.targetText,
 .targetLink {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--agent-blue-500);
-  text-decoration: none;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.targetLink {
+  color: var(--agent-blue-500);
+  text-decoration: none;
 }
 
 .targetLink:hover {
@@ -184,7 +192,13 @@
 }
 
 .actor {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 4em);
+  overflow: hidden;
   color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .marker {

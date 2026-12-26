@@ -28,16 +28,18 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
     'channelEvents.window':
       'Result filters apply only to loaded events (up to 200).',
     'channelEvents.noMatch': 'No matching results in the loaded events.',
+    'channelEvents.truncatedEmpty': 'No events in this loaded window.',
     'channelEvents.hint.sender':
       'Compare the sender ID with the channel’s sender allowlist.',
     'channelEvents.hint.group':
       'Check whether the group is on the channel’s allowlist.',
     'channelEvents.hint.pairing':
-      'Review the sender’s pairing request in channel settings.',
-    'channelEvents.hint.mention':
-      'Mention the bot in the group to trigger a reply.',
+      'Review the pairing request in channel settings.',
+    'channelEvents.hint.mention': 'Mention the bot to trigger a reply.',
+    'channelEvents.hint.route':
+      'Check the channel’s configured message routes.',
     'channelEvents.hint.github':
-      'Check GitHub API limits and repository permissions.',
+      'Check GitHub API limits, repository permissions, and the channel’s local state files.',
     'channelEvents.hint.budget':
       'Wait for the GitHub API quota to reset, then check the next poll.',
     'channelEvents.hint.ambiguous':
@@ -54,6 +56,8 @@ export const CHANNEL_EVENTS_MESSAGES_EN: Record<string, ChannelEventsMessage> =
     'channelEvents.outcome.posting': 'Posting',
     'channelEvents.outcome.failed': 'Failed',
     'channelEvents.outcome.failed_ambiguous': 'Failed (may have posted)',
+    'channelEvents.outcome.repo_failed': 'Repository poll failed',
+    'channelEvents.outcome.cursor_aged_out': 'Cursor expired',
     'channelEvents.outcome.ok': 'OK',
     'channelEvents.outcome.degraded': 'Degraded',
     'channelEvents.outcome.recovered': 'Recovered',
@@ -112,16 +116,20 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
       '結果の絞り込みは読み込み済みのイベント（最大 200 件）のみが対象です。',
     'channelEvents.noMatch':
       '読み込み済みのイベントに一致する結果はありません。',
+    'channelEvents.truncatedEmpty':
+      '今回読み込まれた範囲にはイベントがありません。',
     'channelEvents.hint.sender':
       '送信者 ID をチャンネルの送信者許可リストと照合してください。',
     'channelEvents.hint.group':
       'グループがチャンネルの許可リストにあるか確認してください。',
     'channelEvents.hint.pairing':
-      'チャンネル設定で送信者のペアリング要求を確認してください。',
+      'チャンネル設定でペアリング要求を確認してください。',
     'channelEvents.hint.mention':
-      'グループ内でボットにメンションして返信を求めてください。',
+      'ボットにメンションして返信を求めてください。',
+    'channelEvents.hint.route':
+      'チャンネルに設定されたメッセージルートを確認してください。',
     'channelEvents.hint.github':
-      'GitHub API の制限とリポジトリの権限を確認してください。',
+      'GitHub API の制限、リポジトリの権限、チャンネルのローカル状態ファイルを確認してください。',
     'channelEvents.hint.budget':
       'GitHub API の制限がリセットされたら、次のポーリング結果を確認してください。',
     'channelEvents.hint.ambiguous':
@@ -139,6 +147,8 @@ export const CHANNEL_EVENTS_MESSAGES_JA: Record<string, ChannelEventsMessage> =
     'channelEvents.outcome.failed': '失敗',
     'channelEvents.outcome.failed_ambiguous':
       '失敗 (投稿された可能性があります)',
+    'channelEvents.outcome.repo_failed': 'リポジトリのポーリング失敗',
+    'channelEvents.outcome.cursor_aged_out': 'カーソルが期限切れ',
     'channelEvents.outcome.ok': 'OK',
     'channelEvents.outcome.degraded': '機能低下',
     'channelEvents.outcome.recovered': '復旧済み',
@@ -189,11 +199,14 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.result.success': '成功',
     'channelEvents.window': '结果筛选仅限本次加载的事件（最多 200 条）。',
     'channelEvents.noMatch': '本次加载的事件中没有匹配的结果。',
+    'channelEvents.truncatedEmpty': '本次加载窗口中没有事件。',
     'channelEvents.hint.sender': '请对照渠道的发送者白名单核对发送者 ID。',
     'channelEvents.hint.group': '请检查该群组是否在渠道白名单中。',
-    'channelEvents.hint.pairing': '请在渠道设置中查看该发送者的配对请求。',
-    'channelEvents.hint.mention': '请在群组中 @ 机器人以触发回复。',
-    'channelEvents.hint.github': '请检查 GitHub API 限额和仓库访问权限。',
+    'channelEvents.hint.pairing': '请在渠道设置中查看配对请求。',
+    'channelEvents.hint.mention': '请 @ 机器人以触发回复。',
+    'channelEvents.hint.route': '请检查渠道配置的消息路由。',
+    'channelEvents.hint.github':
+      '请检查 GitHub API 限额、仓库访问权限及渠道本地状态文件。',
     'channelEvents.hint.budget':
       '请等待 GitHub API 配额重置，再查看下一次轮询结果。',
     'channelEvents.hint.ambiguous': '重试前请先检查目标位置是否已有回复。',
@@ -209,6 +222,8 @@ export const CHANNEL_EVENTS_MESSAGES_ZH: Record<string, ChannelEventsMessage> =
     'channelEvents.outcome.posting': '发表中',
     'channelEvents.outcome.failed': '失败',
     'channelEvents.outcome.failed_ambiguous': '失败（可能已发表）',
+    'channelEvents.outcome.repo_failed': '仓库轮询失败',
+    'channelEvents.outcome.cursor_aged_out': '游标已过期',
     'channelEvents.outcome.ok': '正常',
     'channelEvents.outcome.degraded': '降级',
     'channelEvents.outcome.recovered': '已恢复',
@@ -257,16 +272,18 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
       'Фильтр результатов применяется только к загруженным событиям (до 200).',
     'channelEvents.noMatch':
       'Среди загруженных событий нет подходящих результатов.',
+    'channelEvents.truncatedEmpty': 'В загруженном окне событий нет.',
     'channelEvents.hint.sender':
       'Сверьте ID отправителя со списком разрешённых отправителей канала.',
     'channelEvents.hint.group':
       'Проверьте, есть ли группа в списке разрешённых групп канала.',
     'channelEvents.hint.pairing':
-      'Проверьте запрос отправителя на сопряжение в настройках канала.',
-    'channelEvents.hint.mention':
-      'Упомяните бота в группе, чтобы получить ответ.',
+      'Проверьте запрос на сопряжение в настройках канала.',
+    'channelEvents.hint.mention': 'Упомяните бота, чтобы получить ответ.',
+    'channelEvents.hint.route':
+      'Проверьте настроенные маршруты сообщений канала.',
     'channelEvents.hint.github':
-      'Проверьте лимиты GitHub API и права доступа к репозиторию.',
+      'Проверьте лимиты GitHub API, права доступа к репозиторию и локальные файлы состояния канала.',
     'channelEvents.hint.budget':
       'Дождитесь обновления квоты GitHub API и проверьте следующий опрос.',
     'channelEvents.hint.ambiguous':
@@ -284,6 +301,8 @@ export const CHANNEL_EVENTS_MESSAGES_RU: Record<string, ChannelEventsMessage> =
     'channelEvents.outcome.failed': 'Ошибка',
     'channelEvents.outcome.failed_ambiguous':
       'Ошибка (возможно, уже опубликовано)',
+    'channelEvents.outcome.repo_failed': 'Ошибка опроса репозитория',
+    'channelEvents.outcome.cursor_aged_out': 'Курсор устарел',
     'channelEvents.outcome.ok': 'OK',
     'channelEvents.outcome.degraded': 'С ограничениями',
     'channelEvents.outcome.recovered': 'Восстановлено',
