@@ -954,7 +954,25 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,025,137), +1,076 over the 2,183,547 row above. Third-party inputs are
 // unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_623;
+// Compact MCP summaries and EN/ZH-CN copy (#21771) merged with 3e38189d6985
+// measure 2,193,796 injected JS bytes on Node 22.23.5 (2,027,662 separate
+// CSS bytes). Keep the existing 713 / 1,713 margins.
+// Merging main f6af194a4619 (#21619 aux model control plane, #22007 turn
+// header tooltip, plus earlier #21783/#21939/#21860) onto the 3e38189d6985 row
+// measures 2,197,587 injected JS bytes on Node 26.12.1 (component CSS
+// 2,031,580). Re-track with the same 713 / 1,713 margins.
+// Chat noise modes (MessageList noise projection with transcript-stubbed filter
+// hooks) merged with main d8bf86d8b36e measure 2,182,267 injected JS bytes on
+// Node 26.12.1 (component CSS 2,039,021). Re-track with the same 713 / 1,713
+// margins.
+// Mid-turn chart collapse exemption (#22330) merged with main 920db07830b6
+// measures 2,184,185 injected JS bytes on Node 24.24.0 (component CSS
+// 2,045,300); main alone measures 2,183,888, so the exemption adds 297. Its
+// fence scanner is guarded out of the transcript entry: the exported document
+// renders with renderMode="document", where charts are disabled and neither
+// collapse nor chat-noise filtering runs, so the scanner could never fire.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_185;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

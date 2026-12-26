@@ -133,6 +133,8 @@ import {
   withActionTimeout,
   type TimerRef,
 } from '../timing.js';
+import { createGoalStageSessionActions } from './actions-goal-stages.js';
+import { createTeamSessionActions } from './actions-team.js';
 import { isTransientSessionReadError } from '../../utils/sessionErrors.js';
 import {
   getPersistedClientId,
@@ -329,6 +331,9 @@ export interface CreateDaemonSessionActionsArgs {
     sessionId: string,
     workspaceCwd: string,
   ) => Promise<DaemonSessionClient>;
+  loadDetachedSession: (
+    ...args: Parameters<DaemonSessionActions['prepareSessionLoad']>
+  ) => Promise<DaemonSessionClient>;
   getDefaultSessionContext: () => DaemonProductSessionContext | undefined;
   getClient?: () => DaemonClient | undefined;
   getConnection: () => DaemonConnectionState;
@@ -516,6 +521,7 @@ export function getConnectionAfterSessionClear(
       delete next.planExecutionMode;
       delete next.contextWindow;
       delete next.providers;
+      delete next.newSessionPolicy;
       delete next.gitBranch;
       delete next.gitStatus;
     }
@@ -562,6 +568,7 @@ export function createDaemonSessionActions({
   createDetachedSession,
   createDetachedStandaloneSession,
   restoreDetachedWorktreeSession,
+  loadDetachedSession,
   getDefaultSessionContext,
   getClient,
   getConnection,
@@ -618,6 +625,17 @@ export function createDaemonSessionActions({
       ? adapter
       : undefined;
   };
+
+  function applyPromptLinkOptions(
+    promptRequest: Record<string, unknown>,
+    options?: { promptLinkId?: string; promptLinkEdited?: boolean },
+  ): void {
+    if (!options?.promptLinkId) return;
+    promptRequest['promptLinkId'] = options.promptLinkId;
+    if (options.promptLinkEdited !== undefined) {
+      promptRequest['promptLinkEdited'] = options.promptLinkEdited;
+    }
+  }
 
   async function submitSessionPrompt(
     session: DaemonSessionClient,
@@ -1056,7 +1074,7 @@ export function createDaemonSessionActions({
     return loadPromise;
   }
 
-  async function detachAfterFirstPrompt(
+  async function detachIfUnclaimed(
     session: DaemonSessionClient,
     detach: () => Promise<void>,
   ) {
@@ -1610,7 +1628,7 @@ export function createDaemonSessionActions({
           ) {
             return false;
           }
-          detachAfterSubmission = () => detachAfterFirstPrompt(session, detach);
+          detachAfterSubmission = () => detachIfUnclaimed(session, detach);
           return true;
         };
       }
@@ -1749,6 +1767,7 @@ export function createDaemonSessionActions({
         if (options?.suppressInputHistory) {
           promptRequest['suppressInputHistory'] = true;
         }
+        applyPromptLinkOptions(promptRequest, options);
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2262,6 +2281,7 @@ export function createDaemonSessionActions({
       if (options?.suppressInputHistory) {
         promptRequest['suppressInputHistory'] = true;
       }
+      applyPromptLinkOptions(promptRequest, options);
       options?.onAdmissionStarted?.();
       let accepted: PromptAdmission;
       try {
@@ -2465,6 +2485,7 @@ export function createDaemonSessionActions({
         if (options?.suppressInputHistory) {
           promptRequest['suppressInputHistory'] = true;
         }
+        applyPromptLinkOptions(promptRequest, options);
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;
         try {
@@ -2491,7 +2512,7 @@ export function createDaemonSessionActions({
         });
         return { promptId: accepted.promptId };
       } finally {
-        await detachAfterFirstPrompt(session, () =>
+        await detachIfUnclaimed(session, () =>
           session.detach().catch((error: unknown) => {
             console.warn(
               '[DaemonSessionActions] detach after detached prompt failed:',
@@ -2733,8 +2754,19 @@ export function createDaemonSessionActions({
       } else {
         const providers = await workspace.workspaceProviders();
         if (!isCurrent()) return;
-        const { models, currentModel, contextWindow } =
-          mapProviderStatus(providers);
+        const {
+          models,
+          currentModel,
+          policyModel,
+          newSessionPolicy,
+          contextWindow,
+        } = mapProviderStatus(providers);
+        const welcomeModel = policyModel ?? currentModel;
+        const welcomeContextWindow =
+          welcomeModel && welcomeModel !== currentModel
+            ? (models.find((model) => model.id === welcomeModel)
+                ?.contextWindow ?? contextWindow)
+            : contextWindow;
         if (
           !providers.initialized ||
           (models.length === 0 &&
@@ -2753,14 +2785,15 @@ export function createDaemonSessionActions({
                 ...current,
                 providers,
                 models,
+                newSessionPolicy,
                 ...(readOnly
                   ? {
                       currentModel: providers.current?.authType
-                        ? currentModel
+                        ? welcomeModel
                         : undefined,
                       contextWindow: providers.current?.authType
-                        ? (contextWindow ??
-                          (current.currentModel === currentModel
+                        ? (welcomeContextWindow ??
+                          (current.currentModel === welcomeModel
                             ? current.contextWindow
                             : undefined))
                         : undefined,
@@ -3196,6 +3229,17 @@ export function createDaemonSessionActions({
 
     async loadSession(sessionId, options) {
       return startSessionSwitch(sessionId, 'load', options);
+    },
+
+    async prepareSessionLoad(sessionId, context) {
+      const session = await loadDetachedSession(sessionId, context);
+      return {
+        session,
+        discard: () =>
+          detachIfUnclaimed(session, () =>
+            session.detach({ keepalive: isPageHidden() }),
+          ).catch(() => {}),
+      };
     },
 
     async restoreWorktreeSession(sessionId, options) {
@@ -4182,6 +4226,8 @@ export function createDaemonSessionActions({
         signal?: AbortSignal;
         messageId?: string;
         content?: PromptContentBlock[];
+        promptLinkId?: string;
+        promptLinkEdited?: boolean;
         onAdmissionStarted?: () => void;
       },
     ): Promise<DaemonMidTurnMessageResult> {
@@ -4486,6 +4532,15 @@ export function createDaemonSessionActions({
       }
     },
 
+    async retryVideoDownload(sessionId, taskId) {
+      const session = sessionRef.current;
+      if (!session || session.sessionId !== sessionId)
+        return { retried: false };
+      return withActionTimeout(
+        session.retryVideoDownload(taskId),
+        'Video download retry timed out',
+      );
+    },
     async controlWorkflowTask(
       taskId: string,
       action: 'pause' | 'resume' | 'retry' | 'rerun' | 'delete-history',
@@ -4623,6 +4678,9 @@ export function createDaemonSessionActions({
       }
     },
 
+    ...createGoalStageSessionActions(sessionRef),
+    ...createTeamSessionActions(sessionRef),
+
     applyGoalSnapshot(sessionId: string, snapshot: GoalSnapshotV2) {
       setConnection((current) =>
         current.sessionId === sessionId
@@ -4690,11 +4748,11 @@ export function createDaemonSessionActions({
       }
     },
 
-    async listSources() {
+    async listSources(options) {
       const session = sessionRef.current;
       if (!session) throw new Error('Daemon session is not connected');
       return withActionTimeout(
-        dedup.fetchSessionSourcesDeduped(session),
+        dedup.fetchSessionSourcesDeduped(session, options?.includeSessions),
         'Load sources timed out',
       );
     },

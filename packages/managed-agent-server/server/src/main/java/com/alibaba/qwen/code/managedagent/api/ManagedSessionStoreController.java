@@ -269,7 +269,7 @@ public class ManagedSessionStoreController {
                 ? advertised.withSessionResourceObjects()
                 : advertised;
         advertised = wakeDispatch
-                ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
+                ? advertised.withWakeDispatch().withSuspensionPlacementRelease().withStepHandOver()
                 : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
         ManagedAgentProperties.ActionParking parking = properties.getActionParking();

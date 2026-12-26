@@ -69,6 +69,12 @@ class DisplayImageInvocation extends BaseToolInvocation<
       );
     }
     const filePath = path.resolve(this.params.file_path);
+    if (/\.(mp4|mov|webm|mkv|avi|m4v)$/i.test(filePath)) {
+      return errorResult(
+        'display_image only supports PNG images. For videos, share the exact file path from the completion notification instead.',
+        ToolErrorType.INVALID_TOOL_PARAMS,
+      );
+    }
 
     let stat: Awaited<ReturnType<typeof fs.stat>>;
     try {
@@ -169,7 +175,7 @@ export class DisplayImageTool extends BaseDeclarativeTool<
     super(
       DisplayImageTool.Name,
       ToolDisplayNames.DISPLAY_IMAGE,
-      'Displays an existing workspace PNG in the user’s interactive terminal. Only the main agent can execute this tool. This is only a user-visible preview: it does not return image contents to you. Use read_file when you need to inspect or understand the image. The file_path must be absolute.',
+      'Displays an existing workspace PNG in the user’s interactive terminal. Never use for videos. Only the main agent can execute this tool. This preview does not return image data to you. Use read_file when you need to inspect or understand the image. The file_path must be absolute.',
       Kind.Read,
       {
         type: 'object',

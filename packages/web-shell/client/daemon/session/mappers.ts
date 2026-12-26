@@ -21,6 +21,7 @@ import type {
   DaemonSessionContextStatus,
   DaemonSessionSupportedCommandsStatus,
   DaemonWorkspaceGitStatus,
+  DaemonWorkspaceNewSessionPolicyPreview,
   DaemonWorkspaceProvidersStatus,
   DaemonWorkspaceSkillsStatus,
   GoalSnapshotV2,
@@ -56,13 +57,15 @@ export function mapProviderStatus(
   status:
     | Pick<
         DaemonWorkspaceProvidersStatus,
-        'current' | 'approvalMode' | 'providers'
+        'current' | 'approvalMode' | 'providers' | 'newSessionPolicy'
       >
     | undefined,
   preferredCurrentModel?: string,
 ): {
   models: DaemonModelInfo[];
   currentModel?: string;
+  policyModel?: string;
+  newSessionPolicy?: DaemonWorkspaceNewSessionPolicyPreview;
   currentMode?: string;
   contextWindow?: number;
 } {
@@ -125,7 +128,22 @@ export function mapProviderStatus(
     }
   }
 
-  return { models, currentModel, currentMode, contextWindow };
+  const newSessionPolicy = status.newSessionPolicy;
+  const policyModel =
+    newSessionPolicy?.modelMode === 'pinned' &&
+    newSessionPolicy.modelId &&
+    models.some((model) => model.id === newSessionPolicy.modelId)
+      ? newSessionPolicy.modelId
+      : undefined;
+
+  return {
+    models,
+    currentModel,
+    currentMode,
+    contextWindow,
+    ...(policyModel !== undefined ? { policyModel } : {}),
+    ...(newSessionPolicy !== undefined ? { newSessionPolicy } : {}),
+  };
 }
 
 export function mapSessionContextModels(

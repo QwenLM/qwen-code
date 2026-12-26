@@ -6,12 +6,13 @@
  */
 
 /**
- * What a checker cannot resolve on mode's behalf.
+ * Shared predicates for asks that modes must not approve automatically.
  *
  * Mode semantics live in one place — the session permission manager's mode
- * definitions. The only mode-related fact a checker states is that its prompt is
- * the tool itself: no mode may silently skip it, because what the dialog collects
- * has no other source. This helper is that shared predicate.
+ * definitions. These predicates distinguish interaction and managed-policy
+ * requirements from PreToolUse approval. A PreToolUse ask survives Auto/Yolo
+ * approval, while a PermissionRequest hook may still explicitly answer it;
+ * it is intentionally separate from isUnskippable.
  */
 
 import { isManagedAsk, type ToolPermissionResult } from './rule-precedence.js';
@@ -28,4 +29,14 @@ export function isUnskippable(
   ask: Extract<ToolPermissionResult, { kind: 'ask' }>,
 ): boolean {
   return ask.reason.attribution.type === 'interaction' || isManagedAsk(ask);
+}
+
+export function isPreToolUseHookAsk(
+  ask: Extract<ToolPermissionResult, { kind: 'ask' }>,
+): boolean {
+  const attribution = ask.reason.attribution;
+  return (
+    ask.extra?.preToolUseHookAsk === true ||
+    (attribution.type === 'hook' && attribution.hookName === 'PreToolUse')
+  );
 }

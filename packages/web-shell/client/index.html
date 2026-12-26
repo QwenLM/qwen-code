@@ -25,7 +25,11 @@
       whatever daemon origin serves this page — never hard-coded.
       The manifest itself is served by the daemon's static handler at /manifest.webmanifest.
     -->
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link
+      rel="manifest"
+      href="/manifest.webmanifest"
+      crossorigin="use-credentials"
+    />
     <!--
       iOS Add-to-Home-Screen reads the apple-* tags, not the manifest (outside
       the EU-only iOS 17.4+ install path): without the icon link the home-screen
@@ -84,7 +88,7 @@
     <!--
       Favicon is inlined as a data: URI rather than a /favicon.svg file because
       the daemon's public static routes explicitly allow shell/PWA paths (see
-      packages/cli/src/serve/web-shell-static.ts) — a file at the dist root
+      packages/serve/src/web-shell-static.ts) — a file at the dist root
       would never be reachable. The data: URI is allowed by the shell CSP
       (img-src 'self' data: blob:). The encodeURIComponent(svg) encoding
       technique mirrors packages/web-templates/src/export-html/build.mjs;

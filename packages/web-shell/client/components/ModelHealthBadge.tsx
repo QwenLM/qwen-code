@@ -17,6 +17,7 @@ import {
   formatModelHealthCompact,
   formatModelHealthMetric,
   formatModelHealthTooltip,
+  isBaselineOnlyModelHealth,
   sortModelsByHealthFlat,
   type ModelPickerSortMode,
   type WebShellModelRouteHealth,
@@ -196,15 +197,23 @@ export function ModelHealthMetaRow({
 }) {
   const summary = formatModelHealthMetric(health, language);
   if (!summary) return null;
+  const baselineOnly = isBaselineOnlyModelHealth(health);
   return (
     <span
-      className={styles.modelHealthMeta}
+      className={`${styles.modelHealthMeta} ${
+        baselineOnly ? styles.modelHealthMetaBaseline : ''
+      }`}
       data-web-shell-model-health-meta=""
       data-web-shell-model-health-status={health.status}
       data-web-shell-model-health-source={health.source}
+      data-web-shell-model-health-baseline={baselineOnly ? 'true' : undefined}
     >
       <span
-        className={`${styles.modelHealthDot} ${healthDotToneClass(health.status)}`}
+        className={`${styles.modelHealthDot} ${
+          baselineOnly
+            ? styles.modelHealthDotBaseline
+            : healthDotToneClass(health.status)
+        }`}
         aria-hidden="true"
       />
       <span className={styles.modelHealthMetaText}>{summary}</span>
@@ -239,6 +248,7 @@ export const ModelTriggerButton = forwardRef<
     icon: ReactNode;
     health: WebShellModelRouteHealth | undefined;
     language: string;
+    policyHint?: string;
   }
 >(function ModelTriggerButton(
   {
@@ -251,6 +261,7 @@ export const ModelTriggerButton = forwardRef<
     icon,
     health,
     language,
+    policyHint,
     ...rest
   },
   ref,
@@ -261,6 +272,8 @@ export const ModelTriggerButton = forwardRef<
   const fullChip = pendingNotice
     ? `${chipLabel} · ${pendingNotice}`
     : chipLabel;
+  const baseTitle = buildModelTriggerTitle(fullChip, health, language);
+  const title = policyHint ? `${baseTitle}\n${policyHint}` : baseTitle;
   return (
     <button
       ref={ref}
@@ -269,7 +282,7 @@ export const ModelTriggerButton = forwardRef<
       data-web-shell-toolbar-popover-trigger
       data-web-shell-model-pending-trigger={pendingLabel ? '' : undefined}
       aria-label={fullAria}
-      title={buildModelTriggerTitle(fullChip, health, language)}
+      title={title}
     >
       <span className={styles.toolBtnModelIcon}>{icon}</span>
       <ModelTriggerHealthDot health={health} />

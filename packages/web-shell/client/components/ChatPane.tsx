@@ -197,6 +197,7 @@ import type { MessageListHandle } from './MessageList';
 import { StreamingStatus } from './StreamingStatus';
 import type { ComposerToolbarAction } from './ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
+import { startsWithShellBang } from './composer/shell-mode-input';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DaemonStatusCardsContext } from './messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
@@ -854,6 +855,8 @@ export function ChatPane({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    onDismissFollowupItem,
+    followupGroupKey,
     followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
@@ -1025,13 +1028,14 @@ export function ChatPane({
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupList.suggestions,
-      groupSource: visibleModelSuggestions,
+      groupSource: followupGroupKey,
       primaryHidden: followupList.primaryHidden,
       hidden: hidePredictions,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
       onDismiss: onDismissFollowup,
+      onDismissItem: onDismissFollowupItem,
     });
   const artifactsByTurn = useMemo(
     () =>
@@ -1605,7 +1609,7 @@ export function ChatPane({
         connectionRef.current.capabilities?.features.includes(
           SESSION_SHELL_COMMAND_FEATURE,
         ) === true &&
-        text.startsWith('!') &&
+        startsWithShellBang(text) &&
         (metadata?.shellMode === true || !/[\r\n]/.test(text))
       ) {
         const command = text.slice(1).trim();
@@ -3183,6 +3187,30 @@ export function ChatPane({
                           />
                         </>
                       }
+                      tableComposer={
+                        connection.sessionId &&
+                        !readOnly &&
+                        !hidden &&
+                        parentSurfaceVisible &&
+                        (!explicitSessionId ||
+                          explicitSessionId === connection.sessionId) &&
+                        (!workspaceCwd ||
+                          workspaceCwd === connection.workspaceCwd)
+                          ? {
+                              scope: JSON.stringify([
+                                connection.workspaceCwd,
+                                connection.sessionId,
+                              ]),
+                              editor: editorRef,
+                              enabled:
+                                !tailDisabled &&
+                                !composerShellMode &&
+                                !connection.loadingTranscript &&
+                                !connection.catchingUp,
+                              isCurrent: sessionOwnerGuard.capture().isCurrent,
+                            }
+                          : undefined
+                      }
                       composerEditorVisible={!readOnly}
                       composerRef={editorRef}
                       onComposerSubmit={handleSubmit}
@@ -3260,6 +3288,7 @@ export function ChatPane({
                         onShellModeChange: setComposerShellMode,
                         onImageIngestionNotice,
                         onImagePreview: handleImagePreview,
+                        draftImagePreviewInComposer: true,
                         onAttachmentPreview: handleAttachmentPreview,
                         placeholderText: t('splitView.composerPlaceholder'),
                       }}

@@ -13,9 +13,10 @@ import {
 } from '../../attachments/get-attachments.js';
 import { isContextAttachmentMessage } from '../../attachments/context-messages.js';
 import { getEnvironmentAttachments } from '../../attachments/generators/environment-generators.js';
+import { getModelAttachments } from '../../attachments/generators/model-generators.js';
 import { drainHookOutputAttachments } from '../../attachments/generators/hook-generators.js';
 import { getSessionContextAttachments } from '../../attachments/generators/session-context-generators.js';
-import { getSkillListingConfig } from '../../attachments/generators/skill-generators.js';
+import { getSkillListingConfigFor } from '../../attachments/generators/skill-generators.js';
 import { getDateChangeAttachments } from '../../attachments/generators/system-generators.js';
 import {
   getBackgroundTaskStatusAttachments,
@@ -39,13 +40,17 @@ import type {
   Attachment,
   AttachmentToolUseContext,
 } from '../../attachments/types.js';
-import { getCompactionReplayMessages } from '../../compression-v2/compaction-prefix.js';
+import { getPostCompactMessages } from '../../compression-v2/compaction-prefix.js';
 import { tryReactiveCompact } from '../../compression-v2/reactive-compact.js';
 import {
   calculateTokenWarningStateForContextWindow,
   getEffectiveContextWindowSize,
 } from '../../compression-v2/thresholds.js';
 import { generationFromModelConfig } from '../../config/generation-config.js';
+import {
+  MAIN_DECLARED_MCP_LATCH_SCOPE,
+  formatAgentDeclaredMcpLatchScope,
+} from '../../mcp/sessionMcpManager/sessionMcpManager.js';
 import type { McpInfo } from '../../mcp/tools/mcp-tool.js';
 import type {
   AttachmentMessage,
@@ -60,7 +65,10 @@ import {
   TASK_UPDATE_TOOL_NAME,
   WRITE_TODOS_TOOL_NAME,
 } from '../../tools/tool-names.js';
-import { cloneFileStateCache } from '../../utils/fileStateCache.js';
+import {
+  cloneFileStateCache,
+  snapshotFileModificationTimes,
+} from '../../utils/fileStateCache.js';
 import { buildModelProjectionOptions } from '../../utils/modelProjectionOptions.js';
 import { raceWithAbortSignal } from '../../utils/abort-race.js';
 import {
@@ -85,7 +93,10 @@ import { logLoopStarted, makeLoopId } from '../../core/query-diagnostics.js';
 import { createQueryRequestMessages } from '../../core/query-request-messages.js';
 import { resolveTurnBudgetReminders } from '../../core/turn-budget-reminders.js';
 import type { QueryEvent } from '../../core/query-event.js';
-import { buildReactiveCompactRecoveryState } from '../../core/query-recovery.js';
+import {
+  buildPromptTooLongRecoveryState,
+  buildReactiveCompactRecoveryState,
+} from '../../core/query-recovery.js';
 import {
   createContinuationState,
   getPendingTurnMessages,
@@ -97,6 +108,7 @@ import {
   buildStartupMemoryPrefix,
   createStartupMemoryContext,
 } from '../../prompts/context-injection.js';
+import { getProjectRuleRoots } from '../../utils/projectInstructionBudget.js';
 import { isRemoteWorkerMode } from '../../utils/headless.js';
 import { yieldToEventLoop } from '../handler-support.js';
 import { QODER_PROVIDER_ID } from '../../provider/modelProvider.js';
@@ -141,6 +153,10 @@ export interface AssembledRequest {
   completeRequestTokenAnchor: ReturnType<typeof createRequestTokenAnchor>;
   loopId: string;
   extraHeaders?: Record<string, string>;
+  /** 进入实际推理调用时正式提交直注 MCP 工具锁存；发送前取消或准备失败不建基线。 */
+  commitDeclaredMcpLatch?: () => void;
+  /** 若请求在进入实际推理调用前终止或失败，回滚组装阶段的预锁存。 */
+  cancelDeclaredMcpLatch?: () => void;
 }
 
 export type PreparationResult =
@@ -183,11 +199,12 @@ export function servesCustomProvider(
   return model.resolution.model.source !== QODER_PROVIDER_ID;
 }
 
-export function getToolSchemas(
+export async function getToolSchemas(
   state: QueryState,
   modelKey: string,
-): ModelStreamTool[] {
-  return state.input.params.toolRegistry?.getSchema(modelKey) ?? [];
+): Promise<ModelStreamTool[]> {
+  const pending = state.input.params.toolRegistry?.getSchema(modelKey);
+  return pending ? raceWithAbortSignal(pending, state.control.toolSignal) : [];
 }
 
 export async function prepareMainModelRequest(
@@ -208,6 +225,22 @@ export async function prepareMainModelRequest(
 function subagentAgentId(state: QueryState): string | undefined {
   const options = state.input.params;
   return options.isSubagent ? (options.agentId ?? options.promptId) : undefined;
+}
+
+function resolveDeclaredMcpLatchScope(state: QueryState): string | undefined {
+  const { params, selectInput } = state.input;
+  if (!params.isSubagent) {
+    return selectInput.purpose === 'main'
+      ? MAIN_DECLARED_MCP_LATCH_SCOPE
+      : undefined;
+  }
+  if (params.toolRegistry?.hasSchemaOverride?.()) {
+    return undefined;
+  }
+  const existingScope = params.toolRegistry?.getLatchScopeId?.();
+  if (existingScope) return existingScope;
+  const agentId = subagentAgentId(state);
+  return agentId ? formatAgentDeclaredMcpLatchScope(agentId) : undefined;
 }
 
 /** Mutable working copy; reported back to Conversation, never written to state. */
@@ -255,9 +288,10 @@ export async function prepareRequest(
     if (!recovered) {
       return {
         kind: 'stopped',
-        failure: 'reactive_compact_failed',
         prepared: preparedFrom(ctx, work),
-        error: round.cause,
+        ...(signal.aborted
+          ? { failure: 'aborted_before_request' }
+          : { failure: 'reactive_compact_failed', error: round.cause }),
       };
     }
   }
@@ -354,7 +388,6 @@ async function selectInitialModel(
     contextWindow: resolveEffectiveContextWindow(state, base),
     contextWindowSelection,
     initialThinkingBudget: thinkingBudget,
-    initialMaxOutputTokens: maxOutputTokens,
   };
   ctx.round.selection = work.model;
   input.queryEndState.model = resolution.model.key;
@@ -392,6 +425,16 @@ function recordCompaction(state: QueryState, iterationIndex: number): void {
   telemetry.pendingPostCompactSeq = telemetry.compactSeq;
 }
 
+/** Lets the host consume prior outputs before compaction mutates its history; false if aborted meanwhile. */
+async function hostCaughtUpBeforeCompaction(
+  ctx: LlmRoundContext,
+): Promise<boolean> {
+  const { state, signal } = ctx;
+  if (!state.input.params.onCompressionCompleted) return true;
+  await state.control.drainOutputs?.();
+  return !signal.aborted;
+}
+
 async function runReactiveCompact(
   ctx: LlmRoundContext,
   work: PreparationWork,
@@ -414,6 +457,8 @@ async function runReactiveCompact(
     cumulativeUsage: state.usage,
     logLabel: '[AgentLoop] reactive compact resolve',
   });
+  // The rejected request is already committed. The fork keeps unanswered
+  // input in the preserved segment so it also survives transcript replay.
   const reactiveResult = await tryReactiveCompact({
     history: work.runtime.messages,
     compressionPipeline,
@@ -433,7 +478,7 @@ async function runReactiveCompact(
       autoCompactTracking: work.runtime.autoCompactTracking,
       systemPrompt: model.systemPrompt,
       tools: options.toolRegistry
-        ? getToolSchemas(state, model.key)
+        ? await getToolSchemas(state, model.key)
         : undefined,
       ...(options.customContext !== undefined
         ? { customContext: options.customContext }
@@ -451,7 +496,21 @@ async function runReactiveCompact(
       telemetryCtx: input.compressionTelemetry,
     },
   });
-  if (!reactiveResult?.newHistory) return false;
+  if (signal.aborted || reactiveResult === 'blocked') return false;
+  if (!reactiveResult?.newHistory) {
+    const truncated = buildPromptTooLongRecoveryState({
+      state: work.runtime,
+      error: ctx.round.cause,
+    });
+    if (!truncated) return false;
+    work.runtime = { ...truncated, hasAttemptedReactiveCompact: true };
+    runLogger.debug(
+      '[AgentLoop] PTL: reactive compact failed, retrying with truncated history',
+    );
+    return true;
+  }
+
+  if (!(await hostCaughtUpBeforeCompaction(ctx))) return false;
 
   work.sessionContextReason = 'compaction';
   recordCompaction(state, state.requestIndex);
@@ -464,6 +523,12 @@ async function runReactiveCompact(
       work.runtime.messages,
       newHistory,
     );
+  }
+  for (const message of getPostCompactMessages(
+    work.runtime.messages,
+    newHistory,
+  )) {
+    ctx.emit(message);
   }
   work.runtime = {
     ...buildReactiveCompactRecoveryState({ state: work.runtime, newHistory }),
@@ -520,11 +585,38 @@ function getDateChangeMessages(
   ctx: LlmRoundContext,
   history: readonly Message[],
 ) {
-  return toContextMessages(
-    ctx,
-    'restore the current date after compaction',
-    (attachmentCtx) => getDateChangeAttachments(attachmentCtx, history),
+  return toContextMessages(ctx, 'announce the current date', (attachmentCtx) =>
+    getDateChangeAttachments(attachmentCtx, history),
   );
+}
+
+// The resolved model of this request; a later change is re-announced.
+function getModelMessages(
+  ctx: LlmRoundContext,
+  work: PreparationWork,
+  history: readonly Message[],
+) {
+  const model = work.model?.resolution.model;
+  return toContextMessages(ctx, 'announce the model', async () =>
+    model &&
+    ctx.state.input.config.getSessionState().modelIdentityAttachmentEnabled
+      ? getModelAttachments(model, history)
+      : [],
+  );
+}
+
+async function getContextAnnouncementMessages(
+  ctx: LlmRoundContext,
+  work: PreparationWork,
+  history: readonly Message[],
+): Promise<AttachmentMessage[]> {
+  return (
+    await Promise.all([
+      getEnvironmentMessages(ctx, history),
+      getModelMessages(ctx, work, history),
+      getDateChangeMessages(ctx, history),
+    ])
+  ).flat();
 }
 
 function getSessionContextMessages(
@@ -575,7 +667,9 @@ async function getPostCompactContextMessages(
   ) {
     try {
       const names = new Set(
-        getToolSchemas(ctx.state, work.model.key).map((tool) => tool.name),
+        (await getToolSchemas(ctx.state, work.model.key)).map(
+          (tool) => tool.name,
+        ),
       );
       const statuses = getBackgroundTaskStatusAttachments(
         input.config,
@@ -602,19 +696,16 @@ async function getPostCompactContextMessages(
       );
     }
   }
-  return (
-    await Promise.all([
-      getEnvironmentMessages(ctx, history),
-      getDateChangeMessages(ctx, history),
-      statusMessages,
-    ])
-  ).flat();
+  return [
+    ...(await getContextAnnouncementMessages(ctx, work, history)),
+    ...statusMessages,
+  ];
 }
 
 /**
  * Inter-turn attachment injection, before the next request:
  *   A — mid-turn drain of queued prompts and task-notifications
- *   B — changed files, date change, hook outputs, etc.
+ *   B — changed files, hook outputs, etc.
  *   C — memory prefetch results
  *   D — skill discovery prefetch
  * Slash commands are never drained mid-turn; the main thread drains commands
@@ -652,21 +743,23 @@ async function injectInterTurnAttachments(
   let attachmentsDelivered = false;
   try {
     const loadInterTurnAttachments = async () => {
+      const declaredTools = await getToolSchemas(state, model.key);
       const modelVisibleToolNames = new Set(
-        getToolSchemas(state, model.key).map((tool) => tool.name),
+        declaredTools.map((tool) => tool.name),
       );
       const isTaskUpdateToolEnabled = modelVisibleToolNames.has(
         TASK_UPDATE_TOOL_NAME,
+      );
+      const skills = getModelVisibleSkillsForTools(
+        input.config,
+        [...modelVisibleToolNames],
+        { isMainSession: isSubagent !== true },
       );
       return getAttachmentMessages(
         null, // input=null → inter-turn mode; @mention processing skipped
         attachmentCtx,
         midTurnCommands,
-        /* skills */ getModelVisibleSkillsForTools(
-          input.config,
-          [...modelVisibleToolNames],
-          { isMainSession: isSubagent !== true },
-        ),
+        skills,
         {
           isInitialTurn: false,
           isMainThread: isSubagent !== true,
@@ -676,11 +769,15 @@ async function injectInterTurnAttachments(
             isTaskUpdateToolEnabled && input.config.isTasksEnabled()
               ? input.config.getTaskStore()
               : undefined,
-          skillListingConfig: await getSkillListingConfig(input.config, {
-            model: model.key,
-            modelEntry: model.resolution.model,
-            contextWindowTokens: model.contextWindow,
-          }),
+          skillListingConfig: await getSkillListingConfigFor(
+            skills,
+            input.config,
+            {
+              model: model.key,
+              modelEntry: model.resolution.model,
+              contextWindowTokens: model.contextWindow,
+            },
+          ),
           // Queued pasted images must be resized/uploaded exactly like the
           // idle submit path; otherwise they leave as huge inline base64.
           imagePreparation: { config: input.config, modelKey: model.key },
@@ -695,6 +792,8 @@ async function injectInterTurnAttachments(
         /* externalContext */ buildInterTurnExternalContext(
           input.config,
           options.attachmentToolRegistry,
+          model.key,
+          declaredTools,
         ),
         // Subagents keep plan state in their isolated scheduler context.
         // Never leak the parent session's PlanStateManager into their prompts.
@@ -818,7 +917,11 @@ async function assembleRequest(
   work.model = model;
 
   // 输出升级重试也通过 select；推理与缓存快照只消费最终配置。
-  const requestedOutputTokens = work.runtime.maxOutputTokensOverride;
+  const escalation = work.runtime.outputTokenEscalation;
+  const requestedOutputTokens =
+    escalation?.modelKey === model.resolution.model.key
+      ? escalation.limit
+      : work.runtime.maxOutputTokensOverride;
   if (
     requestedOutputTokens !== undefined &&
     requestedOutputTokens !== model.resolution.config.context?.maxOutputTokens
@@ -856,15 +959,16 @@ async function assembleRequest(
   // Direct subagent starts and history-only resumes bypass input processing.
   // Check the retained announcements before accounting for the next request;
   // a candidate advances the baseline only once it enters durable history.
-  const environmentMessages = await getEnvironmentMessages(
+  const contextMessages = await getContextAnnouncementMessages(
     ctx,
+    work,
     work.runtime.messages,
   );
-  if (environmentMessages.length > 0) {
-    for (const message of environmentMessages) ctx.emit(message);
+  if (contextMessages.length > 0) {
+    for (const message of contextMessages) ctx.emit(message);
     work.runtime = {
       ...work.runtime,
-      messages: [...work.runtime.messages, ...environmentMessages],
+      messages: [...work.runtime.messages, ...contextMessages],
     };
   }
 
@@ -872,7 +976,23 @@ async function assembleRequest(
   // The durable pending user turn, startup context and hook output must count
   // toward the threshold, but none of them may enter the compressible history
   // or be folded into the compact summary.
-  const toolSchemas = getToolSchemas(state, model.key);
+  const declaredMcpLatchScope = resolveDeclaredMcpLatchScope(state);
+  if (declaredMcpLatchScope) {
+    state.input.params.toolRegistry?.ensureLatchScopeId?.(
+      declaredMcpLatchScope,
+    );
+  }
+  const pendingDeclaredMcpLatch = declaredMcpLatchScope
+    ? config
+        .getSessionMcpManager?.()
+        ?.prepareDeclaredMcpToolsLatch?.(
+          declaredMcpLatchScope,
+          state.input.params.toolRegistry,
+        )
+    : undefined;
+  let handoffDeclaredMcpLatch = false;
+  try {
+  const toolSchemas = await getToolSchemas(state, model.key);
   const initialProgressReminders =
     !state.model &&
     !isSubagent &&
@@ -908,6 +1028,10 @@ async function assembleRequest(
     prepareRequestConversation({
       state: work.runtime,
       pendingTurnMessages,
+      workingDirectory: attachmentCtx?.cwd ?? config?.getTargetDir?.(),
+      projectRuleRoots:
+        getProjectRuleRoots(work.runtime.startupMemoryContext) ??
+        config?.getMemoryContextManager?.()?.getProjectRuleRoots?.(),
       startupMemoryPrefix:
         work.runtime.startupMemoryContext === undefined
           ? input.startupMemoryPrefix
@@ -983,10 +1107,22 @@ async function assembleRequest(
     );
 
     if (result.newHistory) {
+      if (!(await hostCaughtUpBeforeCompaction(ctx))) {
+        return {
+          kind: 'stopped',
+          failure: 'aborted_before_request',
+          prepared: preparedFrom(ctx, work),
+        };
+      }
       work.sessionContextReason = 'compaction';
-      if (state.toolUseContext.fileReadState)
+      const fileReadState = state.toolUseContext.fileReadState;
+      const priorFileMtimes =
+        options.onCompressionCompleted && fileReadState
+          ? snapshotFileModificationTimes(fileReadState)
+          : undefined;
+      if (fileReadState)
         restoreToolFileReadState(
-          state.toolUseContext.fileReadState,
+          fileReadState,
           result.newHistory,
           attachmentCtx?.cwd ??
             options.workdirs?.[0] ??
@@ -1009,7 +1145,11 @@ async function assembleRequest(
             lifecycle.requestSetId,
             () =>
               businessInfoContext.run(lifecycle.businessInfo, () =>
-                onCompressionCompleted(compressionInput, compressed),
+                onCompressionCompleted(
+                  compressionInput,
+                  compressed,
+                  priorFileMtimes,
+                ),
               ),
           );
           compressed = [...extended] as Message[];
@@ -1018,9 +1158,10 @@ async function assembleRequest(
         }
       }
 
-      // Replay the entire post-compact history (boundary + summary +
-      // preserved tail) so consumers can rebuild visible session state.
-      for (const message of getCompactionReplayMessages(compressed)) {
+      for (const message of getPostCompactMessages(
+        compressionInput,
+        compressed,
+      )) {
         ctx.emit(message);
       }
 
@@ -1053,6 +1194,7 @@ async function assembleRequest(
                   work.runtime.startupMemoryContext,
                 preProjectedMessages: undefined,
                 preProjectedMessageCount: undefined,
+                preProjectedProjectInstructionRemainingBytes: undefined,
               }
             : {}),
         },
@@ -1183,6 +1325,19 @@ async function assembleRequest(
     },
   };
 
+  // An automatic memory attachment can seed a disk baseline before budget
+  // projection. Do not treat a clipped or omitted view as a complete Read.
+  for (const filePath of conversation.limitedInstructionPaths) {
+    for (const cache of [
+      state.toolUseContext.fileReadState,
+      attachmentCtx?.readFileState,
+    ]) {
+      const baseline = cache?.get(filePath);
+      if (baseline?.autoInjectedMemory && !baseline.isPartialView) {
+        cache?.set(filePath, { ...baseline, isPartialView: true });
+      }
+    }
+  }
   const requestFileReadState =
     options.onCacheSafeSnapshot && state.toolUseContext.fileReadState
       ? cloneFileStateCache(state.toolUseContext.fileReadState)
@@ -1221,6 +1376,8 @@ async function assembleRequest(
       ? work.runtime.messages.filter(isContextAttachmentMessage)
       : undefined,
     forkContextMessages: [...conversation.messages],
+    projectInstructionRemainingBytes:
+      conversation.projectInstructionRemainingBytes,
     model: canonicalModelKey,
     toolSchemas,
     maxOutputTokens: model.resolution.config.context?.maxOutputTokens,
@@ -1254,6 +1411,7 @@ async function assembleRequest(
     requestSnapshot,
     parentTurn,
   });
+  handoffDeclaredMcpLatch = true;
   return {
     kind: 'ready',
     prepared,
@@ -1274,8 +1432,15 @@ async function assembleRequest(
         requestIndex === 1 && options.isSubagent !== true
           ? options.extraHeaders
           : undefined,
+      commitDeclaredMcpLatch: pendingDeclaredMcpLatch?.commit,
+      cancelDeclaredMcpLatch: pendingDeclaredMcpLatch?.cancel,
     },
   };
+  } finally {
+    if (!handoffDeclaredMcpLatch) {
+      pendingDeclaredMcpLatch?.cancel();
+    }
+  }
 }
 
 /** Telemetry for the compaction a request was the first after. */

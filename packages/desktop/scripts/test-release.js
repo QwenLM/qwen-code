@@ -2643,6 +2643,131 @@ globalThis.fetch = async (url) => {
       /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
     );
   }
+
+  // A broken matrix must fail closed even when no session-scan trace exists
+  // anywhere: no vendor dir in the selected checkout, no split layout, and no
+  // copy staged from dist/vendor into the runtime lib dir.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'broken-no-trace-x64-rg');
+  // Every shape that yields no usable declaration for the selected target:
+  // non-array export, a module that throws on import, an empty array, an entry
+  // without requiredTools, a non-array requiredTools, an empty tool list, a
+  // list naming only tools this script cannot stage, a null entry, and a module
+  // that exports nothing at all.
+  for (const brokenShape of [
+    "export const NATIVE_PLATFORM_SPECS = 'not-an-array';",
+    "throw new Error('matrix cannot be loaded');",
+    'export const NATIVE_PLATFORM_SPECS = [];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: 'ripgrep' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['bogus-tool'] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [''] }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [123] }];",
+    'export const NATIVE_PLATFORM_SPECS = [null];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-arm64' }, null];",
+    '',
+    '// truncated matrix',
+  ]) {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.writeFileSync(legacyReleaseMatrix, `${brokenShape}\n`);
+    const brokenNoTraceRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    const shapeLabel = brokenShape || '(empty module)';
+    assert.notEqual(brokenNoTraceRes.status, 0, shapeLabel);
+    assert.match(
+      brokenNoTraceRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+      shapeLabel,
+    );
+  }
+
+  // With no trace of any helper at all — dist/vendor is already gone here, so
+  // dropping the checkout's vendor dir leaves neither helper on disk — the same
+  // broken shape must still stop packaging instead of staging an empty runtime.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['bogus-tool'] }];\n",
+  );
+  const noHelperAtAllRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(noHelperAtAllRes.status, 0);
+  assert.match(
+    noHelperAtAllRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
+  );
+
+  // A declaration naming a known tool stays usable even when it also lists a
+  // tool this script cannot stage: only wholly unusable lists are broken data.
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(legacyX64Rg, 'mixed-declaration-x64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep', 'bogus-tool'] }];\n",
+  );
+  const mixedDeclarationRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(mixedDeclarationRes.status, 0, mixedDeclarationRes.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'mixed-declaration-x64-rg',
+  );
+
+  // An early release (module loads, no NATIVE_PLATFORM_SPECS export) stays
+  // accepted on a target whose pre-S3 table already required session-scan:
+  // arm64 has no late-target filtering to mask the early-release exclusion.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const earlyArm64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(earlyArm64Rg), { recursive: true });
+  fs.writeFileSync(earlyArm64Rg, 'early-arm64-rg');
+  fs.rmSync(runtimeDir, { recursive: true, force: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    'export const INDEPENDENT_PACKAGES = [];\n',
+  );
+  const earlyArm64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: arm64Env,
+  });
+  assert.equal(earlyArm64Res.status, 0, earlyArm64Res.stderr);
   fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
     recursive: true,
     force: true,
