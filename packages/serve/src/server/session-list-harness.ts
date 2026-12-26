@@ -23,19 +23,21 @@ const harnessStampBySnapshot = new WeakMap<
   string
 >();
 const HARNESS_STAMP_STAT_CONCURRENCY = 16;
+const DIRTY_HARNESS_STAMP = '\0dirty';
 
 function harnessStampScopeKey(scope: PersistedSessionListScope): string {
   return `${scope.runtimeBaseDir}\0${scope.workspaceCwd}\0${scope.archiveState}`;
 }
 
-function getHarnessProjectDirForScope(
-  scope: PersistedSessionListScope,
-): string {
-  return path.join(
+function getHarnessDirForScope(scope: PersistedSessionListScope): string {
+  const projectDir = path.join(
     scope.runtimeBaseDir,
     'projects',
     sanitizeHarnessPath(path.resolve(scope.workspaceCwd)),
   );
+  return scope.archiveState === 'archived'
+    ? path.join(projectDir, 'archive')
+    : projectDir;
 }
 
 /**
@@ -93,6 +95,15 @@ export function deleteHarnessDirStampForScope(
   harnessDirStampByScope.delete(harnessStampScopeKey(scope));
 }
 
+export function markHarnessDirStampDirtyForScope(
+  scope: PersistedSessionListScope,
+): void {
+  const scopeKey = harnessStampScopeKey(scope);
+  if (harnessDirStampByScope.has(scopeKey)) {
+    harnessDirStampByScope.set(scopeKey, DIRTY_HARNESS_STAMP);
+  }
+}
+
 export function clearHarnessDirStampsForTest(): void {
   harnessDirStampByScope.clear();
 }
@@ -121,11 +132,10 @@ export async function isHarnessScopeStampFresh(
   scope: PersistedSessionListScope,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  if (scope.archiveState !== 'active') return true;
   const scopeKey = harnessStampScopeKey(scope);
   const prevStamp = harnessDirStampByScope.get(scopeKey);
   const currentStamp = await readHarnessProjectDirStamp(
-    getHarnessProjectDirForScope(scope),
+    getHarnessDirForScope(scope),
     signal,
   );
   signal?.throwIfAborted();
@@ -143,9 +153,6 @@ export async function prepareHarnessListLookup(
   harnessDir: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  if (scope.archiveState !== 'active') {
-    return undefined;
-  }
   const scopeKey = harnessStampScopeKey(scope);
   const harnessStamp = await readHarnessProjectDirStamp(harnessDir, signal);
   signal?.throwIfAborted();
@@ -162,7 +169,6 @@ export function commitHarnessSnapshotStamp(
   snapshotRef: PersistedSessionListSnapshot,
   fallbackStamp: string | undefined,
 ): void {
-  if (scope.archiveState !== 'active') return;
   const snapshotStamp =
     harnessStampBySnapshot.get(snapshotRef) ?? fallbackStamp;
   if (snapshotStamp !== undefined) {

@@ -254,23 +254,29 @@ export async function lookupCachedSessionIdInChatsDirs(
   ) => Promise<'active' | 'archived' | 'conflict' | undefined>,
   nowMs: () => number = Date.now,
   extraActiveDir?: string,
+  extraArchivedDir?: string,
 ): Promise<CachedSessionIdLookupResult> {
   const expectedFileName = `${sessionId}.jsonl`;
   if (!SESSION_FILE_PATTERN.test(expectedFileName)) {
     return { kind: 'resolved', sessionId: undefined };
   }
 
-  const [activeIndex, archivedIndex, extraActiveIndex] = await Promise.all([
-    readChatsDirIndex(activeDir, nowMs),
-    readChatsDirIndex(archivedDir, nowMs),
-    extraActiveDir && extraActiveDir !== activeDir
-      ? readChatsDirIndex(extraActiveDir, nowMs)
-      : Promise.resolve<ChatsDirIndexResult>({ kind: 'missing' }),
-  ]);
+  const [activeIndex, archivedIndex, extraActiveIndex, extraArchivedIndex] =
+    await Promise.all([
+      readChatsDirIndex(activeDir, nowMs),
+      readChatsDirIndex(archivedDir, nowMs),
+      extraActiveDir && extraActiveDir !== activeDir
+        ? readChatsDirIndex(extraActiveDir, nowMs)
+        : Promise.resolve<ChatsDirIndexResult>({ kind: 'missing' }),
+      extraArchivedDir && extraArchivedDir !== archivedDir
+        ? readChatsDirIndex(extraArchivedDir, nowMs)
+        : Promise.resolve<ChatsDirIndexResult>({ kind: 'missing' }),
+    ]);
   if (
     activeIndex.kind === 'uncacheable' ||
     archivedIndex.kind === 'uncacheable' ||
-    extraActiveIndex.kind === 'uncacheable'
+    extraActiveIndex.kind === 'uncacheable' ||
+    extraArchivedIndex.kind === 'uncacheable'
   ) {
     return { kind: 'fallback' };
   }
@@ -285,10 +291,15 @@ export async function lookupCachedSessionIdInChatsDirs(
       : []),
   ]);
   const activeMatches = [...activeMatchSet];
-  const archivedMatches =
-    archivedIndex.kind === 'indexed'
+  const archivedMatchSet = new Set<string>([
+    ...(archivedIndex.kind === 'indexed'
       ? (archivedIndex.filesByLower.get(expectedLower) ?? [])
-      : [];
+      : []),
+    ...(extraArchivedIndex.kind === 'indexed'
+      ? (extraArchivedIndex.filesByLower.get(expectedLower) ?? [])
+      : []),
+  ]);
+  const archivedMatches = [...archivedMatchSet];
   const totalMatches = activeMatches.length + archivedMatches.length;
 
   if (totalMatches === 0) {

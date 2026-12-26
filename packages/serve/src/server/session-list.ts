@@ -12,6 +12,7 @@ import {
   commitHarnessSnapshotStamp,
   deleteHarnessDirStampForScope,
   isHarnessScopeStampFresh,
+  markHarnessDirStampDirtyForScope,
   prepareHarnessListLookup,
   propagateHarnessStamp,
   readHarnessProjectDirStamp,
@@ -510,12 +511,14 @@ export function reconcileWorkspaceSessionListCache(
   options: ReconcileWorkspaceSessionListCacheOptions,
 ): void {
   for (const archiveState of options.archiveStates) {
+    const scope = {
+      runtimeBaseDir: options.runtimeBaseDir,
+      workspaceCwd: options.workspaceCwd,
+      archiveState,
+    };
+    markHarnessDirStampDirtyForScope(scope);
     persistedSessionListCache.reconcile(
-      {
-        runtimeBaseDir: options.runtimeBaseDir,
-        workspaceCwd: options.workspaceCwd,
-        archiveState,
-      },
+      scope,
       options.sessionIds !== undefined
         ? { sessionIds: options.sessionIds }
         : undefined,
@@ -2485,13 +2488,10 @@ async function loadAllPersistedSummaries(
 ): Promise<PersistedSessionListSnapshot> {
   const scanStartedAt = performance.now();
   signal.throwIfAborted();
-  const preScanHarnessStamp =
-    archiveState === 'active'
-      ? await readHarnessProjectDirStamp(
-          sessionService.getHarnessProjectDir(),
-          signal,
-        )
-      : undefined;
+  const preScanHarnessStamp = await readHarnessProjectDirStamp(
+    sessionService.getHarnessDirForArchiveState(archiveState),
+    signal,
+  );
   signal.throwIfAborted();
   // Organized view needs global pin/group ordering before pagination; v1 keeps
   // the storage API unchanged and performs that merge in memory.
@@ -2614,7 +2614,7 @@ async function listAllPersistedSummaries(
   const harnessStamp = await prepareHarnessListLookup(
     persistedSessionListCache,
     scope,
-    sessionService.getHarnessProjectDir(),
+    sessionService.getHarnessDirForArchiveState(archiveState),
     readOptions.signal,
   );
   const lookup = await persistedSessionListCache.lookup(
