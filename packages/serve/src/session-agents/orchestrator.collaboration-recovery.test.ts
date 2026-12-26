@@ -975,11 +975,18 @@ it('drops a paused wake whose leader is unavailable at flush', async () => {
   await run.orchestrator.ready();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(run.turns).toHaveLength(2);
-  const file = await readSessionAgents(projectRoot, SESSION);
+  let file = await readSessionAgents(projectRoot, SESSION);
   expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([run.aliceRunId]);
   expect(file.runs.filter((item) => item.agentId === 'ag_lead')).toHaveLength(
     1,
   );
+  run.control.agents = [lead, alice];
+  await run.orchestrator.ready();
+  await vi.waitFor(() => expect(run.turns).toHaveLength(3));
+  await vi.waitFor(async () => {
+    file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+  });
 });
 
 it('drops recorded pending wakes when the leader is disabled at restart', async () => {

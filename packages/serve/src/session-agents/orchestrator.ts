@@ -852,6 +852,7 @@ export class SessionAgentOrchestrator {
     sessionId: string;
     wakes: PendingWake[];
     triggerId: string;
+    leaderMissingLogged?: boolean;
   }> = [];
   /** By run id: remote runs cancelled here while a Host executed them. */
   private readonly cancelledLeases = new Map<string, CancelledLease>();
@@ -1554,18 +1555,18 @@ export class SessionAgentOrchestrator {
 
   /**
    * Whether recovery blocks roster removals that must act on adopted runs
-   * now. A session file that merely stays unreadable does not: revoking a
-   * Host's credential must not wait on it.
+   * now. A session file that merely stays unreadable, or a squad wake whose
+   * transcript could not be read, does not: revoking a Host's credential
+   * must not wait on it.
    */
   hasActiveCollaborationRecovery(): boolean {
     return (
       this.collaborationRecovery !== undefined ||
       this.startupScanIncomplete ||
       (this.collaborationEnabled() &&
-        (this.pausedWakes.length > 0 ||
-          this.recordedWakeRestorePending.size > 0 ||
-          (!this.collaborationRecovered &&
-            this.unrecoveredSessions.size === 0)))
+        !this.collaborationRecovered &&
+        this.unrecoveredSessions.size === 0 &&
+        this.recordedWakeRestorePending.size === 0)
     );
   }
 
@@ -1599,10 +1600,10 @@ export class SessionAgentOrchestrator {
 
   /**
    * Stops named collaboration runs while keeping built-in Codex turns alive:
-   * local named turns abort with the collaboration stop reason, queued local
-   * named runs fail retryably, and remote named runs leave the live map for
-   * re-adoption when collaboration is enabled again. The orchestrator stays
-   * usable for local Codex.
+   * local named turns abort with the collaboration stop reason, queued runs
+   * fail retryably, and running remote runs end offline so their lease is
+   * dropped. Queued remote runs stay queued for pickup when collaboration is
+   * enabled again. The orchestrator stays usable for local Codex.
    */
   async stopCollaborationRuns(): Promise<void> {
     if (this.stopped) return;
@@ -1622,6 +1623,7 @@ export class SessionAgentOrchestrator {
           this.republishQueued(run.agentId);
           continue;
         }
+        live.abortReason = 'collaboration_disabled';
         await this.finishRun(state, live, {
           status: 'offline',
           outputText: live.frame.outputText ?? '',
@@ -2525,7 +2527,7 @@ export class SessionAgentOrchestrator {
     for (const pending of this.pausedWakes) {
       if (pending.sessionId !== sessionId) continue;
       for (const wake of pending.wakes) {
-        if (wake.squadId === squadId) ids.add(wake.runId);
+        if (wake.squadId === squadId && wake.runId) ids.add(wake.runId);
       }
     }
     return ids;
@@ -3844,18 +3846,27 @@ export class SessionAgentOrchestrator {
         continue;
       }
       const deliverable: PendingWake[] = [];
+      const undeliverable: PendingWake[] = [];
       for (const wake of pending.wakes) {
         const leader = roster.find((agent) => agent.id === wake.leader.id);
         if (!leader || !isAgentAddressable(leader)) {
-          writeStderrLine(
-            `qwen serve: squad ${wake.squadId} in session ${pending.sessionId} lost its leader before its paused wake could be delivered; the wake was dropped.`,
-          );
+          undeliverable.push(wake);
           continue;
         }
         deliverable.push({ ...wake, leader });
       }
+      if (undeliverable.length > 0 && !pending.leaderMissingLogged) {
+        writeStderrLine(
+          `qwen serve: a squad wake in session ${pending.sessionId} is parked until its leader is available again.`,
+        );
+        pending.leaderMissingLogged = true;
+      }
       if (deliverable.length > 0) {
         this.wakeLeaders(pending.sessionId, deliverable, pending.triggerId);
+      }
+      if (undeliverable.length > 0) {
+        pending.wakes = undeliverable;
+        this.pausedWakes.push(pending);
       }
     }
   }

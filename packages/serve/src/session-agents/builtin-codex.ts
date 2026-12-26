@@ -34,8 +34,9 @@ export function codexPrompt(text: unknown): string | undefined {
     if (text[match.index + match[0].length] === '/') continue;
     if (agentForToken([BUILTIN_CODEX], name)?.id !== BUILTIN_CODEX.id) continue;
     found = true;
+    // Strip only the matched name: script continuations stay prompt text.
     let start = match.index;
-    let end = start + match[0].length;
+    let end = start + 1 + BUILTIN_CODEX.name.length;
     if (end < text.length && /\s/.test(text[end]!)) {
       while (end < text.length && /\s/.test(text[end]!)) end += 1;
     } else if (start > cursor && /\s/.test(text[start - 1]!)) {

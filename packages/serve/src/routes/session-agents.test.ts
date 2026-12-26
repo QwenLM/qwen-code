@@ -435,7 +435,7 @@ describe('session agent routes', () => {
         {
           ...runtime,
           env: { effectiveEnv: {}, envFileReadFailed: true },
-        } as WorkspaceRuntime,
+        } as unknown as WorkspaceRuntime,
         true,
         true,
       ),
@@ -446,7 +446,7 @@ describe('session agent routes', () => {
         {
           ...runtime,
           env: { effectiveEnv: { QWEN_CODE_SAFE_MODE: 'true' } },
-        } as WorkspaceRuntime,
+        } as unknown as WorkspaceRuntime,
         true,
         true,
       ),
