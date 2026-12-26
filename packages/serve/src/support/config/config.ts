@@ -135,8 +135,8 @@ export { isValidSessionId } from './session-id.js';
 import {
   getTrustFileDecisionBelowIdeRoot,
   isWorkspaceTrusted,
-  loadTrustedFolders,
 } from '@qwen-code/settings/config/trustedFolders.js';
+import * as trustedFoldersSettings from '@qwen-code/settings/config/trustedFolders.js';
 import { configureLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import { assembleMcpServers } from './mcpServers.js';
 import { getPendingGatedMcpServers } from './mcpApprovals.js';
@@ -2901,10 +2901,8 @@ export async function loadCliConfig(
   }
 
   const config = new Config(configParams);
-  configureLazyMaterializationPathTrust(
-    config,
-    config.getFolderTrust(),
-    loadTrustedFolders,
+  configureLazyMaterializationPathTrust(config, config.getFolderTrust(), () =>
+    trustedFoldersSettings.loadTrustedFolders(),
   );
   if (checkoutDecision)
     runWithDebugLogSession(config, () =>
