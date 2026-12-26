@@ -4369,6 +4369,7 @@ function ManagedSessionsContent({
                   onInputTextChange: setText,
                   onAttachmentsChange: setHasComposerAttachments,
                   btwEnabled: sideQueries.available('btw'),
+                  reservedSlashCommandNames: ['btw', 'recap'],
                   skills: skills.skills,
                   onSkillsOpenChange: skills.supported
                     ? skills.onOpenChange
