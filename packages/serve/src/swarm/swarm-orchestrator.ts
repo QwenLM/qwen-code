@@ -4,13 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs/promises';
-import * as path from 'node:path';
-import { promisify } from 'node:util';
 import {
   CLIENT_MCP_OVER_WS_CONFIG_FLAG,
+  isValidTrustedModelPrompt,
   type BridgePromptRequest,
   type ClientMcpOverWsRuntimeConfig,
 } from '@qwen-code/acp-bridge/bridgeTypes';
@@ -47,57 +44,15 @@ import {
   type SwarmMcpToolBackend,
 } from './swarm-mcp-server.js';
 
-const execFileAsync = promisify(execFile);
+import {
+  defaultWorktreeOps,
+  spawnSwarmWorker,
+  workerWorktree,
+  type SwarmWorktreeOperations,
+} from './swarm-worktree.js';
+export type { SwarmWorktreeOperations } from './swarm-worktree.js';
 
 const DEFAULT_STALL_WATCHDOG_MS = 15_000;
-
-export interface SwarmWorktreeOperations {
-  createWorktree(options: {
-    workspaceCwd: string;
-    worktreePath: string;
-    branchName: string;
-  }): Promise<void>;
-  removeWorktree(options: {
-    workspaceCwd: string;
-    worktreePath: string;
-    branchName?: string;
-  }): Promise<void>;
-}
-
-const defaultWorktreeOps: SwarmWorktreeOperations = {
-  async createWorktree({ workspaceCwd, worktreePath, branchName }) {
-    // Verify Git repo before creating isolated worktree
-    try {
-      await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
-        cwd: workspaceCwd,
-      });
-    } catch {
-      throw new Error(
-        `Isolated workspace mode requires a Git repository at "${workspaceCwd}". Use workspace: "inherit" for non-Git workspaces.`,
-      );
-    }
-    await fs.mkdir(path.dirname(worktreePath), { recursive: true });
-    await execFileAsync(
-      'git',
-      ['worktree', 'add', '-b', branchName, worktreePath, 'HEAD'],
-      { cwd: workspaceCwd },
-    );
-  },
-  async removeWorktree({ workspaceCwd, worktreePath, branchName }) {
-    await execFileAsync(
-      'git',
-      ['worktree', 'remove', '--force', worktreePath],
-      {
-        cwd: workspaceCwd,
-      },
-    );
-    if (branchName) {
-      await execFileAsync('git', ['branch', '-D', branchName], {
-        cwd: workspaceCwd,
-      }).catch(() => {});
-    }
-  },
-};
 
 interface ActiveSwarmSession {
   readonly swarmId: string;
@@ -431,13 +386,26 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
   private async sendSessionPrompt(
     sessionId: string,
     text: string,
+    modelPrompt?: string,
+    activationSwarmId?: string,
   ): Promise<void> {
+    // Oversized model-only instructions would be rejected by the bridge.
+    // Preserve the original prompt in that case.
+    const separate = isValidTrustedModelPrompt(modelPrompt);
     const req: BridgePromptRequest = {
       sessionId,
-      prompt: [{ type: 'text', text }],
+      prompt: [{ type: 'text', text: separate ? text : (modelPrompt ?? text) }],
     };
     // Fire prompt asynchronously; completion is observed via subscribeEvents
-    void this.runtime.bridge.sendPrompt(sessionId, req).catch(() => {});
+    const promptId = activationSwarmId
+      ? `swarm:activate:${activationSwarmId}:${randomUUID()}`
+      : undefined;
+    void this.runtime.bridge
+      .sendPrompt(sessionId, req, undefined, {
+        promptId,
+        modelPrompt: separate ? modelPrompt : undefined,
+      })
+      .catch(() => {});
   }
 
   private async deliverPendingWakeForMember(
@@ -450,7 +418,12 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       active.store.readBoard(),
     ]);
     const member = roster.find((m) => m.name === memberName);
-    if (!member || member.state === 'killed' || !member.sessionId) {
+    if (
+      !member ||
+      member.state === 'killed' ||
+      !member.sessionId ||
+      !active.mcpOwners.has(member.sessionId)
+    ) {
       return false;
     }
     if (member.state === 'working') {
@@ -479,6 +452,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     this.emitUpdated(active, head, `wake_${memberName}`);
     await this.sendSessionPrompt(
       member.sessionId,
+      formatBoardMessages(unseen),
       buildWakePrompt(memberName, unseen),
     );
     return true;
@@ -534,6 +508,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     this.emitUpdated(active, head, 'stall_wake_coordinator');
     await this.sendSessionPrompt(
       coordinator.sessionId,
+      'Swarm · Check pending work',
       buildWakePrompt(SWARM_COORDINATOR_NAME, [], true),
     );
   }
@@ -543,11 +518,14 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     params: SwarmActivateParams = {},
   ): Promise<SwarmSnapshotResponse> {
     const existing = this.getActiveSwarmForSession(coordinatorSessionId);
-    if (existing && !existing.disposed) {
+    if (existing?.disposed) throw new Error('Swarm is stopping.');
+    if (existing) {
       if (params.goal?.trim()) {
         await this.sendSessionPrompt(
           coordinatorSessionId,
+          params.goal.trim(),
           buildCoordinatorActivationPrompt(params.goal),
+          existing.swarmId,
         );
       }
       return existing.store.buildSnapshot({ state: 'live' });
@@ -621,7 +599,9 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       });
       await this.sendSessionPrompt(
         coordinatorSessionId,
+        params.goal.trim(),
         buildCoordinatorActivationPrompt(params.goal),
+        active.swarmId,
       );
     }
 
@@ -632,7 +612,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
 
   async stopSwarm(coordinatorSessionId: string): Promise<{ stopped: boolean }> {
     const active = this.getActiveSwarmForSession(coordinatorSessionId);
-    if (!active) return { stopped: false };
+    if (!active || active.disposed) return { stopped: false };
 
     active.disposed = true;
     if (active.stallTimer) {
@@ -644,25 +624,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     }
     active.eventStops.clear();
 
-    const roster = await active.store.readRoster();
-    for (const member of roster) {
-      if (member.sessionId) {
-        await this.detachSwarmMcp(active, member.sessionId);
-        if (
-          member.name !== SWARM_COORDINATOR_NAME &&
-          member.state !== 'killed'
-        ) {
-          await this.runtime.bridge
-            .cancelSession(member.sessionId)
-            .catch(() => {});
-          await this.runtime.bridge
-            .closeSession(member.sessionId)
-            .catch(() => {});
-        }
-      }
-    }
-
-    await active.store.updateRoster((members) => {
+    // Serialize with pending registrations before closing the final roster.
+    const roster = await active.store.updateRoster((members) => {
       for (const m of members) {
         if (m.state !== 'killed') {
           m.state = 'stopped';
@@ -671,6 +634,13 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         }
       }
     });
+    for (const member of roster) {
+      if (member.name === SWARM_COORDINATOR_NAME) {
+        await this.detachSwarmMcp(active, coordinatorSessionId);
+      } else if (member.state !== 'killed') {
+        await this.closeWorker(active, member, false);
+      }
+    }
 
     this.swarmsById.delete(active.swarmId);
     this.swarmIdByCoordinatorSession.delete(coordinatorSessionId);
@@ -688,7 +658,11 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     options: SwarmReadSnapshotOptions = {},
   ): Promise<SwarmSnapshotResponse> {
     const active = this.getActiveSwarmForSession(sessionId);
-    if (active && !active.disposed) {
+    if (
+      active &&
+      !active.disposed &&
+      (!options.swarmId || active.swarmId === options.swarmId)
+    ) {
       return active.store.buildSnapshot({ ...options, state: 'live' });
     }
     return SwarmStore.readPersistedSnapshot(
@@ -763,62 +737,62 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     let head = 0;
 
     for (const target of targets) {
-      let workerCwd = this.runtime.workspaceCwd;
-      let worktreePath: string | undefined;
-      let worktreeBranch: string | undefined;
-
-      if (workspaceMode === 'share' || workspaceMode === 'branch') {
-        worktreePath = path.join(
-          this.runtime.sessionRuntimeBaseDir,
-          'swarm-worktrees',
-          active.swarmId,
-          target.name,
-        );
-        worktreeBranch = `swarm/${active.swarmId}/${target.name}`;
-        await this.worktreeOps.createWorktree({
-          workspaceCwd: this.runtime.workspaceCwd,
-          worktreePath,
-          branchName: worktreeBranch,
-        });
-        workerCwd = worktreePath;
-      }
-
-      const spawned = await this.runtime.bridge.spawnOrAttach({
-        workspaceCwd: workerCwd,
-        sessionScope: 'thread',
-        ...(params.model ? { modelServiceId: params.model } : {}),
-      });
-
-      const workerSessionId = spawned.sessionId;
-      await this.attachSwarmMcp(active, workerSessionId, target.name, role);
-
-      const now = Date.now();
-      const record: SwarmMemberRecord = {
-        name: target.name,
-        role,
-        addedBy: callerName,
-        agentId: workerSessionId,
-        conversationId: workerSessionId,
-        state: 'working',
-        ...(params.model ? { model: params.model } : {}),
-        workspaceMode,
-        workspacePath: workerCwd,
-        ...(worktreePath ? { worktreePath } : {}),
-        ...(worktreeBranch ? { worktreeBranch } : {}),
-        sessionId: workerSessionId,
-        createdAt: now,
-        updatedAt: now,
-        waitMentionsOnly: true,
-        mentionsOnly: true,
-        postsCount: 0,
-        lastPostSeq: 0,
-        lastReadSeq: 0,
-        lastNudgedSeq: 0,
-        lastDeliveredSeq: 0,
-      };
-      await active.store.updateRoster((members) => {
-        members.push(record);
-      });
+      if (active.disposed) throw new Error('Swarm has stopped.');
+      const isolated = workspaceMode !== 'inherit';
+      const checkout = isolated
+        ? workerWorktree(this.runtime, swarmId, target.name)
+        : undefined;
+      const workerSessionId = await spawnSwarmWorker(
+        this.runtime,
+        this.worktreeOps,
+        { worktree: checkout, model: params.model },
+        async (workerSessionId) => {
+          if (active.disposed) throw new Error('Swarm has stopped.');
+          await this.attachSwarmMcp(active, workerSessionId, target.name, role);
+          try {
+            const now = Date.now();
+            const record: SwarmMemberRecord = {
+              name: target.name,
+              role,
+              addedBy: callerName,
+              agentId: workerSessionId,
+              conversationId: workerSessionId,
+              state: 'working',
+              ...(params.model ? { model: params.model } : {}),
+              workspaceMode,
+              workspacePath:
+                checkout?.worktreePath ?? this.runtime.workspaceCwd,
+              ...(checkout
+                ? {
+                    worktreePath: checkout.worktreePath,
+                    worktreeBranch: checkout.branchName,
+                  }
+                : {}),
+              sessionId: workerSessionId,
+              createdAt: now,
+              updatedAt: now,
+              waitMentionsOnly: true,
+              mentionsOnly: true,
+              postsCount: 0,
+              lastPostSeq: 0,
+              lastReadSeq: 0,
+              lastNudgedSeq: 0,
+              lastDeliveredSeq: 0,
+            };
+            await active.store.updateRoster((members) => {
+              if (active.disposed) throw new Error('Swarm has stopped.');
+              if (members.some((m) => m.name === target.name)) {
+                throw new Error('Swarm member already exists.');
+              }
+              members.push(record);
+            });
+          } catch (err) {
+            await this.detachSwarmMcp(active, workerSessionId);
+            throw err;
+          }
+        },
+      );
+      if (active.disposed) throw new Error('Swarm has stopped.');
 
       const postResult = await active.store.appendPost({
         agent: callerName,
@@ -833,16 +807,22 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         if (m) m.lastDeliveredSeq = postResult.post.seq;
       });
 
+      if (active.disposed) throw new Error('Swarm has stopped.');
       this.watchMemberSession(active, workerSessionId, target.name);
       await this.sendSessionPrompt(
         workerSessionId,
-        buildWorkerBriefPrompt(target.name, postResult.post, worktreePath),
+        target.brief,
+        buildWorkerBriefPrompt(
+          target.name,
+          postResult.post,
+          checkout?.worktreePath,
+        ),
       );
 
       added.push({
         name: target.name,
         sessionId: workerSessionId,
-        ...(worktreeBranch ? { worktreeBranch } : {}),
+        ...(checkout ? { worktreeBranch: checkout.branchName } : {}),
       });
     }
 
@@ -1023,6 +1003,40 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
     return { switched, skipped };
   }
 
+  private async closeWorker(
+    active: ActiveSwarmSession,
+    member: SwarmMemberRecord,
+    discard: boolean,
+  ): Promise<{ worktreeRemoved?: boolean; worktreeError?: string }> {
+    if (!member.sessionId || !active.mcpOwners.has(member.sessionId)) return {};
+    active.eventStops.get(member.sessionId)?.abort();
+    active.eventStops.delete(member.sessionId);
+    await this.detachSwarmMcp(active, member.sessionId);
+    await this.runtime.bridge.cancelSession(member.sessionId).catch(() => {});
+    try {
+      await this.runtime.bridge.closeSession(member.sessionId);
+      if (!member.worktreePath) return {};
+      const checkout = workerWorktree(
+        this.runtime,
+        active.swarmId,
+        member.name,
+      );
+      if (
+        checkout.worktreePath !== member.worktreePath ||
+        checkout.branchName !== member.worktreeBranch
+      ) {
+        throw new Error('Worker checkout does not match its Swarm.');
+      }
+      await this.worktreeOps.removeWorktree({ ...checkout, discard });
+      return { worktreeRemoved: true };
+    } catch (err) {
+      return {
+        worktreeRemoved: false,
+        worktreeError: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
   async killWorker(
     swarmId: string,
     callerName: string,
@@ -1048,29 +1062,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       throw new Error(`Worker "${callerName}" may only kill helpers it added.`);
     }
 
-    if (member.sessionId) {
-      active.eventStops.get(member.sessionId)?.abort();
-      active.eventStops.delete(member.sessionId);
-      await this.detachSwarmMcp(active, member.sessionId);
-      await this.runtime.bridge.cancelSession(member.sessionId).catch(() => {});
-      await this.runtime.bridge.closeSession(member.sessionId).catch(() => {});
-    }
-
-    let worktreeRemoved: boolean | undefined;
-    let worktreeError: string | undefined;
-    if (member.worktreePath) {
-      try {
-        await this.worktreeOps.removeWorktree({
-          workspaceCwd: this.runtime.workspaceCwd,
-          worktreePath: member.worktreePath,
-          branchName: member.worktreeBranch,
-        });
-        worktreeRemoved = true;
-      } catch (err) {
-        worktreeRemoved = false;
-        worktreeError = err instanceof Error ? err.message : String(err);
-      }
-    }
+    const cleanup = await this.closeWorker(active, member, true);
 
     await active.store.updateRoster((members) => {
       const m = members.find((x) => x.name === name);
@@ -1088,11 +1080,7 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
       posts.length > 0 ? posts[posts.length - 1]!.seq : 0,
       'worker_killed',
     );
-    return {
-      name,
-      ...(worktreeRemoved !== undefined ? { worktreeRemoved } : {}),
-      ...(worktreeError ? { worktreeError } : {}),
-    };
+    return { name, ...cleanup };
   }
 
   async setTitle(
@@ -1218,8 +1206,8 @@ export class SwarmOrchestrator implements SwarmMcpToolBackend {
         `Cannot send direct message to killed worker "${targetName}".`,
       );
     }
-    if (!member.sessionId) {
-      throw new Error(`Worker "${targetName}" has no active daemon session.`);
+    if (!member.sessionId || !active.mcpOwners.has(member.sessionId)) {
+      throw new Error('Worker has no active daemon session.');
     }
 
     await active.store.updateRoster((members) => {

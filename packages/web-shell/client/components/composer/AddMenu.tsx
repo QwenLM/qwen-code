@@ -16,6 +16,7 @@ import {
   CameraIcon,
   FileTextIcon,
   GitBranchIcon,
+  HexagonIcon,
   HistoryIcon,
   ImageIcon,
   Link2Icon,
@@ -111,6 +112,7 @@ export interface AddMenuProps {
    */
   plan?: AddMenuPlanControl;
   workflow?: WorkflowModeControlOptions;
+  swarm?: boolean;
   btw?: { onSelect: () => void; disabledReason?: string };
   shell?: {
     active: boolean;
@@ -441,6 +443,7 @@ export function AddMenu({
   skillsLoaded = false,
   plan,
   workflow,
+  swarm,
   btw,
   shell,
   onHistory,
@@ -670,6 +673,17 @@ export function AddMenu({
     setOpen(false);
   };
 
+  const swarmAction = swarm && !disabled && !commandsOnly && (
+    <>
+      <ActionContent
+        icon={<HexagonIcon />}
+        label={t('swarm.command.start')}
+        description={t('swarm.command.description')}
+      />
+      <span className="text-xs text-muted-foreground">/swarm</span>
+    </>
+  );
+
   const matchingCommands = useMemo(() => {
     if (!mobileActions || mobileActions.shellMode) return [];
     const query = commandQuery.trim().replace(/^\/+/, '');
@@ -769,6 +783,7 @@ export function AddMenu({
     availability,
     workflowControl,
     plan,
+    swarm,
     btw,
     mobileActions?.onLiveVoice,
     skills.length,
@@ -1066,6 +1081,16 @@ export function AddMenu({
                           />
                         </Button>
                       )}
+                    {swarmAction && (
+                      <Button
+                        variant="ghost"
+                        className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                        data-testid="composer-add-menu-swarm"
+                        onClick={() => prependSkill('/swarm')}
+                      >
+                        {swarmAction}
+                      </Button>
+                    )}
                     {!disabled &&
                       !mobileActions.shellMode &&
                       btw &&
@@ -1329,6 +1354,7 @@ export function AddMenu({
             }}
           >
             {disabled ? null : !anyAvailable ? (
+              !swarmAction &&
               (simpleMode || !btw) &&
               (simpleMode || !openPromptLinksManager) &&
               !onHistory &&
@@ -1610,6 +1636,15 @@ export function AddMenu({
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
               </>
+            )}
+            {swarmAction && (
+              <DropdownMenuItem
+                className={menuStyles.desktopRow}
+                data-testid="composer-add-menu-swarm"
+                onSelect={() => prependSkill('/swarm')}
+              >
+                {swarmAction}
+              </DropdownMenuItem>
             )}
             {!disabled && btw && !simpleMode && !shellModeActive ? (
               <>

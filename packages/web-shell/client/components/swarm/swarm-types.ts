@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type SwarmPanelTab = 'overview' | 'board' | 'members' | 'graph';
 export type SwarmMemberRole = 'coordinator' | 'worker' | 'verifier' | 'monitor';
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 export type SwarmWorkspaceMode = 'inherit' | 'share' | 'branch';
@@ -42,6 +43,7 @@ export interface SwarmMemberRecord {
   role: SwarmMemberRole;
   addedBy: string;
   agentId: string;
+  sessionId?: string;
   conversationId?: string;
   transcriptPath?: string;
   color?: string;

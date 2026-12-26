@@ -332,6 +332,23 @@ export interface OverviewProjection {
   teamChips: SwarmMemberRecord[];
 }
 
+export function getSwarmMemberSessionId(
+  member: SwarmMemberRecord,
+  coordinatorSessionId: string,
+): string | undefined {
+  const { conversationId } = member;
+  if (
+    member.role === 'coordinator' ||
+    !conversationId ||
+    conversationId === coordinatorSessionId ||
+    conversationId.startsWith('swarm-') ||
+    (conversationId === member.agentId && conversationId !== member.sessionId)
+  ) {
+    return undefined;
+  }
+  return conversationId;
+}
+
 export function isEffectiveSwarmMember(member: SwarmMemberRecord): boolean {
   return member.role !== 'monitor' && member.state !== 'killed';
 }

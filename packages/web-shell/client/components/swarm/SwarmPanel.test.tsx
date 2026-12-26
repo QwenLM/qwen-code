@@ -104,6 +104,8 @@ const makeMembers = (): SwarmMemberRecord[] => [
     lastPostSeq: 5,
   }),
   mkMember('api', {
+    agentId: 'conv-api',
+    sessionId: 'conv-api',
     conversationId: 'conv-api',
     workspaceMode: 'share',
     workspacePath: '/repo/.worktrees/api',
@@ -335,6 +337,50 @@ describe('Swarm entry extraction, tab deduplication & persistence', () => {
 });
 
 describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () => {
+  it('keeps a private draft private when its only recipient leaves, then shows read-only history', async () => {
+    const post = vi.fn();
+    const direct = vi.fn();
+    const getSwarm = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeSnapshot({ posts: [], members: [mkMember('api')] }),
+      )
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          posts: [mkPost(1, 'coordinator', 'Update')],
+          members: [],
+        }),
+      )
+      .mockResolvedValueOnce(makeSnapshot({ state: 'persisted' }));
+    const { rerenderPanel } = renderPanel({
+      getSwarm,
+      navigation: { tab: 'board' },
+      onPostBoardMessage: post,
+      onSendDirectMessage: direct,
+    });
+    fireEvent.change(await screen.findByTestId('swarm-composer-target'), {
+      target: { value: 'api' },
+    });
+    const input = screen.getByTestId(
+      'swarm-composer-input',
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'For API only' } });
+    fireEvent.click(screen.getByTestId('swarm-refresh-button'));
+    await screen.findByTestId('swarm-board-new-divider');
+    expect(input.value).toBe('For API only');
+    expect(screen.getByRole('alert').textContent).toContain('recipient');
+    expect(
+      screen.getByTestId('swarm-composer-send').hasAttribute('disabled'),
+    ).toBe(true);
+    fireEvent.submit(screen.getByTestId('swarm-board-composer'));
+    expect(post).not.toHaveBeenCalled();
+    expect(direct).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    rerenderPanel({ navigation: { tab: 'board' } });
+    fireEvent.click(screen.getByTestId('swarm-refresh-button'));
+    await screen.findByText('History · Read only');
+    expect(screen.queryByTestId('swarm-board-composer')).toBeNull();
+  });
   afterEach(cleanup);
 
   it('renders Overview with deduplicated tasks, verification separation, Other thread, and team filter', async () => {
@@ -542,7 +588,11 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
       agg.edges.find((e) => e.from === 'api' && e.to === 'api'),
     ).toBeUndefined();
 
-    renderPanel({ getSwarm: vi.fn().mockResolvedValue(makeSnapshot()) });
+    const onOpenMemberSession = vi.fn();
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(makeSnapshot()),
+      onOpenMemberSession,
+    });
     await waitFor(() =>
       expect(screen.getByTestId('swarm-tab-graph')).toBeTruthy(),
     );
@@ -559,6 +609,12 @@ describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () =>
     expect(screen.getByTestId('swarm-hive-focused-cluster')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('swarm-graph-mode-mentions'));
+    fireEvent.click(screen.getByTestId('swarm-mention-node-api'));
+    expect(onOpenMemberSession).toHaveBeenCalledWith({
+      sessionId: 'conv-api',
+      workspaceCwd: '/repo',
+      label: 'api',
+    });
     expect(screen.getByTestId('swarm-mention-edge-api-qa').dataset.weight).toBe(
       '1',
     );

@@ -6,6 +6,7 @@
 
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { buildSwarmTabId } from './swarm-helpers';
+import type { SwarmPanelTab } from './swarm-types';
 
 export interface SwarmPanelTabData {
   id: string;
@@ -13,6 +14,7 @@ export interface SwarmPanelTabData {
   title: string;
   sessionId: string;
   swarmId: string;
+  navigation?: { tab: SwarmPanelTab };
   workspaceCwd?: string;
 }
 
@@ -76,6 +78,7 @@ export function createSwarmPanelTab(
     title: request.title || request.swarmId,
     sessionId,
     swarmId: request.swarmId,
+    ...(request.swarmTab ? { navigation: { tab: request.swarmTab } } : {}),
     ...(workspaceCwd ? { workspaceCwd } : {}),
   };
 }
@@ -92,11 +95,7 @@ export function upsertSwarmPanelTab<T extends { id: string; title: string }>(
   if (existingIndex === -1) {
     return [...tabs, tab];
   }
-  const existing = tabs[existingIndex]!;
-  if (existing.title === tab.title) {
-    return [...tabs];
-  }
   const next = [...tabs];
-  next[existingIndex] = { ...existing, title: tab.title };
+  next[existingIndex] = { ...tabs[existingIndex], ...tab };
   return next;
 }

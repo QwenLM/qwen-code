@@ -16,6 +16,7 @@ import { useI18n } from '../../i18n';
 import {
   formatReplayDuration,
   getSwarmMemberColor,
+  getSwarmMemberSessionId,
   projectHiveGraph,
   projectMentionsGraph,
   summarizeOneLine,
@@ -175,21 +176,9 @@ export function SwarmGraphTab({
   ) => {
     const name = member?.name ?? fallbackName;
     if (!name) return;
-    if (
-      member &&
-      member.role !== 'coordinator' &&
-      member.conversationId &&
-      member.conversationId !== sessionId &&
-      member.conversationId !== member.agentId &&
-      !member.conversationId.startsWith('swarm-') &&
-      workspaceCwd &&
-      onOpenMemberSession
-    ) {
-      onOpenMemberSession({
-        sessionId: member.conversationId,
-        workspaceCwd,
-        label: member.name,
-      });
+    const target = member && getSwarmMemberSessionId(member, sessionId);
+    if (target && workspaceCwd && onOpenMemberSession) {
+      onOpenMemberSession({ sessionId: target, workspaceCwd, label: name });
       return;
     }
     onFilterBoardByMember(name);

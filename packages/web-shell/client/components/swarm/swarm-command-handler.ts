@@ -4,13 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useCallback, useRef } from 'react';
+import {
+  useActions,
+  useDaemonSessionOwnerGuard,
+} from '@qwen-code/web-shell/daemon-react-sdk';
+import type { ComposerSubmitMetadata } from '../../hooks/useComposerCore';
+import type { getTranslator } from '../../i18n';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { buildSwarmTabId } from './swarm-helpers';
-import type { SwarmSnapshotResponse } from './swarm-types';
+import type { SwarmSummaryInfo } from './swarm-types';
 
 export type ParsedWebShellSwarmCommand =
   | { kind: 'start'; goal: string }
-  | { kind: 'board' }
+  | { kind: 'overview' | 'board' }
   | { kind: 'stop' };
 
 export function parseWebShellSwarmCommand(
@@ -19,121 +26,160 @@ export function parseWebShellSwarmCommand(
   const trimmed = rawText.trim();
   if (!/^\/swarm(?:\s|$)/i.test(trimmed)) return null;
   const rest = trimmed.slice('/swarm'.length).trim();
-  if (!rest) return { kind: 'board' };
+  if (!rest) return { kind: 'overview' };
   const [head = '', ...tail] = rest.split(/\s+/);
   const keyword = head.toLowerCase();
   if (tail.length === 0) {
-    if (keyword === 'board' || keyword === 'status') return { kind: 'board' };
+    if (keyword === 'board') return { kind: 'board' };
+    if (keyword === 'status') return { kind: 'overview' };
     if (keyword === 'stop') return { kind: 'stop' };
   }
   return { kind: 'start', goal: rest };
 }
 
-export interface HandleWebShellSwarmCommandOptions {
-  text: string;
-  sessionId?: string;
-  workspaceCwd?: string;
-  getSwarm: () => Promise<SwarmSnapshotResponse>;
-  activateSwarm?: (request: {
-    title?: string;
-    goal?: string;
-  }) => Promise<SwarmSnapshotResponse>;
-  stopSwarm?: () => Promise<{ stopped: boolean }>;
+type SwarmCommandOptions = {
+  available: boolean;
+  t: ReturnType<typeof getTranslator>;
+  connectionRef: { current: { sessionId?: string; workspaceCwd?: string } };
+  ensureComposerSessionRef: { current: () => Promise<string> };
   onOpenSwarm: (request: TurnOutputOpenRequest) => void;
-  pushToast: (
-    kind: 'info' | 'warning' | 'error' | 'success',
-    msg: string,
-  ) => void;
+  pushToast: (kind: 'info' | 'warning' | 'error', msg: string) => void;
+};
+
+export function useWebShellSwarmCommand({
+  available,
+  t,
+  connectionRef,
+  ensureComposerSessionRef,
+  onOpenSwarm,
+  pushToast,
+}: SwarmCommandOptions) {
+  const actions = useActions();
+  const ownerGuard = useDaemonSessionOwnerGuard();
+  const pending = useRef(false);
+  return useCallback(
+    (
+      text: string,
+      hasAttachments: boolean,
+      blocked: boolean,
+      commitAccepted?: () => void,
+      retainDraft?: ComposerSubmitMetadata['retainDraftDuringSessionCreation'],
+    ) => {
+      const parsed = parseWebShellSwarmCommand(text);
+      if (!parsed) return false;
+      if (!available || hasAttachments) {
+        pushToast(
+          'warning',
+          t(
+            hasAttachments
+              ? 'swarm.command.textOnly'
+              : 'session.workspaceActionUnavailable',
+          ),
+        );
+        return false;
+      }
+      if (pending.current || (parsed.kind === 'start' && blocked)) {
+        pushToast('info', t('swarm.command.busy'));
+        return false;
+      }
+      const existing = connectionRef.current.sessionId;
+      if (!existing && parsed.kind !== 'start') {
+        pushToast('info', t('swarm.command.empty'));
+        return false;
+      }
+      const { activateSwarm, stopSwarm } = actions;
+      if (
+        (parsed.kind === 'start' && !activateSwarm) ||
+        (parsed.kind === 'stop' && !stopSwarm)
+      ) {
+        pushToast('warning', t('session.backendActionUnavailable'));
+        return false;
+      }
+      pending.current = true;
+      const run = async () => {
+        const sessionId =
+          existing ?? (await ensureComposerSessionRef.current());
+        const owner = ownerGuard.capture();
+        if (parsed.kind === 'stop') {
+          const result = await stopSwarm!();
+          if (owner.isCurrent()) {
+            pushToast(
+              'info',
+              t(
+                result.stopped
+                  ? 'swarm.command.stopped'
+                  : 'swarm.command.noActive',
+              ),
+            );
+          }
+          return;
+        }
+        const snap =
+          parsed.kind === 'start'
+            ? await activateSwarm!({
+                title: parsed.goal.replace(/\s+/g, ' ').trim().slice(0, 60),
+                goal: parsed.goal,
+              })
+            : await actions.getSwarm();
+        if (
+          !owner.isCurrent() ||
+          (connectionRef.current.sessionId &&
+            connectionRef.current.sessionId !== sessionId)
+        )
+          return;
+        if (!existing) commitAccepted?.();
+        if (snap.state === 'not_found' || snap.unchanged || !snap.swarm) {
+          pushToast('info', t('swarm.command.empty'));
+          return;
+        }
+        onOpenSwarm(
+          swarmOpenRequest(
+            snap.swarm,
+            parsed,
+            connectionRef.current.workspaceCwd,
+          ),
+        );
+      };
+      // Share the submission's draft assignment while the welcome editor
+      // moves into its new session, so acceptance clears only this goal.
+      const request = !existing && retainDraft ? retainDraft(run) : run();
+      void request
+        .catch((err: unknown) => {
+          if (err instanceof Error && err.name === 'AbortError') return;
+          pushToast('error', err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          pending.current = false;
+        });
+      return Boolean(existing);
+    },
+    [
+      actions,
+      available,
+      connectionRef,
+      ensureComposerSessionRef,
+      onOpenSwarm,
+      ownerGuard,
+      pushToast,
+      t,
+    ],
+  );
 }
 
-/**
- * Handles `/swarm <goal>`, `/swarm board`, and `/swarm stop` directly from the
- * Web Shell composer against the daemon Swarm HTTP routes without touching
- * `packages/core`, `packages/cli`, `packages/qwen`, or `packages/harness`.
- */
-export function handleWebShellSwarmCommand(
-  opts: HandleWebShellSwarmCommandOptions,
-): boolean {
-  const parsed = parseWebShellSwarmCommand(opts.text);
-  if (!parsed) return false;
-
-  if (!opts.sessionId) {
-    opts.pushToast('warning', 'Connect to a session before using /swarm.');
-    return true;
-  }
-
-  const openFromSnapshot = (snap: SwarmSnapshotResponse) => {
-    if (snap.state === 'not_found' || snap.unchanged || !snap.swarm) {
-      opts.pushToast(
-        'info',
-        'No active Swarm in this session. Start one with /swarm <goal>.',
-      );
-      return;
-    }
-    opts.onOpenSwarm({
-      id: buildSwarmTabId(opts.sessionId ?? '', snap.swarm.swarmId),
-      kind: 'swarm',
-      title: snap.swarm.title || snap.swarm.swarmId,
-      turnId: `swarm-cmd-${Date.now()}`,
-      swarmId: snap.swarm.swarmId,
-      createdAt: snap.swarm.createdAt,
-      ...(opts.workspaceCwd ? { workspaceCwd: opts.workspaceCwd } : {}),
-    });
+function swarmOpenRequest(
+  swarm: SwarmSummaryInfo,
+  command: ParsedWebShellSwarmCommand,
+  workspaceCwd?: string,
+): TurnOutputOpenRequest {
+  return {
+    id: buildSwarmTabId(swarm.sessionId, swarm.swarmId),
+    kind: 'swarm',
+    sourceSessionId: swarm.sessionId,
+    title: swarm.title || swarm.swarmId,
+    turnId: `swarm-cmd-${Date.now()}`,
+    swarmId: swarm.swarmId,
+    swarmTab: command.kind === 'board' ? 'board' : 'overview',
+    createdAt: swarm.createdAt,
+    workspaceCwd,
   };
-
-  if (parsed.kind === 'board') {
-    void opts
-      .getSwarm()
-      .then(openFromSnapshot)
-      .catch((err) => {
-        opts.pushToast(
-          'error',
-          err instanceof Error ? err.message : String(err),
-        );
-      });
-    return true;
-  }
-
-  if (parsed.kind === 'stop') {
-    if (!opts.stopSwarm) {
-      opts.pushToast('warning', 'Swarm stop is unavailable on this daemon.');
-      return true;
-    }
-    void opts
-      .stopSwarm()
-      .then((res) => {
-        opts.pushToast(
-          'info',
-          res.stopped
-            ? 'Swarm stopped and active workers cleaned up.'
-            : 'No active Swarm to stop.',
-        );
-      })
-      .catch((err) => {
-        opts.pushToast(
-          'error',
-          err instanceof Error ? err.message : String(err),
-        );
-      });
-    return true;
-  }
-
-  if (!opts.activateSwarm) {
-    opts.pushToast(
-      'warning',
-      'Swarm activation is unavailable on this daemon.',
-    );
-    return true;
-  }
-
-  const title = parsed.goal.replace(/\s+/g, ' ').trim().slice(0, 60);
-  void opts
-    .activateSwarm({ title, goal: parsed.goal })
-    .then((snap) => {
-      openFromSnapshot(snap);
-    })
-    .catch((err) => {
-      opts.pushToast('error', err instanceof Error ? err.message : String(err));
-    });
-  return true;
 }

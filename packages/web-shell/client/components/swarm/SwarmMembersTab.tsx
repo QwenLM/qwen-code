@@ -15,6 +15,7 @@ import {
 import { useI18n } from '../../i18n';
 import {
   getSwarmMemberColor,
+  getSwarmMemberSessionId,
   projectMembers,
   type MemberRowProjection,
 } from './swarm-helpers';
@@ -57,37 +58,19 @@ export function SwarmMembersTab({
     [search, snapshot],
   );
 
-  const isOpenableMemberSession = (member: SwarmMemberRecord) =>
-    member.role !== 'coordinator' &&
-    Boolean(
-      member.conversationId &&
-        member.conversationId !== sessionId &&
-        member.conversationId !== member.agentId &&
-        !member.conversationId.startsWith('swarm-') &&
-        workspaceCwd &&
-        onOpenMemberSession,
-    );
-
-  const handleMemberClick = (member: SwarmMemberRecord) => {
-    if (
-      isOpenableMemberSession(member) &&
-      workspaceCwd &&
-      onOpenMemberSession
-    ) {
-      onOpenMemberSession({
-        sessionId: member.conversationId!,
-        workspaceCwd,
-        label: member.name,
-      });
-      return;
-    }
-    onFilterBoardByMember(member.name);
-  };
-
   const renderRow = (row: MemberRowProjection) => {
     const { member, currentTasks, latestPost } = row;
     const color = getSwarmMemberColor(member);
-    const canOpenConv = isOpenableMemberSession(member);
+    const target = getSwarmMemberSessionId(member, sessionId);
+    const openConversation =
+      target && workspaceCwd && onOpenMemberSession
+        ? () =>
+            onOpenMemberSession({
+              sessionId: target,
+              workspaceCwd,
+              label: member.name,
+            })
+        : undefined;
     const primaryTask = currentTasks[0];
 
     return (
@@ -96,7 +79,7 @@ export function SwarmMembersTab({
         type="button"
         className={styles.memberRowButton}
         data-testid={`swarm-member-${member.name}`}
-        onClick={() => handleMemberClick(member)}
+        onClick={openConversation ?? (() => onFilterBoardByMember(member.name))}
       >
         <div className={styles.memberRowTop}>
           <div className={styles.memberRowIdentity}>
@@ -168,10 +151,10 @@ export function SwarmMembersTab({
             </span>
           </div>
           <span className={styles.memberActionHint}>
-            {canOpenConv
+            {openConversation
               ? t('swarm.members.openConversation')
               : t('swarm.members.filterBoard')}
-            {canOpenConv ? (
+            {openConversation ? (
               <ArrowUpRightIcon size={11} aria-hidden="true" />
             ) : (
               <ArrowRightIcon size={11} aria-hidden="true" />

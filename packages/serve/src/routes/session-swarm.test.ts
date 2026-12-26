@@ -43,11 +43,24 @@ function createRuntime(opts: {
     bridge: {
       hasSession: vi.fn((id: string) => sessionSet.has(id)),
       listSessions: vi.fn(() => [...sessionSet]),
-      spawnOrAttach: vi.fn(async (req: { workspaceCwd: string }) => {
-        const sid = `worker-${opts.id}-${sessionSet.size}`;
-        sessionSet.add(sid);
-        return { sessionId: sid, workspaceCwd: req.workspaceCwd };
-      }),
+      spawnOrAttach: vi.fn(
+        async (req: {
+          workspaceCwd: string;
+          initialCwd?: { path: string };
+        }) => {
+          if (req.workspaceCwd !== opts.cwd)
+            throw new Error('Wrong workspace binding');
+          const sid = `worker-${opts.id}-${sessionSet.size}`;
+          sessionSet.add(sid);
+          return {
+            sessionId: sid,
+            workspaceCwd: req.workspaceCwd,
+            currentCwd: req.initialCwd
+              ? await fs.realpath(req.initialCwd.path)
+              : opts.cwd,
+          };
+        },
+      ),
       addSessionRuntimeMcpServer: vi.fn(async () => ({
         added: true,
         toolCount: 5,

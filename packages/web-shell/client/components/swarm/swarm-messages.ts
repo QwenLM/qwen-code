@@ -14,6 +14,19 @@ type MessageEntry =
  * builds so `/export html` stays lean.
  */
 export const SWARM_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
+  'swarm.command.start': 'Start Swarm',
+  'swarm.command.description': 'Give a team of agents a shared goal',
+  'swarm.command.hint': '<goal> | board | status | stop',
+  'swarm.command.empty': 'No Swarm yet. Start one with /swarm <goal>.',
+  'swarm.command.stopped': 'Swarm stopped.',
+  'swarm.command.noActive': 'No active Swarm to stop.',
+  'swarm.command.textOnly': 'Remove attachments before using /swarm.',
+  'swarm.command.busy':
+    'Wait for the current request to finish before starting Swarm.',
+  'swarm.connection.history': 'History · Read only',
+  'swarm.board.recipientMissing':
+    'This recipient is unavailable. Choose another recipient to send your draft.',
+  'swarm.stopError': 'Could not stop Swarm. Try again.',
   'swarm.openAction': 'Open Swarm',
   'swarm.eyebrow': 'SWARM',
   'swarm.tabOverview': 'Overview',
@@ -127,6 +140,17 @@ export const SWARM_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
 };
 
 export const SWARM_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'swarm.command.start': '启动 Swarm',
+  'swarm.command.description': '为多个智能体设定共同目标',
+  'swarm.command.hint': '<目标> | board | status | stop',
+  'swarm.command.empty': '当前会话还没有 Swarm。输入 /swarm <目标> 启动。',
+  'swarm.command.stopped': 'Swarm 已停止。',
+  'swarm.command.noActive': '当前没有运行中的 Swarm。',
+  'swarm.command.textOnly': '请先移除附件再使用 /swarm。',
+  'swarm.command.busy': '请等待当前请求完成后再启动 Swarm。',
+  'swarm.connection.history': '历史记录 · 只读',
+  'swarm.board.recipientMissing': '收件人已离开，请重新选择收件人再发送草稿。',
+  'swarm.stopError': '未能停止 Swarm，请重试。',
   'swarm.openAction': '打开蜂群',
   'swarm.eyebrow': 'SWARM 蜂群',
   'swarm.tabOverview': '概览',
@@ -236,6 +260,17 @@ export const SWARM_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const SWARM_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'swarm.command.start': '啟動 Swarm',
+  'swarm.command.description': '為多個代理程式設定共同目標',
+  'swarm.command.hint': '<目標> | board | status | stop',
+  'swarm.command.empty': '目前工作階段還沒有 Swarm。輸入 /swarm <目標> 啟動。',
+  'swarm.command.stopped': 'Swarm 已停止。',
+  'swarm.command.noActive': '目前沒有執行中的 Swarm。',
+  'swarm.command.textOnly': '請先移除附件再使用 /swarm。',
+  'swarm.command.busy': '請等待目前的請求完成後再啟動 Swarm。',
+  'swarm.connection.history': '歷史紀錄 · 唯讀',
+  'swarm.board.recipientMissing': '收件人已離開，請重新選擇收件人再傳送草稿。',
+  'swarm.stopError': '無法停止 Swarm，請重試。',
   'swarm.openAction': '開啟蜂群',
   'swarm.eyebrow': 'SWARM 蜂群',
   'swarm.tabOverview': '概覽',
@@ -345,6 +380,20 @@ export const SWARM_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const SWARM_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
+  'swarm.command.start': 'Swarm を開始',
+  'swarm.command.description': '複数のエージェントに共通の目標を設定',
+  'swarm.command.hint': '<目標> | board | status | stop',
+  'swarm.command.empty':
+    'このセッションに Swarm はありません。/swarm <目標> で開始します。',
+  'swarm.command.stopped': 'Swarm を停止しました。',
+  'swarm.command.noActive': '実行中の Swarm はありません。',
+  'swarm.command.textOnly': '/swarm を使う前に添付ファイルを削除してください。',
+  'swarm.command.busy':
+    '現在のリクエストが完了してから Swarm を開始してください。',
+  'swarm.connection.history': '履歴 · 読み取り専用',
+  'swarm.board.recipientMissing':
+    '宛先が利用できません。下書きを送信するには宛先を選び直してください。',
+  'swarm.stopError': 'Swarm を停止できませんでした。もう一度お試しください。',
   'swarm.openAction': 'Swarm を開く',
   'swarm.eyebrow': 'スウォーム',
   'swarm.tabOverview': '概要',
@@ -457,6 +506,20 @@ export const SWARM_PANEL_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const SWARM_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
+  'swarm.command.start': 'Запустить Swarm',
+  'swarm.command.description': 'Задайте общую цель для группы агентов',
+  'swarm.command.hint': '<цель> | board | status | stop',
+  'swarm.command.empty':
+    'В этом сеансе ещё нет Swarm. Введите /swarm <цель> для запуска.',
+  'swarm.command.stopped': 'Swarm остановлен.',
+  'swarm.command.noActive': 'Нет активного Swarm для остановки.',
+  'swarm.command.textOnly': 'Удалите вложения перед использованием /swarm.',
+  'swarm.command.busy':
+    'Дождитесь завершения текущего запроса перед запуском Swarm.',
+  'swarm.connection.history': 'История · Только чтение',
+  'swarm.board.recipientMissing':
+    'Получатель недоступен. Выберите другого получателя для отправки черновика.',
+  'swarm.stopError': 'Не удалось остановить Swarm. Попробуйте ещё раз.',
   'swarm.openAction': 'Открыть рой',
   'swarm.eyebrow': 'РОЙ АГЕНТОВ',
   'swarm.tabOverview': 'Обзор',
@@ -569,6 +632,19 @@ export const SWARM_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const SWARM_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
+  'swarm.command.start': 'بدء Swarm',
+  'swarm.command.description': 'تحديد هدف مشترك لمجموعة من الوكلاء',
+  'swarm.command.hint': '<الهدف> | board | status | stop',
+  'swarm.command.empty':
+    'لا يوجد Swarm في هذه الجلسة. ابدأ باستخدام ‎/swarm <الهدف>.',
+  'swarm.command.stopped': 'تم إيقاف Swarm.',
+  'swarm.command.noActive': 'لا يوجد Swarm نشط لإيقافه.',
+  'swarm.command.textOnly': 'أزل المرفقات قبل استخدام ‎/swarm.',
+  'swarm.command.busy': 'انتظر حتى يكتمل الطلب الحالي قبل بدء Swarm.',
+  'swarm.connection.history': 'السجل · للقراءة فقط',
+  'swarm.board.recipientMissing':
+    'المستلم غير متاح. اختر مستلمًا آخر لإرسال المسودة.',
+  'swarm.stopError': 'تعذّر إيقاف Swarm. أعد المحاولة.',
   'swarm.openAction': 'فتح السرب',
   'swarm.eyebrow': 'سرب الوكلاء',
   'swarm.tabOverview': 'نظرة عامة',

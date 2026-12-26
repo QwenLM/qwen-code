@@ -59,6 +59,7 @@ export interface DaemonSessionSwarmMember {
   role: DaemonSessionSwarmMemberRole;
   addedBy: string;
   agentId: string;
+  sessionId?: string;
   conversationId?: string;
   transcriptPath?: string;
   color?: string;

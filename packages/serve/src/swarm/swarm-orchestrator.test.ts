@@ -89,11 +89,22 @@ function createFakeRuntime(baseDir: string, workspaceCwd: string) {
     trusted: true,
     clientMcpSenderRegistry: registry,
     bridge: {
-      spawnOrAttach: vi.fn(async () => {
-        const sessionId = `worker-session-${++spawnCounter}`;
-        ensureStream(sessionId);
-        return { sessionId };
-      }),
+      spawnOrAttach: vi.fn(
+        async (req: {
+          workspaceCwd: string;
+          initialCwd?: { path: string };
+        }) => {
+          expect(req.workspaceCwd).toBe(workspaceCwd);
+          const sessionId = `worker-session-${++spawnCounter}`;
+          ensureStream(sessionId);
+          return {
+            sessionId,
+            currentCwd: req.initialCwd
+              ? await fs.realpath(req.initialCwd.path)
+              : workspaceCwd,
+          };
+        },
+      ),
       sendPrompt: vi.fn(
         async (
           sessionId: string,
@@ -170,6 +181,35 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     expect(parsed.refs).toEqual([12, 34]);
   });
 
+  it('rolls back an isolated worker if the bound bridge rejects spawn', async () => {
+    const { runtime } = createFakeRuntime(tmpDir, workspaceCwd);
+    const removeWorktree = vi.fn(async () => {});
+    const orchestrator = new SwarmOrchestrator(runtime, {
+      stallWatchdogMs: 0,
+      worktreeOps: {
+        async createWorktree({ worktreePath }) {
+          await fs.mkdir(worktreePath, { recursive: true });
+        },
+        removeWorktree,
+      },
+    });
+    await orchestrator.activateSwarm('coord', { swarmId: 'demo' });
+    vi.mocked(runtime.bridge.spawnOrAttach).mockRejectedValueOnce(
+      new Error('spawn rejected'),
+    );
+    await expect(
+      orchestrator.addWorkers('demo', 'coordinator', {
+        name: 'reviewer',
+        brief: 'Review',
+        workspace: 'branch',
+      }),
+    ).rejects.toThrow('spawn rejected');
+    expect(removeWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ branchName: 'swarm/demo/reviewer' }),
+    );
+    await orchestrator.stopSwarm('coord');
+  });
+
   it('attaches first-party role-scoped MCP servers, enforces identity/guards, wakes peers, and cleans up on kill/stop', async () => {
     const fake = createFakeRuntime(tmpDir, workspaceCwd);
     const worktreeCreated: string[] = [];
@@ -197,6 +237,19 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     });
     expect(activated.state).toBe('live');
     expect(activated.unchanged).toBe(false);
+    expect(
+      await orchestrator.getSnapshot('coord-1', { swarmId: 'other' }),
+    ).toMatchObject({ state: 'not_found' });
+    expect(fake.prompts[0]?.text).toBe('Coordinate parallel auth refactor');
+    expect(fake.runtime.bridge.sendPrompt).toHaveBeenCalledWith(
+      'coord-1',
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        promptId: expect.stringMatching(/^swarm:activate:swarm-/),
+        modelPrompt: expect.stringContaining('Swarm Coordinator Activated'),
+      }),
+    );
     expect(fake.addedMcp).toEqual([
       { sessionId: 'coord-1', name: SWARM_MCP_SERVER_NAME },
     ]);
@@ -260,6 +313,9 @@ describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
     })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
     expect(addResp.result.isError).toBeUndefined();
     expect(worktreeCreated).toHaveLength(1);
+    expect(path.dirname(worktreeCreated[0]!)).toBe(
+      path.join(workspaceCwd, '.qwen', 'worktrees'),
+    );
     expect(fake.addedMcp).toContainEqual({
       sessionId: 'worker-session-1',
       name: SWARM_MCP_SERVER_NAME,

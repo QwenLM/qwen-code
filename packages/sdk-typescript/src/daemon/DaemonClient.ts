@@ -44,6 +44,7 @@ import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as Inbox from './inbox-agent.js';
 import { makeInboxLearning } from './inbox-learning-requests.js';
+import { makeSessionSwarmRequests } from './session-swarm-requests.js';
 import * as Scheduler from './inbox-scheduler-requests.js';
 import * as PromptLinks from './prompt-links.js';
 import * as Supervisor from './session-supervisor.js';
@@ -315,14 +316,6 @@ import type {
   DaemonSessionGoalStagesResponse,
   DaemonSessionTeamQuery,
   DaemonSessionTeamResponse,
-  DaemonSessionSwarmQuery,
-  DaemonSessionSwarmResponse,
-  DaemonSessionSwarmActivateRequest,
-  DaemonSessionSwarmStopResponse,
-  DaemonSessionSwarmPostRequest,
-  DaemonSessionSwarmPostResponse,
-  DaemonSessionSwarmDirectRequest,
-  DaemonSessionSwarmDirectResponse,
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
@@ -5294,134 +5287,24 @@ export class DaemonClient {
     );
   }
 
-  sessionSwarm(
-    sessionId: string,
-    query?: DaemonSessionSwarmQuery,
-    clientId?: string,
-  ): Promise<DaemonSessionSwarmResponse> {
-    const params = new URLSearchParams();
-    if (query?.swarmId) {
-      params.set('swarmId', query.swarmId);
-    }
-    if (query?.sinceSeq !== undefined) {
-      params.set('sinceSeq', String(query.sinceSeq));
-    }
-    if (query?.etag) {
-      params.set('etag', query.etag);
-    }
-    if (query?.rosterKey) {
-      params.set('rosterKey', query.rosterKey);
-    }
-    const qs = params.toString();
-    return this.jsonRequest<DaemonSessionSwarmResponse>(
-      `/session/${urlEncode(sessionId)}/swarm${qs ? `?${qs}` : ''}`,
-      'GET /session/:id/swarm',
-      { clientId },
-    );
-  }
-
-  activateSessionSwarm(
-    sessionId: string,
-    request: DaemonSessionSwarmActivateRequest = {},
-    clientId?: string,
-  ): Promise<DaemonSessionSwarmResponse> {
-    return this.jsonRequest<DaemonSessionSwarmResponse>(
-      `/session/${urlEncode(sessionId)}/swarm/activate`,
-      'POST /session/:id/swarm/activate',
-      { method: 'POST', body: request, clientId },
-    );
-  }
-
-  stopSessionSwarm(
-    sessionId: string,
-    clientId?: string,
-  ): Promise<DaemonSessionSwarmStopResponse> {
-    return this.jsonRequest<DaemonSessionSwarmStopResponse>(
-      `/session/${urlEncode(sessionId)}/swarm/stop`,
-      'POST /session/:id/swarm/stop',
-      { method: 'POST', body: {}, clientId },
-    );
-  }
-
-  postSessionSwarmMessage(
-    sessionId: string,
-    request: DaemonSessionSwarmPostRequest,
-    clientId?: string,
-  ): Promise<DaemonSessionSwarmPostResponse> {
-    return this.jsonRequest<DaemonSessionSwarmPostResponse>(
-      `/session/${urlEncode(sessionId)}/swarm/post`,
-      'POST /session/:id/swarm/post',
-      { method: 'POST', body: request, clientId },
-    );
-  }
-
-  sendSessionSwarmDirectMessage(
-    sessionId: string,
-    request: DaemonSessionSwarmDirectRequest,
-    clientId?: string,
-  ): Promise<DaemonSessionSwarmDirectResponse> {
-    return this.jsonRequest<DaemonSessionSwarmDirectResponse>(
-      `/session/${urlEncode(sessionId)}/swarm/direct`,
-      'POST /session/:id/swarm/direct',
-      { method: 'POST', body: request, clientId },
-    );
-  }
-
-  async *sessionSwarmEvents(
-    sessionId: string,
-    opts: { signal?: AbortSignal; clientId?: string } = {},
-  ): AsyncGenerator<{
-    type: 'swarm_updated';
-    sessionId: string;
-    swarmId: string;
-    head: number;
-    revision?: number;
-    reason?: string;
-  }> {
-    const label = 'GET /session/:id/swarm/events';
-    const res = await this._fetch(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/swarm/events`,
-      {
+  private readonly swarmRequests = makeSessionSwarmRequests(
+    this.jsonRequest.bind(this),
+    async (path, label, opts) => {
+      const res = await this._fetch(this.baseUrl + path, {
         headers: this.headers({ Accept: 'text/event-stream' }, opts.clientId),
-        ...(opts.signal ? { signal: opts.signal } : {}),
-      },
-    );
-    if (!res.ok) throw await this.failOnError(res, label);
-    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    if (!contentType.includes('text/event-stream') || !res.body) {
-      void discardResponseBody(res);
-      return;
-    }
-    for await (const frame of parseNamedSseStream(res.body, opts.signal)) {
-      if (frame.event !== 'swarm_updated' || !frame.data) continue;
-      const parsed = frame.data as {
-        type?: string;
-        sessionId?: string;
-        swarmId?: string;
-        head?: number;
-        revision?: number;
-        reason?: string;
-      };
-      if (
-        typeof parsed.sessionId === 'string' &&
-        typeof parsed.swarmId === 'string' &&
-        typeof parsed.head === 'number'
-      ) {
-        yield {
-          type: 'swarm_updated',
-          sessionId: parsed.sessionId,
-          swarmId: parsed.swarmId,
-          head: parsed.head,
-          ...(typeof parsed.revision === 'number'
-            ? { revision: parsed.revision }
-            : {}),
-          ...(typeof parsed.reason === 'string'
-            ? { reason: parsed.reason }
-            : {}),
-        };
-      }
-    }
-  }
+        signal: opts.signal,
+      });
+      if (!res.ok) throw await this.failOnError(res, label);
+      return res;
+    },
+  );
+  readonly sessionSwarm = this.swarmRequests.sessionSwarm;
+  readonly activateSessionSwarm = this.swarmRequests.activateSessionSwarm;
+  readonly stopSessionSwarm = this.swarmRequests.stopSessionSwarm;
+  readonly postSessionSwarmMessage = this.swarmRequests.postSessionSwarmMessage;
+  readonly sendSessionSwarmDirectMessage =
+    this.swarmRequests.sendSessionSwarmDirectMessage;
+  readonly sessionSwarmEvents = this.swarmRequests.sessionSwarmEvents;
 
   acknowledgeSessionGoalStage(
     sessionId: string,

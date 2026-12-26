@@ -4112,6 +4112,18 @@ export const ChatEditor = memo(
           onFilePickerCancel={focusComposer}
           onInsertReference={handleAddMenuInsertReference}
           onPrependSkill={handleAddMenuPrependSkill}
+          swarm={
+            !isSimple &&
+            !core.shellMode &&
+            !isPreparing &&
+            !core.hasAttachments &&
+            !core.pendingImageBatchCount &&
+            commands.some(
+              (command) =>
+                command.name === 'swarm' &&
+                command.source === 'builtin-command',
+            )
+          }
           getWorkspaceActions={getAddMenuWorkspaceActions}
           skills={skills ?? []}
           onSkillsOpenChange={

@@ -87,7 +87,7 @@ export function SwarmBoardTab({
   const [follow, setFollow] = useState(true);
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
-  const [composerTarget, setComposerTarget] = useState('board');
+  const [composerTarget, setComposerTarget] = useState('');
   const [composerDraft, setComposerDraft] = useState('');
   const [composerSending, setComposerSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -96,28 +96,35 @@ export function SwarmBoardTab({
 
   const directableWorkers = useMemo(
     () =>
-      members.filter((m) => m.name !== 'coordinator' && m.state !== 'killed'),
+      members.filter(
+        (m) =>
+          m.name !== 'coordinator' &&
+          m.state !== 'killed' &&
+          m.state !== 'stopped',
+      ),
     [members],
   );
 
-  const effectiveComposerTarget =
-    composerTarget !== 'board' &&
-    directableWorkers.some((m) => m.name === composerTarget)
-      ? composerTarget
-      : 'board';
+  const recipientMissing =
+    composerTarget !== '' &&
+    !directableWorkers.some((m) => m.name === composerTarget);
+  const canSend =
+    !composerSending &&
+    !!composerDraft.trim() &&
+    (composerTarget
+      ? !recipientMissing && !!onSendDirectMessage
+      : !!onPostBoardMessage);
 
   const handleComposerSend = async () => {
     const trimmed = composerDraft.trim();
-    if (!trimmed || composerSending) return;
+    if (!canSend) return;
     setComposerSending(true);
     setComposerError(null);
     try {
-      if (effectiveComposerTarget === 'board') {
-        if (!onPostBoardMessage) return;
-        await onPostBoardMessage(trimmed);
+      if (composerTarget) {
+        await onSendDirectMessage?.(composerTarget, trimmed);
       } else {
-        if (!onSendDirectMessage) return;
-        await onSendDirectMessage(effectiveComposerTarget, trimmed);
+        await onPostBoardMessage?.(trimmed);
       }
       setComposerDraft('');
     } catch (err) {
@@ -318,7 +325,7 @@ export function SwarmBoardTab({
 
             return (
               <Fragment key={post.seq}>
-                {index === firstUnreadIndex && lastSeenHead > 0 && (
+                {index === firstUnreadIndex && (
                   <div
                     className={styles.newDivider}
                     data-testid="swarm-board-new-divider"
@@ -424,15 +431,27 @@ export function SwarmBoardTab({
           }}
         >
           <div className={styles.boardComposerRow}>
-            {onSendDirectMessage && directableWorkers.length > 0 && (
+            {(composerTarget ||
+              (onSendDirectMessage && directableWorkers.length > 0)) && (
               <select
                 className={styles.filterSelect}
                 aria-label={t('swarm.board.composerTarget')}
-                value={effectiveComposerTarget}
-                onChange={(e) => setComposerTarget(e.target.value)}
+                value={composerTarget}
+                disabled={composerSending}
+                onChange={(e) => {
+                  setComposerTarget(e.target.value);
+                  setComposerError(null);
+                }}
                 data-testid="swarm-composer-target"
               >
-                <option value="board">{t('swarm.board.composerPublic')}</option>
+                <option value="" disabled={!onPostBoardMessage}>
+                  {t('swarm.board.composerPublic')}
+                </option>
+                {recipientMissing && (
+                  <option value={composerTarget} disabled>
+                    @{composerTarget}
+                  </option>
+                )}
                 {directableWorkers.map((w) => (
                   <option key={w.name} value={w.name}>
                     @{w.name}
@@ -446,10 +465,10 @@ export function SwarmBoardTab({
               value={composerDraft}
               onChange={(e) => setComposerDraft(e.target.value)}
               placeholder={
-                effectiveComposerTarget === 'board'
+                composerTarget === ''
                   ? t('swarm.board.composerPlaceholder')
                   : t('swarm.board.composerDirectPlaceholder', {
-                      member: effectiveComposerTarget,
+                      member: composerTarget,
                     })
               }
               disabled={composerSending}
@@ -458,15 +477,17 @@ export function SwarmBoardTab({
             <button
               type="submit"
               className={styles.boardComposerSend}
-              disabled={composerSending || !composerDraft.trim()}
+              disabled={!canSend}
               data-testid="swarm-composer-send"
             >
               {t('swarm.board.composerSend')}
             </button>
           </div>
-          {composerError && (
+          {(recipientMissing || composerError) && (
             <div className={styles.boardComposerError} role="alert">
-              {composerError}
+              {recipientMissing
+                ? t('swarm.board.recipientMissing')
+                : composerError}
             </div>
           )}
         </form>

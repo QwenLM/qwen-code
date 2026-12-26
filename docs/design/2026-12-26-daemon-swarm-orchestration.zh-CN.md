@@ -63,7 +63,7 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 - **活跃 Worker 上限**：每个 Swarm 默认最多 `8` 个非 `killed` Worker（不含 `coordinator`）。
 - **工作区隔离模式**：
   - `inherit`（默认）：共享工作区根目录（`runtime.workspaceCwd`），适合只读调研与验证角色。
-  - `share` / `branch`：在 `<sessionRuntimeBaseDir>/swarm-worktrees/<swarmId>/<memberName>` 下创建独立 Git worktree 与分支 `swarm/<swarmId>/<memberName>`；非 Git 仓库直接返回明确错误。
+  - `share` / `branch`：在工作区配置的 worktree 根目录（默认 `.qwen/worktrees`）下创建独立 Git worktree 与分支 `swarm/<swarmId>/<memberName>`。目录回收后，历史记录仍能通过会话记录中的工作目录确认所属项目。非 Git 仓库直接返回明确错误。Worker 会话仍归属原工作区，启动时通过受校验的初始目录进入 worktree。创建失败时在确认子进程退出后回收目录。停止 Swarm 时保留有改动或未合并提交的目录。
 - **提交态与验证态分离**：`plan.json` 的工作项分别记录 `submissionState`（`not_submitted | submitted | rejected`）与 `verificationState`（`unverified | pending | in_progress | passed | failed`）。
 
 ## 4. 零 Token 休眠与双向唤醒
@@ -93,8 +93,9 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 
 ## 6. SDK 与 Web Shell 集成
 
-- **`packages/sdk-typescript`**：导出强类型 Swarm 快照/操作类型，并在 `DaemonClient` 提供 `getSessionSwarm`、`activateSessionSwarm`、`stopSessionSwarm`、`postSessionSwarmMessage`、`sendSessionSwarmDirectMessage`。
-- **`packages/web-shell`**：复用已重构并通过 Playwright 视觉/可访问性验收的 Swarm 面板（`Overview`、`Board`、`Members`、`Graph`、`Replay` 标签页，含 WCAG AA 对比度与 `24×24px` 独立控件热区），直接对接新 daemon 路由并支持启动/停止/公共发帖/私信交互。
+- **`packages/sdk-typescript`**：导出强类型 Swarm 快照/操作类型，并在 `DaemonClient` 提供 `sessionSwarm`、`activateSessionSwarm`、`stopSessionSwarm`、`postSessionSwarmMessage`、`sendSessionSwarmDirectMessage`。
+- **Web Shell 入口**。在工作区聊天的「+」菜单选择「启动 Swarm」，或在命令补全中选择 `/swarm`。输入目标并发送后，已有会话和新会话均可启动。协调器指令通过 ACP 的模型提示传递，聊天显示目标和概览、留言板、成员、关系图四个快捷按钮，历史回放也可操作。
+- **面板操作**。`/swarm` 和 `/swarm status` 打开概览，`/swarm board` 直达留言板，`/swarm stop` 停止协作。首次从空板收到新留言时显示未读分隔线。私信收件人离开时保留草稿，等待用户重新选择收件人。已停止的面板只读。
 
 ## 7. 约束与后续演进
 
@@ -104,3 +105,4 @@ Swarm 状态严格持久化在所属工作区运行时的 `sessionRuntimeBaseDir
 - **验收标准**：
   1. `git diff origin/main` 对 `packages/harness/`、`packages/core/`、`packages/cli/`、`packages/managed-agent-server/`、`packages/settings/` 与 `packages/vscode-ide-companion/` 的改动均为 0 文件。
   2. 单元测试覆盖 `SwarmStore`、`SwarmMcpServer`（角色隔离、防身份伪造、非阻塞等待、原型键与 coordinator 切模型护栏）、`SwarmOrchestrator`（激活、Worker 创建/worktree/终止、双向唤醒、私信、停止清理）、HTTP 路由（工作区/会话隔离 fail-closed）以及 Web Shell `SwarmPanel`。
+  3. 在真实 Daemon 中验证启动、聊天快捷入口、隔离目录、私信收件人离开和停止后的历史记录。

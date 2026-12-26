@@ -27,6 +27,7 @@ import {
 } from './swarm-helpers';
 import type {
   SwarmHydratedSnapshot,
+  SwarmPanelTab,
   SwarmSnapshotQuery,
   SwarmSnapshotResponse,
   SwarmUpdatedSignal,
@@ -39,12 +40,12 @@ import styles from './SwarmPanel.module.css';
 
 const FALLBACK_POLL_INTERVAL_MS = 4_000;
 
-type SwarmPanelTab = 'overview' | 'board' | 'members' | 'graph';
 type StaleReason = 'disconnected' | 'error' | null;
 
 export interface SwarmPanelProps {
   sessionId: string;
   swarmId: string;
+  navigation?: { tab: SwarmPanelTab };
   title?: string;
   workspaceCwd?: string;
   connectionStatus: string;
@@ -67,6 +68,7 @@ export interface SwarmPanelProps {
 export function SwarmPanel({
   sessionId,
   swarmId,
+  navigation,
   title,
   workspaceCwd,
   connectionStatus,
@@ -81,7 +83,10 @@ export function SwarmPanel({
   const { t } = useI18n();
   const id = useId();
   const tabPanelId = `${id}-tabpanel`;
-  const [activeTab, setActiveTab] = useState<SwarmPanelTab>('overview');
+  const [activeTab, setActiveTab] = useState<SwarmPanelTab>(
+    navigation?.tab ?? 'overview',
+  );
+  const [stopError, setStopError] = useState(false);
   const [snapshot, setSnapshot] = useState<SwarmHydratedSnapshot | null>(null);
   const [staleReason, setStaleReason] = useState<StaleReason>(null);
   const [loading, setLoading] = useState(true);
@@ -105,7 +110,9 @@ export function SwarmPanel({
   snapshotRef.current = snapshot;
   const inFlightRef = useRef(false);
   const pendingRefetchRef = useRef(false);
-  const initializedSeenRef = useRef(false);
+  useEffect(() => {
+    if (navigation) setActiveTab(navigation.tab);
+  }, [navigation]);
 
   const isConnected = connectionStatus === 'connected';
   const isConnectedRef = useRef(isConnected);
@@ -128,19 +135,19 @@ export function SwarmPanel({
     setBoardFromFilter('');
     setBoardJumpTargetSeq(null);
     setLastSeenHead(0);
-    initializedSeenRef.current = false;
+    setStopError(false);
     inFlightRef.current = false;
     pendingRefetchRef.current = false;
   }, [instanceKey]);
 
   const fetchSwarm = useCallback(
-    async (opts?: { manual?: boolean; forceFull?: boolean }) => {
+    async (opts?: { forceFull?: boolean }) => {
       if (!isConnectedRef.current) {
         setStaleReason('disconnected');
         setLoading(false);
         return;
       }
-      if (inFlightRef.current && !opts?.manual) {
+      if (inFlightRef.current) {
         pendingRefetchRef.current = true;
         return;
       }
@@ -164,14 +171,10 @@ export function SwarmPanel({
       try {
         const response = await getSwarm(query, sessionId);
         if (instanceKeyRef.current !== capturedKey) return;
-        setSnapshot((prev) => {
-          const next = mergeSwarmSnapshot(prev, response);
-          if (next && !initializedSeenRef.current) {
-            initializedSeenRef.current = true;
-            setLastSeenHead(next.head);
-          }
-          return next;
-        });
+        const next = mergeSwarmSnapshot(current, response);
+        if (!current && next) setLastSeenHead(next.head);
+        snapshotRef.current = next;
+        setSnapshot(next);
         setStaleReason(null);
       } catch {
         if (instanceKeyRef.current !== capturedKey) return;
@@ -252,10 +255,14 @@ export function SwarmPanel({
     [snapshot],
   );
 
-  // CRITICAL SEMANTIC: Header `Live` vs `Reconnecting` reflects connection/refresh
-  // health ONLY — never task completion or graph replay cursor state.
-  const connectionHealth: 'live' | 'reconnecting' =
-    isConnected && staleReason === null ? 'live' : 'reconnecting';
+  const connectionHealth =
+    snapshot?.state === 'persisted'
+      ? 'history'
+      : isConnected && staleReason === null
+        ? 'live'
+        : 'reconnecting';
+  const writable =
+    snapshot?.state === 'live' && connectionHealth === 'live' && !stopping;
 
   const handleJumpToPost = useCallback((seq: number) => {
     setActiveTab('board');
@@ -268,21 +275,24 @@ export function SwarmPanel({
   }, []);
 
   const handleStopClick = useCallback(async () => {
-    if (!onStopSwarm || stopping) return;
+    if (!onStopSwarm || !writable) return;
+    setStopError(false);
     setStopping(true);
     try {
       await onStopSwarm();
-      await fetchSwarm({ manual: true, forceFull: true });
+      await fetchSwarm({ forceFull: true });
+    } catch {
+      setStopError(true);
     } finally {
       setStopping(false);
     }
-  }, [fetchSwarm, onStopSwarm, stopping]);
+  }, [fetchSwarm, onStopSwarm, writable]);
 
   const handleBoardPost = useCallback(
     async (text: string) => {
       if (!onPostBoardMessage) return;
       await onPostBoardMessage(text);
-      await fetchSwarm({ manual: true });
+      await fetchSwarm();
     },
     [fetchSwarm, onPostBoardMessage],
   );
@@ -291,7 +301,7 @@ export function SwarmPanel({
     async (memberName: string, text: string) => {
       if (!onSendDirectMessage) return;
       await onSendDirectMessage(memberName, text);
-      await fetchSwarm({ manual: true });
+      await fetchSwarm();
     },
     [fetchSwarm, onSendDirectMessage],
   );
@@ -319,15 +329,13 @@ export function SwarmPanel({
               data-testid="swarm-connection-pill"
             >
               <span className={styles.connectionDot} aria-hidden="true" />
-              {connectionHealth === 'live'
-                ? t('swarm.connection.live')
-                : t('swarm.connection.reconnecting')}
+              {t(`swarm.connection.${connectionHealth}`)}
             </span>
             <button
               type="button"
               className={styles.refreshButton}
               disabled={!isConnected || refreshing}
-              onClick={() => void fetchSwarm({ manual: true })}
+              onClick={() => void fetchSwarm()}
               aria-label={t('swarm.refresh')}
               title={t('swarm.refresh')}
               data-testid="swarm-refresh-button"
@@ -341,7 +349,7 @@ export function SwarmPanel({
               <button
                 type="button"
                 className={styles.stopButton}
-                disabled={!isConnected || stopping}
+                disabled={!writable}
                 onClick={() => void handleStopClick()}
                 aria-label={t('swarm.stop')}
                 title={t('swarm.stop')}
@@ -354,6 +362,11 @@ export function SwarmPanel({
           </div>
         </div>
 
+        {stopError && (
+          <div role="alert" className={styles.noticeBanner}>
+            {t('swarm.stopError')}
+          </div>
+        )}
         {staleReason && (
           <div
             className={styles.noticeBanner}
@@ -467,10 +480,10 @@ export function SwarmPanel({
             jumpTargetSeq={boardJumpTargetSeq}
             onJumpHandled={() => setBoardJumpTargetSeq(null)}
             onPostBoardMessage={
-              onPostBoardMessage ? handleBoardPost : undefined
+              writable && onPostBoardMessage ? handleBoardPost : undefined
             }
             onSendDirectMessage={
-              onSendDirectMessage ? handleDirectSend : undefined
+              writable && onSendDirectMessage ? handleDirectSend : undefined
             }
           />
         ) : activeTab === 'members' ? (

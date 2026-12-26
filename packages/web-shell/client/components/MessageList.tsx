@@ -146,6 +146,7 @@ import {
   TurnTooltipProvider,
 } from './TurnExecution';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
+import * as swarm from './swarm/SwarmOpenActions';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
 import {
@@ -3774,15 +3775,18 @@ export const MessageList = memo(
     const compactMode = useContext(CompactModeContext);
     const editableUserTurn = useMemo(() => {
       const turnIndexById = new Map<string, number>();
+      const swarmTurns = new Map<string, string>();
       let lastId: string | undefined;
       let turnIndex = 0;
       for (const message of messages) {
         if (message.role !== 'user' || message.agentMessage?.sentTo) continue;
         turnIndexById.set(message.id, turnIndex);
+        const swarmId = swarm.swarmActivationId(message.promptId);
+        if (swarmId) swarmTurns.set(message.id, swarmId);
         lastId = message.id;
         turnIndex += 1;
       }
-      return { lastId, turnIndexById };
+      return { lastId, turnIndexById, swarmTurns };
     }, [messages]);
     const historicalTurns = useHistoricalTurns(
       messages,
@@ -6810,14 +6814,24 @@ export const MessageList = memo(
             );
           }
 
+          const links = { sourceSessionId, workspaceCwd, onTurnOutputOpen };
           if (displayItem.type === 'turn_collapse') {
+            const { turnCollapse, tools } = displayItem;
+            const hasLinks = editableUserTurn.swarmTurns.has(
+              turnCollapse.turnId,
+            );
             return (
-              <TurnCollapseRow
-                tools={displayItem.tools}
-                turnCollapse={displayItem.turnCollapse}
-                onToggleCollapse={handleToggleCollapse}
-                layout={turnLayout}
-              />
+              <>
+                <TurnCollapseRow
+                  tools={tools}
+                  turnCollapse={turnCollapse}
+                  onToggleCollapse={handleToggleCollapse}
+                  layout={turnLayout}
+                />
+                {turnCollapse.collapsed && !hasLinks && (
+                  <swarm.SwarmOpenActionRow tools={tools} {...links} />
+                )}
+              </>
             );
           }
 
@@ -6892,7 +6906,7 @@ export const MessageList = memo(
                 }
               : undefined;
 
-          return (
+          const row = (
             <MessageItem
               message={displayItem.message}
               overflowKey={historicalTurns?.promptKeys.get(
@@ -7020,6 +7034,19 @@ export const MessageList = memo(
               onSourceOpen={onSourceOpen}
               generateContent={generateContent}
             />
+          );
+          const { message } = displayItem;
+          const swarmId = editableUserTurn.swarmTurns.get(message.id);
+          if (!swarmId || message.role !== 'user') return row;
+          return (
+            <>
+              {row}
+              <swarm.SwarmChatActions
+                swarmId={swarmId}
+                message={message}
+                {...links}
+              />
+            </>
           );
         };
 

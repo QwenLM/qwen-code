@@ -180,6 +180,7 @@ export type TurnOutputOpenRequest = (
       title: string;
       turnId: string;
       swarmId: string;
+      swarmTab?: import('../swarm/swarm-types').SwarmPanelTab;
       createdAt?: number;
       toolCallId?: string;
       workspaceCwd?: string;

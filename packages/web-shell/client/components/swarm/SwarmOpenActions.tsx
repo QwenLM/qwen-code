@@ -5,11 +5,12 @@
  */
 
 import { HexagonIcon } from 'lucide-react';
-import type { ACPToolCall } from '../../adapters/types';
+import type { ACPToolCall, UserMessage } from '../../adapters/types';
 import { useI18n } from '../../i18n';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import styles from '../messages/tools/ToolChrome.module.css';
+import type { SwarmPanelTab } from './swarm-types';
 import {
   buildSwarmTabId,
   extractSwarmToolInfo,
@@ -30,6 +31,75 @@ function toSwarmOpenRequest(
     toolCallId: swarm.toolCallId,
     ...(workspaceCwd ? { workspaceCwd } : {}),
   };
+}
+
+const destinations = [
+  ['overview', 'swarm.tabOverview'],
+  ['board', 'swarm.tabBoard'],
+  ['members', 'swarm.tabMembers'],
+  ['graph', 'swarm.tabGraph'],
+] as const satisfies ReadonlyArray<readonly [SwarmPanelTab, string]>;
+
+export function swarmActivationId(promptId?: string) {
+  return /^swarm:activate:([a-zA-Z0-9][a-zA-Z0-9._-]{0,127}):[a-f0-9-]{36}$/.exec(
+    promptId ?? '',
+  )?.[1];
+}
+
+export function SwarmChatActions({
+  swarmId,
+  message,
+  sourceSessionId,
+  workspaceCwd,
+  onTurnOutputOpen,
+}: {
+  swarmId: string;
+  message: UserMessage;
+  sourceSessionId?: string;
+  workspaceCwd?: string;
+  onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
+}) {
+  const { t } = useI18n();
+  const mode = useTranscriptRenderMode();
+  if (mode !== 'interactive' || !onTurnOutputOpen) return null;
+  return (
+    <div
+      className="mt-2 flex flex-wrap items-center justify-end gap-1.5"
+      role="group"
+      aria-label={t('swarm.openAction')}
+      data-testid="swarm-chat-actions"
+    >
+      {destinations.map(([swarmTab, label]) => (
+        <button
+          key={swarmTab}
+          type="button"
+          className={styles.teamOpenButton}
+          onClick={() =>
+            onTurnOutputOpen({
+              kind: 'swarm',
+              id: buildSwarmTabId(sourceSessionId ?? '', swarmId),
+              title:
+                message.content.replace(/\s+/g, ' ').trim().slice(0, 60) ||
+                swarmId,
+              turnId: message.id,
+              swarmId,
+              swarmTab,
+              sourceSessionId,
+              workspaceCwd,
+            })
+          }
+        >
+          {swarmTab === 'overview' && (
+            <>
+              <HexagonIcon aria-hidden="true" />
+              Swarm{' '}
+            </>
+          )}
+          {t(label)}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export function SwarmOpenInlineButton({
@@ -64,10 +134,12 @@ export function SwarmOpenInlineButton({
 
 export function SwarmOpenActionRow({
   tools,
+  sourceSessionId,
   workspaceCwd,
   onTurnOutputOpen,
 }: {
   tools: readonly ACPToolCall[];
+  sourceSessionId?: string;
   workspaceCwd?: string;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
 }) {
@@ -96,7 +168,10 @@ export function SwarmOpenActionRow({
           className={styles.teamOpenButton}
           data-testid="open-swarm-action"
           onClick={() =>
-            onTurnOutputOpen(toSwarmOpenRequest(swarm, workspaceCwd))
+            onTurnOutputOpen({
+              ...toSwarmOpenRequest(swarm, workspaceCwd),
+              sourceSessionId,
+            })
           }
         >
           <HexagonIcon aria-hidden="true" />

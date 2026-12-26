@@ -165,6 +165,7 @@ export function SwarmPanelTabHost({
     <SwarmPanel
       sessionId={tab.sessionId}
       swarmId={tab.swarmId}
+      navigation={tab.navigation}
       title={tab.title}
       workspaceCwd={tab.workspaceCwd ?? workspaceCwd}
       connectionStatus={connection.status}
