@@ -726,20 +726,11 @@ async function removeWorktreeForMove(
   checkout: string,
   options?: { force?: boolean },
 ) {
-  if (options?.force === false) {
-    const repoTop = await service.getRepoTopLevel().catch(() => null);
-    if (!repoTop) {
-      return { success: false, error: 'worktree repository root unavailable' };
-    }
-    try {
-      await runGitText(repoTop, ['worktree', 'remove', checkout]);
-      return { success: true };
-    } catch (error) {
-      return { success: false, error: String(error) };
-    }
-  }
   return service
-    .removeWorktree(checkout, undefined, { allowFilesystemFallback: false })
+    .removeWorktree(checkout, undefined, {
+      allowFilesystemFallback: false,
+      ...(options?.force === false ? { force: false } : {}),
+    })
     .catch((error) => ({ success: false, error: String(error) }));
 }
 

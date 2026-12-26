@@ -21,15 +21,15 @@ import { isNodeError } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
-import {
-  NO_EXEC_CONFIG,
-  getFilterDisabledConfigArgs,
-} from '../utils/gitUtils.js';
+import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
-import { addWorktreeNoExec } from './git-worktree-safe-add.js';
+import {
+  addWorktreeNoExec,
+  runWorktreeStatusNoExec,
+} from './git-worktree-safe-git.js';
 import { GitRepoLayout } from './git-repo-layout.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
@@ -861,13 +861,7 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const filterConfig = await getFilterDisabledConfigArgs(
-      worktreePath,
-      gitEnv(),
-    );
-    const { stdout, stderr } = await runGitCapture(worktreePath, [
-      ...NO_EXEC_CONFIG,
-      ...filterConfig,
+    const { stdout, stderr } = await runWorktreeStatusNoExec(worktreePath, [
       '--no-optional-locks',
       'status',
       '--porcelain',
@@ -1025,15 +1019,9 @@ async function hasNonCarriedWork(
     // predicate's ignored geometry, so nested ignored disposable output
     // (`packages/app/node_modules/`) is waived here exactly as capture
     // excludes it.
-    const filterConfig = await getFilterDisabledConfigArgs(
-      worktreePath,
-      gitEnv(),
-    );
-    const { stdout, stderr } = await runGitCapture(
+    const { stdout, stderr } = await runWorktreeStatusNoExec(
       worktreePath,
       [
-        ...NO_EXEC_CONFIG,
-        ...filterConfig,
         '--no-optional-locks',
         'status',
         '--porcelain',
@@ -1041,7 +1029,6 @@ async function hasNonCarriedWork(
         '--ignored=matching',
         '-z',
       ],
-      undefined,
       64 * 1024 * 1024,
     );
     if (stderr.trim().length > 0) {
@@ -3128,7 +3115,7 @@ export class GitWorktreeService {
   async removeWorktree(
     worktreePath: string,
     signal?: AbortSignal,
-    options?: { allowFilesystemFallback?: boolean },
+    options?: { allowFilesystemFallback?: boolean; force?: boolean },
   ): Promise<{ success: boolean; error?: string }> {
     let git: SimpleGit;
     try {
@@ -3145,7 +3132,12 @@ export class GitWorktreeService {
     signal?.throwIfAborted();
     try {
       // Remove the worktree from git
-      await git.raw(['worktree', 'remove', worktreePath, '--force']);
+      await git.raw([
+        'worktree',
+        'remove',
+        worktreePath,
+        ...(options?.force === false ? [] : ['--force']),
+      ]);
       return { success: true };
     } catch (error) {
       if (options?.allowFilesystemFallback === false) {

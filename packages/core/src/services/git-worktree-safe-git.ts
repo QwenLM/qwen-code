@@ -6,7 +6,7 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { gitEnv } from '../utils/git-branches.js';
+import { gitEnv, runGitCapture } from '../utils/git-branches.js';
 import {
   NO_EXEC_CONFIG,
   getFilterDisabledConfigArgs,
@@ -40,5 +40,25 @@ export async function addWorktreeNoExec(
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     },
+  );
+}
+
+/**
+ * Run a repository status probe with repository-configured filters disabled so
+ * clean/smudge commands cannot run during index refresh.
+ */
+export function runWorktreeStatusNoExec(
+  cwd: string,
+  args: readonly string[],
+  maxBuffer = 64 * 1024 * 1024,
+): Promise<{ stdout: string; stderr: string }> {
+  const env = gitEnv();
+  return getFilterDisabledConfigArgs(cwd, env).then((filterConfig) =>
+    runGitCapture(
+      cwd,
+      [...NO_EXEC_CONFIG, ...filterConfig, ...args],
+      env,
+      maxBuffer,
+    ),
   );
 }
