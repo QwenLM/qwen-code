@@ -2351,6 +2351,7 @@ function ManagedSessionsContent({
     const retryTurn = options?.retryTurn === true;
     composerStatus.clear();
     if (
+      !pendingRef.current &&
       startsWithShellBang(submittedText) &&
       (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
     ) {
@@ -2367,7 +2368,9 @@ function ManagedSessionsContent({
       );
       return;
     }
-    const sideCommand = managedSideQueryCommand(submittedText);
+    const sideCommand = pendingRef.current
+      ? undefined
+      : managedSideQueryCommand(submittedText);
     if (sideCommand) {
       if (
         !interactive ||
@@ -2707,6 +2710,9 @@ function ManagedSessionsContent({
       }
       if (abort.signal.aborted) return;
       if (isNonRetryableClientError(failure)) {
+        failedRetryTurnRef.current = attempt.retryTurn
+          ? attempt.text
+          : undefined;
         pendingRef.current = undefined;
         setPending(undefined);
         await persistPending(pendingKey, undefined);

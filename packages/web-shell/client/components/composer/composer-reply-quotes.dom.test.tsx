@@ -220,6 +220,8 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     const quote = replyQuote('a-only', 'Quote-only excerpt');
     act(() => h.getLatest().handle.addReplyQuote?.(quote));
     expect(h.getLatest().mobileComposer?.value).toBe('');
+    expect(h.getLatest().hasAttachments).toBe(false);
+    expect(h.getLatest().handle.hasAttachments()).toBe(false);
     act(() => h.getLatest().handle.submit());
     expect(h.onSubmit).toHaveBeenCalledTimes(1);
     expect(h.onSubmit.mock.calls[0]![0]).toBe(
@@ -357,7 +359,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect(recalled.getLatest().mobileComposer?.value).toBe('Why?');
       expect(recalled.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
       unmountComposerMount();
-
       const shell = await mountReplyQuoteHarness({
         touch: true,
         sessionId: 'sess-touch-shell-history',
@@ -430,24 +431,15 @@ describe('reply quote editor interoperability', () => {
       /\.replyQuoteChip:focus-visible\s*\{[^}]*outline: 2px solid/,
     );
   });
-  it('lets Prompt Link apply while only quote chips are attached', async () => {
-    const h = await mountReplyQuoteHarness({
-      touch: false,
-      sessionId: 'sess-prompt-link-quote',
-    });
-    act(() =>
-      h
-        .getLatest()
-        .handle.addReplyQuote?.(replyQuote('a-link', 'Prompt link quote')),
-    );
-    const dismiss = vi.fn();
+  const openPromptLink = (
+    h: Awaited<ReturnType<typeof mountReplyQuoteHarness>>,
+    text: string,
+    dismiss: () => void,
+  ) => {
     mountReact(
       <I18nProvider language="en">
         <PromptLinkContext.Provider
-          value={{
-            link: { sessionId: 's', text: 'hello', removed: 1 },
-            dismiss,
-          }}
+          value={{ link: { sessionId: 's', text, removed: 1 }, dismiss }}
         >
           <PromptLinkDialog
             editor={{ current: h.getLatest().handle }}
@@ -461,12 +453,42 @@ describe('reply quote editor interoperability', () => {
         </PromptLinkContext.Provider>
       </I18nProvider>,
     );
-    const apply = Array.from(document.querySelectorAll('button')).find(
+    return Array.from(document.querySelectorAll('button')).find(
       (button) => button.textContent === 'Use as draft',
     )!;
+  };
+  it('lets Prompt Link apply to quote drafts and keeps link quote blocks', async () => {
+    const h = await mountReplyQuoteHarness({
+      touch: false,
+      sessionId: 'sess-prompt-link-quote',
+    });
+    act(() =>
+      h
+        .getLatest()
+        .handle.addReplyQuote?.(replyQuote('a-link', 'Prompt link quote')),
+    );
+    const dismiss = vi.fn();
+    const apply = openPromptLink(h, 'hello', dismiss);
     await act(async () => apply.click());
     expect(h.getLatest().handle.getText()).toBe('hello');
     expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([]);
     expect(dismiss).toHaveBeenCalled();
+    cleanupReact();
+    act(() =>
+      h
+        .getLatest()
+        .handle.addReplyQuote?.(replyQuote('a-old-quote', 'Old quote')),
+    );
+    const linkQuote = replyQuote('a-link-quote', 'Linked excerpt');
+    const linkDismiss = vi.fn();
+    const linkApply = openPromptLink(
+      h,
+      expandPromptWithReplyQuotes([linkQuote], 'Question'),
+      linkDismiss,
+    );
+    await act(async () => linkApply.click());
+    expect(h.getLatest().handle.getText()).toBe('Question');
+    expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([linkQuote]);
+    expect(linkDismiss).toHaveBeenCalled();
   });
 });

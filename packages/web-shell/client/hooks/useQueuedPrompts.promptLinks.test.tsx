@@ -285,7 +285,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     sdkMock.injectedBatches = [];
     sdkMock.pendingEvents = [];
   });
-
   it('forwards attribution when a session_idle rejection falls back to submitPrompt', async () => {
     let rejectAdmission: (() => void) | undefined;
     sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
@@ -346,7 +345,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('forwards attribution when a legacy mid-turn rejection falls back to submitPrompt', async () => {
     sdkMock.actions.enqueueMidTurnMessage.mockResolvedValueOnce({
       accepted: false,
@@ -394,7 +392,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('re-arms attribution with a fill token when editing a queued prompt restores it', async () => {
     const harness = createHarness();
     try {
@@ -439,7 +436,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('restores quoted queued prompts as body text plus compact quote chips', async () => {
     const harness = createHarness();
     const quote = replyQuote('assistant-queued', 'Queued quoted reply');
@@ -453,7 +449,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('restores missing queue images on explicit edit even when the draft body already matches', async () => {
     const harness = createHarness();
     const quote = replyQuote('assistant-image-queue', 'Quoted image context');
@@ -507,7 +502,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('restores missing queued images through editLastQueuedPrompt when body matches', async () => {
     const harness = createHarness();
     const image = { data: 'cG5n', media_type: 'image/png' };
@@ -526,7 +520,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('keeps a quoted queued prompt when the draft already holds the quote capacity', async () => {
     const harness = createHarness();
     const draftQuotes = Array.from({ length: 10 }, (_, index) =>
@@ -565,7 +558,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('forwards attribution to sendPrompt for hosts without native queue routes', async () => {
     sdkMock.actions.sendPrompt.mockImplementationOnce(
       async (_text: string, opts?: { onAdmitted?: () => void }) => {
@@ -606,7 +598,6 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
-
   it('prepends restored queued text and maps annotations without replacing the draft', async () => {
     const harness = createHarness();
     const quote = replyQuote('q-prepend', 'Queued prepend');

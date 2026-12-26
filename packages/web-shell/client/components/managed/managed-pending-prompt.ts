@@ -17,6 +17,7 @@ export interface PendingPrompt {
   draftQuotes?: readonly ReplyQuote[];
   draftDirectFileCount?: number;
   draftFromComposer?: boolean;
+  retryTurn?: boolean;
   queued?: boolean;
   sessionId?: string;
   // Captured at submit time: the owner can be absent from the filtered or
@@ -51,6 +52,7 @@ export function pendingDraftSnapshot(
   | 'draftInlineTagPlacements'
   | 'draftDirectFileCount'
   | 'draftFromComposer'
+  | 'retryTurn'
 > {
   const tags = metadataTags ?? current.draftTags;
   const hasCurrentDraft =
@@ -67,13 +69,14 @@ export function pendingDraftSnapshot(
       draftText: parsed.body,
       draftQuotes: [...parsed.quotes],
       draftDirectFileCount: 0,
+      retryTurn: true,
     };
   }
   return {
     draftText: current.draftText,
     draftQuotes: [...current.draftQuotes],
     draftDirectFileCount: current.draftDirectFileCount,
-    ...(retrySource ? { draftFromComposer: true } : {}),
+    ...(retrySource ? { draftFromComposer: true, retryTurn: true } : {}),
     ...(tags?.length ? { draftTags: [...tags] } : {}),
     ...(current.draftInlineTags?.length
       ? { draftInlineTags: [...current.draftInlineTags] }
@@ -130,7 +133,9 @@ export function readPending(
           !Number.isInteger(pending['draftDirectFileCount']) ||
           pending['draftDirectFileCount'] < 0)) ||
       (pending['draftFromComposer'] !== undefined &&
-        typeof pending['draftFromComposer'] !== 'boolean')
+        typeof pending['draftFromComposer'] !== 'boolean') ||
+      (pending['retryTurn'] !== undefined &&
+        typeof pending['retryTurn'] !== 'boolean')
     )
       return undefined;
     return value as PendingPrompt;

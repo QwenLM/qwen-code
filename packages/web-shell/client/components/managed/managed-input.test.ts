@@ -58,7 +58,6 @@ describe('Managed composer input snapshots', () => {
       ).toBe(true);
     },
   );
-
   it('restores a JPEG alias with its canonical display MIME', () => {
     const editor = createEditor();
     const data = btoa('\xff\xd8\xff');
@@ -69,7 +68,6 @@ describe('Managed composer input snapshots', () => {
       { data, media_type: 'image/jpeg' },
     ]);
   });
-
   it.each([
     [
       'restores files and images independently even when quote chips report attachments',
@@ -106,7 +104,6 @@ describe('Managed composer input snapshots', () => {
       { name: 'notes.md', media_type: 'text/markdown', text: 'pinned' },
     ]);
   });
-
   it('skips replacing an intact managed draft so inline file tags survive failures', () => {
     const intact = createEditor({
       getText: vi.fn(() => '@report.bin Explain'),
@@ -117,12 +114,10 @@ describe('Managed composer input snapshots', () => {
       '@report.bin Explain',
     );
     expect(intact.setText).not.toHaveBeenCalled();
-
     const missing = createEditor({ getText: vi.fn(() => '') });
     restoreManagedDraftText(missing, 'expanded quote prompt', '@report.bin');
     expect(missing.setText).toHaveBeenCalledWith('@report.bin');
   });
-
   it('restores the draft body without tag prefixes when quote decoding is supported', () => {
     const quote = replyQuote('assistant-touch-pending', 'Quoted excerpt');
     const expanded = expandPromptWithReplyQuotes([quote], '@a.ts\n\nExplain');
@@ -134,13 +129,11 @@ describe('Managed composer input snapshots', () => {
     expect(restoreManagedDraftText(editor, expanded, 'Explain')).toBe(true);
     expect(editor.setText).toHaveBeenCalledWith('Explain');
   });
-
   it('replaces pending request quotes exactly, including an empty list', () => {
     const editor = createEditor({ replaceReplyQuotes: vi.fn() });
     restoreManagedDraftQuotes(editor, []);
     expect(editor.replaceReplyQuotes).toHaveBeenCalledWith([]);
   });
-
   it('restores only direct file attachments and ignores tag-generated snapshots', () => {
     const editor = createEditor({
       getFiles: vi.fn(() => []),
@@ -169,7 +162,6 @@ describe('Managed composer input snapshots', () => {
       { name: 'a.ts', media_type: 'text/plain', text: 'a' },
     ]);
   });
-
   it('restores missing quote chips without replacing an intact managed draft', () => {
     const quote = replyQuote(
       'assistant-managed-failure',
@@ -190,7 +182,6 @@ describe('Managed composer input snapshots', () => {
     expect(editor.setText).not.toHaveBeenCalled();
     expect(editor.restoreReplyQuotes).toHaveBeenCalledWith([quote]);
   });
-
   it('restores missing managed draft tags when a failed draft needed full replacement', () => {
     const editor = createEditor({
       getTags: vi.fn(() => [
@@ -212,7 +203,6 @@ describe('Managed composer input snapshots', () => {
     expect(editor.addTags).toHaveBeenCalledWith([topTag]);
     expect(editor.restoreInlineTags).toHaveBeenCalledWith([inlineTag]);
   });
-
   it('restores inline tags at their recorded placements instead of guessing text positions', () => {
     const editor = createEditor({
       restoreInlineTags: vi.fn(),
@@ -231,7 +221,6 @@ describe('Managed composer input snapshots', () => {
     expect(editor.restoreInlineTagPlacements).toHaveBeenCalledWith([placement]);
     expect(editor.restoreInlineTags).not.toHaveBeenCalled();
   });
-
   it.each([
     ['image/gif', btoa('GIF88a')],
     ['image/gif', btoa('GIF89')],
@@ -249,7 +238,6 @@ describe('Managed composer input snapshots', () => {
       encodeManagedInput('', [{ data, media_type: mime }]),
     ).rejects.toThrow();
   });
-
   it('freezes UTF-8 Blob contents with text and images before a request can be persisted', async () => {
     const arrayBuffer = vi.fn(
       async () => new TextEncoder().encode('你好\ncontents').buffer,
@@ -281,7 +269,6 @@ describe('Managed composer input snapshots', () => {
     expect(replay).toEqual(input);
     expect(arrayBuffer).toHaveBeenCalledOnce();
   });
-
   it('accepts a file-only draft and validates restored snapshots as strictly as fresh input', async () => {
     expect(
       await encodeManagedInput(
@@ -318,7 +305,6 @@ describe('Managed composer input snapshots', () => {
       ]),
     ).toBe(false);
   });
-
   it('refuses binary, malformed UTF-8, empty and oversized files without a partial request', async () => {
     await expect(
       encodeManagedInput(
@@ -365,7 +351,6 @@ describe('Managed composer input snapshots', () => {
       ),
     ).rejects.toThrow('8 MiB');
   });
-
   it('snapshots a retried failed turn as its own draft source only for an empty composer', () => {
     const quote = replyQuote('q-retry', 'Retry excerpt');
     const draft = replyQuote('q-draft', 'Draft excerpt');
@@ -380,6 +365,7 @@ describe('Managed composer input snapshots', () => {
       draftText: 'Earlier prompt',
       draftQuotes: [quote],
       draftDirectFileCount: 0,
+      retryTurn: true,
     });
     const kept = pendingDraftSnapshot(true, expanded, {
       draftText: 'draft',
@@ -393,7 +379,6 @@ describe('Managed composer input snapshots', () => {
       draftFromComposer: true,
     });
   });
-
   it('restores pending prompt snapshots exactly', () => {
     const editor = createEditor({
       replaceReplyQuotes: vi.fn(),

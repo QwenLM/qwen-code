@@ -131,10 +131,16 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
     expect(h.onSubmit.mock.calls[1]![0]).toBe('/pr 123');
     expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
     act(() => {
+      h.getLatest().handle.setText('!ls');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit.mock.calls[2]![0]).toBe('!ls');
+    expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    act(() => {
       h.getLatest().handle.setText('/tmp/demo.txt please explain');
       h.getLatest().handle.submit();
     });
-    expect(h.onSubmit.mock.calls[2]![0]).toBe(
+    expect(h.onSubmit.mock.calls[3]![0]).toBe(
       expandPromptWithReplyQuotes([quote], '/tmp/demo.txt please explain'),
     );
     act(() => {
@@ -142,10 +148,42 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       h.getLatest().handle.setText('/tmp 下有什么文件？');
       h.getLatest().handle.submit();
     });
-    expect(h.onSubmit.mock.calls[3]![0]).toContain(
+    expect(h.onSubmit.mock.calls[4]![0]).toContain(
       '> [Quoted reply](qwen-quote://v1/q-cmd',
     );
-    expect(h.onSubmit.mock.calls[3]![0]).toContain('/tmp 下有什么文件？');
+    expect(h.onSubmit.mock.calls[4]![0]).toContain('/tmp 下有什么文件？');
+  });
+  it('withholds quotes for unknown slash commands only when the host handles them', async () => {
+    const resolve = vi.fn((input: string) => input.startsWith('/deploy '));
+    const quote = replyQuote('q-deploy', 'Deploy excerpt');
+    const h = await mountReplyQuoteHarness({
+      touch: true,
+      sessionId: 'sess-resolver-slash',
+      resolveSlashCommand: resolve,
+    });
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().handle.setText('/deploy prod');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit.mock.calls[0]![0]).toBe('/deploy prod');
+    expect(h.onSubmit.mock.calls[0]![4]).toMatchObject({
+      slashCommandResolved: true,
+      slashCommandHandled: true,
+    });
+    expect(h.getLatest().handle.getReplyQuotes?.()).toEqual([quote]);
+    act(() => {
+      h.getLatest().handle.setText('/tmp 下有什么文件？');
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit.mock.calls[1]![0]).toContain(
+      '> [Quoted reply](qwen-quote://v1/q-deploy',
+    );
+    expect(h.onSubmit.mock.calls[1]![4]).toMatchObject({
+      slashCommandResolved: true,
+      slashCommandHandled: false,
+    });
+    expect(resolve).toHaveBeenCalledTimes(2);
   });
   it('restores parked draft quotes when arrow history is disabled while browsing', async () => {
     const promptKey = getPromptHistoryStorageKey();
@@ -327,7 +365,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       clearStorage(draftKey, `${draftKey}:reply-quotes`);
     }
   });
-
   it.each([false, true])(
     'honors host tags, quote capacity, and quote edits in composerInput auto-submit (touch=%s)',
     async (touch) => {
@@ -358,7 +395,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect(onSubmit).toHaveBeenCalledTimes(1);
       expect(onSubmit.mock.calls[0]![0]).toBe('@wanted.txt\n\nhost body');
       expect(h.getLatest().handle.hasInput()).toBe(true);
-
       const quotes = Array.from({ length: 11 }, (_, i) =>
         replyQuote(`q${i}`, `Host quote ${i}`),
       );
@@ -378,7 +414,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect(onSubmit).toHaveBeenCalledTimes(1);
       expect(onNotice.mock.calls[0]?.[0]).toBe('warning');
       expect(h.getLatest().handle.getReplyQuotes?.()).toHaveLength(10);
-
       act(() => {
         h.getLatest().handle.setText('');
         h.setComposerInput({
@@ -410,10 +445,21 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
         expect(submitted).toContain('inline body');
         expect(submitted).toContain('new.txt');
         expect(submitted).not.toContain('old.txt');
+        act(() => {
+          h.getLatest().handle.setText('existing draft');
+          h.getLatest().handle.addTags?.([tagOf('old.txt')]);
+          h.setComposerInput({
+            tags: [tagOf('added.txt')],
+            tagPlacement: 'inline',
+          });
+        });
+        await settle();
+        expect(h.getLatest().handle.getText()).toContain('existing draft');
+        expect(h.getLatest().handle.getText()).toContain('added.txt');
+        expect(h.getLatest().handle.getTags?.()).toEqual([]);
       }
     },
   );
-
   it.each([false, true])(
     'keeps draft quotes paired after editing a recalled history entry (touch=%s)',
     async (touch) => {
@@ -459,7 +505,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       }
     },
   );
-
   it.each([false, true])(
     'preserves leading blank lines and parked quotes across history navigation (touch=%s)',
     async (touch) => {
@@ -496,7 +541,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       }
     },
   );
-
   it.each([false, true])(
     'auto-submits decoded quote drafts and clears consumed quotes (touch=%s)',
     async (touch) => {
@@ -529,7 +573,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       }
     },
   );
-
   it.each([false, true])(
     'rejects oversized auto-submitted quote prompts (touch=%s)',
     async (touch) => {
@@ -565,7 +608,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       }
     },
   );
-
   it.each([false, true])(
     'does not offer continued-session input while quotes are attached (touch=%s)',
     async (touch) => {
@@ -583,7 +625,6 @@ describe('useComposerCore & ChatEditor reply quotes', () => {
       expect(h.getLatest().handle.getContinuationInput?.()).toBeUndefined();
     },
   );
-
   it('ignores quote removal while the composer is disabled', async () => {
     const sessionId = 'sess-disabled-remove';
     const draftKey = getComposerDraftStorageKey(sessionId, undefined)!;

@@ -66,6 +66,7 @@ export type ComposerHarnessProps = {
   onInputTextChange?: (text: string) => void;
   commands?: CommandInfo[];
   reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   allowEmptySlashMenu?: boolean;
   disabled?: boolean;
@@ -102,6 +103,7 @@ export function ComposerHarness({
   onInputTextChange,
   commands = [],
   reservedSlashCommandNames,
+  resolveSlashCommand,
   skills = [],
   allowEmptySlashMenu,
   disabled,
@@ -128,6 +130,7 @@ export function ComposerHarness({
     onInputTextChange,
     commands,
     reservedSlashCommandNames,
+    resolveSlashCommand,
     skills,
     allowEmptySlashMenu,
     disabled,
@@ -328,6 +331,7 @@ export async function mountReplyQuoteHarness(
     arrowKeyHistoryEnabled?: boolean;
     commands?: CommandInfo[];
     reservedSlashCommandNames?: readonly string[];
+    resolveSlashCommand?: (input: string) => boolean;
     onSubmit?: UseComposerCoreOptions['onSubmit'];
     onNotice?: UseComposerCoreOptions['onImageIngestionNotice'];
   } = {},
@@ -351,6 +355,7 @@ export async function mountReplyQuoteHarness(
     disabled: options.disabled,
     commands: options.commands,
     reservedSlashCommandNames: options.reservedSlashCommandNames,
+    resolveSlashCommand: options.resolveSlashCommand,
     onSubmit,
     onImageIngestionNotice: onNotice,
     composerInput:

@@ -956,6 +956,7 @@ export interface UseComposerCoreOptions {
   placeholderText?: string;
   commands: CommandInfo[];
   reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   allowEmptySlashMenu?: boolean;
   /** Completes arguments the static subcommand trees cannot (`/send`). */
@@ -1414,6 +1415,7 @@ export function useComposerCore(
     placeholderText = 'Type a message...',
     commands,
     reservedSlashCommandNames,
+    resolveSlashCommand,
     skills = [],
     allowEmptySlashMenu = false,
     slashArgumentCompleter,
@@ -1705,6 +1707,8 @@ export function useComposerCore(
   commandsRef.current = commands;
   const reservedSlashCommandNamesRef = useRef(reservedSlashCommandNames);
   reservedSlashCommandNamesRef.current = reservedSlashCommandNames;
+  const resolveSlashCommandRef = useRef(resolveSlashCommand);
+  resolveSlashCommandRef.current = resolveSlashCommand;
   const allowEmptySlashMenuRef = useRef(allowEmptySlashMenu);
   allowEmptySlashMenuRef.current = allowEmptySlashMenu;
   const slashArgumentCompleterRef = useRef(slashArgumentCompleter);
@@ -3674,11 +3678,12 @@ export function useComposerCore(
     }
   };
 
-  const hasAnyComposerAttachments =
+  const hasComposerAttachments =
     composerTags.length > 0 ||
-    quoteState.replyQuotes.length > 0 ||
     pastedImages.length > 0 ||
     pastedFiles.length > 0;
+  const hasAnyComposerAttachments =
+    hasComposerAttachments || quoteState.replyQuotes.length > 0;
   useEffect(() => {
     const view = viewRef.current;
     const text = view ? view.state.doc.toString() : mobileText;
@@ -4179,18 +4184,34 @@ export function useComposerCore(
         ? replaceInlineTagPlacements(rawText, normalizedInlineTags)
         : rawText;
     const text = textWithInlineTags;
+    const handledSlashCommandNames = new Set([
+      ...commandsRef.current.map((command) => command.name.toLowerCase()),
+      ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
+        name.toLowerCase(),
+      ),
+    ]);
+    const slashProbeText = buildComposerPrompt(text, tags);
+    const slashProbeName = !isShellMode
+      ? SLASH_COMMAND_PATTERN.exec(slashProbeText.trimStart())?.[1]
+      : undefined;
+    const probeSlashCommand =
+      Boolean(resolveSlashCommandRef.current) &&
+      slashProbeName !== undefined &&
+      !handledSlashCommandNames.has(slashProbeName.toLowerCase()) &&
+      quoteState.hasActiveQuotes(isShellMode, textOverride === undefined) &&
+      !forceSlash;
+    const slashCommandResolved = probeSlashCommand;
+    const slashCommandHandled = probeSlashCommand
+      ? resolveSlashCommandRef.current?.(slashProbeText) === true
+      : false;
     const submitted = quoteState.buildSubmission(
       text,
       tags,
       normalizedInlineTags,
       isShellMode,
       forceSlash,
-      new Set([
-        ...commandsRef.current.map((command) => command.name.toLowerCase()),
-        ...(reservedSlashCommandNamesRef.current ?? []).map((name) =>
-          name.toLowerCase(),
-        ),
-      ]),
+      handledSlashCommandNames,
+      slashCommandHandled,
       textOverride === undefined,
       restoredInputAnnotationsRef.current,
       buildComposerPrompt,
@@ -4477,6 +4498,9 @@ export function useComposerCore(
         ...(tags.length > 0 ? { draftTags: tags } : {}),
         ...(draftReplyQuotes.length > 0 ? { draftReplyQuotes } : {}),
         ...(draftInputAnnotations?.length ? { draftInputAnnotations } : {}),
+        ...(slashCommandResolved
+          ? { slashCommandResolved, slashCommandHandled }
+          : {}),
         draftText: text,
         isCurrentDraft,
         retainDraftDuringSessionCreation,
@@ -6923,8 +6947,9 @@ export function useComposerCore(
     }
 
     const tagPlacement = input.tagPlacement ?? 'top';
-    if (input.tags !== undefined && tagPlacement === 'top') {
-      setComposerTags([...input.tags]);
+    if (input.tags !== undefined) {
+      if (tagPlacement === 'top') setComposerTags([...input.tags]);
+      else setComposerTags([]);
     }
     const decodedText = input.text && qRef.current.decodeInput(input.text);
     const quotesRevisionAtSchedule =
@@ -6962,12 +6987,14 @@ export function useComposerCore(
       const inlineTags =
         tagPlacement === 'inline' ? [...(input.tags ?? [])] : [];
       const inlineText = inlineTags.map(serializeComposerTag).join(' ');
+      const baseText = decodedText ?? view.state.doc.toString();
       const nextText =
         tagPlacement === 'inline'
-          ? inlineText && decodedText
-            ? `${inlineText} ${decodedText}`
-            : inlineText || (decodedText ?? '')
+          ? inlineText && baseText
+            ? `${inlineText} ${baseText}`
+            : inlineText || baseText
           : (decodedText ?? '');
+      const replaceDoc = decodedText !== undefined || inlineText !== '';
       const effects: StateEffect<unknown>[] = [clearInlineTagsEffect.of()];
       if (inlineTags.length > 0) {
         let from = 0;
@@ -6984,9 +7011,13 @@ export function useComposerCore(
         }
       }
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: nextText },
+        ...(replaceDoc
+          ? {
+              changes: { from: 0, to: view.state.doc.length, insert: nextText },
+              selection: { anchor: nextText.length },
+            }
+          : {}),
         effects,
-        selection: { anchor: nextText.length },
         scrollIntoView: true,
       });
     } else {
@@ -7574,7 +7605,7 @@ export function useComposerCore(
     clearText,
     getText,
     hasInput,
-    hasAttachments: hasInlineTags || hasAnyComposerAttachments,
+    hasAttachments: hasInlineTags || hasComposerAttachments,
     hasContent,
     canSubmit,
     submitBlocked,

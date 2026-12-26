@@ -108,7 +108,6 @@ describe('ChatSurface reply-quote wiring', () => {
   afterEach(() => {
     cleanupReact();
   });
-
   it('wires selection quoting into composer and chip locate back into transcript while preserving external refs', () => {
     const transcriptRef = createRef<MessageListHandle>();
     const composerRef = createRef<EditorHandle>();
@@ -160,7 +159,6 @@ describe('ChatSurface reply-quote wiring', () => {
       'localized:replyQuote.sourceUnavailable',
     );
   });
-
   it('disables quoting when composer is hidden or disabled and routes error notices to onError', () => {
     const onError = vi.fn();
     mountReact(
@@ -182,7 +180,6 @@ describe('ChatSurface reply-quote wiring', () => {
     noticeHandler!('error', 'Too long');
     expect(onError).toHaveBeenCalledWith(expect.any(Error), 'Too long');
   });
-
   it('bridges selection quoting and locate across custom transcriptContent (App.tsx shape)', () => {
     const customScroll = vi.fn(() => true);
     let bridgedQuoteFn: ((q: ReplyQuote) => void) | undefined;

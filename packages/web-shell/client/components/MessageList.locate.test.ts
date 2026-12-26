@@ -69,7 +69,6 @@ describe('findDisplayItemIndex occurrence identity', () => {
     expect(findDisplayItemIndex(items, 'mixed', 'app', ['rec-m'])).toBe(1);
     expect(findDisplayItemIndex(items, 'mixed')).toBe(0);
   });
-
   it('returns -1 when records exclude every visible call-id hit', () => {
     const g1: Message = {
       id: 'g-1',
@@ -92,7 +91,6 @@ describe('findDisplayItemIndex occurrence identity', () => {
     expect(findDisplayItemIndex(items, 'g-2', 'call_1', ['rec-b'])).toBe(-1);
     expect(findDisplayItemIndex(items, 'g-1', 'call_1', ['rec-a'])).toBe(2);
   });
-
   it('matches records inside parallel agents rows', () => {
     const g1: Message = {
       id: 'g-1',
@@ -150,6 +148,13 @@ describe('findDisplayItemIndex exact identity outranks records', () => {
     // Folded thought: the standalone row is gone, records resolve the group.
     const folded = groupParallelAgents([group]);
     expect(findDisplayItemIndex(folded, 'th-1', undefined, ['rec-1'])).toBe(0);
+    const answerTarget = { messageId: 'a-1', records: ['rec-2'] };
+    expect(displayItemMatchesLocateTarget(items[1]!, answerTarget, items)).toBe(
+      true,
+    );
+    expect(displayItemMatchesLocateTarget(items[2]!, answerTarget, items)).toBe(
+      false,
+    );
   });
 });
 
@@ -170,7 +175,6 @@ describe('findDisplayItemIndex persisted-record ownership', () => {
       }),
     ).toBe(true);
   });
-
   it('rejects a reused display id whose record belongs to another reply', () => {
     const items: DisplayItem[] = [
       {
@@ -218,7 +222,6 @@ describe('split assistant segments sharing one persisted record', () => {
       message: makeAssistantMessage(`${prefix}block-t-2`, ['rec-split']),
     },
   ];
-
   it('resolves the matching segment after history pagination rewrites display ids', () => {
     const items = splitItems('history-page-1:');
     expect(
@@ -229,7 +232,6 @@ describe('split assistant segments sharing one persisted record', () => {
     expect(displayItemMatchesLocateTarget(items[1]!, target)).toBe(false);
     expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
   });
-
   it('flashes only the target segment when display ids stay unchanged', () => {
     const items = splitItems('');
     expect(
@@ -239,7 +241,6 @@ describe('split assistant segments sharing one persisted record', () => {
     expect(displayItemMatchesLocateTarget(items[0]!, target)).toBe(false);
     expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
   });
-
   it('resolves the target segment after another history page advances the block ordinal', () => {
     const items: DisplayItem[] = [
       {
@@ -277,7 +278,6 @@ describe('split assistant segments sharing one persisted record', () => {
     expect(displayItemMatchesLocateTarget(items[1]!, target)).toBe(false);
     expect(displayItemMatchesLocateTarget(items[2]!, target)).toBe(true);
   });
-
   it('matches an unsuffixed renumbered assistant row that owns the record', () => {
     const items: DisplayItem[] = [
       {
@@ -298,7 +298,6 @@ describe('split assistant segments sharing one persisted record', () => {
       }),
     ).toBe(true);
   });
-
   it('does not fall back to index 0 or flash both same-record rows', () => {
     const row = (id: string, key: string): DisplayItem => ({
       type: 'message',
@@ -329,6 +328,25 @@ describe('split assistant segments sharing one persisted record', () => {
   });
 });
 
+describe('hidden split segments do not match sibling records', () => {
+  it('rejects a visible sibling segment when the target segment is hidden', () => {
+    const visible: DisplayItem[] = [
+      {
+        type: 'message',
+        key: 'm',
+        message: makeAssistantMessage('history-page-2:block-t-1', [
+          'rec-split',
+        ]),
+      },
+    ];
+    const target = { messageId: 'block-t-0', records: ['rec-split'] };
+    expect(
+      findDisplayItemIndex(visible, target.messageId, undefined, ['rec-split']),
+    ).toBe(-1);
+    expect(displayItemMatchesLocateTarget(visible[0]!, target)).toBe(false);
+  });
+});
+
 describe('nested call identity inside parallel agents', () => {
   const nestedAgent = (
     id: string,
@@ -355,7 +373,6 @@ describe('nested call identity inside parallel agents', () => {
       },
     ],
   });
-
   it('reads the records of the sub-node that owns the call id', () => {
     const items = groupParallelAgents([
       nestedAgent('a-1', ['rec-child']),
@@ -368,7 +385,6 @@ describe('nested call identity inside parallel agents', () => {
       -1,
     );
   });
-
   it('flashes the nested row only for the owning occurrence', () => {
     const items = groupParallelAgents([
       nestedAgent('a-1', ['rec-child']),
@@ -389,7 +405,6 @@ describe('nested call identity inside parallel agents', () => {
       }),
     ).toBe(false);
   });
-
   it('falls back to id-only when the sub-node carries no records', () => {
     const items = groupParallelAgents([nestedAgent('a-1'), nestedAgent('a-2')]);
     expect(findDisplayItemIndex(items, 'a-1', 'nested', ['rec-x'])).toBe(0);
@@ -424,7 +439,6 @@ describe('findCollapsedBackgroundRoundGroupId', () => {
   });
   const items = [hidden('group-a', 'g-1'), hidden('group-b', 'g-2')];
   const sources = [source('g-1', ['rec-a']), source('g-2', ['rec-b'])];
-
   it('opens the container whose hidden records match the target', () => {
     expect(
       findCollapsedBackgroundRoundGroupId(

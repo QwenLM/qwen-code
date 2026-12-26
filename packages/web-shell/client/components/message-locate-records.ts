@@ -15,7 +15,7 @@ interface RecordOwnedDisplayItem {
 const MESSAGE_SEGMENT_KEY_RE = /(-(?:t|ir|ie)-\d+|-ip)$/;
 const HISTORY_PAGE_PREFIX_RE = /^history-page-\d+:/;
 
-function messageSegmentKey(id: string): string | undefined {
+export function messageSegmentKey(id: string): string | undefined {
   return MESSAGE_SEGMENT_KEY_RE.exec(id)?.[1];
 }
 
@@ -90,12 +90,11 @@ export function displayMessageItemMatchesLocateTarget(
   if (messageIdMatchesPersistedRecord(message.id, target.messageId)) {
     return true;
   }
-  const uniqueRecordOwner =
-    !items || !records?.length || recordOwnerCount(items, records) <= 1;
-  return (
-    message.role === 'tool_group' ||
-    (messageSegmentKey(target.messageId) === undefined && uniqueRecordOwner)
-  );
+  if (messageSegmentKey(target.messageId) !== undefined) return false;
+  if (!items || !records?.length) return true;
+  const messageOwnerCount = recordOwnerCount(items, records);
+  if (message.role === 'tool_group') return messageOwnerCount === 0;
+  return messageOwnerCount <= 1;
 }
 
 export function findRecordMessageIndex(
@@ -122,6 +121,9 @@ export function findRecordMessageIndex(
       return index;
     }
     candidates.push(index);
+  }
+  if (targetId !== undefined && messageSegmentKey(targetId) !== undefined) {
+    return -1;
   }
   return candidates.length === 1 ? candidates[0]! : -1;
 }
@@ -172,7 +174,10 @@ export function displayItemMatchesLocateTarget(
         toolNodeMatchesCallId(agent, callId, records),
       );
     }
-    return item.agents.some((agent) => recordsHit(agent.sourceRecordIds));
+    return (
+      item.agents.some((agent) => recordsHit(agent.sourceRecordIds)) &&
+      (!items || !records?.length || recordOwnerCount(items, records) === 0)
+    );
   }
   return false;
 }

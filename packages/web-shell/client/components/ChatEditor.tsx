@@ -342,6 +342,7 @@ interface ChatEditorProps {
   placeholderText?: string;
   commands: CommandInfo[];
   reservedSlashCommandNames?: readonly string[];
+  resolveSlashCommand?: (input: string) => boolean;
   skills?: SkillInfo[];
   onSkillsOpenChange?: (open: boolean) => void;
   skillsLoading?: boolean;
@@ -1966,6 +1967,7 @@ export const ChatEditor = memo(
       placeholderText = 'Type a message...',
       commands,
       reservedSlashCommandNames,
+      resolveSlashCommand,
       skills = [],
       onSkillsOpenChange,
       skillsLoading = false,
@@ -2281,6 +2283,7 @@ export const ChatEditor = memo(
       placeholderText,
       commands,
       reservedSlashCommandNames,
+      resolveSlashCommand,
       skills,
       allowEmptySlashMenu:
         Boolean(onSkillsOpenChange) &&

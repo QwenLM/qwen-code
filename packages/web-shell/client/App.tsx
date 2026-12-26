@@ -12034,6 +12034,7 @@ export function App({
       expandMobileComposerIfCollapsed();
       window.setTimeout(() => {
         promptLinkAttribution.clear();
+        editorRef.current?.replaceReplyQuotes?.([]);
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
       }, 0);
@@ -14327,6 +14328,22 @@ export function App({
       pushToast('error', message);
     },
     [pushToast, t],
+  );
+  const resolveComposerSlashCommand = useCallback(
+    (input: string) => {
+      if (
+        sessionWriteBlockedRef.current ||
+        connectionRef.current.runtimeStopped
+      ) {
+        return false;
+      }
+      return invokeSlashCommandHandler(
+        input,
+        onSlashCommandRef.current,
+        reportError,
+      );
+    },
+    [reportError],
   );
   const shouldRefuseScheduledManualRun = useCallback(
     (fresh: {
@@ -22967,7 +22984,6 @@ export function App({
 
   const reservedSlashCommandNames = useMemo(() => {
     const names = new Set<string>();
-    if (onSlashCommand) names.add('*');
     for (const command of getLocalCommands(t, {
       sideTaskAvailable: true,
       artifactsAvailable: true,
@@ -22992,7 +23008,6 @@ export function App({
     composerSkills,
     connection.commands,
     hiddenCommands,
-    onSlashCommand,
     retainedCommands,
     t,
   ]);
@@ -23081,7 +23096,13 @@ export function App({
       const subscriptionHandled = handleSubscriptionLogout(text);
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        metadata?.slashCommandResolved === true
+          ? metadata.slashCommandHandled === true
+          : invokeSlashCommandHandler(
+              text,
+              onSlashCommandRef.current,
+              reportError,
+            )
       ) {
         return true;
       }
@@ -28581,6 +28602,7 @@ export function App({
               expandMobileComposerIfCollapsed();
               window.setTimeout(() => {
                 promptLinkAttribution.clear();
+                editorRef.current?.replaceReplyQuotes?.([]);
                 editorRef.current?.setText(`@${name} `);
                 editorRef.current?.focus();
               }, 0);
@@ -31816,6 +31838,12 @@ export function App({
                         composerProps={{
                           ...(effectiveSessionContext?.kind === 'standalone'
                             ? { disableLegacyHistoryFallback: true }
+                            : {}),
+                          ...(onSlashCommand
+                            ? {
+                                resolveSlashCommand:
+                                  resolveComposerSlashCommand,
+                              }
                             : {}),
                           addMenuScopeKey: composerMenuScopeKey,
                           continuationDraft,

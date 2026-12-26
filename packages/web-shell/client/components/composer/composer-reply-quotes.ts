@@ -28,6 +28,7 @@ import {
   type ReplyQuote,
 } from '../../utils/reply-quote';
 import { SLASH_COMMAND_PATTERN } from '../../utils/slash-command-action';
+import { startsWithShellBang } from './shell-mode-input';
 
 const MAX_REPLY_QUOTE_DRAFT_SESSIONS = 64;
 const REPLY_QUOTE_DRAFT_SUFFIX = ':reply-quotes';
@@ -114,6 +115,7 @@ export interface BuildSubmittedPromptOptions {
   isShellMode: boolean;
   forceSlash: boolean;
   slashCommandNames?: ReadonlySet<string>;
+  slashCommandHandled?: boolean;
   activeReplyQuotes: readonly ReplyQuote[];
   restoredInputAnnotations: readonly DaemonInputAnnotation[];
   buildBasePrompt: (
@@ -141,6 +143,7 @@ export function buildSubmittedPromptAndAnnotations({
   isShellMode,
   forceSlash,
   slashCommandNames,
+  slashCommandHandled,
   activeReplyQuotes,
   restoredInputAnnotations,
   buildBasePrompt,
@@ -154,10 +157,12 @@ export function buildSubmittedPromptAndAnnotations({
     : undefined;
   const isSlashCommand =
     slashCommandName !== undefined &&
-    (slashCommandNames?.has(slashCommandName.toLowerCase()) ||
-      slashCommandNames?.has('*') ||
-      false);
-  const usesQuotes = activeReplyQuotes.length > 0 && !isSlashCommand;
+    (slashCommandHandled === true ||
+      (slashCommandNames?.has(slashCommandName.toLowerCase()) ?? false));
+  const isShellBangPrompt =
+    !/[\r\n]/.test(basePromptText) && startsWithShellBang(basePromptText);
+  const usesQuotes =
+    activeReplyQuotes.length > 0 && !isSlashCommand && !isShellBangPrompt;
   const promptText = usesQuotes
     ? expandPromptWithReplyQuotes(activeReplyQuotes, basePromptText)
     : basePromptText;
@@ -535,6 +540,7 @@ export function useComposerReplyQuotes({
       isShellMode: boolean,
       forceSlash: boolean,
       slashCommandNames: ReadonlySet<string>,
+      slashCommandHandled: boolean,
       useDraftQuotes: boolean,
       restoredInputAnnotations: readonly DaemonInputAnnotation[],
       buildBasePrompt: (
@@ -549,6 +555,7 @@ export function useComposerReplyQuotes({
         isShellMode,
         forceSlash,
         slashCommandNames,
+        slashCommandHandled,
         activeReplyQuotes:
           useDraftQuotes && !isShellMode && !forceSlash
             ? replyQuotesRef.current

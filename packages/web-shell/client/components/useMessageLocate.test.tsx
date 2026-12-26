@@ -171,7 +171,6 @@ describe('useMessageLocate', () => {
     expect(h.getApi().flashTarget).toBeNull();
     expect(highlights.size).toBe(0);
   });
-
   it('dismisses on Escape/clearFlash and prevents pending rAF resurrection', () => {
     const h = mountHarness();
     h.renderRow();
@@ -213,7 +212,6 @@ describe('useMessageLocate', () => {
     );
     expect(highlights.size).toBe(active ? 1 : 0);
   });
-
   it('drops a pending flash when scroll generation changes first', () => {
     const h = mountHarness();
     h.renderRow();
@@ -221,7 +219,6 @@ describe('useMessageLocate', () => {
     expect(h.getApi().flashTarget).toBeNull();
     expect(highlights.size).toBe(0);
   });
-
   it('cancels a pending flash frame on unmount', () => {
     const h = mountHarness();
     h.renderRow({ flashOnMount: true });
@@ -231,7 +228,6 @@ describe('useMessageLocate', () => {
     tick(50);
     expect(highlights.size).toBe(0);
   });
-
   it('degrades gracefully when quoted text is gone', () => {
     const h = mountHarness();
     h.renderRow();

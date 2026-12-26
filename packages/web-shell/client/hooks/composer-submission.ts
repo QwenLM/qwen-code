@@ -103,6 +103,8 @@ export interface ComposerSubmitMetadata {
   inputAnnotations?: DaemonInputAnnotation[];
   shellMode?: boolean;
   continuationCommand?: { text: string; referenceId: string };
+  slashCommandResolved?: boolean;
+  slashCommandHandled?: boolean;
   draftText?: string;
   draftTags?: readonly WebShellComposerTag[];
   draftReplyQuotes?: readonly ReplyQuote[];

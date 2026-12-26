@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act, useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WebShellComposerTag } from '../../customization';
@@ -20,14 +19,12 @@ import { useRestorePendingDraft } from './managed-pending-restore';
 import type { PendingPrompt } from './managed-pending-prompt';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 const tagOf = (name: string): WebShellComposerTag => ({
   id: `file:@${name}`,
   kind: 'file',
   value: name,
   serialized: `@${name}`,
 });
-
 function PendingHost({
   pending,
   composerRef,
@@ -41,14 +38,12 @@ function PendingHost({
   useRestorePendingDraft(pending, true, composerRef, setText);
   return <>{children}</>;
 }
-
 describe('managed pending restore with the real composer', () => {
   afterEach(() => {
     unmountComposerMount();
     restoreComposerPointerDevice();
     vi.restoreAllMocks();
   });
-
   it.each([false, true])(
     'restores an exact pending snapshot and clears it before the next send (touch=%s)',
     async (touch) => {

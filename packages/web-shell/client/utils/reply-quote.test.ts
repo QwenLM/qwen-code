@@ -52,7 +52,6 @@ describe('reply-quote codec and expansion', () => {
     expect(parsed.body).toBe('How does this retry?');
     expect(expanded.slice(parsed.bodyStartOffset)).toBe(parsed.body);
   });
-
   it('omits matchText when it matches the quote body modulo whitespace', () => {
     const quote = createReplyQuote({
       messageId: 'msg-1',
@@ -65,7 +64,6 @@ describe('reply-quote codec and expansion', () => {
     });
     expect(encodeReplyQuoteHref(quote!)).toBe('qwen-quote://v1/msg-1');
   });
-
   it('round-trips multiple quotes and quote-only messages without trailing body', () => {
     const q1 = replyQuote('m-1', 'First snippet');
     const q2 = replyQuote('m-2', 'Second snippet');
@@ -87,7 +85,6 @@ describe('reply-quote codec and expansion', () => {
     expect(parsedOnly.body).toBe('');
     expect(parsedOnly.bodyStartOffset).toBe(quoteOnly.length);
   });
-
   it('preserves exact bodyStartOffset for CRLF line endings', () => {
     const raw =
       '> [Quoted reply](qwen-quote://v1/msg-crlf)\r\n> Line one\r\n> Line two\r\n\r\nFollow up with @src/app.ts';
@@ -98,7 +95,6 @@ describe('reply-quote codec and expansion', () => {
     expect(parsed.body).toBe('Follow up with @src/app.ts');
     expect(raw.slice(parsed.bodyStartOffset)).toBe(parsed.body);
   });
-
   it('truncates oversized quote bodies and context edges without splitting surrogate pairs', () => {
     const oversized = `${'a'.repeat(MAX_REPLY_QUOTE_TEXT_LENGTH - 2)}🚀tail`;
     const quote = createReplyQuote({
@@ -126,7 +122,6 @@ describe('reply-quote codec and expansion', () => {
     );
     expect(quote!.matchText!.endsWith('…')).toBe(false);
   });
-
   it('round-trips the full rendered selection length alongside a truncated DOM hint', () => {
     const rendered = Array.from(
       { length: 40 },
@@ -160,7 +155,6 @@ describe('reply-quote codec and expansion', () => {
     })!;
     expect(multiline.matchLength).toBe('alpha\n\nbeta'.length);
   });
-
   it('checks quote capacity using deduplicated quote identity', () => {
     const existing = Array.from(
       { length: MAX_REPLY_QUOTES_PER_MESSAGE },
@@ -177,7 +171,6 @@ describe('reply-quote codec and expansion', () => {
       ]),
     ).toBe(true);
   });
-
   it('drops optional query parameters when encoded href would exceed the max length', () => {
     const longId = '中'.repeat(200);
     const quote = createReplyQuote({
@@ -192,7 +185,6 @@ describe('reply-quote codec and expansion', () => {
     expect(href.length).toBeLessThanOrEqual(MAX_REPLY_QUOTE_HREF_LENGTH);
     expect(parseReplyQuoteHref(href)?.messageId).toBe(longId);
   });
-
   it('rejects malformed, disallowed-protocol, and suspicious quote hrefs', () => {
     const invalidHrefs = [
       '',
@@ -234,7 +226,6 @@ describe('reply-quote codec and expansion', () => {
       });
     }
   });
-
   it('does not misparse invalid links, non-leading blocks, ordinary blockquotes, or broken separators', () => {
     const verbatimCases = [
       '> Ordinary user blockquote\n\nFollow up',
@@ -259,7 +250,6 @@ describe('reply-quote codec and expansion', () => {
       });
     }
   });
-
   it('caps parsed leading quote blocks at MAX_REPLY_QUOTES_PER_MESSAGE and preserves the remainder verbatim', () => {
     const blocks = Array.from(
       { length: MAX_REPLY_QUOTES_PER_MESSAGE + 2 },
@@ -274,7 +264,6 @@ describe('reply-quote codec and expansion', () => {
     expect(parsed.body).toContain('Final question');
     expect(content.slice(parsed.bodyStartOffset)).toBe(parsed.body);
   });
-
   it('formats plain-text copy, previews, title stripping, deduplication, and expanded length checks', () => {
     const q1 = replyQuote('m-1', 'Line 1\n\nLine 2');
     const q1Dup = replyQuote('m-1', 'Line 1\n\nLine 2');
@@ -314,7 +303,6 @@ describe('reply-quote codec and expansion', () => {
       true,
     );
   });
-
   it('sanitizes unpaired UTF-16 surrogates in URL fields instead of throwing', () => {
     const quote = createReplyQuote({
       messageId: 'm-\uD83D',
@@ -334,7 +322,6 @@ describe('reply-quote codec and expansion', () => {
     expect(parsed.quotes[0]?.recordId).toBe('r-\uFFFD');
     expect(parsed.body).toBe('follow up');
   });
-
   it('rejects message IDs whose shortest encoded quote link exceeds the href bound', () => {
     const boundary = replyQuote('中'.repeat(225), 'quoted body');
     const href = encodeReplyQuoteHref(boundary);

@@ -96,7 +96,6 @@ describe('UserMessage reply quote chips', () => {
     act(() => chips[0]!.click());
     expect(onLocateReplyQuote).toHaveBeenCalledWith(q1);
   });
-
   it('renders invalid links and ordinary blockquotes verbatim without misparsing', () => {
     const invalid =
       '> [Quoted reply](javascript:alert(1))\n> injected\n\nFollow up';
@@ -107,7 +106,6 @@ describe('UserMessage reply quote chips', () => {
     expect(el.textContent).toContain('javascript:alert(1)');
     expect(el.textContent).toContain('Follow up');
   });
-
   it('renders static non-interactive chips with full-text title in document export mode', () => {
     const quote = replyQuote('assistant-doc', 'Exported quoted paragraph.');
     const el = mount(
@@ -127,7 +125,6 @@ describe('UserMessage reply quote chips', () => {
     expect(span!.getAttribute('title')).toBe('Exported quoted paragraph.');
     expect(el.textContent).toContain('Review this.');
   });
-
   it('edits only the follow-up body and preserves leading quote blocks on resubmit', () => {
     const onEditSubmit = vi.fn();
     const quote = replyQuote('assistant-edit', 'Original excerpt');
@@ -152,7 +149,6 @@ describe('UserMessage reply quote chips', () => {
       expandPromptWithReplyQuotes([quote], 'Updated question'),
     );
   });
-
   it('blocks in-place edit resubmit when quotes push the expanded text over the limit', () => {
     const quote = replyQuote('assistant-edit-long', 'Quoted excerpt');
     const onEditSubmit = vi.fn();
@@ -176,7 +172,6 @@ describe('UserMessage reply quote chips', () => {
     ).toContain('too long');
     expect(textarea.value).toHaveLength(60_000);
   });
-
   it('makes quote chips interactive on injected mid-turn user messages', () => {
     const onLocateReplyQuote = vi.fn();
     const quote = replyQuote('assistant-mid-turn', 'Injected quoted excerpt');
@@ -196,7 +191,6 @@ describe('UserMessage reply quote chips', () => {
     act(() => chip!.click());
     expect(onLocateReplyQuote).toHaveBeenCalledWith(quote);
   });
-
   it('strips quote metadata header in MessageItem plain copy and session auto-title', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {

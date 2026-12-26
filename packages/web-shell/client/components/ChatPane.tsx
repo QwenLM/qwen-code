@@ -1349,6 +1349,22 @@ export function ChatPane({
     ],
   );
 
+  const resolveComposerSlashCommand = useCallback(
+    (input: string) => {
+      if (
+        connectionRef.current.loadingTranscript ||
+        connectionRef.current.runtimeStopped
+      ) {
+        return false;
+      }
+      return invokeSlashCommandHandler(
+        input,
+        onSlashCommandRef.current,
+        reportError,
+      );
+    },
+    [reportError],
+  );
   const handleSubmit = useCallback(
     (
       text: string,
@@ -1376,7 +1392,13 @@ export function ChatPane({
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
         trimmed &&
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        (metadata?.slashCommandResolved === true
+          ? metadata.slashCommandHandled === true
+          : invokeSlashCommandHandler(
+              text,
+              onSlashCommandRef.current,
+              reportError,
+            ))
       ) {
         return true;
       }
@@ -2286,7 +2308,6 @@ export function ChatPane({
   }, [commands, connection.skills]);
   const reservedSlashCommandNames = useMemo(() => {
     const names = new Set<string>();
-    if (onSlashCommand) names.add('*');
     for (const command of getLocalCommands(t, {
       sideTaskAvailable: true,
       artifactsAvailable: true,
@@ -2299,7 +2320,7 @@ export function ChatPane({
     for (const command of connection.commands ?? []) names.add(command.name);
     for (const skill of connection.skills ?? []) names.add(skill);
     return [...names];
-  }, [connection.commands, connection.skills, onSlashCommand, t]);
+  }, [connection.commands, connection.skills, t]);
   const contextUsageAvailable =
     supportsContextUsage &&
     !shouldBlockComposerSubmit({
@@ -3226,6 +3247,9 @@ export function ChatPane({
                         isRunning: isResponding || sessionHasActivePrompt,
                         skills,
                         reservedSlashCommandNames,
+                        resolveSlashCommand: onSlashCommand
+                          ? resolveComposerSlashCommand
+                          : undefined,
                         queuedMessages: queuedTexts,
                         onPopQueuedMessages: editLastQueuedPrompt,
                         onClearQueuedMessages: clearQueuedPrompts,
