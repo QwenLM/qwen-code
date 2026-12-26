@@ -851,6 +851,17 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/server/session-move-worktree.ts',
+    {
+      reason:
+        'Worktree migration git plumbing copies the daemon process environment once ' +
+        'and strips repository-locating GIT_* overrides while preserving user/system ' +
+        'git config pass-through (GIT_CONFIG_GLOBAL/GIT_CONFIG_NOSYSTEM), so its git ' +
+        'operations agree with core GitWorktreeService config behavior.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/serve/src/live/live-host-coordinator.ts',
     {
       reason: 'Live Host diagnostics are enabled for the whole daemon process.',

@@ -160,20 +160,26 @@ export interface PrPanelViewProps {
     before?: string;
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
-  createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  createComment?: (
+    body: string,
+    repo: string,
+  ) => Promise<PrCreateCommentResult>;
   discussionActionsSupported?: boolean;
   replyToReviewThread?: (
     threadId: string,
     body: string,
+    repo?: string,
   ) => Promise<PrReviewThreadReplyResult>;
   setReviewThreadResolution?: (
     threadId: string,
     resolved: boolean,
+    repo?: string,
   ) => Promise<PrReviewThreadResolutionResult>;
   toggleReaction?: (
     subjectId: string,
     content: PrReactionContent,
     action: 'add' | 'remove',
+    repo?: string,
   ) => Promise<PrReactionMutationResult>;
   fileDiffSupported?: boolean;
   fetchFileDiff?: PrFileDiffFetcher;
@@ -185,11 +191,13 @@ interface PendingViewedMutation {
   previousState: DaemonGitHubPullRequestFileViewedState | undefined;
   prKey: string;
   headSha: string;
+  expectedPrNodeId?: string;
 }
 
 interface DeferredViewedOutcome {
   prKey: string;
   headSha: string;
+  expectedPrNodeId?: string;
   state: DaemonGitHubPullRequestFileViewedState | undefined;
   prNodeId?: string;
 }
@@ -218,6 +226,9 @@ const CHECKS_TONES: Record<DaemonGitHubPullRequestChecks, string> = {
   none: styles.pillNeutral,
 };
 
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
+
 function daemonErrorMessage(err: unknown): string | null {
   if (!err || typeof err !== 'object') return null;
   const body = (err as { body?: unknown }).body;
@@ -230,6 +241,34 @@ function daemonErrorMessage(err: unknown): string | null {
     return err.message.trim().slice(0, 240);
   }
   return null;
+}
+
+function normalizeGitHubPrUrl(url: string | undefined): string {
+  if (!url) return '';
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '').toLowerCase()}`;
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
+function sameGitHubPullRequestUrl(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  if (!left || !right) return true;
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    return (
+      a.host.toLowerCase() === b.host.toLowerCase() &&
+      a.pathname.replace(/\/+$/, '').toLowerCase() ===
+        b.pathname.replace(/\/+$/, '').toLowerCase()
+    );
+  } catch {
+    return left === right;
+  }
 }
 
 function mergeGatePillClass(
@@ -520,6 +559,7 @@ export function PrPanelView({
   const [refreshing, setRefreshing] = useState(false);
   const [decisionError, setDecisionError] = useState<string | null>(null);
   const [discussion, setDiscussion] = useState<PrDiscussionData | null>(null);
+  const [conversationTarget, setConversationTarget] = useState('');
   const [discussionLoading, setDiscussionLoading] = useState(false);
   const [discussionError, setDiscussionError] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -553,12 +593,19 @@ export function PrPanelView({
 
   const decisionGenRef = useRef(0);
   const decisionAbortRef = useRef<AbortController | null>(null);
+  const decisionResponseRef = useRef<DaemonGitHubPrDecisionResponse | null>(
+    null,
+  );
+  decisionResponseRef.current = decisionResponse;
   const discussionGenRef = useRef(0);
   const discussionAbortRef = useRef<AbortController | null>(null);
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
   const discussionInFlightRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
+  const conversationTargetRef = useRef('');
+  const canSubmitCommentRef = useRef(false);
+  const discussionResetSeqRef = useRef(0);
   const discussionActionLedgerRef = useRef<PendingDiscussionActionLedger>(
     createEmptyDiscussionActionLedger(),
   );
@@ -583,6 +630,7 @@ export function PrPanelView({
     prNodeId?: string;
   } | null>(null);
   const filesHeadShaRef = useRef<string | null>(null);
+  const filesRepositoryChangePausedRef = useRef(false);
   const headMismatchLatchedRef = useRef(false);
   const mismatchDecisionHeadRef = useRef<string | null | undefined>(undefined);
   const filesGenRef = useRef(0);
@@ -601,20 +649,143 @@ export function PrPanelView({
   fetchDiscussionRef.current = fetchDiscussion;
 
   const decision = decisionResponse?.decision;
-  const effectivePrUrl = decision?.url || prUrl;
+  const effectivePrUrl = decision?.url || discussion?.url || prUrl;
+  const target = useMemo(
+    () => parseGitHubPrUrl(effectivePrUrl),
+    [effectivePrUrl],
+  );
+  const actionRepo =
+    repo || (target?.number === prNumber ? target.repoSlug : undefined);
   const discussionIdentityKey = useMemo(() => {
-    const parsed = parseGitHubPrUrl(effectivePrUrl);
-    const repoKey = parsed
-      ? `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase()
-      : (repo ?? '').toLowerCase();
+    const repoKey = (target?.repoSlug ?? repo ?? '').toLowerCase();
     return `${workspaceCwd}\u0000${repoKey}\u0000${prNumber}`;
-  }, [effectivePrUrl, prNumber, repo, workspaceCwd]);
+  }, [target, prNumber, repo, workspaceCwd]);
 
   const clearPendingViewedMutations = useCallback(() => {
     pendingViewedMutationsRef.current.clear();
     deferredViewedOutcomesRef.current.clear();
     if (aliveRef.current) setPendingViewedPaths(new Set());
   }, []);
+
+  const invalidateFilesForRepositoryChange = useCallback(
+    (detail: string | null = REPOSITORY_CHANGED_MESSAGE) => {
+      filesGenRef.current += 1;
+      filesHeadShaRef.current = null;
+      readyFilesGenRef.current = 0;
+      headMismatchLatchedRef.current = false;
+      mismatchDecisionHeadRef.current = undefined;
+      filesRepositoryChangePausedRef.current = true;
+      const nextState: FilesLoadState = {
+        kind: 'error',
+        cliUnavailable: false,
+        detail,
+      };
+      filesStateRef.current = nextState;
+      setFilesState(nextState);
+      setFilesEpoch((n) => n + 1);
+      activeFilesHeadShaRef.current = '';
+      activeFilesFetchGenRef.current = null;
+      clearPendingViewedMutations();
+      lastKnownViewedByHeadRef.current = null;
+      setDiffHeadMismatch(false);
+      setPendingServerDiffRefresh(false);
+      setFileFilterQuery('');
+    },
+    [clearPendingViewedMutations],
+  );
+
+  const resumeFilesAfterTargetConfirmed = useCallback(() => {
+    if (!filesRepositoryChangePausedRef.current) return;
+    filesRepositoryChangePausedRef.current = false;
+    filesStateRef.current = { kind: 'idle' };
+    setFilesState({ kind: 'idle' });
+  }, []);
+
+  const resetDiscussion = useCallback(() => {
+    discussionAbortRef.current?.abort();
+    olderAbortRef.current?.abort();
+    loadingOlderRef.current = false;
+    discussionGenRef.current += 1;
+    discussionResetSeqRef.current += 1;
+    discussionRef.current = null;
+    conversationTargetRef.current = '';
+    postedCommentsRef.current = [];
+    discussionActionLedgerRef.current = createEmptyDiscussionActionLedger();
+    setConversationTarget('');
+    setDiscussion(null);
+    setDiscussionError(null);
+    setDiscussionLoading(false);
+    setLoadingOlder(false);
+  }, []);
+
+  const clearTargetDialogs = useCallback(() => {
+    setReviewDialogOpen(false);
+    setMergeDialogOpen(false);
+    setDismissDialogOpen(false);
+    setConfirmCloseOpen(false);
+    setLabelsEditorOpen(false);
+    setNewLabelInput('');
+  }, []);
+
+  const invalidateStaleRepositoryState = useCallback(
+    (detail: string | null = REPOSITORY_CHANGED_MESSAGE) => {
+      decisionAbortRef.current?.abort();
+      decisionHeadShaRef.current = null;
+      decisionResponseRef.current = null;
+      setDecisionResponse(null);
+      clearTargetDialogs();
+      invalidateFilesForRepositoryChange(detail);
+      resetDiscussion();
+    },
+    [clearTargetDialogs, invalidateFilesForRepositoryChange, resetDiscussion],
+  );
+
+  const handleRepositoryChanged = useCallback(
+    (message: string = REPOSITORY_CHANGED_MESSAGE) => {
+      invalidateStaleRepositoryState(message);
+      setDecisionError(message);
+      if (!decisionSupported) setDiscussionError(message);
+    },
+    [decisionSupported, invalidateStaleRepositoryState],
+  );
+
+  const activateConversationTarget = useCallback(
+    (url: string, source: 'decision' | 'discussion'): boolean => {
+      const normalized = normalizeGitHubPrUrl(url);
+      if (!normalized) return false;
+      const previous = conversationTargetRef.current;
+      if (previous === normalized) return false;
+      conversationTargetRef.current = normalized;
+      setConversationTarget(normalized);
+      clearTargetDialogs();
+      if (previous === '') return false;
+      discussionResetSeqRef.current += 1;
+      postedCommentsRef.current = [];
+      invalidateFilesForRepositoryChange();
+      const current = discussionRef.current;
+      if (current && normalizeGitHubPrUrl(current.url) !== normalized) {
+        discussionRef.current = null;
+        setDiscussion(null);
+        setDiscussionError(null);
+      }
+      if (source !== 'discussion') return false;
+      const currentDecision = decisionResponseRef.current?.decision;
+      if (
+        currentDecision &&
+        normalizeGitHubPrUrl(currentDecision.url) !== normalized
+      ) {
+        decisionAbortRef.current?.abort();
+        decisionHeadShaRef.current = null;
+        decisionResponseRef.current = null;
+        setDecisionResponse(null);
+        setLabelsEditorOpen(false);
+        setDecisionError(null);
+        return true;
+      }
+      return false;
+    },
+    [clearTargetDialogs, invalidateFilesForRepositoryChange],
+  );
 
   const rememberConfirmedViewedState = useCallback(
     (
@@ -647,8 +818,6 @@ export function PrPanelView({
     };
   }, []);
 
-  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
-
   const loadDecision = useCallback(
     async (refresh: boolean) => {
       if (!decisionSupported) {
@@ -660,6 +829,7 @@ export function PrPanelView({
       const controller = new AbortController();
       decisionAbortRef.current = controller;
       const gen = ++decisionGenRef.current;
+      const targetAtStart = conversationTargetRef.current;
       if (refresh) setRefreshing(true);
       else setDecisionLoading(true);
       setDecisionError(null);
@@ -668,9 +838,23 @@ export function PrPanelView({
           clientRef.current,
           workspaceCwd,
           prNumber,
-          { ...selector, refresh, signal: controller.signal },
+          { ...(repo ? { repo } : {}), refresh, signal: controller.signal },
         );
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
+        const fetchedTarget = normalizeGitHubPrUrl(data.decision.url);
+        const currentTarget = conversationTargetRef.current;
+        if (
+          currentTarget !== '' &&
+          fetchedTarget !== '' &&
+          fetchedTarget !== currentTarget &&
+          currentTarget !== targetAtStart
+        ) {
+          if (targetAtStart === '') {
+            handleRepositoryChanged();
+          }
+          return;
+        }
+        activateConversationTarget(data.decision.url, 'decision');
         const nextHeadSha = data.decision.headSha ?? null;
         const prevDecisionHeadSha = decisionHeadShaRef.current;
         const loadedFilesHeadSha = filesHeadShaRef.current;
@@ -692,7 +876,9 @@ export function PrPanelView({
           setDiffHeadMismatch(false);
           setFilesState({ kind: 'idle' });
         }
+        decisionResponseRef.current = data;
         setDecisionResponse(data);
+        resumeFilesAfterTargetConfirmed();
         onMetadataLoadedRef.current?.({
           title: data.decision.title,
           state: data.decision.state,
@@ -701,7 +887,11 @@ export function PrPanelView({
         });
       } catch (err) {
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
-        setDecisionError(extractPrActionErrorMessage(err));
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(extractPrActionErrorMessage(err));
+        } else {
+          setDecisionError(extractPrActionErrorMessage(err));
+        }
       } finally {
         if (decisionGenRef.current === gen && aliveRef.current) {
           setDecisionLoading(false);
@@ -713,8 +903,11 @@ export function PrPanelView({
       decisionSupported,
       workspaceCwd,
       prNumber,
-      selector,
+      repo,
       clearPendingViewedMutations,
+      handleRepositoryChanged,
+      resumeFilesAfterTargetConfirmed,
+      activateConversationTarget,
     ],
   );
 
@@ -731,6 +924,7 @@ export function PrPanelView({
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
       const startedAtSeq = allocateDiscussionActionSeq();
+      const targetAtStart = conversationTargetRef.current;
       discussionInFlightRef.current = true;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
@@ -743,6 +937,24 @@ export function PrPanelView({
           return;
         }
         const fetched = res.discussion;
+        const fetchedTarget = normalizeGitHubPrUrl(fetched.url);
+        const currentTarget = conversationTargetRef.current;
+        if (
+          currentTarget !== '' &&
+          fetchedTarget !== '' &&
+          fetchedTarget !== currentTarget &&
+          currentTarget !== targetAtStart
+        ) {
+          if (targetAtStart === '') {
+            handleRepositoryChanged();
+          }
+          return;
+        }
+        if (!decisionSupported) setDecisionError(null);
+        const invalidatedDecision = activateConversationTarget(
+          fetched.url,
+          'discussion',
+        );
         // Reconcile only comments whose write completed after this GET began;
         // a refresh started after submission is authoritative and must allow
         // deletions on GitHub to disappear.
@@ -774,11 +986,20 @@ export function PrPanelView({
         discussionActionLedgerRef.current = reconciled.nextLedger;
         discussionRef.current = reconciled.discussion;
         setDiscussion(reconciled.discussion);
+        if (!decisionSupported) resumeFilesAfterTargetConfirmed();
+        if (invalidatedDecision && decisionSupported) {
+          void loadDecision(true);
+        }
       } catch (err) {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussionError(extractPrActionErrorMessage(err));
+        const message = extractPrActionErrorMessage(err);
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(message);
+          return;
+        }
+        setDiscussionError(message);
       } finally {
         if (discussionGenRef.current === gen) {
           discussionInFlightRef.current = false;
@@ -788,191 +1009,227 @@ export function PrPanelView({
         }
       }
     },
-    [discussionSupported, hasDiscussionFetcher],
+    [
+      discussionSupported,
+      decisionSupported,
+      hasDiscussionFetcher,
+      handleRepositoryChanged,
+      resumeFilesAfterTargetConfirmed,
+      activateConversationTarget,
+      loadDecision,
+    ],
   );
 
-  const loadFiles = useCallback(async () => {
-    const gen = ++filesGenRef.current;
-    filesHeadShaRef.current = null;
-    activeFilesFetchGenRef.current = gen;
-    const commitFilesState = (next: FilesLoadState) => {
-      filesStateRef.current = next;
-      setFilesState(next);
-    };
-    readyFilesGenRef.current = 0;
-    setDiffHeadMismatch(false);
-    commitFilesState({ kind: 'loading' });
-    try {
-      for (let attempt = 0; attempt <= 1; attempt += 1) {
-        const res = await clientRef.current
-          .workspaceByCwd(workspaceCwd)
-          .workspaceGitHubPullRequestFiles(
-            prNumber,
-            undefined,
-            undefined,
-            repo,
-          );
-        if (filesGenRef.current !== gen || !aliveRef.current) return;
-        if (!res.available) {
-          filesHeadShaRef.current = null;
-          activeFilesHeadShaRef.current = '';
-          clearPendingViewedMutations();
-          commitFilesState({ kind: 'unavailable' });
-          return;
-        }
-        const expectedHeadSha = decisionHeadShaRef.current;
-        if (
-          expectedHeadSha !== null &&
-          Boolean(res.headSha) &&
-          res.headSha !== expectedHeadSha
-        ) {
-          // Discard a files snapshot from a superseded head (for instance from
-          // an overlapping shared read) and re-fetch once; never display stale
-          // files as current.
-          if (attempt < 1) {
-            continue;
-          }
-          filesHeadShaRef.current = null;
-          activeFilesHeadShaRef.current = '';
-          clearPendingViewedMutations();
-          commitFilesState({
-            kind: 'error',
-            cliUnavailable: false,
-            headMismatch: true,
-            detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
-          });
-          return;
-        }
-        const responseHead = res.headSha || '';
-        const previousActiveHead = activeFilesHeadShaRef.current;
-        if (
-          previousActiveHead !== '' &&
-          responseHead !== '' &&
-          previousActiveHead !== responseHead
-        ) {
-          clearPendingViewedMutations();
-        }
-        activeFilesHeadShaRef.current = responseHead;
-        filesHeadShaRef.current = res.headSha || null;
-        let nextData = res;
-        if (res.viewedStateStatus === 'unavailable') {
-          const prior = lastKnownViewedByHeadRef.current;
-          if (
-            prior !== null &&
-            res.headSha !== '' &&
-            prior.headSha === res.headSha
-          ) {
-            nextData = {
-              ...res,
-              ...(res.prNodeId === undefined && prior.prNodeId !== undefined
-                ? { prNodeId: prior.prNodeId }
-                : {}),
-              files: res.files.map((file) => {
-                if (file.viewedState !== undefined) return file;
-                const preserved = prior.byPath.get(file.path);
-                return preserved !== undefined
-                  ? { ...file, viewedState: preserved }
-                  : file;
-              }),
-            };
-          } else if (
-            prior !== null &&
-            res.headSha !== '' &&
-            prior.headSha !== res.headSha
-          ) {
-            lastKnownViewedByHeadRef.current = null;
-          }
-        } else if (res.headSha !== '') {
-          const byPath = new Map<
-            string,
-            DaemonGitHubPullRequestFileViewedState
-          >();
-          for (const file of res.files) {
-            if (file.viewedState !== undefined) {
-              byPath.set(file.path, file.viewedState);
-            }
-          }
-          if (byPath.size > 0 || res.viewedStateStatus === 'available') {
-            lastKnownViewedByHeadRef.current = {
-              headSha: res.headSha,
-              byPath,
-              prNodeId: res.prNodeId,
-            };
-          }
-        }
-        const deferred = deferredViewedOutcomesRef.current;
-        if (deferred.size > 0) {
-          const prKey = viewedPrKeyRef.current;
-          const applied: Array<{
-            path: string;
-            outcome: DeferredViewedOutcome;
-          }> = [];
-          let nextPrNodeId = nextData.prNodeId;
-          const files = nextData.files.map((file) => {
-            const outcome = deferred.get(file.path);
-            if (
-              !outcome ||
-              outcome.prKey !== prKey ||
-              outcome.headSha !== responseHead
-            ) {
-              return file;
-            }
-            applied.push({ path: file.path, outcome });
-            if (outcome.prNodeId !== undefined) {
-              nextPrNodeId = outcome.prNodeId;
-            }
-            if (outcome.state === undefined) {
-              const { viewedState: _removed, ...rest } = file;
-              return rest;
-            }
-            return { ...file, viewedState: outcome.state };
-          });
-          for (const [path, outcome] of Array.from(deferred.entries())) {
-            if (outcome.prKey === prKey && outcome.headSha === responseHead) {
-              deferred.delete(path);
-            }
-          }
-          for (const entry of applied) {
-            rememberConfirmedViewedState(
-              responseHead,
-              entry.path,
-              entry.outcome.state,
-              entry.outcome.prNodeId,
-            );
-          }
-          nextData = {
-            ...nextData,
-            files,
-            ...(nextPrNodeId !== undefined ? { prNodeId: nextPrNodeId } : {}),
-          };
-        }
-        readyFilesGenRef.current = gen;
-        setFilesEpoch((n) => n + 1);
-        commitFilesState({ kind: 'ready', data: nextData });
-        return;
-      }
-    } catch (err) {
-      if (filesGenRef.current !== gen || !aliveRef.current) return;
+  const loadFiles = useCallback(
+    async (refresh = false) => {
+      if (filesRepositoryChangePausedRef.current) return;
+      const gen = ++filesGenRef.current;
       filesHeadShaRef.current = null;
-      const cliUnavailable =
-        getDaemonErrorCode(err) === 'github_cli_unavailable';
-      commitFilesState({
-        kind: 'error',
-        cliUnavailable,
-        detail: cliUnavailable ? null : daemonErrorMessage(err),
-      });
-    } finally {
-      if (activeFilesFetchGenRef.current === gen) {
-        activeFilesFetchGenRef.current = null;
+      activeFilesFetchGenRef.current = gen;
+      const commitFilesState = (next: FilesLoadState) => {
+        filesStateRef.current = next;
+        setFilesState(next);
+      };
+      readyFilesGenRef.current = 0;
+      setDiffHeadMismatch(false);
+      commitFilesState({ kind: 'loading' });
+      try {
+        for (let attempt = 0; attempt <= 1; attempt += 1) {
+          const forceRefresh = refresh || attempt > 0;
+          const workspace = clientRef.current.workspaceByCwd(workspaceCwd);
+          const res = forceRefresh
+            ? await workspace.workspaceGitHubPullRequestFiles(
+                prNumber,
+                undefined,
+                undefined,
+                repo,
+                true,
+              )
+            : await workspace.workspaceGitHubPullRequestFiles(
+                prNumber,
+                undefined,
+                undefined,
+                repo,
+              );
+          if (filesGenRef.current !== gen || !aliveRef.current) return;
+          if (!res.available) {
+            filesHeadShaRef.current = null;
+            activeFilesHeadShaRef.current = '';
+            clearPendingViewedMutations();
+            commitFilesState({ kind: 'unavailable' });
+            return;
+          }
+          const expectedHeadSha = decisionHeadShaRef.current;
+          if (
+            expectedHeadSha !== null &&
+            Boolean(res.headSha) &&
+            res.headSha !== expectedHeadSha
+          ) {
+            // Discard a files snapshot from a superseded head (for instance from
+            // an overlapping shared read) and re-fetch once; never display stale
+            // files as current.
+            if (attempt < 1) {
+              continue;
+            }
+            filesHeadShaRef.current = null;
+            activeFilesHeadShaRef.current = '';
+            clearPendingViewedMutations();
+            commitFilesState({
+              kind: 'error',
+              cliUnavailable: false,
+              headMismatch: true,
+              detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
+            });
+            return;
+          }
+          const responseHead = res.headSha || '';
+          const previousActiveHead = activeFilesHeadShaRef.current;
+          if (
+            previousActiveHead !== '' &&
+            responseHead !== '' &&
+            previousActiveHead !== responseHead
+          ) {
+            clearPendingViewedMutations();
+          }
+          activeFilesHeadShaRef.current = responseHead;
+          filesHeadShaRef.current = res.headSha || null;
+          let nextData = res;
+          if (res.viewedStateStatus === 'unavailable') {
+            const prior = lastKnownViewedByHeadRef.current;
+            const sameNodeId =
+              res.prNodeId === undefined ||
+              prior?.prNodeId === undefined ||
+              res.prNodeId === prior.prNodeId;
+            if (
+              prior !== null &&
+              res.headSha !== '' &&
+              prior.headSha === res.headSha &&
+              sameNodeId
+            ) {
+              nextData = {
+                ...res,
+                ...(res.prNodeId === undefined && prior.prNodeId !== undefined
+                  ? { prNodeId: prior.prNodeId }
+                  : {}),
+                files: res.files.map((file) => {
+                  if (file.viewedState !== undefined) return file;
+                  const preserved = prior.byPath.get(file.path);
+                  return preserved !== undefined
+                    ? { ...file, viewedState: preserved }
+                    : file;
+                }),
+              };
+            } else if (
+              prior !== null &&
+              res.headSha !== '' &&
+              (prior.headSha !== res.headSha || !sameNodeId)
+            ) {
+              lastKnownViewedByHeadRef.current = null;
+            }
+          } else if (res.headSha !== '') {
+            const byPath = new Map<
+              string,
+              DaemonGitHubPullRequestFileViewedState
+            >();
+            for (const file of res.files) {
+              if (file.viewedState !== undefined) {
+                byPath.set(file.path, file.viewedState);
+              }
+            }
+            if (byPath.size > 0 || res.viewedStateStatus === 'available') {
+              lastKnownViewedByHeadRef.current = {
+                headSha: res.headSha,
+                byPath,
+                prNodeId: res.prNodeId,
+              };
+            }
+          }
+          const deferred = deferredViewedOutcomesRef.current;
+          if (deferred.size > 0) {
+            const prKey = viewedPrKeyRef.current;
+            const applied: Array<{
+              path: string;
+              outcome: DeferredViewedOutcome;
+            }> = [];
+            let nextPrNodeId = nextData.prNodeId;
+            const responsePrNodeId = nextData.prNodeId;
+            const files = nextData.files.map((file) => {
+              const outcome = deferred.get(file.path);
+              if (
+                !outcome ||
+                outcome.prKey !== prKey ||
+                outcome.headSha !== responseHead ||
+                (outcome.expectedPrNodeId !== undefined &&
+                  responsePrNodeId !== outcome.expectedPrNodeId)
+              ) {
+                return file;
+              }
+              applied.push({ path: file.path, outcome });
+              if (outcome.prNodeId !== undefined) {
+                nextPrNodeId = outcome.prNodeId;
+              }
+              if (outcome.state === undefined) {
+                const { viewedState: _removed, ...rest } = file;
+                return rest;
+              }
+              return { ...file, viewedState: outcome.state };
+            });
+            for (const [path, outcome] of Array.from(deferred.entries())) {
+              if (outcome.prKey === prKey && outcome.headSha === responseHead) {
+                deferred.delete(path);
+              }
+            }
+            for (const entry of applied) {
+              rememberConfirmedViewedState(
+                responseHead,
+                entry.path,
+                entry.outcome.state,
+                entry.outcome.prNodeId,
+              );
+            }
+            nextData = {
+              ...nextData,
+              files,
+              ...(nextPrNodeId !== undefined ? { prNodeId: nextPrNodeId } : {}),
+            };
+          }
+          readyFilesGenRef.current = gen;
+          setFilesEpoch((n) => n + 1);
+          commitFilesState({ kind: 'ready', data: nextData });
+          return;
+        }
+      } catch (err) {
+        if (filesGenRef.current !== gen || !aliveRef.current) return;
+        const code = getDaemonErrorCode(err);
+        if (
+          code === 'github_repository_changed' ||
+          code === 'github_repository_unconfirmed'
+        ) {
+          handleRepositoryChanged(extractPrActionErrorMessage(err));
+          return;
+        }
+        filesHeadShaRef.current = null;
+        const cliUnavailable = code === 'github_cli_unavailable';
+        commitFilesState({
+          kind: 'error',
+          cliUnavailable,
+          detail: cliUnavailable ? null : daemonErrorMessage(err),
+        });
+      } finally {
+        if (activeFilesFetchGenRef.current === gen) {
+          activeFilesFetchGenRef.current = null;
+        }
       }
-    }
-  }, [
-    workspaceCwd,
-    prNumber,
-    repo,
-    clearPendingViewedMutations,
-    rememberConfirmedViewedState,
-  ]);
+    },
+    [
+      workspaceCwd,
+      prNumber,
+      repo,
+      clearPendingViewedMutations,
+      rememberConfirmedViewedState,
+      handleRepositoryChanged,
+    ],
+  );
 
   const activeFileDiffFetcher = effectiveFileDiffSupported
     ? fetchFileDiff
@@ -993,6 +1250,7 @@ export function PrPanelView({
 
   useEffect(() => {
     filesGenRef.current += 1;
+    filesRepositoryChangePausedRef.current = false;
     olderAbortRef.current?.abort();
     loadingOlderRef.current = false;
     setLoadingOlder(false);
@@ -1042,6 +1300,8 @@ export function PrPanelView({
       const headSha =
         currentState.kind === 'ready' ? currentState.data.headSha : '';
       const previousState = file.viewedState;
+      const expectedPrNodeId =
+        currentState.kind === 'ready' ? currentState.data.prNodeId : undefined;
       const nextViewed = previousState !== 'VIEWED';
       const optimisticState: DaemonGitHubPullRequestFileViewedState = nextViewed
         ? 'VIEWED'
@@ -1088,6 +1348,7 @@ export function PrPanelView({
         previousState,
         prKey,
         headSha,
+        expectedPrNodeId,
       });
       setPendingViewedPaths(new Set(pendingViewedMutationsRef.current.keys()));
       applyFileStateOnly(optimisticState);
@@ -1101,21 +1362,26 @@ export function PrPanelView({
             path: file.path,
             viewed: nextViewed,
             ...(repo ? { repo } : {}),
+            ...(expectedPrNodeId !== undefined ? { expectedPrNodeId } : {}),
           },
         );
         if (!isActiveMutation()) return;
-        rememberConfirmedViewedState(
-          headSha,
-          file.path,
-          result.viewedState,
-          result.prNodeId,
-        );
         const latest = filesStateRef.current;
+        const targetMatches = (responsePrNodeId?: string): boolean =>
+          expectedPrNodeId === undefined ||
+          responsePrNodeId === expectedPrNodeId;
         if (
           latest.kind === 'ready' &&
           activeFilesFetchGenRef.current === null &&
-          (headSha === '' || latest.data.headSha === headSha)
+          (headSha === '' || latest.data.headSha === headSha) &&
+          targetMatches(latest.data.prNodeId)
         ) {
+          rememberConfirmedViewedState(
+            headSha,
+            file.path,
+            result.viewedState,
+            result.prNodeId,
+          );
           applyFileStateOnly(result.viewedState, result.prNodeId);
         } else if (
           activeFilesFetchGenRef.current !== null ||
@@ -1124,6 +1390,7 @@ export function PrPanelView({
           deferredViewedOutcomesRef.current.set(file.path, {
             prKey,
             headSha,
+            expectedPrNodeId,
             state: result.viewedState,
             prNodeId: result.prNodeId,
           });
@@ -1131,10 +1398,14 @@ export function PrPanelView({
       } catch (err) {
         if (!isActiveMutation()) return;
         const latest = filesStateRef.current;
+        const targetMatches = (responsePrNodeId?: string): boolean =>
+          expectedPrNodeId === undefined ||
+          responsePrNodeId === expectedPrNodeId;
         if (
           latest.kind === 'ready' &&
           activeFilesFetchGenRef.current === null &&
-          (headSha === '' || latest.data.headSha === headSha)
+          (headSha === '' || latest.data.headSha === headSha) &&
+          targetMatches(latest.data.prNodeId)
         ) {
           applyFileStateOnly(previousState);
         } else if (
@@ -1144,6 +1415,7 @@ export function PrPanelView({
           deferredViewedOutcomesRef.current.set(file.path, {
             prKey,
             headSha,
+            expectedPrNodeId,
             state: previousState,
           });
         }
@@ -1214,6 +1486,14 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
+        const fetchedTarget = normalizeGitHubPrUrl(res.discussion.url);
+        const expectedTarget =
+          conversationTargetRef.current ||
+          normalizeGitHubPrUrl(discussionRef.current?.url);
+        if (fetchedTarget !== expectedTarget) {
+          handleRepositoryChanged();
+          return;
+        }
         const prev = discussionRef.current;
         const next = prev
           ? {
@@ -1235,7 +1515,12 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        setDiscussionError(extractPrActionErrorMessage(err));
+        const message = extractPrActionErrorMessage(err);
+        if (getDaemonErrorCode(err) === 'github_repository_changed') {
+          handleRepositoryChanged(message);
+          return;
+        }
+        setDiscussionError(message);
       })
       .finally(() => {
         if (discussionGenRef.current === gen && aliveRef.current) {
@@ -1243,7 +1528,7 @@ export function PrPanelView({
           setLoadingOlder(false);
         }
       });
-  }, [discussionSupported, discussion]);
+  }, [discussionSupported, discussion, handleRepositoryChanged]);
 
   const deliverCommentSuccess = useCallback(
     (comment: PrPostedComment, postedAtSeq: number) => {
@@ -1311,8 +1596,14 @@ export function PrPanelView({
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
+      if (!canSubmitCommentRef.current || !actionRepo) {
+        throw new Error(t('prPanel.discussion.composer.failed'));
+      }
+      const resetSeq = discussionResetSeqRef.current;
       const prKey = activePrKeyRef.current;
-      const result = await createComment(body);
+      const result = await createComment(body, actionRepo);
+      // Acknowledge the original draft without appending to a reset timeline.
+      if (discussionResetSeqRef.current !== resetSeq) return;
       const postedAtSeq = allocateDiscussionActionSeq();
       const appended: PrDiscussionComment = {
         ...result.comment,
@@ -1344,7 +1635,14 @@ export function PrPanelView({
         void loadDiscussion(true);
       }
     },
-    [createComment, deliverCommentSuccess, loadDiscussion],
+    [
+      createComment,
+      actionRepo,
+      deliverCommentSuccess,
+      discussionResetSeqRef,
+      loadDiscussion,
+      t,
+    ],
   );
 
   const {
@@ -1367,6 +1665,7 @@ export function PrPanelView({
     deliverReactionSuccess,
     setReviewThreadResolution,
     toggleReaction,
+    actionRepo,
     draftStore,
     draftKey: discussionIdentityKey,
     formatErrorMessage: extractPrActionErrorMessage,
@@ -1526,8 +1825,11 @@ export function PrPanelView({
     // the branch returns to the same decision head, neither release condition
     // can otherwise become true and submission would stay blocked forever.
     if (activeSection === 'changes' || headMismatchLatchedRef.current) {
-      void loadFiles();
-    } else if (filesState.kind !== 'idle') {
+      void loadFiles(true);
+    } else if (
+      filesState.kind !== 'idle' &&
+      !filesRepositoryChangePausedRef.current
+    ) {
       filesGenRef.current += 1;
       filesHeadShaRef.current = null;
       activeFilesFetchGenRef.current = null;
@@ -1537,6 +1839,13 @@ export function PrPanelView({
       setFilesState({ kind: 'idle' });
     }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
+
+  const handleRetryDecision = useCallback(() => {
+    void loadDecision(false);
+    if (discussionSupported && fetchDiscussionRef.current) {
+      void loadDiscussion(true);
+    }
+  }, [discussionSupported, loadDecision, loadDiscussion]);
 
   const handleDiffHeadMismatch = useCallback(() => {
     if (
@@ -1556,6 +1865,19 @@ export function PrPanelView({
     setDiffHeadMismatch(true);
   }, []);
 
+  const canSubmitComment =
+    Boolean(actionRepo) &&
+    decisionError === null &&
+    (!decisionSupported ||
+      (decision !== undefined &&
+        !decisionLoading &&
+        !refreshing &&
+        sameGitHubPullRequestUrl(decision.url, discussion?.url)));
+  canSubmitCommentRef.current = canSubmitComment;
+  const canShowCommentComposer =
+    decisionError === null &&
+    !(refreshing && decision !== undefined) &&
+    (decision !== undefined || discussion !== undefined);
   const safePrUrl = isSafeHttpUrl(effectivePrUrl) ? effectivePrUrl : undefined;
   const effectiveTitle =
     decision?.title || discussion?.title || initialTitle || `#${prNumber}`;
@@ -1588,6 +1910,11 @@ export function PrPanelView({
     [discussionSupported, loadDecision, loadDiscussion],
   );
 
+  // Reads follow the checkout. Actions belong to the PR the user is viewing.
+  const selector = useMemo(
+    () => (actionRepo ? { repo: actionRepo } : {}),
+    [actionRepo],
+  );
   const mergeHandlers = useMemo<SessionPrMergeHandlers>(
     () => ({
       getMergeInfo: () =>
@@ -1841,7 +2168,14 @@ export function PrPanelView({
     knownFilesHeadMismatch || headMismatchLatchedRef.current;
 
   const perms = computeActionFlags(
-    decision,
+    actionRepo &&
+      decisionError === null &&
+      !decisionLoading &&
+      !refreshing &&
+      decision !== undefined &&
+      normalizeGitHubPrUrl(decision.url) === conversationTarget
+      ? decision
+      : undefined,
     actionsSupported,
     rerunnableFailedRunIds.length,
     effectiveHeadMismatch,
@@ -2346,7 +2680,7 @@ export function PrPanelView({
                     type="button"
                     className={styles.compactBtn}
                     data-testid="pr-panel-decision-retry"
-                    onClick={() => void loadDecision(false)}
+                    onClick={handleRetryDecision}
                   >
                     <RefreshCwIcon size={13} aria-hidden="true" />
                     {t('prDecision.retry')}
@@ -2544,6 +2878,7 @@ export function PrPanelView({
 
         {(discussionSupported || decision !== undefined) && (
           <PrDiscussionTimeline
+            key={`${prNumber}:${conversationTarget}`}
             prNumber={prNumber}
             prUrl={effectivePrUrl}
             identityKey={discussionIdentityKey}
@@ -2570,9 +2905,12 @@ export function PrPanelView({
             initialFragment={initialFragment}
             navigationSeq={navigationSeq}
             onAddToChat={handleDiscussionAddToChat}
-            canComment={Boolean(discussionSupported && createComment)}
+            canComment={Boolean(
+              discussionSupported && createComment && canShowCommentComposer,
+            )}
+            canSubmitComment={canSubmitComment}
             onSubmitComment={
-              discussionSupported && createComment
+              discussionSupported && createComment && canShowCommentComposer
                 ? handleCreateComment
                 : undefined
             }
@@ -2630,7 +2968,16 @@ export function PrPanelView({
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {
-              if (filesState.kind === 'error' && filesState.headMismatch) {
+              if (
+                filesRepositoryChangePausedRef.current &&
+                !decisionSupported &&
+                !(discussionSupported && hasDiscussionFetcher)
+              ) {
+                resumeFilesAfterTargetConfirmed();
+              } else if (
+                filesRepositoryChangePausedRef.current ||
+                (filesState.kind === 'error' && filesState.headMismatch)
+              ) {
                 handleRefreshAll();
               } else {
                 void loadFiles();

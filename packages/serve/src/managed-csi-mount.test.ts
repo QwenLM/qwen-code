@@ -619,6 +619,20 @@ describe.runIf(process.platform !== 'win32')(
       },
     );
 
+    it('revalidates through the verified CSI root and rejects invalidated or closed mounts', async () => {
+      const invalidated = await observationFixture();
+      expect(await invalidated.mount.revalidateDirectory('.')).toBe(true);
+      await fs.writeFile(invalidated.serial, 'changed-serial\n');
+      expect(await fs.lstat(invalidated.root)).toBeDefined();
+      expect(await invalidated.mount.revalidateDirectory('.')).toBe(false);
+
+      const closed = await observationFixture();
+      expect(await closed.mount.revalidateDirectory('.')).toBe(true);
+      await closed.mount.close();
+      expect(await fs.lstat(closed.root)).toBeDefined();
+      expect(await closed.mount.revalidateDirectory('.')).toBe(false);
+    });
+
     it('resolves canonical directories with a retained one-component walk', async () => {
       const owned = await observationFixture();
       await fs.mkdir(path.join(owned.root, 'a', 'b'), { recursive: true });

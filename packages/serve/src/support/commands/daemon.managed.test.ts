@@ -168,6 +168,27 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
     return dir;
   }
 
+  it('refuses Bun before it writes or stops anything', async () => {
+    const root = await makeTempDir('qwen-managed-bun-');
+    vi.stubEnv('QWEN_HOME', root);
+    vi.stubEnv('QWEN_RUNTIME_DIR', root);
+    Object.defineProperty(process.versions, 'bun', {
+      value: '1.5.0',
+      configurable: true,
+    });
+    try {
+      const started = await runDaemonCli(['start', '--managed']);
+      expect(started.exitCode).toBe(1);
+      expect(started.stderr).toContain('--managed requires Node.js');
+      expect(fs.readdirSync(root)).toEqual([]);
+
+      const plan = buildDaemonRestartPlan(makeManagedRecord(), {}, 'qwen', []);
+      expect(plan.error).toContain('--managed requires Node.js');
+    } finally {
+      delete process.versions['bun'];
+    }
+  });
+
   describe('daemon start --managed CLI integration', () => {
     it('enforces auth gates before spawning and strips empty inherited QWEN_SERVER_TOKEN on loopback', async () => {
       const root = await makeTempDir('qwen-managed-auth-');
