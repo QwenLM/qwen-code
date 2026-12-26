@@ -378,9 +378,39 @@ describe('Phase 2 Inbox Learning & Management UI', () => {
       /^---\nname: inbox-pr-attention\ndescription: .*failingCi.*\n---\n/,
     );
     expect(draft).toContain(sampleExperience.guidance);
+    expect(link.closest('details')?.querySelector('pre')?.textContent).toBe(
+      draft,
+    );
     expect(draft).toContain('"alpha"');
     expect(draft).not.toContain('ep-1');
     expect(inboxLearning.upsertInboxExperience).not.toHaveBeenCalled();
+  });
+  it.each([
+    { title: 'Inspect ep-1' },
+    { guidance: 'Refer to ep-1 before dispatch.' },
+    { guidance: 'Check Authorization: Bearer TEST_ONLY_000000' },
+    { title: 'API_KEY=example-test-value' },
+  ])('withholds both draft surfaces for sensitive text %o', async (fields) => {
+    const { client } = createMockClient({
+      listInboxExperience: vi.fn().mockResolvedValue({
+        items: [{ ...sampleExperience, ...fields }],
+      }),
+    });
+    render(
+      <I18nProvider language="en">
+        <InboxScheduler
+          client={client}
+          open
+          onOpen={vi.fn()}
+          onEvents={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('inbox-scheduler-tab-learning'));
+    const card = await screen.findByTestId('inbox-experience-card-exp-1');
+    expect(await within(card).findByText(/Draft unavailable/)).toBeTruthy();
+    expect(card.querySelector('pre')).toBeNull();
+    expect(card.querySelector('a[download]')).toBeNull();
   });
   it('supports Experience CRUD, Backfill history bounds, and two-step Clear samples', async () => {
     const { client, inboxLearning } = createMockClient();

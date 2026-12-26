@@ -22,6 +22,7 @@ import {
   type DaemonInboxReplayReport,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { redactDiagnosticText } from '../dialogs/daemon-status-export';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
@@ -143,13 +144,21 @@ function experienceEditableSnapshot(
 
 function SkillDraft({
   entry,
-  preview,
-  download,
+  label,
 }: {
   entry: DaemonInboxExperienceEntry;
-  preview: string;
-  download: string;
+  label: (key: string) => string;
 }) {
+  const text = [entry.workspaceId, entry.title, entry.guidance].join('\n');
+  if (
+    entry.evidenceEpisodeIds.some((id) => text.includes(id)) ||
+    /\b(?:authorization|cookie)["']?\s*[:=]|\bbearer\s+\S/i.test(text) ||
+    redactDiagnosticText(text) !== text
+  ) {
+    return (
+      <p className="text-muted-foreground">{label('skillDraftBlocked')}</p>
+    );
+  }
   const scope =
     entry.eventKinds.join(', ') +
     (entry.prSignals?.length ? ` (${entry.prSignals.join(', ')})` : '');
@@ -168,14 +177,16 @@ description: Review Inbox events matching ${scope} in the designated workspace.
 `;
   return (
     <details>
-      <summary className="cursor-pointer">{preview}</summary>
-      <pre className="my-2 whitespace-pre-wrap break-all">{draft}</pre>
+      <summary className="cursor-pointer">{label('skillDraft')}</summary>
+      <pre className="my-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
+        {draft}
+      </pre>
       <a
         className="underline"
         download="SKILL.md"
         href={`data:text/markdown;charset=utf-8,${encodeURIComponent(draft)}`}
       >
-        {download}
+        {label('downloadSkill')}
       </a>
     </details>
   );
@@ -1394,11 +1405,7 @@ export function InboxLearningPanel({
                 !busy &&
                 !editingEntry &&
                 confirmingDeleteId !== entry.id && (
-                  <SkillDraft
-                    entry={entry}
-                    preview={label('skillDraft')}
-                    download={label('downloadSkill')}
-                  />
+                  <SkillDraft entry={entry} label={label} />
                 )}
               <div className={row}>
                 <Button

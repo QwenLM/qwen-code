@@ -299,7 +299,8 @@ function redirectedToDeveloper(
         ep.source === 'live' &&
         ep.caseId &&
         ep.humanAction === 'redirect' &&
-        ep.selectedTargetKind === 'existing_developer',
+        ep.selectedTargetKind === 'existing_developer' &&
+        ep.verifiedDeveloperRedirect,
     ) &&
     new Set(corrections.map((ep) => ep.caseId)).size >= MIN_CORRECTION_SUPPORT
   );

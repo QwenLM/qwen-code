@@ -8,9 +8,11 @@ Repeated redirects to developer sessions lose their destination in generic corre
 
 ## Design
 
-In `policy-proposal-rules.ts`, specialize PR experience candidates only for unanimous live redirects to existing developer sessions across distinct cases without positive counterexamples. Keep mixed feedback generic. Reuse proposal review, evidence links, scoped retrieval and rollback. Never memorize a concrete destination or copy an episode summary.
+Learn a developer-session preference only from unanimous live redirects on at least two distinct PR cases in the same group. Verify the destination against its live workspace session and its create or worktree binding for the exact PR. Exclude private, review, verification and unconfirmed destinations. Record only the verification result. Older records without this check cannot establish a preference.
 
-In `InboxLearningPanel.tsx`, derive a local `SKILL.md` preview from saved active guidance when learning is enabled. Use fixed metadata based on event kinds, quote operator text as evidence, include scope, verification and stop conditions. Do not install files, send data or change permissions. Downloaded drafts are independent copies; review them before installation.
+An explicit defer or cancellation also breaks unanimity. Recompute the candidate from current evidence when mining again and before acceptance. Supersede an obsolete proposal and reject stale confirmation. Feedback in another group leaves a valid preference intact. Reuse scoped experience retrieval. Never memorize a destination ID or copy an episode summary.
+
+When learning is enabled, derive a local `SKILL.md` preview from active experience in an authorized workspace. Withhold both preview and download when the text contains a linked evidence ID, an authorization header or a recognized credential. Detection cannot identify every unlabelled secret in free text. Review the independent copy before installing it. The draft uses fixed metadata based on event kinds, quotes operator text as evidence and includes scope, checks and stop conditions. Generating it never installs files, sends data or changes permissions.
 
 ## Acceptance and follow-up
 

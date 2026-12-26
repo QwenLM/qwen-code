@@ -417,6 +417,14 @@ const labels: Record<string, [string, string, string, string, string, string]> =
       'معاينة مسودة SKILL.md',
       'SKILL.md の下書きを確認',
     ],
+    skillDraftBlocked: [
+      'Draft unavailable. Check for evidence IDs or sensitive text.',
+      '无法生成草稿。请检查是否含有证据 ID 或敏感内容。',
+      '無法產生草稿。請檢查是否含有證據 ID 或敏感內容。',
+      'Черновик недоступен. Проверьте идентификаторы свидетельств и конфиденциальные данные.',
+      'المسودة غير متاحة. تحقق من معرّفات الأدلة أو النصوص الحساسة.',
+      '下書きを作成できません。証拠 ID や機密情報が含まれていないか確認してください。',
+    ],
     downloadSkill: [
       'Download draft (not installed)',
       '下载草稿（不安装）',
