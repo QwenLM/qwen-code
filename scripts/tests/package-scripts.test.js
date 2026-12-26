@@ -22,6 +22,10 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import {
+  hostileLaneEnvPatch,
+  withLaneEnvPollution,
+} from './lane-env-test-helper.mjs';
 import { createVitest, parseCLI } from 'vitest/node';
 import { parse, stringify } from 'yaml';
 
@@ -1630,6 +1634,12 @@ describe('package scripts', () => {
               // ci.yml names here: never write to it.
               SIDE_LANE_LOG: sideLog,
               GITHUB_STEP_SUMMARY: '',
+              QWEN_CI_WORKSPACE: '',
+              QWEN_CI_AFFECTED_WORKSPACES: '',
+              QWEN_CI_SKIP_UNIT_TESTS: '',
+              QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+              QWEN_CI_TEST_CACHE_FILE: '',
+              QWEN_CI_AFFECTED_TESTS_FILE: '',
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
@@ -1675,6 +1685,11 @@ describe('package scripts', () => {
         expect([...passing.calls].sort()).toEqual(
           [mainSuites, sideWorkspaces, standalone, scriptsUnit].sort(),
         );
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe('0');
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         const order = (calls, line) => calls.indexOf(line);
         expect(order(passing.calls, sideWorkspaces)).toBeLessThan(
           order(passing.calls, standalone),
@@ -2027,6 +2042,12 @@ describe('package scripts', () => {
           VITEST_MAX_THREADS: '6',
           SIDE_LANE_LOG: '',
           GITHUB_STEP_SUMMARY: '',
+          QWEN_CI_WORKSPACE: '',
+          QWEN_CI_AFFECTED_WORKSPACES: '',
+          QWEN_CI_SKIP_UNIT_TESTS: '',
+          QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+          QWEN_CI_TEST_CACHE_FILE: '',
+          QWEN_CI_AFFECTED_TESTS_FILE: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
@@ -2093,6 +2114,11 @@ describe('package scripts', () => {
       const harness = laneRetryHarness();
       try {
         const { run, rpcReport, passing, sideWorkspaces } = harness;
+        const hostile = withLaneEnvPollution(hostileLaneEnvPatch(), () =>
+          run('hostile-ambient'),
+        );
+        expect(hostile.rc).toBe(passing.rc);
+        expect([...hostile.calls].sort()).toEqual([...passing.calls].sort());
         // A suite whose every test passed can still exit non-zero because
         // Vitest's worker->main RPC budget expired on a contended host: main
         // runs 43018456551 and 43016357976 went red with 902 of 902 tests

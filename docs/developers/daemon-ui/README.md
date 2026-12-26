@@ -67,18 +67,20 @@ store.subscribe(() => {
 
 ### Chat-stream events
 
-| Event                        | When                                                  |
-| ---------------------------- | ----------------------------------------------------- |
-| `user.text.delta`            | User message chunk arrives from daemon                |
-| `assistant.text.delta`       | Assistant streaming chunk                             |
-| `assistant.done`             | Prompt completion (from sendPrompt resolve)           |
-| `thought.text.delta`         | Agent reasoning chunk                                 |
-| `tool.update`                | Tool call lifecycle (running / completed / cancelled) |
-| `shell.output`               | Shell tool stdout/stderr chunk                        |
-| `permission.request`         | Tool needs user authorization                         |
-| `permission.resolved`        | Permission decision arrived                           |
-| `model.changed`              | Session model switched                                |
-| `status` / `debug` / `error` | Status / debug / error blocks                         |
+| Event                        | When                                                                                                              |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `user.text.delta`            | User message chunk arrives from daemon                                                                            |
+| `assistant.text.delta`       | Assistant streaming chunk                                                                                         |
+| `assistant.done`             | Prompt completion (from sendPrompt resolve)                                                                       |
+| `thought.text.delta`         | Agent reasoning chunk                                                                                             |
+| `tool.update`                | Tool call lifecycle (running / completed / cancelled), or status-less `nameOnly: true` metadata-only naming frame |
+| `shell.output`               | Shell tool stdout/stderr chunk                                                                                    |
+| `permission.request`         | Tool needs user authorization                                                                                     |
+| `permission.resolved`        | Permission decision arrived                                                                                       |
+| `model.changed`              | Session model switched                                                                                            |
+| `status` / `debug` / `error` | Status / debug / error blocks                                                                                     |
+
+> **Status-less `tool.update` (`nameOnly: true`)**: When the daemon emits a metadata-only `_meta.toolLifecycle` update (no `status`, `title`, `kind`, or `content`), `normalizeDaemonEvent` emits `{ type: 'tool.update', toolCallId, toolName, subagentId?, parentToolCallId?, nameOnly: true }` without a `status`. Transcript reducers use it only to name a matching block on the same main/subagent side (or park the name for a subsequent create) and must never create a block from it; activity detectors, terminal formatters, and other consumers that expect status-bearing tool updates should ignore events with `nameOnly === true`.
 
 ### Session-meta events (PR-A)
 
@@ -314,10 +316,10 @@ it('my adapter conforms to daemon UI corpus', () => {
 ```
 
 The fixture corpus (`DAEMON_UI_CONFORMANCE_FIXTURES`) covers chat, tool
-lifecycle, file edits, MCP, permissions, MCP budget warning, cancellation,
-malformed payload redaction, OAuth, command updates, and sub-agent
-nesting. (Count is derivable at runtime — read
-`DAEMON_UI_CONFORMANCE_FIXTURES.length`.)
+lifecycle (including metadata-only `toolLifecycle` name-only frames), file
+edits, MCP, permissions, MCP budget warning, cancellation, malformed payload
+redaction, OAuth, command updates, and sub-agent nesting. (Count is derivable
+at runtime — read `DAEMON_UI_CONFORMANCE_FIXTURES.length`.)
 
 **Format-agnostic** — your adapter can render to ANSI / HTML / markdown /
 JSX; the framework only checks semantic content via `expectedContains` and

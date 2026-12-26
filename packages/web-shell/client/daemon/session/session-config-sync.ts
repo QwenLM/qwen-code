@@ -10,6 +10,7 @@ export interface SessionConfigSync {
   generation: number;
   pendingWrites: number;
   readSequence: number;
+  readEpoch: number;
   refresh?: () => void;
 }
 
@@ -24,7 +25,12 @@ export function getSessionConfigSync(
 ): SessionConfigSync {
   let state = states.get(session);
   if (!state) {
-    state = { generation: 0, pendingWrites: 0, readSequence: 0 };
+    state = {
+      generation: 0,
+      pendingWrites: 0,
+      readSequence: 0,
+      readEpoch: 0,
+    };
     states.set(session, state);
   }
   return state;
@@ -46,12 +52,20 @@ export function observeSessionConfig(
   getSessionConfigSync(states, session).generation++;
 }
 
+export function invalidateSessionConfigReads(
+  states: SessionConfigSyncMap,
+  session: DaemonSessionClient,
+): void {
+  getSessionConfigSync(states, session).readEpoch++;
+}
+
 export function beginSessionConfigRead(
   states: SessionConfigSyncMap,
   session: DaemonSessionClient,
 ): () => boolean {
   const state = getSessionConfigSync(states, session);
   const generation = state.generation;
+  const readEpoch = state.readEpoch;
   const epoch = session.eventEpoch;
   const sequence = ++state.readSequence;
   return () =>
@@ -59,7 +73,8 @@ export function beginSessionConfigRead(
     session.eventEpoch === epoch &&
     state.pendingWrites === 0 &&
     state.generation === generation &&
-    state.readSequence === sequence;
+    state.readSequence === sequence &&
+    state.readEpoch === readEpoch;
 }
 
 function flushRefresh(state: SessionConfigSync): void {

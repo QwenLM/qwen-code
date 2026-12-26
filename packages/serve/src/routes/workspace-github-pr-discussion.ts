@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
@@ -35,6 +34,7 @@ import {
   resolveSessionManagedGitCwdForRoute,
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
+  sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import {
   createRequestAbortScope,
@@ -43,6 +43,13 @@ import {
   sendActionError,
 } from './session-pr-actions-route.js';
 import { applyReadHeaders } from './workspace-file-read.js';
+import {
+  envFingerprintForGh,
+  isRuntimeCommitAllowed,
+  repositoryScopeStillCurrent,
+  resolveWorkspacePrRepositoryScope,
+  sendJsonWithWeakEtag,
+} from './workspace-github-prs.js';
 
 const debugLogger = createDebugLogger('GITHUB_PR_DISCUSSION');
 
@@ -50,9 +57,39 @@ export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
 
 export const WORKSPACE_PR_DISCUSSION_CACHE_TTL_MS = 30_000;
+export const WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS = 300_000;
 export const WORKSPACE_PR_DISCUSSION_CACHE_MAX_ENTRIES = 64;
 
 const COMMENT_ALLOWED_KEYS = new Set(['body', 'repo', 'cwd', 'sessionId']);
+const REPOSITORY_CHANGED_CODE = 'github_repository_changed';
+const REPOSITORY_CHANGED_MESSAGE =
+  'The repository changed during the request. Reload the pull request and try again.';
+
+type RepositoryTargetCheck =
+  | { kind: 'current' }
+  | { kind: 'changed' }
+  | {
+      kind: 'error';
+      error: Extract<FetchGitHubPullRequestDiscussionResult, { kind: 'error' }>;
+    };
+
+function sameGitHubPrTarget(
+  expectedUrl: string,
+  actualUrl: string,
+  prNumber: number,
+): boolean {
+  const expected = parseGitHubPullRequestTarget(expectedUrl);
+  const actual = parseGitHubPullRequestTarget(actualUrl);
+  return Boolean(
+    expected &&
+      actual &&
+      expected.number === prNumber &&
+      actual.number === prNumber &&
+      canonicalGhRepoHost(expected.host) === canonicalGhRepoHost(actual.host) &&
+      expected.owner.toLowerCase() === actual.owner.toLowerCase() &&
+      expected.repo.toLowerCase() === actual.repo.toLowerCase(),
+  );
+}
 
 export interface WorkspacePrDiscussionCachedOutcome {
   result: FetchGitHubPullRequestDiscussionResult;
@@ -61,8 +98,10 @@ export interface WorkspacePrDiscussionCachedOutcome {
 
 export interface WorkspacePrDiscussionCacheOptions {
   ttlMs?: number;
+  staleTtlMs?: number;
   maxEntries?: number;
   now?: () => number;
+  isRuntimeActive?: (runtime: WorkspaceRuntime) => boolean;
 }
 
 export interface WorkspacePrDiscussionCache {
@@ -81,7 +120,13 @@ export interface WorkspacePrDiscussionCache {
     loader: (
       signal: AbortSignal,
     ) => Promise<FetchGitHubPullRequestDiscussionResult>,
-    options?: { refresh?: boolean; signal?: AbortSignal; scopeKey?: string },
+    options?: {
+      refresh?: boolean;
+      signal?: AbortSignal;
+      scopeKey?: string;
+      canCommit?: () => boolean;
+      runtime?: WorkspaceRuntime;
+    },
   ): Promise<WorkspacePrDiscussionCachedOutcome>;
   invalidate(workspaceCwd: string, prNumber?: number): void;
 }
@@ -89,6 +134,7 @@ export interface WorkspacePrDiscussionCache {
 interface CachedDiscussionEntry {
   rootKey: string;
   number: number;
+  runtime?: WorkspaceRuntime;
   outcome: WorkspacePrDiscussionCachedOutcome;
   storedAt: number;
 }
@@ -96,8 +142,10 @@ interface CachedDiscussionEntry {
 interface InflightDiscussionEntry {
   rootKey: string;
   number: number;
+  runtime?: WorkspaceRuntime;
   controller: AbortController;
   subscribers: number;
+  background: boolean;
   promise: Promise<WorkspacePrDiscussionCachedOutcome>;
 }
 
@@ -121,13 +169,23 @@ export function createWorkspacePrDiscussionCache(
     0,
     options.ttlMs ?? WORKSPACE_PR_DISCUSSION_CACHE_TTL_MS,
   );
+  const staleTtlMs = Math.max(
+    0,
+    options.staleTtlMs ??
+      (ttlMs === 0 ? 0 : WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS),
+  );
   const maxEntries = Math.max(
     1,
     Math.floor(options.maxEntries ?? WORKSPACE_PR_DISCUSSION_CACHE_MAX_ENTRIES),
   );
   const now = options.now ?? (() => Date.now());
+  const isRuntimeActive = options.isRuntimeActive;
   const cache = new Map<string, CachedDiscussionEntry>();
   const inflight = new Map<string, InflightDiscussionEntry>();
+  const entryRuntimeUsable = (runtime: WorkspaceRuntime | undefined): boolean =>
+    runtime === undefined ||
+    isRuntimeActive === undefined ||
+    isRuntimeActive(runtime);
 
   const resolveRootKey = (workspaceCwd: string): string =>
     findGitRoot(workspaceCwd) ?? workspaceCwd;
@@ -141,30 +199,45 @@ export function createWorkspacePrDiscussionCache(
   ): string =>
     `${rootKey}\u0000${scopeKey ?? ''}\u0000${repo ?? ''}\u0000${prNumber}\u0000${before ?? ''}`;
 
-  const readCached = (
+  const readCachedState = (
     key: string,
-  ): WorkspacePrDiscussionCachedOutcome | undefined => {
+  ):
+    | { state: 'fresh' | 'stale'; outcome: WorkspacePrDiscussionCachedOutcome }
+    | undefined => {
     const entry = cache.get(key);
     if (!entry) return undefined;
-    if (now() - entry.storedAt >= ttlMs) {
+    if (!entryRuntimeUsable(entry.runtime)) {
       cache.delete(key);
       return undefined;
     }
+    const age = now() - entry.storedAt;
+    if (age < ttlMs) {
+      cache.delete(key);
+      cache.set(key, entry);
+      return { state: 'fresh', outcome: entry.outcome };
+    }
+    if (staleTtlMs > 0 && age < ttlMs + staleTtlMs) {
+      cache.delete(key);
+      cache.set(key, entry);
+      return { state: 'stale', outcome: entry.outcome };
+    }
     cache.delete(key);
-    cache.set(key, entry);
-    return entry.outcome;
+    return undefined;
   };
 
   const storeCached = (
     key: string,
     rootKey: string,
     prNumber: number,
+    runtime: WorkspaceRuntime | undefined,
     outcome: WorkspacePrDiscussionCachedOutcome,
   ): void => {
+    if (ttlMs === 0 && staleTtlMs === 0) return;
     if (cache.has(key)) cache.delete(key);
     cache.set(key, {
       rootKey,
       number: prNumber,
+      runtime,
       outcome,
       storedAt: outcome.fetchedAt,
     });
@@ -173,6 +246,55 @@ export function createWorkspacePrDiscussionCache(
       if (oldestKey === undefined) break;
       cache.delete(oldestKey);
     }
+  };
+
+  const startInflight = (
+    key: string,
+    rootKey: string,
+    prNumber: number,
+    runtime: WorkspaceRuntime | undefined,
+    loader: (
+      signal: AbortSignal,
+    ) => Promise<FetchGitHubPullRequestDiscussionResult>,
+    background: boolean,
+    canCommit?: () => boolean,
+  ): InflightDiscussionEntry => {
+    const controller = new AbortController();
+    const entry: InflightDiscussionEntry = {
+      rootKey,
+      number: prNumber,
+      runtime,
+      controller,
+      subscribers: 0,
+      background,
+      promise: Promise.resolve(abortedDiscussionOutcome(now)),
+    };
+    inflight.set(key, entry);
+    entry.promise = Promise.resolve()
+      .then(() => loader(controller.signal))
+      .then(
+        (result) => result,
+        (error: unknown) => ({
+          kind: 'error' as const,
+          reason: 'failed' as const,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      .then((result) => {
+        const fetchedAt = now();
+        if (inflight.get(key) === entry) {
+          inflight.delete(key);
+          if (
+            result.kind === 'ok' &&
+            !controller.signal.aborted &&
+            (canCommit === undefined || canCommit())
+          ) {
+            storeCached(key, rootKey, prNumber, runtime, { result, fetchedAt });
+          }
+        }
+        return { result, fetchedAt };
+      });
+    return entry;
   };
 
   const subscribe = (
@@ -199,6 +321,7 @@ export function createWorkspacePrDiscussionCache(
         entry.subscribers = Math.max(0, entry.subscribers - 1);
         if (
           disconnected &&
+          !entry.background &&
           entry.subscribers === 0 &&
           inflight.get(key) === entry
         ) {
@@ -239,7 +362,10 @@ export function createWorkspacePrDiscussionCache(
   return {
     get(workspaceCwd, repo, prNumber, before, scopeKey) {
       const rootKey = resolveRootKey(workspaceCwd);
-      return readCached(makeKey(rootKey, repo, prNumber, before, scopeKey));
+      const cached = readCachedState(
+        makeKey(rootKey, repo, prNumber, before, scopeKey),
+      );
+      return cached?.state === 'fresh' ? cached.outcome : undefined;
     },
 
     getOrLoad(workspaceCwd, repo, prNumber, before, loader, getOptions) {
@@ -251,42 +377,48 @@ export function createWorkspacePrDiscussionCache(
         before,
         getOptions?.scopeKey,
       );
-      const existing = inflight.get(key);
-      if (existing) return subscribe(key, existing, getOptions?.signal);
-      if (!getOptions?.refresh) {
-        const cached = readCached(key);
-        if (cached) return Promise.resolve(cached);
+      const refresh = getOptions?.refresh === true;
+      const existingEntry = inflight.get(key);
+      const existing =
+        existingEntry && entryRuntimeUsable(existingEntry.runtime)
+          ? existingEntry
+          : undefined;
+      if (existing) {
+        if (!existing.background || refresh) {
+          return subscribe(key, existing, getOptions?.signal);
+        }
+        const cached = readCachedState(key);
+        if (cached) return Promise.resolve(cached.outcome);
+        return subscribe(key, existing, getOptions?.signal);
+      }
+      if (!refresh) {
+        const cached = readCachedState(key);
+        if (cached?.state === 'fresh') return Promise.resolve(cached.outcome);
+        if (cached?.state === 'stale') {
+          if (getOptions?.canCommit === undefined || getOptions.canCommit()) {
+            startInflight(
+              key,
+              rootKey,
+              prNumber,
+              getOptions?.runtime,
+              loader,
+              true,
+              getOptions?.canCommit,
+            );
+          }
+          return Promise.resolve(cached.outcome);
+        }
       }
 
-      const controller = new AbortController();
-      const entry: InflightDiscussionEntry = {
+      const entry = startInflight(
+        key,
         rootKey,
-        number: prNumber,
-        controller,
-        subscribers: 0,
-        promise: Promise.resolve(abortedDiscussionOutcome(now)),
-      };
-      inflight.set(key, entry);
-      entry.promise = Promise.resolve()
-        .then(() => loader(controller.signal))
-        .then(
-          (result) => result,
-          (error: unknown) => ({
-            kind: 'error' as const,
-            reason: 'failed' as const,
-            message: error instanceof Error ? error.message : String(error),
-          }),
-        )
-        .then((result) => {
-          const fetchedAt = now();
-          if (inflight.get(key) === entry) {
-            inflight.delete(key);
-            if (result.kind === 'ok' && !controller.signal.aborted) {
-              storeCached(key, rootKey, prNumber, { result, fetchedAt });
-            }
-          }
-          return { result, fetchedAt };
-        });
+        prNumber,
+        getOptions?.runtime,
+        loader,
+        false,
+        getOptions?.canCommit,
+      );
       return subscribe(key, entry, getOptions?.signal);
     },
 
@@ -306,6 +438,9 @@ export function createWorkspacePrDiscussionCache(
           (prNumber === undefined || entry.number === prNumber)
         ) {
           inflight.delete(key);
+          if (entry.background) {
+            entry.controller.abort();
+          }
         }
       }
     },
@@ -323,6 +458,7 @@ export interface WorkspaceGitHubPrDiscussionRouteDeps {
   onPrMutated?: (workspaceCwd: string, prNumber: number) => void;
   cache?: WorkspacePrDiscussionCache;
   cacheTtlMs?: number;
+  cacheStaleTtlMs?: number;
   maxCacheEntries?: number;
   now?: () => number;
 }
@@ -400,27 +536,6 @@ export async function repoSelectorHostProblem(
     : undefined;
 }
 
-export function envFingerprintForGh(
-  env: Readonly<Record<string, string | undefined>>,
-): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify([
-        env['GH_HOST'] ?? '',
-        env['GH_REPO'] ?? '',
-        env['GH_TOKEN'] ?? '',
-        env['GITHUB_TOKEN'] ?? '',
-        env['GH_ENTERPRISE_TOKEN'] ?? '',
-        env['GITHUB_ENTERPRISE_TOKEN'] ?? '',
-        env['GH_CONFIG_DIR'] ?? '',
-        env['XDG_CONFIG_HOME'] ?? '',
-        env['HOME'] ?? '',
-        env['PATH'] ?? '',
-      ]),
-    )
-    .digest('hex');
-}
-
 function parseOptionalSelectorString(
   bodyValue: unknown,
   queryValue: unknown,
@@ -448,7 +563,12 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
   const cache =
     deps.cache ??
     createWorkspacePrDiscussionCache({
+      isRuntimeActive: (runtime) =>
+        isRuntimeCommitAllowed(deps.workspaceRegistry, runtime),
       ...(deps.cacheTtlMs !== undefined ? { ttlMs: deps.cacheTtlMs } : {}),
+      ...(deps.cacheStaleTtlMs !== undefined
+        ? { staleTtlMs: deps.cacheStaleTtlMs }
+        : {}),
       ...(deps.maxCacheEntries !== undefined
         ? { maxEntries: deps.maxCacheEntries }
         : {}),
@@ -538,27 +658,126 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
       const abortScope = createRequestAbortScope(res);
       try {
         const env = runtime.env.effectiveEnv ?? {};
-        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprintForGh(env)}`;
+        const repoScope = await resolveWorkspacePrRepositoryScope(
+          cwd,
+          repo,
+          runtime.env.effectiveEnv,
+        );
+        if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
+        const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprintForGh(env)}\u0000${repoScope ?? ''}`;
+        const canCommit = (): boolean =>
+          isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+        const repositoryChangedResult: FetchGitHubPullRequestDiscussionResult =
+          {
+            kind: 'error',
+            reason: 'failed',
+            message: REPOSITORY_CHANGED_MESSAGE,
+          };
+        const localScopeStable = async (): Promise<boolean> => {
+          // Unresolved scopes are re-probed through gh in checkRepositoryScope
+          // after the load instead of being resolved from local config here.
+          if (
+            repo !== undefined ||
+            repoScope?.startsWith('unresolved:') === true
+          ) {
+            return true;
+          }
+          return repositoryScopeStillCurrent(
+            cwd,
+            repoScope,
+            runtime.env.effectiveEnv,
+          );
+        };
+        const checkRepositoryScope = async (
+          discussionUrl: string,
+          signal: AbortSignal,
+        ): Promise<RepositoryTargetCheck> => {
+          if (repo !== undefined) return { kind: 'current' };
+          if (repoScope?.startsWith('unresolved:') === true) {
+            if (signal.aborted || !canCommit()) return { kind: 'changed' };
+            const resolved = await resolvePullRequestUrl(cwd, prNumber, {
+              env,
+              signal,
+            });
+            if (resolved.kind === 'error') {
+              return {
+                kind: 'error',
+                error: {
+                  kind: 'error',
+                  reason: resolved.reason,
+                  message: resolved.message,
+                  ...(resolved.binary !== undefined
+                    ? { binary: resolved.binary }
+                    : {}),
+                },
+              };
+            }
+            return sameGitHubPrTarget(discussionUrl, resolved.url, prNumber)
+              ? { kind: 'current' }
+              : { kind: 'changed' };
+          }
+          return (await repositoryScopeStillCurrent(
+            cwd,
+            repoScope,
+            runtime.env.effectiveEnv,
+          ))
+            ? { kind: 'current' }
+            : { kind: 'changed' };
+        };
+        const sendRepositoryScopeChanged = (): void => {
+          sendActionError(res, {
+            status: 409,
+            code: REPOSITORY_CHANGED_CODE,
+            message: REPOSITORY_CHANGED_MESSAGE,
+            retryable: true,
+          });
+        };
+        const sendRepositoryCheckError = (
+          error: Extract<
+            FetchGitHubPullRequestDiscussionResult,
+            { kind: 'error' }
+          >,
+        ): void => {
+          sendActionError(
+            res,
+            mapActionFailureToHttp(
+              error.reason,
+              error.message,
+              runtime.workspaceCwd,
+              { binary: error.binary, isMutation: false },
+            ),
+          );
+        };
         const outcome = await cache.getOrLoad(
           runtime.workspaceCwd,
           repo,
           prNumber,
           before,
-          (signal) =>
-            fetchWorkspaceDiscussion(cwd, prNumber, {
+          async (signal) => {
+            const fetched = await fetchWorkspaceDiscussion(cwd, prNumber, {
               isResolvedHostAllowed: (host) =>
                 isAllowedHost(host, cwd, runtime.env.effectiveEnv),
               ...(repo !== undefined ? { repo } : {}),
               ...(before !== undefined ? { before } : {}),
               env,
               signal,
-            }),
-          { refresh, signal: abortScope.signal, scopeKey },
+            });
+            if (fetched.kind !== 'ok') return fetched;
+            if (!(await localScopeStable())) {
+              return repositoryChangedResult;
+            }
+            return fetched;
+          },
+          { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
         }
         runtime.generationGuard?.assertOpen();
+        if (!canCommit()) {
+          sendWorkspaceRuntimeUnavailable(res);
+          return;
+        }
         if (outcome.result.kind === 'error') {
           debugLogger.debug('GitHub PR discussion failed', {
             workspaceCwd: runtime.workspaceCwd,
@@ -566,15 +785,11 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
             reason: outcome.result.reason,
             message: outcome.result.message,
           });
-          sendActionError(
-            res,
-            mapActionFailureToHttp(
-              outcome.result.reason,
-              outcome.result.message,
-              runtime.workspaceCwd,
-              { binary: outcome.result.binary, isMutation: false },
-            ),
-          );
+          if (outcome.result.message === REPOSITORY_CHANGED_MESSAGE) {
+            sendRepositoryScopeChanged();
+            return;
+          }
+          sendRepositoryCheckError(outcome.result);
           return;
         }
 
@@ -605,7 +820,27 @@ export function registerWorkspaceGitHubPrDiscussionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
-        res.status(200).json({
+        const scopeCheck = await checkRepositoryScope(
+          discussion.url,
+          abortScope.signal,
+        );
+        if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
+          return;
+        }
+        runtime.generationGuard?.assertOpen();
+        if (!canCommit()) {
+          sendWorkspaceRuntimeUnavailable(res);
+          return;
+        }
+        if (scopeCheck.kind === 'error') {
+          sendRepositoryCheckError(scopeCheck.error);
+          return;
+        }
+        if (scopeCheck.kind === 'changed') {
+          sendRepositoryScopeChanged();
+          return;
+        }
+        sendJsonWithWeakEtag(req, res, {
           v: 1,
           workspaceCwd: runtime.workspaceCwd,
           fetchedAt: outcome.fetchedAt,

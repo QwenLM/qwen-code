@@ -714,7 +714,7 @@ export interface DaemonSessionActions {
       workspaceCwd: string;
       sessionId?: string;
     }) => void | Promise<void>,
-    options?: { reloadProviders?: boolean },
+    options?: { reloadProviders?: boolean; observeConfig?: boolean },
   ): Promise<void>;
 
   setWorkflowMode(requested: boolean): Promise<void>;
@@ -819,6 +819,7 @@ export interface DaemonSessionActions {
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
     startupConfig?: CreateSessionRequest['startupConfig'];
+    persistReasoningPreference?: boolean;
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
@@ -1088,6 +1089,7 @@ export interface DaemonWorkspaceEventSignals {
   toolsVersion: number;
   settingsVersion: number;
   voiceSettingsVersion?: number;
+  modelPreferencesVersion?: number;
   skillsVersion: number;
   lastSkillMutation?: DaemonSkillToggleMutation;
   skillMutationsByCwd?: Record<string, DaemonSkillToggleMutation[]>;

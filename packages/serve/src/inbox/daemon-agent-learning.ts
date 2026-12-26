@@ -5,7 +5,10 @@
  */
 
 import type { IRouter, RequestHandler } from 'express';
-import { fetchRemoteWebUrl } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchRemoteWebUrl,
+  parsePullRequestViewUrlParts,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
   DEFAULT_INBOX_AGENT_LEARNING,
   INBOX_AGENT_MODES,
@@ -25,7 +28,10 @@ import { registerInboxAgentLearningExperienceRoutes } from '../routes/inbox-agen
 import { registerInboxAgentLearningProposalRoutes } from '../routes/inbox-agent-learning-proposals.js';
 import { registerInboxAgentLearningReplayRoutes } from '../routes/inbox-agent-learning-replay.js';
 import { registerInboxAgentManageRoutes } from '../routes/inbox-agent-manage.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { caseChoice, InboxCase, InboxCaseStore } from './case-store.js';
@@ -45,6 +51,7 @@ import {
   createInboxExperienceStore,
   type InboxExperienceEntry,
 } from './experience-store.js';
+import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
 import { createInboxManageAgent } from './manage-agent.js';
 import {
   createInboxPolicyProposalService,
@@ -83,6 +90,9 @@ export interface DaemonInboxLearningDeps {
 }
 
 export interface DaemonInboxLearningHandle {
+  readPreferences?: ReturnType<
+    typeof createInboxKnowledgePreferenceStore
+  >['listForWorkspace'];
   readActiveExperience(workspaceId: string): InboxExperienceEntry[];
   recordDecision(
     beforeCase: InboxCase,
@@ -182,9 +192,44 @@ function resolveTargetKind(
   beforeCase: InboxCase,
   choiceBody: InboxCaseChoiceInput,
   ownership: InboxEpisodeSessionOwnership,
+  runtime: WorkspaceRuntime | undefined,
+  journal: ReturnType<InboxCaseStore['journal']> | undefined,
 ): InboxEpisodeTargetKind | undefined {
-  if (choiceBody.choice === 'redirect' && choiceBody.sessionId)
-    return 'existing_developer';
+  if (choiceBody.choice === 'redirect' && choiceBody.sessionId) {
+    const { sessionId } = choiceBody;
+    if (isAgentPrivate(journal, sessionId)) return 'agent_private';
+    const target = safe(
+      () => runtime?.bridge.getSessionSummary(sessionId),
+      undefined,
+    );
+    if (target?.sourceType === 'inbox-agent') return 'agent_private';
+    if (
+      !target ||
+      target.sessionId !== sessionId ||
+      target.workspaceCwd !== runtime?.workspaceCwd ||
+      target.isArchived
+    )
+      return 'other';
+    const matches = target.prs?.filter((pr) => {
+      const parsed = parsePullRequestViewUrlParts(pr.url);
+      if (!parsed || parsed.number !== pr.number) return false;
+      const repo =
+        `${parsed.host}/${parsed.owner}/${parsed.repo}`.toLowerCase();
+      return (
+        JSON.stringify([beforeCase.workspaceId, 'pr', repo, pr.number]) ===
+        beforeCase.correlationKey
+      );
+    });
+    return matches?.length &&
+      matches.every(
+        (pr) =>
+          (pr.source === 'create' || pr.source === 'worktree') &&
+          pr.role !== 'review' &&
+          pr.role !== 'verify',
+      )
+      ? 'existing_developer'
+      : 'other';
+  }
   if (choiceBody.choice !== 'accept') return undefined;
   if (beforeCase.decision?.action === 'create_session') return 'new_session';
   if (ownership === 'agent_private') return 'agent_private';
@@ -229,6 +274,10 @@ export function createDaemonInboxLearning(
     );
   };
 
+  const knowledgeStore = createInboxKnowledgePreferenceStore({
+    file: `${auditFilePath}.knowledge.json`,
+    canAccess: (id) => readLearning().enabled && isAuthorized(id),
+  });
   let episodeStore: ReturnType<typeof createInboxEpisodeStore>;
   let experienceStore: ReturnType<typeof createInboxExperienceStore>;
   let proposalService: ReturnType<typeof createInboxPolicyProposalService>;
@@ -308,6 +357,7 @@ export function createDaemonInboxLearning(
       rollback: withReconcile(proposalService.rollback),
     };
     const manageAgent = createInboxManageAgent({
+      knowledgeStore,
       isWorkspaceVisible: isAuthorized,
       settingsService: settingsForMutations,
       caseStore: deps.caseStore,
@@ -364,7 +414,7 @@ export function createDaemonInboxLearning(
     registerInboxAgentManageRoutes(app, {
       ...gates,
       service: {
-        manage: manageAgent.manage,
+        ...manageAgent,
         apply: withReconcile(manageAgent.apply),
       },
     });
@@ -419,6 +469,7 @@ export function createDaemonInboxLearning(
     );
 
   return {
+    readPreferences: knowledgeStore.listForWorkspace,
     readActiveExperience: (workspaceId) =>
       safe(
         () =>
@@ -471,6 +522,8 @@ export function createDaemonInboxLearning(
             beforeCase,
             choiceBody,
             ownership,
+            resolveLocal(beforeCase.workspaceId),
+            journal,
           ),
           caseId: beforeCase.id,
           decisionId,
