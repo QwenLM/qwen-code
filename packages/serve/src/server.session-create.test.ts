@@ -156,6 +156,96 @@ describe('createServeApp', () => {
       expect(bridge.calls[0]?.workspaceCwd).toBe(WS_BOUND);
     });
 
+    it('forwards persistReasoningPreference only when requested', async () => {
+      const bridge = fakeBridge();
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, primaryWorkspaceTrusted: true },
+      );
+      const res = await request(app)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({
+          cwd: WS_BOUND,
+          startupConfig: {
+            modelServiceId: 'gpt-5.4(openai)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        });
+      expect(res.status).toBe(200);
+      expect(bridge.calls[0]?.persistReasoningPreference).toBe(true);
+
+      const noReasoningBridge = fakeBridge();
+      const noReasoningApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: noReasoningBridge, primaryWorkspaceTrusted: true },
+      );
+      const noReasoningRes = await request(noReasoningApp)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: WS_BOUND, persistReasoningPreference: true });
+      expect(noReasoningRes.status).toBe(200);
+      expect(noReasoningBridge.calls[0]).toBeDefined();
+      expect(
+        'persistReasoningPreference' in (noReasoningBridge.calls[0] ?? {}),
+      ).toBe(false);
+
+      const plainBridge = fakeBridge();
+      const plainApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: plainBridge, primaryWorkspaceTrusted: true },
+      );
+      const plainRes = await request(plainApp)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: WS_BOUND });
+      expect(plainRes.status).toBe(200);
+      expect(plainBridge.calls[0]).toBeDefined();
+      expect('persistReasoningPreference' in (plainBridge.calls[0] ?? {})).toBe(
+        false,
+      );
+
+      const invalidBridge = fakeBridge();
+      const invalidApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: invalidBridge, primaryWorkspaceTrusted: true },
+      );
+      const invalidRes = await request(invalidApp)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: WS_BOUND, persistReasoningPreference: 'yes' });
+      expect(invalidRes.status).toBe(400);
+      expect(invalidBridge.calls).toHaveLength(0);
+
+      const untrustedBridge = fakeBridge();
+      const untrustedApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: untrustedBridge },
+      );
+      const untrustedRes = await request(untrustedApp)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({
+          cwd: WS_BOUND,
+          startupConfig: {
+            modelServiceId: 'gpt-5.4(openai)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        });
+      expect(untrustedRes.status).toBe(200);
+      expect(untrustedBridge.calls[0]).toBeDefined();
+      expect(
+        untrustedBridge.calls[0]?.persistReasoningPreference,
+      ).toBeUndefined();
+    });
+
     it('returns retryable unavailable while the only workspace runtime is being replaced', async () => {
       const bridge = fakeBridge();
       const runtime = makeWorkspaceRuntimeForTest({

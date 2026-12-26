@@ -67,6 +67,11 @@ import {
   type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
+  fetchWorkspaceGitHubPullRequestDiscussionSummary,
+  type DaemonGitHubPullRequestDiscussionOptions,
+  type DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
+import {
   buildSessionArtifactsPath,
   type DaemonSessionArtifactListFilter,
 } from './session-artifacts.js';
@@ -770,6 +775,8 @@ export function isStaleBranchPointError(
 
 export interface CreateSessionRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as that model's default preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /**
    * Workspace path the daemon must have registered. When
    * omitted, the SDK sends no `cwd` field and the daemon route falls
@@ -4013,6 +4020,9 @@ export class DaemonClient {
           cwd: req.workspaceCwd,
           ...(req.startupConfig !== undefined
             ? { startupConfig: req.startupConfig }
+            : {}),
+          ...(req.persistReasoningPreference === true
+            ? { persistReasoningPreference: true }
             : {}),
           ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
           ...(req.modelServiceId ? { modelServiceId: req.modelServiceId } : {}),
@@ -7920,7 +7930,8 @@ export class DaemonClient {
       configId === 'workflow_mode' &&
       ((value !== 'on' && value !== 'off') ||
         options?.persist !== undefined ||
-        options?.persistIfUnset !== undefined)
+        options?.persistIfUnset !== undefined ||
+        options?.persistModelPreference !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -7938,6 +7949,9 @@ export class DaemonClient {
             ? { persist: options.persist }
             : {}),
           ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+          ...(options?.persistModelPreference === true
+            ? { persistModelPreference: true }
+            : {}),
         },
         clientId: options?.clientId,
       },
@@ -10335,6 +10349,18 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       );
     this.prViewedNodeIds.recordFilesRead(number, cwd, sessionId, repo, files);
     return files;
+  }
+
+  getGitHubPullRequestDiscussionSummary(
+    number: number,
+    options?: DaemonGitHubPullRequestDiscussionOptions,
+  ): Promise<DaemonGitHubPullRequestDiscussionResult> {
+    return fetchWorkspaceGitHubPullRequestDiscussionSummary(
+      this.client,
+      this.workspaceSelector,
+      number,
+      options,
+    );
   }
 
   async workspaceGitHubSetPullRequestFileViewed(

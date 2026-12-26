@@ -29,6 +29,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compres
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { PR_DISCUSSION_MESSAGES_EN } from './components/pr/pr-discussion-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
 import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
@@ -6327,6 +6328,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...PR_DISCUSSION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
   ...(import.meta.env.MODE === 'transcript'
     ? {}

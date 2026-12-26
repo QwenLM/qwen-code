@@ -1966,23 +1966,20 @@ export function createServeApp(
   const primaryRouteFileSystemFactory = createLiveWorkspaceDelegate(
     () => workspaceRegistry.primary.routeFileSystemFactory,
   );
-  const loadLiveSettings = () =>
+  const loadDaemonSettings = () =>
     loadSettings(primaryBoundWorkspace, {
       skipLoadEnvironment: true,
       skipWorkspaceSettings: true,
       workspaceTrusted: false,
-    }).merged;
+    });
+  const loadLiveSettings = () => loadDaemonSettings().merged;
   const readRestrictedModelSettings = createRestrictedModelSettingsReader(
     primaryBoundWorkspace,
     deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
   );
   const loadedSettingsAtBoot = (() => {
     try {
-      return loadSettings(primaryBoundWorkspace, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: true,
-        workspaceTrusted: false,
-      });
+      return loadDaemonSettings();
     } catch {
       return undefined;
     }
@@ -3314,7 +3311,7 @@ export function createServeApp(
       strictGate: mutate({ strict: true }),
       registry: workspaceRegistry,
       config: () => {
-        const live = loadLiveSettings();
+        const { merged: live, user } = loadDaemonSettings();
         const { modelProviders, providerProtocol, fastModel } = live;
         const env = deps.modelSelectionBaseEnv ?? daemonEnvAtBoot;
         return {
@@ -3322,6 +3319,7 @@ export function createServeApp(
           providerProtocol,
           ...(typeof fastModel === 'string' ? { fastModel } : {}),
           env,
+          inboxHttpModelBaseUrls: user?.settings?.serve?.inboxHttpModelBaseUrls,
           restrictedModelFingerprint: restrictedModelFingerprint(live, env),
         };
       },
