@@ -158,7 +158,12 @@ async function useTerminal(url: string, sandbox: Sandbox, terminalId: string) {
         ? data
         : new TextDecoder().decode(data as ArrayBuffer);
   });
-  await new Promise((resolve) => ws.addEventListener('open', resolve));
+  await new Promise<void>((resolve, reject) => {
+    ws.addEventListener('open', () => resolve());
+    ws.addEventListener('error', () =>
+      reject(new Error(`the daemon refused ${target}`)),
+    );
+  });
   ws.send(new TextEncoder().encode('echo answer=$((6 * 7)); tty\r'));
   await until('the output of the terminal', () => {
     expect(output).not.toContain('PTY not available');
@@ -433,7 +438,8 @@ describe('qwen serve', () => {
     await stop();
   });
 
-  it.runIf(EXECUTABLE)(
+  // Linux starts a terminal without the helper, from the addon it has loaded.
+  it.runIf(EXECUTABLE && process.platform === 'darwin')(
     'opens a terminal after its unpacked files were deleted',
     async () => {
       const sandbox = await newSandbox();
@@ -445,11 +451,11 @@ describe('qwen serve', () => {
       await useTerminal(url, sandbox, ID);
       // As the system does with files in the temporary directory over time.
       const tmp = sandbox.env['TMPDIR']!;
-      for (const file of await fs.readdir(tmp, { recursive: true })) {
-        if (/\/(spawn-helper|pty\.node)$/.test(file)) {
-          await fs.rm(path.join(tmp, file));
-        }
-      }
+      const files = (await fs.readdir(tmp, { recursive: true })).filter(
+        (file) => /\/(spawn-helper|pty\.node)$/.test(file),
+      );
+      expect(files).toHaveLength(2);
+      for (const file of files) await fs.rm(path.join(tmp, file));
       await useTerminal(url, sandbox, ID.replaceAll('1', '2'));
       await stop();
     },
@@ -764,14 +770,14 @@ it('`qwen daemon` starts, lists, logs, restarts and stops this CLI', async () =>
   expect(command(pid)).not.toContain('$bunfs');
 
   const restarted = await daemon('restart', `--port=${port}`);
-  expect(restarted.exitCode, restarted.stderr).toBe(0);
-  await expectAllGone(tree);
   const next = JSON.parse((await daemon('status', '--json')).stdout) as {
     pid: number;
   };
   onTestFinished(() => {
     if (alive(next.pid)) killAll(processTree(next.pid));
   });
+  expect(restarted.exitCode, restarted.stderr).toBe(0);
+  await expectAllGone(tree);
   expect(next).toMatchObject({ status: 'running', port });
   expect(command(next.pid)).not.toContain('$bunfs');
   const nextTree = processTree(next.pid);

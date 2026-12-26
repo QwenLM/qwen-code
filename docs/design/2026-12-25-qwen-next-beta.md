@@ -203,7 +203,7 @@ A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the
 - The executable contains the absolute paths of the machine that built it. Released files must come from CI.
 - It does not update itself. Users run the install script again.
 - A daemon that runs during an upgrade or a rollback starts its next sessions with the other version. It should be stopped first.
-- The first start of `qwen serve` in a version writes about 1,300 files, which takes a second or two, and longer on a slow or busy disk. A running daemon does not repair them; its next start does.
+- The first start of `qwen serve` in a version writes about 1,300 files, which takes a second or two, and longer on a slow or busy disk. A running daemon does not repair them; its next start does. A process that is killed while it writes can leave one temporary file in the directory; the page does not refer to it.
 - The Web Shell files of earlier versions, about 56 MB each, stay in `~/.qwen/cache`, because an older daemon may still use them. They can be deleted when none runs.
 - Managed mode, channels and restricted Inbox threads are not supported.
 - The skills list of Web Shell shows no built-in skills. On Node it shows those of the 0.x CLI, which the sessions of this CLI do not have.

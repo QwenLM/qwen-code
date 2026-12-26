@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resetJsInterpreterCacheForTests } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonDiscoveryRecord } from './daemon-discovery.js';
 import { resolveRestrictedCliBundle } from './inbox/restricted-runtime.js';
 import {
   ExtraCaInspectionError,
@@ -17,12 +18,26 @@ import {
 import { verifyWorkerTlsTrust } from './run-qwen-serve.js';
 import { buildSessionSendServer } from './session-agents/orchestrator.js';
 import {
+  buildDaemonRestartPlan,
   buildDaemonStartArgs,
   resolveCliEntry,
 } from './support/commands/daemon.js';
 
 const VIRTUAL_ENTRY = '/$bunfs/root/packages/qwen/dist/aot/entry.js';
 const SEND = ['agents', 'session-send-mcp', '--url', 'http://127.0.0.1/send'];
+const RECORD: DaemonDiscoveryRecord = {
+  v: 1,
+  pid: 1,
+  port: 4170,
+  hostname: '127.0.0.1',
+  url: 'http://127.0.0.1:4170',
+  workspaces: ['/project'],
+  primaryWorkspace: '/project',
+  startedAt: '2026-01-01T00:00:00.000Z',
+  auth: 'none',
+  web: true,
+  requireAuth: false,
+};
 
 let root: string;
 let script: string;
@@ -89,6 +104,10 @@ describe('how the daemon starts this CLI again', () => {
     const { command, args } = startArgs(executable);
     expect(command).toBe(executable);
     expect(args[0]).toBe('serve');
+    const restart = buildDaemonRestartPlan(RECORD, {}, executable);
+    expect(restart.command).toBe(executable);
+    expect(restart.stopArgs?.slice(0, 2)).toEqual(['daemon', 'stop']);
+    expect(restart.startArgs?.slice(0, 2)).toEqual(['daemon', 'start']);
     expect(
       buildSessionSendServer('http://127.0.0.1/send', 'token'),
     ).toMatchObject({ command: executable, args: SEND });
