@@ -2410,7 +2410,9 @@ export abstract class ChannelBase {
       this.bindNamedTurn(syntheticEnvelope, sessionId);
     }
     this.markPreflighted(syntheticEnvelope);
-    void this.processPreflightedInbound(syntheticEnvelope).catch((err) => {
+    void this.runInInboundContext(syntheticEnvelope, () =>
+      this.processPreflightedInbound(syntheticEnvelope),
+    ).catch((err) => {
       process.stderr.write(
         `[${this.name}] dropped ${lost} buffered message(s) after ${taskLabel} for session ${sessionId} (last sender ${lastEnvelope.senderId}): ${
           err instanceof Error ? err.message : String(err)
@@ -7066,6 +7068,16 @@ export abstract class ChannelBase {
     } finally {
       this.finishNamedTurnBinding(envelope);
     }
+  }
+
+  /**
+   * Runs a callback with the channel's inbound routing context for the
+   * envelope. A replay started from another turn's callback must not inherit
+   * that turn's ambient route, so channels that track a per-message route
+   * override this. The default runs the callback unchanged.
+   */
+  protected runInInboundContext<T>(_envelope: Envelope, callback: () => T): T {
+    return callback();
   }
 
   protected async processPreflightedInbound(
