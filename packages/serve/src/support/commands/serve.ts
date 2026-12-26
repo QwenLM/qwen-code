@@ -336,9 +336,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         array: true,
         requiresArg: true,
         description:
-          'Repeatable absolute directory. With --managed --managed-only, register or reuse only explicit existing directories as Managed workspaces. ' +
-          'Only the legacy daemon (including dual-track) defaults to process.cwd() and treats the first workspace as primary. ' +
-          'Legacy POST /session requests with a mismatched cwd return 400 workspace_mismatch.',
+          'Repeatable absolute path to an existing directory. With --managed --managed-only, register or reuse a Managed workspace for each path; omitting this flag does not import the launch directory. ' +
+          'Only the legacy daemon (including dual-track) defaults to process.cwd() when omitted and uses the first workspace as primary. ' +
+          'Repeat for isolated runtimes. Legacy POST /session requests with a mismatched cwd return 400 workspace_mismatch.',
       })
       .option('conversations-dir', {
         type: 'string',

@@ -164,6 +164,7 @@ qwen serve --managed --managed-only --open
 ```
 
 - **Path selection**: `--workspace` rejects leading or trailing whitespace and paths where collapsing `..` across a symlink would select a different directory. Spaces inside a quoted path such as `--workspace "/projects/my repo"` are fine.
+- **In-place updates**: Before stopping the running service, the launcher rechecks all explicit directories. If a directory has moved, restore it and retry the update or start manually with the new path.
 - **Reuse**: Repeating the same canonical path with `--workspace` reuses its CLI registration in the same local catalog. An independently created Web Shell workspace can have its own ID for the same directory.
 - **When to use it**: Recommended when you want a single-track Managed-only
   WebShell with lower memory footprint, no legacy `WorkspaceRegistry`, no legacy
