@@ -1995,6 +1995,8 @@ export class ChatCompressionService {
     let canCalculateNewTokenCount = false;
     let restorationTokenCount = 0;
     let retryOverhead = 0;
+    let countsOnDifferentScales = false;
+    let summaryExceedsSummarizedHistory = false;
 
     if (!isSummaryEmpty) {
       const transcriptPath = await opts.getExistingTranscriptPath?.();
@@ -2159,7 +2161,7 @@ export class ChatCompressionService {
       // real cost in newHistory is slightly lower than this count
       // suggests. We accept that inaccuracy in favor of avoiding local
       // token estimation.
-      if (
+      const providerUsage =
         !usedCacheSharing &&
         !opts.requestPayloadTooLarge &&
         !opts.repetitiveToolCalls &&
@@ -2169,36 +2171,50 @@ export class ChatCompressionService {
         compressionInputTokenCount > 0 &&
         typeof compressionOutputTokenCount === 'number' &&
         compressionOutputTokenCount > 0
-      ) {
-        canCalculateNewTokenCount = true;
-        const compressedHistoryTokenCount = Math.max(
+          ? {
+              input: compressionInputTokenCount,
+              output: compressionOutputTokenCount,
+            }
+          : undefined;
+      let compressedHistoryTokenCount = 0;
+      // What the summarized prefix leaves of the original count.
+      let remainderTokenCount = 0;
+      if (providerUsage) {
+        compressedHistoryTokenCount = Math.max(
           0,
-          compressionInputTokenCount -
+          providerUsage.input -
             1000 -
             (retainedTail.length > 0 ? 0 : pendingToolResultTokenCount),
         );
-        newTokenCount = Math.max(
-          0,
+        // Provider usage excludes runtime instructions stripped from the side
+        // query. They still lived in the original prompt token count.
+        const strippedInstructionTokenCount = summaryHistoryChanged
+          ? estimateContentTokens(
+              historyToSummarize.slice(0, 2),
+              slimmingConfig.imageTokenEstimate,
+            ) -
+            estimateContentTokens(
+              sideQueryHistory.slice(0, 2),
+              slimmingConfig.imageTokenEstimate,
+            )
+          : 0;
+        remainderTokenCount =
           originalHistoryTokenCount -
-            compressedHistoryTokenCount +
-            compressionOutputTokenCount,
-        );
-        if (summaryHistoryChanged) {
-          // Provider usage excludes runtime instructions stripped from the side
-          // query. They still lived in the original prompt token count.
-          newTokenCount = Math.max(
-            0,
-            newTokenCount -
-              (estimateContentTokens(
-                historyToSummarize.slice(0, 2),
-                slimmingConfig.imageTokenEstimate,
-              ) -
-                estimateContentTokens(
-                  sideQueryHistory.slice(0, 2),
-                  slimmingConfig.imageTokenEstimate,
-                )),
-          );
-        }
+          compressedHistoryTokenCount -
+          strippedInstructionTokenCount;
+      }
+      // A negative remainder means the two counts are not on one scale: an
+      // estimated original count against the provider's count of a token-dense
+      // history, or an original count that covers the visible history alone
+      // while the provider's input also carries the compression request's
+      // fixed overhead. Neither count is then subtracted from or compared with
+      // the other: the compacted history is sized by the local estimate below,
+      // and the summary is judged by the provider's own numbers.
+      countsOnDifferentScales =
+        providerUsage !== undefined && remainderTokenCount < 0;
+      if (providerUsage && !countsOnDifferentScales) {
+        canCalculateNewTokenCount = true;
+        newTokenCount = remainderTokenCount + providerUsage.output;
         // The composer injects file-restoration blocks (up to
         // maxRecentFiles × 5K tokens) and an image-restoration block (up to
         // maxRecentImages images) that are NOT in
@@ -2210,6 +2226,13 @@ export class ChatCompressionService {
         // restoration/temporal context, not the retained tail, a second time.
         newTokenCount += restorationTokenCount;
       } else {
+        if (providerUsage) {
+          // The provider's own numbers decide whether the summary is smaller
+          // than the history it replaced; the restoration blocks are added cost.
+          summaryExceedsSummarizedHistory =
+            providerUsage.output + restorationTokenCount >=
+            compressedHistoryTokenCount;
+        }
         const estimatedOriginalVisibleTokenCount = estimateContentTokens(
           curatedHistory,
           slimmingConfig.imageTokenEstimate,
@@ -2245,7 +2268,9 @@ export class ChatCompressionService {
                   ? 'cache-sharing token accounting'
                   : coldInputReduced
                     ? 'reduced compression request'
-                    : 'usage metadata missing'
+                    : remainderTokenCount < 0
+                      ? 'provider count above the original count'
+                      : 'usage metadata missing'
               }; estimated ` +
                 `post-compression token count by preserving the ` +
                 `API-reported non-visible remainder ` +
@@ -2290,11 +2315,14 @@ export class ChatCompressionService {
       };
     } else if (
       // The summary lands in the main model's history, so its window bounds it
-      // too even when a larger compaction model produced it.
+      // too even when a larger compaction model produced it. On different
+      // scales the local estimate is not held against the original count.
       opts.repetitiveToolCalls || coldToolCallsFolded
         ? newTokenCount >= budgetWindow ||
           newTokenCount + retryOverhead >= reactiveContextCeiling
-        : newTokenCount > originalHistoryTokenCount
+        : countsOnDifferentScales
+          ? summaryExceedsSummarizedHistory
+          : newTokenCount > originalHistoryTokenCount
     ) {
       return {
         newHistory: null,
