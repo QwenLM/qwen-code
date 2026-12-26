@@ -242,7 +242,7 @@ describe('AutofixPrWatchesDialog', () => {
     expect(cards[0]!.textContent).not.toContain('Bound · review');
     expect(cards[0]!.textContent).toContain('bot · /locked');
     expect(cards[0]!.textContent).toContain(
-      'CI failing · Unresolved threads: 2+ · Merge status: Conflicting',
+      'Checks failing · Unresolved threads: 2+ · Merge status: Conflicting',
     );
     expect(cards[1]!.textContent).not.toContain('bot');
     expect(cards[1]!.textContent).toContain('Verify watch');

@@ -9,6 +9,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_JA } from './components/managed/managed-life
 import { ACTIVITY_MESSAGES_JA } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_JA } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_JA } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_JA } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_JA } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_JA } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_JA } from './components/artifacts/token-usage-messages.js';
@@ -883,6 +884,10 @@ ${v.url}`
   'sessionsOverview.bindPrListFailed':
     'PR 一覧を読み込めませんでした。代わりに PR の完全な URL を貼り付けてください。',
   'sessionsOverview.bindPrFailed': 'PR のバインドに失敗しました',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    v?.count === 1
+      ? '選択した 1 件のセッションを別のワークスペースへ移動'
+      : `選択した ${v?.count ?? 0} 件のセッションを別のワークスペースへ移動`,
   'sessionsOverview.bindPrUnavailable':
     'このワークスペースは git リポジトリではないため、PR 番号を検索できません。代わりに完全な PR URL を貼り付けてください。',
   ...(import.meta.env.MODE === 'transcript'
@@ -3380,6 +3385,11 @@ ${v.url}`
       : `${v?.count ?? 0} 件の選択したセッションとその会話履歴が完全に削除されます。この操作は元に戻せません。`,
   'sidebar.bulkDeleteIncludesCurrent':
     '現在の会話も含まれており、削除後に閉じられます。',
+  'sidebar.deleteUnavailable': '削除不可',
+  'sidebar.deleteSkipped': 'スキップ予定',
+  'sidebar.deleteNotDirect': '直接削除の対象外',
+  'sidebar.deleteCascadeNote':
+    'このグループの子セッションは、確認時にアイドル状態であれば親と一緒に削除される場合があります。',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     v?.count === 1
       ? '選択したセッションのうち 1 件は実行中または削除できないため、スキップされます。'
@@ -3390,6 +3400,25 @@ ${v.url}`
   'sidebar.moveToWorkspaceHint':
     '会話は選択したワークスペースで続き、ツールもそこで実行されます。このワークスペースのグループからは外れます。',
   'sidebar.moveToWorkspaceFailed': 'セッションを移動できませんでした',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'ワークツリーセッションは、両方のワークスペースが同じ Git リポジトリを共有している場合、ブランチとローカルの変更を移動します。異なるリポジトリ間では会話のみが移動し、変更のあるソースワークツリーはそのまま保持されます。',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'ワークスペースを絞り込む…',
+  'sidebar.moveToWorkspaceNoMatches': '一致するワークスペースはありません',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    v?.count === 1
+      ? '1 件のセッションをワークスペースへ移動…'
+      : `${v?.count ?? 0} 件のセッションをワークスペースへ移動…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    v?.count === 1
+      ? '選択したセッションのうち 1 件は実行中または移動できないため、スキップされます。'
+      : `${v?.count ?? 0} 件の選択したセッションは実行中または移動できないため、スキップされます。`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `${v?.moved ?? 0} 件のセッションを移動しました。${v?.failed ?? 0} 件は移動できませんでした。`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `ブランチとローカルの変更を新しいワークツリーへ移動しました。ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.bulkMove': '移動',
   'sidebar.moveRunningDisabled': 'セッションを移動する前に完了を待ってください',
   'sidebar.groupFilter': 'セッショングループ',
   'sidebar.groupAll': 'すべて',
@@ -6331,4 +6360,5 @@ ${v?.facts ?? ''}`,
   ...CHANNELS_HUB_MESSAGES_JA,
   ...WORKSPACE_REMOVAL_MESSAGES_JA,
   ...CHAT_NOISE_MODE_MESSAGES_JA,
+  ...REPLY_QUOTE_MESSAGES_JA,
 };

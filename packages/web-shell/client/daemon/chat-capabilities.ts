@@ -166,6 +166,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_github_pr_discussion_actions: [],
   workspace_github_pr_file_diff: [],
   workspace_github_pr_viewed_files: [],
+  workspace_github_pr_review_guide: [],
   workspace_git_log_exclude_refs: [],
   workspace_git_worktrees: [],
   workspace_git_check_ignore: [],
@@ -255,6 +256,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_worktree_branch_v1: [],
   session_worktree_handoff_v1: [],
   session_move_v1: [],
+  session_move_worktree_v1: [],
   workspace_session_bundle_export_v1: [],
   workspace_session_bundle_export_files_v1: [],
   workspace_session_import_v1: [],
@@ -270,6 +272,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_search_stream: [],
   session_automatic_memory_opt_out: [],
   session_external_records: [],
+  scheduled_task_webhooks: [],
 };
 
 /**

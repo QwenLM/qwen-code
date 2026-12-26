@@ -36,6 +36,7 @@ import type { ACPToolCall } from './adapters/types';
 import type { WelcomeHeaderProps } from './components/WelcomeHeader';
 import type { WebShellTheme } from './themeContext';
 import type { ComposerPlaceholderState } from './utils/composerInputState';
+import type { ComposerTextReplacementOptions } from './utils/prompt-link-fill';
 import type { WebShellModelPickerOptions } from './model-picker';
 
 export type MarkdownContentSource = 'assistant' | 'thinking';
@@ -709,15 +710,7 @@ export interface WebShellComposerApi {
   focus?(): void;
   getText(): string;
   insertText(text: string, options?: WebShellComposerTextOptions): void;
-  setText(
-    text: string,
-    options?: {
-      isolateHistory?: boolean;
-      fillToken?: string;
-      prepend?: boolean;
-      exitShellMode?: boolean;
-    },
-  ): void;
+  setText(text: string, options?: ComposerTextReplacementOptions): void;
   /** Saves the current nonblank prompt text to Input history without sending it. */
   saveCurrentDraftToHistory(): void;
   addTags(

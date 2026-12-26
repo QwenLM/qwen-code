@@ -549,7 +549,7 @@ export default defineConfig(({ command }) => ({
     // Avoid esbuild lowering xterm's logical assignments into invalid code.
     target: WEB_SHELL_BUILD_TARGET,
     outDir: '../dist',
-    emptyOutDir: true,
+    emptyOutDir: process.env['WEB_SHELL_EMPTY_OUT_DIR'] !== '0',
     // The Live Voice capture worklet is loaded with audioWorklet.addModule(),
     // which the Web Shell CSP (`script-src 'self'`, no `data:`) only allows
     // from a same-origin URL. At ~2 KB it is under Vite's default inline
@@ -572,7 +572,10 @@ export default defineConfig(({ command }) => ({
     },
   },
   define: {
-    __WEB_SHELL_VERSION__: JSON.stringify(pkg.version),
+    // The single-file executable has a version of its own.
+    __WEB_SHELL_VERSION__: JSON.stringify(
+      process.env['QWEN_WEB_SHELL_VERSION'] || pkg.version,
+    ),
   },
   server: {
     cors: false,
