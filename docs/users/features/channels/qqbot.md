@@ -235,6 +235,7 @@ Token refresh continues across WebSocket reconnects — the channel never goes o
 - **Cross-server context continuation:** Chat sessions and routing state are persisted to disk. If the daemon restarts, conversations continue from where they left off
 - **Heartbeat monitoring:** HEARTBEAT_ACK timeouts are detected and force a reconnection to avoid zombie connections
 - **Message deduplication:** Replayed messages after a reconnect are detected and skipped
+- **Scheduled output on shutdown:** When the channel shuts down, its discard count includes buffered cron messages waiting to retry delivery.
 
 ## Tips
 
