@@ -26,7 +26,7 @@ import {
   loadUsageDashboardSources,
 } from './usage-dashboard-service.js';
 import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
-import { toolsAndFilesCoverRun } from './usage-history-dedup.js';
+import { rebuildCoversRun } from './usage-history-dedup.js';
 import {
   getUsageCoverageIndexStatsForTesting,
   hasAuthoritativeLegacyCoverageInUsageHistoryAsync,
@@ -143,6 +143,47 @@ function writeTranscript(
     ...(opts.extraLines ?? []),
   ];
   fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
+}
+
+function largeTranscriptLine(
+  sessionId: string,
+  cwd: string,
+  timestamp = '2026-07-01T00:00:10.000Z',
+): string {
+  return JSON.stringify({
+    uuid: `u-big-${sessionId}`,
+    parentUuid: `u-hdr-${sessionId}`,
+    sessionId,
+    cwd,
+    timestamp,
+    type: 'tool',
+    data: 'x'.repeat(70 * 1024),
+  });
+}
+
+function holdLedgerStamp(
+  ledgerPath: string,
+  initialStat: fs.BigIntStats,
+): void {
+  const origOpen = fs.promises.open;
+  vi.spyOn(fs.promises, 'open').mockImplementation((async (
+    targetPath: fs.PathLike,
+    flags?: string | number,
+    mode?: fs.Mode,
+  ) => {
+    const handle = await origOpen(targetPath, flags as number, mode);
+    if (path.resolve(String(targetPath)) === path.resolve(ledgerPath)) {
+      const origStat = handle.stat.bind(handle);
+      handle.stat = (async (opts?: fs.StatOptions) => {
+        const st = await origStat(opts);
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
+          mtimeNs: initialStat.mtimeNs,
+          ctimeNs: initialStat.ctimeNs,
+        });
+      }) as typeof handle.stat;
+    }
+    return handle;
+  }) as typeof fs.promises.open);
 }
 
 function minimalMetrics(totalTokens: number) {
@@ -268,6 +309,7 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     writeTranscript(transcriptPath, {
       sessionId: 'sess-wt-legacy',
       cwd: worktree,
+      extraLines: [largeTranscriptLine('sess-wt-legacy', worktree)],
     });
     fs.writeFileSync(
       usagePath,
@@ -373,7 +415,12 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     const project = '/salvage/concurrent-append';
     const sessionId = 'sess-mid-append';
     const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
-    writeTranscript(transcriptPath, { sessionId, cwd: project, tokens: 400 });
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 400,
+      extraLines: [largeTranscriptLine(sessionId, project)],
+    });
     fs.writeFileSync(
       usagePath,
       `${JSON.stringify(makeUsageRecord({ sessionId: 'other', project, runScoped: true }))}\n`,
@@ -403,7 +450,12 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     const project = '/salvage/same-stamp-rewrite';
     const sessionId = 'sess-same-stamp';
     const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
-    writeTranscript(transcriptPath, { sessionId, cwd: project, tokens: 400 });
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      tokens: 400,
+      extraLines: [largeTranscriptLine(sessionId, project)],
+    });
     const seedLine = `${JSON.stringify(makeUsageRecord({ sessionId: 'sess-other-xxxx', project }))}\n`;
     const coverLine = `${JSON.stringify(makeUsageRecord({ sessionId, project }))}\n`;
     expect(Buffer.byteLength(seedLine)).toBe(Buffer.byteLength(coverLine));
@@ -411,25 +463,7 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     const initialStat = fs.statSync(usagePath, { bigint: true });
 
     // Mask ctimeNs/mtimeNs changes on the ledger handle so only anchor bytes distinguish the in-place rewrite.
-    const origOpen = fs.promises.open;
-    vi.spyOn(fs.promises, 'open').mockImplementation((async (
-      targetPath: fs.PathLike,
-      flags?: string | number,
-      mode?: fs.Mode,
-    ) => {
-      const handle = await origOpen(targetPath, flags as number, mode);
-      if (path.resolve(String(targetPath)) === path.resolve(usagePath)) {
-        const origStat = handle.stat.bind(handle);
-        handle.stat = (async (opts?: fs.StatOptions) => {
-          const st = await origStat(opts);
-          return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {
-            mtimeNs: initialStat.mtimeNs,
-            ctimeNs: initialStat.ctimeNs,
-          });
-        }) as typeof handle.stat;
-      }
-      return handle;
-    }) as typeof fs.promises.open);
+    holdLedgerStamp(usagePath, initialStat);
 
     const origCreateInterface = readline.createInterface;
     vi.spyOn(readline, 'createInterface').mockImplementation(((
@@ -442,6 +476,112 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
     expect(
       await prepareUsageBeforeTranscriptDeletion(transcriptPath),
     ).toBeNull();
+  });
+
+  it('fast-skips salvage when a newline-less trailing legacy record covers the session', async () => {
+    const project = '/salvage/trailing-legacy';
+    const sessionId = 'sess-trailing-legacy';
+    const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      extraLines: [largeTranscriptLine(sessionId, project)],
+    });
+    const committed = JSON.stringify(
+      makeUsageRecord({ sessionId: 'sess-other-committed', project }),
+    );
+    const trailing = JSON.stringify(makeUsageRecord({ sessionId, project }));
+    fs.writeFileSync(usagePath, `${committed}\n${trailing}`, 'utf8');
+
+    const readlineSpy = vi.spyOn(readline, 'createInterface');
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath),
+    ).toBeNull();
+    expect(readlineSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not answer from a stale trailing record after a same-stamp in-place tail rewrite', async () => {
+    const project = '/salvage/trailing-rewrite';
+    const sessionId = 'sess-trailing-rw';
+    const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      startIso: '2026-07-01T00:00:01.000Z',
+      tokens: 777,
+      extraLines: [
+        largeTranscriptLine(sessionId, project, '2026-07-01T00:00:10.000Z'),
+      ],
+    });
+    const startTime = Date.parse('2026-07-01T00:00:01.000Z');
+    const endTime = Date.parse('2026-07-01T00:00:10.000Z');
+    const committedLine = `${JSON.stringify(makeUsageRecord({ sessionId: 'sess-other-committed', project }))}\n`;
+    const coveringTail = JSON.stringify(
+      makeUsageRecord({
+        sessionId,
+        project,
+        transcriptRebuild: true,
+        startTime,
+        timestamp: endTime,
+        models: tokensModel(777),
+      }),
+    );
+    const nonCoveringTail = JSON.stringify(
+      makeUsageRecord({
+        sessionId,
+        project,
+        transcriptRebuild: true,
+        startTime: startTime + 1_001,
+        timestamp: endTime,
+        models: tokensModel(777),
+      }),
+    );
+    expect(Buffer.byteLength(coveringTail)).toBe(
+      Buffer.byteLength(nonCoveringTail),
+    );
+    fs.writeFileSync(usagePath, `${committedLine}${coveringTail}`, 'utf8');
+    const initialStat = fs.statSync(usagePath, { bigint: true });
+    holdLedgerStamp(usagePath, initialStat);
+
+    const origCreateInterface = readline.createInterface;
+    vi.spyOn(readline, 'createInterface').mockImplementation(((
+      ...args: Parameters<typeof readline.createInterface>
+    ) => {
+      fs.writeFileSync(usagePath, `${committedLine}${nonCoveringTail}`, 'utf8');
+      return origCreateInterface.apply(readline, args);
+    }) as typeof readline.createInterface);
+
+    const prepared = await prepareUsageBeforeTranscriptDeletion(transcriptPath);
+    expect(prepared).not.toBeNull();
+    expect(prepared!.record.sessionId).toBe(sessionId);
+    expect(prepared!.record.models['qwen-max']?.totalTokens).toBe(777);
+  });
+
+  it('skips ledger index builds for a small transcript with no usage events', async () => {
+    const project = '/salvage/header-only';
+    const sessionId = 'sess-header-only';
+    const transcriptPath = transcriptPathFor(tmpHome, project, sessionId);
+    writeTranscript(transcriptPath, {
+      sessionId,
+      cwd: project,
+      events: [],
+    });
+    fs.writeFileSync(
+      usagePath,
+      `${JSON.stringify(makeUsageRecord({ sessionId: 'sess-unrelated', project }))}\n`,
+      'utf8',
+    );
+    const openSpy = vi.spyOn(fs.promises, 'open');
+
+    expect(
+      await prepareUsageBeforeTranscriptDeletion(transcriptPath),
+    ).toBeNull();
+    expect(getUsageCoverageIndexStatsForTesting().fullRebuilds).toBe(0);
+    expect(
+      openSpy.mock.calls.some(
+        ([target]) => path.resolve(String(target)) === path.resolve(usagePath),
+      ),
+    ).toBe(false);
   });
 
   it('prefers an earlier strict-superset or overflowed-ID complete rebuild when end times tie', async () => {
@@ -606,10 +746,10 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       },
       files: { linesAdded: 9, linesRemoved: 4 },
     });
-    expect(toolsAndFilesCoverRun(fewerTotalCalls, salvage)).toBe(false);
-    expect(toolsAndFilesCoverRun(missingByName, salvage)).toBe(false);
-    expect(toolsAndFilesCoverRun(missingFiles, salvage)).toBe(false);
-    expect(toolsAndFilesCoverRun(covering, salvage)).toBe(true);
+    expect(rebuildCoversRun(fewerTotalCalls, salvage)).toBe(false);
+    expect(rebuildCoversRun(missingByName, salvage)).toBe(false);
+    expect(rebuildCoversRun(missingFiles, salvage)).toBe(false);
+    expect(rebuildCoversRun(covering, salvage)).toBe(true);
   });
 
   it('prefers valid IDs for equal end times and counts even when start times differ', async () => {
@@ -639,6 +779,10 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       ...base,
       requestExecutionIds: ['request-Y'],
       successfulRequestExecutionIds: ['request-other'],
+    };
+    const legacyRequestIdsOnly: UsageSummaryRecord = {
+      ...base,
+      requestExecutionIds: ['request-Y'],
     };
 
     const timestamp = new Date(end).toISOString();
@@ -671,6 +815,16 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
 
     expect(dedupBySessionId([mismatchedIds, noIds])).toEqual([noIds]);
     expect(dedupBySessionId([noIds, mismatchedIds])).toEqual([noIds]);
+    // Without successful response IDs the legacy shape has no execution
+    // identity, so an earlier/equal ID-less copy wins the tie.
+    expect(dedupBySessionId([noIds, legacyRequestIdsOnly])).toEqual([noIds]);
+    expect(dedupBySessionId([legacyRequestIdsOnly, noIds])).toEqual([noIds]);
+    expect(dedupBySessionId([earlierNoIds, legacyRequestIdsOnly])).toEqual([
+      earlierNoIds,
+    ]);
+    expect(dedupBySessionId([legacyRequestIdsOnly, earlierNoIds])).toEqual([
+      earlierNoIds,
+    ]);
     for (const pair of [
       [noIds, withIds],
       [withIds, noIds],
@@ -734,8 +888,69 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
 
     expect(dedupBySessionId([short, full, run])).toEqual([short, run]);
     expect(dedupBySessionId([run, full, short])).toEqual([short, run]);
+    // Earlier-ending snapshots are intentionally outside the equal-end
+    // fallback: only tied snapshots may replace an incompatible preferred
+    // rebuild, so this pre-existing under-count is preserved.
     const older = { ...short, timestamp: 9_999, durationMs: 4_999 };
     expect(dedupBySessionId([older, full, run])).toEqual([run]);
+  });
+
+  it('re-selects the best matching equal-timestamp rebuild after a preferred conflict', () => {
+    const sessionId = 'sess-three-ties';
+    const project = '/salvage/three-ties';
+    const end = 10_000;
+    const run = makeUsageRecord({
+      sessionId,
+      project,
+      runScoped: true,
+      startTime: 0,
+      timestamp: 4_000,
+      models: tokensModel(5_000),
+      requestExecutionIds: ['X'],
+      tools: {
+        totalCalls: 1,
+        totalSuccess: 1,
+        totalFail: 0,
+        byName: { edit: { count: 1, success: 1, fail: 0 } },
+      },
+      files: { linesAdded: 9, linesRemoved: 4 },
+    });
+    const preferred = makeUsageRecord({
+      sessionId,
+      project,
+      transcriptRebuild: true,
+      startTime: 0,
+      timestamp: end,
+      models: tokensModel(5_777, 2),
+      requestExecutionIds: ['X', 'Y'],
+    });
+    const bestMatch = makeUsageRecord({
+      sessionId,
+      project,
+      transcriptRebuild: true,
+      startTime: 5_000,
+      timestamp: end,
+      models: tokensModel(777),
+      requestExecutionIds: ['Y'],
+      successfulRequestExecutionIds: ['Y'],
+    });
+    const weakerMatch = makeUsageRecord({
+      sessionId,
+      project,
+      transcriptRebuild: true,
+      startTime: 5_000,
+      timestamp: end,
+      models: tokensModel(777),
+    });
+
+    expect(dedupBySessionId([bestMatch, preferred, weakerMatch, run])).toEqual([
+      bestMatch,
+      run,
+    ]);
+    expect(dedupBySessionId([weakerMatch, preferred, bestMatch, run])).toEqual([
+      bestMatch,
+      run,
+    ]);
   });
 
   it('does not stream an oversized ledger twice when legacy prefetch misses', async () => {
@@ -763,6 +978,7 @@ describe('usage salvage legacy prefetch and equal-timestamp dedup', () => {
       sessionId: 'sess-oversized-miss',
       cwd: project,
       tokens: 777,
+      extraLines: [largeTranscriptLine('sess-oversized-miss', project)],
     });
     const originalOpen = fs.promises.open;
     let ledgerBytes = 0;

@@ -143,7 +143,15 @@ export function isTranscriptAlreadyCovered(
   );
 }
 
-function fileStamp(st: fs.BigIntStats): string {
+interface FileStampFields {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+}
+
+function fileStamp(st: FileStampFields): string {
   return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
 }
 
@@ -1353,7 +1361,7 @@ export async function hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
     const entry = ensured.entry;
     return {
       covered: isAuthoritativeLegacyCoveredByIndex(entry, sessionId, project),
-      verifiedStamp: `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`,
+      verifiedStamp: fileStamp(entry),
     };
   }
   // Oversized index: defer matching until the caller has a full window target
@@ -1409,8 +1417,10 @@ export async function isTranscriptCoveredInUsageHistoryAsync(
       cached &&
       cached.keyCount <= maxCachedCoverageKeys &&
       cached.windowCount <= maxCachedCoverageWindows &&
-      `${cached.dev}:${cached.ino}:${cached.size}:${cached.mtimeNs}:${cached.ctimeNs}` ===
-        options.verifiedStamp
+      // Trailing bytes after the last newline are outside the tail anchor and
+      // were never folded into committed records; re-read them incrementally.
+      cached.parsedBytes === Number(cached.size) &&
+      fileStamp(cached) === options.verifiedStamp
     ) {
       let handle: fs.promises.FileHandle | undefined;
       try {

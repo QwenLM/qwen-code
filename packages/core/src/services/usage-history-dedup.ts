@@ -30,7 +30,7 @@ function requestIdsStrictlyContain(
 }
 
 // Model execution identity does not prove best-effort tool/file telemetry survived.
-export function toolsAndFilesCoverRun(
+function toolsAndFilesCoverRun(
   rebuilt: UsageSummaryRecord,
   run: UsageSummaryRecord,
 ): boolean {
@@ -60,7 +60,7 @@ export function toolsAndFilesCoverRun(
   );
 }
 
-export function usageCountersCover(
+function usageCountersCover(
   rebuilt: UsageSummaryRecord,
   run: UsageSummaryRecord,
 ): boolean {
@@ -107,7 +107,9 @@ function lacksRequestIds(record: UsageSummaryRecord): boolean {
   return ids === undefined || (Array.isArray(ids) && ids.length === 0);
 }
 
-function hasValidUniqueIds(ids: readonly string[] | undefined): boolean {
+export function hasValidRequestIds(
+  ids: readonly string[] | undefined,
+): boolean {
   return (
     Array.isArray(ids) &&
     ids.length > 0 &&
@@ -118,8 +120,8 @@ function hasValidUniqueIds(ids: readonly string[] | undefined): boolean {
 
 function hasValidExecutionIdentity(record: UsageSummaryRecord): boolean {
   if (
-    !hasValidUniqueIds(record.requestExecutionIds) ||
-    !hasValidUniqueIds(record.successfulRequestExecutionIds)
+    !hasValidRequestIds(record.requestExecutionIds) ||
+    !hasValidRequestIds(record.successfulRequestExecutionIds)
   ) {
     return false;
   }

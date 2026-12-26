@@ -17,12 +17,17 @@ import { resolveTranscriptStorageProject } from './usage-worktree-paths.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
-const TRANSCRIPT_HEADER_PREFETCH_BYTES = 64 * 1024;
+export const TRANSCRIPT_HEADER_PREFETCH_BYTES = 64 * 1024;
 
 export type TranscriptHeaderPrefetchResult =
   | { kind: 'skip' }
   | { kind: 'fallback' }
-  | { kind: 'header'; sessionId: string; project: string | null | undefined };
+  | {
+      kind: 'header';
+      sessionId: string;
+      project: string | null | undefined;
+      size: number;
+    };
 
 /**
  * Reads only the initial header block of a transcript to extract `(sessionId,
@@ -96,6 +101,7 @@ export async function readTranscriptHeaderIdentityForSalvage(
                   rawCwd,
                   transcriptPath,
                 ),
+                size: st.size,
               };
             }
             if (rawCwd === undefined || rawCwd === null) {
@@ -103,6 +109,7 @@ export async function readTranscriptHeaderIdentityForSalvage(
                 kind: 'header',
                 sessionId: candidateHeader.sessionId,
                 project: rawCwd,
+                size: st.size,
               };
             }
           }
@@ -113,7 +120,10 @@ export async function readTranscriptHeaderIdentityForSalvage(
       lineStart = nl + 1;
     }
     return { kind: 'fallback' };
-  } catch {
+  } catch (error) {
+    debugLogger.debug(
+      `prepareUsageBeforeTranscriptDeletion: cannot read transcript header ${transcriptPath}: ${error}`,
+    );
     return { kind: 'fallback' };
   } finally {
     await handle.close().catch(() => {});

@@ -86,10 +86,14 @@ import {
   isTranscriptCoveredInUsageHistorySync,
 } from './usage-coverage-index.js';
 import {
+  hasValidRequestIds,
   preferEqualTimestampRecord,
   rebuildCoversRun,
 } from './usage-history-dedup.js';
-import { readTranscriptHeaderIdentityForSalvage } from './usage-salvage-prefetch.js';
+import {
+  readTranscriptHeaderIdentityForSalvage,
+  TRANSCRIPT_HEADER_PREFETCH_BYTES,
+} from './usage-salvage-prefetch.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -1077,7 +1081,11 @@ export async function prepareUsageBeforeTranscriptDeletion(
     if (header.kind === 'skip') return null;
     let prefetchStamp: string | undefined;
     let streamingFallback = false;
-    if (header.kind === 'header') {
+    // Small transcripts are cheaper to summarize than to build a cold ledger index.
+    if (
+      header.kind === 'header' &&
+      header.size >= TRANSCRIPT_HEADER_PREFETCH_BYTES
+    ) {
       try {
         const legacyCheck =
           await hasAuthoritativeLegacyCoverageInUsageHistoryAsync(
@@ -3657,16 +3665,11 @@ export function dedupBySessionId(
           )
         : undefined;
       // Replay can emit a whole snapshot beside its own bounded tail.
-      const validRequestIds = (ids: readonly string[] | undefined) =>
-        Array.isArray(ids) &&
-        ids.length > 0 &&
-        ids.every((id) => typeof id === 'string' && id.length > 0) &&
-        new Set(ids).size === ids.length;
       const coversSupplement =
         newestRebuild !== undefined &&
         last.transcriptSupplement === true &&
-        validRequestIds(last.requestExecutionIds) &&
-        validRequestIds(newestRebuild.requestExecutionIds) &&
+        hasValidRequestIds(last.requestExecutionIds) &&
+        hasValidRequestIds(newestRebuild.requestExecutionIds) &&
         rebuildCoversRun(newestRebuild, last, true);
       if (
         newestRebuild &&
