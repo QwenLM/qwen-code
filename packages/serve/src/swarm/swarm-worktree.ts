@@ -1,0 +1,182 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import * as wtInit from '../routes/worktree-initial-cwd.js';
+import {
+  readRuntimeWorktreeRootForRoute,
+  resolveContainedWorktreeRoot,
+} from '../server/worktree-root.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+
+const execFileAsync = promisify(execFile);
+
+type WorkerWorktree = ReturnType<typeof workerWorktree>;
+
+export interface SwarmWorktreeOperations {
+  createWorktree(options: WorkerWorktree): Promise<void>;
+  removeWorktree(
+    options: WorkerWorktree & { discard?: boolean },
+  ): Promise<void>;
+}
+
+export const defaultWorktreeOps: SwarmWorktreeOperations = {
+  async createWorktree({ workspaceCwd, git, slug, branchName }) {
+    // Verify Git repo before creating isolated worktree
+    try {
+      await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
+        cwd: workspaceCwd,
+      });
+    } catch {
+      throw new Error(
+        `Isolated workspace mode requires a Git repository at "${workspaceCwd}". Use workspace: "inherit" for non-Git workspaces.`,
+      );
+    }
+    const created = await git.createUserWorktree(slug, 'HEAD', {
+      branchName,
+      carryDirtyState: false,
+    });
+    if (!created.success || !created.worktree) {
+      throw new Error(created.error ?? 'Failed to create Swarm worktree.');
+    }
+  },
+  async removeWorktree({
+    workspaceCwd,
+    worktreePath,
+    branchName,
+    discard,
+    git,
+    slug,
+  }) {
+    const { stdout } = await execFileAsync('git', ['symbolic-ref', 'HEAD'], {
+      cwd: worktreePath,
+    });
+    if (stdout.trim() !== 'refs/heads/' + branchName) {
+      throw new Error(
+        'Worker checkout changed branches. Keeping the worktree.',
+      );
+    }
+    if (!discard) {
+      // A normal stop must preserve a worker's edits and unmerged commits.
+      await execFileAsync(
+        'git',
+        ['merge-base', '--is-ancestor', branchName, 'HEAD'],
+        {
+          cwd: workspaceCwd,
+        },
+      );
+    }
+    await execFileAsync(
+      'git',
+      ['worktree', 'remove', ...(discard ? ['--force'] : []), worktreePath],
+      {
+        cwd: workspaceCwd,
+      },
+    );
+    await git.removeCustomWorktreeExcludeRule(slug);
+    await execFileAsync('git', ['branch', discard ? '-D' : '-d', branchName], {
+      cwd: workspaceCwd,
+    });
+  },
+};
+
+export function workerWorktree(
+  runtime: WorkspaceRuntime,
+  swarmId: string,
+  name: string,
+) {
+  // Transcript ownership is inferred from the recorded cwd even after removal.
+  const root = readRuntimeWorktreeRootForRoute(runtime);
+  const directory = resolveContainedWorktreeRoot(runtime.workspaceCwd, root);
+  const key = createHash('sha256').update(swarmId).digest('hex').slice(0, 12);
+  const slug = `swarm-${key}-${name}`;
+  return {
+    workspaceCwd: runtime.workspaceCwd,
+    git: new GitWorktreeService(runtime.workspaceCwd, {
+      worktreeRoot: root.normalized,
+    }),
+    slug,
+    worktreePath: path.join(directory, slug),
+    branchName: `swarm/${swarmId}/${name}`,
+  };
+}
+
+export async function spawnSwarmWorker(
+  runtime: WorkspaceRuntime,
+  ops: SwarmWorktreeOperations,
+  options: {
+    worktree?: WorkerWorktree;
+    model?: string;
+  },
+  register: (sessionId: string) => Promise<void>,
+): Promise<string> {
+  const { bridge, workspaceCwd } = runtime;
+  const { worktree } = options;
+  const worktreeMeta = worktree && {
+    slug: worktree.slug,
+    path: worktree.worktreePath,
+    branch: worktree.branchName,
+  };
+  const failedSpawnTeardowns: Array<Promise<boolean>> = [];
+  if (worktree) await ops.createWorktree(worktree);
+  let sessionId: string | undefined;
+  try {
+    const canonicalPath =
+      worktreeMeta && (await fs.realpath(worktreeMeta.path));
+    const allowedRoots = canonicalPath ? [canonicalPath] : undefined;
+    const session = await bridge.spawnOrAttach({
+      workspaceCwd,
+      sessionScope: 'thread',
+      ...(options.model ? { modelServiceId: options.model } : {}),
+      ...wtInit.buildWorktreeSpawnFields(
+        worktreeMeta,
+        allowedRoots,
+        failedSpawnTeardowns,
+      ),
+    });
+    sessionId = session.sessionId;
+    if (worktreeMeta && canonicalPath) {
+      await wtInit.ensureSessionInWorktree({
+        bridge,
+        session,
+        workspaceCwd,
+        allowedRoots,
+        targetPath: worktreeMeta.path,
+        expectedCanonicalPath: canonicalPath,
+        mismatchMessage:
+          'Swarm worker entered an unexpected working directory.',
+      });
+    }
+    await register(sessionId);
+    return sessionId;
+  } catch (err) {
+    if (sessionId) {
+      try {
+        await bridge.closeSession(sessionId);
+      } catch {
+        // An unconfirmed close can leave a child using the checkout.
+        throw err;
+      }
+    }
+    if (worktree && worktreeMeta) {
+      await wtInit.cleanupWorktreeAfterFailedSpawn({
+        err,
+        worktreeMeta,
+        failedSpawnTeardowns,
+        removeWorktree: () => ops.removeWorktree(worktree),
+        startupConfigRemoved: undefined,
+        removalFailureMessage: 'Unable to remove failed Swarm worker checkout',
+        daemonLog: undefined,
+      });
+    }
+    throw err;
+  }
+}

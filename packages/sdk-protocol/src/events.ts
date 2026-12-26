@@ -41,6 +41,8 @@ export {
   WORKSPACE_REGISTRATION_CHANGED_EVENT,
 };
 
+export const SWARM_UPDATED_EVENT = 'swarm_updated' as const;
+
 export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'session_update',
   'permission_request',
@@ -54,6 +56,7 @@ export const DAEMON_KNOWN_EVENT_TYPE_VALUES = [
   'session_recording_degraded',
   'artifact_changed',
   'source_changed',
+  SWARM_UPDATED_EVENT,
   'sub_session_task_changed',
   MID_TURN_MESSAGE_INJECTED_EVENT,
   MID_TURN_MESSAGES_REORDERED_EVENT,
@@ -329,6 +332,19 @@ export interface DaemonSourceChangedData {
 export type DaemonSourceChangedEvent = DaemonEventEnvelope<
   'source_changed',
   DaemonSourceChangedData
+>;
+
+export interface DaemonSwarmUpdatedData {
+  sessionId: string;
+  swarmId: string;
+  head: number;
+  revision: number;
+  [key: string]: unknown;
+}
+
+export type DaemonSwarmUpdatedEvent = DaemonEventEnvelope<
+  typeof SWARM_UPDATED_EVENT,
+  DaemonSwarmUpdatedData
 >;
 
 export interface DaemonArtifactChangedData {
@@ -1378,6 +1394,7 @@ export type DaemonTurnEvent = DaemonTurnCompleteEvent | DaemonTurnErrorEvent;
 export type KnownDaemonEvent =
   | DaemonSessionEvent
   | DaemonSourceChangedEvent
+  | DaemonSwarmUpdatedEvent
   | DaemonControlEvent
   | DaemonStreamLifecycleEvent
   | DaemonMcpGuardrailEvent
@@ -1808,6 +1825,18 @@ export function asKnownDaemonEvent(
         Number.isInteger(event.data['revision']) &&
         Number(event.data['revision']) >= 0
         ? (event as DaemonSourceChangedEvent)
+        : undefined;
+    case SWARM_UPDATED_EVENT:
+      return isRecord(event.data) &&
+        typeof event.data['sessionId'] === 'string' &&
+        isNonEmptyString(event.data['swarmId']) &&
+        typeof event.data['head'] === 'number' &&
+        Number.isSafeInteger(event.data['head']) &&
+        event.data['head'] >= 0 &&
+        typeof event.data['revision'] === 'number' &&
+        Number.isSafeInteger(event.data['revision']) &&
+        event.data['revision'] >= 0
+        ? (event as DaemonSwarmUpdatedEvent)
         : undefined;
     case 'artifact_changed':
       return isArtifactChangedData(event.data)
@@ -2436,6 +2465,7 @@ export function reduceDaemonSessionEvent(
     case 'extensions_changed':
     case 'artifact_changed':
     case 'source_changed':
+    case SWARM_UPDATED_EVENT:
     case 'sub_session_task_changed':
     case MID_TURN_MESSAGE_INJECTED_EVENT:
     case MID_TURN_MESSAGES_REORDERED_EVENT:

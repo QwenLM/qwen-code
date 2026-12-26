@@ -410,6 +410,42 @@ export const legacySessionTelemetryRoutes = [
     route: 'GET /session/:id/team',
   },
   {
+    method: 'GET',
+    path: '/session/:id/swarm',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/swarm',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/activate',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/activate',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/stop',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/stop',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/post',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/post',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/swarm/direct',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/swarm/direct',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/swarm/events',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/swarm/events',
+  },
+  {
     method: 'POST',
     path: '/session/:id/goal-stages/ack',
     attribution: 'handler_resolved',

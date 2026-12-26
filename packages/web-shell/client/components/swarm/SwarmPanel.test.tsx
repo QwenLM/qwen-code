@@ -1,0 +1,767 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ComponentProps } from 'react';
+import type { ACPToolCall } from '../../adapters/types';
+import { I18nProvider } from '../../i18n';
+import { TranscriptRenderModeProvider } from '../../transcriptRenderMode';
+import { ToolGroup } from '../messages/ToolGroup';
+import { SwarmPanel } from './SwarmPanel';
+import {
+  buildSwarmTabId,
+  extractSwarmToolInfo,
+  isWorkItemVerifiedDone,
+  projectMentionsGraph,
+} from './swarm-helpers';
+import {
+  createSwarmPanelTab,
+  parsePersistedSwarmTab,
+  restoreSwarmTab,
+  serializePersistedSwarmTab,
+  upsertSwarmPanelTab,
+} from './swarm-tab-persistence';
+import type {
+  SwarmBoardMessage,
+  SwarmMemberRecord,
+  SwarmPlanFile,
+  SwarmSnapshotDataResponse,
+  SwarmSnapshotQuery,
+  SwarmSnapshotResponse,
+  SwarmWorkItem,
+} from './swarm-types';
+
+const T0 = 1_770_000_000_000;
+
+const mkMember = (
+  name: string,
+  o: Partial<SwarmMemberRecord> = {},
+): SwarmMemberRecord => ({
+  name,
+  role: 'worker',
+  addedBy: 'coordinator',
+  agentId: `worker-${name}`,
+  model: 'qwen3-coder',
+  workspaceMode: 'inherit',
+  workspacePath: '/repo',
+  state: 'waiting',
+  postsCount: 0,
+  lastPostSeq: 0,
+  lastReadSeq: 5,
+  lastNudgedSeq: 5,
+  createdAt: T0,
+  ...o,
+});
+
+const mkPost = (
+  seq: number,
+  agent: string,
+  text: string,
+  o: Partial<SwarmBoardMessage> = {},
+): SwarmBoardMessage => ({
+  seq,
+  agent,
+  text,
+  mentions: [],
+  all: false,
+  refs: [],
+  kind: 'post',
+  ts: T0 + seq * 30_000,
+  ...o,
+});
+
+const mkWork = (
+  id: string,
+  title: string,
+  owner: string,
+  o: Partial<SwarmWorkItem> = {},
+): SwarmWorkItem => ({
+  id,
+  title,
+  owners: [owner],
+  status: 'done',
+  updatedAt: T0 + 60_000,
+  ...o,
+});
+
+const makeMembers = (): SwarmMemberRecord[] => [
+  mkMember('coordinator', {
+    role: 'coordinator',
+    agentId: 'coord-1',
+    model: 'qwen3-max',
+    postsCount: 2,
+    lastPostSeq: 5,
+  }),
+  mkMember('api', {
+    agentId: 'conv-api',
+    sessionId: 'conv-api',
+    conversationId: 'conv-api',
+    workspaceMode: 'share',
+    workspacePath: '/repo/.worktrees/api',
+    state: 'working',
+    activity: 'Implementing cursor pagination',
+    awaitingApproval: true,
+    waitingOn: ['qa'],
+    postsCount: 2,
+    lastPostSeq: 4,
+  }),
+  mkMember('qa', { role: 'verifier', postsCount: 1, lastPostSeq: 3 }),
+  mkMember('docs', {
+    conversationId: 'swarm-alpha-docs-123',
+    workspaceMode: 'branch',
+    state: 'stopped',
+  }),
+  mkMember('old-helper', {
+    addedBy: 'api',
+    state: 'killed',
+    postsCount: 1,
+    lastPostSeq: 2,
+    killedAt: T0 + 50_000,
+  }),
+  mkMember('monitor', { role: 'monitor', model: undefined }),
+];
+
+const makePosts = (): SwarmBoardMessage[] => [
+  mkPost(1, 'coordinator', '@api Build pagination', {
+    mentions: ['api'],
+    kind: 'brief',
+  }),
+  mkPost(2, 'old-helper', '@api Found legacy cursor', {
+    mentions: ['api'],
+    refs: [1],
+  }),
+  mkPost(3, 'qa', '@api Verify last-page from #1 #2', {
+    mentions: ['api'],
+    refs: [1, 2],
+  }),
+  mkPost(4, 'api', '@qa @qa Ready, see #3. ' + 'x'.repeat(340), {
+    mentions: ['qa', 'qa', 'api'],
+    refs: [3],
+  }),
+  mkPost(5, 'coordinator', '@all Sync: waiting on QA #4', {
+    all: true,
+    refs: [4],
+  }),
+];
+
+const makePlan = (): SwarmPlanFile => ({
+  schemaVersion: 1,
+  goal: 'Ship cursor pagination',
+  goalSummary: 'Replace offset pagination',
+  threads: [
+    { id: 'thread-api', title: 'Search API', workItemIds: ['w1', 'w1', 'w2'] },
+    { id: 'thread-qa', title: 'Integration QA', workItemIds: ['w3'] },
+  ],
+  workItems: {
+    w1: mkWork('w1', 'Cursor encoder', 'api', {
+      submissionState: 'submitted',
+      verificationState: 'passed',
+    }),
+    w2: mkWork('w2', 'Last-page fix', 'api', {
+      submissionState: 'submitted',
+      verificationState: 'pending',
+    }),
+    w3: mkWork('w3', 'Regression QA', 'qa', { status: 'running' }),
+    w4: mkWork('w4', 'Release notes', 'docs'),
+  },
+  updatedAt: T0 + 150_000,
+});
+
+function makeSnapshot(
+  overrides: Partial<SwarmSnapshotDataResponse> = {},
+): SwarmSnapshotDataResponse {
+  const posts = overrides.posts ?? makePosts();
+  const head = overrides.head ?? posts[posts.length - 1]?.seq ?? 0;
+  return {
+    state: 'live',
+    unchanged: false,
+    etag: 'etag-1',
+    revision: 5,
+    rosterKey: 'rk-1',
+    swarm: {
+      swarmId: 'swarm-alpha',
+      sessionId: 'sess-1',
+      title: 'Search Pagination Swarm',
+      createdAt: T0,
+      updatedAt: T0 + 150_000,
+      head,
+      revision: 5,
+      rosterKey: 'rk-1',
+    },
+    members: makeMembers(),
+    plan: makePlan(),
+    head,
+    posts,
+    incremental: false,
+    ...overrides,
+  };
+}
+
+function renderPanel({
+  language = 'en',
+  ...props
+}: Partial<ComponentProps<typeof SwarmPanel>> & {
+  getSwarm: (q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>;
+  language?: ComponentProps<typeof I18nProvider>['language'];
+}) {
+  const fullProps: ComponentProps<typeof SwarmPanel> = {
+    sessionId: 'sess-1',
+    swarmId: 'swarm-alpha',
+    workspaceCwd: '/repo',
+    connectionStatus: 'connected',
+    messages: [],
+    ...props,
+  };
+  const view = render(
+    <I18nProvider language={language}>
+      <SwarmPanel {...fullProps} />
+    </I18nProvider>,
+  );
+  return {
+    ...view,
+    rerenderPanel: (next: Partial<ComponentProps<typeof SwarmPanel>>) =>
+      view.rerender(
+        <I18nProvider language={language}>
+          <SwarmPanel {...fullProps} {...next} />
+        </I18nProvider>,
+      ),
+  };
+}
+
+const mkSwarmTool = (
+  callId: string,
+  action: string,
+  swarmId = 'swarm-1',
+  title = 'Pagination Swarm',
+): ACPToolCall => ({
+  callId,
+  toolName: 'swarm',
+  title: 'Swarm',
+  status: 'completed',
+  args: { action },
+  rawOutput: { type: 'swarm_result', swarmId, title, action, createdAt: T0 },
+});
+
+describe('Swarm entry extraction, tab deduplication & persistence', () => {
+  afterEach(cleanup);
+
+  it('extracts add/status calls, ignores kill, and deduplicates by (sessionId, swarmId)', () => {
+    expect(extractSwarmToolInfo(mkSwarmTool('c-add', 'add'))).toEqual({
+      swarmId: 'swarm-1',
+      title: 'Pagination Swarm',
+      createdAt: T0,
+      toolCallId: 'c-add',
+    });
+    expect(extractSwarmToolInfo(mkSwarmTool('c-st', 'status'))?.swarmId).toBe(
+      'swarm-1',
+    );
+    expect(extractSwarmToolInfo(mkSwarmTool('c-k', 'kill'))).toBeUndefined();
+    expect(buildSwarmTabId('sess-1', 'swarm-1')).not.toBe(
+      buildSwarmTabId('sess-1', 'swarm-2'),
+    );
+
+    const mkTab = (id: string, title: string, swarmId: string) =>
+      createSwarmPanelTab(
+        { id, kind: 'swarm', title, turnId: id, swarmId },
+        'sess-1',
+        '/repo',
+      )!;
+    let tabs = upsertSwarmPanelTab(
+      upsertSwarmPanelTab([], mkTab('1', 'V1', 'swarm-1')),
+      mkTab('2', 'V2', 'swarm-1'),
+    );
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]?.title).toBe('V2');
+    tabs = upsertSwarmPanelTab(tabs, mkTab('3', 'S2', 'swarm-2'));
+    expect(tabs).toHaveLength(2);
+
+    const ser = serializePersistedSwarmTab(tabs[0]!);
+    const parsed = parsePersistedSwarmTab(
+      ser as unknown as Record<string, unknown>,
+      { id: ser.id, title: ser.title },
+    );
+    expect(restoreSwarmTab(parsed!, 'sess-1')).toEqual(tabs[0]);
+    expect(restoreSwarmTab(parsed!, 'sess-other')).toBeUndefined();
+  });
+
+  it('renders Open Swarm button in interactive ToolGroup and hides it in transcript mode', () => {
+    const onTurnOutputOpen = vi.fn();
+    const addTool = mkSwarmTool(
+      'c-1',
+      'add',
+      'swarm-alpha',
+      'Search Pagination Swarm',
+    );
+    const { rerender } = render(
+      <I18nProvider language="en">
+        <ToolGroup
+          tools={[addTool]}
+          workspaceCwd="/repo"
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
+      </I18nProvider>,
+    );
+    expect(onTurnOutputOpen).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('open-swarm-action'));
+    expect(onTurnOutputOpen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'swarm',
+        swarmId: 'swarm-alpha',
+        workspaceCwd: '/repo',
+      }),
+    );
+    rerender(
+      <I18nProvider language="en">
+        <TranscriptRenderModeProvider value="document">
+          <ToolGroup
+            tools={[addTool]}
+            workspaceCwd="/repo"
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
+        </TranscriptRenderModeProvider>
+      </I18nProvider>,
+    );
+    expect(screen.queryByTestId('open-swarm-action')).toBeNull();
+  });
+});
+
+describe('SwarmPanel (Overview, Board, Members, Graph+Replay, Reconnect)', () => {
+  it('keeps a private draft private when its only recipient leaves, then shows read-only history', async () => {
+    const post = vi.fn();
+    const direct = vi.fn();
+    const getSwarm = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeSnapshot({ posts: [], members: [mkMember('api')] }),
+      )
+      .mockResolvedValueOnce(
+        makeSnapshot({
+          posts: [mkPost(1, 'coordinator', 'Update')],
+          members: [],
+        }),
+      )
+      .mockResolvedValueOnce(makeSnapshot({ state: 'persisted' }));
+    const { rerenderPanel } = renderPanel({
+      getSwarm,
+      navigation: { tab: 'board' },
+      onPostBoardMessage: post,
+      onSendDirectMessage: direct,
+    });
+    fireEvent.change(await screen.findByTestId('swarm-composer-target'), {
+      target: { value: 'api' },
+    });
+    const input = screen.getByTestId(
+      'swarm-composer-input',
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'For API only' } });
+    fireEvent.click(screen.getByTestId('swarm-refresh-button'));
+    await screen.findByTestId('swarm-board-new-divider');
+    expect(input.value).toBe('For API only');
+    expect(screen.getByRole('alert').textContent).toContain('recipient');
+    expect(
+      screen.getByTestId('swarm-composer-send').hasAttribute('disabled'),
+    ).toBe(true);
+    fireEvent.submit(screen.getByTestId('swarm-board-composer'));
+    expect(post).not.toHaveBeenCalled();
+    expect(direct).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    rerenderPanel({ navigation: { tab: 'board' } });
+    fireEvent.click(screen.getByTestId('swarm-refresh-button'));
+    await screen.findByText('History · Read only');
+    expect(screen.queryByTestId('swarm-board-composer')).toBeNull();
+  });
+  afterEach(cleanup);
+
+  it('renders Overview with deduplicated tasks, verification separation, Other thread, and team filter', async () => {
+    expect(
+      isWorkItemVerifiedDone(
+        mkWork('x', 't', 'api', { submissionState: 'submitted' }),
+      ),
+    ).toBe(false);
+
+    renderPanel({ getSwarm: vi.fn().mockResolvedValue(makeSnapshot()) });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-progress-label').textContent).toBe(
+        '2 of 4 tasks done',
+      ),
+    );
+    expect(screen.getByTestId('swarm-metric-in-review').textContent).toContain(
+      '1 in review',
+    );
+    expect(screen.getByTestId('swarm-running-w2-review').textContent).toBe(
+      'Awaiting verification',
+    );
+    expect(screen.getByTestId('swarm-thread-__other__')).toBeTruthy();
+    const overviewTab = screen.getByTestId('swarm-tab-overview');
+    const tabPanel = document.getElementById(
+      overviewTab.getAttribute('aria-controls') ?? '',
+    );
+    expect(tabPanel?.getAttribute('role')).toBe('tabpanel');
+    expect(tabPanel?.getAttribute('aria-labelledby')).toBe(overviewTab.id);
+    expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('5');
+    expect(screen.getByTestId('swarm-tab-members-count').textContent).toBe('4');
+
+    fireEvent.click(
+      screen.getByTestId('swarm-thread-thread-api').querySelector('button')!,
+    );
+    expect(screen.getAllByTestId('swarm-workitem-w1')).toHaveLength(1);
+    fireEvent.click(screen.getByTestId('swarm-team-chip-qa'));
+    expect(screen.getByTestId('swarm-progress-label').textContent).toBe(
+      '0 of 1 tasks done',
+    );
+    fireEvent.click(screen.getByTestId('swarm-team-chip-all'));
+    expect(screen.getByTestId('swarm-progress-label').textContent).toBe(
+      '2 of 4 tasks done',
+    );
+  });
+
+  it('degrades gracefully when plan is null and keeps header Live when all tasks are done', async () => {
+    const doneSnap = makeSnapshot({
+      swarm: {
+        ...makeSnapshot().swarm,
+        swarmId: 'swarm-done',
+        title: 'Finished Swarm',
+        revision: 6,
+      },
+      plan: {
+        schemaVersion: 1,
+        goal: 'All finished',
+        threads: [{ id: 't1', title: 'Core', workItemIds: ['w1'] }],
+        workItems: {
+          w1: mkWork('w1', 'Done item', 'api', {
+            submissionState: 'submitted',
+            verificationState: 'passed',
+          }),
+        },
+        updatedAt: T0,
+      },
+    });
+    const getSwarm = vi
+      .fn<(q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>>()
+      .mockResolvedValueOnce(makeSnapshot({ plan: null }))
+      .mockResolvedValueOnce(doneSnap);
+
+    const { rerenderPanel } = renderPanel({
+      swarmId: 'swarm-no-plan',
+      getSwarm,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-no-plan-notice')).toBeTruthy(),
+    );
+    expect(screen.getByTestId('swarm-running-member:api')).toBeTruthy();
+    expect(screen.getByTestId('swarm-connection-pill').dataset.health).toBe(
+      'live',
+    );
+
+    rerenderPanel({ swarmId: 'swarm-done' });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-progress-label').textContent).toBe(
+        '1 of 1 tasks done',
+      ),
+    );
+    expect(screen.getByTestId('swarm-connection-pill').dataset.health).toBe(
+      'live',
+    );
+  });
+
+  it('keeps Board tab badge at total head while searching and jumps to #seq references', async () => {
+    renderPanel({ getSwarm: vi.fn().mockResolvedValue(makeSnapshot()) });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('5'),
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-board'));
+    fireEvent.change(screen.getByTestId('swarm-board-search'), {
+      target: { value: 'last-page' },
+    });
+    expect(screen.queryByTestId('swarm-board-post-1')).toBeNull();
+    expect(screen.getByTestId('swarm-board-post-3')).toBeTruthy();
+    expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('5');
+
+    fireEvent.click(screen.getByTestId('swarm-board-ref-1'));
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-board-post-1').dataset.highlighted).toBe(
+        'true',
+      ),
+    );
+  });
+
+  it('clips a multi-line Board post to the line limit until Show more', async () => {
+    const eightLines = Array.from(
+      { length: 8 },
+      (_, i) => `LINE_${i + 1}`,
+    ).join('\n');
+    renderPanel({
+      getSwarm: vi
+        .fn()
+        .mockResolvedValue(
+          makeSnapshot({ posts: [mkPost(1, 'api', eightLines)] }),
+        ),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('1'),
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-board'));
+    expect(screen.getByTestId('swarm-board-post-1').textContent).toContain(
+      'LINE_6',
+    );
+    expect(screen.getByTestId('swarm-board-post-1').textContent).not.toContain(
+      'LINE_7',
+    );
+
+    fireEvent.click(screen.getByText('Show more'));
+    expect(screen.getByTestId('swarm-board-post-1').textContent).toContain(
+      'LINE_8',
+    );
+  });
+
+  it('renders 4-tier Members tab, skips synthetic swarm-* conversationIds, and routes sessions vs board fallback', async () => {
+    const onOpenMemberSession = vi.fn();
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(makeSnapshot()),
+      onOpenMemberSession,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-members-count').textContent).toBe(
+        '4',
+      ),
+    );
+
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
+    expect(screen.getByTestId('swarm-tier-coordinator')).toBeTruthy();
+    expect(screen.getByTestId('swarm-tier-active')).toBeTruthy();
+    expect(screen.getByTestId('swarm-tier-standing-by')).toBeTruthy();
+    expect(screen.getByTestId('swarm-member-api-approval')).toBeTruthy();
+    expect(screen.queryByTestId('swarm-member-old-helper')).toBeNull();
+    expect(screen.queryByTestId('swarm-member-monitor')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('swarm-tier-retired-toggle'));
+    expect(screen.getByTestId('swarm-member-old-helper')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('swarm-member-api'));
+    expect(onOpenMemberSession).toHaveBeenCalledWith({
+      sessionId: 'conv-api',
+      workspaceCwd: '/repo',
+      label: 'api',
+    });
+
+    // Synthetic swarm-* conversationId falls back to Board filter instead of calling onOpenMemberSession
+    onOpenMemberSession.mockClear();
+    fireEvent.click(screen.getByTestId('swarm-member-docs'));
+    expect(onOpenMemberSession).not.toHaveBeenCalled();
+    expect(
+      (screen.getByTestId('swarm-board-from-filter') as HTMLSelectElement)
+        .value,
+    ).toBe('docs');
+
+    fireEvent.click(screen.getByTestId('swarm-tab-members'));
+    fireEvent.change(screen.getByTestId('swarm-members-search'), {
+      target: { value: 'qa' },
+    });
+    expect(screen.queryByTestId('swarm-member-docs')).toBeNull();
+    fireEvent.click(screen.getByTestId('swarm-member-qa'));
+    expect(
+      (screen.getByTestId('swarm-board-from-filter') as HTMLSelectElement)
+        .value,
+    ).toBe('qa');
+  });
+
+  it('renders Graph Hive + Mentions + Replay with dual-Live semantics', async () => {
+    const agg = projectMentionsGraph(makeMembers(), makePosts(), 5, {
+      expandAll: false,
+      hideInactive: false,
+    });
+    expect(
+      agg.edges.find((e) => e.from === 'api' && e.to === 'qa')?.weight,
+    ).toBe(1);
+    expect(
+      agg.edges.find((e) => e.from === 'api' && e.to === 'api'),
+    ).toBeUndefined();
+
+    const onOpenMemberSession = vi.fn();
+    renderPanel({
+      getSwarm: vi.fn().mockResolvedValue(makeSnapshot()),
+      onOpenMemberSession,
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-graph')).toBeTruthy(),
+    );
+
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    expect(
+      screen.getByTestId('swarm-hive-ratio-__coordinator__').textContent,
+    ).toBe('2 of 4 done');
+    expect(screen.getByTestId('swarm-hive-waiting-arrow')).toBeTruthy();
+    expect(screen.getByTestId('swarm-hive-legend').textContent).toContain(
+      'not a task dependency DAG',
+    );
+    fireEvent.click(screen.getByTestId('swarm-hive-hex-thread-api'));
+    expect(screen.getByTestId('swarm-hive-focused-cluster')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('swarm-graph-mode-mentions'));
+    fireEvent.click(screen.getByTestId('swarm-mention-node-api'));
+    expect(onOpenMemberSession).toHaveBeenCalledWith({
+      sessionId: 'conv-api',
+      workspaceCwd: '/repo',
+      label: 'api',
+    });
+    expect(screen.getByTestId('swarm-mention-edge-api-qa').dataset.weight).toBe(
+      '1',
+    );
+    expect(screen.getByTestId('swarm-mention-node-old-helper')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('swarm-mentions-expand-all'));
+    expect(
+      screen.getByTestId('swarm-mention-edge-coordinator-docs').dataset.dashed,
+    ).toBe('true');
+    fireEvent.click(screen.getByTestId('swarm-mentions-hide-inactive'));
+    expect(screen.queryByTestId('swarm-mention-node-old-helper')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('swarm-replay-prev'));
+    expect(
+      screen
+        .getByTestId('swarm-graph-live-button')
+        .getAttribute('aria-pressed'),
+    ).toBe('false');
+    expect(screen.getByTestId('swarm-connection-pill').dataset.health).toBe(
+      'live',
+    );
+    expect(
+      screen.queryByTestId('swarm-mention-all-badge-coordinator'),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId('swarm-graph-live-button'));
+    expect(
+      screen
+        .getByTestId('swarm-graph-live-button')
+        .getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      screen.getByTestId('swarm-mention-all-badge-coordinator'),
+    ).toBeTruthy();
+  });
+
+  it('localizes the Hive center hex and the replay slider label in zh-CN', async () => {
+    renderPanel({
+      language: 'zh-CN',
+      getSwarm: vi.fn().mockResolvedValue(makeSnapshot()),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-graph')).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-graph'));
+    expect(
+      screen.getByTestId('swarm-hive-hex-__coordinator__').textContent,
+    ).toContain('协调者');
+    expect(
+      screen.getByTestId('swarm-replay-slider').getAttribute('aria-label'),
+    ).toBe('回放游标');
+  });
+
+  it('preserves snapshot on disconnect, catches up incrementally on reconnect/SSE, and resets on swarmId change', async () => {
+    const initial = makeSnapshot();
+    const inc: SwarmSnapshotDataResponse = {
+      ...initial,
+      etag: 'etag-2',
+      revision: 6,
+      head: 6,
+      swarm: { ...initial.swarm, head: 6, revision: 6 },
+      posts: [
+        mkPost(6, 'qa', '@coordinator Verified #4', {
+          mentions: ['coordinator'],
+          refs: [4],
+        }),
+      ],
+      incremental: true,
+    };
+    const beta = makeSnapshot({
+      etag: 'etag-b1',
+      revision: 1,
+      rosterKey: 'rk-b1',
+      swarm: {
+        ...initial.swarm,
+        swarmId: 'swarm-beta',
+        title: 'Beta Swarm',
+        head: 1,
+        revision: 1,
+        rosterKey: 'rk-b1',
+      },
+      posts: [mkPost(1, 'coordinator', '@api Beta', { mentions: ['api'] })],
+      head: 1,
+      plan: null,
+    });
+    const getSwarm = vi
+      .fn<(q?: SwarmSnapshotQuery) => Promise<SwarmSnapshotResponse>>()
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(inc)
+      .mockResolvedValueOnce({
+        state: 'live',
+        unchanged: true,
+        etag: 'etag-2',
+        head: 6,
+        revision: 6,
+        swarmId: 'swarm-alpha',
+      })
+      .mockResolvedValueOnce(beta);
+
+    const { rerenderPanel } = renderPanel({ getSwarm });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-progress-label').textContent).toBe(
+        '2 of 4 tasks done',
+      ),
+    );
+
+    rerenderPanel({ connectionStatus: 'reconnecting' });
+    expect(screen.getByTestId('swarm-connection-pill').dataset.health).toBe(
+      'reconnecting',
+    );
+    expect(screen.getByTestId('swarm-stale-banner')).toBeTruthy();
+
+    rerenderPanel({ connectionStatus: 'connected' });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-tab-board-head').textContent).toBe('6'),
+    );
+    expect(getSwarm).toHaveBeenLastCalledWith(
+      {
+        swarmId: 'swarm-alpha',
+        sinceSeq: 5,
+        etag: 'etag-1',
+        rosterKey: 'rk-1',
+      },
+      'sess-1',
+    );
+    fireEvent.click(screen.getByTestId('swarm-tab-board'));
+    expect(screen.getByTestId('swarm-board-new-divider')).toBeTruthy();
+
+    rerenderPanel({
+      swarmUpdate: {
+        swarmId: 'swarm-alpha',
+        head: 6,
+        revision: 6,
+        receivedAt: Date.now(),
+      },
+    });
+    await waitFor(() => expect(getSwarm).toHaveBeenCalledTimes(3));
+    expect(screen.getByTestId('swarm-connection-pill').dataset.health).toBe(
+      'live',
+    );
+
+    rerenderPanel({ swarmId: 'swarm-beta', swarmUpdate: undefined });
+    await waitFor(() =>
+      expect(screen.getByTestId('swarm-title').textContent).toBe('Beta Swarm'),
+    );
+    expect(getSwarm).toHaveBeenLastCalledWith(
+      { swarmId: 'swarm-beta' },
+      'sess-1',
+    );
+  });
+});

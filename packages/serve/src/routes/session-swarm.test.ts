@@ -1,0 +1,402 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { promisify } from 'node:util';
+import type { Server } from 'node:http';
+import express from 'express';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { SWARM_MCP_SERVER_NAME } from '../swarm/index.js';
+import { registerSessionSwarmRoutes } from './session-swarm.js';
+
+const execFileAsync = promisify(execFile);
+
+function createRuntime(opts: {
+  id: string;
+  cwd: string;
+  baseDir: string;
+  primary: boolean;
+  trusted: boolean;
+  sessions: string[];
+}): WorkspaceRuntime {
+  const sessionSet = new Set(opts.sessions);
+  const registry = new ClientMcpSenderRegistry();
+  return {
+    workspaceId: opts.id,
+    workspaceCwd: opts.cwd,
+    sessionRuntimeBaseDir: opts.baseDir,
+    primary: opts.primary,
+    trusted: opts.trusted,
+    clientMcpSenderRegistry: registry,
+    bridge: {
+      hasSession: vi.fn((id: string) => sessionSet.has(id)),
+      listSessions: vi.fn(() => [...sessionSet]),
+      spawnOrAttach: vi.fn(
+        async (req: {
+          workspaceCwd: string;
+          initialCwd?: { path: string };
+        }) => {
+          if (req.workspaceCwd !== opts.cwd)
+            throw new Error('Wrong workspace binding');
+          const sid = `worker-${opts.id}-${sessionSet.size}`;
+          sessionSet.add(sid);
+          return {
+            sessionId: sid,
+            workspaceCwd: req.workspaceCwd,
+            currentCwd: req.initialCwd
+              ? await fs.realpath(req.initialCwd.path)
+              : opts.cwd,
+          };
+        },
+      ),
+      addSessionRuntimeMcpServer: vi.fn(async () => ({
+        added: true,
+        toolCount: 5,
+      })),
+      removeSessionRuntimeMcpServer: vi.fn(async () => ({ removed: true })),
+      sendPrompt: vi.fn(async () => ({ stopReason: 'end_turn' })),
+      subscribeEvents: vi.fn(() => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => ({ value: undefined, done: true }),
+        }),
+      })),
+      cancelSession: vi.fn(async () => {}),
+      closeSession: vi.fn(async () => {}),
+      getSessionSummary: vi.fn((id: string) => {
+        if (!sessionSet.has(id)) {
+          throw new SessionNotFoundError(id);
+        }
+        return { modelId: 'qwen-test' };
+      }),
+    },
+  } as unknown as WorkspaceRuntime;
+}
+
+describe('session-swarm routes', () => {
+  let tmpDir: string;
+  let server: Server;
+  let baseUrl: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-swarm-routes-'));
+    const primaryCwd = path.join(tmpDir, 'primary');
+    const secondaryCwd = path.join(tmpDir, 'secondary');
+    const untrustedCwd = path.join(tmpDir, 'untrusted');
+    await fs.mkdir(primaryCwd, { recursive: true });
+    await fs.mkdir(secondaryCwd, { recursive: true });
+    await fs.mkdir(untrustedCwd, { recursive: true });
+
+    const primary = createRuntime({
+      id: 'ws-primary',
+      cwd: primaryCwd,
+      baseDir: path.join(tmpDir, 'state-primary'),
+      primary: true,
+      trusted: true,
+      sessions: ['sess-primary'],
+    });
+    const secondary = createRuntime({
+      id: 'ws-secondary',
+      cwd: secondaryCwd,
+      baseDir: path.join(tmpDir, 'state-secondary'),
+      primary: false,
+      trusted: true,
+      sessions: ['sess-secondary'],
+    });
+    const untrusted = createRuntime({
+      id: 'ws-untrusted',
+      cwd: untrustedCwd,
+      baseDir: path.join(tmpDir, 'state-untrusted'),
+      primary: false,
+      trusted: false,
+      sessions: ['sess-untrusted'],
+    });
+
+    const workspaceRegistry = createWorkspaceRegistry([
+      primary,
+      secondary,
+      untrusted,
+    ]);
+
+    const app = express();
+    app.use(express.json());
+    registerSessionSwarmRoutes(app, {
+      workspaceRegistry,
+      mutate: () => (_req, _res, next) => next(),
+    });
+
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (addr && typeof addr === 'object') {
+          baseUrl = `http://127.0.0.1:${addr.port}`;
+        }
+        resolve();
+      });
+    });
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('serves activate, snapshot, post, and stop scoped strictly to the session owner', async () => {
+    // Unknown session fails closed (404), never falls back to primary
+    const unknownRes = await fetch(`${baseUrl}/session/sess-unknown/swarm`);
+    expect(unknownRes.status).toBe(404);
+
+    // Untrusted workspace fails closed (403)
+    const untrustedRes = await fetch(`${baseUrl}/session/sess-untrusted/swarm`);
+    expect(untrustedRes.status).toBe(403);
+
+    // Before activation -> not_found
+    const beforeRes = await fetch(`${baseUrl}/session/sess-secondary/swarm`);
+    expect(beforeRes.status).toBe(200);
+    expect(await beforeRes.json()).toMatchObject({
+      state: 'not_found',
+      unchanged: false,
+      swarm: null,
+    });
+
+    // Activate on secondary workspace session
+    const activateRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/activate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Secondary Swarm' }),
+      },
+    );
+    expect(activateRes.status).toBe(200);
+    const activated = (await activateRes.json()) as {
+      state: string;
+      etag: string;
+      swarm: { title: string };
+    };
+    expect(activated.state).toBe('live');
+    expect(activated.swarm.title).toBe('Secondary Swarm');
+
+    // Primary session remains isolated (not_found)
+    const primaryRes = await fetch(`${baseUrl}/session/sess-primary/swarm`);
+    expect(await primaryRes.json()).toMatchObject({ state: 'not_found' });
+
+    // ETag unchanged short-circuit works
+    const unchangedRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm?etag=${encodeURIComponent(activated.etag)}`,
+    );
+    expect(await unchangedRes.json()).toMatchObject({
+      state: 'live',
+      unchanged: true,
+    });
+
+    // Post to public board
+    const postRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/post`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: 'Kickoff note' }),
+      },
+    );
+    expect(postRes.status).toBe(200);
+    expect(await postRes.json()).toMatchObject({ seq: 1, head: 1 });
+
+    // Stop swarm
+    const stopRes = await fetch(
+      `${baseUrl}/session/sess-secondary/swarm/stop`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    expect(stopRes.status).toBe(200);
+    expect(await stopRes.json()).toEqual({ stopped: true });
+  });
+
+  it('runs full live HTTP + SSE + real git worktree + first-party MCP lifecycle', async () => {
+    const repoDir = path.join(tmpDir, 'git-repo');
+    const stateDir = path.join(tmpDir, 'git-state');
+    await fs.mkdir(repoDir, { recursive: true });
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repoDir });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.com'], {
+      cwd: repoDir,
+    });
+    await execFileAsync('git', ['config', 'user.name', 'Test'], {
+      cwd: repoDir,
+    });
+    await fs.writeFile(path.join(repoDir, 'README.md'), '# demo\n');
+    await execFileAsync('git', ['add', '.'], { cwd: repoDir });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+    const gitRuntime = createRuntime({
+      id: 'ws-git',
+      cwd: repoDir,
+      baseDir: stateDir,
+      primary: true,
+      trusted: true,
+      sessions: ['coord-git'],
+    });
+    const app = express();
+    app.use(express.json());
+    registerSessionSwarmRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([gitRuntime]),
+      mutate: () => (_req, _res, next) => next(),
+    });
+    const liveServer = await new Promise<Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = liveServer.address() as { port: number };
+    const url = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Zero MCP attached before explicit activation
+      expect(
+        gitRuntime.clientMcpSenderRegistry.hasSession(
+          SWARM_MCP_SERVER_NAME,
+          'coord-git',
+        ),
+      ).toBe(false);
+
+      // Connect SSE stream
+      const sseEvents: Array<{ v?: number; reason?: string }> = [];
+      const sseAbort = new AbortController();
+      const sseTask = (async () => {
+        const res = await fetch(`${url}/session/coord-git/swarm/events`, {
+          signal: sseAbort.signal,
+        });
+        const reader = res.body!.getReader();
+        const dec = new TextDecoder();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          for (const line of dec.decode(value).split('\n')) {
+            if (line.startsWith('data: ')) {
+              sseEvents.push(
+                JSON.parse(line.slice(6)) as { v?: number; reason?: string },
+              );
+            }
+          }
+        }
+      })().catch(() => {});
+      await new Promise((r) => setTimeout(r, 50));
+
+      // Activate Swarm -> attaches first-party MCP on-demand
+      const act = await fetch(`${url}/session/coord-git/swarm/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Live Git Swarm' }),
+      });
+      expect(act.status).toBe(200);
+      expect(
+        gitRuntime.clientMcpSenderRegistry.hasFirstPartySession(
+          SWARM_MCP_SERVER_NAME,
+          'coord-git',
+        ),
+      ).toBe(true);
+
+      // Spawn worker with workspace: "share" -> creates REAL git worktree
+      const mcp = gitRuntime.clientMcpSenderRegistry.lookup(
+        SWARM_MCP_SERVER_NAME,
+      )!;
+      const addRes = (await mcp(
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'swarm',
+            arguments: {
+              action: 'add',
+              name: 'coder',
+              brief: 'Update README',
+              workspace: 'share',
+            },
+          },
+        },
+        { sessionId: 'coord-git' },
+      )) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      expect(addRes.result.isError).toBeUndefined();
+
+      const { stdout: wtAfterAdd } = await execFileAsync(
+        'git',
+        ['worktree', 'list'],
+        { cwd: repoDir },
+      );
+      expect(wtAfterAdd.trim().split('\n')).toHaveLength(2);
+
+      // Direct message to worker does not write to board
+      const dmRes = await fetch(`${url}/session/coord-git/swarm/direct`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberName: 'coder', text: 'Private ping' }),
+      });
+      expect(dmRes.status).toBe(200);
+
+      // Kill worker -> removes REAL git worktree
+      const killRes = (await mcp(
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'swarm',
+            arguments: { action: 'kill', name: 'coder' },
+          },
+        },
+        { sessionId: 'coord-git' },
+      )) as { result: { content: Array<{ text: string }> } };
+      expect(killRes.result.content[0]?.text).toContain(
+        'isolated worktree removed',
+      );
+      const { stdout: wtAfterKill } = await execFileAsync(
+        'git',
+        ['worktree', 'list'],
+        { cwd: repoDir },
+      );
+      expect(wtAfterKill.trim().split('\n')).toHaveLength(1);
+
+      // Stop Swarm -> detaches MCP cleanly
+      const stopRes = await fetch(`${url}/session/coord-git/swarm/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(stopRes.status).toBe(200);
+      expect(
+        gitRuntime.clientMcpSenderRegistry.hasSession(
+          SWARM_MCP_SERVER_NAME,
+          'coord-git',
+        ),
+      ).toBe(false);
+
+      await new Promise((r) => setTimeout(r, 50));
+      sseAbort.abort();
+      await sseTask;
+      expect(sseEvents.every((e) => e.v === 1)).toBe(true);
+      expect(sseEvents.map((e) => e.reason)).toEqual(
+        expect.arrayContaining([
+          'activated',
+          'workers_added',
+          'direct_message_sent',
+          'worker_killed',
+          'stopped',
+        ]),
+      );
+    } finally {
+      await new Promise<void>((r) => liveServer.close(() => r()));
+    }
+  });
+});

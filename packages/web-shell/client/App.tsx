@@ -540,6 +540,8 @@ import {
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
 import * as teamTabs from './components/team/team-tab-persistence';
+import * as swarmTabs from './components/swarm/swarm-tab-persistence';
+import { useWebShellSwarmCommand } from './components/swarm/swarm-command-handler';
 import {
   buildUnifiedChangesTab,
   dedupeRestoredChangesTabs,
@@ -2270,6 +2272,7 @@ type PersistedArtifactPanelTab =
       'id' | 'kind' | 'title' | 'sessionId'
     >
   | teamTabs.TeamPanelTabData
+  | swarmTabs.SwarmPanelTabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'artifacts' }>,
       'id' | 'kind' | 'title' | 'sessionId'
@@ -2629,6 +2632,8 @@ function parsePersistedArtifactPanelTab(
       } as PersistedArtifactPanelTab;
     case 'team':
       return teamTabs.parsePersistedTeamTab(tab, common);
+    case 'swarm':
+      return swarmTabs.parsePersistedSwarmTab(tab, common);
     case 'artifacts':
       return {
         ...common,
@@ -2809,6 +2814,8 @@ function serializeArtifactPanelTabs(
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'team':
         return [teamTabs.serializePersistedTeamTab(tab)];
+      case 'swarm':
+        return [swarmTabs.serializePersistedSwarmTab(tab)];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'pr':
@@ -8311,6 +8318,7 @@ export function App({
         (tab) =>
           previousSessionId === nextSessionId &&
           ((tab.kind === 'team' && tab.sessionId === nextSessionId) ||
+            (tab.kind === 'swarm' && tab.sessionId === nextSessionId) ||
             (trajectoryAvailable &&
               tab.kind === 'trajectory' &&
               tab.loadPage ===
@@ -8762,6 +8770,8 @@ export function App({
                     : undefined;
                 case 'team':
                   return teamTabs.restoreTeamTab(tab, connection.sessionId);
+                case 'swarm':
+                  return swarmTabs.restoreSwarmTab(tab, connection.sessionId);
                 case 'artifacts':
                   // A stored tab outlives the host's opt-in, like the sibling
                   // restore arms: a host that hides the artifacts header entry
@@ -9172,6 +9182,13 @@ export function App({
       if (onRightPanelOpen && !hostDeclined) {
         return;
       }
+      const activateTab = (id: string) => {
+        setActiveArtifactPanelTabId(id);
+        setArtifactPanelWidth((width) =>
+          artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
+        );
+        setArtifactPanelOpen(true);
+      };
       if (request.kind === 'background_task') {
         if (!request.sourceSessionId) return;
         const turn = request.backgroundTurn;
@@ -9202,11 +9219,7 @@ export function App({
         setArtifactPanelTabs((tabs) =>
           tabs.some((item) => item.id === tab.id) ? tabs : [...tabs, tab],
         );
-        setActiveArtifactPanelTabId(tab.id);
-        setArtifactPanelWidth((width) =>
-          artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-        );
-        setArtifactPanelOpen(true);
+        activateTab(tab.id);
         if (tab.kind === 'pending') {
           const existing = artifactPanelTabsRef.current.find(
             (item) => item.id === tab.id,
@@ -9286,20 +9299,20 @@ export function App({
         );
         return;
       }
-      if (request.kind === 'team') {
-        const tab = teamTabs.createTeamPanelTab(
-          request,
-          connection.sessionId,
-          connection.workspaceCwd,
-        );
+      if (request.kind === 'team' || request.kind === 'swarm') {
+        const source = [connection.sessionId, connection.workspaceCwd] as const;
+        const tab =
+          request.kind === 'team'
+            ? teamTabs.createTeamPanelTab(request, ...source)
+            : swarmTabs.createSwarmPanelTab(request, ...source);
         if (!tab) return;
         rememberArtifactPanelTrigger();
-        setArtifactPanelTabs((t) => teamTabs.upsertTeamPanelTab(t, tab));
-        setActiveArtifactPanelTabId(tab.id);
-        setArtifactPanelWidth((w) =>
-          artifactPanelOpenRef.current ? w : getDefaultReviewPanelWidth(),
+        setArtifactPanelTabs((tabs) =>
+          tab.kind === 'team'
+            ? teamTabs.upsertTeamPanelTab(tabs, tab)
+            : swarmTabs.upsertSwarmPanelTab(tabs, tab),
         );
-        setArtifactPanelOpen(true);
+        activateTab(tab.id);
         return;
       }
       const previewUrl =
@@ -9333,11 +9346,7 @@ export function App({
             ? tabs.map((item) => (item.id === tab.id ? tab : item))
             : [...tabs, tab],
         );
-        setActiveArtifactPanelTabId(tab.id);
-        setArtifactPanelWidth((width) =>
-          artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-        );
-        setArtifactPanelOpen(true);
+        activateTab(tab.id);
         return;
       }
       // Cache the opened row so the tab keeps rendering through transient
@@ -9376,11 +9385,7 @@ export function App({
             )
           : [...tabs, tab],
       );
-      setActiveArtifactPanelTabId(tab.id);
-      setArtifactPanelWidth((width) =>
-        artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
-      );
-      setArtifactPanelOpen(true);
+      activateTab(tab.id);
     },
     [
       getDefaultReviewPanelWidth,
@@ -23032,6 +23037,16 @@ export function App({
     ],
   );
 
+  const swarmAvailable =
+    workspaceContextActive && !managedMode && Boolean(composerWorkspaceCwd);
+  const handleSwarmCommand = useWebShellSwarmCommand({
+    available: swarmAvailable,
+    t,
+    connectionRef,
+    ensureComposerSessionRef,
+    onOpenSwarm: handleTurnOutputOpen,
+    pushToast,
+  });
   const handleSubmit = useCallback(
     (
       submittedText: string,
@@ -23507,6 +23522,15 @@ export function App({
           ) {
             openWorkflows();
             return true;
+          }
+          if (cmd.toLowerCase() === 'swarm') {
+            return handleSwarmCommand(
+              text,
+              hasCommandAttachments,
+              commandBlocked,
+              commitComposerAccepted,
+              metadata?.retainDraftDuringSessionCreation,
+            );
           }
           if (cmd === 'goal') {
             return handleGoalSlashCommand(
@@ -24757,6 +24781,7 @@ export function App({
       sessionWorktree,
       gitHubPrsSupported,
       handleOpenPrs,
+      handleSwarmCommand,
       handleGoalSlashCommand,
       handleSubscriptionLogout,
       handleThemeChange,
@@ -26539,6 +26564,7 @@ export function App({
         getLocalCommands(t, {
           artifactsAvailable,
           sideTaskAvailable: sideTasksAvailable,
+          swarmAvailable,
           subscriptionAvailable,
           sendAvailable: sendCommandAvailable,
           sendDaemonAvailable,
@@ -26596,6 +26622,7 @@ export function App({
     sendCommandAvailable,
     sendDaemonAvailable,
     sideTasksAvailable,
+    swarmAvailable,
     t,
     useWorkspaceSkillSnapshot,
     workspaceContextActive,

@@ -150,6 +150,10 @@ import {
   TeamOpenActionRow,
   TeamOpenInlineButton,
 } from '../team/TeamOpenActions';
+import {
+  SwarmOpenActionRow,
+  SwarmOpenInlineButton,
+} from '../swarm/SwarmOpenActions';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
@@ -2086,6 +2090,11 @@ export const ToolLine = memo(function ToolLine({
             workspaceCwd={workspaceCwd}
             onTurnOutputOpen={onTurnOutputOpen}
           />
+          <SwarmOpenInlineButton
+            tool={tool}
+            workspaceCwd={workspaceCwd}
+            onTurnOutputOpen={onTurnOutputOpen}
+          />
           {interactive && (
             <span
               className={
@@ -2745,6 +2754,11 @@ export const ToolGroup = memo(function ToolGroup({
           />
         </button>
         <TeamOpenActionRow
+          tools={tools}
+          workspaceCwd={workspaceCwd}
+          onTurnOutputOpen={onTurnOutputOpen}
+        />
+        <SwarmOpenActionRow
           tools={tools}
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}

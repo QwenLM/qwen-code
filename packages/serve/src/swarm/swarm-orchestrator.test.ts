@@ -1,0 +1,435 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
+import { ClientMcpSenderRegistry } from '../acp-http/client-mcp-sender-registry.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import {
+  SWARM_MCP_SERVER_NAME,
+  SwarmOrchestrator,
+  SwarmStore,
+  parseBoardMentions,
+  type SwarmWorktreeOperations,
+} from './index.js';
+
+interface FakeEventStream {
+  push(event: BridgeEvent): void;
+  close(): void;
+  iterable: AsyncIterable<BridgeEvent>;
+}
+
+function createFakeEventStream(): FakeEventStream {
+  const queue: BridgeEvent[] = [];
+  let closed = false;
+  let notify: (() => void) | null = null;
+  const wake = () => {
+    notify?.();
+    notify = null;
+  };
+  return {
+    push(event: BridgeEvent) {
+      queue.push(event);
+      wake();
+    },
+    close() {
+      closed = true;
+      wake();
+    },
+    iterable: {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            while (queue.length === 0 && !closed) {
+              await new Promise<void>((resolve) => {
+                notify = resolve;
+              });
+            }
+            if (queue.length > 0) {
+              return { value: queue.shift()!, done: false };
+            }
+            return { value: undefined as unknown as BridgeEvent, done: true };
+          },
+        };
+      },
+    },
+  };
+}
+
+function createFakeRuntime(baseDir: string, workspaceCwd: string) {
+  let spawnCounter = 0;
+  const streams = new Map<string, FakeEventStream>();
+  const prompts: Array<{ sessionId: string; text: string }> = [];
+  const addedMcp: Array<{ sessionId: string; name: string }> = [];
+  const removedMcp: Array<{ sessionId: string; name: string }> = [];
+  const closedSessions: string[] = [];
+  const modelSwitches: Array<{ sessionId: string; modelId: string }> = [];
+  const registry = new ClientMcpSenderRegistry();
+
+  const ensureStream = (sessionId: string) => {
+    let s = streams.get(sessionId);
+    if (!s) {
+      s = createFakeEventStream();
+      streams.set(sessionId, s);
+    }
+    return s;
+  };
+
+  const runtime = {
+    workspaceId: 'ws-test',
+    workspaceCwd,
+    sessionRuntimeBaseDir: baseDir,
+    primary: true,
+    trusted: true,
+    clientMcpSenderRegistry: registry,
+    bridge: {
+      spawnOrAttach: vi.fn(
+        async (req: {
+          workspaceCwd: string;
+          initialCwd?: { path: string };
+        }) => {
+          expect(req.workspaceCwd).toBe(workspaceCwd);
+          const sessionId = `worker-session-${++spawnCounter}`;
+          ensureStream(sessionId);
+          return {
+            sessionId,
+            currentCwd: req.initialCwd
+              ? await fs.realpath(req.initialCwd.path)
+              : workspaceCwd,
+          };
+        },
+      ),
+      sendPrompt: vi.fn(
+        async (
+          sessionId: string,
+          req: { prompt: Array<{ text?: string }> },
+        ) => {
+          const text = req.prompt.map((b) => b.text ?? '').join('\n');
+          prompts.push({ sessionId, text });
+          return { stopReason: 'end_turn' };
+        },
+      ),
+      subscribeEvents: vi.fn(
+        (sessionId: string) => ensureStream(sessionId).iterable,
+      ),
+      addSessionRuntimeMcpServer: vi.fn(
+        async (sessionId: string, name: string) => {
+          addedMcp.push({ sessionId, name });
+          return { added: true, toolCount: 5 };
+        },
+      ),
+      removeSessionRuntimeMcpServer: vi.fn(
+        async (sessionId: string, name: string) => {
+          removedMcp.push({ sessionId, name });
+          return { removed: true };
+        },
+      ),
+      cancelSession: vi.fn(async () => {}),
+      closeSession: vi.fn(async (sessionId: string) => {
+        closedSessions.push(sessionId);
+        streams.get(sessionId)?.close();
+      }),
+      setSessionModel: vi.fn(
+        async (sessionId: string, req: { modelId: string }) => {
+          modelSwitches.push({ sessionId, modelId: req.modelId });
+          return { modelId: req.modelId };
+        },
+      ),
+      getSessionSummary: vi.fn(() => ({ modelId: 'qwen-test' })),
+    },
+  } as unknown as WorkspaceRuntime;
+
+  return {
+    runtime,
+    registry,
+    streams,
+    prompts,
+    addedMcp,
+    removedMcp,
+    closedSessions,
+    modelSwitches,
+    ensureStream,
+  };
+}
+
+describe('SwarmOrchestrator & SwarmMcpServer (daemon-first)', () => {
+  let tmpDir: string;
+  let workspaceCwd: string;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-daemon-swarm-'));
+    workspaceCwd = path.join(tmpDir, 'repo');
+    await fs.mkdir(workspaceCwd, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('parses @mentions and #refs while ignoring code blocks and emails', () => {
+    const parsed = parseBoardMentions(
+      'Hi @alice, please check #12 and #34. Ignore `@bob` and email user@charlie.com\n```\n@dave #99\n```\ncc @all',
+    );
+    expect(parsed.mentions).toEqual(['alice']);
+    expect(parsed.all).toBe(true);
+    expect(parsed.refs).toEqual([12, 34]);
+  });
+
+  it('rolls back an isolated worker if the bound bridge rejects spawn', async () => {
+    const { runtime } = createFakeRuntime(tmpDir, workspaceCwd);
+    const removeWorktree = vi.fn(async () => {});
+    const orchestrator = new SwarmOrchestrator(runtime, {
+      stallWatchdogMs: 0,
+      worktreeOps: {
+        async createWorktree({ worktreePath }) {
+          await fs.mkdir(worktreePath, { recursive: true });
+        },
+        removeWorktree,
+      },
+    });
+    await orchestrator.activateSwarm('coord', { swarmId: 'demo' });
+    vi.mocked(runtime.bridge.spawnOrAttach).mockRejectedValueOnce(
+      new Error('spawn rejected'),
+    );
+    await expect(
+      orchestrator.addWorkers('demo', 'coordinator', {
+        name: 'reviewer',
+        brief: 'Review',
+        workspace: 'branch',
+      }),
+    ).rejects.toThrow('spawn rejected');
+    expect(removeWorktree).toHaveBeenCalledWith(
+      expect.objectContaining({ branchName: 'swarm/demo/reviewer' }),
+    );
+    await orchestrator.stopSwarm('coord');
+  });
+
+  it('attaches first-party role-scoped MCP servers, enforces identity/guards, wakes peers, and cleans up on kill/stop', async () => {
+    const fake = createFakeRuntime(tmpDir, workspaceCwd);
+    const worktreeCreated: string[] = [];
+    const worktreeRemoved: string[] = [];
+    const worktreeOps: SwarmWorktreeOperations = {
+      async createWorktree({ worktreePath }) {
+        worktreeCreated.push(worktreePath);
+        await fs.mkdir(worktreePath, { recursive: true });
+      },
+      async removeWorktree({ worktreePath }) {
+        worktreeRemoved.push(worktreePath);
+        await fs.rm(worktreePath, { recursive: true, force: true });
+      },
+    };
+
+    const orchestrator = new SwarmOrchestrator(fake.runtime, {
+      stallWatchdogMs: 0,
+      worktreeOps,
+    });
+
+    // 1. Activate Swarm on coordinator session
+    const activated = await orchestrator.activateSwarm('coord-1', {
+      title: 'Refactor Auth',
+      goal: 'Coordinate parallel auth refactor',
+    });
+    expect(activated.state).toBe('live');
+    expect(activated.unchanged).toBe(false);
+    expect(
+      await orchestrator.getSnapshot('coord-1', { swarmId: 'other' }),
+    ).toMatchObject({ state: 'not_found' });
+    expect(fake.prompts[0]?.text).toBe('Coordinate parallel auth refactor');
+    expect(fake.runtime.bridge.sendPrompt).toHaveBeenCalledWith(
+      'coord-1',
+      expect.anything(),
+      undefined,
+      expect.objectContaining({
+        promptId: expect.stringMatching(/^swarm:activate:swarm-/),
+        modelPrompt: expect.stringContaining('Swarm Coordinator Activated'),
+      }),
+    );
+    expect(fake.addedMcp).toEqual([
+      { sessionId: 'coord-1', name: SWARM_MCP_SERVER_NAME },
+    ]);
+
+    // 2. Coordinator MCP exposes all 5 tools (including swarm_plan)
+    const mcpDispatch = fake.registry.lookup(SWARM_MCP_SERVER_NAME);
+    expect(mcpDispatch).toBeDefined();
+    const coordSender = (payload: unknown) =>
+      mcpDispatch!(payload, { sessionId: 'coord-1' });
+    const coordToolsResp = (await coordSender({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+    })) as { result: { tools: Array<{ name: string }> } };
+    expect(coordToolsResp.result.tools.map((t) => t.name)).toEqual([
+      'swarm',
+      'swarm_plan',
+      'post_message',
+      'read_board',
+      'swarm_wait',
+    ]);
+
+    // 3. Rejects Object.prototype keys and coordinator model switch via MCP
+    const protoResp = (await coordSender!({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'swarm',
+        arguments: { action: 'add', name: 'toString', brief: 'bad' },
+      },
+    })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(protoResp.result.isError).toBe(true);
+    expect(protoResp.result.content[0]?.text).toContain('prototype');
+
+    const coordModelResp = (await coordSender!({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'swarm',
+        arguments: { action: 'model', name: 'coordinator', model: 'm2' },
+      },
+    })) as { result: { isError?: boolean } };
+    expect(coordModelResp.result.isError).toBe(true);
+
+    // 4. Coordinator adds an isolated-worktree worker via MCP
+    const addResp = (await coordSender!({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'swarm',
+        arguments: {
+          action: 'add',
+          name: 'builder',
+          brief: 'Implement token rotation',
+          workspace: 'share',
+        },
+      },
+    })) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(addResp.result.isError).toBeUndefined();
+    expect(worktreeCreated).toHaveLength(1);
+    expect(path.dirname(worktreeCreated[0]!)).toBe(
+      path.join(workspaceCwd, '.qwen', 'worktrees'),
+    );
+    expect(fake.addedMcp).toContainEqual({
+      sessionId: 'worker-session-1',
+      name: SWARM_MCP_SERVER_NAME,
+    });
+
+    // 5. Worker MCP only exposes 4 tools (never swarm_plan) & binds identity to "builder"
+    const workerDispatch = fake.registry.lookup(SWARM_MCP_SERVER_NAME);
+    expect(workerDispatch).toBeDefined();
+    const workerSender = (payload: unknown) =>
+      workerDispatch!(payload, { sessionId: 'worker-session-1' });
+    const workerToolsResp = (await workerSender({
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/list',
+    })) as { result: { tools: Array<{ name: string }> } };
+    expect(workerToolsResp.result.tools.map((t) => t.name)).toEqual([
+      'swarm',
+      'post_message',
+      'read_board',
+      'swarm_wait',
+    ]);
+
+    // Worker attempting to call swarm_plan directly is rejected
+    const planReject = (await workerSender!({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'swarm_plan', arguments: { goal: 'hijack' } },
+    })) as { result: { isError?: boolean } };
+    expect(planReject.result.isError).toBe(true);
+
+    // 6. Coordinator finishes turn -> parks via non-blocking swarm_wait
+    fake.ensureStream('coord-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const waitResp = (await coordSender!({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'swarm_wait', arguments: { since: 1 } },
+    })) as { result: { content: Array<{ text: string }> } };
+    expect(waitResp.result.content[0]?.text).toContain('Deferred park armed');
+
+    // 7. Worker posts @coordinator -> wakes parked coordinator automatically
+    const promptsBeforeWake = fake.prompts.length;
+    const postResp = (await workerSender!({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: {
+        name: 'post_message',
+        arguments: { text: '@coordinator Done rotating tokens, see #1' },
+      },
+    })) as { result: { content: Array<{ text: string }> } };
+    expect(postResp.result.content[0]?.text).toContain('Posted #2');
+    expect(fake.prompts.length).toBe(promptsBeforeWake + 1);
+    expect(fake.prompts[fake.prompts.length - 1]?.sessionId).toBe('coord-1');
+    expect(fake.prompts[fake.prompts.length - 1]?.text).toContain('@builder');
+
+    // 8. Direct message goes only to worker session and NOT to board.jsonl
+    const dmRes = await orchestrator.sendDirectMessageForSession('coord-1', {
+      memberName: 'builder',
+      text: 'Private note for builder',
+    });
+    expect(dmRes.workerSessionId).toBe('worker-session-1');
+    const snapAfterDm = await orchestrator.getSnapshot('coord-1');
+    expect(snapAfterDm.unchanged).toBe(false);
+    if (!snapAfterDm.unchanged && snapAfterDm.state !== 'not_found') {
+      expect(snapAfterDm.posts).toHaveLength(2);
+    }
+
+    // 9. Worker turn completes -> switch model -> kill worker removes worktree
+    fake.ensureStream('worker-session-1').push({
+      type: 'turn_complete',
+    } as unknown as BridgeEvent);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const switchResp = (await coordSender!({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'swarm',
+        arguments: { action: 'model', name: 'builder', model: 'qwen-pro' },
+      },
+    })) as { result: { content: Array<{ text: string }> } };
+    expect(switchResp.result.content[0]?.text).toContain('qwen-pro');
+    expect(fake.modelSwitches).toEqual([
+      { sessionId: 'worker-session-1', modelId: 'qwen-pro' },
+    ]);
+
+    const killResp = (await coordSender!({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'swarm', arguments: { action: 'kill', name: 'builder' } },
+    })) as { result: { content: Array<{ text: string }> } };
+    expect(killResp.result.content[0]?.text).toContain(
+      'isolated worktree removed',
+    );
+    expect(worktreeRemoved).toHaveLength(1);
+    expect(fake.closedSessions).toContain('worker-session-1');
+
+    // 10. Stop detaches coordinator MCP and persists snapshot cleanly
+    const stopRes = await orchestrator.stopSwarm('coord-1');
+    expect(stopRes.stopped).toBe(true);
+    expect(fake.removedMcp).toContainEqual({
+      sessionId: 'coord-1',
+      name: SWARM_MCP_SERVER_NAME,
+    });
+
+    const persisted = await SwarmStore.readPersistedSnapshot(tmpDir, 'coord-1');
+    expect(persisted.state).toBe('persisted');
+  });
+});
