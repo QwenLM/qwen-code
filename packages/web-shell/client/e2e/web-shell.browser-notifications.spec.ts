@@ -136,7 +136,7 @@ function actionRequest(
 }
 
 for (const kind of ['approval', 'question'] as const) {
-  test(`notifies for a live ${kind} without approving it or consuming completion @smoke`, async ({
+  test(`notifies for a live ${kind} without approving it or consuming completion`, async ({
     page,
   }, testInfo) => {
     await captureNotifications(page);
@@ -296,7 +296,7 @@ async function openActionPanel(
 }
 
 for (const kind of ['approval', 'question'] as const) {
-  test(`exposes interactive browser notification help in the ${kind} header @smoke`, async ({
+  test(`exposes interactive browser notification help in the ${kind} header`, async ({
     page,
   }, testInfo) => {
     await captureNotifications(page);
@@ -609,7 +609,7 @@ for (const kind of ['approval', 'question'] as const) {
 }
 
 for (const kind of ['approval', 'question'] as const) {
-  test(`isolates hover-opened help while a ${kind} option retains focus @smoke`, async ({
+  test(`isolates hover-opened help while a ${kind} option retains focus`, async ({
     page,
   }, testInfo) => {
     await captureNotifications(page);
@@ -653,7 +653,7 @@ for (const kind of ['approval', 'question'] as const) {
   });
 }
 
-test('does not repeat a dismissed manual authorization when an action arrives @smoke', async ({
+test('does not repeat a dismissed manual authorization when an action arrives', async ({
   page,
 }, testInfo) => {
   await captureNotifications(page, {

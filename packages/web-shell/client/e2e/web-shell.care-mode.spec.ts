@@ -822,7 +822,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     await expect(submitButton).toBeVisible();
   });
 
-  test('enlarges approval confirmation/rejection buttons to >= 44px and scales ToolApproval typography in Care Mode @smoke', async ({
+  test('enlarges approval confirmation/rejection buttons to >= 44px and scales ToolApproval typography in Care Mode', async ({
     page,
   }, testInfo) => {
     const scenario = createCareModeScenario(true);
@@ -879,7 +879,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     }
   });
 
-  test('keeps size="sm" DialogShell capped and carries Care Mode tokens into dialog panels @smoke', async ({
+  test('keeps size="sm" DialogShell capped and carries Care Mode tokens into dialog panels', async ({
     page,
   }, testInfo) => {
     const scenario = createCareModeScenario(false);
@@ -973,7 +973,7 @@ test.describe('Web Shell Care Mode real browser rendering', () => {
     { theme: 'light' as const, language: 'zh-CN', dir: 'ltr' },
     { theme: 'dark' as const, language: 'ar', dir: 'rtl' },
   ]) {
-    test(`meets AAA text contrast, >=44px targets and RTL-safe switch geometry in ${arm.theme}/${arm.language} @smoke`, async ({
+    test(`meets AAA text contrast, >=44px targets and RTL-safe switch geometry in ${arm.theme}/${arm.language}`, async ({
       page,
     }, testInfo) => {
       const scenario = createCareModeScenario(false);

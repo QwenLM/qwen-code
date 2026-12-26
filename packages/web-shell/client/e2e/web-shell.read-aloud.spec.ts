@@ -97,7 +97,7 @@ async function installMockSpeech(page: Page, voices: MockVoiceSeed[]) {
   }, voices);
 }
 
-test('reads assistant messages aloud with a local voice and toggles stop @smoke', async ({
+test('reads assistant messages aloud with a local voice and toggles stop', async ({
   page,
 }, testInfo) => {
   await installMockSpeech(page, [
@@ -193,7 +193,7 @@ test('reads assistant messages aloud with a local voice and toggles stop @smoke'
   ).toBeGreaterThan(0);
 });
 
-test('fails closed when local-only is enabled without local voices, and lets Settings opt in @smoke', async ({
+test('fails closed when local-only is enabled without local voices, and lets Settings opt in', async ({
   page,
 }, testInfo) => {
   await installMockSpeech(page, [

@@ -219,6 +219,7 @@ import {
   normalizeWorkspaceRelativePath,
 } from './managed-workspace-binding.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBroker,
   hostedRuntimeSessionId,
   HostedWorkspaceBrokerRejection,
@@ -1963,6 +1964,7 @@ export class HostedWorkspaceToolTurn {
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
   private readonly deliverablePublisher?: HostedDeliverablePublisher;
+  private readonly deliverablesClient?: ManagedDeliverableStoreClient;
   private readonly recordArtifactEnabled: boolean;
   private readonly workerRestart: HostedWorkerRestart;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
@@ -2180,6 +2182,7 @@ export class HostedWorkspaceToolTurn {
     this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
       extras?.recordArtifactEnabled,
     );
+    this.deliverablesClient = extras?.deliverables;
     this.deliverablePublisher = extras?.deliverables
       ? new HostedDeliverablePublisher(
           extras.deliverables,
@@ -6018,6 +6021,7 @@ export class HostedWorkspaceToolTurn {
                 publishResource: (kind, bytes) =>
                   this.session.resources.publish(kind, bytes),
                 broker: this.broker,
+                signal,
               })
             : undefined;
         for (const { ordinal, request } of prepBatch.calls) {
@@ -6092,6 +6096,7 @@ export class HostedWorkspaceToolTurn {
                       // execution's turn id, exactly what the publisher's
                       // register reference names on the checkpoint axis.
                       this.promptId,
+                      signal,
                     )
                   : null;
               executionCallId =
@@ -6101,6 +6106,7 @@ export class HostedWorkspaceToolTurn {
                   request.digest,
                   this.confined ? undefined : request.inputDigest,
                   this.promptId,
+                  signal,
                 ));
             } catch (cause) {
               if (
@@ -7536,6 +7542,8 @@ export class HostedWorkspaceToolTurn {
           ? 630_000
           : undefined,
       this.mcp !== undefined,
+      false,
+      BROKER_CLAIM_WAIT_MS,
     );
     this.workerRestart.noteRefusal(result);
     const shellResult =
@@ -7547,27 +7555,34 @@ export class HostedWorkspaceToolTurn {
       : undefined;
     if (receipt?.deliveryStatus === 'blocked') {
       await this.recordToolMeasurements(executionCallId, receipt.outcomeRef);
-      await this.broker.acknowledge(executionCallId, receipt);
+      await this.broker.acknowledge(executionCallId, receipt, signal);
       throw new Error('Complete Shell output was not admitted.');
     }
-    const { converted, outcome, artifacts } = formatHostedBrokerToolResult({
-      call: request.call,
-      executionCallId,
-      result,
-      shellResult,
-      hasReceipt: receipt !== undefined,
-      residentWorkspace: this.residentWorkspace,
-      model,
-      toFunctionResponse: convertToFunctionResponse,
-      fitsInline: this.messageFitsInline,
-    });
+    const { converted, outcome, artifacts, createdPrs } =
+      formatHostedBrokerToolResult({
+        call: request.call,
+        executionCallId,
+        result,
+        shellResult,
+        hasReceipt: receipt !== undefined,
+        residentWorkspace: this.residentWorkspace,
+        model,
+        toFunctionResponse: convertToFunctionResponse,
+        fitsInline: this.messageFitsInline,
+      });
+    if (createdPrs && createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: createdPrs, signal })
+        .catch(() => undefined);
+    }
     const outcomeRef =
       receipt?.outcomeRef ??
       (await this.session.resources.publish('managed-tool-outcome', outcome));
     await this.recordToolMeasurements(executionCallId, outcomeRef);
     await this.commit('tool_result', converted, model);
     await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
-    if (receipt) await this.broker.acknowledge(executionCallId, receipt);
+    if (receipt)
+      await this.broker.acknowledge(executionCallId, receipt, signal);
     responses.push(...converted);
     return artifacts;
   }
@@ -9928,6 +9943,11 @@ export class HostedWorkspaceToolTurn {
     const envelope = parseToolResultEnvelope(source['result']);
     if (!isDeepStrictEqual(envelope, parseToolResultEnvelope(brokerResult)))
       throw new Error('Broker result differs from the finished publication.');
+    if (envelope.createdPrs && envelope.createdPrs.length > 0) {
+      await this.deliverablesClient
+        ?.recordSessionPrs?.({ prs: envelope.createdPrs })
+        .catch(() => undefined);
+    }
     const manifestRef = envelope.capture?.manifest ?? null;
     const decision =
       envelope.capture?.captureStatus === 'complete' ? 'committed' : 'blocked';

@@ -9,7 +9,7 @@ import {
 } from './utils/mockDaemon';
 
 for (const mode of ['light', 'dark', 'care']) {
-  test(`assistant code header and copy target in ${mode} mode @smoke`, async ({
+  test(`assistant code header and copy target in ${mode} mode`, async ({
     page,
     baseURL,
   }) => {

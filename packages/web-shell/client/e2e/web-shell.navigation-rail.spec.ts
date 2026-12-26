@@ -349,7 +349,7 @@ for (const theme of ['dark', 'light']) {
   });
 }
 
-test('narrow embedded container uses a contained drawer on a wide viewport @smoke', async ({
+test('narrow embedded container uses a contained drawer on a wide viewport', async ({
   page,
   baseURL,
 }, info) => {
@@ -423,7 +423,7 @@ test('narrow embedded container uses a contained drawer on a wide viewport @smok
   }
 });
 
-test('Home-only hosts retain secondary collapse and collapsed session switcher @smoke', async ({
+test('Home-only hosts retain secondary collapse and collapsed session switcher', async ({
   page,
   baseURL,
 }) => {
@@ -457,7 +457,7 @@ test('Home-only hosts retain secondary collapse and collapsed session switcher @
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(300);
 });
 
-test('default embedded hosts omit the navigation rail @smoke', async ({
+test('default embedded hosts omit the navigation rail', async ({
   page,
   baseURL,
 }) => {
@@ -473,7 +473,7 @@ test('default embedded hosts omit the navigation rail @smoke', async ({
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(300);
 });
 
-test('hosts with another item show the navigation rail @smoke', async ({
+test('hosts with another item show the navigation rail', async ({
   page,
   baseURL,
 }) => {
@@ -512,7 +512,7 @@ test('hosts with another item show the navigation rail @smoke', async ({
   await expect(page.locator(homeColumn)).toHaveCSS('width', '300px');
 });
 
-test('disabled sidebar hosts omit the sidebar and menu toggle @smoke', async ({
+test('disabled sidebar hosts omit the sidebar and menu toggle', async ({
   page,
   baseURL,
 }) => {
@@ -530,7 +530,7 @@ test('disabled sidebar hosts omit the sidebar and menu toggle @smoke', async ({
   );
 });
 
-test('split-only hosts omit the navigation rail across host widths @smoke', async ({
+test('split-only hosts omit the navigation rail across host widths', async ({
   page,
   baseURL,
 }) => {

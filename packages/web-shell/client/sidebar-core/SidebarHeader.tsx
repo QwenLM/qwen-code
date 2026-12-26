@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
+import { BrowserAppearanceContext } from '../themes/useBrowserAppearance';
 import { useBrand, useBrandName } from '../brandContext';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import styles from '../components/sidebar/WebShellSidebar.module.css';
@@ -137,6 +138,10 @@ export function SidebarHeader({
   actions,
 }: SidebarHeaderProps) {
   const brandName = useBrandName();
+  const browser = useContext(BrowserAppearanceContext);
+  // Hosts without browser appearance settings keep the compact icon-only header.
+  const hideOnMobile =
+    !browser || browser.appearance.showMobileBrandName === false;
   return (
     <div className={styles.topRow}>
       {leading}
@@ -146,7 +151,12 @@ export function SidebarHeader({
         <>
           <SidebarBrandMark theme={theme} />
           {showBrandName && (
-            <span className={styles.brandName}>{brandName}</span>
+            <span
+              className={styles.brandName}
+              data-hide-on-mobile={hideOnMobile || undefined}
+            >
+              {brandName}
+            </span>
           )}
         </>
       )}

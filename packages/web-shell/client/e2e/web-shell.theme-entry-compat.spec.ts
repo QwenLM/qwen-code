@@ -35,7 +35,7 @@ test('Home-only hosts retain an explicit theme footer without custom settings @s
   });
 });
 
-test('full standalone keeps More and its theme action @smoke', async ({
+test('full standalone keeps More and its theme action', async ({
   page,
   baseURL,
 }, info) => {
@@ -97,7 +97,7 @@ test('no-workspace standalone keeps its theme action without custom settings', a
   ).toBeVisible();
 });
 
-test('omitting sidebar customization preserves the theme command picker @smoke', async ({
+test('omitting sidebar customization preserves the theme command picker', async ({
   page,
   baseURL,
 }, info) => {

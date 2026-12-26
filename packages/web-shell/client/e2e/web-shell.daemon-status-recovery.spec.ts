@@ -285,7 +285,7 @@ test('a resolving runtime issue clears its row and the badge @smoke', async ({
   });
 });
 
-test('a recovered error drops the badge but a full-only error holds it @smoke', async ({
+test('a recovered error drops the badge but a full-only error holds it', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({

@@ -45,7 +45,7 @@ async function install(page: Page, baseURL: string) {
   return daemon;
 }
 for (const [path, label] of pages) {
-  test(`${path} click, reload, fresh tab, and return without allocation @smoke`, async ({
+  test(`${path} click, reload, fresh tab, and return without allocation`, async ({
     page,
     context,
     baseURL,
@@ -105,7 +105,7 @@ for (const [path, label] of pages) {
   });
 }
 
-test('embedded base restores a page, retains host parameters and keeps split hidden @smoke', async ({
+test('embedded base restores a page, retains host parameters and keeps split hidden', async ({
   page,
   baseURL,
 }) => {
@@ -167,7 +167,7 @@ test('session survives page navigation and browser history restores sessions @sm
   ).toHaveLength(0);
 });
 
-test('explicit page path wins over cockpit and slow capabilities do not erase it @smoke', async ({
+test('explicit page path wins over cockpit and slow capabilities do not erase it', async ({
   page,
   baseURL,
 }) => {
@@ -190,7 +190,7 @@ test('explicit page path wins over cockpit and slow capabilities do not erase it
   ).toHaveLength(0);
 });
 
-test('Home then new task leaves a directly opened page without creating a session @smoke', async ({
+test('Home then new task leaves a directly opened page without creating a session', async ({
   page,
   baseURL,
 }) => {
@@ -209,7 +209,7 @@ test('Home then new task leaves a directly opened page without creating a sessio
   ).toHaveLength(0);
 });
 
-test('browser Back restores the legacy cockpit after a page @smoke', async ({
+test('browser Back restores the legacy cockpit after a page', async ({
   page,
   baseURL,
 }) => {
@@ -241,7 +241,7 @@ test('browser Back restores the legacy cockpit after a page @smoke', async ({
   await expect(page.getByTestId('cockpit-empty')).toBeVisible();
 });
 
-test('failed sidebar session keeps its URL and retry targets that session @smoke', async ({
+test('failed sidebar session keeps its URL and retry targets that session', async ({
   page,
   baseURL,
 }) => {
