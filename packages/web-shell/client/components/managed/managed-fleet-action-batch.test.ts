@@ -226,6 +226,10 @@ it.each([
   { ...a, page: { ...page, data: [{ ...action, options: undefined }] } },
   {
     ...a,
+    page: { ...page, data: [{ ...action, inputPreview: {} }] },
+  },
+  {
+    ...a,
     page: { ...page, data: [{ ...action, functionCallId: undefined }] },
   },
   {
@@ -367,6 +371,20 @@ it.each([
   [
     {
       data: [{ ...action, inputPreview: { text: 42 } }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: {} }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: { text: 'x' } }],
       hasMore: false,
     },
     'Invalid Action',

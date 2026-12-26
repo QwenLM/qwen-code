@@ -2135,8 +2135,10 @@ function collectPendingPage(
             action.inputPreview !== undefined &&
             (typeof action.inputPreview !== 'object' ||
               action.inputPreview === null ||
-              (action.inputPreview.text !== undefined &&
-                typeof action.inputPreview.text !== 'string'))))
+              Array.isArray(action.inputPreview) ||
+              typeof action.inputPreview.text !== 'string' ||
+              typeof action.inputPreview.truncated !== 'boolean' ||
+              !Number.isFinite(action.inputPreview.byteLength))))
     ) {
       throw new Error('Invalid Action');
     }
