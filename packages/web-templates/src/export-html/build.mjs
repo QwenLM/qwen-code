@@ -996,7 +996,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Merging main 51fe6203 with the model-scope slice measures 2,159,326 injected
 // JS bytes on Node 26.12.1 (component CSS 2,058,368), -35,225 vs the 2,194,551
 // row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_159_326;
+// Merging main 707feeac835a9 (Harness transcript read-only support, reply
+// selection quote chips, explicit local workspace registration, sidebar
+// failing-checks label alignment and related tests) with PR #20282's on-demand
+// PR discussion sheet measures 2,159,406 injected JS bytes on Node 26.12.1
+// (component CSS 2,062,472). The sheet UI and locale copy stay
+// transcript-stubbed, the forbidden-input guard passes, and the third-party
+// input mix is unchanged. Re-track with the same 713 / 1,713 margins.
+// Merging main 3313ec75965f (which includes the PR discussion sheet above) with
+// the model-scope slice measures 2,162,284 injected JS bytes on Node 26.12.1
+// (component CSS 2,062,472), +2,878 vs the 2,159,406 row above. Re-track with
+// the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_162_284;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

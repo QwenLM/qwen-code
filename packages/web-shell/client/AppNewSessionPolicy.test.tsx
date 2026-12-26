@@ -231,6 +231,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
       modelServiceId: 'beta(openai)',
       reasoningEffort: 'medium',
     });
+    expect(createOptions.persistReasoningPreference).toBe(true);
     expect(createOptions).not.toHaveProperty('modelServiceId');
     expect(mockSessionActions.setModel).not.toHaveBeenCalled();
     expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
@@ -331,6 +332,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
       modelServiceId: 'beta(openai)',
       reasoningEffort: 'high',
     });
+    expect(createOptions).not.toHaveProperty('persistReasoningPreference');
     expect(createOptions).not.toHaveProperty('modelServiceId');
   });
 
@@ -543,7 +545,95 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
     });
     expect(
       mockSessionActions.createSession.mock.calls[0][0],
+    ).not.toHaveProperty('persistReasoningPreference');
+    expect(
+      mockSessionActions.createSession.mock.calls[0][0],
     ).not.toHaveProperty('modelServiceId');
+  });
+
+  it('does not persist an effort-only last-used policy applied to the default model', async () => {
+    configureWelcomeWithPolicy({
+      modelMode: 'default',
+      effortMode: 'last-used',
+      effortScope: 'workspace',
+    });
+    const storageKey = newSessionLastUsedStorageKey({
+      daemonBaseUrl: '',
+      workspaceCwd: '/tmp/project',
+    });
+    recordLastUsedSessionSelection(storageKey, {
+      modelId: 'beta(openai)',
+      modelRouteDigest: modelRouteKeys(mockConnection.models).get(
+        'beta(openai)',
+      ),
+      reasoningEffort: 'high',
+    });
+
+    renderApp();
+    await flush();
+
+    expect(testState.latestChatEditorProps?.currentModel).toBe('alpha(openai)');
+    expect(testState.latestChatEditorProps?.reasoning).toMatchObject({
+      enabled: true,
+      effort: 'high',
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('policy effort on default');
+      await vi.waitFor(() =>
+        expect(mockSessionActions.createSession).toHaveBeenCalledTimes(1),
+      );
+    });
+    await flush();
+
+    const createOptions = mockSessionActions.createSession.mock.calls[0][0];
+    expect(createOptions.startupConfig).toEqual({
+      modelServiceId: 'alpha(openai)',
+      reasoningEffort: 'high',
+    });
+    expect(createOptions).not.toHaveProperty('persistReasoningPreference');
+  });
+
+  it('persists explicit Welcome effort alongside a policy-resolved startup model', async () => {
+    configureWelcomeWithPolicy({
+      modelMode: 'last-used',
+      modelScope: 'workspace',
+      effortMode: 'default',
+    });
+    const storageKey = newSessionLastUsedStorageKey({
+      daemonBaseUrl: '',
+      workspaceCwd: '/tmp/project',
+    });
+    recordLastUsedSessionSelection(storageKey, {
+      modelId: 'beta(openai)',
+      modelRouteDigest: modelRouteKeys(mockConnection.models).get(
+        'beta(openai)',
+      ),
+    });
+
+    renderApp();
+    await flush();
+
+    expect(testState.latestChatEditorProps?.currentModel).toBe('beta(openai)');
+    act(() => {
+      testState.latestChatEditorProps?.onSelectReasoningEffort?.('high');
+    });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('last-used model with effort');
+      await vi.waitFor(() =>
+        expect(mockSessionActions.createSession).toHaveBeenCalledTimes(1),
+      );
+    });
+    await flush();
+
+    const createOptions = mockSessionActions.createSession.mock.calls[0][0];
+    expect(createOptions.startupConfig).toEqual({
+      modelServiceId: 'beta(openai)',
+      reasoningEffort: 'high',
+    });
+    expect(createOptions.persistReasoningPreference).toBe(true);
   });
 
   it('records last-used model and effort on active-session switches', async () => {

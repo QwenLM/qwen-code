@@ -24,6 +24,7 @@ import { WORKSPACE_REGISTRATION_MESSAGES_AR } from './components/managed/managed
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive.js';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript.js';
 import { DAEMON_STATUS_MESSAGES_AR } from './components/dialogs/daemon-status-messages.js';
+import { PR_DISCUSSION_MESSAGES_AR } from './components/pr/pr-discussion-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_AR } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_AR } from './typography/font-scale-messages.js';
 import { CHAT_NOISE_MODE_MESSAGES_AR } from './chat-noise-mode/chat-noise-mode-messages.js';
@@ -85,6 +86,7 @@ export const AR: Messages = {
   ...VOICE_MESSAGES_AR,
   ...WORKSPACE_REGISTRATION_MESSAGES_AR,
   ...DAEMON_STATUS_MESSAGES_AR,
+  ...PR_DISCUSSION_MESSAGES_AR,
   ...DAEMON_CLEANUP_MESSAGES_AR,
   ...SPREADSHEET_MESSAGES_AR,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_AR,

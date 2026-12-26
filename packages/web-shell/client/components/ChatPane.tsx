@@ -2472,7 +2472,7 @@ export function ChatPane({
       const model = connectionRef.current.currentModel;
       try {
         await actions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         return (

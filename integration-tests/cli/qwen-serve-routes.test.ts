@@ -539,6 +539,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_github_prs',
       'workspace_github_prs_refresh',
       'workspace_github_pr_files',
+      'workspace_github_pr_discussion_summary',
       'workspace_github_pr_resolve',
       'workspace_github_pr_decision',
       'workspace_github_pr_actions',
@@ -1209,9 +1210,10 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
   it.each([
     { saved: 'none', first: 'picker' },
     { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'persist' },
     { saved: undefined, first: 'command' },
   ] as const)(
-    'keeps reasoning effort scoped with default $saved and $first first',
+    'remembers the last reasoning effort per model with default $saved and $first first',
     async ({ saved, first }) => {
       const settingsPath = path.join(homeDir, '.qwen', 'settings.json');
       const original = readFileSync(settingsPath, 'utf-8');
@@ -1242,22 +1244,36 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
             currentValue: value,
           }),
         ]);
+      const readSavedModelPreference = () => {
+        const prefs = JSON.parse(readFileSync(settingsPath, 'utf-8')).model
+          ?.preferences as
+          | Record<
+              string,
+              { reasoning?: { enabled?: boolean; effort?: string } }
+            >
+          | undefined;
+        const entry = Object.entries(prefs ?? {}).find(([key]) =>
+          key.includes('qwen-startup-test'),
+        );
+        return entry?.[1]?.reasoning;
+      };
       const choose = async (
         session: Awaited<ReturnType<typeof create>>,
-        entry: 'picker' | 'command',
+        entry: 'picker' | 'persist' | 'command',
         value: 'high' | 'low',
       ) => {
-        const shouldPersist = saved === undefined && value === 'high';
-        if (entry === 'picker') {
+        if (entry === 'picker' || entry === 'persist') {
           const result = await client.setSessionConfigOption(
             session.sessionId,
             'reasoning_effort',
             value,
-            { clientId: session.clientId, persistIfUnset: true },
+            entry === 'picker'
+              ? { clientId: session.clientId, persistModelPreference: true }
+              : { clientId: session.clientId, persist: true },
           );
           expect(result).toMatchObject({
             configOptions: option(value),
-            persisted: shouldPersist,
+            persisted: true,
           });
         } else {
           const signal = AbortSignal.timeout(15_000);
@@ -1293,13 +1309,9 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
               update: expect.objectContaining({
                 sessionUpdate: 'config_option_update',
                 configOptions: option(value),
-                ...(shouldPersist
-                  ? {
-                      _meta: expect.objectContaining({
-                        'qwenCode/reasoningSelectionPersisted': true,
-                      }),
-                    }
-                  : {}),
+                _meta: expect.objectContaining({
+                  'qwenCode/reasoningSelectionPersisted': true,
+                }),
               }),
             }),
           );
@@ -1309,14 +1321,8 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
       try {
         const firstTask = await create();
         const secondTask = await create();
-        const beforeFirst = readFileSync(settingsPath, 'utf-8');
         await choose(firstTask, first, 'high');
-        const afterFirst = readFileSync(settingsPath, 'utf-8');
-        if (saved === undefined) {
-          expect(JSON.parse(afterFirst).model.reasoningEffort).toBe('high');
-        } else {
-          expect(afterFirst).toBe(beforeFirst);
-        }
+        expect(readSavedModelPreference()).toEqual({ effort: 'high' });
 
         await choose(
           secondTask,
@@ -1325,9 +1331,9 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
         );
         await expect(readOptions(firstTask)).resolves.toEqual(option('high'));
         await expect(readOptions(secondTask)).resolves.toEqual(option('low'));
-        expect(readFileSync(settingsPath, 'utf-8')).toBe(afterFirst);
+        expect(readSavedModelPreference()).toEqual({ effort: 'low' });
         await expect(readOptions(await create())).resolves.toEqual(
-          option(saved ?? 'high'),
+          option('low'),
         );
       } finally {
         writeFileSync(settingsPath, original);
