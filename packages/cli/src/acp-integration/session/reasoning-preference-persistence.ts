@@ -247,6 +247,9 @@ export function commitSessionReasoningPersistence(options: {
     persisted = saved.persisted;
     persistedScope = saved.scope;
     settingsKey = saved.settingsKey;
+    if (persisted) {
+      session.setSessionReasoningSelection(undefined);
+    }
   } else if (
     !persisted &&
     tierSelected &&

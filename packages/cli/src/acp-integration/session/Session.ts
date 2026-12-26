@@ -569,6 +569,7 @@ import {
   restoreFixedReasoningSelection,
   getDefaultReasoningConfig,
   isReasoningSelectionSupported,
+  isSystemReasoningPolicyEnabled,
   parseReasoningSelection,
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NONE,
@@ -13126,11 +13127,20 @@ export class Session implements SessionContext {
       (supported || appliesSessionDefault) && selection !== undefined
         ? selection
         : REASONING_EFFORT_DEFAULT;
+    const defaultReasoning = this.getDefaultReasoningConfig();
+    const effectiveDefaultReasoning =
+      defaultReasoning === false &&
+      isSystemReasoningPolicyEnabled(this.config, this.settings)
+        ? {}
+        : defaultReasoning;
     applyReasoningSelection(
       this.config,
       effectiveSelection,
-      this.getDefaultReasoningConfig(),
-      { toggleOnly: modelReasoning?.toggleOnly === true },
+      effectiveDefaultReasoning,
+      {
+        toggleOnly:
+          modelReasoning?.toggleOnly === true && appliesSessionDefault,
+      },
     );
   }
 

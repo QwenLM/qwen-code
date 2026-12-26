@@ -2617,6 +2617,7 @@ export function createDaemonSessionActions({
       ) {
         throw new Error('Model refresh requires a connected workspace.');
       }
+      const isConfigOwner = session ? captureConfigOwner(session) : undefined;
       const isCurrent = (current = getConnection()) =>
         sessionRef.current === session &&
         current.sessionId === before.sessionId &&
@@ -2625,6 +2626,7 @@ export function createDaemonSessionActions({
         current.workspaceCwd === before.workspaceCwd &&
         current.status === 'connected' &&
         (session ? session.client === client : getClient?.() === client) &&
+        (!isConfigOwner || isConfigOwner(current)) &&
         (!readOnly ||
           (priorModelMutation === modelMutationGeneration &&
             current.currentModel === before.currentModel));

@@ -7823,6 +7823,14 @@ class QwenAgent implements Agent {
             selected !== REASONING_EFFORT_NONE &&
             selected !== REASONING_EFFORT_DEFAULT;
           const reasoningSettings = session.getSettings?.();
+          const systemReasoningEnabled = isSystemReasoningPolicyEnabled(
+            config,
+            reasoningSettings,
+          );
+          const effectiveDefaultReasoning =
+            systemReasoningEnabled && defaultReasoning === false
+              ? {}
+              : defaultReasoning;
           if (
             selected !== REASONING_EFFORT_NONE &&
             isSystemReasoningPolicyDisabled(config, reasoningSettings)
@@ -7882,21 +7890,27 @@ class QwenAgent implements Agent {
             applyReasoningSelection(
               config,
               fixed && tierSelected ? REASONING_EFFORT_DEFAULT : selected,
-              defaultReasoning,
+              effectiveDefaultReasoning,
               { toggleOnly: modelReasoning?.toggleOnly === true },
             );
             if (!modelReasoning && selected !== REASONING_EFFORT_NONE) {
-              config.setReasoningEffort?.(
-                selected === REASONING_EFFORT_DEFAULT
-                  ? defaultReasoning
-                    ? defaultReasoning.effort
-                    : undefined
-                  : selected,
-              );
+              const keepExplicitEnabledDefault =
+                selected === REASONING_EFFORT_DEFAULT &&
+                systemReasoningEnabled &&
+                defaultReasoning === false;
+              if (!keepExplicitEnabledDefault) {
+                config.setReasoningEffort?.(
+                  selected === REASONING_EFFORT_DEFAULT
+                    ? effectiveDefaultReasoning
+                      ? effectiveDefaultReasoning.effort
+                      : undefined
+                    : selected,
+                );
+              }
             }
             const configOptions = this.buildConfigOptions(
               config,
-              defaultReasoning,
+              effectiveDefaultReasoning,
             );
             const confirmedOption = configOptions.find(
               (candidate) => candidate.id === 'reasoning_effort',
@@ -7916,8 +7930,36 @@ class QwenAgent implements Agent {
                   ? confirmedValue === REASONING_EFFORT_DEFAULT
                   : confirmedValue !== undefined
                 : confirmedValue === selected;
+            const hasDisablingRequestOverride = [
+              generation.extra_body,
+              generation.samplingParams,
+            ].some((layer) => {
+              if (!layer) return false;
+              if (
+                layer['enable_thinking'] === false ||
+                layer['reasoning_effort'] === 'none'
+              ) {
+                return true;
+              }
+              const nested = layer['reasoning'];
+              if (nested === false) return true;
+              if (nested && typeof nested === 'object') {
+                const nestedReasoning = nested as {
+                  enabled?: unknown;
+                  effort?: unknown;
+                };
+                return (
+                  nestedReasoning.enabled === false ||
+                  nestedReasoning.effort === 'none'
+                );
+              }
+              return false;
+            });
             if (
               !confirmed ||
+              (systemReasoningEnabled &&
+                (confirmedValue === REASONING_EFFORT_NONE ||
+                  hasDisablingRequestOverride)) ||
               (tierSelected &&
                 getGptReasoningOverrideState(generation, modelReasoning, config)
                   ?.blocksTierChange)
