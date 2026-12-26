@@ -896,19 +896,15 @@ export function resolveManagedLocalWorkerGatewayConfig(
       ? validateStrictOriginUrl(rawProxyOrigin, 'worker gateway proxy origin')
       : formatOrigin(proxyHost, proxyPort, 'worker gateway proxy origin');
 
-  const explicitEntryPath =
+  const entryPath =
     readTrimmed(input.entryPath) ??
-    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]);
+    readTrimmed(env[MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.entry]) ??
+    (input.command === undefined && input.args === undefined
+      ? resolveDefaultManagedWorkerGatewayEntry()
+      : undefined);
   const command =
     readTrimmed(input.command) ??
     getJsInterpreterCommand(import.meta.url).command;
-  const defaultEntryPath =
-    input.command === undefined &&
-    input.args === undefined &&
-    explicitEntryPath === undefined
-      ? resolveDefaultManagedWorkerGatewayEntry()
-      : undefined;
-  const entryPath = explicitEntryPath ?? defaultEntryPath;
   const args =
     input.args !== undefined
       ? [...input.args]
