@@ -267,10 +267,13 @@ describe.runIf(process.platform === 'linux')(
       expect(await isLazyWorktree(h.worktree)).toBe(true);
     });
 
-    it('materializes a lazy worktree reached through a directory symlink alias', async () => {
-      const h = await createLazyHarness();
+    it('materializes a nested lazy worktree reached through a directory symlink alias', async () => {
+      const h = await createNestedLazyHarness();
       scratch = h.scratch;
-      await fsp.symlink(h.worktreeRel, path.join(h.workspace, 'alias'));
+      await fsp.symlink(
+        path.relative(h.workspace, h.worktree),
+        path.join(h.workspace, 'alias'),
+      );
       const fs = h.factory.forRequest({
         originatorClientId: 'client',
         sessionId: 'session',
@@ -282,7 +285,7 @@ describe.runIf(process.platform === 'linux')(
       expect(await isLazyWorktree(h.worktree)).toBe(false);
       expect(
         await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
-      ).toBe('readme');
+      ).toBe('nested readme');
     });
 
     it('materializes a deferred file reached through a dangling symlink alias', async () => {
@@ -416,19 +419,22 @@ describe.runIf(process.platform === 'linux')(
       ).resolves.toBeUndefined();
     });
 
-    it('materializes a lazy worktree reached through a symlink alias for glob', async () => {
-      const h = await createLazyHarness();
+    it('materializes a nested lazy worktree reached through a symlink alias for glob', async () => {
+      const h = await createNestedLazyHarness();
       scratch = h.scratch;
-      await fsp.symlink(h.worktreeRel, path.join(h.workspace, 'alias'));
+      await fsp.symlink(
+        path.relative(h.workspace, h.worktree),
+        path.join(h.workspace, 'alias'),
+      );
       const fs = h.factory.forRequest({
         originatorClientId: 'client',
         sessionId: 'session',
         route: 'TEST',
       });
-      const hits = await fs.glob('alias/src/**/*.ts', {
+      const hits = await fs.glob('alias/src/**', {
         includeIgnored: true,
       });
-      expect(hits).toContain(path.join(h.worktree, 'src/thing.ts'));
+      expect(hits).toContain(path.join(h.worktree, 'src/data.txt'));
       expect(await isLazyWorktree(h.worktree)).toBe(false);
     });
 

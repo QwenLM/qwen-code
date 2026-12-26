@@ -6,7 +6,7 @@
 
 import { isUtf8 } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants, existsSync, promises as fsp } from 'node:fs';
+import { constants as fsConstants, promises as fsp } from 'node:fs';
 import * as path from 'node:path';
 import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import {
@@ -142,11 +142,7 @@ async function materializeLazyWorktreeInput(
   const absolute = path.resolve(primaryWorkspace, input);
   if (
     findLazyWorktreeRoot(absolute) === undefined &&
-    !workspaces.some(
-      (workspace) =>
-        findLazyWorktreeRoot(workspace) !== undefined ||
-        existsSync(path.join(workspace, '.qwen', 'worktrees')),
-    )
+    !workspaces.some((workspace) => isWithinRoot(absolute, workspace))
   ) {
     return false;
   }
