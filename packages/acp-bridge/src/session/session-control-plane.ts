@@ -439,6 +439,7 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from '../bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
+import { PromptDispatchWaiter } from './prompt-dispatch-waiter.js';
 import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
@@ -4829,6 +4830,7 @@ export function createSessionControlPlane(
   // simultaneous calls don't collide while still being awaitable from
   // `shutdown()`.
   const inFlightSpawns = new Map<string, Promise<BridgeSession>>();
+  const promptDispatchWaiter = new PromptDispatchWaiter();
   const registeredInFlightSpawns = new Set<string>();
   let unboundSessionSpawns = 0;
   const abandonedNewSessionSettlements = new Set<Promise<void>>();
@@ -5277,6 +5279,7 @@ export function createSessionControlPlane(
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
       opts.previewDesktopProject,
+      promptDispatchWaiter.bindChannel((s) => byId.get(s)?.channel === channel),
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5827,6 +5830,7 @@ export function createSessionControlPlane(
   ): Promise<BridgeSession> {
     const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
       worktreeInit ?? {};
+    const suppressStartup = worktreeInit?.suppressStartupEvents === true;
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5885,6 +5889,7 @@ export function createSessionControlPlane(
       ci.client.markSessionRegistrationInFlight(requestedSessionId);
     }
     let sessionRegistered = false;
+    let keepSuppressed = false;
     let sessionRemovedDuringInitialization = false;
     let emptyFailureTeardownStarted = false;
     let initializedSessionId: string | undefined;
@@ -6129,11 +6134,13 @@ export function createSessionControlPlane(
         baseCommit,
         Boolean(branch || worktree),
       );
+      const sessionEvents = createSessionEventBus(newSessionResp.sessionId);
+      if (suppressStartup) sessionEvents.setPublishSuppressed(true);
       const entry = createSessionEntry(
         ci,
         newSessionResp.sessionId,
         boundWorkspace,
-        undefined,
+        sessionEvents,
         {
           freshZeroTurn: true,
           effectiveCwd: harness.extractAppliedInitialCwd(
@@ -6274,6 +6281,7 @@ export function createSessionControlPlane(
           modelServiceId,
           initTimeoutMs,
           clientId,
+          suppressStartup,
         ).then(
           () => true,
           () => false,
@@ -6312,6 +6320,7 @@ export function createSessionControlPlane(
             false,
             clientId,
             planMode,
+            suppressStartup,
           );
           assertStartupPlanModeApplied(planMode, approvalMode, applied, entry);
         } catch (err) {
@@ -6339,6 +6348,7 @@ export function createSessionControlPlane(
       // fatal initialization has succeeded, otherwise a concurrent attach
       // can join a session that the failing initializer is about to close.
       if (effectiveScope === 'single' && !defaultEntry) defaultEntry = entry;
+      keepSuppressed = suppressStartup;
 
       return {
         sessionId: entry.sessionId,
@@ -6369,6 +6379,8 @@ export function createSessionControlPlane(
         ...(entry.baseCommit ? { baseCommit: entry.baseCommit } : {}),
       };
     } finally {
+      if (suppressStartup && !keepSuppressed && initializedSessionId)
+        byId.get(initializedSessionId)?.events.setPublishSuppressed(false);
       if (requestedSessionId !== undefined) {
         ci.client.clearSessionRegistrationInFlight(requestedSessionId);
         if (
@@ -6432,6 +6444,7 @@ export function createSessionControlPlane(
     modelId: string,
     timeoutMs: number,
     originatorClientId?: string,
+    suppressEvents = false,
   ): Promise<void> {
     const conn = entry.connection as unknown as {
       unstable_setSessionModel(p: {
@@ -6479,6 +6492,7 @@ export function createSessionControlPlane(
         );
         publishModelSwitched(entry, modelId, originatorClientId);
         if (
+          !suppressEvents &&
           persistDefault &&
           !isReservedStandaloneSessionSourceType(entry.sourceType)
         ) {
@@ -6510,9 +6524,9 @@ export function createSessionControlPlane(
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.modelRoundtripInFlight = false;
-        if (succeeded) {
+        if (succeeded && !suppressEvents) {
           void reconcileAfterRoundtrip(entry, 'model');
-        } else {
+        } else if (!succeeded) {
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=model action=skipped reason=roundtrip_failed`,
           );
@@ -6534,6 +6548,7 @@ export function createSessionControlPlane(
     persist: boolean,
     originatorClientId?: string,
     planMode?: boolean,
+    suppressEvents = false,
   ): Promise<{
     sessionId: string;
     mode: ApprovalMode;
@@ -6647,9 +6662,9 @@ export function createSessionControlPlane(
       } finally {
         statusCache.invalidate(entry.events, 'context');
         entry.approvalModeRoundtripInFlight = false;
-        if (succeeded) {
+        if (succeeded && !suppressEvents) {
           void reconcileAfterRoundtrip(entry, 'approvalMode');
-        } else {
+        } else if (!succeeded) {
           writeStderrLine(
             `[reconcile] session=${entry.sessionId} target=approvalMode action=skipped reason=roundtrip_failed`,
           );
@@ -10157,6 +10172,7 @@ export function createSessionControlPlane(
       assertRuntimeNotStopping();
     const entry = byId.get(sessionId);
     if (!entry) throw new SessionNotFoundError(sessionId);
+    entry.events.setPublishSuppressed(false);
     const forDeletion = closeOpts?.forDeletion === true;
     if (entry.closing && !(forDeletion && entry.deleteCloseUnconfirmed)) {
       throw new SessionNotFoundError(
@@ -12016,6 +12032,7 @@ export function createSessionControlPlane(
       }
       entry.pendingPromptCount += 1;
       entry.hasAdmittedPrompt = true;
+      entry.events.setPublishSuppressed(false);
       let promptSlotReleased = false;
       const releasePromptSlot = () => {
         if (promptSlotReleased) return;
@@ -12796,6 +12813,7 @@ export function createSessionControlPlane(
       );
       result
         .finally(() => {
+          promptDispatchWaiter.recordSettled(sessionId, pendingEntry.promptId);
           signal?.removeEventListener('abort', onCallerAbort);
           dispatchSignal?.removeEventListener('abort', onQueuedDispatchAbort);
           if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
@@ -13097,6 +13115,9 @@ export function createSessionControlPlane(
         !!e && !e.hasAdmittedPrompt && !e.goalTurnActive && !e.backgroundTurn
       );
     },
+
+    waitForPromptLlmDispatch: (s, p, t, sig) =>
+      promptDispatchWaiter.waitForDispatch(s, p, t, sig),
 
     getSessionCurrentCwd(sessionId) {
       const entry = byId.get(sessionId);
@@ -18711,6 +18732,7 @@ export function createSessionControlPlane(
       // attach target, missing any dying channel whose
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
+      promptDispatchWaiter.dispose();
       void isolated.close();
       harness.cancelIdleTimer();
       sessionReaper.stop();
@@ -18732,6 +18754,7 @@ export function createSessionControlPlane(
 
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
+      promptDispatchWaiter.dispose();
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
       const promptMessage = {
         daemon_shutdown: 'daemon shut down before the prompt completed',

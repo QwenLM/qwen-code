@@ -410,6 +410,8 @@ export interface BridgeSpawnRequest {
   /** Optional source-specific identifier. Valid only with `sourceType`. */
   sourceId?: string;
   approvalMode?: ApprovalMode;
+  /** Suppress initial startup event-bus publishes so `lastEventId` stays 0 pre-prompt. */
+  suppressStartupEvents?: boolean;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
   /** Per-session automatic memory policy ('default' or 'off'). */
@@ -2631,6 +2633,18 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** True when the live session was freshly spawned and has not yet admitted a prompt. */
   isFreshZeroTurnSession?(sessionId: string): boolean;
+
+  /**
+   * Wait for the ACP child's first outbound LLM request dispatch timestamp
+   * (epoch ms) for `(sessionId, promptId)`, resolving `undefined` on prompt
+   * settlement, abort, or timeout without waiting for the first LLM token.
+   */
+  waitForPromptLlmDispatch?(
+    sessionId: string,
+    promptId: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<number | undefined>;
 
   /**
    * Return the original event cursor for an admitted prompt. Retries must use

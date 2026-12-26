@@ -45,6 +45,19 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/standby/bootstrap-coordinator-client.ts',
+    {
+      reason:
+        'Loopback bootstrap coordinator port, token, fallback server token, and receipt relative path are process-scoped container deployment settings read only when callers omit an explicit daemon environment snapshot.',
+      accesses: {
+        'key:QWEN_BOOTSTRAP_COORDINATOR_PORT': 1,
+        'key:QWEN_BOOTSTRAP_COORDINATOR_TOKEN': 1,
+        'key:QWEN_BOOTSTRAP_RECEIPT_REL_PATH': 1,
+        'key:QWEN_SERVER_TOKEN': 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/memory-import.ts',
     {
       reason:

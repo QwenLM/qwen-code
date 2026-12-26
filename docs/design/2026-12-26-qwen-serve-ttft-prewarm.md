@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**Status**: Proposed (PR-1, PR-2 & PR-3 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
+**Status**: Proposed (PR-1 through PR-4 in progress; Tracking Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491))  
 **Date**: 2026-12-26
 
 ## Problem Statement
@@ -79,9 +79,9 @@ In containerized `qwen serve` deployments (2 vCPU / 4 GiB memory, loading multip
 
 - Add `POST /workspaces/:workspace/bootstrap-and-prompt` (ownership: **selected-runtime**):
   - Validate `:workspace` (`workspaceCwd`) and body (`sessionId`, `promptAttemptId`, `workingDir` within `workspaceCwd`, 64-hex `expectedConfigDigest`, `bootstrapWaitMs` `0..300`, `model`, `mode`, `deferMcpDiscovery`, `prompt: { text, attachments }`).
-  - Before workspace registry lookup, issue loopback-only `GET http://127.0.0.1:${BOOTSTRAP_COORDINATOR_PORT:-8090}/internal/bootstrap/await` (configurable via the loopback bootstrap coordinator port environment variable, default `8090`) with Bearer token, `redirect: 'error'`, and bounded timeout/size (scrubbing token env from ACP children).
-  - On `READY` proceed with `bootstrapHit: true`; on `SKIPPED`/`TIMEOUT`/error verify the workspace configuration receipt file (`O_NOFOLLOW`, regular file, `<= 512 KiB`, field `configurationDigest`) + active trusted workspace for `bootstrapHit: false`, else return `409 { code: "BOOTSTRAP_DIGEST_MISMATCH", actualConfigDigest }` (64-hex or `"0".repeat(64)`).
-  - Enforce atomic attempt conflicts (`409 ATTEMPT_IN_FLIGHT`, `409 SESSION_ALREADY_EXISTS`), mint `promptId` strictly distinct from `promptAttemptId`, suppress pre-prompt early events so pre-enqueue cursor is strictly `"0"` under `eventEpoch` (preserving `QWEN_SERVE_SSE_COALESCE_MS=0` sequential replay), include `clientId`, and surface integer epoch ms `t3_container_in_ms` and `t4_llm_request_sent_ms` (wired via ACP `extNotification` from `wrapFetchForRequestDispatch`, raced against early settle/error/bounded timeout — never waiting for LLM first token).
+  - Before workspace registry lookup, issue loopback-only `GET http://127.0.0.1:${QWEN_BOOTSTRAP_COORDINATOR_PORT:-8090}/internal/bootstrap/await` (configurable via `QWEN_BOOTSTRAP_COORDINATOR_PORT`, default `8090`) with Bearer token (`QWEN_BOOTSTRAP_COORDINATOR_TOKEN` ?? `QWEN_SERVER_TOKEN`, scrubbed from ACP children via `SCRUBBED_CHILD_ENV_KEYS`), `redirect: 'error'`, and bounded timeout/size (`<= 64 KiB`), always passing `:workspace` (`workspaceCwd`, never `workingDir`).
+  - On `READY` proceed with `bootstrapHit: true`; on `SKIPPED`/`TIMEOUT`/error verify the workspace configuration receipt file (`QWEN_BOOTSTRAP_RECEIPT_REL_PATH`, default `.qwen/configuration-receipt.json`, `O_NOFOLLOW` segment walk, regular file, `<= 512 KiB`, field `configurationDigest`) + active trusted workspace for `bootstrapHit: false`, else return `409 { code: "BOOTSTRAP_DIGEST_MISMATCH", actualConfigDigest }` (64-hex or `"0".repeat(64)`).
+  - Enforce atomic attempt conflicts (`409 ATTEMPT_IN_FLIGHT`, `409 SESSION_ALREADY_EXISTS`), mint `promptId` strictly distinct from `promptAttemptId`, suppress pre-prompt startup events (`suppressStartupEvents: true`) so pre-enqueue cursor is strictly `"0"` under `eventEpoch` (preserving `QWEN_SERVE_SSE_COALESCE_MS=0` sequential replay), include `clientId`, and surface integer epoch ms `t3_container_in_ms` and `t4_llm_request_sent_ms` (wired via `CHILD_NOTIFICATIONS.llmRequestDispatched` from chained `observeRequestDispatch` / `wrapFetchForRequestDispatch` without publishing to the SSE event bus, raced against early settle/error/bounded timeout — never waiting for LLM first token).
 - Extend `GET /session/:id/turns/:promptId` (ownership: **live-session-owner** + bounded fused-attempt receipt store) to check fused-attempt receipts before `withOwnerReadSession` (never returning `404` while in-flight; preserving trust/draining guards and existing `promptId` turn-status behavior).
 - Set `features.bootstrapAndPromptV1 = true` in `--standby-only`.
 
