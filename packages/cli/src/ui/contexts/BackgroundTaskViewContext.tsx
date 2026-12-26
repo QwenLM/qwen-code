@@ -30,6 +30,10 @@ import {
 
 const debugLogger = createDebugLogger('BG_TASK_VIEW');
 
+function getWorkflowApprovalHead(entry: DialogEntry | undefined) {
+  return entry?.kind === 'workflow' ? entry.pendingApprovals[0] : undefined;
+}
+
 // ─── Types ──────────────────────────────────────────────────
 
 export type BackgroundDialogMode =
@@ -210,36 +214,29 @@ export function BackgroundTaskViewProvider({
   // would approve the background command (#16432 R1-2). Entering detail
   // stays an explicit user navigation.
   const surfacedApprovalIdsRef = useRef<Set<string>>(new Set());
-  // Parked queue-head ids at the moment the user closed the dialog. Without
-  // this, the close itself re-runs the effect, which finds the next entry
-  // that still holds a parked approval and re-opens in the same frame — with
-  // two parked workflows Escape looks broken and re-arms the disarm. A
-  // genuinely new approval changes the snapshot and surfaces normally.
-  const parkedHeadIds = entries
-    .map((entry) =>
-      entry.kind === 'workflow' && entry.pendingApprovals[0]
-        ? entry.pendingApprovals[0].approvalId
-        : '',
-    )
-    .join('|');
-  const closedParkedHeadIdsRef = useRef<string | null>(null);
+  // Keep the last list's queue heads while reading details. Requests that
+  // arrive in the detail view can still surface when the dialog closes.
+  const listedApprovalIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (dialogMode !== 'closed') return;
-    if (closedParkedHeadIdsRef.current !== null) {
-      if (closedParkedHeadIdsRef.current === parkedHeadIds) return;
-      closedParkedHeadIdsRef.current = null;
+    if (dialogMode === 'list') {
+      listedApprovalIdsRef.current = new Set(
+        entries.flatMap((entry) => {
+          const approval = getWorkflowApprovalHead(entry);
+          return approval ? [approval.approvalId] : [];
+        }),
+      );
+      return;
     }
-    const index = entries.findIndex(
-      (entry) =>
-        entry.kind === 'workflow' &&
-        !!entry.pendingApprovals[0] &&
-        !surfacedApprovalIdsRef.current.has(
-          entry.pendingApprovals[0].approvalId,
-        ),
-    );
-    const entry = entries[index];
-    if (entry?.kind !== 'workflow') return;
-    const approval = entry.pendingApprovals[0];
+    if (dialogMode !== 'closed') return;
+    const index = entries.findIndex((entry) => {
+      const approval = getWorkflowApprovalHead(entry);
+      return (
+        approval &&
+        !surfacedApprovalIdsRef.current.has(approval.approvalId) &&
+        !listedApprovalIdsRef.current.has(approval.approvalId)
+      );
+    });
+    const approval = getWorkflowApprovalHead(entries[index]);
     if (!approval) return;
     surfacedApprovalIdsRef.current.add(approval.approvalId);
     setSelectedIndex(index);
@@ -249,7 +246,7 @@ export function BackgroundTaskViewProvider({
     setPillFocused(false);
     setAutoOpened(true);
     setDialogMode('list');
-  }, [entries, dialogMode, parkedHeadIds, setSelectedIndex]);
+  }, [entries, dialogMode, setSelectedIndex]);
 
   // Registry updates re-sort rows. Keep the chosen task selected by identity,
   // falling back to the stored index if that task has been removed.
@@ -297,10 +294,9 @@ export function BackgroundTaskViewProvider({
     // removes. Swallow it like the other composer-aimed keys; Ctrl+C reaches
     // here through `closeAnyOpenDialog` too (#16432 R3-1).
     if (autoOpened) return;
-    closedParkedHeadIdsRef.current = parkedHeadIds;
     setAutoOpened(false);
     setDialogMode('closed');
-  }, [autoOpened, parkedHeadIds]);
+  }, [autoOpened]);
 
   const acknowledgeAutoOpen = useCallback(() => {
     setAutoOpened(false);
