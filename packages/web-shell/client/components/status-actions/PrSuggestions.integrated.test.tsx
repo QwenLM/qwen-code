@@ -58,7 +58,7 @@ function Harness({
   language: WebShellLanguage;
   options: PrSuggestionOptions;
 }) {
-  const result = usePrSuggestions(session, language, options);
+  const result = usePrSuggestions(session, language, options, true);
   return (
     <div>
       <div data-testid="bar">{result?.bar}</div>

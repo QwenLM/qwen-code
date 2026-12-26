@@ -128,10 +128,12 @@ export function EventInboxPrActions({
   narrow,
   prOwner,
   onPrChange,
+  onHandled,
 }: InboxPrProps & {
   card: SessionCard;
   item: EventInboxItem;
   narrow: boolean;
+  onHandled?: (item: EventInboxItem, meta?: { headSha?: string }) => void;
 }) {
   const { t, language } = useI18n();
   const { connection, actions, promptStatus } = useSession();
@@ -533,6 +535,10 @@ export function EventInboxPrActions({
           t,
         )
     : undefined;
+  const sendPrompt = (text: string) =>
+    actions.sendPrompt(text, {
+      onAdmitted: () => onHandled?.(item, { headSha }),
+    });
   const send = async () => {
     if (!prompt || sending.current || !fresh()) return;
     const expectedKey = activeTargetRef.current;
@@ -555,7 +561,7 @@ export function EventInboxPrActions({
         }
         promptText = buildConflictPrompt(preflight, effectiveLanguage);
       }
-      await actions.sendPrompt(promptText);
+      await sendPrompt(promptText);
     } catch (e) {
       if (mountedRef.current && activeTargetRef.current === expectedKey) {
         setError(
@@ -601,7 +607,7 @@ export function EventInboxPrActions({
         modelServiceId: selectedModel || undefined,
         currentModelId: connection.currentModel,
         setSessionModel,
-        sendPrompt: (text) => actions.sendPrompt(text),
+        sendPrompt,
       });
       if (
         !result.ok &&

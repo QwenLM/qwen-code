@@ -191,6 +191,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
         makeConflictingSession(observedAt),
         language,
         options,
+        true,
       );
       return <I18nProvider language={language}>{result?.bar}</I18nProvider>;
     }
@@ -261,6 +262,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
         makeConflictingSession(observedAt),
         'en',
         options,
+        true,
       );
       return <I18nProvider language="en">{result?.bar}</I18nProvider>;
     }
@@ -415,6 +417,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
           clear: vi.fn(),
           preflightConflict,
         },
+        true,
       );
       return <I18nProvider language="en">{result?.bar}</I18nProvider>;
     }
@@ -473,6 +476,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
           clear: vi.fn(),
           preflightConflict,
         },
+        true,
       );
       return <I18nProvider language="en">{result?.bar}</I18nProvider>;
     }
@@ -561,13 +565,18 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
     );
 
     function Probe() {
-      const result = usePrSuggestions(session, 'en', {
-        watch: null,
-        fill,
-        submit: vi.fn(() => true),
-        clear: vi.fn(),
-        preflightConflict,
-      });
+      const result = usePrSuggestions(
+        session,
+        'en',
+        {
+          watch: null,
+          fill,
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+          preflightConflict,
+        },
+        true,
+      );
       return <I18nProvider language="en">{result?.bar}</I18nProvider>;
     }
 
@@ -647,6 +656,7 @@ describe('PrSuggestions conflict preflight & structured prompt wiring', () => {
           clear: vi.fn(),
           preflightConflict,
         },
+        true,
       );
       return <I18nProvider language="en">{result?.bar}</I18nProvider>;
     }

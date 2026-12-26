@@ -19,6 +19,7 @@ import {
 import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
+  DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellLanguage } from '../../i18n-language';
 import { formatPrReasonSummary, prMessages, prPrompt } from './pr-messages';
@@ -59,6 +60,7 @@ import {
   runPrActionPrecompress,
   type RunPrActionPrecompressInput,
 } from '../../utils/pr-action-precompress';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { usePrConflictOptimisticState } from './pr-conflict-bar-state';
 import {
   buildConflictPromptDetails,
@@ -78,6 +80,10 @@ export {
 } from './pr-conflict-preflight';
 import { buildConflictBarSummaryFromPreflight } from './pr-suggestion-runtime';
 import { PrPromptEditDialog } from './PrSuggestionBarDialogs';
+import {
+  syncSessionPrHandledInEventInbox,
+  type InboxPrSyncClient,
+} from '../event-inbox/event-inbox-pr-sync';
 import { statusLifetime } from './actions';
 import {
   buildPrBarDirectActions,
@@ -99,6 +105,7 @@ import type {
   PrSuggestionFillRecord,
   PrSuggestionFillTracker,
 } from './pr-suggestion-fill';
+import { getSessionIdentity } from '../overview/overview-model';
 import {
   PrSuggestionBar,
   type PrSuggestionBarAction,
@@ -123,6 +130,11 @@ export interface PrSuggestionOptions {
     pr: DaemonSessionPrInfo,
   ) => Promise<DaemonSessionPrInfo | void>;
   directActionsHost?: PrBarDirectActionsHostContext;
+  inboxSyncClient?: InboxPrSyncClient;
+  inboxSyncWorkspaces?: readonly Pick<
+    DaemonWorkspaceCapability,
+    'id' | 'cwd'
+  >[];
   actionTemplates?: unknown;
   onSaveTemplate?: (
     templateKey: string,
@@ -331,13 +343,17 @@ interface ComputePrSuggestionsParams {
   session: DaemonSessionSummary;
   options: PrSuggestionOptions;
   language: WebShellLanguage;
-  canStartWatch: boolean;
   hookOpenPrLink: PrLinkOpener | null;
   handled: ReadonlyMap<string, string>;
   barPendingOwners: ReadonlySet<string>;
   watchErrors: WatchErrorMap;
   onInspect?: (button: HTMLButtonElement) => void;
-  markHandled: (owner: string, key: string, kind: PrSuggestionKind) => void;
+  onSyncEventInbox: (
+    targetSession: DaemonSessionSummary,
+    prUrl?: string,
+    expectedHeadSha?: string,
+    localOnly?: boolean,
+  ) => void;
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
@@ -349,95 +365,25 @@ interface ComputePrSuggestionsParams {
   pendingDispatchQueued: boolean;
   queuePendingDispatch: (dispatch: PendingPrDispatch) => boolean;
   mountedRef: MutableRefObject<boolean>;
+  fillTracker?: PrSuggestionFillTracker;
 }
 
-function computePrSuggestions({
-  session,
-  options,
-  language,
-  canStartWatch,
-  hookOpenPrLink,
-  handled,
-  barPendingOwners,
-  watchErrors,
-  onInspect,
-  markHandled,
-  setBarPendingOwners,
-  setWatchErrors,
-  barPendingOwnersRef,
-  preflightByKey,
-  conflictOptimistic,
-  precompressRunsRef,
-  precompressBusyKeys,
-  setPrecompressBusyKey,
-  pendingDispatchQueued,
-  queuePendingDispatch,
-  mountedRef,
-}: ComputePrSuggestionsParams): PrSuggestionComputation {
-  const { watch, submit, clear } = options;
-  const text = prMessages[language];
-  const promptText = prMessages[options.promptLanguage ?? language];
-  const templates = extractPrActionTemplates(options.actionTemplates);
+function* prSuggestionCandidates(
+  session: DaemonSessionSummary,
+  watch: AutofixPrContextValue | null,
+  barPendingOwners: ReadonlySet<string>,
+) {
+  const canStartWatch = Boolean(
+    watch?.canStartInWorkspace(session.workspaceCwd),
+  );
+  if (
+    watch &&
+    canStartWatch &&
+    !isAutofixWatchStateReady(watch, session.workspaceCwd)
+  )
+    return;
   const now = Date.now();
   const prs = openableSessionPrs(session.prs ?? []).reverse();
-  const precompressTargetKey = options.precompress
-    ? `${options.precompress.sessionId}\u0000${options.precompress.workspaceCwd ?? ''}`
-    : undefined;
-  const precompressBusy =
-    precompressTargetKey !== undefined &&
-    precompressBusyKeys.has(precompressTargetKey);
-  const actionBusy = options.preparing || precompressBusy;
-  const startPrecompress = (
-    input: RunPrActionPrecompressInput,
-    onFinished: () => void,
-    onAborted?: () => void,
-  ): boolean => {
-    const targetKey = `${input.sessionId}\u0000${input.workspaceCwd ?? ''}`;
-    const runs = precompressRunsRef.current;
-    if (runs.has(targetKey) || input.signal?.aborted) return false;
-    const controller = new AbortController();
-    const externalSignal = input.signal;
-    const onExternalAbort = () => controller.abort(externalSignal?.reason);
-    externalSignal?.addEventListener('abort', onExternalAbort, {
-      once: true,
-    });
-    runs.set(targetKey, controller);
-    setPrecompressBusyKey(targetKey, true);
-    void runPrActionPrecompress({
-      ...input,
-      signal: controller.signal,
-    })
-      .catch(() => undefined)
-      .finally(() => {
-        externalSignal?.removeEventListener('abort', onExternalAbort);
-        if (runs.get(targetKey) === controller) {
-          runs.delete(targetKey);
-        }
-        if (mountedRef.current) {
-          setPrecompressBusyKey(targetKey, false);
-        }
-        if (!mountedRef.current) {
-          onAborted?.();
-          return;
-        }
-        if (controller.signal.aborted) {
-          onAborted?.();
-        } else {
-          try {
-            onFinished();
-          } catch {
-            onAborted?.();
-          }
-        }
-      });
-    return true;
-  };
-  let barResult: PrSuggestionBarResult | undefined;
-  let detailsResult: ReactNode | undefined;
-  let barDetailsResult: ReactNode | undefined;
-  let preflightTarget: PreflightTarget | undefined;
-  const suppressedPrNumbers = new Set<number>();
-
   for (const pr of prs) {
     if (
       pr.state !== 'open' ||
@@ -564,6 +510,128 @@ function computePrSuggestions({
         ? (entry.watch.fix?.attempt ?? entry.watch.fix?.startedAt ?? undefined)
         : undefined,
     ]);
+    yield {
+      pr,
+      target,
+      stale,
+      staleAt,
+      entry,
+      getWatchDecision,
+      owner,
+      prKey,
+      barInitiatedPending,
+      watchIntervention,
+      attention,
+      kinds,
+      fixKinds,
+      reasons,
+      key,
+    };
+  }
+}
+
+function computePrSuggestions({
+  session,
+  options,
+  language,
+  hookOpenPrLink,
+  handled,
+  barPendingOwners,
+  watchErrors,
+  onInspect,
+  onSyncEventInbox,
+  setBarPendingOwners,
+  setWatchErrors,
+  barPendingOwnersRef,
+  preflightByKey,
+  conflictOptimistic,
+  precompressRunsRef,
+  precompressBusyKeys,
+  setPrecompressBusyKey,
+  pendingDispatchQueued,
+  queuePendingDispatch,
+  mountedRef,
+  fillTracker,
+}: ComputePrSuggestionsParams): PrSuggestionComputation {
+  const { watch, submit, clear } = options;
+  const text = prMessages[language];
+  const promptText = prMessages[options.promptLanguage ?? language];
+  const templates = extractPrActionTemplates(options.actionTemplates);
+  const precompressTargetKey = options.precompress
+    ? `${options.precompress.sessionId}\u0000${options.precompress.workspaceCwd ?? ''}`
+    : undefined;
+  const precompressBusy =
+    precompressTargetKey !== undefined &&
+    precompressBusyKeys.has(precompressTargetKey);
+  const actionBusy = options.preparing || precompressBusy;
+  const startPrecompress = (
+    input: RunPrActionPrecompressInput,
+    onFinished: () => void,
+    onAborted?: () => void,
+  ): boolean => {
+    const targetKey = `${input.sessionId}\u0000${input.workspaceCwd ?? ''}`;
+    const runs = precompressRunsRef.current;
+    if (runs.has(targetKey) || input.signal?.aborted) return false;
+    const controller = new AbortController();
+    const externalSignal = input.signal;
+    const onExternalAbort = () => controller.abort(externalSignal?.reason);
+    externalSignal?.addEventListener('abort', onExternalAbort, {
+      once: true,
+    });
+    runs.set(targetKey, controller);
+    setPrecompressBusyKey(targetKey, true);
+    void runPrActionPrecompress({
+      ...input,
+      signal: controller.signal,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        externalSignal?.removeEventListener('abort', onExternalAbort);
+        if (runs.get(targetKey) === controller) {
+          runs.delete(targetKey);
+        }
+        if (mountedRef.current) {
+          setPrecompressBusyKey(targetKey, false);
+        }
+        if (!mountedRef.current) {
+          onAborted?.();
+          return;
+        }
+        if (controller.signal.aborted) {
+          onAborted?.();
+        } else {
+          try {
+            onFinished();
+          } catch {
+            onAborted?.();
+          }
+        }
+      });
+    return true;
+  };
+  let barResult: PrSuggestionBarResult | undefined;
+  let detailsResult: ReactNode | undefined;
+  let barDetailsResult: ReactNode | undefined;
+  let preflightTarget: PreflightTarget | undefined;
+  const suppressedPrNumbers = new Set<number>();
+
+  for (const {
+    pr,
+    target,
+    stale,
+    staleAt,
+    entry,
+    getWatchDecision,
+    owner,
+    prKey,
+    barInitiatedPending,
+    watchIntervention,
+    attention,
+    kinds,
+    fixKinds,
+    reasons,
+    key,
+  } of prSuggestionCandidates(session, watch, barPendingOwners)) {
     const last = handled.get(owner);
     if (key === last) continue;
     const activeKinds = kinds.filter(
@@ -579,10 +647,12 @@ function computePrSuggestions({
     const needDetails = !detailsResult;
     if (!needBar && !needDetails) continue;
 
+    const activity = pr.activity;
+    if (!activity?.headSha?.trim()) continue;
     const headRefName = pr.headRefName ?? entry?.watch.headRefName;
     const baseRefName = pr.baseRefName;
-    const headSha = pr.activity.headSha;
-    const observedAt = pr.activity.observedAt;
+    const headSha = activity.headSha;
+    const observedAt = activity.observedAt;
     const preflightScopeKey = JSON.stringify([
       session.workspaceCwd,
       session.sessionId,
@@ -669,6 +739,7 @@ function computePrSuggestions({
         label: text.labels[kind],
         shortLabel: text.shortLabels[kind],
         prompt: resolved.prompt,
+        prNumberOffset: resolved.prNumberOffset,
         ...(resolved.templateKey
           ? {
               templateKey: resolved.templateKey,
@@ -693,11 +764,26 @@ function computePrSuggestions({
     const barActions: PrSuggestionBarAction[] =
       activeKinds.map(resolveBarAction);
 
+    const fillRecord = ({
+      kind,
+      prompt,
+      prNumberOffset,
+    }: PrSuggestionBarAction): PrSuggestionFillRecord => ({
+      owner,
+      key,
+      kind,
+      prompt,
+      prNumberOffset,
+      sessionId: session.sessionId,
+      workspaceCwd: session.workspaceCwd,
+      prUrl: target.url,
+      prHeadSha: attention.headSha,
+    });
+
     if ((needDetails || needBar) && !resolvingConflict) {
-      const detailActions = barActions.map(({ kind, prompt }) => ({
-        kind,
-        label: `PR #${target.number}: ${text.labels[kind]}`,
-        prompt,
+      const detailActions = barActions.map((action) => ({
+        ...action,
+        label: `PR #${target.number}: ${action.label}`,
       }));
       const renderDetails = () => (
         <FollowupSuggestions
@@ -711,6 +797,7 @@ function computePrSuggestions({
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
             const prompt = edited ?? action.prompt;
+            fillTracker?.trackDetails(fillRecord(action), prompt);
             const conflictSubmit = isConflictSubmitKind(
               action.kind,
               attention.hasConflict,
@@ -723,8 +810,6 @@ function computePrSuggestions({
                   headSha: attention.headSha,
                   observedAt: latestObservedAt ?? observedAt,
                 });
-              } else {
-                markHandled(owner, key, action.kind);
               }
               clear();
             };
@@ -771,6 +856,8 @@ function computePrSuggestions({
             sessionWorkspaceCwd: session.workspaceCwd,
             text,
             host: options.directActionsHost,
+            onDirectActionSucceeded: (handledPr) =>
+              onSyncEventInbox(session, handledPr.url, attention.headSha),
           });
 
       const hasFixableAction = activeKinds.some(
@@ -836,6 +923,7 @@ function computePrSuggestions({
                     if (prKey && !outcome.alreadyInFlight) {
                       watch.markLocallyStarted?.(prKey);
                     }
+                    onSyncEventInbox(session, target.url, attention.headSha);
                     return undefined;
                   }
                   recordError(outcome.error ?? text.bar.watchFailed);
@@ -848,6 +936,7 @@ function computePrSuggestions({
                   surfaceFailure: true,
                 });
                 if (prKey) watch.markLocallyStarted?.(prKey);
+                onSyncEventInbox(session, target.url, attention.headSha);
                 return undefined;
               } catch (error: unknown) {
                 recordError(
@@ -900,18 +989,9 @@ function computePrSuggestions({
             directActions={directActions}
             onFill={(action) => {
               if (pendingDispatchQueued) return false;
-              const record: PrSuggestionFillRecord = {
-                owner,
-                key,
-                kind: action.kind,
-                prompt: action.prompt,
-                sessionId: session.sessionId,
-                workspaceCwd: session.workspaceCwd,
-                prUrl: target.url,
-              };
               const fill = () =>
                 options.fillRecord
-                  ? options.fillRecord(record)
+                  ? options.fillRecord(fillRecord(action))
                   : options.fill(action.prompt);
               if (
                 !readOnly &&
@@ -961,6 +1041,7 @@ function computePrSuggestions({
                 return next;
               });
               dismissPrSuggestion(owner, key);
+              onSyncEventInbox(session, target.url, attention.headSha, true);
             }}
             sessionId={session.sessionId}
             workspaceCwd={session.workspaceCwd}
@@ -988,6 +1069,7 @@ export function usePrSuggestions(
   session: DaemonSessionSummary | undefined,
   language: WebShellLanguage,
   options: PrSuggestionOptions | undefined,
+  visible: boolean,
   onInspect?: (button: HTMLButtonElement) => void,
   fillTracker?: PrSuggestionFillTracker,
 ) {
@@ -1091,6 +1173,54 @@ export function usePrSuggestions(
         if (busy) next.add(targetKey);
         else next.delete(targetKey);
         return next;
+      });
+    },
+    [],
+  );
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
+  const inboxSyncClient = options?.inboxSyncClient ?? workspaceRuntime?.client;
+  const inboxSyncWorkspaces =
+    options?.inboxSyncWorkspaces ?? workspaceRuntime?.capabilities?.workspaces;
+  const currentSession =
+    options && session && !session.isArchived && !session.prsUnreadable
+      ? session
+      : undefined;
+  const syncContext = {
+    session: currentSession,
+    watch: options?.watch ?? null,
+    barPendingOwners,
+    client: inboxSyncClient,
+    workspaces: inboxSyncWorkspaces,
+  };
+  const syncContextRef = useRef(syncContext);
+  syncContextRef.current = syncContext;
+  const sessionCacheRef = useRef(new Map<string, DaemonSessionSummary>());
+  useEffect(() => {
+    if (!currentSession) return;
+    const identity = getSessionIdentity(currentSession);
+    sessionCacheRef.current.delete(identity);
+    sessionCacheRef.current.set(identity, currentSession);
+    if (sessionCacheRef.current.size > 16) {
+      const oldest = sessionCacheRef.current.keys().next().value;
+      if (oldest !== undefined) sessionCacheRef.current.delete(oldest);
+    }
+  }, [currentSession]);
+
+  const syncEventInboxForPr = useCallback(
+    (
+      targetSession: DaemonSessionSummary,
+      prUrl?: string,
+      expectedHeadSha?: string,
+      localOnly?: boolean,
+    ) => {
+      const current = syncContextRef.current;
+      void syncSessionPrHandledInEventInbox({
+        session: targetSession,
+        prUrl,
+        expectedHeadSha,
+        localOnly,
+        client: current.client,
+        workspaces: current.workspaces,
       });
     },
     [],
@@ -1263,10 +1393,45 @@ export function usePrSuggestions(
 
   useEffect(() => {
     if (!fillTracker) return;
-    return fillTracker.subscribeHandled(({ owner, key, kind }) => {
+    return fillTracker.subscribeHandled((target) => {
+      const { owner, key, kind } = target;
       markHandled(owner, key, kind);
+      if (kind === 'analyze' || kind === 'comment') return;
+      // Match the submitted session, PR and head captured at fill time rather
+      // than volatile suggestion keys that change when the bar hides.
+      const current = syncContextRef.current;
+      const sessionId = target.sessionId ?? current.session?.sessionId;
+      const workspaceCwd = target.workspaceCwd ?? current.session?.workspaceCwd;
+      if (!sessionId || !workspaceCwd) return;
+      const identity = getSessionIdentity({ sessionId, workspaceCwd });
+      const targetSession =
+        current.session && getSessionIdentity(current.session) === identity
+          ? current.session
+          : sessionCacheRef.current.get(identity);
+      if (!targetSession) return;
+      // A legacy fill without a captured head must not sync against the live
+      // head; only ack/cancel with the head recorded at fill time.
+      if (!target.prHeadSha) return;
+      if (target.prUrl) {
+        syncEventInboxForPr(targetSession, target.prUrl, target.prHeadSha);
+        return;
+      }
+      for (const candidate of prSuggestionCandidates(
+        targetSession,
+        current.watch,
+        current.barPendingOwners,
+      )) {
+        if (candidate.owner === owner) {
+          syncEventInboxForPr(
+            targetSession,
+            candidate.target.url,
+            target.prHeadSha,
+          );
+          return;
+        }
+      }
     });
-  }, [fillTracker, markHandled]);
+  }, [fillTracker, markHandled, syncEventInboxForPr]);
 
   useSyncExternalStore(
     subscribePrAttentionAck,
@@ -1278,43 +1443,27 @@ export function usePrSuggestions(
     getPrSuggestionDismissVersion,
     getPrSuggestionDismissVersion,
   );
-  const eligible =
-    !!options &&
-    !!session &&
-    !session.isArchived &&
-    !session.hasActivePrompt &&
-    !session.prsUnreadable;
+  const eligible = visible && currentSession && !currentSession.hasActivePrompt;
   useEffect(() => {
     if (!eligible) return;
-    for (const pr of openableSessionPrs(session.prs ?? [])) {
-      if (pr.state === 'open') ensurePrAttentionBaseline(session.sessionId, pr);
+    for (const pr of openableSessionPrs(currentSession.prs ?? [])) {
+      if (pr.state === 'open')
+        ensurePrAttentionBaseline(currentSession.sessionId, pr);
     }
-  }, [eligible, session?.sessionId, session?.prs]);
+  }, [eligible, currentSession?.sessionId, currentSession?.prs]);
 
-  const canStartWatch = Boolean(
-    eligible &&
-      options?.watch &&
-      session &&
-      options.watch.canStartInWorkspace(session.workspaceCwd),
-  );
-  const watchReady = eligible
-    ? !options.watch ||
-      !canStartWatch ||
-      isAutofixWatchStateReady(options.watch, session.workspaceCwd)
-    : false;
   const computation =
-    watchReady && options && session
+    eligible && options
       ? computePrSuggestions({
-          session,
+          session: currentSession,
           options,
           language,
-          canStartWatch,
           hookOpenPrLink,
           handled,
           barPendingOwners,
           watchErrors,
           onInspect,
-          markHandled,
+          onSyncEventInbox: syncEventInboxForPr,
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,
@@ -1326,6 +1475,7 @@ export function usePrSuggestions(
           pendingDispatchQueued,
           queuePendingDispatch,
           mountedRef,
+          fillTracker,
         })
       : undefined;
 
