@@ -126,9 +126,16 @@ describe('daemon-managed worker-gateway wiring', () => {
         QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'https://gw.example.test',
         QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN: 'tiny',
       });
+      expect(
+        buildManagedLocalWorkerGatewayChildEnv({
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+        }),
+      ).toEqual({
+        QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+      });
     });
 
-    it('rejects invalid URLs, booleans, ports, port collisions, and missing spawn entry', () => {
+    it('rejects invalid URLs, booleans, ports, port collisions, and missing spawn entry files', () => {
       expect(() =>
         buildManagedLocalWorkerGatewayChildEnv({
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY_URL: 'ftp://gw.example.com',
@@ -137,8 +144,10 @@ describe('daemon-managed worker-gateway wiring', () => {
       expect(() =>
         buildManagedLocalWorkerGatewayChildEnv({
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
+          QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+            '/definitely/missing/worker-gateway-cli.js',
         }),
-      ).toThrow(/Spawn mode requires entryPath/);
+      ).toThrow(/entry file does not exist/);
 
       const invalidEnvs: NodeJS.ProcessEnv[] = [
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
@@ -198,7 +207,6 @@ describe('daemon-managed worker-gateway wiring', () => {
       const existingDb = path.join(dbRoot, 'existing.db');
       await writeFile(existingDb, '');
       const invalidEnvs: NodeJS.ProcessEnv[] = [
-        { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true' },
         { QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'maybe' },
         {
           QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
