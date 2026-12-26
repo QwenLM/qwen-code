@@ -884,6 +884,10 @@ ${v.url}`
   'sessionsOverview.bindPrListFailed':
     'PR 一覧を読み込めませんでした。代わりに PR の完全な URL を貼り付けてください。',
   'sessionsOverview.bindPrFailed': 'PR のバインドに失敗しました',
+  'sessionsOverview.bulkMoveHint': (v) =>
+    v?.count === 1
+      ? '選択した 1 件のセッションを別のワークスペースへ移動'
+      : `選択した ${v?.count ?? 0} 件のセッションを別のワークスペースへ移動`,
   'sessionsOverview.bindPrUnavailable':
     'このワークスペースは git リポジトリではないため、PR 番号を検索できません。代わりに完全な PR URL を貼り付けてください。',
   ...(import.meta.env.MODE === 'transcript'
@@ -3396,6 +3400,25 @@ ${v.url}`
   'sidebar.moveToWorkspaceHint':
     '会話は選択したワークスペースで続き、ツールもそこで実行されます。このワークスペースのグループからは外れます。',
   'sidebar.moveToWorkspaceFailed': 'セッションを移動できませんでした',
+  'sidebar.moveToWorkspaceWorktreeHint':
+    'ワークツリーセッションは、両方のワークスペースが同じ Git リポジトリを共有している場合、ブランチとローカルの変更を移動します。異なるリポジトリ間では会話のみが移動し、変更のあるソースワークツリーはそのまま保持されます。',
+  'sidebar.moveToWorkspaceSearchPlaceholder': 'ワークスペースを絞り込む…',
+  'sidebar.moveToWorkspaceNoMatches': '一致するワークスペースはありません',
+  'sidebar.moveToWorkspaceBulkTitle': (v) =>
+    v?.count === 1
+      ? '1 件のセッションをワークスペースへ移動…'
+      : `${v?.count ?? 0} 件のセッションをワークスペースへ移動…`,
+  'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+    v?.count === 1
+      ? '選択したセッションのうち 1 件は実行中または移動できないため、スキップされます。'
+      : `${v?.count ?? 0} 件の選択したセッションは実行中または移動できないため、スキップされます。`,
+  'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+    `${v?.moved ?? 0} 件のセッションを移動しました。${v?.failed ?? 0} 件は移動できませんでした。`,
+  'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+    `ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+    `ブランチとローカルの変更を新しいワークツリーへ移動しました。ソースワークツリーは ${v?.path ?? ''} に保持されています。`,
+  'sidebar.bulkMove': '移動',
   'sidebar.moveRunningDisabled': 'セッションを移動する前に完了を待ってください',
   'sidebar.groupFilter': 'セッショングループ',
   'sidebar.groupAll': 'すべて',

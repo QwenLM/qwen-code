@@ -4766,14 +4766,23 @@ export class DaemonClient {
 
   /**
    * Move an idle session into another registered workspace
-   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
-   * names the source workspace of a persisted session, as for `loadSession`.
+   * (`POST /session/:id/move`, capability `session_move_v1`; worktree-bound
+   * sessions also require `session_move_worktree_v1`). `workspaceCwd` names
+   * the source workspace of a persisted session, as for `loadSession`.
    * When descendants move with the session, `movedSessionIds` lists all moved
    * IDs, including the requested session. Older daemons move only that session.
    * Live sessions are closed before moving and can then be loaded in
-   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
-   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
-   * (`session_move_unsupported`).
+   * `targetCwd`. Worktree migrations may return `worktree`, `worktreeOutcome`
+   * (`migrated`, `detached_cleaned_source`, `detached_kept_source`, or
+   * `detached_missing_source`), and `preservedWorktreePath` when a dirty,
+   * locked, or protected source checkout was kept. Refuses a busy session
+   * (`session_busy`), archived/managed/channel/scheduled-task sessions, and
+   * worktree-bound sessions on daemons without `session_move_worktree_v1`,
+   * with an unreadable worktree binding, a missing registered branch, or a
+   * target worktree creation failure (`session_move_unsupported`, including
+   * reason `worktree`), plus worktree
+   * conflicts or occupied checkouts (`session_move_conflict` with reason
+   * `worktree_conflict` or `worktree_occupied`).
    */
   async moveSession(
     sessionId: string,
