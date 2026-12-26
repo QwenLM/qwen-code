@@ -23,10 +23,34 @@ export function runWithCodeModeFields<T>(callback: () => T): T {
 export type ProducerFields = Record<string, unknown> &
   Partial<Record<'callId' | 'name' | 'status' | 'output' | 'content', never>>;
 
-export function codeModeFields(build: () => ProducerFields): {
-  codeModeData?: { fields: ProducerFields };
+/**
+ * Structured results are requested by both regular Code Mode calls and ACP
+ * signature-only calls. Use getCurrentToolCallSource() only for the former
+ * (e.g. Code Mode formatting or its cancellation signal).
+ */
+export function wantsCodeModeFields(): boolean {
+  return sourceStorage.getStore() !== undefined;
+}
+
+export interface CodeModeFieldData {
+  fields: ProducerFields;
+  /** Display prefix that must survive clipping. Never exposed as a result field. */
+  displayPrefixLength?: number;
+}
+
+export function codeModeFields(
+  build: () => ProducerFields,
+  displayPrefixLength = 0,
+): {
+  codeModeData?: CodeModeFieldData;
 } {
-  return sourceStorage.getStore() ? { codeModeData: { fields: build() } } : {};
+  if (!wantsCodeModeFields()) return {};
+  return {
+    codeModeData: {
+      fields: build(),
+      ...(displayPrefixLength > 0 && { displayPrefixLength }),
+    },
+  };
 }
 
 export function runWithToolCallSource<T>(

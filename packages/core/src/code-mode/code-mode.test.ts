@@ -259,6 +259,10 @@ describe('CodeModeOnly exposure', () => {
           binding.codeModeResultSignature ??
           'Promise<CodeModeToolResult>;',
       );
+      if (binding.name === 'read_file') {
+        expect(signature).toContain('rawText?: string');
+        expect(signature).toContain('lastLineIncomplete?: boolean');
+      }
       expect(declared).not.toContain(binding.name);
     }
     expect(bindings.some((binding) => binding.deferred)).toBe(true);
@@ -480,15 +484,14 @@ describe('CodeModeOnly exposure', () => {
     const registry = registryWith(['exec', 'read_file'], {
       toolMode: 'repl',
     });
-    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'session-persistent',
+    const description = registry.getFunctionDeclarations()[0]?.description;
+    expect(description).toContain('session-persistent');
+    expect(description).toContain('var result = await load()');
+    expect(description).toContain('file.rawText === undefined');
+    expect(description).toContain(
+      'file.lastLineIncomplete && file.nextOffset === undefined',
     );
-    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'var result = await load()',
-    );
-    expect(registry.getFunctionDeclarations()[0]?.description).toContain(
-      'var rows = JSON.parse',
-    );
+    expect(description).not.toContain('file.truncated');
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
     ).not.toContain('var result = await load()');
@@ -499,6 +502,76 @@ describe('CodeModeOnly exposure', () => {
     expect(
       registry.getFunctionDeclarationsFiltered(['exec'])[0]?.description,
     ).toContain('fresh isolated');
+  });
+
+  it('omits the paging example when a different tool binds as tools.read_file', () => {
+    const other = Object.assign(new MockTool({ name: 'read-file' }), {
+      codeModeOutputSchema: { type: 'string' },
+    });
+    const bindings = planCodeModeBindings(
+      [other, new MockTool({ name: 'read_file' })],
+      () => false,
+    );
+    const description = buildExecDescription(bindings, true);
+    expect(description).toMatch(
+      /tools\.read_file\(args:.*structuredContent\?: string/,
+    );
+    expect(description).not.toContain('file.rawText');
+  });
+
+  function readFileExample() {
+    const description = buildExecDescription(plan('read_file'), true);
+    const cell = description.match(
+      /For example, in one cell use\s+(.*?)\s+In a later cell use /s,
+    )?.[1];
+    if (!cell) throw new Error('Missing REPL example');
+    return cell;
+  }
+
+  it('parses all pages in the REPL example even when the final page is marked truncated', async () => {
+    const pages = [
+      { rawText: '[', nextOffset: 1 },
+      { rawText: '1,', lastLineIncomplete: true, nextOffset: 2 },
+      { rawText: '2]', nextOffset: 3 },
+      { rawText: '' },
+    ];
+    const offsets: unknown[] = [];
+    const session = new CodeModeSession();
+    try {
+      const result = await runWith(
+        readFileExample(),
+        plan('read_file'),
+        async (name, args) => {
+          offsets.push(args['offset'] ?? 0);
+          const page = pages.shift();
+          if (!page) throw new Error('Unexpected extra read');
+          return {
+            ...success('id', name, 'Showing lines'),
+            truncated: true,
+            ...page,
+          };
+        },
+        { session },
+      );
+      expect(offsets).toEqual([0, 1, 2, 3]);
+      expect(result.output).toBe('2');
+      expect((await run('text(rows[1])', { session })).output).toBe('2');
+    } finally {
+      session.dispose();
+    }
+  });
+
+  it.each([
+    { rawText: undefined },
+    { rawText: '[]', lastLineIncomplete: true },
+  ])('stops the REPL example on an unreadable page %j', async (page) => {
+    await expect(
+      runWith(readFileExample(), plan('read_file'), async (name) => ({
+        ...success('id', name, '[]'),
+        ...page,
+        truncated: true,
+      })),
+    ).rejects.toThrow(/complete JSON/);
   });
 
   it('narrows nested tools for filtered subagent declarations', () => {

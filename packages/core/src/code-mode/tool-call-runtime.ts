@@ -8,7 +8,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { CODE_MODE_MAX_OUTPUT_CHARS } from './protocol.js';
 import { getToolOutputRecovery } from '../tools/tool-output-recovery.js';
 import type { FunctionResponsePart, Part } from '@google/genai';
-import type { ProducerFields } from '../utils/tool-call-source.js';
+import { safeHeadEnd } from '../utils/toolResultDisplayCompaction.js';
+import type { CodeModeFieldData } from '../utils/tool-call-source.js';
 import type { ToolResult } from '../tools/tools.js';
 import type { ToolCallResponseInfo } from '../core/turn.js';
 
@@ -17,6 +18,7 @@ export {
   getCurrentToolCallSource,
   runWithCodeModeFields,
   runWithToolCallSource,
+  wantsCodeModeFields,
 } from '../utils/tool-call-source.js';
 
 export class CodeModeTurnTerminated extends Error {}
@@ -49,7 +51,7 @@ export interface CodeModeDirectoryEntry {
 }
 
 export type CodeModeData =
-  | { fields: ProducerFields }
+  | CodeModeFieldData
   | { entries: CodeModeDirectoryEntry[]; truncated: boolean }
   | { paths: string[]; truncated: boolean }
   | { matches: CodeModeMatch[]; truncated: boolean }
@@ -129,17 +131,42 @@ export function getCodeModeResultProjection(
           : [],
     );
     const receipt = textParts.join('\n');
-    return (output) =>
-      textParts.length > 0 &&
-      (receipt.trim() === ''
-        ? output === receipt ||
-          (emptyOutput !== undefined &&
-            (output === emptyOutput || output.startsWith(emptyOutput + '\n')))
-        : output.startsWith(receipt)) &&
-      output.length + JSON.stringify(data.fields).length <=
-        CODE_MODE_MAX_OUTPUT_CHARS
-        ? { ...data.fields, output }
-        : { output, truncated: true };
+    return (output) => {
+      const intact =
+        receipt.trim() === ''
+          ? output === receipt ||
+            (emptyOutput !== undefined &&
+              (output === emptyOutput || output.startsWith(emptyOutput + '\n')))
+          : output.startsWith(receipt);
+      if (!textParts.length || !intact) return { output, truncated: true };
+
+      const available =
+        CODE_MODE_MAX_OUTPUT_CHARS - JSON.stringify(data.fields).length;
+      if (output.length <= available) return { ...data.fields, output };
+
+      // A text page duplicates its contents for display. Shorten only that
+      // copy, keeping both the raw lines and any appended host notices intact.
+      if (
+        typeof data.fields['rawText'] === 'string' &&
+        output.startsWith(receipt) &&
+        output.length > receipt.length
+      ) {
+        const notices = output.slice(receipt.length);
+        const marker = '... [truncated]';
+        const keep = safeHeadEnd(
+          receipt,
+          available - notices.length - marker.length,
+        );
+        if (keep >= (data.displayPrefixLength ?? 0)) {
+          return {
+            ...data.fields,
+            output: receipt.slice(0, keep) + marker + notices,
+            truncated: true,
+          };
+        }
+      }
+      return { output, truncated: true };
+    };
   }
 
   const receipt = result.llmContent;
