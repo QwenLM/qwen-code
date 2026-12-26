@@ -747,6 +747,29 @@ export class SkillManager {
   }
 
   /**
+   * Arms directory watchers using the already-populated skills cache without
+   * repeating the initial filesystem scan.
+   */
+  async armWatchersIfCached(): Promise<void> {
+    if (
+      this.watchStarted ||
+      !this.skillsCache ||
+      this.config.getBareMode() ||
+      this.config.isSafeMode() ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
+      return;
+    }
+    this.watchStarted = true;
+    const generation = ++this.watchGeneration;
+    await this.ensureUserSkillsDir();
+    if (!this.watchStarted || this.watchGeneration !== generation) {
+      return;
+    }
+    this.updateWatchersFromCache();
+  }
+
+  /**
    * Stops watching skill directories for changes.
    */
   stopWatching(): void {

@@ -1679,7 +1679,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('standbyOnlyLightweightBootstrap: lenientToolWarmup, deferred watchers, lazy SkillManager', async () => {
+  it('standbyOnlyLightweightBootstrap: lenientToolWarmup, watchers deferred past Turn 1, lazy SkillManager', async () => {
     const spy = vi.spyOn(SettingsWatcher.prototype, 'startWatching');
     spy.mockImplementation(() => {});
     const fns: Array<() => unknown> = [];
@@ -1687,7 +1687,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       addChangeListener: (f: () => unknown) => (fns.push(f), () => {}),
       stopWatching: vi.fn(),
     } as unknown as SettingsWatcher;
-    const onPostInit = vi.fn(() => w);
+    const onFirstTurn = vi.fn(() => w);
     let mgr: unknown = null;
     const ensure = vi.fn(
       async () => (mgr = { parseSkillContent: vi.fn(), refreshCache: vi.fn() }),
@@ -1700,16 +1700,28 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     setMockConfig(cfg as unknown as Config);
     const done = runAcpAgent(mockConfig, makeSessionSettings(), mockArgv, {
       standbyOnlyLightweightBootstrap: true,
-      onPostInitialize: onPostInit,
+      onFirstTurnSettled: onFirstTurn,
     });
     try {
       await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
       const conn = { closed: mockConnectionState.promise };
       const agent = capturedAgentFactory!(conn) as AgentLike & {
         applyHooksReloadToKnownConfigs: () => Promise<void>;
+        sessions: Map<
+          string,
+          {
+            prompt: ReturnType<typeof vi.fn>;
+            getConfig: () => Config;
+            collectActiveWorkHolds: () => unknown[];
+          }
+        >;
+        prompt: (p: {
+          sessionId: string;
+          prompt: unknown[];
+        }) => Promise<unknown>;
       };
       expect(spy).not.toHaveBeenCalled();
-      expect(onPostInit).not.toHaveBeenCalled();
+      expect(onFirstTurn).not.toHaveBeenCalled();
       const opts = { skipSkillManager: true, lenientToolWarmup: true };
       expect(mockConfig.initialize).toHaveBeenCalledWith(
         expect.objectContaining(opts),
@@ -1723,6 +1735,32 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       const tx = { jsonrpc: '2.0' as const, id: 1, result: {} };
       obs?.({ direction: 'received', bytes: 1, message: rx });
       obs?.({ direction: 'sent', bytes: 1, message: tx });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      // Watchers must remain off through ACP initialize until Turn 1 settles.
+      expect(onFirstTurn).not.toHaveBeenCalled();
+      expect(fns).toHaveLength(0);
+
+      const armWatchersIfCached = vi.fn().mockResolvedValue(undefined);
+      const enableFileWatching = vi.fn().mockResolvedValue(undefined);
+      const sessionCfg = {
+        ...mockConfig,
+        isShutdownRequested: () => false,
+        getSkillManager: () => ({ armWatchersIfCached }),
+        getHookSystem: () => ({ enableFileWatching }),
+        consumeDeferredBackgroundScans: () => false,
+      } as unknown as Config;
+      agent.sessions.set('turn-1-session', {
+        prompt: vi.fn().mockResolvedValue({ stopReason: 'end_turn' }),
+        getConfig: () => sessionCfg,
+        collectActiveWorkHolds: () => [],
+      });
+      await agent.prompt({
+        sessionId: 'turn-1-session',
+        prompt: [{ type: 'text', text: 'hi' }],
+      });
+      await vi.waitFor(() => expect(onFirstTurn).toHaveBeenCalledTimes(1));
+      expect(armWatchersIfCached).toHaveBeenCalledTimes(1);
+      expect(enableFileWatching).toHaveBeenCalledTimes(1);
       await fns[0]!();
       const ops = [
         ['setEnabled', { slug: 'm', enabled: false }],
@@ -1734,7 +1772,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         const call = agent.extMethod(`qwen/skills/${m}`, { skill });
         await expect(call).rejects.not.toThrow(/not initialized/i);
       }
-      expect(onPostInit).toHaveBeenCalledTimes(1);
       expect(reload.mock.calls).toEqual([[true]]);
       expect(ensure).toHaveBeenCalledTimes(3);
     } finally {

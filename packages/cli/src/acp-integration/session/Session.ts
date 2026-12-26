@@ -496,6 +496,10 @@ import {
   SettingScope,
   type LoadedSettings,
 } from '../../config/settings.js';
+import {
+  createWorkflowKeywordSettingReader,
+  type WorkflowKeywordSettingReader,
+} from './workflow-keyword-setting.js';
 import { insertAfterFunctionResponses } from '../../nonInteractive/nonInteractiveHelpers.js';
 import { isSameConversationPath } from '../../utils/conversation-directory-identity.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
@@ -1834,14 +1838,15 @@ function collectMcpServerMentionRefs(
  */
 export async function registerCreateSubSessionTool(
   config: Config,
-): Promise<void> {
+  options?: { deferSetTools?: boolean },
+): Promise<boolean | void> {
   const tools = [
     ...(config.getSubSessionSpawner() ? [CreateSubSessionTool] : []),
     ...(config.getSubSessionQuerier()
       ? [ListSubSessionsTool, WaitSubSessionsTool]
       : []),
   ];
-  if (!tools.length) return;
+  if (!tools.length) return false;
   const pm = config.getPermissionManager();
   const registry = config.getToolRegistry();
   let changed = false;
@@ -1856,10 +1861,11 @@ export async function registerCreateSubSessionTool(
       );
     else registry.registerTool(new Tool(config));
   }
-  if (!changed) return;
+  if (!changed) return false;
   const llmClient = config.getLlmClient();
-  await llmClient.setTools();
+  if (!options?.deferSetTools) await llmClient.setTools();
   await llmClient.refreshStartupContextReminder?.();
+  return true;
 }
 
 export interface AvailableCommandsSnapshot {
@@ -2403,6 +2409,7 @@ export class Session implements SessionContext {
    */
   private permissionQueue = new SessionPermissionQueue();
   private readonly retryStatusNotifier: RetryStatusNotifier;
+  private readonly workflowKeywordSettingReader: WorkflowKeywordSettingReader;
   readonly hibernation: SessionHibernationController;
 
   constructor(
@@ -2443,6 +2450,11 @@ export class Session implements SessionContext {
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     this.retryStatusNotifier = createSessionRetryNotifier(id, this.client);
+    this.workflowKeywordSettingReader = createWorkflowKeywordSettingReader(
+      settings,
+      config.storage?.getProjectRoot?.() ?? '',
+      config.isTrustedFolder?.() ?? false,
+    );
     // Config releases the restore projection after this Session is created.
     this.restoredHistoryGaps = config.getSessionRestoreRuntime?.()?.historyGaps;
     this.workflowHistory = [...workflowHistory];
@@ -7424,16 +7436,11 @@ export class Session implements SessionContext {
                 : undefined;
             if (workflowHumanInput && this.config.isWorkflowsEnabled?.()) {
               try {
-                const liveSettings = readSettingsSnapshot(
-                  this.config.storage.getProjectRoot(),
-                  {
-                    environment: process.env,
-                    workspaceTrusted: this.config.isTrustedFolder(),
-                  },
-                );
                 this.config.setWorkflowKeywordTriggerEnabled(
-                  liveSettings.merged.ui?.disableWorkflowKeywordTrigger !==
-                    true,
+                  this.workflowKeywordSettingReader.readEnabled(
+                    this.config.storage.getProjectRoot(),
+                    this.config.isTrustedFolder(),
+                  ),
                 );
               } catch (error) {
                 this.config.setWorkflowKeywordTriggerEnabled(false);
