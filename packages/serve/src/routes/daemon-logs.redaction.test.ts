@@ -1234,4 +1234,47 @@ describe('daemon log redaction escape boundaries', () => {
       );
     }
   });
+
+  it('preserves JSON diagnostic siblings for any field order and nested objects', () => {
+    const ordered = redactDaemonLogText(
+      JSON.stringify({
+        msg: 'authorization: OAuth fixture',
+        status: 429,
+        host: 'orders.example',
+      }),
+    );
+    const swapped = redactDaemonLogText(
+      JSON.stringify({
+        msg: 'authorization: OAuth fixture',
+        host: 'orders.example',
+        status: 429,
+      }),
+    );
+    for (const output of [ordered, swapped]) {
+      expect(output).not.toContain('fixture');
+      expect(output).toContain('"status":429');
+      expect(output).toContain('"host":"orders.example"');
+    }
+    const nested = redactDaemonLogText(
+      JSON.stringify({ token: 123, error: { code: 503 } }),
+    );
+    expect(nested).toContain('"token":[REDACTED]');
+    expect(nested).toContain('"error":{"code":503}');
+    const nestedSensitive = redactDaemonLogText(
+      JSON.stringify({ token: 123, error: { code: 503, secret: 456 } }),
+    );
+    expect(nestedSensitive).not.toContain('456');
+    expect(nestedSensitive).toContain('"code":503');
+    expect(nestedSensitive).toContain('"secret":[REDACTED]');
+  });
+
+  it('scans repeated quoted authorization mentions linearly', () => {
+    const output = expectLinearRedaction(
+      (count) => 'note="authorization: Negotiate aB" '.repeat(count),
+      4000,
+      16000,
+    );
+    expect(output).not.toContain('aB');
+    expect(output).toContain('note="authorization: [REDACTED]"');
+  });
 });

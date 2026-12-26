@@ -459,4 +459,51 @@ describe('daemon log route escaped redaction matrix', () => {
       ((await afterProbe.json()) as DaemonLogsResponse).returnedCount,
     ).toBe(1);
   });
+
+  it('keeps JSON diagnostic siblings searchable for both field orders and nested objects', async () => {
+    const dir = await makeTempDir();
+    const logger = await initDaemonLogger({
+      boundWorkspace: dir,
+      baseDir: dir,
+      runId: 'run-json-order',
+      stderr: () => {},
+    });
+    try {
+      logger.warn(
+        JSON.stringify({
+          msg: 'authorization: OAuth fixture',
+          status: 429,
+          host: 'orders.example',
+        }),
+      );
+      logger.warn(
+        JSON.stringify({
+          msg: 'authorization: OAuth fixture',
+          host: 'orders.example',
+          status: 429,
+        }),
+      );
+      logger.warn(JSON.stringify({ token: 123, error: { code: 503 } }));
+      logger.warn(JSON.stringify({ token: 123, code: 503 }));
+      await logger.flush();
+      const logPath = logger.getLogPath();
+      await logger.close();
+      const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+      const res = await fetch(`${url}/daemon/logs`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as DaemonLogsResponse;
+      const combined = body.entries.map((entry) => entry.raw).join('\n');
+      expect(combined).not.toContain('fixture');
+      for (const probe of ['"status":429', 'orders.example', '"code":503']) {
+        const probeRes = await fetch(
+          `${url}/daemon/logs?search=${encodeURIComponent(probe)}`,
+        );
+        expect(
+          ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+        ).toBe(2);
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1088,9 +1088,12 @@ Only active trusted public workspaces are visible. This sampled snapshot can mis
 
 Process-global read-only tail of the active daemon log file, independent of the
 selected workspace. Restricted to the primary listener and its daemon runtime
-token (or the explicitly trusted loopback deployment without a token); other
-listeners or missing/wrong credentials return `403
-logs_connection_unsupported`. Responses set `Cache-Control: no-store`.
+token (or the explicitly trusted loopback deployment without a token). When a
+runtime token is configured, a request with a missing or wrong bearer
+credential is rejected earlier by the global auth middleware with `401`; other
+listeners, or requests that reach the route without the primary runtime
+credential, return `403 logs_connection_unsupported`. Responses set
+`Cache-Control: no-store`.
 
 Query parameters: `tailLines` (integer 1–500, default 200), `level`
 (`INFO`/`WARN`/`ERROR`, case-insensitive), and `search` (literal,

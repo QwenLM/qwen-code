@@ -1653,6 +1653,45 @@ function skipStructuredValue(line: string, index: number): number {
     }
     return -1;
   }
+  if (ch === '{' || ch === '[') {
+    const stack: string[] = [];
+    let i = index;
+    while (i < line.length) {
+      const c = line[i]!;
+      if (c === '"' || c === "'") {
+        const quote = c;
+        i += 1;
+        let closed = false;
+        while (i < line.length) {
+          if (line[i] === '\\') {
+            i += 2;
+            continue;
+          }
+          if (line[i] === quote) {
+            i += 1;
+            closed = true;
+            break;
+          }
+          i += 1;
+        }
+        if (!closed) return -1;
+        continue;
+      }
+      if (c === '{' || c === '[') {
+        stack.push(c === '{' ? '}' : ']');
+        i += 1;
+        continue;
+      }
+      if (c === '}' || c === ']') {
+        if (stack.pop() !== c) return -1;
+        i += 1;
+        if (stack.length === 0) return i;
+        continue;
+      }
+      i += 1;
+    }
+    return -1;
+  }
   let i = index;
   while (
     i < line.length &&
@@ -1714,6 +1753,10 @@ function isSafeStructuredTail(
   if (cached !== undefined) return cached;
   let i = index;
   while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  if (line[i] === ',') {
+    i += 1;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
+  }
   let result: boolean;
   if (i >= line.length) {
     result = true;
@@ -1749,35 +1792,41 @@ function isSafeTailBoundary(
 
 function redactUnquotedTailAware(line: string, regex: RegExp): string {
   const memo = new Map<number, boolean>();
+  let out = '';
+  let cursor = 0;
   regex.lastIndex = 0;
-  const out = line.replace(
-    regex,
-    (match: string, prefix: string, value: string, offset: number) => {
-      const valueStart = offset + match.length - value.length;
-      let cut = value.length;
-      for (let j = 0; j < value.length; j += 1) {
-        const ch = value[j]!;
-        if (ch === '&') continue;
-        if (
-          ch === '"' ||
-          ch === "'" ||
-          ch === ',' ||
-          ch === ';' ||
-          ch === '}' ||
-          ch === ']' ||
-          ch === ')'
-        ) {
-          if (isSafeTailBoundary(line, valueStart + j, memo)) {
-            cut = j;
-            break;
-          }
+  while (cursor < line.length) {
+    regex.lastIndex = cursor;
+    const match = regex.exec(line);
+    if (!match) break;
+    const prefix = match[1]!;
+    const value = match[2]!;
+    const valueStart = match.index + match[0].length - value.length;
+    let cut = value.length;
+    for (let j = 0; j < value.length; j += 1) {
+      const ch = value[j]!;
+      if (ch === '&') continue;
+      if (
+        ch === '"' ||
+        ch === "'" ||
+        ch === ',' ||
+        ch === ';' ||
+        ch === '}' ||
+        ch === ']' ||
+        ch === ')'
+      ) {
+        if (isSafeTailBoundary(line, valueStart + j, memo)) {
+          cut = j;
+          break;
         }
       }
-      return `${prefix}[REDACTED]${value.slice(cut)}`;
-    },
-  );
+    }
+    out += line.slice(cursor, match.index) + prefix + '[REDACTED]';
+    cursor =
+      cut < value.length ? valueStart + cut : match.index + match[0].length;
+  }
   regex.lastIndex = 0;
-  return out;
+  return out + line.slice(cursor);
 }
 
 function collectPlainQuoteSpans(line: string): PlainQuoteSpan[] {
@@ -1851,17 +1900,17 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
   let cursor = 0;
   let spans: PlainQuoteSpan[] | null = null;
   let spanIndex = 0;
-  let safeClosers: number[] | null = null;
+  let safeClosers: { '"': number[]; "'": number[] } | null = null;
   const tailMemo = new Map<number, boolean>();
-  const getSafeClosers = (): number[] => {
+  const getSafeClosers = (): { '"': number[]; "'": number[] } => {
     if (safeClosers === null) {
-      safeClosers = [];
+      safeClosers = { '"': [], "'": [] };
       for (let i = 0; i < line.length; i += 1) {
         const ch = line[i];
         if (ch !== '"' && ch !== "'") continue;
         if (countPrecedingBackslashes(line, i) % 2 !== 0) continue;
         if (isSafeStructuredTail(line, i + 1, tailMemo)) {
-          safeClosers.push(i);
+          safeClosers[ch].push(i);
         }
       }
     }
@@ -1890,14 +1939,11 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
       }
     }
     if (enclosingSpan !== null) {
-      const openKind = line[enclosingSpan.open]!;
-      let chosen = -1;
-      for (const q of getSafeClosers()) {
-        if (q > match.index && line[q] === openKind) {
-          chosen = q;
-          break;
-        }
-      }
+      const openChar = line[enclosingSpan.open];
+      const chosen =
+        openChar === '"' || openChar === "'"
+          ? firstPositionAtOrAfter(getSafeClosers()[openChar], match.index + 1)
+          : -1;
       end = chosen >= 0 ? chosen : enclosingSpan.close;
     }
     if (end <= prefixEnd) end = prefixEnd;
