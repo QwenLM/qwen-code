@@ -31,10 +31,14 @@ const FakeEnvHttpProxyAgent = vi.hoisted(
     },
 );
 
+const undiciShape = vi.hoisted(() => ({ hasEnvHttpProxyAgent: true }));
+
 vi.mock('@qwen-code/serve/support/utils/load-undici.js', () => ({
   loadUndici: async () => ({
     fetch: mockFetch,
-    EnvHttpProxyAgent: FakeEnvHttpProxyAgent,
+    ...(undiciShape.hasEnvHttpProxyAgent
+      ? { EnvHttpProxyAgent: FakeEnvHttpProxyAgent }
+      : {}),
   }),
 }));
 
@@ -68,6 +72,7 @@ describe('standalone-update proxy environment support', () => {
     vi.stubEnv('no_proxy', undefined);
     mockFetch.mockReset();
     createdAgents.length = 0;
+    undiciShape.hasEnvHttpProxyAgent = true;
   });
 
   afterEach(() => {
@@ -106,6 +111,7 @@ describe('standalone-update proxy environment support', () => {
     // Reuses the cached dispatcher while proxy env vars remain unchanged.
     expect(createdAgents).toHaveLength(1);
     expect(createdAgents[0]?.options).toEqual({
+      httpProxy: 'http://127.0.0.1:7890',
       httpsProxy: 'http://127.0.0.1:7890',
       noProxy: 'localhost,127.0.0.1',
       headersTimeout: 0,
@@ -159,5 +165,87 @@ describe('standalone-update proxy environment support', () => {
     ).rejects.toThrow(/SOCKS proxy is not supported/i);
 
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('downloads directly when NO_PROXY excludes the target, even for a SOCKS proxy', async () => {
+    vi.stubEnv('HTTPS_PROXY', 'socks5://127.0.0.1:1080');
+    vi.stubEnv('NO_PROXY', '*');
+    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+
+    await expect(
+      performStandaloneUpdate(standaloneDir, '0.31.1'),
+    ).rejects.toThrow('HTTP 404');
+
+    expect(createdAgents).toHaveLength(0);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [, init] = mockFetch.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(init).not.toHaveProperty('dispatcher');
+  });
+
+  it('ignores an unused SOCKS HTTP_PROXY when a valid HTTPS_PROXY is set', async () => {
+    vi.stubEnv('HTTP_PROXY', 'socks5://127.0.0.1:1080');
+    vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:3128');
+    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+
+    await expect(
+      performStandaloneUpdate(standaloneDir, '0.31.1'),
+    ).rejects.toThrow('HTTP 404');
+
+    expect(createdAgents).toHaveLength(1);
+    // Both keys carry the resolved proxy so the agent never falls back to the
+    // rejected SOCKS value in the environment.
+    expect(createdAgents[0]?.options).toEqual({
+      httpProxy: 'http://127.0.0.1:3128',
+      httpsProxy: 'http://127.0.0.1:3128',
+      headersTimeout: 0,
+      bodyTimeout: 0,
+    });
+    expect(mockFetch.mock.calls[0]?.[1]).toMatchObject({
+      dispatcher: createdAgents[0],
+    });
+  });
+
+  it('closes the previous dispatcher when only NO_PROXY changes', async () => {
+    vi.stubEnv('HTTPS_PROXY', '127.0.0.1:7890');
+    vi.stubEnv('NO_PROXY', 'localhost');
+    mockFetch.mockResolvedValue(new Response('', { status: 503 }));
+
+    await expect(
+      performStandaloneUpdate(standaloneDir, '0.31.1'),
+    ).rejects.toThrow('HTTP 503');
+
+    const firstAgent = createdAgents[0];
+    vi.stubEnv('NO_PROXY', 'example.com');
+    await expect(
+      performStandaloneUpdate(standaloneDir, '0.31.1'),
+    ).rejects.toThrow('HTTP 503');
+
+    expect(createdAgents).toHaveLength(2);
+    expect(firstAgent?.close).toHaveBeenCalledTimes(1);
+    expect(createdAgents[1]?.options).toMatchObject({
+      httpsProxy: 'http://127.0.0.1:7890',
+      noProxy: 'example.com',
+    });
+  });
+
+  it('downloads directly when EnvHttpProxyAgent is unavailable', async () => {
+    vi.stubEnv('HTTPS_PROXY', '127.0.0.1:7890');
+    undiciShape.hasEnvHttpProxyAgent = false;
+    mockFetch.mockResolvedValue(new Response('', { status: 404 }));
+
+    await expect(
+      performStandaloneUpdate(standaloneDir, '0.31.1'),
+    ).rejects.toThrow('HTTP 404');
+
+    expect(createdAgents).toHaveLength(0);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [, init] = mockFetch.mock.calls[0] as [
+      string,
+      Record<string, unknown>,
+    ];
+    expect(init).not.toHaveProperty('dispatcher');
   });
 });

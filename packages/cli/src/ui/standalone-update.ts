@@ -18,10 +18,7 @@ import type { ReadEntry } from 'tar';
 import semver from 'semver';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import {
-  normalizeProxyUrl,
-  readProxyEnv,
-} from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
+import { resolveProxyUrlForTarget } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import {
   hasStandaloneArchiveLayout,
   standaloneRuntimePaths,
@@ -175,26 +172,19 @@ let cachedProxyDispatcher:
 
 function getProxyDispatcher(
   undici: Awaited<ReturnType<typeof loadUndici>>,
+  requestUrl: string,
 ): Dispatcher | undefined {
-  const httpProxy = normalizeProxyUrl(
-    readProxyEnv(process.env, 'http_proxy', 'HTTP_PROXY'),
-  );
-  const httpsProxy =
-    normalizeProxyUrl(
-      readProxyEnv(process.env, 'https_proxy', 'HTTPS_PROXY'),
-    ) ?? httpProxy;
-  if (!httpProxy && !httpsProxy) {
-    return undefined;
-  }
   if (typeof undici.EnvHttpProxyAgent !== 'function') {
     return undefined;
   }
+  // Resolve against the request target so a NO_PROXY-excluded host stays
+  // direct and a proxy this request will never consult is not validated.
+  const proxyUrl = resolveProxyUrlForTarget(new URL(requestUrl), process.env);
+  if (!proxyUrl) {
+    return undefined;
+  }
   const noProxy = process.env['no_proxy'] ?? process.env['NO_PROXY'];
-  const key = JSON.stringify([
-    httpProxy ?? '',
-    httpsProxy ?? '',
-    noProxy ?? '',
-  ]);
+  const key = JSON.stringify([proxyUrl, noProxy ?? '']);
   if (
     cachedProxyDispatcher?.key === key &&
     cachedProxyDispatcher.ctor === undici.EnvHttpProxyAgent
@@ -202,9 +192,11 @@ function getProxyDispatcher(
     return cachedProxyDispatcher.dispatcher;
   }
   const previous = cachedProxyDispatcher?.dispatcher;
+  // Set both keys: EnvHttpProxyAgent re-reads the raw environment for any key
+  // left unset, resurrecting a SOCKS or unparseable value just rejected here.
   const dispatcher = new undici.EnvHttpProxyAgent({
-    ...(httpProxy ? { httpProxy } : {}),
-    ...(httpsProxy ? { httpsProxy } : {}),
+    httpProxy: proxyUrl,
+    httpsProxy: proxyUrl,
     ...(noProxy !== undefined ? { noProxy } : {}),
     headersTimeout: 0,
     bodyTimeout: 0,
@@ -231,7 +223,7 @@ async function tryFetch(
     // Lazy-load undici so it stays out of the eager startup closure
     // (issue #7264).
     const undici = await loadUndici();
-    const dispatcher = getProxyDispatcher(undici);
+    const dispatcher = getProxyDispatcher(undici, url);
     const res = await undici.fetch(url, {
       signal: AbortSignal.timeout(timeoutMs),
       ...(dispatcher ? { dispatcher } : {}),
