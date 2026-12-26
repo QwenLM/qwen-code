@@ -751,6 +751,7 @@ function boundedString(value: unknown, maxLength: number): string | undefined {
 function projectSubagentToolUpdate(
   event: Extract<DaemonUiEvent, { type: 'tool.update' }>,
 ): DaemonUiEvent {
+  if (event.nameOnly) return event;
   const rawInput = isRecord(event.rawInput) ? event.rawInput : undefined;
   const rawOutput = isRecord(event.rawOutput) ? event.rawOutput : undefined;
   const name = event.toolName?.toLowerCase();
@@ -867,6 +868,9 @@ function projectMainTranscriptEvents(events: DaemonUiEvent[]): DaemonUiEvent[] {
   const projected: DaemonUiEvent[] = [];
   for (const event of events) {
     if ('parentToolCallId' in event && event.parentToolCallId) {
+      continue;
+    }
+    if (event.type === 'tool.update' && event.nameOnly && event.subagentId) {
       continue;
     }
     projected.push(
@@ -7625,6 +7629,7 @@ function hasActiveGenerationSignal(
       event.type === 'assistant.text.delta' ||
       event.type === 'thought.text.delta' ||
       (event.type === 'tool.update' &&
+        !event.nameOnly &&
         !event.toolCallId.startsWith('mcp-app-')),
   );
 }
