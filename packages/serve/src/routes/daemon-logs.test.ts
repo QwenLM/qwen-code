@@ -577,6 +577,7 @@ describe('registerDaemonLogsRoutes', () => {
       '2026-12-18T00:00:03.000Z [INFO] [DAEMON] runId=trim pid=1 FORGEDANCHORUNANCHORED\n' +
       `${bodyMarker}Line\n` +
       '-----END PRIVATE KEY-----\n' +
+      'AFTERENDCONTINUATIONMARKER\n' +
       '2026-12-18T00:00:04.000Z [INFO] [DAEMON] runId=trim pid=1 AFTERUNANCHOREDBLOCK\n';
     const fillerPrefix =
       '2026-12-18T00:00:05.000Z [INFO] [DAEMON] runId=trim pid=1 filler=';
@@ -598,9 +599,16 @@ describe('registerDaemonLogsRoutes', () => {
     expect(body.entries[0]?.raw).toContain('AFTERUNANCHOREDBLOCK');
     const combined = body.entries.map((e) => e.raw).join('\n');
     expect(combined).not.toContain('FORGEDANCHORUNANCHORED');
+    expect(combined).not.toContain('AFTERENDCONTINUATIONMARKER');
     expect(combined).not.toContain(bodyMarker);
     const probe = await fetch(`${url}/daemon/logs?search=${bodyMarker}`);
     expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
+    const continuationProbe = await fetch(
+      `${url}/daemon/logs?search=AFTERENDCONTINUATIONMARKER`,
+    );
+    expect(
+      ((await continuationProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(0);
   });
 
   it('returns no partial fragment when a truncated window has no newline', async () => {
