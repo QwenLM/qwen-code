@@ -395,6 +395,13 @@ function typePartHasBodyBrace(typePart: string): boolean {
       expectType = false;
       continue;
     }
+    if (c === '>' && typePart[i - 1] !== '=') {
+      // Closing a generic argument list completes the type; a brace after it
+      // starts a body, not another type.
+      expectType = false;
+      i++;
+      continue;
+    }
     if (/[|&<,>?:=]/.test(c)) {
       expectType = true;
       i++;
@@ -402,11 +409,31 @@ function typePartHasBodyBrace(typePart: string): boolean {
     }
     const word = /^[\p{L}\p{N}_$.'"-]+/u.exec(typePart.slice(i));
     if (word) {
-      i += word[0].length;
-      expectType =
-        /^(?:keyof|readonly|typeof|infer|new|asserts|extends|is)$/.test(
-          word[0],
-        );
+      const token = word[0];
+      if (
+        /^(?:keyof|readonly|typeof|infer|new|asserts|extends|is|unique)$/.test(
+          token,
+        )
+      ) {
+        expectType = true;
+        i += token.length;
+        continue;
+      }
+      if (token.startsWith('.')) {
+        // Member continuation after a completed type (`import('x').Foo`,
+        // `A . B`); a leading dot cannot start a type.
+        if (expectType) return true;
+        i += token.length;
+        if (token === '.') {
+          const next = /^\s*[\p{L}\p{N}_$]+/u.exec(typePart.slice(i));
+          if (!next) return true;
+          i += next[0].length;
+        }
+        continue;
+      }
+      if (!expectType) return true;
+      i += token.length;
+      expectType = false;
       continue;
     }
     i++;
@@ -549,13 +576,6 @@ function looksLikeFunctionBrace(
     braceIndex - lastFunctionPos <= 4096
   ) {
     fnBefore = masked.slice(lastFunctionPos, braceIndex);
-  }
-  if (
-    /(?:^|[^\p{L}\p{N}_$.#])function\b[^{};]*\)\s*(?::[^{};]*)?\s*$/u.test(
-      fnBefore,
-    )
-  ) {
-    return true;
   }
   if (
     /\bfunction\b/.test(fnBefore) &&
