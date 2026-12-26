@@ -1315,12 +1315,14 @@ function extractParentToolCallId(
 }
 
 /**
- * Reads the producer identity the daemon stamps as `_meta.agent`.
+ * Reads the agent identity the daemon stamps as `_meta.agent`.
  *
- * Rejects partial or malformed shapes rather than half-populating them: a
- * client that keys rendering or policy on `agentName` must never see an
- * identity whose `depth`/`kind` disagree with it. Absent means the frame came
- * from the session's root agent, which callers render unattributed.
+ * Validates each field independently (`agentName` non-empty, `kind` one of
+ * `'root' | 'subagent' | 'teammate'`, `depth >= 0`) and drops the whole object
+ * when any field is missing or invalid; it does not cross-check `agentName`
+ * against `depth` or `kind`. Ordinary root-agent frames omit `_meta.agent` and
+ * stay unattributed, though explicit `kind: 'root'` stamps are accepted when
+ * present.
  */
 function extractAgentIdentity(
   update: Record<string, unknown>,
