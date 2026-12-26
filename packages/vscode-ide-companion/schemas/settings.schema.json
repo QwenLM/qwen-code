@@ -6142,11 +6142,6 @@
           "type": "boolean",
           "default": false
         },
-        "swarm": {
-          "description": "Enable Swarm shared-message-board multi-session orchestration via /swarm (experimental). Independent of Agent Team and Agent Collaboration: neither implies the other. Can also be enabled via QWEN_CODE_ENABLE_SWARM=1.",
-          "type": "boolean",
-          "default": false
-        },
         "agentChainLimit": {
           "description": "Maximum number of agent-to-agent hops when Agents @-mention each other in a chat session (experimental). A message from you resets the count. 0 means unlimited; every hop is a separate paid Agent run, and \"Stop all agents\" is always available.",
           "type": "number",

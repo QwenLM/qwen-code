@@ -7368,9 +7368,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.experimental.agentCollaboration': '啟用 Agent 協作',
   'settings.description.experimental.agentCollaboration':
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
-  'settings.label.experimental.swarm': '啟用 Swarm 編排',
-  'settings.description.experimental.swarm':
-    '透過 /swarm 啟用 Swarm 共享訊息板多工作階段編排（實驗性）。與 Agent Team 和 Agent 協作相互獨立：兩個開關互不隱含。也可透過 QWEN_CODE_ENABLE_SWARM=1 環境變數啟用。',
   'settings.label.experimental.streamingToolDispatch': '串流工具提前排程',
   'settings.description.experimental.streamingToolDispatch':
     '在事件匯流排核心上，當 OpenAI Responses 標記單一工具呼叫完成（response.output_item.done）時，立即提前啟動符合條件的本地唯讀工具（read_file、grep_search、glob、list_directory），無需等待完整模型串流結束。存在工具生命週期 Hook、Mod 工具 Hook、託管遠端執行或有限 headless 工具預算時自動回退標準批次路徑。可透過 QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 或 =0 覆蓋；專案級 `.env` 或 `settings.env` 無法設定該變數。',
