@@ -177,10 +177,12 @@ function createHtmlState() {
   return { details: [], stack: [] };
 }
 
-function isHtmlHidden(state, line) {
+function isHtmlHidden(state) {
+  for (const entry of state.stack) {
+    if (entry.hideProse) return true;
+  }
   for (const frame of state.details) {
     if (frame.open || frame.inSummary) continue;
-    if (!frame.summarySeen && line === frame.openLine) continue;
     return true;
   }
   return false;
@@ -237,6 +239,17 @@ const TABLE_STRUCTURAL_START_TAGS = new Set([
   'thead',
   'tr',
 ]);
+const SELECT_ALLOWED_START_TAGS = new Set([
+  'option',
+  'optgroup',
+  'hr',
+  'select',
+  'input',
+  'keygen',
+  'textarea',
+  'script',
+  'template',
+]);
 const TABLE_CONTEXT_KEEP = new Set([
   'caption',
   'colgroup',
@@ -269,12 +282,16 @@ const BLOCK_END_TAGS = new Set([
   'main',
   'menu',
   'nav',
+  'object',
   'ol',
   'p',
   'pre',
   'section',
+  'select',
   'summary',
   'ul',
+  'applet',
+  'marquee',
 ]);
 const P_CLOSING_START_TAGS = new Set([
   'address',
@@ -560,7 +577,7 @@ function scanHtml(
   html,
   startLine,
   state,
-  { onText = () => {}, onBoundary = () => {}, inline = false } = {},
+  { onText = () => {}, onBoundary = () => {} } = {},
 ) {
   const lineStarts = [0];
   for (let i = 0; i < html.length; i += 1) {
@@ -630,7 +647,15 @@ function scanHtml(
         textStart = html.length;
         break;
       }
-      closeHtmlTagInState(state, name);
+      const inSelect = state.stack.some((entry) => entry.name === 'select');
+      if (
+        !inSelect ||
+        name === 'select' ||
+        name === 'option' ||
+        name === 'optgroup'
+      ) {
+        closeHtmlTagInState(state, name);
+      }
       i = close + 1;
       textStart = i;
       if (BLOCK_BOUNDARY_ELEMENTS.has(name)) boundary(lineAt(lt));
@@ -657,26 +682,18 @@ function scanHtml(
       textStart = tagEnd;
       continue;
     }
+    const inSelect = state.stack.some((entry) => entry.name === 'select');
+    if (inSelect && !SELECT_ALLOWED_START_TAGS.has(name)) {
+      i = tagEnd;
+      textStart = tagEnd;
+      continue;
+    }
     applyImpliedStartCloses(state, name);
     if (name === 'details') {
-      // A single-line `<details>...</details>` is a true inline fold (its body
-      // stays hidden); text on the opening line of a multi-line fold is the
-      // only label GitHub gives before the synthesized summary, so keep it
-      // visible rather than dropping a blocker it carries — only when the open
-      // tag starts its line (an inline `<details>` mid-line is a true fold).
-      const lineEnd = html.indexOf('\n', tagEnd);
-      const restOfLine = html.slice(
-        tagEnd,
-        lineEnd === -1 ? html.length : lineEnd,
-      );
-      const closesSameLine = /<\/details\s*>/i.test(restOfLine);
-      const lineStartIdx = html.lastIndexOf('\n', lt - 1) + 1;
-      const atLineStart = !inline && /^\s*$/.test(html.slice(lineStartIdx, lt));
       const frame = {
         open: attrs.has('open'),
         summarySeen: false,
         inSummary: false,
-        openLine: closesSameLine || !atLineStart ? -1 : tagLine,
         entry: null,
       };
       const entry = { name: 'details', detailsFrame: frame };
@@ -702,7 +719,7 @@ function scanHtml(
         state.stack.push({ name: 'summary', summaryFrame: null });
       }
     } else if (!VOID_ELEMENTS.has(name) && !RAW_TEXT_ELEMENTS.has(name)) {
-      state.stack.push({ name });
+      state.stack.push({ name, hideProse: name === 'code' || name === 'pre' });
     }
     i = tagEnd;
     textStart = tagEnd;
@@ -1061,7 +1078,6 @@ function projectInlineChildren(
           if (!hidden) out += seg;
           mark(l, hidden, seg);
         },
-        inline: true,
       });
       line += countNewlines(c.content);
       continue;
@@ -1197,6 +1213,7 @@ export function renderedBlocks(
   const tables = [];
   const blocks = [];
   const state = createHtmlState();
+  let currentLine = 0;
   let inHeading = false;
   let inTable = false;
   let tableHeader = false;
@@ -1204,6 +1221,7 @@ export function renderedBlocks(
   let table = null;
 
   for (const t of tokens) {
+    if (t.map) currentLine = t.map[0];
     applyContainerToken(state, t);
     if (t.type === 'html_block') {
       const startLine = t.map ? t.map[0] : 0;
@@ -1244,7 +1262,7 @@ export function renderedBlocks(
       const projected = projectInlineChildren(
         t.children ?? [],
         state,
-        t.map ? t.map[0] : 0,
+        t.map ? t.map[0] : currentLine,
         {
           includeLinks: false,
           includeCodeInline,
@@ -1294,7 +1312,9 @@ export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
   const tokens = md.parse(_fromHtmlTail ? src : stripComments(src), {});
   const out = [];
   const state = createHtmlState();
+  let currentLine = 0;
   for (const t of tokens) {
+    if (t.map) currentLine = t.map[0];
     applyContainerToken(state, t);
     if (t.type === 'html_block') {
       const startLine = t.map ? t.map[0] : 0;
@@ -1311,7 +1331,7 @@ export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
       const projected = projectInlineChildren(
         t.children ?? [],
         state,
-        t.map ? t.map[0] : 0,
+        t.map ? t.map[0] : currentLine,
         {
           includeLinks: true,
           includeCodeInline: true,
@@ -1351,6 +1371,7 @@ export function lineMap(src) {
   const tokens = md.parse(cleaned, {});
   const state = createHtmlState();
   let quoteDepth = 0;
+  let currentLine = 0;
   let currentHeadingLevel = 0;
   const markContent = (line, hidden) => {
     if (line < 0 || line >= lines.length) return;
@@ -1359,6 +1380,7 @@ export function lineMap(src) {
   };
 
   for (const t of tokens) {
+    if (t.map) currentLine = t.map[0];
     applyContainerToken(state, t);
     if (t.type === 'blockquote_open') {
       quoteDepth++;
@@ -1424,7 +1446,7 @@ export function lineMap(src) {
       continue;
     }
     if (t.type === 'inline') {
-      const start = t.map ? t.map[0] : 0;
+      const start = t.map ? t.map[0] : currentLine;
       const end = t.map ? t.map[1] : start + 1;
       const projected = projectInlineChildren(t.children ?? [], state, start, {
         includeLinks: true,
@@ -1499,10 +1521,6 @@ const CELL_ZERO_RE = new RegExp(
 );
 const CELL_LABEL_RE = new RegExp(`^${SEV}(?:$|[\\s:：(【—–-])`, 'i');
 const INLINE_PRIORITY_RE = /(?<![A-Za-z0-9_/-])P[01](?![A-Za-z0-9_/-])/;
-const INLINE_PRIORITY_ZERO_RE = new RegExp(
-  `(?:\\b(?:0|zero|no|none|without)\\s+(?:open\\s+|remaining\\s+)?P[01]\\b|(?:0|零|无|没有)\\s*(?:个|条|项)?\\s*P[01]\\b|\\bP[01]\\s*(?:[:：=—–-]+\\s*|\\(\\s*)(?:0\\b(?![-a-z])|none\\b|n\\/a\\b|无|零|暂无))`,
-  'i',
-);
 // A resolution discharges an inline label only when the sentence *opens* with
 // the resolution assertion, so the label is its object (`Fixed P1 in abc1234.`).
 // A verb merely occurring somewhere in the sentence (`The P1 is in the
@@ -1521,6 +1539,19 @@ function isDischarged(tail) {
   if (clean === '') return true;
   if (OPEN_CUE_RE.test(clean)) return false;
   return ZERO_TAIL_RE.test(clean);
+}
+
+function stripZeroPriorityMentions(sentence) {
+  return sentence
+    .replace(
+      /\b(?:0|zero|no|none|without)\s+(?:open\s+|remaining\s+)?P[01]\b/gi,
+      ' ',
+    )
+    .replace(/(?:0|零|无|没有)\s*(?:个|条|项)?\s*P[01]\b/gi, ' ')
+    .replace(
+      /\bP[01]\s*(?:[:：=—–-]+\s*|\(\s*)(?:0\b(?![-a-z])|none\b(?=\s*(?:$|[.!?;,。！？；)]))|n\/a\b|无|零|暂无)\s*\)?/gi,
+      ' ',
+    );
 }
 
 function lineHasBlockingLabel(raw, { isHeading = false } = {}) {
@@ -1547,11 +1578,12 @@ function lineHasBlockingLabel(raw, { isHeading = false } = {}) {
     const sentences = line.split(/(?<=[。！？；])\s*|(?<=[.!?;])\s+/);
     for (const sentence of sentences) {
       if (!INLINE_PRIORITY_RE.test(sentence)) continue;
-      if (INLINE_PRIORITY_ZERO_RE.test(sentence)) continue;
+      const remaining = stripZeroPriorityMentions(sentence);
+      if (!INLINE_PRIORITY_RE.test(remaining)) continue;
       if (
-        INLINE_RESOLUTION_LEAD_RE.test(sentence) &&
-        INLINE_LABEL_OBJECT_RE.test(sentence) &&
-        !OPEN_CUE_RE.test(sentence)
+        INLINE_RESOLUTION_LEAD_RE.test(remaining) &&
+        INLINE_LABEL_OBJECT_RE.test(remaining) &&
+        !OPEN_CUE_RE.test(remaining)
       ) {
         continue;
       }

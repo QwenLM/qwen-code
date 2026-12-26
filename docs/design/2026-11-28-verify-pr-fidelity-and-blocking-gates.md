@@ -157,15 +157,22 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   `release`) qualify only across segments of a build directory (including
   `.github/workflows`; e.g. `sandbox/image/prepare.sh`), never inside one
   camelCase identifier, so an unrelated `imagePrepare.ts` hook stays
-  untriggered; bare `tar`/`tarball` tokens no longer flag ordinary utilities. On
-  the publish lane the metadata fetch runs at
+  untriggered; bare `tar`/`tarball` tokens no longer flag ordinary utilities.
+  The vocabulary is consulted regardless of file extension (fail-closed for
+  build languages like `.java`/`.nix`), image directories (`image*`/`rootfs`/
+  `vm`/docker/container/disk) trigger, root build files `justfile`/`Earthfile`
+  are named triggers, and `.github/actions` joins the build-directory prefixes.
+  On the publish lane the metadata fetch runs at
   publish time while the context stamps the round's pinned head, so the query
   also requests `headRefOid` and writes `fidelityTriggerPaths: null` (with
   `commits` omitted) whenever they disagree.
 - **`scripts/verify-pr-fidelity-probe.mjs`**:
   Standalone five-axis probe measuring two distinct non-overlapping directories
-  (`file-type` requiring `symlink`, `dangling-symlink`, and `fifo` when `mkfifo`
-  is supported, `inode-topology` bidirectional hardlink equivalence classes,
+  (entries/tree keys are byte-exact `rel` path buffers so non-UTF-8 filenames
+  never alias onto a decoy; `file-type` requiring `symlink`, `dangling-symlink`,
+  and `fifo` whose capability is measured by creating a probe FIFO beside the
+  corpus with `mkfifo` or a `python3 os.mkfifo` fallback and failing closed when
+  unmeasurable; `inode-topology` bidirectional hardlink equivalence classes,
   `metadata` mode/uid/gid/`mtime`/`rdev` + Linux extended attributes via
   `python3 os.listxattr`/`os.getxattr` and explicit `ownershipVariationObserved`
   reporting, `content` 64-hex SHA-256 manifest, and `sparse-layout` enforcing
@@ -259,8 +266,8 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       block-start unterminated `<!--` hides the remainder, while a
       mid-sentence or backticked opener is literal text. A closed `<details>`
       fold body and raw-text elements (`script`, `style`, …) stay invisible;
-      the fold's direct `<summary>` child (and the opening-line label of a
-      multi-line fold) and an `open` fold remain visible, `<details>` inside a
+      the fold's direct `<summary>` child and an `open` fold remain visible,
+      `<details>` inside a
       quoted attribute value is text rather than a tag, HTML comments are
       parsed lexically (quoted attributes and raw-text elements are opaque;
       `--!>` also closes a comment), container end tags close folds opened
@@ -345,14 +352,12 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         HTML comments/code fences) in both `report.md` and `comment.md` (when
         present) discharges them.
       - Resolved maintainer blocking threads accept either `not-reproduced`
-        (with citations) or `no-defect-claimed` with a resolving-commit OID
-        (`resolvedBy`, or a 7-40 hex OID that is the object of an explicit
-        resolution assertion like `fixed in commit abc1234`) verified against
-        host `context.json` `commits` when present, or a published URL/anchor
-        citation in `report.md`. A bare mention, a negated assertion, or a
-        resolution assertion contradicted in the same clause substantiates
-        nothing, and a `reason` admitting the defect is still open or reverted
-        vetoes every source — including the report citation.
+        (with citations) or a structured `no-defect-claimed` disposition:
+        `resolvedBy` (a 7-40 hex commit OID matching host `context.json`
+        `commits`, failing closed when host commits are unavailable) plus
+        `verifiedHead` equal to the verified head. `reason` stays required free
+        text and is never parsed; prose or a report citation cannot substitute
+        for the structured fields.
 - **`scripts/verify-pr-vm-runner.mjs` and `scripts/verify-pr-vm-local.mjs`**:
   Both accept and forward `--fidelity-probe` + `--fidelity-probe-sha256` so a
   transform round can certify in the local microVM flow exactly as in the

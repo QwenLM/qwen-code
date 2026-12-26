@@ -3777,12 +3777,12 @@ the report what the count holds.
    is followed by ANY later maintainer reply is structurally treated as an **open**
    blocking item (and may never use `no-defect-claimed`);
    only a reply-free resolved first-comment maintainer blocking thread without a
-   standing change request accepts `no-defect-claimed`, substantiated by a
-   structured `resolvedBy` OID or by a commit OID that is the object of an
-   explicit resolution assertion in `reason` (`fixed in commit <7-40 hex>`,
-   matching the PR's commits in host `context.json` when present), or by a
-   published citation in `report.md`. A bare commit mention, a negated
-   assertion, or a reason admitting the defect is back substantiates nothing. Each row gives the
+   standing change request accepts `no-defect-claimed`, substantiated only by
+   structured fields: `resolvedBy` (a 7-40 hex commit OID matching the PR's
+   commits in host `context.json`, failing closed when host commits are
+   unavailable) and `verifiedHead` (the verified head OID). `reason` remains
+   required text but is never parsed as evidence, and a published citation
+   does not replace the structured fields. Each row gives the
    reviewer, the claim in a few words, and its status at the verified head:
    `reproduced` (a failed assertion attributed to `pr`, judged like any
    other), `not reproduced` (name the measurement), `not measured` (say
@@ -3799,9 +3799,8 @@ the report what the count holds.
    remain `not-measured` under `merge-ready` (either `not-reproduced` with
    evidence and citations, or — only for a reply-free resolved first-comment
    thread with no standing change request and no later maintainer reply —
-   `no-defect-claimed` substantiated by `resolvedBy`, by an explicit resolution
-   assertion naming a commit OID in `reason`, or by a published citation in
-   `report.md`). Re-measure non-blocking closed threads as budget
+   `no-defect-claimed` with structured `resolvedBy` matching host `commits`
+   and `verifiedHead` equal to the verified head). Re-measure non-blocking closed threads as budget
    allows, nearest the central claim first; non-blocking threads left
    `not measured` do not change the verdict, and the verdict line notes any
    skipped non-blocking threads. Measured example: on #13652 a round published
@@ -3863,13 +3862,13 @@ the report what the count holds.
    `reason`, where `status` is one of `reproduced`, `not-reproduced`,
    `not-measured`, or `no-defect-claimed` (`evidence` required for `reproduced`
    and `not-reproduced`; `reason` required for `not-measured` and
-   `no-defect-claimed`). On every open blocking item, `no-defect-claimed` is
-   refused: only `not-reproduced` with evidence and published URL/anchor
-   citations at the verified head discharges it; resolved maintainer blocking
-   threads accept either `not-reproduced` or `no-defect-claimed` with a
-   resolving-commit OID matching host `context.json` `commits` (or failing
-   closed when host commits are unavailable) in `reason` or a published
-   citation in `report.md`. `verify-pr-check.mjs` refuses `merge-ready` when
+   `no-defect-claimed`; `no-defect-claimed` on a resolved thread additionally
+   requires structured `resolvedBy` matching host `context.json` `commits` and
+   `verifiedHead` equal to the verified head, with `reason` kept unparsed). On
+   every open blocking item, `no-defect-claimed` is refused: only
+   `not-reproduced` with evidence and published URL/anchor citations at the
+   verified head discharges it; resolved maintainer blocking threads accept
+   either `not-reproduced` or structured `no-defect-claimed`. `verify-pr-check.mjs` refuses `merge-ready` when
    any blocking URL is omitted, marked `reproduced` or `not-measured`, or lacks
    a matching URL/comment-ID reference in both
    `report.md` and `comment.md` (when present) when marked `not-reproduced`,

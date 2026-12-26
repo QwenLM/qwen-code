@@ -176,8 +176,6 @@ query($owner: String!, $name: String!, $number: Int!) {
 
 const FIDELITY_TRIGGER_NON_PROD_PATH_RE =
   /(?:^|\/)(?:docs|\.qwen|__tests__|__fixtures__|test|tests)\/|\.(?:md|mdx|txt)$|\.(?:test|spec)\.[cm]?[jt]sx?$|^scripts\/verify-pr-(?:check|prepare|guard|fidelity-probe|vm-runner|vm-local)\./i;
-const FIDELITY_TRIGGER_EXT_RE =
-  /\.(?:[cm]?[jt]sx?|sh|py|bash|zsh|go|rs|c|cc|cpp|h|rb|pl|mk)$/i;
 // Split a path segment on non-alphanumerics AND camelCase boundaries, and peel
 // standard Unix constructor prefixes (`mk`, `un`, `re`) so names like
 // `vmRootfs.mjs`, `packImage.mjs`, `mkrootfs.sh`, and `mkinitramfs.sh` yield
@@ -292,34 +290,30 @@ const FIDELITY_TRIGGER_COMPOUND_RE =
 // form, such as `scripts/verify-pr-vm-rootfs.Dockerfile` or `Makefile`) is an
 // image/build-derivation artifact regardless of extension.
 const FIDELITY_TRIGGER_FILENAME_RE =
-  /(?:^|\/)(?:(?:Dockerfile|Containerfile|GNUmakefile|Makefile)(?:[.-][^/]*)?|[^/]+\.(?:Dockerfile|Containerfile|mk))$/i;
-
-function hasNoExtensionBuildScript(p) {
-  const base = p.slice(p.lastIndexOf('/') + 1);
-  return (
-    !base.includes('.') &&
-    /^(?:scripts|tools|\.github\/scripts|\.github\/workflows|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
-      p,
-    )
-  );
-}
-
-// A workflow that builds or publishes an image is an image-derivation surface
-// even though it is YAML, so `.github/workflows/*.yml` joins the script
-// extensions instead of being filtered out before the vocabulary is consulted.
-const FIDELITY_WORKFLOW_PATH_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
+  /(?:^|\/)(?:(?:Dockerfile|Containerfile|GNUmakefile|Makefile|justfile|Earthfile)(?:[.-][^/]*)?|[^/]+\.(?:Dockerfile|Containerfile|mk))$/i;
+const FIDELITY_IMAGE_DIRS = new Set([
+  'image',
+  'images',
+  'rootfs',
+  'vm',
+  'docker',
+  'container',
+  'containers',
+  'disk',
+  'disks',
+  'iso',
+  'initrd',
+  'initramfs',
+]);
 
 function isFidelityTriggerPath(p) {
   if (FIDELITY_TRIGGER_FILENAME_RE.test(p)) return true;
-  if (
-    !FIDELITY_TRIGGER_EXT_RE.test(p) &&
-    !hasNoExtensionBuildScript(p) &&
-    !FIDELITY_WORKFLOW_PATH_RE.test(p)
-  ) {
-    return false;
-  }
+  // Fail closed on the changed-path vocabulary regardless of extension: an
+  // unrecognized build language (`.java`, `.nix`, …) under an image/build
+  // directory, or naming an image-derivation token, must not silently license
+  // `transform: "none"`.
   const inBuildDir =
-    /^(?:scripts|tools|\.github\/scripts|\.github\/workflows|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
+    /^(?:scripts|tools|\.github\/scripts|\.github\/workflows|\.github\/actions|docker|container|containers|sandbox|vm|rootfs|infra)\//i.test(
       p,
     );
   const segments = p.split('/');
@@ -328,7 +322,14 @@ function isFidelityTriggerPath(p) {
   const nounSegments = [];
   for (let idx = 0; idx < segments.length; idx += 1) {
     const segment = segments[idx];
+    const isDir = idx < segments.length - 1;
     if (FIDELITY_TRIGGER_COMPOUND_RE.test(segment)) return true;
+    if (
+      isDir &&
+      FIDELITY_IMAGE_DIRS.has(segment.toLowerCase().replace(/[^a-z0-9]/g, ''))
+    ) {
+      return true;
+    }
     const toks = segmentTokens(segment);
     const base = segment.replace(/\.[^.]+$/, '');
     const isCamel = /[a-z0-9][A-Z]|[A-Z]{2}[a-z]/.test(base);
@@ -341,7 +342,7 @@ function isFidelityTriggerPath(p) {
       if (FIDELITY_IMAGE_WEAK_VERBS.has(token)) segWeak = true;
       if (FIDELITY_IMAGE_NOUNS.has(token)) segNoun = true;
     }
-    if (segStrong && segNoun) return true;
+    if (inBuildDir && segStrong && segNoun) return true;
     // Hyphen/underscore workflow and build names (`publish-image.yml`) carry
     // an image implication; a camelCase identifier (`imagePrepare.ts`) does
     // not, so weak verbs never pair inside one camelCase token.

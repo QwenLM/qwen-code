@@ -7109,6 +7109,34 @@ describe('PR #18609 Round-18 detector and diff-range regressions', () => {
     ).toEqual([]);
   });
 
+  it('R20-1: unknown-extension image paths, justfile/Earthfile, and .github/actions builders trigger; imagePrepare stays untriggered', () => {
+    expect(
+      detectFidelityTriggerPaths([
+        'sandbox/image/Repacker.java',
+        'packages/managed-agent-server/tools/Repacker.java',
+        '.github/actions/build-image/action.yml',
+        'images/rootfs/default.nix',
+        'justfile',
+        'Earthfile',
+      ]),
+    ).toEqual([
+      '.github/actions/build-image/action.yml',
+      'Earthfile',
+      'images/rootfs/default.nix',
+      'justfile',
+      'packages/managed-agent-server/tools/Repacker.java',
+      'sandbox/image/Repacker.java',
+    ]);
+    expect(
+      detectFidelityTriggerPaths([
+        'scripts/imagePrepare.ts',
+        'packages/harness/core/src/hooks/imagePrepare.ts',
+        '.github/workflows/ci.yml',
+        'packages/cli/src/startup/startup-prefetch.ts',
+      ]),
+    ).toEqual([]);
+  });
+
   it('R18-6: prepare falls back to the two-dot range when the shallow lane has no merge base', () => {
     const { dir, base, head } = makeRepo();
     // Reproduce the CI shallow shape: both tips are present but neither has

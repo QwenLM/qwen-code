@@ -22,21 +22,18 @@ import {
   constants as fsConstants,
   fstatSync,
   lstatSync,
-  mkdtempSync,
   openSync,
   readdirSync,
   readlinkSync,
   readSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
-import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
 
 export const FIDELITY_PROBE_SCHEMA = 'verify-pr-fidelity-probe-v1';
@@ -45,6 +42,40 @@ function withinDir(parent, child) {
   if (child === parent) return true;
   const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
   return child.startsWith(prefix);
+}
+
+function displayPathBytes(buf) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let out = '';
+  let i = 0;
+  while (i < buf.length) {
+    const b = buf[i];
+    if (b < 0x80) {
+      out += String.fromCharCode(b);
+      i += 1;
+      continue;
+    }
+    let len = 1;
+    if ((b & 0xe0) === 0xc0) len = 2;
+    else if ((b & 0xf0) === 0xe0) len = 3;
+    else if ((b & 0xf8) === 0xf0) len = 4;
+    let decoded = null;
+    if (len > 1 && i + len <= buf.length) {
+      try {
+        decoded = decoder.decode(buf.subarray(i, i + len));
+      } catch {
+        decoded = null;
+      }
+    }
+    if (decoded !== null) {
+      out += decoded;
+      i += len;
+    } else {
+      out += `\\x${b.toString(16).padStart(2, '0')}`;
+      i += 1;
+    }
+  }
+  return out;
 }
 
 function classifyStatType(st) {
@@ -84,14 +115,14 @@ export function hashRegularFileNoFollow(filePath) {
 const PYTHON_READ_XATTRS_SCRIPT = [
   'import base64, errno, json, os, stat, sys',
   'req = json.load(sys.stdin)',
-  'root = req["root"]',
+  'root = base64.b64decode(req["rootB64"])',
   'if not hasattr(os, "listxattr") or not hasattr(os, "getxattr"):',
   '  print(json.dumps({"supported": False, "byRel": {}}))',
   '  sys.exit(0)',
   'supported = True',
   'by_rel = {}',
-  'for rel in req["rels"]:',
-  '  full = os.path.join(root, rel)',
+  'for key, rel_b64 in req["rels"]:',
+  '  full = os.path.join(root, base64.b64decode(rel_b64))',
   '  try:',
   '    st = os.lstat(full)',
   '    names = os.listxattr(full, follow_symlinks=False)',
@@ -104,21 +135,23 @@ const PYTHON_READ_XATTRS_SCRIPT = [
   '          break',
   '      except OSError:',
   '        pass',
-  '    by_rel[rel] = {}',
+  '    by_rel[key] = {}',
   '    continue',
   '  attrs = {}',
   '  for name in sorted(names):',
   '    try:',
   '      val = os.getxattr(full, name, follow_symlinks=False)',
-  '      attrs[name] = base64.b64encode(val).decode("ascii")',
+  '      attrs[base64.b64encode(os.fsencode(name)).decode("ascii")] = base64.b64encode(val).decode("ascii")',
   '    except OSError:',
   '      pass',
-  '  by_rel[rel] = attrs',
+  '  by_rel[key] = attrs',
   'print(json.dumps({"supported": supported, "byRel": by_rel}))',
 ].join('\n');
 
 function readTreeXattrs(rootDir, entries) {
-  const rels = [...entries.keys()].sort();
+  const rels = [...entries.values()]
+    .map((rec) => [rec.key, Buffer.from(rec.key, 'hex').toString('base64')])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   if (process.platform !== 'linux') {
     return {
       supported: false,
@@ -129,9 +162,10 @@ function readTreeXattrs(rootDir, entries) {
   if (rels.length === 0) {
     return { supported: true, unsupportedPlatform: null, byRel: {} };
   }
+  const rootB64 = Buffer.from(rootDir, 'utf8').toString('base64');
   for (const py of ['python3', 'python']) {
     const res = spawnSync(py, ['-c', PYTHON_READ_XATTRS_SCRIPT], {
-      input: JSON.stringify({ root: rootDir, rels }),
+      input: JSON.stringify({ rootB64, rels }),
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
     });
@@ -153,24 +187,50 @@ function readTreeXattrs(rootDir, entries) {
   return { supported: false, unsupportedPlatform: null, byRel: {} };
 }
 
-function probeFifoCapability() {
-  let probeDir = null;
+function probeFifoCapability(corpusDir) {
+  const probePath = join(
+    corpusDir,
+    `.verify-pr-fifo-cap-${process.pid}-${randomBytes(4).toString('hex')}`,
+  );
+  const cleanup = () => {
+    try {
+      unlinkSync(probePath);
+    } catch {
+      // Best-effort cleanup of the capability probe FIFO.
+    }
+  };
   try {
-    probeDir = mkdtempSync(join(tmpdir(), 'verify-fifo-cap-'));
-    const res = spawnSync('mkfifo', [join(probeDir, 'cap.fifo')], {
-      stdio: 'ignore',
-    });
-    return !res.error && res.status === 0;
-  } catch {
-    return false;
-  } finally {
-    if (probeDir !== null) {
-      try {
-        rmSync(probeDir, { recursive: true, force: true });
-      } catch {
-        // Best-effort cleanup of capability probe directory.
+    const viaMkfifo = spawnSync('mkfifo', [probePath], { stdio: 'ignore' });
+    if (!viaMkfifo.error && viaMkfifo.status === 0) {
+      cleanup();
+      return { supported: true, reason: null };
+    }
+    for (const py of ['python3', 'python']) {
+      cleanup();
+      const viaPython = spawnSync(
+        py,
+        ['-c', 'import os,sys\nos.mkfifo(sys.argv[1])', probePath],
+        { stdio: 'ignore' },
+      );
+      if (!viaPython.error && viaPython.status === 0) {
+        cleanup();
+        return { supported: true, reason: null };
       }
     }
+    cleanup();
+    // Could not determine FIFO capability: keep the FIFO requirement
+    // (fail closed) and record why instead of silently deleting the axis.
+    return {
+      supported: true,
+      reason:
+        'FIFO capability could not be measured beside the corpus with mkfifo or python3',
+    };
+  } catch (err) {
+    cleanup();
+    return {
+      supported: true,
+      reason: `FIFO capability probe failed: ${err?.message ?? String(err)}`,
+    };
   }
 }
 
@@ -185,14 +245,31 @@ function isDanglingSymlink(fullPath) {
 
 function walkTree(rootDir) {
   const entries = new Map();
-  const visit = (dirPath) => {
-    const names = readdirSync(dirPath).sort();
+  const rootBuf = Buffer.from(rootDir, 'utf8');
+  const sepBuf = Buffer.from(sep, 'utf8');
+  const visit = (dirBuf, relBuf) => {
+    const names = readdirSync(dirBuf, { encoding: 'buffer' }).sort(
+      Buffer.compare,
+    );
     for (const name of names) {
-      const full = join(dirPath, name);
-      const rel = relative(rootDir, full).split(sep).join('/');
+      const full = Buffer.concat([dirBuf, sepBuf, name]);
+      const childRel =
+        relBuf.length === 0 ? name : Buffer.concat([relBuf, sepBuf, name]);
+      const key = childRel.toString('hex');
+      const rel = displayPathBytes(childRel);
       const st = lstatSync(full);
       const type = classifyStatType(st);
+      let linkTarget = null;
+      let linkTargetKey = null;
+      let dangling = false;
+      if (type === 'symlink') {
+        const targetBuf = readlinkSync(full, { encoding: 'buffer' });
+        linkTarget = displayPathBytes(targetBuf);
+        linkTargetKey = targetBuf.toString('hex');
+        dangling = isDanglingSymlink(full);
+      }
       const rec = {
+        key,
         rel,
         type,
         mode: st.mode & 0o7777,
@@ -206,17 +283,18 @@ function walkTree(rootDir) {
         dev: String(st.dev),
         ino: String(st.ino),
         nlink: Number(st.nlink),
-        linkTarget: type === 'symlink' ? readlinkSync(full) : null,
-        dangling: type === 'symlink' ? isDanglingSymlink(full) : false,
+        linkTarget,
+        linkTargetKey,
+        dangling,
         sha256: type === 'regular' ? hashRegularFileNoFollow(full) : null,
       };
-      entries.set(rel, rec);
+      entries.set(key, rec);
       if (type === 'directory') {
-        visit(full);
+        visit(full, childRel);
       }
     }
   };
-  visit(rootDir);
+  visit(rootBuf, Buffer.alloc(0));
   return entries;
 }
 
@@ -224,10 +302,10 @@ function hardlinkGroups(entries) {
   const byInode = new Map();
   for (const rec of entries.values()) {
     if (rec.type !== 'regular' || rec.nlink < 2) continue;
-    const key = `${rec.dev}:${rec.ino}`;
-    const list = byInode.get(key) ?? [];
-    list.push(rec.rel);
-    byInode.set(key, list);
+    const inodeKey = `${rec.dev}:${rec.ino}`;
+    const list = byInode.get(inodeKey) ?? [];
+    list.push(rec.key);
+    byInode.set(inodeKey, list);
   }
   const groups = [];
   for (const paths of byInode.values()) {
@@ -235,7 +313,7 @@ function hardlinkGroups(entries) {
       groups.push(paths.sort());
     }
   }
-  groups.sort((a, b) => a[0].localeCompare(b[0]));
+  groups.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return groups;
 }
 
@@ -243,9 +321,10 @@ function contentManifestDigest(entries) {
   const hash = createHash('sha256');
   const sorted = [...entries.values()]
     .filter((rec) => rec.type === 'regular')
-    .sort((a, b) => a.rel.localeCompare(b.rel));
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (const rec of sorted) {
-    hash.update(`${rec.rel}\0${rec.size}\0${rec.sha256}\n`, 'utf8');
+    hash.update(Buffer.from(rec.key, 'hex'));
+    hash.update(Buffer.from(`\0${rec.size}\0${rec.sha256}\n`, 'utf8'));
   }
   return hash.digest('hex');
 }
@@ -311,7 +390,8 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   }
   const srcXattrs = readTreeXattrs(sourceRealpath, srcEntries);
   const dstXattrs = readTreeXattrs(targetRealpath, dstEntries);
-  const fifoSupported = probeFifoCapability();
+  const fifoProbe = probeFifoCapability(sourceRealpath);
+  const fifoSupported = fifoProbe.supported;
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   const normalizedHead = headRefOid.trim().toLowerCase();
 
@@ -329,9 +409,12 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   const fileTypeMismatches = [];
   const nonRegularTypesObserved = new Set();
   const allPaths = new Set([...srcEntries.keys(), ...dstEntries.keys()]);
-  for (const rel of [...allPaths].sort()) {
-    const s = srcEntries.get(rel);
-    const d = dstEntries.get(rel);
+  const keyRel = (key) =>
+    (srcEntries.get(key) ?? dstEntries.get(key))?.rel ?? key;
+  for (const key of [...allPaths].sort()) {
+    const s = srcEntries.get(key);
+    const d = dstEntries.get(key);
+    const rel = keyRel(key);
     if (s && s.type !== 'regular' && s.type !== 'directory') {
       if (s.type === 'symlink') {
         nonRegularTypesObserved.add(
@@ -350,7 +433,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       continue;
     }
     if (s.type === 'symlink') {
-      if (s.linkTarget !== d.linkTarget) {
+      if (s.linkTargetKey !== d.linkTargetKey) {
         fileTypeMismatches.push(
           `symlink-target:${rel}:${s.linkTarget}->${d.linkTarget}`,
         );
@@ -380,6 +463,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     logicalBytes: axisLogicalBytes,
     entriesChecked: allPaths.size,
     fifoSupported,
+    ...(fifoProbe.reason ? { fifoCapabilityReason: fifoProbe.reason } : {}),
     nonRegularTypesObserved: nonRegularTypesList,
     missingRequiredTypes,
     mismatches: fileTypeMismatches.length,
@@ -391,6 +475,8 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   const dstGroups = hardlinkGroups(dstEntries);
   const srcGroupSet = new Set(srcGroups.map((g) => g.join('\0')));
   const dstGroupSet = new Set(dstGroups.map((g) => g.join('\0')));
+  const displayGroup = (keys, entries) =>
+    keys.map((key) => entries.get(key)?.rel ?? key).join(',');
   let preservedGroups = 0;
   let unexpectedGroups = 0;
   const topologyMismatches = [];
@@ -398,13 +484,17 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
     if (dstGroupSet.has(grp.join('\0'))) {
       preservedGroups += 1;
     } else {
-      topologyMismatches.push(`hardlink-split:${grp.join(',')}`);
+      topologyMismatches.push(
+        `hardlink-split:${displayGroup(grp, srcEntries)}`,
+      );
     }
   }
   for (const grp of dstGroups) {
     if (!srcGroupSet.has(grp.join('\0'))) {
       unexpectedGroups += 1;
-      topologyMismatches.push(`hardlink-merged:${grp.join(',')}`);
+      topologyMismatches.push(
+        `hardlink-merged:${displayGroup(grp, dstEntries)}`,
+      );
     }
   }
   const inodeTopologyAxis = {
@@ -434,11 +524,12 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       `xattrs-unsupported-platform:${xattrsUnsupportedPlatform} (extended-attribute probing requires Linux)`,
     );
   }
-  for (const [rel, s] of srcEntries) {
+  for (const [key, s] of srcEntries) {
+    const rel = s.rel;
     if ((uid !== null && s.uid !== uid) || (gid !== null && s.gid !== gid)) {
       ownershipVariationObserved = true;
     }
-    const d = dstEntries.get(rel);
+    const d = dstEntries.get(key);
     if (!d) {
       metadataMismatches.push(`missing:${rel}`);
       continue;
@@ -460,8 +551,8 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
       metadataMismatches.push(`rdev:${rel}:${s.rdev}->${d.rdev}`);
     }
     if (xattrsSupported) {
-      const sAttrs = srcXattrs.byRel[rel] ?? {};
-      const dAttrs = dstXattrs.byRel[rel] ?? {};
+      const sAttrs = srcXattrs.byRel[key] ?? {};
+      const dAttrs = dstXattrs.byRel[key] ?? {};
       const attrKeys = new Set([
         ...Object.keys(sAttrs),
         ...Object.keys(dAttrs),
@@ -499,11 +590,11 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   const contentMismatches = [];
   const sha256Before = contentManifestDigest(srcEntries);
   const sha256After = contentManifestDigest(dstEntries);
-  for (const [rel, s] of srcEntries) {
+  for (const [key, s] of srcEntries) {
     if (s.type !== 'regular') continue;
-    const d = dstEntries.get(rel);
+    const d = dstEntries.get(key);
     if (!d || d.type !== 'regular' || s.sha256 !== d.sha256) {
-      contentMismatches.push(`content:${rel}`);
+      contentMismatches.push(`content:${s.rel}`);
     }
   }
   const contentAxis = {
@@ -527,15 +618,15 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
   let sparseLogicalBytes = 0;
   let sparseAllocatedBytes = 0;
   const sparseMismatches = [];
-  for (const [rel, s] of srcEntries) {
+  for (const [key, s] of srcEntries) {
     if (s.type !== 'regular' || s.size <= 0 || s.blocks === null) continue;
     const srcAlloc = s.blocks * 512;
     if (srcAlloc >= 0 && srcAlloc < s.size) {
       sparseFilesChecked += 1;
       sparseLogicalBytes += s.size;
-      const d = dstEntries.get(rel);
+      const d = dstEntries.get(key);
       if (!d || d.type !== 'regular' || d.blocks === null) {
-        sparseMismatches.push(`missing-sparse:${rel}`);
+        sparseMismatches.push(`missing-sparse:${s.rel}`);
         continue;
       }
       const dstAlloc = d.blocks * 512;
@@ -550,7 +641,7 @@ export function measureFidelityTrees({ sourceDir, targetDir, headRefOid }) {
         dstAlloc > maxAllowedAlloc
       ) {
         sparseMismatches.push(
-          `materialized:${rel}:${srcAlloc}->${dstAlloc}/${d.size}`,
+          `materialized:${s.rel}:${srcAlloc}->${dstAlloc}/${d.size}`,
         );
       }
     }

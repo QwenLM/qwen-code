@@ -129,12 +129,16 @@
   （`prepare`、`publish`、`release`）只在构建目录（含 `.github/workflows`；
   如 `sandbox/image/prepare.sh`）跨分段生效，绝不在单个 camelCase 标识符内生效，
   因此无关的 `imagePrepare.ts` 钩子不会触发；裸 `tar`/`tarball` 词元不再误报普通
-  工具。publish 车道的元数据拉取
+  工具。词表匹配不再受扩展名门禁限制（`.java`/`.nix` 等构建语言 fail-closed），
+  `image*`/`rootfs`/`vm`/docker/container/disk 等镜像目录、根构建文件
+  `justfile`/`Earthfile` 均触发，`.github/actions` 亦纳入构建目录前缀。publish 车道的元数据拉取
   发生在发布时刻，而上下文盖的是本轮钉住的 head，因此查询同时请求 `headRefOid`，
   一旦不一致就写 `fidelityTriggerPaths: null` 并省略 `commits`。
 - **`scripts/verify-pr-fidelity-probe.mjs`**：
-  独立探针，对两个互不重叠的目录执行五轴实测（`file-type` 要求 `symlink`、
-  `dangling-symlink` 与支持 `mkfifo` 时的 `fifo`，`inode-topology` 双向硬链接等价
+  独立探针，对两个互不重叠的目录执行五轴实测（条目/树键使用字节级 `rel` 路径缓冲，
+  非 UTF-8 文件名不会别名到诱饵文件；`file-type` 要求 `symlink`、`dangling-symlink`
+  与 `fifo`，其能力在语料旁用 `mkfifo` 或 `python3 os.mkfifo` 回退实测、无法测量时
+  fail-closed 保留要求；`inode-topology` 双向硬链接等价
   类，`metadata` 比较 mode/uid/gid/`mtime`/`rdev` + 经 `python3 os.listxattr`/
   `os.getxattr` 读取的 Linux 扩展属性并如实记录 `ownershipVariationObserved`，
   `content` 64 位 SHA-256 清单，`sparse-layout` 同时校验
@@ -209,8 +213,8 @@
       `<table>`、`<h3>`）。注释掩码改由解析器自身的 CommonMark 分类给出而非
       手写扫描器：只有块首未闭合的 `<!--` 才隐藏其后内容，行中或反引号内的
       起始符都是字面文本；`<details>` 的闭合折叠体与 raw-text 元素（`script`、
-      `style` 等）保持不可见，折叠的直接 `<summary>` 子级（以及多行折叠首行标签）
-      与 `open` 折叠仍可见，引号属性值内的 `<details>` 只是文本而非标签，HTML 注释
+      `style` 等）保持不可见，折叠的直接 `<summary>` 子级与 `open` 折叠仍可见，
+      引号属性值内的 `<details>` 只是文本而非标签，HTML 注释
       按词法解析（引号属性与 raw-text 元素内不产生注释，`--!>` 亦可结束注释），
       容器结束标签会关闭其内打开的折叠，行内标签不拆词，折叠深度由 HTML 感知扫描器
       按源码行归属。强调符串由单一线性字符类匹配而非嵌套量词（星号套
@@ -265,13 +269,11 @@
         `not-reproduced`，且 `report.md` 与 `comment.md`（若存在）均通过确定性 URL/
         锚点存在检查（`reportMentionsReviewUrl`，强制 `(?!\d)` 数字边界并忽略 HTML
         注释与围栏代码块）。
-      - 已解决的维护者阻塞线程可标为 `not-reproduced`（附引用），或标为
-        `no-defect-claimed` 并提供结构化 `resolvedBy`，或 `reason` 中作为
-        明确修复断言宾语的 7-40 位十六进制 OID（如 `fixed in commit <oid>`），
-        并经宿主 `context.json` `commits` 校验；亦可在 `report.md` 中公开引用
-        该 URL/锚点。仅提及提交、否定断言、同子句中被否定的修复断言
-        （`fixed in commit …; does not cover …`）或自述已回滚均不构成佐证；
-        `reason` 自认缺陷仍存在或已回滚时否决所有来源（包括报告引用）。
+      - 已解决的维护者阻塞线程可标为 `not-reproduced`（附引用），或标为结构化
+        `no-defect-claimed`：要求 `resolvedBy`（7-40 位十六进制提交 OID，并经宿主
+        `context.json` `commits` 校验；宿主无提交列表时 fail closed）与等于已验证
+        head 的 `verifiedHead`。`reason` 仍为必填自由文本且永不被解析；自由散文或
+        报告引用不能替代结构化字段。
 
 - **`scripts/verify-pr-vm-runner.mjs` 与 `scripts/verify-pr-vm-local.mjs`**：
   两者均接收并透传 `--fidelity-probe` + `--fidelity-probe-sha256`，使本地

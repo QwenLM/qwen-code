@@ -8165,6 +8165,77 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
       expect(degraded.axes.content.passed).toBe(false);
       expect(degraded.axes['sparse-layout'].passed).toBe(false);
     });
+
+    it('R20-2: non-UTF-8 filenames stay byte-keyed so a dropped file is reported missing', () => {
+      if (process.platform === 'win32') return;
+      const root = mkdtempSync(join(tmpdir(), 'r20-2-bytes-'));
+      try {
+        const src = join(root, 'src');
+        const dst = join(root, 'dst');
+        mkdirSync(src);
+        mkdirSync(dst);
+        const srcBuf = Buffer.from(src, 'utf8');
+        const ffPath = Buffer.concat([
+          srcBuf,
+          Buffer.from('/'),
+          Buffer.from([0xff]),
+        ]);
+        const decoyPath = Buffer.concat([
+          srcBuf,
+          Buffer.from('/'),
+          Buffer.from([0xef, 0xbf, 0xbd]),
+        ]);
+        writeFileSync(ffPath, 'ghost\n');
+        writeFileSync(decoyPath, 'decoy\n');
+        writeFileSync(join(dst, '\uFFFD'), 'decoy\n');
+        const probe = measureFidelityTrees({
+          sourceDir: src,
+          targetDir: dst,
+          headRefOid: HEAD_OID,
+        });
+        expect(probe.axes['file-type'].mismatchDetails).toContain(
+          'missing:\\xff',
+        );
+        expect(probe.axes.content.mismatchDetails).toContain('content:\\xff');
+        expect(probe.axes['file-type'].passed).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('R20-3: FIFO capability falls back to python3 when mkfifo is off PATH and keeps the requirement', () => {
+      if (process.platform !== 'linux') return;
+      const root = mkdtempSync(join(tmpdir(), 'r20-3-fifo-'));
+      const prevPath = process.env.PATH;
+      try {
+        const src = join(root, 'src');
+        const dst = join(root, 'dst');
+        mkdirSync(src);
+        mkdirSync(dst);
+        for (const dir of [src, dst]) {
+          writeFileSync(join(dir, 'a.txt'), 'x\n');
+          symlinkSync('a.txt', join(dir, 's'));
+          symlinkSync('missing', join(dir, 'dangling'));
+        }
+        const python = spawnSync('which', ['python3'], { encoding: 'utf8' });
+        if (python.status !== 0 || !python.stdout.trim()) return;
+        const bin = join(root, 'bin');
+        mkdirSync(bin);
+        symlinkSync(python.stdout.trim(), join(bin, 'python3'));
+        process.env.PATH = bin;
+        const probe = measureFidelityTrees({
+          sourceDir: src,
+          targetDir: dst,
+          headRefOid: HEAD_OID,
+        });
+        expect(probe.axes['file-type'].fifoSupported).toBe(true);
+        expect(probe.axes['file-type'].missingRequiredTypes).toContain('fifo');
+        expect(probe.axes['file-type'].passed).toBe(false);
+      } finally {
+        process.env.PATH = prevPath;
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('pure structural blocking review extraction, URL citations, and reviewCoverage', () => {
@@ -9054,6 +9125,8 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
               {
                 url: uRes,
                 status: 'no-defect-claimed',
+                resolvedBy: 'deadbeef9999',
+                verifiedHead: HEAD_OID,
                 reason: 'fixed in commit deadbeef9999',
               },
             ],
@@ -9093,6 +9166,8 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
               {
                 url: uRes,
                 status: 'no-defect-claimed',
+                resolvedBy: realCommit.slice(0, 10),
+                verifiedHead: HEAD_OID,
                 reason: `addressed in commit ${realCommit.slice(0, 10)}`,
               },
             ],
@@ -9152,6 +9227,8 @@ describe('container uid=0 gate, transform/fidelityTriggerPaths, five-axis probe,
               {
                 url: uRes,
                 status: 'no-defect-claimed',
+                resolvedBy: realCommit.slice(0, 10),
+                verifiedHead: HEAD_OID,
                 reason: `fixed in commit ${realCommit.slice(0, 10)}`,
               },
             ],
@@ -10264,6 +10341,8 @@ describe('PR #18609 Round-17/18 review and fidelity regressions', () => {
         {
           url: uRes,
           status: 'no-defect-claimed',
+          resolvedBy: '1234567',
+          verifiedHead: HEAD,
           reason: 'fixed in commit 1234567',
         },
         [digitOid],
@@ -10274,6 +10353,8 @@ describe('PR #18609 Round-17/18 review and fidelity regressions', () => {
         {
           url: uRes,
           status: 'no-defect-claimed',
+          resolvedBy: 'deadbeef',
+          verifiedHead: HEAD,
           reason: 'fixed in commit deadbeef',
         },
         [alphaOid],
@@ -10285,6 +10366,7 @@ describe('PR #18609 Round-17/18 review and fidelity regressions', () => {
           url: uRes,
           status: 'no-defect-claimed',
           resolvedBy: '1234567',
+          verifiedHead: HEAD,
           reason: 'addressed on head',
         },
         [digitOid],
@@ -10728,12 +10810,49 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
   });
 
   it('R19-1: HTML-structure fold classification keeps visible blockers and hides genuine folds', () => {
-    // A multi-line <details> fold keeps the label on its opening line visible.
+    // Closed <details> bodies are hidden like GitHub renders them (no
+    // opening-line exemption).
     expect(
       hasBlockingSeverityTag(
         '<details> Critical: retry loop leaks fd \n\nAll fine.\n</details>',
       ),
+    ).toBe(false);
+    // Inline prose P0/P1 mentions survive zero-count prefixes elsewhere.
+    expect(
+      hasBlockingSeverityTag(
+        'Also P1: none of the retry paths release the lock.',
+      ),
     ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        'The audit found no P1 in the legacy path, but this new P1 leaks an fd.',
+      ),
+    ).toBe(true);
+    // Raw HTML <code>/<pre> is code context, not prose.
+    expect(hasBlockingSeverityTag('<pre>\n[P1] ERROR pasted log\n</pre>')).toBe(
+      false,
+    );
+    expect(hasBlockingSeverityTag('<code>[P1] ERROR inline</code>')).toBe(
+      false,
+    );
+    // </object> and </select> close folds opened inside them.
+    expect(
+      hasBlockingSeverityTag(
+        '<object><details> s hidden </object>P1: visible after object',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag(
+        '<select><details> s hidden </select>P1: visible after select',
+      ),
+    ).toBe(true);
+    // Table-cell inline blocks inherit their row line, not line 0.
+    const tableBlocks = lineMap(
+      'Intro\n\n## Methodology\n\n**Boundary.** x\n\n| F | V |\n| --- | --- |\n| **Transform.** | none |\n',
+    ).visibleBlocks;
+    expect(
+      tableBlocks.find((b) => b.text === '**Transform.**')?.startLine,
+    ).toBe(8);
     // A bare severity label in its own paragraph labels the next paragraph.
     expect(
       hasBlockingLabel('**Critical**\n\nData loss in the writer path.'),
@@ -10963,7 +11082,7 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
     );
   });
 
-  it('R18-5: only resolvedBy or an explicit resolution assertion substantiates no-defect-claimed', () => {
+  it('R18-5: no-defect-claimed requires structured resolvedBy + verifiedHead; reason prose is unparsed', () => {
     const url =
       'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r555';
     const snap = JSON.stringify({
@@ -10983,6 +11102,7 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
       ],
       changeRequests: [],
       reviewBodies: [],
+      issueCommentCount: 0,
       issueComments: [],
     });
     const runWith = (entry, report = plainReport) =>
@@ -11006,8 +11126,6 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
       'Reviewed commit 1234567',
       'not fixed by commit 1234567',
       'Rolled back in commit 1234567',
-      // R19-3: a resolution assertion contradicted in the same clause yields
-      // no resolving OID; an open-defect admission yields none either.
       'fixed in commit 1234567; does not cover the bwrap lane',
       'fixed in commit 1234567 leaves the parser path broken',
       'fixed in commit 1234567; unrelated socket leak remains',
@@ -11049,227 +11167,97 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
       'fixed in commit 1234567; 未完全修复',
       '仍可复现',
       '未完全修复',
+      'fixed in commit 1234567',
+      'resolved by commit deadbeef',
+      'addressed on head',
+      // R19-3: prose-only reasons are never parsed for substantiation.
+      'fixed in commit 1234567; the fd leak survives in the retry path',
+      'fixed in commit 1234567; the deadlock can happen under load',
+      'fixed in commit 1234567; the race may recur on slow disks',
+      'fixed in commit 1234567, however the race shows up again under load',
     ]) {
       expect(
         runWith({ url, status: 'no-defect-claimed', reason }).errors.join('\n'),
         reason,
       ).toMatch(oidError);
     }
+    // Missing structured fields / mismatched OID or head fail closed.
     expect(
       runWith({
         url,
         status: 'no-defect-claimed',
         resolvedBy: '1234567',
-        reason: 'Reverted in commit 1234567; the race is back',
-      }).errors.join('\n'),
-    ).toMatch(oidError);
-    for (const entry of [
-      { url, status: 'no-defect-claimed', reason: 'fixed in commit 1234567' },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'resolved by commit deadbeef',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        resolvedBy: '1234567',
         reason: 'addressed on head',
-      },
-      // Contradicted clauses only veto the cited OID; phrases that deny the
-      // defect instead of contradicting the fix stay accepted.
-      {
+      }).errors.join('\n'),
+    ).toMatch(/verifiedHead is missing/);
+    expect(
+      runWith({
         url,
         status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; does not reproduce',
-      },
-      {
+        verifiedHead: HEAD,
+        reason: 'addressed on head',
+      }).errors.join('\n'),
+    ).toMatch(/resolvedBy is missing/);
+    expect(
+      runWith({
         url,
         status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; did not regress',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; does not recur',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; does not leak anymore',
-      },
-      {
+        resolvedBy: '9999999',
+        verifiedHead: HEAD,
+        reason: 'addressed on head',
+      }).errors.join('\n'),
+    ).toMatch(/does not match any commit in host --context/);
+    expect(
+      runWith({
         url,
         status: 'no-defect-claimed',
         resolvedBy: '1234567',
-        reason: 'fixed in commit 1234567; reverted debug logging',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason:
-          'fixed in commit 1234567; regression test reproduces the bug on base and passes on head',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; persists no more',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; remains 0 occurrences',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; still works',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason:
-          'fixed in commit 1234567; added test that reproduces the original bug',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason:
-          'fixed in commit 1234567; regression test that reproduces the race was added',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; persists cache entries as designed',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; behavior remains correct',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; state remains stable',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; test still passes',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; all checks still green',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; the race no longer persists',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; the issue no longer remains',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason:
-          'fixed in commit 1234567; incomplete evidence previously, now covered',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason:
-          'fixed in commit 1234567; regression test that reproduces the bug now passes',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: "fixed in commit 1234567; cannot reproduce; won't reproduce",
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; cannot reproduce; won’t reproduce',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; still working as intended',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason: 'fixed in commit 1234567; remains backward-compatible',
-      },
-      {
-        url,
-        status: 'no-defect-claimed',
-        reason:
-          'fixed in commit 1234567; issue reproduces only on base and passes on head',
-      },
-    ]) {
-      expect(runWith(entry).errors, JSON.stringify(entry)).toEqual([]);
-    }
+        verifiedHead: 'c'.repeat(40),
+        reason: 'addressed on head',
+      }).errors.join('\n'),
+    ).toMatch(/does not match verified head/);
+    // Structured disposition wins; reason text is never parsed.
     for (const reason of [
-      'still reproducible on head',
-      'still can be reproduced',
+      'addressed on head',
+      'fixed in commit 1234567',
+      'fixed in commit 1234567; the fd leak survives in the retry path',
+      'does not reproduce',
+      'still works',
+      '仍可复现',
     ]) {
       expect(
         runWith({
           url,
           status: 'no-defect-claimed',
           resolvedBy: '1234567',
+          verifiedHead: HEAD,
           reason,
-        }).errors.join('\n'),
+        }).errors,
         reason,
-      ).toMatch(oidError);
+      ).toEqual([]);
     }
-    // R19-2: a reason admitting the defect is still open vetoes the
-    // report-citation arm too — a published URL cannot substantiate a
-    // self-contradictory no-defect-claimed row.
+    expect(
+      runWith({
+        url,
+        status: 'no-defect-claimed',
+        resolvedBy: 'deadbeef',
+        verifiedHead: HEAD,
+        reason: 'addressed on head',
+      }).errors,
+    ).toEqual([]);
+    // A published citation cannot replace the structured fields.
     const citedReport = `${plainReport}\nBlocking item ${url} remains open.\n`;
     expect(
       runWith(
         {
           url,
           status: 'no-defect-claimed',
-          reason: 'not fixed by commit 1234567; still leaks fd',
+          reason:
+            'fixed in commit 1234567; the fd leak survives in the retry path',
         },
         citedReport,
       ).errors.join('\n'),
     ).toMatch(oidError);
-    // A clause that contradicts the fix is also self-contradictory for the
-    // citation arm.
-    for (const reason of [
-      'still reproducible on head',
-      'fixed in commit 1234567, though the race remains',
-      'fixed in commit 1234567, but leaves the parser path broken',
-      'fixed in commit 1234567, and the race remains',
-      '仍可复现',
-      '未完全修复',
-    ]) {
-      expect(
-        runWith(
-          { url, status: 'no-defect-claimed', reason },
-          citedReport,
-        ).errors.join('\n'),
-        reason,
-      ).toMatch(oidError);
-    }
-    // A genuine denial still discharges through the published citation.
-    expect(
-      runWith(
-        {
-          url,
-          status: 'no-defect-claimed',
-          reason: 'addressed on head',
-        },
-        citedReport,
-      ).errors,
-    ).toEqual([]);
   });
 
   it('deferred R18: a single-emphasis *Methodology* opening still hosts the Transform declaration', () => {
