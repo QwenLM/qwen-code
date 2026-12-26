@@ -262,7 +262,7 @@ describe('session/new', () => {
 });
 
 describe('extMethod', () => {
-  it.each(['qwen/status/workspace/mcp', 'toString', ''])(
+  it.each(['qwen/status/workspace/preflight', 'toString', ''])(
     'answers -32601 for %j',
     async (method) => {
       await expect(setup().server.extMethod(method, {})).rejects.toMatchObject({
@@ -378,6 +378,211 @@ describe('session close', () => {
   ])('rejects %j', async (params) => {
     await expect(setup().server.extMethod(CLOSE, params)).rejects.toMatchObject(
       { code: -32602 },
+    );
+  });
+});
+
+describe('workspace status ext methods and mcp-changed notification', () => {
+  it('routes all 8 Class-F workspace status methods through QwenAcpServer', async () => {
+    const { server } = setup();
+    const methods = [
+      'qwen/status/workspace/mcp',
+      'qwen/status/workspace/skills',
+      'qwen/status/workspace/tools',
+      'qwen/status/workspace/providers',
+      'qwen/status/workspace/hooks',
+      'qwen/status/workspace/extensions',
+    ];
+    for (const method of methods) {
+      const result = await server.extMethod(method, { cwd: '/work' });
+      expect(result).toMatchObject({ v: 1, workspaceCwd: '/work' });
+    }
+    expect(
+      await server.extMethod('qwen/status/workspace/mcp/tools', {
+        cwd: '/work',
+        serverName: 'missing',
+      }),
+    ).toMatchObject({
+      v: 1,
+      workspaceCwd: '/work',
+      serverName: 'missing',
+      tools: [],
+    });
+    expect(
+      await server.extMethod('qwen/status/workspace/mcp/resources', {
+        cwd: '/work',
+        serverName: 'missing',
+      }),
+    ).toMatchObject({
+      v: 1,
+      workspaceCwd: '/work',
+      serverName: 'missing',
+      resources: [],
+    });
+  });
+
+  it('emits qwen/notify/session/mcp-changed on live session MCP events and cleans up on close', () => {
+    const live = new Set<string>([ID]);
+    let observer:
+      | ((event: { type: string; sessionId: string }) => void)
+      | undefined;
+    let mcpListener:
+      | ((key: { name: string }, event: { type: string }) => void)
+      | undefined;
+    const unsubscribeMcp = vi.fn();
+    const extNotification = vi.fn(async () => {});
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn((cb) => {
+        observer = cb;
+        return vi.fn();
+      }),
+      isLive: (id: string) => live.has(id),
+      get: (id: string) =>
+        id === ID
+          ? {
+              getSessionMcpManager: () => ({
+                onServerEvent: (
+                  cb: (key: { name: string }, event: { type: string }) => void,
+                ) => {
+                  mcpListener = cb;
+                  return unsubscribeMcp;
+                },
+              }),
+            }
+          : undefined,
+      requireSession: () => ({}),
+      close: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+
+    createdServers.push(
+      new QwenAcpServer(
+        {
+          argv: {},
+          connection: { extNotification },
+          manager,
+          managerReady: Promise.resolve(),
+        } as unknown as AcpServerParams,
+        { parentCapability: 'secret', toolGuardInstalled: false },
+      ),
+    );
+
+    observer?.({ type: 'sessionOpened', sessionId: ID });
+    expect(mcpListener).toBeDefined();
+
+    mcpListener?.({ name: 'srv' }, { type: 'status' });
+    mcpListener?.({ name: 'srv' }, { type: 'tools' });
+    mcpListener?.({ name: 'srv' }, { type: 'resource_updated' });
+
+    expect(extNotification).toHaveBeenCalledTimes(2);
+    expect(extNotification).toHaveBeenNthCalledWith(
+      1,
+      'qwen/notify/session/mcp-changed',
+      { sessionId: ID },
+    );
+    expect(extNotification).toHaveBeenNthCalledWith(
+      2,
+      'qwen/notify/session/mcp-changed',
+      { sessionId: ID },
+    );
+
+    live.delete(ID);
+    observer?.({ type: 'sessionClosed', sessionId: ID });
+    expect(unsubscribeMcp).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a reopened same-ID session MCP listener when an older generation closes late', () => {
+    const live = new Set<string>([ID]);
+    let observer:
+      | ((event: { type: string; sessionId: string }) => void)
+      | undefined;
+    const unsubscribeOld = vi.fn();
+    const unsubscribeNew = vi.fn();
+    const oldSession = {
+      getSessionMcpManager: () => ({
+        onServerEvent: () => unsubscribeOld,
+      }),
+    };
+    const newSession = {
+      getSessionMcpManager: () => ({
+        onServerEvent: () => unsubscribeNew,
+      }),
+    };
+    let currentSession: object | undefined = oldSession;
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn((cb) => {
+        observer = cb;
+        return vi.fn();
+      }),
+      isLive: (id: string) => live.has(id),
+      get: (id: string) => (id === ID ? currentSession : undefined),
+      requireSession: () => ({}),
+      close: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+
+    createdServers.push(
+      new QwenAcpServer(
+        {
+          argv: {},
+          connection: { extNotification: vi.fn(async () => {}) },
+          manager,
+          managerReady: Promise.resolve(),
+        } as unknown as AcpServerParams,
+        { parentCapability: 'secret', toolGuardInstalled: false },
+      ),
+    );
+
+    observer?.({ type: 'sessionOpened', sessionId: ID });
+    currentSession = newSession;
+    observer?.({ type: 'sessionOpened', sessionId: ID });
+    expect(unsubscribeOld).toHaveBeenCalledOnce();
+
+    // Late sessionClosed from oldSession's background teardown arrives while
+    // newSession is already live under the same ID.
+    observer?.({ type: 'sessionClosed', sessionId: ID });
+    expect(unsubscribeNew).not.toHaveBeenCalled();
+
+    live.delete(ID);
+    currentSession = undefined;
+    observer?.({ type: 'sessionClosed', sessionId: ID });
+    expect(unsubscribeNew).toHaveBeenCalledOnce();
+  });
+
+  it('emits mcp-changed via the mcpServerUpdated notice fallback when no session MCP listener is attached', () => {
+    const live = new Set<string>([ID]);
+    const extNotification = vi.fn(async () => {});
+    const manager = {
+      provideHost: vi.fn(),
+      subscribe: vi.fn(() => vi.fn()),
+      isLive: (id: string) => live.has(id),
+      get: (id: string) => (id === ID ? {} : undefined),
+      requireSession: () => ({}),
+      close: vi.fn(),
+      shutdown: vi.fn(async () => {}),
+    };
+    const server = new QwenAcpServer(
+      {
+        argv: {},
+        connection: { extNotification },
+        manager,
+        managerReady: Promise.resolve(),
+      } as unknown as AcpServerParams,
+      { parentCapability: 'secret', toolGuardInstalled: false },
+    );
+    createdServers.push(server);
+
+    (
+      server as unknown as {
+        onThreadEvent(sessionId: string, event: unknown): void;
+      }
+    ).onThreadEvent(ID, { notice: { kind: 'mcpServerUpdated' } });
+
+    expect(extNotification).toHaveBeenCalledExactlyOnceWith(
+      'qwen/notify/session/mcp-changed',
+      { sessionId: ID },
     );
   });
 });
