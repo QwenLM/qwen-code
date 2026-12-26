@@ -384,7 +384,7 @@ const PATTERNS: PatternEntry[] = [
   // -------------------
   // Kimi K3's 256K variant shares the generation prefix but not its window,
   // so it is named before the 1M row (Kimi Code reports 262,144 for it).
-  [/^(?:kimi-)?k3-256k$/, LIMITS['256k']],
+  [/^(?:kimi-)?k3-256k(?:-|$)/, LIMITS['256k']],
   // Kimi K3 generation: 1M, including Kimi Code's bare `k3.1-pro` aliases.
   [KIMI_K3_GENERATION, LIMITS['1m']],
   [/^kimi-/, LIMITS['256k']], // Kimi fallback: 256K
@@ -450,7 +450,10 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   [/^minimax-m2\.5/i, LIMITS['64k']],
 
   // Kimi
-  [/^kimi-k3/, LIMITS['128k']], // Kimi K3: 128K default max output (up to 1M configurable)
+  // Kimi K3: 128K default max output (up to 1M configurable), for the whole
+  // generation with or without the `kimi-` prefix, the 256K variant included.
+  [/^(?:kimi-)?k3-256k(?:-|$)/, LIMITS['128k']],
+  [KIMI_K3_GENERATION, LIMITS['128k']],
   [/^kimi-k2\.5/, LIMITS['32k']],
 ];
 
