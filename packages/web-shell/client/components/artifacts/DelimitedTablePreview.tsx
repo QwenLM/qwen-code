@@ -114,12 +114,8 @@ export default function DelimitedTablePreview({
     col: number;
     anchor?: { row: number; col: number };
   }>();
-  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
-  useTableSelectionReset(() => {
-    pendingFocusRef.current = null;
-    setSelectedCoord(undefined);
-  });
   const [tableCopied, setTableCopied] = useState(false);
+  const pendingFocusRef = useRef<{ row: number; col: number } | null>(null);
 
   const onLoadErrorRef = useRef(onLoadError);
   onLoadErrorRef.current = onLoadError;
@@ -129,6 +125,20 @@ export default function DelimitedTablePreview({
     undefined,
   );
   const copyGenRef = useRef(0);
+  const resetCopyConfirmation = useCallback(() => {
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== undefined) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = undefined;
+    }
+    setTableCopied(false);
+  }, []);
+
+  useTableSelectionReset(() => {
+    pendingFocusRef.current = null;
+    setSelectedCoord(undefined);
+    resetCopyConfirmation();
+  });
 
   useEffect(
     () => () => {
@@ -288,6 +298,10 @@ export default function DelimitedTablePreview({
     });
   }, [allDataRows, normalizedQuery, activeSortState]);
 
+  useEffect(() => {
+    resetCopyConfirmation();
+  }, [resetCopyConfirmation, visibleRows, headerCells]);
+
   const baseColumnWidths = useMemo(() => {
     if (!parsed || parsed.columnCount === 0) return [];
     return computeSpreadsheetColumnWidths({
@@ -325,11 +339,7 @@ export default function DelimitedTablePreview({
 
   // Reset interactive view state when opening a different file.
   useEffect(() => {
-    copyGenRef.current += 1;
-    if (copyTimerRef.current !== undefined) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = undefined;
-    }
+    resetCopyConfirmation();
     setViewMode('table');
     setFirstRowHeader(true);
     setSearchQuery('');
@@ -337,8 +347,7 @@ export default function DelimitedTablePreview({
     pendingFocusRef.current = null;
     setSelectedCoord(undefined);
     resetWidths();
-    setTableCopied(false);
-  }, [workspacePath, artifactVersion, resetWidths]);
+  }, [workspacePath, artifactVersion, resetWidths, resetCopyConfirmation]);
 
   const handleSortToggle = useCallback((col: number) => {
     setSortState((prev) => {
@@ -372,12 +381,19 @@ export default function DelimitedTablePreview({
         }
         copyTimerRef.current = setTimeout(() => {
           copyTimerRef.current = undefined;
-          if (copyGenRef.current === gen) {
-            setTableCopied(false);
-          }
+          setTableCopied(false);
         }, COPY_CONFIRMED_MS);
       })
-      .catch(warnClipboardWriteFailure);
+      .catch((error: unknown) => {
+        if (copyGenRef.current === gen) {
+          if (copyTimerRef.current !== undefined) {
+            clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = undefined;
+          }
+          setTableCopied(false);
+        }
+        warnClipboardWriteFailure(error);
+      });
   }, [parsed, firstRowHeader, headerCells, visibleRows]);
 
   useLayoutEffect(() => {
@@ -594,6 +610,7 @@ export default function DelimitedTablePreview({
             </Button>
             <Button
               type="button"
+              data-web-shell-copy-table
               variant="ghost"
               size="sm"
               className="h-7 gap-1 px-2 text-xs [@media(any-pointer:coarse)]:h-8"
