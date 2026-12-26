@@ -740,5 +740,46 @@ describe('bridge session/set_model turn-boundary races', () => {
       expect(published[1]!.data).not.toHaveProperty('modelId');
       expect(boundary.snapshot()).toEqual({ epoch, revision: 2 });
     });
+
+    it('does not restore a taken pending intent cancelled while a guard holds it', () => {
+      const published: Array<{
+        type: string;
+        data: Record<string, unknown>;
+      }> = [];
+      const boundary = new ModelTurnBoundary();
+      const owner = {
+        sessionId: 'session-1',
+        events: {
+          publish: (event: { type: string; data: Record<string, unknown> }) =>
+            published.push(event),
+        },
+        promptActive: true,
+      } as unknown as ModelTurnBoundaryOwner;
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        async () => ({}),
+      );
+      const id = published[0]!.data['id'] as string;
+      const taken = boundary.takePending(owner);
+      expect(taken?.modelId).toBe('beta');
+      expect(boundary.snapshot().id).toBeUndefined();
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: '',
+          _meta: { cancelPendingModel: id },
+        },
+        async () => ({}),
+      );
+      boundary.restorePending(owner, taken);
+      expect(boundary.snapshot().id).toBeUndefined();
+      expect(boundary.snapshot().revision).toBe(2);
+    });
   });
 });

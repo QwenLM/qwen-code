@@ -16152,6 +16152,7 @@ export function createSessionControlPlane(
         }
         throw err;
       }
+      entry.modelBoundary.commitPending(supersededPending);
       return response;
     },
 

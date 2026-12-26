@@ -24,6 +24,7 @@ export interface ModelTurnBoundaryPending {
 
 export class ModelTurnBoundary {
   private pending?: ModelTurnBoundaryPending;
+  private takenPending?: ModelTurnBoundaryPending;
   private readonly epoch = randomUUID();
   private revision = 0;
   private readonly applying = new Set<Promise<void>>();
@@ -122,6 +123,8 @@ export class ModelTurnBoundary {
       if (this.pending && cancel === this.pending.id) {
         this.pending = undefined;
         this.publish(owner);
+      } else if (this.takenPending?.id === cancel) {
+        this.takenPending = undefined;
       }
       return Promise.resolve({ _meta: { modelBoundary: this.snapshot() } });
     }
@@ -160,6 +163,7 @@ export class ModelTurnBoundary {
     const pending = this.pending;
     if (!pending) return undefined;
     this.pending = undefined;
+    this.takenPending = pending;
     this.publish(owner);
     return pending;
   }
@@ -168,9 +172,17 @@ export class ModelTurnBoundary {
     owner: ModelTurnBoundaryOwner,
     pending: ModelTurnBoundaryPending | undefined,
   ) {
-    if (!pending || this.pending) return;
+    if (!pending || this.takenPending !== pending) return;
+    this.takenPending = undefined;
+    if (this.pending) return;
     this.pending = pending;
     this.publish(owner);
+  }
+
+  commitPending(pending: ModelTurnBoundaryPending | undefined) {
+    if (pending && this.takenPending === pending) {
+      this.takenPending = undefined;
+    }
   }
 
   private start(apply: Apply) {
