@@ -521,6 +521,10 @@ import {
   type ServeAppLifecycleController,
 } from './serve-app-lifecycle.js';
 import {
+  createGeneratedUiPolicyNotifier,
+  mountGeneratedUiRoutes,
+} from './server/lazy-generated-ui.js';
+import {
   LiveProviderConfigError,
   readLiveVoiceConfiguration,
   resolveLiveProviderCredential,
@@ -917,6 +921,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   primaryRuntimeEnv?: WorkspaceRuntimeEnvMetadata;
   daemonEnv?: Readonly<NodeJS.ProcessEnv>;
   modelSelectionBaseEnv?: Readonly<NodeJS.ProcessEnv>;
+  generatedUiModelEnv?: Readonly<NodeJS.ProcessEnv>;
   runtimePlatform?: NodeJS.Platform;
   voiceTranscriber?: WorkspaceVoiceRouteDeps['transcribe'];
   voiceCoordinator?: WorkspaceVoiceCoordinator;
@@ -1519,9 +1524,11 @@ export function createServeApp(
           : {}),
     });
   let serveSettingsVersion = 0;
+  const generatedUiPolicy = createGeneratedUiPolicyNotifier();
   const invalidateServeFeaturesCache = () => {
     serveSettingsVersion += 1;
     serveFeatures.invalidateServeFeaturesCache();
+    generatedUiPolicy.notify();
   };
   const getVoiceCacheVersion = () =>
     serveSettingsVersion + (deps.getVoiceCacheVersion?.() ?? 0);
@@ -3388,6 +3395,9 @@ export function createServeApp(
       );
     });
   }
+  const generatedUiRoutesMounted = Boolean(
+    webShellDir && !sandboxed && !hostedHarness && !deps.managedLocalWeb,
+  );
   const codexDiagnostics =
     !sandboxed && !hostedHarness && isLoopbackBind(opts.hostname)
       ? (req: express.Request, runtime: WorkspaceRuntime) =>
@@ -3404,6 +3414,7 @@ export function createServeApp(
   registerCapabilitiesRoutes(app, {
     codexDiagnostics,
     hostedHarness,
+    generatedUiRoutesMounted,
     executionSandboxEnabled: sandboxed,
     qwenCodeVersion: deps.qwenCodeVersion,
     mode: opts.mode,
@@ -3593,6 +3604,22 @@ export function createServeApp(
     safeBody,
     sendBridgeError,
   });
+  if (generatedUiRoutesMounted) {
+    mountGeneratedUiRoutes(app, {
+      workspaceRegistry,
+      trustedLoopbackMode,
+      daemonEnv: daemonEnvAtBoot,
+      modelEnv:
+        deps.generatedUiModelEnv ??
+        deps.modelSelectionBaseEnv ??
+        daemonEnvAtBoot,
+      runtimeToken: opts.token,
+      strictGate: mutate({ strict: true }),
+      subscribePolicyChange: generatedUiPolicy.subscribe,
+      sseAdmissionCaps,
+      serveAppLifecycle,
+    });
+  }
   registerWorkspaceGitRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
     bridge: primaryBridge,
@@ -4589,12 +4616,14 @@ export function createServeApp(
     sendBridgeError,
     parseAndValidateClientId: (req, res) =>
       parseAndValidateWorkspaceClientId(req, res, primaryBridge),
+    invalidateServeFeaturesCache,
   });
   registerWorkspaceQualifiedToolsRoutes(app, {
     workspaceRegistry,
     mutate,
     safeBody,
     sendBridgeError,
+    invalidateServeFeaturesCache,
   });
   mountLazyRoutes(app, {
     match: (req) =>

@@ -197,7 +197,10 @@ export type DaemonInboxCaseDetail = ReturnType<
   ReturnType<Validators['caseDetail']>
 >;
 export type DaemonInboxAgentPreview = ReturnType<Validators['preview']>;
-export type DaemonInboxCaseChoice = { revision: number } & (
+export type DaemonInboxCaseChoice = {
+  revision: number;
+  expectedHead?: string;
+} & (
   | {
       choice: 'accept' | 'reject' | 'defer';
       decisionId: string;
