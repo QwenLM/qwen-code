@@ -463,6 +463,11 @@ import {
   hasGenericEffortMapping,
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import {
+  isQwenReasoningModel,
+  isTieredEffortWireModel,
+} from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
+import { isDashScopeProvider } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/provider/dashscope-detection.js';
 import { getDeepSeekReasoningState } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import {
@@ -4076,25 +4081,70 @@ async function assertManagedConversationDirectoryIdentity(
 }
 
 function hasEffectiveDisablingRequestOverride(
-  generation: Pick<ContentGeneratorConfig, 'samplingParams' | 'extra_body'>,
+  generation: Pick<
+    ContentGeneratorConfig,
+    | 'samplingParams'
+    | 'extra_body'
+    | 'authType'
+    | 'model'
+    | 'baseUrl'
+    | 'reasoning'
+    | 'thinkingMandatory'
+  >,
+  options: {
+    modelReasoning?: ModelReasoningConfiguration;
+    mandatory?: boolean;
+  } = {},
 ): boolean {
+  const responsesWire = generation.authType === AuthType.USE_OPENAI_RESPONSES;
   // Provider buildRequest spreads extra_body over samplingParams, including
-  // whole nested objects, so only the merged top layer is effective.
+  // whole nested objects, so only the merged top layer is effective. The
+  // Responses wire ignores samplingParams except sampling scalars and strips
+  // extra_body.enable_thinking / thinking_budget.
   const override: Record<string, unknown> = {
-    ...(generation.samplingParams ?? {}),
+    ...(responsesWire ? {} : (generation.samplingParams ?? {})),
     ...(generation.extra_body ?? {}),
   };
-  if (
-    override['enable_thinking'] === false ||
-    override['reasoning_effort'] === 'none'
-  ) {
-    return true;
+  if (responsesWire) {
+    delete override['enable_thinking'];
+    delete override['thinking_budget'];
+    delete override['reasoning_effort'];
+  }
+  const thinkingEnabledDisabled = (() => {
+    const thinking = override['thinking'];
+    return isObjectRecord(thinking) && thinking['enabled'] === false;
+  })();
+  if (options.mandatory) {
+    // The mandatory-thinking rewrite strips or restores every other disable
+    // shape, while GLM's raw thinking.enabled is forwarded untouched.
+    return thinkingEnabledDisabled;
+  }
+  if (override['enable_thinking'] === false) return true;
+  if (override['reasoning_effort'] === 'none') {
+    const legacyDashScopeQwen =
+      !responsesWire &&
+      isDashScopeProvider(generation) &&
+      override['thinking_budget'] !== undefined &&
+      (() => {
+        const model = getRequestModel(generation);
+        if (!isQwenReasoningModel(model)) return false;
+        if (options.modelReasoning?.profile) {
+          return options.modelReasoning.profile !== 'dashscope-effort';
+        }
+        return !isTieredEffortWireModel(model, options.modelReasoning);
+      })();
+    if (!legacyDashScopeQwen) return true;
   }
   const reasoning = override['reasoning'];
-  if (reasoning === false) return true;
+  const responsesHasExplicitEffort =
+    responsesWire &&
+    isObjectRecord(generation.reasoning) &&
+    typeof generation.reasoning['effort'] === 'string';
   if (
-    isObjectRecord(reasoning) &&
-    (reasoning['enabled'] === false || reasoning['effort'] === 'none')
+    !responsesHasExplicitEffort &&
+    (reasoning === false ||
+      (isObjectRecord(reasoning) &&
+        (reasoning['enabled'] === false || reasoning['effort'] === 'none')))
   ) {
     return true;
   }
@@ -7971,7 +8021,12 @@ class QwenAgent implements Agent {
                   : confirmedValue !== undefined
                 : confirmedValue === selected;
             const hasDisablingRequestOverride =
-              hasEffectiveDisablingRequestOverride(generation);
+              hasEffectiveDisablingRequestOverride(generation, {
+                modelReasoning,
+                mandatory:
+                  generation.thinkingMandatory === true ||
+                  modelReasoning?.canDisable === false,
+              });
             if (
               !confirmed ||
               (systemReasoningEnabled &&
