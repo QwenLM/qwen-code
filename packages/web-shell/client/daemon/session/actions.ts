@@ -2843,18 +2843,17 @@ export function createDaemonSessionActions({
         const meta = result?.['_meta'] as Record<string, unknown> | undefined;
         const boundary = selection && meta?.['modelBoundary'];
         if (boundary) {
-          setConnection((current) =>
-            isOwner(current)
-              ? {
-                  ...current,
-                  modelBoundary: readModelBoundary(
-                    session.sessionId,
-                    boundary,
-                    current.modelBoundary,
-                  ),
-                }
-              : current,
-          );
+          setConnection((current) => {
+            if (!isOwner(current)) return current;
+            const next = readModelBoundary(
+              session.sessionId,
+              boundary,
+              current.modelBoundary,
+            );
+            return next === undefined
+              ? current
+              : { ...current, modelBoundary: next };
+          });
           return result;
         }
         const modelGeneration = ++modelMutationGeneration;

@@ -3124,11 +3124,11 @@ export const ChatEditor = memo(
         focusComposer();
         return;
       }
-      // The permission control is disabled for as long as a mode change is in
-      // flight, which can outlast the chip; the model control never is.
+      // Both toolbar controls can be disabled while a mode change or model
+      // action is in flight; focus only a control that can accept it.
       toolbar
         ?.querySelector<HTMLElement>(
-          '[data-web-shell-mode-button]:not(:disabled), [data-web-shell-model-button]',
+          '[data-web-shell-mode-button]:not(:disabled), [data-web-shell-model-button]:not(:disabled)',
         )
         ?.focus();
     }, [disabled, focusComposer]);

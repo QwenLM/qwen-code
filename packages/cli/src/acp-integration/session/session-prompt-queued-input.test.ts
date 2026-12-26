@@ -938,10 +938,15 @@ describe('Session', () => {
           mockGoalRuntime.permitForTurn.mockImplementation((turnKey: string) =>
             turnKey === 'goal-runtime:turn-send-now' ? permit : undefined,
           );
-          mockClient.extMethod = vi
-            .fn()
-            .mockResolvedValueOnce({ messages: ['use plan B instead'] })
-            .mockResolvedValue({ messages: [] });
+          let drained = false;
+          mockClient.extMethod = vi.fn(async (method) => {
+            if (method === '_qwencode/start_turn') return { accepted: true };
+            if (method === 'craft/drainMidTurnQueue' && !drained) {
+              drained = true;
+              return { messages: ['use plan B instead'] };
+            }
+            return { messages: [] };
+          });
           const { streaming, state } = openResponse([textChunk]);
 
           await boundGoalHost!.startGoalTurn({

@@ -839,18 +839,17 @@ export function updateConnectionFromDaemonEvent(
     case 'model_pending_changed': {
       const sessionId = getString(getRecord(event.data), 'sessionId');
       if (sessionId)
-        setConnection((current) =>
-          current.sessionId === sessionId
-            ? {
-                ...current,
-                modelBoundary: readModelBoundary(
-                  sessionId,
-                  event.data,
-                  current.modelBoundary,
-                ),
-              }
-            : current,
-        );
+        setConnection((current) => {
+          if (current.sessionId !== sessionId) return current;
+          const modelBoundary = readModelBoundary(
+            sessionId,
+            event.data,
+            current.modelBoundary,
+          );
+          return modelBoundary === undefined
+            ? current
+            : { ...current, modelBoundary };
+        });
       break;
     }
     case 'model_switched': {

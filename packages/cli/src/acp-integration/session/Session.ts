@@ -12295,14 +12295,14 @@ export class Session implements SessionContext {
    */
   async #emitGoalStartTurn(turnId: string): Promise<void> {
     try {
-      await this.client.extNotification(START_TURN_METHOD, {
+      await this.client.extMethod(START_TURN_METHOD, {
         sessionId: this.sessionId,
         source: 'goal',
         turnId,
       });
     } catch (error) {
       debugLogger.debug(
-        `Goal start-turn extNotification dropped: ${this.#formatError(error)}`,
+        `Goal start-turn extMethod dropped: ${this.#formatError(error)}`,
       );
     }
   }

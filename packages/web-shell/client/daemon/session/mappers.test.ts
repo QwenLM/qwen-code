@@ -2252,6 +2252,29 @@ describe('model turn boundary mapping', () => {
     expect(stale.modelBoundary).toBe(cleared.modelBoundary);
   });
 
+  it('ignores malformed model_pending_changed snapshots', () => {
+    const base: DaemonConnectionState = {
+      status: 'connected',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace',
+      modelBoundary: {
+        sessionId: 'session-1',
+        revision: 3,
+        epoch: 'e1',
+        id: 'pending-1',
+        modelId: 'beta',
+      },
+    };
+    for (const revision of [-1, 1.5, '3']) {
+      const next = applyEvent(base, {
+        v: 1,
+        type: 'model_pending_changed',
+        data: { sessionId: 'session-1', revision, epoch: 'e1' },
+      } as DaemonEvent);
+      expect(next).toBe(base);
+    }
+  });
+
   it('keeps the newer boundary when session context carries a stale revision', () => {
     const current: DaemonConnectionState = {
       status: 'connected',

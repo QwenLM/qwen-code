@@ -74,7 +74,8 @@ import {
 import { WorkflowDetailsProvider } from '../workflowDetailsContext';
 import { useI18n } from '../i18n';
 import { getWorkflowModeMessages } from './workflow-mode-messages';
-import { isQueuedModelSwitch, useModelScopeProps } from './ModelScope';
+import { useModelScopeProps } from './ModelScope';
+import { useQueuedModelConfirmation } from './use-queued-model-confirmation';
 import {
   McpAppReadOnlyContext,
   McpAppVisibilityContext,
@@ -2401,6 +2402,12 @@ export function ChatPane({
     () => modelShortcutKey(modelPickerScope),
     [modelPickerScope],
   );
+  const { resolve: resolveModelPick } = useQueuedModelConfirmation(
+    connection,
+    (modelId) => {
+      recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+    },
+  );
   const handleSelectModel = useCallback(
     async (
       modelId: string,
@@ -2411,17 +2418,19 @@ export function ChatPane({
       try {
         const result = await actions.setModel(modelId, selection ?? {});
         if (!owner.isCurrent()) return false;
-        const queued = isQueuedModelSwitch(result);
-        if (!selection?.cancelPending && !queued) {
-          recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-        }
+        const queued = resolveModelPick(
+          connectionRef.current.sessionId,
+          selection,
+          result,
+          modelId,
+        );
         return queued ? 'queued' : true;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, 'Failed to switch model');
         return false;
       }
     },
-    [actions, reportError, modelShortcutsKey, modelRoutes, sessionOwnerGuard],
+    [actions, reportError, resolveModelPick, sessionOwnerGuard],
   );
   const handleWorkflowModeChange = useCallback(
     (requested: boolean) => {

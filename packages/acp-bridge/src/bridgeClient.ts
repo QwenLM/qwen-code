@@ -816,6 +816,8 @@ export interface BridgeClientSessionEntry {
   modelRoundtripInFlight?: boolean;
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
+  /** Live model boundary; request-shaped Goal starts wait for in-flight switches. */
+  modelBoundary?: { waitForApplying(): Promise<void> };
   currentApprovalMode?: string;
   /**
    * Set while the session's channel is quarantined for a missing workspace
@@ -1813,6 +1815,19 @@ export class BridgeClient implements Client {
     }
     if (method === START_TURN_METHOD) {
       const sessionId = params['sessionId'];
+      if (typeof sessionId === 'string' && params['source'] === 'goal') {
+        if (!this.ownsSession(sessionId)) return { accepted: false };
+        const entry = this.resolveEntry(sessionId);
+        if (!entry) return { accepted: false };
+        await entry.modelBoundary?.waitForApplying();
+        if (
+          !this.ownsSession(sessionId) ||
+          this.resolveEntry(sessionId) !== entry
+        )
+          return { accepted: false };
+        this.activateGoalTurn(sessionId, entry, params);
+        return { accepted: true };
+      }
       const turn = parseBackgroundNotificationTurn(params);
       const afterPromptId = params['afterPromptId'];
       if (
@@ -3361,21 +3376,7 @@ export class BridgeClient implements Client {
       }
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
-      const turnId = params['turnId'];
-      const goalTurnId =
-        typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 256
-          ? turnId
-          : undefined;
-      if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
-      clearSessionRetryStatus(entry);
-      // A resumed Goal supersedes its own failure, not an unrelated prompt's.
-      if (entry.turnError?.code === GOAL_QUOTA_ERROR_CODE) {
-        delete entry.turnError;
-        delete entry.turnErrorEvent;
-      }
-      entry.goalTurnActive = true;
-      entry.goalTurnId = goalTurnId;
-      this.onGoalTurnStart?.(sessionId);
+      this.activateGoalTurn(sessionId, entry, params);
       return;
     }
     if (method === CHILD_NOTIFICATIONS.endTurn) {
@@ -4169,6 +4170,28 @@ export class BridgeClient implements Client {
    * compat (transition — see §6 of the design doc), itself deduped via the
    * `legacyFrameSent` flag.
    */
+  private activateGoalTurn(
+    sessionId: string,
+    entry: BridgeClientSessionEntry,
+    params: Record<string, unknown>,
+  ): void {
+    const turnId = params['turnId'];
+    const goalTurnId =
+      typeof turnId === 'string' && turnId.length > 0 && turnId.length <= 256
+        ? turnId
+        : undefined;
+    if (entry.goalTurnId !== goalTurnId) clearGoalTurn(entry, this.mediator);
+    clearSessionRetryStatus(entry);
+    // A resumed Goal supersedes its own failure, not an unrelated prompt's.
+    if (entry.turnError?.code === GOAL_QUOTA_ERROR_CODE) {
+      delete entry.turnError;
+      delete entry.turnErrorEvent;
+    }
+    entry.goalTurnActive = true;
+    entry.goalTurnId = goalTurnId;
+    this.onGoalTurnStart?.(sessionId);
+  }
+
   private handleInSessionModeUpdate(params: Record<string, unknown>): void {
     const sessionId = params['sessionId'];
     const currentModeId = params['currentModeId'];

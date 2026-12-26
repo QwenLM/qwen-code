@@ -347,10 +347,8 @@ import {
 } from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
-import {
-  isQueuedModelSwitch,
-  useModelScopeProps,
-} from './components/ModelScope';
+import { useModelScopeProps } from './components/ModelScope';
+import { useQueuedModelConfirmation } from './components/use-queued-model-confirmation';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   resolveComposerSubmission,
@@ -13495,6 +13493,17 @@ export function App({
   );
   const connectionRef = useRef(connection);
   connectionRef.current = connection;
+  const { resolve: resolveModelPick } = useQueuedModelConfirmation(
+    connection,
+    (modelId) => {
+      recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+      welcomePolicyRef.current?.recordConfirmedModel(
+        connectionRef.current.sessionContext?.kind,
+        modelId,
+        modelRoutes,
+      );
+    },
+  );
   const selectWelcomeModel = useCallback(
     (modelId: string) => {
       const models = connectionRef.current.models;
@@ -23864,14 +23873,12 @@ export function App({
                 .setModel(modelArg, {})
                 .then((result) => {
                   if (!owner.isCurrent()) return;
-                  if (!isQueuedModelSwitch(result)) {
-                    recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
-                    welcomePolicyRef.current?.recordConfirmedModel(
-                      connectionRef.current.sessionContext?.kind,
-                      modelArg,
-                      modelRoutes,
-                    );
-                  }
+                  resolveModelPick(
+                    connectionRef.current.sessionId,
+                    undefined,
+                    result,
+                    modelArg,
+                  );
                 })
                 .catch((error: unknown) => {
                   if (!owner.isCurrent()) return;
@@ -24756,6 +24763,7 @@ export function App({
       loadSidebarSession,
       pushToast,
       reportError,
+      resolveModelPick,
       runVisibleRecap,
       runVisibleBtw,
       runSendCommand,
@@ -24763,8 +24771,6 @@ export function App({
       renameCurrentSession,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
-      modelShortcutsKey,
-      modelRoutes,
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
@@ -25829,15 +25835,12 @@ export function App({
           ) {
             return false;
           }
-          const queued = isQueuedModelSwitch(result);
-          if (!selection?.cancelPending && !queued) {
-            recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
-            welcomePolicyRef.current?.recordConfirmedModel(
-              connectionRef.current.sessionContext?.kind,
-              modelId,
-              modelRoutes,
-            );
-          }
+          const queued = resolveModelPick(
+            connectionRef.current.sessionId,
+            selection,
+            result,
+            modelId,
+          );
           return queued ? 'queued' : true;
         })
         .catch((error: unknown) => {
@@ -25852,11 +25855,10 @@ export function App({
     },
     [
       reportError,
+      resolveModelPick,
       sessionActions,
       sessionOwnerGuard,
       selectWelcomeModel,
-      modelShortcutsKey,
-      modelRoutes,
       t,
     ],
   );

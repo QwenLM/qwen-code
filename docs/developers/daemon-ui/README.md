@@ -78,6 +78,7 @@ store.subscribe(() => {
 | `permission.request`         | Tool needs user authorization                                                                                     |
 | `permission.resolved`        | Permission decision arrived                                                                                       |
 | `model.changed`              | Session model switched                                                                                            |
+| `model.pending`              | Pending turn-boundary model-switch snapshot changed (ignored by transcript/terminal renderers)                    |
 | `status` / `debug` / `error` | Status / debug / error blocks                                                                                     |
 
 > **Status-less `tool.update` (`nameOnly: true`)**: When the daemon emits a metadata-only `_meta.toolLifecycle` update (no `status`, `title`, `kind`, or `content`), `normalizeDaemonEvent` emits `{ type: 'tool.update', toolCallId, toolName, subagentId?, parentToolCallId?, nameOnly: true }` without a `status`. Transcript reducers use it only to name a matching block on the same main/subagent side (or park the name for a subsequent create) and must never create a block from it; activity detectors, terminal formatters, and other consumers that expect status-bearing tool updates should ignore events with `nameOnly === true`.

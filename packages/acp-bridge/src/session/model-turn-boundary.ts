@@ -29,9 +29,18 @@ export interface ModelTurnBoundaryPending {
   apply: () => Promise<SetSessionModelResponse>;
 }
 
+interface SwitchRecord {
+  seq: number;
+  pending?: ModelTurnBoundaryPending;
+}
+
 export class ModelTurnBoundary {
   private pending?: ModelTurnBoundaryPending;
   private takenPending?: ModelTurnBoundaryPending;
+  private readonly pendingSeq = new WeakMap<ModelTurnBoundaryPending, number>();
+  private readonly switchRecords: SwitchRecord[] = [];
+  private heldSettledWaiters: Array<() => void> = [];
+  private sequence = 0;
   private readonly epoch = randomUUID();
   private revision = 0;
   private readonly applying = new Set<Promise<void>>();
@@ -69,9 +78,21 @@ export class ModelTurnBoundary {
   }
 
   async waitForApplying() {
-    while (this.applying.size > 0) {
-      await Promise.all([...this.applying]);
+    while (this.applying.size > 0 || this.takenPending !== undefined) {
+      if (this.applying.size > 0) {
+        await Promise.all([...this.applying]);
+      } else {
+        await new Promise<void>((resolve) => {
+          this.heldSettledWaiters.push(resolve);
+        });
+      }
     }
+  }
+
+  private notifyHeldSettled() {
+    const waiters = this.heldSettledWaiters;
+    this.heldSettledWaiters = [];
+    for (const resolve of waiters) resolve();
   }
 
   run<TSource>(
@@ -132,6 +153,7 @@ export class ModelTurnBoundary {
         this.publish(owner);
       } else if (this.takenPending?.id === cancel) {
         this.takenPending = undefined;
+        this.notifyHeldSettled();
       }
       return Promise.resolve({ _meta: { modelBoundary: this.snapshot() } });
     }
@@ -139,12 +161,15 @@ export class ModelTurnBoundary {
     // A newer boundary request supersedes any intent held by an in-flight
     // guarded/config/attach switch so a later refusal cannot restore it.
     this.takenPending = undefined;
+    this.notifyHeldSettled();
     if (owner.promptActive || owner.goalTurnActive || owner.backgroundTurn) {
-      this.pending = {
+      const pending: ModelTurnBoundaryPending = {
         id: randomUUID(),
         modelId: req.modelId,
         apply,
       };
+      this.pendingSeq.set(pending, ++this.sequence);
+      this.pending = pending;
       this.publish(owner);
       return Promise.resolve({ _meta: { modelBoundary: this.snapshot() } });
     }
@@ -166,13 +191,17 @@ export class ModelTurnBoundary {
   }
 
   clearPending(owner: ModelTurnBoundaryOwner) {
-    this.takePending(owner);
+    const hadPending = this.pending !== undefined;
+    this.pending = undefined;
+    this.takenPending = undefined;
+    this.notifyHeldSettled();
+    if (hadPending) this.publish(owner);
   }
 
   takePending(owner: ModelTurnBoundaryOwner) {
     const pending = this.pending;
-    this.takenPending = pending;
     if (!pending) return undefined;
+    this.takenPending = pending;
     this.pending = undefined;
     this.publish(owner);
     return pending;
@@ -184,6 +213,7 @@ export class ModelTurnBoundary {
   ) {
     if (!pending || this.takenPending !== pending) return;
     this.takenPending = undefined;
+    this.notifyHeldSettled();
     if (this.pending) return;
     this.pending = pending;
     this.publish(owner);
@@ -192,6 +222,7 @@ export class ModelTurnBoundary {
   commitPending(pending: ModelTurnBoundaryPending | undefined) {
     if (pending && this.takenPending === pending) {
       this.takenPending = undefined;
+      this.notifyHeldSettled();
     }
   }
 
@@ -199,22 +230,64 @@ export class ModelTurnBoundary {
     owner: ModelTurnBoundaryOwner,
     guarded: boolean,
   ): ModelTurnBoundaryPending | undefined {
+    const seq = ++this.sequence;
     if (!guarded) {
       this.clearPending(owner);
+      this.switchRecords.push({ seq });
       return undefined;
     }
-    return this.takePending(owner);
+    const pending = this.takePending(owner);
+    this.switchRecords.push(pending ? { seq, pending } : { seq });
+    return pending;
   }
 
   settleSwitch(
     owner: ModelTurnBoundaryOwner,
     pending: ModelTurnBoundaryPending | undefined,
     refused: boolean,
+    supersede = false,
   ) {
+    const record = this.takeSwitchRecord(pending);
     if (refused) {
       this.restorePending(owner, pending);
     } else {
       this.commitPending(pending);
+      if (supersede) this.dropSupersededPending(owner, record?.seq);
+    }
+    this.notifyHeldSettled();
+  }
+
+  private takeSwitchRecord(pending: ModelTurnBoundaryPending | undefined) {
+    if (pending) {
+      const index = this.switchRecords.findIndex(
+        (record) => record.pending === pending,
+      );
+      return index === -1 ? undefined : this.switchRecords.splice(index, 1)[0];
+    }
+    const index = this.switchRecords.findIndex(
+      (record) => record.pending === undefined,
+    );
+    return index === -1 ? undefined : this.switchRecords.splice(index, 1)[0];
+  }
+
+  private dropSupersededPending(
+    owner: ModelTurnBoundaryOwner,
+    seq: number | undefined,
+  ) {
+    if (seq === undefined) return;
+    const takenSeq = this.takenPending
+      ? this.pendingSeq.get(this.takenPending)
+      : undefined;
+    if (takenSeq !== undefined && takenSeq < seq) {
+      this.takenPending = undefined;
+      this.notifyHeldSettled();
+    }
+    const pendingSeq = this.pending
+      ? this.pendingSeq.get(this.pending)
+      : undefined;
+    if (pendingSeq !== undefined && pendingSeq < seq) {
+      this.pending = undefined;
+      this.publish(owner);
     }
   }
 
@@ -225,7 +298,7 @@ export class ModelTurnBoundary {
     owner: T,
     abortSignal?: AbortSignal,
   ) {
-    const waited = this.applying.size > 0;
+    const waited = this.applying.size > 0 || this.takenPending !== undefined;
     await this.waitForApplying();
     assertLive(sessionId, owner);
     if (isClosing()) throw new SessionNotFoundError(sessionId);

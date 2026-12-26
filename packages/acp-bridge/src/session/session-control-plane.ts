@@ -5047,13 +5047,16 @@ export function createSessionControlPlane(
       opts.fileSystem,
       // §2.3: centralised model_switched publish — keeps cache + generation
       // update atomic. BridgeClient calls this instead of inlining publish.
-      (entry, modelId, originator, subscriptionSignedOut) =>
+      (entry, modelId, originator, subscriptionSignedOut) => {
+        const sessionEntry = entry as SessionEntry;
         publishModelSwitched(
-          entry as SessionEntry,
+          sessionEntry,
           modelId,
           originator,
           subscriptionSignedOut,
-        ),
+        );
+        sessionEntry.modelBoundary.clearPending(sessionEntry);
+      },
       // A2: centralised approval_mode_changed publish on in-session mode
       // promotion. `previous` is read from the bridge state cache.
       (entry, modeId, originator, planExecutionMode) => {
@@ -6451,7 +6454,7 @@ export function createSessionControlPlane(
             ...(originatorClientId ? { originatorClientId } : {}),
           });
         }
-        entry.modelBoundary.settleSwitch(entry, held, false);
+        entry.modelBoundary.settleSwitch(entry, held, false, true);
         succeeded = true;
       } catch (err) {
         if (err instanceof BridgeTimeoutError) {
@@ -16065,7 +16068,7 @@ export function createSessionControlPlane(
         }
         throw err;
       }
-      entry.modelBoundary.settleSwitch(entry, held, false);
+      entry.modelBoundary.settleSwitch(entry, held, false, true);
       return response;
     },
 
@@ -16111,7 +16114,7 @@ export function createSessionControlPlane(
               if (currentModel) {
                 publishModelSwitched(entry, currentModel, undefined);
               }
-              entry.modelBoundary.settleSwitch(entry, held, false);
+              entry.modelBoundary.settleSwitch(entry, held, false, true);
             }
             return response;
           } finally {

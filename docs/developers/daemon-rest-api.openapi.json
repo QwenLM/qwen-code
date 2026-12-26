@@ -928,7 +928,7 @@
         "operationId": "setSessionModel",
         "tags": ["Sessions"],
         "summary": "Switch the session model",
-        "description": "Selects a model within the session current model service and emits model_switched or model_switch_failed.",
+        "description": "Selects a model within the session current model service. Emits model_switched when a switch applies and model_switch_failed when it fails; queued turn-boundary and cancellation requests return the live snapshot in `_meta.modelBoundary`.",
         "externalDocs": {
           "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidmodel"
         },
@@ -975,7 +975,7 @@
         },
         "responses": {
           "200": {
-            "description": "Model switched.",
+            "description": "Model switch applied immediately, queued for the next turn boundary, or matching pending intent cancelled; inspect `_meta.modelBoundary` for the resulting pending snapshot and `model_switched` for an applied switch.",
             "content": {
               "application/json": {
                 "schema": {
@@ -985,7 +985,7 @@
             }
           },
           "400": {
-            "description": "The model id or client id is invalid.",
+            "description": "The model id, client id, or request metadata is invalid (including malformed `cancelPendingModel` or conflicting fields).",
             "content": {
               "application/json": {
                 "schema": {

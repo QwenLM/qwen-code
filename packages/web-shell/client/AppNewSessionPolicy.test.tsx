@@ -618,7 +618,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
       },
     });
 
-    renderApp();
+    const { rerender } = renderApp();
     await flush();
 
     await act(async () => {
@@ -630,6 +630,17 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
       workspaceCwd: '/tmp/project',
     });
     expect(readLastUsedSessionSelection(storageKey)).toBeUndefined();
+
+    mockConnection.currentModel = 'beta(openai)';
+    mockConnection.modelBoundary = {
+      sessionId: 'active-session-queued',
+      revision: 2,
+    };
+    rerender();
+    await flush();
+    expect(readLastUsedSessionSelection(storageKey)).toMatchObject({
+      modelId: 'beta(openai)',
+    });
   });
 
   it('captures active session model and effort on createNewSession for inherit policy and submits startupConfig', async () => {

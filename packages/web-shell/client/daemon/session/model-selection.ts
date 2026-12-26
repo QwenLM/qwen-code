@@ -25,7 +25,12 @@ export function readModelBoundary(
 ): DaemonConnectionState['modelBoundary'] {
   if (!value || typeof value !== 'object') return undefined;
   const { revision, id, modelId, epoch } = value as Record<string, unknown>;
-  if (typeof revision !== 'number') return undefined;
+  if (
+    typeof revision !== 'number' ||
+    !Number.isInteger(revision) ||
+    revision < 0
+  )
+    return undefined;
   if (
     previous?.sessionId === sessionId &&
     previous.epoch === epoch &&
