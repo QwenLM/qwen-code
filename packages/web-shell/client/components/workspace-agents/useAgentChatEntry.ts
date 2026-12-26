@@ -587,6 +587,10 @@ export function useAgentChatEntry({
             selected?.sessionId !== sessionId ||
             selected.cwd !== cwd ||
             metadata?.codexTags?.length !== 1 ||
+            metadata.draftReplyQuotes?.length ||
+            metadata.inputAnnotations?.some(
+              ({ reference }) => reference.id !== chip.id,
+            ) ||
             metadata.shellMode ||
             !hasCodexRequestBody(text, codexOffset)))
       ) {

@@ -6,7 +6,7 @@
 
 import type { InlineTagPlacement } from '../utils/composerTag';
 import type { WebShellComposerTag } from '../customization';
-import type { ComposerSubmitMetadata } from './useComposerCore';
+import type { ComposerSubmitMetadata } from './composer-submission';
 
 export function isCodexTag(tag: WebShellComposerTag): boolean {
   return tag.id === 'builtin:codex';

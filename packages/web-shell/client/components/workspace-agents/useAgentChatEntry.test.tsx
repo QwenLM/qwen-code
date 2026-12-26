@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionAgentsApi } from './session-agents-api';
+import { replyQuote } from '../../test/replyQuoteHelper';
 
 const createThreadsHttpApi = vi.hoisted(() => vi.fn());
 vi.mock('./threads-api', () => ({ createThreadsHttpApi }));
@@ -173,6 +174,34 @@ describe('built-in Codex', () => {
     item!.onSelect?.();
     expect(onError).toHaveBeenCalledWith('collab.codex.unavailable');
     const tag = item!.composerTag!;
+    const quote = replyQuote('message-id', 'Earlier reply');
+    latestEntry.submit(
+      'Earlier reply\n\n@codex hi',
+      undefined,
+      undefined,
+      undefined,
+      {
+        codexTags: [tag],
+        draftReplyQuotes: [quote],
+      },
+    );
+    await settle();
+    expect(onError).toHaveBeenLastCalledWith('collab.codex.invalid');
+    expect(mentionCodex).not.toHaveBeenCalled();
+    latestEntry.submit('@codex @ext hi', undefined, undefined, undefined, {
+      codexTags: [tag],
+      inputAnnotations: [
+        {
+          type: 'reference',
+          reference: { id: 'ext:example' },
+          start: 7,
+          end: 11,
+          text: '@ext',
+        },
+      ],
+    });
+    await settle();
+    expect(mentionCodex).not.toHaveBeenCalled();
     for (const codexTags of [
       [tag, tag],
       [{ ...tag, metadata: { sessionId: 'other', cwd: '/repo' } }],

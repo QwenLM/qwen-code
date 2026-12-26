@@ -7,6 +7,7 @@
 
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react';
+import { replyQuote } from '../test/replyQuoteHelper';
 import {
   getInlineComposerTags,
   type UseComposerCoreReturn,
@@ -70,6 +71,24 @@ it.each(['inline', 'top'] as const)(
     });
   },
 );
+
+it('keeps the source quote visible to the Codex submit gate after reload', async () => {
+  const quote = replyQuote('quoted', 'Earlier reply');
+  await mount();
+  act(() => {
+    latest.setText('explain');
+    latest.addTags([tag], { placement: 'top' });
+    latest.handle.addReplyQuote?.(quote);
+    window.dispatchEvent(new Event('pagehide'));
+  });
+  unmountComposerMount();
+  const { onSubmit } = await mount();
+  act(() => latest.submitText());
+  expect(onSubmit.mock.calls[0]?.[4]).toMatchObject({
+    codexTags: [expect.objectContaining({ id: tag.id })],
+    draftReplyQuotes: [quote],
+  });
+});
 
 it('does not restore a top Codex tag removed before reload', async () => {
   await mount();
