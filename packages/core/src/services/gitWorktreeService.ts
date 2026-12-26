@@ -23,20 +23,13 @@ import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
-import {
-  hasFilterAttributes,
-  runGitWithFilterNeutralization,
-} from '../utils/git-safe-exec.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
 import { GitRepoLayout } from './git-repo-layout.js';
-import {
-  isLazyWorktree,
-  materializeLazyWorktree,
-  matchesLazyIndex,
-} from './lazy-worktree.js';
-import { prepareLazyWorktreeCreation } from './git-worktree-lazy-creation.js';
+import { materializeLazyWorktree, matchesLazyIndex } from './lazy-worktree.js';
+import { prepareAndAddWorktree } from './git-worktree-lazy-creation.js';
+import { runWorktreeStatusProbe } from './git-worktree-lazy-status.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import {
@@ -833,37 +826,6 @@ export async function worktreeHasPopulatedGitlink(
  * and a clean enclosing repo would read as "no work", authorizing the
  * destructive sinks this predicate gates.
  */
-async function runWorktreeStatusProbe(
-  worktreePath: string,
-  args: string[],
-  maxBuffer?: number,
-): Promise<{ stdout: string; stderr: string }> {
-  if (await isLazyWorktree(worktreePath)) {
-    const tracked = (
-      await runGitCapture(
-        worktreePath,
-        [...NO_EXEC_CONFIG, 'ls-files', '-z'],
-        undefined,
-        64 * 1024 * 1024,
-      )
-    ).stdout
-      .split('\0')
-      .filter(Boolean);
-    if (await hasFilterAttributes(worktreePath, tracked)) {
-      throw new Error(
-        'Lazy worktree filter attributes require manual recovery',
-      );
-    }
-    return runGitWithFilterNeutralization(worktreePath, args, { maxBuffer });
-  }
-  return runGitCapture(
-    worktreePath,
-    [...NO_EXEC_CONFIG, ...args],
-    undefined,
-    maxBuffer,
-  );
-}
-
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
@@ -4159,7 +4121,7 @@ export class GitWorktreeService {
       customExcludeRuleAdded = await this.ensureWorktreesGitignored(slug);
       signal?.throwIfAborted();
 
-      const lazyCheckout = await prepareLazyWorktreeCreation({
+      const lazyCheckout = await prepareAndAddWorktree({
         requested: Boolean(options?.lazy),
         detached,
         defaultRoot: this.userWorktreeRoot.isDefault,
@@ -4167,24 +4129,15 @@ export class GitWorktreeService {
         hasDirtyStateSource: Boolean(options?.dirtyStateSource),
         sourceRepoPath: this.sourceRepoPath,
         base,
-      });
-      signal?.throwIfAborted();
-      gitAddStarted = true;
-      const worktreeAddArgs = lazyCheckout.worktreeAddArgs(
         worktreePath,
-        base,
         branchName,
-      );
-      if (lazyCheckout.lazy) {
-        await runGitWithFilterNeutralization(
-          this.sourceRepoPath,
-          worktreeAddArgs,
-        );
-      } else {
-        await git.raw(worktreeAddArgs);
-      }
+        signal,
+        rawAdd: (args) => git.raw(args),
+        onBeforeAdd: () => {
+          gitAddStarted = true;
+        },
+      });
       checkoutCreatedByThisCall = true;
-      await lazyCheckout.initializeCheckout(worktreePath, base);
 
       // Configure core.hooksPath so commits inside the worktree run the
       // main repo's hooks (the new worktree's .git directory has no hooks

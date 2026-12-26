@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runGitWithFilterNeutralization } from '../utils/git-safe-exec.js';
 import {
   initializeLazyCheckout,
   planLazyCheckout,
@@ -75,4 +76,56 @@ export async function prepareLazyWorktreeCreation({
         : `eager:${plan ?? 'unsupported-options'}`;
     },
   };
+}
+
+export async function prepareAndAddWorktree({
+  requested,
+  detached,
+  defaultRoot,
+  symlinkDirectoryCount,
+  hasDirtyStateSource,
+  sourceRepoPath,
+  base,
+  worktreePath,
+  branchName,
+  signal,
+  rawAdd,
+  onBeforeAdd,
+}: {
+  requested: boolean;
+  detached: boolean;
+  defaultRoot: boolean;
+  symlinkDirectoryCount: number;
+  hasDirtyStateSource: boolean;
+  sourceRepoPath: string;
+  base: string;
+  worktreePath: string;
+  branchName: string;
+  signal?: AbortSignal;
+  rawAdd: (args: string[]) => Promise<unknown>;
+  onBeforeAdd: () => void;
+}): Promise<LazyWorktreeCreation> {
+  const lazyCheckout = await prepareLazyWorktreeCreation({
+    requested,
+    detached,
+    defaultRoot,
+    symlinkDirectoryCount,
+    hasDirtyStateSource,
+    sourceRepoPath,
+    base,
+  });
+  signal?.throwIfAborted();
+  onBeforeAdd();
+  const worktreeAddArgs = lazyCheckout.worktreeAddArgs(
+    worktreePath,
+    base,
+    branchName,
+  );
+  if (lazyCheckout.lazy) {
+    await runGitWithFilterNeutralization(sourceRepoPath, worktreeAddArgs);
+  } else {
+    await rawAdd(worktreeAddArgs);
+  }
+  await lazyCheckout.initializeCheckout(worktreePath, base);
+  return lazyCheckout;
 }
