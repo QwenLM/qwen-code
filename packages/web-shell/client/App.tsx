@@ -20284,6 +20284,7 @@ export function App({
             composerSourceVersionRef.current += 1;
             setPendingSessionContext(undefined);
           }
+          return true;
         } catch (error) {
           if (
             sessionOpenInvocationRef.current === invocation &&
@@ -20300,7 +20301,7 @@ export function App({
           throw error;
         }
       };
-      return runOrBlock<Promise<void>>(load, Promise.resolve());
+      return runOrBlock<Promise<boolean>>(load, Promise.resolve(false));
     },
     [
       closeMobileDrawer,
@@ -20550,6 +20551,7 @@ export function App({
       getStandaloneRecoverySessionId(
         connectionRef.current.standaloneSession?.creationRecovery,
       ) === sessionId;
+    const previousResolution = standaloneRecoveryResolution;
     setStandaloneRecoveryResolution('checking');
     try {
       for (let attempt = 0; ; attempt += 1) {
@@ -20573,9 +20575,12 @@ export function App({
             return;
           }
           setStandaloneSessionsReloadToken((value) => value + 1);
-          await loadSidebarSession(sessionId, undefined, {
+          const loaded = await loadSidebarSession(sessionId, undefined, {
             kind: 'standalone',
           });
+          if (!loaded) {
+            setStandaloneRecoveryResolution(previousResolution);
+          }
           return;
         }
         const delay = STANDALONE_RECOVERY_POLL_DELAYS_MS[attempt];
@@ -20636,7 +20641,12 @@ export function App({
     }
     try {
       setStandaloneSessionsReloadToken((value) => value + 1);
-      await loadSidebarSession(sessionId, undefined, { kind: 'standalone' });
+      const loaded = await loadSidebarSession(sessionId, undefined, {
+        kind: 'standalone',
+      });
+      if (!loaded) {
+        setStandaloneRecoveryResolution('archived');
+      }
     } catch (error) {
       if (!isCurrent()) return;
       setStandaloneRecoveryResolution('unknown');
@@ -21433,8 +21443,16 @@ export function App({
           // Fire immediately when the session was already active (no dep change
           // to trigger the effect); a no-op if the load is still settling, in
           // which case the effect picks it up.
-          .then(() => {
+          .then((loaded) => {
             if (pendingBoundRunRef.current !== pending) return;
+            if (!loaded) {
+              pending.reject(
+                createScheduledTaskCancellation(
+                  'Opening the bound session was cancelled',
+                ),
+              );
+              return;
+            }
             if (
               connectionRef.current.sessionId !== sessionId ||
               (workspaceCwd !== undefined &&
@@ -29744,9 +29762,9 @@ export function App({
                     artifactCount,
                     historyMode,
                   ) =>
-                    runOrBlock(() => {
+                    runOrBlock<Promise<void>>(async () => {
                       showChat();
-                      return loadSidebarSession(
+                      await loadSidebarSession(
                         sessionId,
                         workspaceCwd,
                         undefined,
@@ -29754,12 +29772,12 @@ export function App({
                         undefined,
                         historyMode,
                       );
-                    }, undefined)
+                    }, Promise.resolve())
                   }
                   onBranchSession={handleSidebarBranchSession}
                   onOpenHostSession={handleOpenHostSession}
                   onLoadStandaloneSession={(sessionId, displayName) =>
-                    runOrBlock(() => {
+                    runOrBlock<Promise<void>>(async () => {
                       sidebarStandaloneTitleRef.current = {
                         sessionId,
                         displayName,
@@ -29771,10 +29789,10 @@ export function App({
                         displayName,
                       );
                       setMainView('chat');
-                      return loadSidebarSession(sessionId, undefined, {
+                      await loadSidebarSession(sessionId, undefined, {
                         kind: 'standalone',
                       });
-                    }, undefined)
+                    }, Promise.resolve())
                   }
                   onStandaloneNotice={(message) =>
                     pushToast('info', message)
