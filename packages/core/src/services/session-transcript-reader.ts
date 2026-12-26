@@ -68,6 +68,7 @@ import {
   type PromptTimeScanLimits,
   type WarmPromptPrefixState,
 } from './session-prompt-time-scanner.js';
+import * as harnessReader from './session-transcript-reader-harness.js';
 import {
   estimatePrefixHashMetadataBytes,
   isValidPrefixChunkDigest,
@@ -356,7 +357,7 @@ export class SessionTranscriptSnapshotUnavailableError extends Error {
   }
 }
 
-class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
+export class EmptySessionTranscriptError extends SessionTranscriptSnapshotUnavailableError {}
 
 export { SESSION_TRANSCRIPT_MAX_INDEX_BYTES, SessionTranscriptTooLargeError };
 export type { SessionTranscriptLimitDimension };
@@ -1825,8 +1826,15 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
       estimateStringBytes(assistantUuid) +
       estimateStringBytes(checkpointUuid);
   }
-
-  return total;
+  return (
+    total +
+    harnessReader.estimateProjectedRecordsCacheBytes(
+      index,
+      INDEX_CONTAINER_BASE_BYTES,
+      INDEX_MAP_ENTRY_BYTES,
+      estimateStringBytes,
+    )
+  );
 }
 
 function getIndexCacheBytes(): number {
@@ -2426,6 +2434,11 @@ async function forEachAggregatedRecord(
     context.signal?.throwIfAborted();
     const entry = index.byUuid.get(uuid);
     if (!entry) continue;
+    const projectedRecord = index.projectedRecords?.get(uuid);
+    if (projectedRecord) {
+      if ((await onRecord(projectedRecord)) === false) return;
+      continue;
+    }
     const preloadedRecord = context.preloadedRecords?.get(uuid);
     if (preloadedRecord) {
       context.preloadedRecords?.delete(uuid);
@@ -2701,6 +2714,27 @@ async function buildIndex(params: {
     : await transcriptBuildSemaphore.acquire(signal);
   try {
     signal?.throwIfAborted();
+    const harnessIndex = await harnessReader.tryBuildHarnessIndex(
+      params,
+      sessionId,
+      SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+      newIndexEntry,
+      managedNavigationTurns,
+      computeIndexHeapBudgets,
+      assertIndexWithinHeapBudget,
+      hasSnapshotSignature,
+    );
+    if (harnessIndex) {
+      indexBuildModeHookForTest?.({
+        filePath,
+        mode: 'full',
+        startOffset: 0,
+        snapshotSize,
+      });
+      await indexBuildCompleteHookForTest?.(filePath);
+      return harnessIndex;
+    }
+
     let verifiedBase: VerifiedIncrementalPrefix | undefined;
     if (
       params.base &&
@@ -3889,52 +3923,19 @@ export async function readSessionTranscriptSnapshot(
     }
   | undefined
 > {
-  let stats: fs.Stats;
-  try {
-    stats = await fsp.stat(filePath);
-  } catch (error) {
-    if (isFileMissingError(error)) return undefined;
-    throw error;
-  }
-  if (!stats.isFile()) {
-    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-  }
-  const fileIdentity = fileIdentityFromStats(stats);
-  const lastUpdated = new Date(stats.mtimeMs).toISOString();
-  const owner = new SessionExecutionEngineAccumulator(sessionId);
-  const records: ChatRecord[] = [];
-  let firstRecord: ChatRecord | undefined;
-  await forEachLineInSnapshot(filePath, stats.size, sessionId, (line) => {
-    for (const { value } of owner.parseLine(
-      line.toString('utf8').trim(),
-      filePath,
-    )) {
-      firstRecord ??= value as ChatRecord;
-      if (collectRecords) records.push(value as ChatRecord);
-    }
-  });
-  if (
-    !(await hasSnapshotSignature(
-      filePath,
-      fileIdentity,
-      stats.size,
-      lastUpdated,
-    ))
-  ) {
-    throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-  }
-  return {
-    records,
-    firstRecord,
-    stats,
-    sourceReadComplete: owner.sourceComplete,
-    executionEngine: owner.finish({
-      filePath,
-      ...fileIdentity,
-      size: stats.size,
-      lastUpdated,
-    }),
-  };
+  return harnessReader.readTranscriptSnapshotWithHarness(
+    filePath,
+    sessionId,
+    collectRecords,
+    {
+      isFileMissingError,
+      fileIdentityFromStats,
+      hasSnapshotSignature,
+      forEachLineInSnapshot,
+      createEngineAccumulator: (sid) =>
+        new SessionExecutionEngineAccumulator(sid),
+    },
+  );
 }
 
 // A fresh read of the live file length for frozen-prefix growth reclaim.
@@ -4258,11 +4259,10 @@ export class SessionTranscriptReader {
       debugLogger.debug(`invalid session id for transcript read: ${sessionId}`);
       throw makeSessionTranscriptNotFoundError(sessionId);
     }
-    return path.join(
-      this.storage.getProjectDir(),
-      'chats',
-      ...(archiveState === 'archived' ? ['archive'] : []),
-      `${sessionId}.jsonl`,
+    return harnessReader.resolveReaderSessionFilePath(
+      this.storage,
+      sessionId,
+      archiveState,
     );
   }
 
@@ -4836,6 +4836,14 @@ export class SessionTranscriptReader {
     } = params;
     signal.throwIfAborted();
 
+    const harnessPromptTime =
+      await harnessReader.tryResolveHarnessPromptTimeCold(
+        params,
+        SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES,
+        hasSnapshotSignature,
+      );
+    if (harnessPromptTime) return harnessPromptTime;
+
     // Reuse an already warm exact-match dense index before touching disk.
     const indexKey = makeCacheKey(
       filePath,
@@ -5059,6 +5067,9 @@ export class SessionTranscriptReader {
       stats.size <= 0 ||
       stats.size > SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES
     ) {
+      return undefined;
+    }
+    if (await harnessReader.isHarnessFile(filePath, options.signal)) {
       return undefined;
     }
     const fileIdentity = fileIdentityFromStats(stats);
@@ -5423,7 +5434,11 @@ export class SessionTranscriptReader {
       warmIndexEntry.expiresAt > Date.now();
 
     let projection: CompactTurnHookProjection | undefined;
-    if (snapshotSize > 0 && !hasWarmFullIndex) {
+    if (
+      snapshotSize > 0 &&
+      !hasWarmFullIndex &&
+      !(await harnessReader.isHarnessFile(filePath, signal))
+    ) {
       const scheduler = new CooperativeReadScheduler();
       projection = await resolveCompactTurnProjectionSnapshot({
         sessionId,
@@ -5550,6 +5565,7 @@ export class SessionTranscriptReader {
     if (
       index &&
       !indexHasManagedHeader(index) &&
+      index.projectedRecords === undefined &&
       this.allowPersistedIndexCache &&
       index.snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
       !getCachedTurnProjection({
@@ -5922,7 +5938,8 @@ export class SessionTranscriptReader {
       });
     let triedNativeRestore = false;
     if (
-      await canUseColdNativeSelect(
+      !(await harnessReader.isHarnessFile(filePath, readOptions.signal)) &&
+      (await canUseColdNativeSelect(
         filePath,
         fileIdentity,
         stats.size,
@@ -5930,7 +5947,7 @@ export class SessionTranscriptReader {
         this.allowPersistedIndexCache
           ? this.storage.getRuntimeBaseDir()
           : undefined,
-      )
+      ))
     ) {
       triedNativeRestore = true;
       const nativeResult = await tryNativeRestore();
@@ -6347,15 +6364,12 @@ export class SessionTranscriptReader {
     }
     recordRestoreSelectionAttributes(index, selectedReadSet, replaySet);
 
-    let persistedTitle: ReturnType<typeof readSessionTitleInfoFromFileSync>;
-    try {
-      persistedTitle = readSessionTitleInfoFromFileSync(index.filePath);
-    } catch (error) {
-      if (isFileMissingError(error)) {
-        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-      }
-      throw error;
-    }
+    const persistedTitle = harnessReader.readPersistedTitleSync(
+      index,
+      sessionId,
+      readSessionTitleInfoFromFileSync,
+      isFileMissingError,
+    );
     const customTitle = persistedTitle.title;
     const titleSource = persistedTitle.source;
 
@@ -7120,6 +7134,7 @@ export class SessionTranscriptReader {
       snapshot?.lastUpdated ??
       new Date(stats.mtimeMs).toISOString();
     if (
+      !(await harnessReader.isHarnessFile(filePath, options.signal)) &&
       !options.validateFirstRecord &&
       !options.includeCurrentCursor &&
       (await canUseColdNativeSelect(
