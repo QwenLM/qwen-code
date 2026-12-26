@@ -65,7 +65,6 @@ export interface PrSuggestionFillTracker {
   prepareSubmit(
     submittedText: string,
     scope: PrSuggestionFillScope,
-    draftText?: string | null,
   ): (() => void) | undefined;
   subscribeHandled(
     listener: (target: PrSuggestionHandledTarget) => void,
@@ -657,8 +656,7 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
       }
     },
 
-    prepareSubmit(submittedText, scope, draftText) {
-      if (draftText === null) return undefined;
+    prepareSubmit(submittedText, scope) {
       if (scope.sessionId !== undefined && scope.workspaceCwd !== undefined) {
         const key = detailsSubmitKey(scope, submittedText);
         const detailsRecord = detailsSubmits.get(key);
