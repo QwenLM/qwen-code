@@ -29,6 +29,7 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { errorStatus } from './inbox-error-status';
+import { InboxKnowledgePanel } from './InboxKnowledgePanel';
 import { ReplaySummaryBlock } from './ReplaySummaryBlock';
 
 const PROPOSAL_STATUSES: ReadonlyArray<DaemonInboxProposalStatus | ''> = [
@@ -603,6 +604,24 @@ export function InboxLearningPanel({
         >
           {notice.text}
         </p>
+      )}
+
+      {learningEnabled && (
+        <section className="min-w-0 space-y-2 rounded-md border p-3">
+          <h3 className="font-semibold">{label('knowledgeTitle')}</h3>
+          {workspaceFilter &&
+          authorizedWorkspaces.includes(workspaceFilter) &&
+          view.workspaceIds.includes(workspaceFilter) ? (
+            <InboxKnowledgePanel
+              key={`${view.revision}:${workspaceFilter}`}
+              workspaceId={workspaceFilter}
+              learning={learning}
+              refreshToken={refreshToken}
+            />
+          ) : (
+            <p className="text-muted-foreground">{label('knowledgeProject')}</p>
+          )}
+        </section>
       )}
 
       {/* Proposals section */}

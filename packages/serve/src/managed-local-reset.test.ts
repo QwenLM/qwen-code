@@ -311,6 +311,33 @@ describe.skipIf(process.platform === 'win32')(
       }
     });
 
+    it('refuses --reset-local-storage when the persisted internalPort is listening', async () => {
+      const dir = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-reset-internal-'),
+      );
+      try {
+        const opened = await openManagedLocalState(dir, {
+          cliVersion: '0.32.0',
+          requireInternalPort: true,
+        });
+        const internalPort = opened.state.internalPort!;
+        await opened.release();
+        const server = createServer();
+        await new Promise<void>((resolve) =>
+          server.listen(internalPort, '127.0.0.1', resolve),
+        );
+        try {
+          await expect(
+            resetManagedLocalStorageBeforeStartup(dir),
+          ).rejects.toThrow(/channels internal server appears to be running/i);
+        } finally {
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it('recommends --reset-local-storage in H2 startup failure diagnosis guidance', async () => {
       temporary = await mkdtemp(path.join(os.tmpdir(), 'managed-reset-diag-'));
       const dataDir = path.join(temporary, 'managed-local');
