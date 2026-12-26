@@ -180,6 +180,39 @@ CLI:
 qwen mcp add --transport sse sseServer http://localhost:8080/sse --timeout 30000
 ```
 
+## Review a delegated tool list offline
+
+Run `qwen mcp review scope.json` to check which delegated tools still match a
+previously reviewed list. Supply both complete `tools/list` results with the
+same server identifier. Combine all pages first, omitting the final cursor.
+Use bare tool names in the current parent allowlist and the delegation.
+
+```json
+{
+  "before": {
+    "server": "docs",
+    "tools": [{ "name": "read", "inputSchema": { "type": "object" } }]
+  },
+  "after": {
+    "server": "docs",
+    "tools": [
+      {
+        "name": "read",
+        "inputSchema": { "type": "object" },
+        "description": "New behavior"
+      }
+    ]
+  },
+  "parent": ["read"],
+  "delegated": ["read"]
+}
+```
+
+Here `read` is reported as `definition-changed`. Other decisions are `removed`,
+`parent-revoked`, `unreviewed` (new since the first snapshot), or `unchanged`.
+The command only compares local data. It cannot verify server identity, connect
+to a server, change approvals, or enforce permissions at invocation time.
+
 ## Using MCP prompts and resources
 
 Besides tools, Qwen Code discovers and surfaces two other MCP primitives.
