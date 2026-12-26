@@ -109,7 +109,8 @@ reconcile 了 run。`reconcile_run` 路由本身没有独立的 `reconcileRuns()
 
 ## 预算
 
-三个用例在本机 JDK 21 + MySQL 8.0.46 上单独选择时分别测得 48 秒、124 秒与
+本片落地时的记录；当前数值见下一段。三个用例在本机 JDK 21 + MySQL 8.0.46
+上单独选择时分别测得 48 秒、124 秒与
 110 秒；整个方法在验收运行中测得 144.8 秒。方法按 550 秒（2×）计入预算，
 叠加到 `main` 的健康总和：6285 秒 → 6835 秒；Hosted
 fork 从 6885 秒升到 7435 秒（方法本身 600 秒上限）。Verify 步骤从 125 分钟升到
@@ -131,10 +132,14 @@ fork 由 14023 秒调至 14176 秒，Verify 步骤上限由 244 分钟调至 247
   （文件与本分支逐字节一致，`main` 的 run 39154767029 同 execution 同处变红），
   由上游的缩进修复 PR 收口，不在本片范围。
 
-- 三个用例在本机 JDK 21 + MySQL 8.0.46 上全绿，每个都用
+- 四个用例在本机 JDK 21 + MySQL 8.0.46 上全绿，每个都用
   `-Dqwen.fg11c.case=<case>` 单独选择；合入前每个见证都必须变红。
 - `scripts/tests/hosted-process-ci.test.js` 在预算叠加后全绿。
-- 三个用例共用一个 `@Test`，首次变红只报出一个用例，其后的用例不会运行。用
+- `claim-crash`、`turn-crash` 与 `settled-crash` 共用一个 `@Test`
+  （`fg11cHarnessCrashesNeverRunTwiceOnMySql`），首次变红只报出一个用例，其后的
+  用例不会运行；`parked-tool-crash` 位于独立的 `@Test`
+  （`fg11cParkedToolHarnessKillNeverReplaysOnMySql`），用
+  `-Dqwen.fg11c.case=parked-tool-crash` 选择。用
   `-Dqwen.fg11c.case=<case>` 逐个重跑。
 - 本设计以中英双语交付，结构一致。
 

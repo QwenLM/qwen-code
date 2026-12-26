@@ -90,8 +90,9 @@ Each witness runs alone against its own case and is restored byte for byte.
 | s3      | Removed with the earlier deferral; `parked-tool-harness-kill` is now gated by slice 1 witness `c4` (`settleCrashedWakeTurnAftermath` skipping the parked-Runtime stop branch) | `parked-tool-crash`: parked Runtime shell process stays alive                                                    |
 | s4      | `JdbcAutomationLedgerStore.recordOccurrence` drops `AND s.lease_owner = ? AND s.fence = ?`                                                                                    | `stale-lease-takeover`: `stale scanner A inserted no occurrence` (`expected: 0` fails before scanner B releases) |
 
-Both witnesses were run against the case alone and went red at the sites
-above. The first s2 candidate — forcing the lease claim's free-lease
+Each witness this slice runs (`s1`, `s2`, `s4`) was run against its own case
+alone and went red at its site above; `s3` records slice 1's `c4` and is not
+re-run here. The first s2 candidate — forcing the lease claim's free-lease
 predicate true — stayed green: both scanners then claim, but the run id
 derives from the same occurrence key, so the ledger still holds one chain.
 The witness therefore targets the occurrence key, which is what makes the
@@ -99,12 +100,13 @@ loser's write a second row.
 
 ## Budget
 
-The class runs five tests — the fixture smoke, the fire path, and the three
-windows — in one fork with one Harness and up to two Spring children. The
-whole class measured 262.0 s locally on JDK 21 + MySQL 8.0.46, budgeted at
-524 s (2x): `main`'s healthy sum 6985 s to 7509 s, the Hosted fork 7585 s to
-8109 s with the method's 600 s ceiling, the Verify step 137 to 146 minutes,
-and the job ceiling 230 to 239 minutes.
+Recorded when this slice landed; the paragraph below carries the current
+totals. The class then ran five tests — the fixture smoke, the fire path,
+and the three windows — in one fork with one Harness and up to two Spring
+children. The whole class measured 262.0 s locally on JDK 21 + MySQL 8.0.46,
+budgeted at 524 s (2x): `main`'s healthy sum 6985 s to 7509 s, the Hosted
+fork 7585 s to 8109 s with the method's 600 s ceiling, the Verify step 137
+to 146 minutes, and the job ceiling 230 to 239 minutes.
 
 `parked-tool-harness-kill` and `stale-lease-takeover` are now delivered
 under `#15750` (measured on Linux JDK 21 + MySQL 8.0.46 at 38.96 s / 41.31 s

@@ -127,12 +127,13 @@ reconciled at all, not one particular call site.
 
 ## Budget
 
-The three cases measured 48 s, 124 s and 110 s locally on JDK 21 +
+Recorded when this slice landed; the paragraph below carries the current
+totals. The three cases measured 48 s, 124 s and 110 s locally on JDK 21 +
 MySQL 8.0.46 when selected individually; the whole method measured
-144.8 s in its acceptance run. The method is budgeted at 550 s (2×),
+144.8 s in its acceptance run. The method was budgeted at 550 s (2×),
 composed onto
 `main`'s healthy sum: 6285 s → 6835 s, and the Hosted fork from 6885 s to
-7435 s with the method's 600 s ceiling. The Verify step moves from 125 to
+7435 s with the method's 600 s ceiling. The Verify step moved from 125 to
 134 minutes, and the job ceiling from 218 to 227 minutes.
 
 The #15750 carry-over `parked-tool-crash` case
@@ -154,12 +155,16 @@ cells add 153 s (2× the 76.25 s slower combined sample), moving
   same execution at the same lines). The upstream re-indent PR owns it; it
   is outside this slice.
 
-- All three cases green locally on JDK 21 + MySQL 8.0.46, each selected
+- All four cases green locally on JDK 21 + MySQL 8.0.46, each selected
   with `-Dqwen.fg11c.case=<case>`, and every witness red before merge.
 - `scripts/tests/hosted-process-ci.test.js` green with the fork budget
   composed.
-- The three cases share one `@Test`, so a first red names one case and the
-  cases after it never run. Re-run each with `-Dqwen.fg11c.case=<case>`.
+- `claim-crash`, `turn-crash` and `settled-crash` share one `@Test`
+  (`fg11cHarnessCrashesNeverRunTwiceOnMySql`), so a first red names one case
+  and the cases after it never run; `parked-tool-crash` ships in its own
+  `@Test` (`fg11cParkedToolHarnessKillNeverReplaysOnMySql`), selected with
+  `-Dqwen.fg11c.case=parked-tool-crash`. Re-run each with
+  `-Dqwen.fg11c.case=<case>`.
 - This design ships in both languages with matching structure.
 
 ## Open questions
