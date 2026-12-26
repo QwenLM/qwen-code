@@ -3204,17 +3204,16 @@ export function registerHostedSessionOpenRoutes({
       let resumeModel: HostedModelRequest | undefined;
       let committedModelOutput: { promptId: string } | undefined;
       if (
-        takeover &&
+        !lifecycle &&
+        takeoverFlags &&
         unsettled &&
-        body?.['cancellationTakeover'] !== true &&
-        !session.hooks &&
-        !session.mcp
+        body?.['cancellationTakeover'] !== true
       ) {
         committedModelOutput = await findHostedCommittedModelOutput(
           managed,
           unsettled,
         );
-        if (!committedModelOutput)
+        if (!committedModelOutput && !session.hooks?.hasPendingOperations)
           resumeModel = await findHostedModelRequest(managed, unsettled);
         if (resumeModel) {
           const text = await hostedOriginalPromptText(managed, unsettled);
@@ -3223,7 +3222,12 @@ export function registerHostedSessionOpenRoutes({
               'Original model Prompt is missing.',
             );
           resume = { promptId: unsettled, text, parts: [] };
-        } else if (!committedModelOutput && driveRecovery) {
+        } else if (
+          !committedModelOutput &&
+          driveRecovery &&
+          !session.hooks &&
+          !session.mcp
+        ) {
           const text = await findHostedUnstartedPrompt(managed, unsettled);
           if (text !== undefined) resume = { promptId: unsettled, text };
         }

@@ -335,6 +335,8 @@ async function readHostedModelRequest(
   )
     throw new Error('Saved model source differs from original attempt.');
   // Any committed output after this request belongs to a different recovery path.
+  // A Hook created after it may have seen the reply; only the operation that
+  // creates a Hook record has the ID of that record.
   if (
     !allowCommittedOutput &&
     events.some(
@@ -342,7 +344,13 @@ async function readHostedModelRequest(
         event.sequence > saved.throughSequence &&
         ((event.kind === 'message.committed' &&
           event.payload['role'] === 'assistant') ||
-          event.kind === 'tool.intent'),
+          event.kind === 'tool.intent' ||
+          (event.kind === 'domain.committed' &&
+            event.payload['domain'] === 'hook_execution' &&
+            session.authority.extensionRecord(
+              'hook_execution',
+              event.payload['operationId'] as string,
+            ) !== undefined)),
     )
   )
     return undefined;

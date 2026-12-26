@@ -1343,35 +1343,31 @@ export async function executeHostedTurn(
                     ? { maxRounds: session.extensionAgentMaxTurns }
                     : {}),
                   ...(resumeModel ? { resumeModel } : {}),
-                  ...(!session.hooks
-                    ? {
-                        prepareModel: async (
-                          prepared,
-                          round,
-                          pendingToolResults,
-                          context,
-                          captureUnsupported,
-                        ) => {
-                          if (captureUnsupported) return undefined;
-                          const snapshot = createHostedModelRequest(
-                            session.managed,
-                            promptId,
-                            prepared,
-                            round,
-                            pendingToolResults,
-                            context,
-                            session.streamOwner,
-                          );
-                          const ref = await publishHostedModelRequest(
-                            session.managed,
-                            snapshot,
-                            savedMessages,
-                          );
-                          deltas.bindMessageId(snapshot.messageId);
-                          return ref;
-                        },
-                      }
-                    : {}),
+                  prepareModel: async (
+                    prepared,
+                    round,
+                    pendingToolResults,
+                    context,
+                    captureUnsupported,
+                  ) => {
+                    if (captureUnsupported) return undefined;
+                    const snapshot = createHostedModelRequest(
+                      session.managed,
+                      promptId,
+                      prepared,
+                      round,
+                      pendingToolResults,
+                      context,
+                      session.streamOwner,
+                    );
+                    const ref = await publishHostedModelRequest(
+                      session.managed,
+                      snapshot,
+                      savedMessages,
+                    );
+                    deltas.bindMessageId(snapshot.messageId);
+                    return ref;
+                  },
                   ...(deltas ? { textDeltas: deltas } : {}),
                   completeFinalOutput: async (attempt, usage, parts, model) => {
                     const message = messageRecord('assistant', parts, model);
