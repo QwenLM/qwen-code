@@ -2773,6 +2773,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 errorStatus: undefined,
                 missingSession: false,
                 sessionArchived: undefined,
+                userClosedSession: undefined,
                 transcriptTooLarge: retainTranscriptTooLarge(
                   current.transcriptTooLarge,
                   targetSessionId,
@@ -5226,6 +5227,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               errorStatus: undefined,
               missingSession: false,
               sessionArchived: undefined,
+              userClosedSession: true,
               transcriptTooLarge: undefined,
             }));
             return;
@@ -5609,6 +5611,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               missingSession:
                 missingLoadedSession || current.missingSession === true,
               sessionArchived: isSessionArchivedHttpError(error) || undefined,
+              userClosedSession: undefined,
               transcriptTooLarge: parseTranscriptTooLargeError(error),
               capabilities: capabilities ?? current.capabilities,
               loadingTranscript: undefined,
@@ -5696,6 +5699,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             ),
             missingSession: false,
             sessionArchived: undefined,
+            userClosedSession: undefined,
             transcriptTooLarge: retainTranscriptTooLarge(
               current.transcriptTooLarge,
               recoverySessionId,
