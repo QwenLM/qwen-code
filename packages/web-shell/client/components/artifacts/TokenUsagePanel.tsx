@@ -231,7 +231,16 @@ export function TokenUsagePanel({
       ) : status === null ? (
         <div className={styles.empty}>{t('common.loading')}</div>
       ) : status.unavailable ? (
-        <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
+        <>
+          {status.promptCount > 0 && (
+            <div className={styles.heroMeta}>
+              <span className={styles.metaText}>
+                {t('tokenUsage.bar.turns', { count: status.promptCount })}
+              </span>
+            </div>
+          )}
+          <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
+        </>
       ) : (
         <TokenUsageBody
           status={status}

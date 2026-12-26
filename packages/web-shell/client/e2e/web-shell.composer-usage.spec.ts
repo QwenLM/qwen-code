@@ -197,6 +197,7 @@ for (const { width, language, theme } of [
     }
     await bar.evaluate((el) => {
       el.style.width = '200px';
+      el.style.fontSize = '18px';
     });
     await expect(button).toHaveText('#123456 · 987.65M', {
       useInnerText: true,
@@ -205,6 +206,7 @@ for (const { width, language, theme } of [
     await expectReadingFits(button);
     await bar.evaluate((el) => {
       el.style.width = '240px';
+      el.style.fontSize = '18px';
     });
     await expect(button).toHaveText('#123456 · 987.65M tok', {
       useInnerText: true,

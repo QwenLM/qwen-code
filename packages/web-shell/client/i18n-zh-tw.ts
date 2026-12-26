@@ -4781,6 +4781,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.bar.cacheHit': (v) => `快取 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `總計 ${v?.total ?? 0} · 輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話有效速度（含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>

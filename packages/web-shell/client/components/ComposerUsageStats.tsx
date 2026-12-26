@@ -80,7 +80,7 @@ export function ComposerUsageStats({
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
-  const speedDescriptionId = useId();
+  const descriptionId = useId();
   const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(null);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
@@ -220,27 +220,34 @@ export function ComposerUsageStats({
     unit: tokenUnit,
   });
 
-  const reading = [turnsText, tokensText, cacheText, speedText]
-    .filter(Boolean)
-    .join(' · ');
-  const speedTooltip =
+  const speedLabel =
     formatOutputSpeedTooltip(speedReading, formatSpeed, t) ??
     (speedText && t('tokenUsage.bar.speedSessionAvg', { speed: speedText }));
+  const reading = [turnsText, tokensText, cacheText, speedLabel]
+    .filter(Boolean)
+    .join(' · ');
+  const detailVars = {
+    total: formatCompact(totals.total),
+    input: formatCompact(totals.prompt),
+    cached: formatCompact(totals.cached),
+    output: formatCompact(totals.output),
+  };
   const tokenDetail = t(
     cacheHitUnknown
       ? 'tokenUsage.tokenCompositionNoCache'
       : 'tokenUsage.bar.detailTokens',
-    {
-      total: formatCompact(totals.total),
-      input: formatCompact(totals.prompt),
-      cached: formatCompact(totals.cached),
-      output: formatCompact(totals.output),
-    },
+    detailVars,
+  );
+  const description = t(
+    cacheHitUnknown
+      ? 'tokenUsage.tokenCompositionNoCache'
+      : 'tokenUsage.bar.detailBreakdown',
+    detailVars,
   );
   const title = [
     [turnsText, cacheText].filter(Boolean).join(' · '),
     tokenDetail,
-    speedTooltip,
+    speedLabel,
   ]
     .filter(Boolean)
     .join('\n');
@@ -253,7 +260,7 @@ export function ComposerUsageStats({
         onClick={onOpen}
         disabled={!onOpen}
         aria-label={`${reading}. ${t('tokenUsage.open')}`}
-        aria-describedby={speedTooltip ? speedDescriptionId : undefined}
+        aria-describedby={descriptionId}
         title={title}
       >
         <span className={styles.primary}>
@@ -267,11 +274,9 @@ export function ComposerUsageStats({
         {cacheText && <span className={styles.cache}> · {cacheText}</span>}
         {speedText && <span className={styles.speed}> · {speedText}</span>}
       </button>
-      {speedTooltip && (
-        <span id={speedDescriptionId} className="sr-only">
-          {[tokenDetail, speedTooltip].filter(Boolean).join(' ')}
-        </span>
-      )}
+      <span id={descriptionId} className="sr-only">
+        {description}
+      </span>
     </div>
   );
 }

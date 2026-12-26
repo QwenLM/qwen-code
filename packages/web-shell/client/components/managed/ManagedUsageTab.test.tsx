@@ -272,6 +272,22 @@ describe('ManagedUsageTab', () => {
     ).toBe('Usage is unavailable for this session.');
   });
 
+  it('keeps known turns when statistics are unavailable', async () => {
+    const getStatistics = vi.fn().mockResolvedValue({
+      ...diagnosticStats,
+      promptCount: 4,
+      availability: 'unsupported',
+      statistics: null,
+    });
+    const { container } = renderTab(getStatistics);
+    await act(async () => {});
+    const panel = container.querySelector('[data-testid="token-usage-panel"]')!;
+    expect(panel.textContent).toContain('4 turns');
+    expect(panel.textContent).toContain(
+      'Usage is unavailable for this session.',
+    );
+  });
+
   it('maps provider identity mismatch rejections to the unavailable state', async () => {
     const getStatistics = vi
       .fn()

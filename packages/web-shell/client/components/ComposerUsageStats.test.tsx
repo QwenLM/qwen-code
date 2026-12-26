@@ -169,7 +169,7 @@ describe('ComposerUsageStats', () => {
     const button = container.querySelector('button')!;
     // 140,000 tok over 5,380 s; 3,864,000 of 4,200,000 input tokens cached.
     expect(button.getAttribute('aria-label')).toContain(
-      '2 turns · 4.36M tok total · 92% cached · 26 tok/s',
+      '2 turns · 4.36M tok total · 92% cached · Session avg 26 tok/s',
     );
     expect(button.getAttribute('aria-label')?.match(/26 tok\/s/g)).toHaveLength(
       1,
@@ -178,7 +178,7 @@ describe('ComposerUsageStats', () => {
     expect(describedBy).toBeTruthy();
     expect(document.getElementById(describedBy!)?.className).toBe('sr-only');
     expect(document.getElementById(describedBy!)?.textContent).toBe(
-      'Total 4.36M · Input 4.2M (cache 3.86M) · Output 160K Session avg 26 tok/s',
+      'Input 4.2M (cache 3.86M) · Output 160K',
     );
     expect(button.getAttribute('title')).toBe(
       '2 turns · 92% cached\nTotal 4.36M · Input 4.2M (cache 3.86M) · Output 160K\nSession avg 26 tok/s',
@@ -190,7 +190,7 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(
       container.querySelector('button')!.getAttribute('aria-label'),
-    ).toContain('2 轮 · 累计 4.36M tok · 缓存 92% · 26 tok/s');
+    ).toContain('2 轮 · 累计 4.36M tok · 缓存 92% · 会话均值 26 tok/s');
     expect(container.querySelector('button')!.getAttribute('title')).toBe(
       '2 轮 · 缓存 92%\n总计 4.36M · 输入 4.2M（缓存 3.86M） · 输出 160K\n会话均值 26 tok/s',
     );
@@ -217,16 +217,27 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(
       ja.container.querySelector('button')?.getAttribute('aria-label'),
-    ).toContain('2 ターン · 累計 4.36M tok · キャッシュ 92% · 26tok/s');
+    ).toContain(
+      '2 ターン · 累計 4.36M tok · キャッシュ 92% · セッション平均 26tok/s',
+    );
 
     const ar = render({}, 'ar');
     await flush();
     expect(
       ar.container.querySelector('button > span:first-child')?.textContent,
-    ).toBe('2 جولات · الإجمالي 4.36M رمز');
+    ).toBe('جولتان · الإجمالي 4.36M رمز');
     expect(
       ar.container.querySelector('button span[dir="ltr"]')?.textContent,
     ).toBe('#2 · 4.36M رمز');
+
+    const arOne = render(
+      { loadStats: vi.fn(async () => stats({ promptCount: 1 })) },
+      'ar',
+    );
+    await flush();
+    expect(
+      arOne.container.querySelector('button > span:first-child')?.textContent,
+    ).toBe('جولة واحدة · الإجمالي 4.36M رمز');
 
     const zhTw = render({}, 'zh-TW');
     await flush();
@@ -285,9 +296,13 @@ describe('ComposerUsageStats', () => {
     await flush();
     expect(container.textContent).not.toContain('tok/s');
     expect(container.textContent).toContain('2 turns');
-    expect(
-      container.querySelector('button')?.getAttribute('aria-describedby'),
-    ).toBeNull();
+    const describedBy = container
+      .querySelector('button')
+      ?.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
+      'Input 4M (cache 3.68M) · Output 150K',
+    );
   });
 
   it('uses the generation-window rate from a daemon without full-request speed', async () => {
@@ -671,11 +686,11 @@ describe('ComposerUsageStats', () => {
     expect(title).not.toContain('cache 0');
     const describedBy = button.getAttribute('aria-describedby');
     expect(describedBy).toBeTruthy();
-    expect(document.getElementById(describedBy!)?.textContent).toContain(
+    expect(document.getElementById(describedBy!)?.textContent).toBe(
       'Input 4M · Output 150K',
     );
-    expect(document.getElementById(describedBy!)?.textContent).toContain(
-      'qwen-plus · Recent 1 main request',
+    expect(button.getAttribute('aria-label')).toContain(
+      'qwen-plus · Recent 1 main request (incl. TTFT): 120 tok/s',
     );
     expect(
       button.getAttribute('aria-label')?.match(/120 tok\/s/g),

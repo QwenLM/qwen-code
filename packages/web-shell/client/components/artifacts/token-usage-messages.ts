@@ -201,6 +201,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% cached`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Total ${v?.total ?? 0} · Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}Recent ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'main request' : 'main requests'} (incl. TTFT): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -388,6 +390,8 @@ export const TOKEN_USAGE_MESSAGES_JA: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `キャッシュ ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `合計 ${v?.total ?? 0} · 入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}） · 出力 ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}） · 出力 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'メインリクエスト' : 'メインリクエスト'} (TTFT を含む): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -564,6 +568,8 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `缓存 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `总计 ${v?.total ?? 0} · 输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主对话有效速度（含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -753,6 +759,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `Кэш ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}${ruLatest(v?.count)} ${v?.count ?? 0} ${ruMainRequests(v?.count)} (с учётом TTFT): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -932,13 +940,26 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `الإدخال ${v?.input ?? 0} · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
-  'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} جولات`,
+  'tokenUsage.bar.turns': (v) => {
+    const count = v?.count ?? 0;
+    return arPlural(
+      count,
+      '0 جولات',
+      'جولة واحدة',
+      'جولتان',
+      `${count} جولات`,
+      `${count} جولة`,
+      `${count} جولة`,
+    );
+  },
   'tokenUsage.bar.tokens': (v) =>
     `الإجمالي ${v?.count ?? 0} ${v?.unit ?? 'رمز'}`,
   'tokenUsage.bar.tokenUnit': 'رمز',
   'tokenUsage.bar.cacheHit': (v) => `المخزّن مؤقتًا ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}آخر ${arMainRequests(v?.count)} (شامل أول رمز): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
