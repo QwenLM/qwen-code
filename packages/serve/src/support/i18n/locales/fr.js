@@ -7,6 +7,11 @@
 // Traductions françaises pour Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'Échec du téléversement du média. Aucune demande de génération vidéo n’a été envoyée.',
+  'Video submission timed out.': 'Le délai d’envoi de la vidéo a expiré.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'Réponse JSON non valide. Vérifiez l’URL de base et le protocole vidéo.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     'Quota ou solde du service vidéo épuisé. Vérifiez vos crédits et votre facturation.',
   'Reopen this session to resume tracking.':
@@ -352,6 +357,8 @@ export default {
     'Impossible de revenir à un tour qui a été compressé. Essayez un tour plus récent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "Impossible de ramener la conversation à ce tour : il ne correspond plus à l'historique du modèle (par exemple après une nouvelle tentative). Essayez un tour plus récent.",
+  '{{count}} file changed': '{{count}} fichier modifié',
+  '{{count}} files changed': '{{count}} fichiers modifiés',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     'Restauration de {{files}} impossible en toute sécurité. Les fichiers ont changé ou leur historique est incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -2256,6 +2263,8 @@ export default {
     "La porte du planificateur n'a pas vu l'horodatage de ce dream ; le prochain cycle de dream peut se relancer plus tôt que d'habitude.",
   '% used': '% utilisé',
   '% context used': '% de contexte utilisé',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'Le texte du presse-papiers dépasse la limite de {{limit}} MiB. Essayez de coller moins de texte.',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'Le contexte dépasse la limite ! Utilisez /compress ou /clear pour le réduire.',
   // === History collapse/expand commands ===

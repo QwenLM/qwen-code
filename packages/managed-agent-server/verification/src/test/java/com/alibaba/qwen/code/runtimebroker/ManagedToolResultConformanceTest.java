@@ -60,6 +60,7 @@ class ManagedToolResultConformanceTest {
                     "manifest", "previewTruncated", "deliveryStatus")),
             Map.entry("result", Set.of("executionStatus", "responseParts",
                     "capture")),
+            Map.entry("createdPr", Set.of("number", "url", "state")),
             Map.entry("captureRequest", Set.of("tenantId", "sessionId",
                     "turnId", "executionCallId", "bindingGeneration",
                     "capturePolicy")),
@@ -83,7 +84,8 @@ class ManagedToolResultConformanceTest {
             Map.entry("acknowledgeResponse", Set.of("protocolVersion",
                     "toolResult", "state")));
     private static final Map<String, Set<String>> OPTIONAL_KEYS = Map.of(
-            "result", Set.of("error"),
+            "result", Set.of("error", "createdPrs"),
+            "createdPr", Set.of("headRefName"),
             "statusRequest", Set.of("afterSequence"),
             "executeResponse", Set.of("result"),
             "statusResponse", Set.of("result", "lastSequence"),

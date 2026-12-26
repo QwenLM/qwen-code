@@ -1337,7 +1337,6 @@ describe('Session', () => {
           drained = true;
           return {
             messages: ['use plan B instead', 'block this message'],
-            hasQueuedPrompt: false,
           };
         }
         return { messages: [] };
@@ -1441,7 +1440,7 @@ describe('Session', () => {
       );
       vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
         method === 'craft/drainMidTurnQueue'
-          ? { messages: ['keep this steering message'], hasQueuedPrompt: false }
+          ? { messages: ['keep this steering message'] }
           : {},
       );
       const send = useSharedRounds([
@@ -2349,6 +2348,7 @@ describe('Session', () => {
         mockConfig.getCronScheduler = vi.fn().mockReturnValue({
           size: 1,
           hasPendingWork: true,
+          hasWorkFromChain: () => false,
           start: vi.fn((callback: (job: { prompt: string }) => void) =>
             callback({ prompt, ...job }),
           ),
@@ -2741,7 +2741,7 @@ describe('Session', () => {
           .mockImplementation(async (method: string) =>
             method === 'qwen/control/live/capture-screen-context'
               ? liveCapture()
-              : { messages: [], hasQueuedPrompt: false },
+              : { messages: [] },
           );
         await session.enableLiveScreenContext();
         const permissionManager = {

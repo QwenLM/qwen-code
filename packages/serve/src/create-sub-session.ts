@@ -131,6 +131,7 @@ import {
   normalizeSessionIdForLookup,
 } from './support/config/session-id.js';
 import { writeStderrLine } from './support/utils/stdioHelpers.js';
+import { createSessionSourceRegistrar } from './create-sub-session-source.js';
 import {
   resolveLinkedWorkspace,
   streamLinkedLaunch,
@@ -174,6 +175,7 @@ import {
   type RecoveredPendingNotification,
   type SubSessionTaskRegistry,
 } from './sub-session-task-registry.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export type {
   OutgoingSubSessionStatus,
@@ -324,9 +326,12 @@ export interface PersonSubSessionRequest {
 
 type LaunchResult = CreateSubSessionResult & DaemonSubSessionSendResult;
 
-/** Records a listed launch on the caller's launcher. */
+/** Reports a launch to the caller's launcher. */
 interface OutgoingReport {
   readonly signal: AbortSignal;
+  /** Independent of listing capacity. Only the caller owns the source. */
+  registerSource?: ReturnType<typeof createSessionSourceRegistrar>;
+  dispatched?(): void;
   reserve(): () => void;
   /**
    * For a launch that reports nothing back (first-turn, or a plain sent one).
@@ -2534,6 +2539,16 @@ export function createSubSessionLauncher(
       ? AbortSignal.any([stopAc.signal, dispatchAbort.signal])
       : undefined;
 
+    const registerSource = (sessionId: string) => {
+      if (isolatedWorkspace || isScheduledTaskRunSource(info)) return;
+      if (remote?.link) return remote.report?.dispatched?.();
+      (remote?.report ?? localReport)?.registerSource?.local(
+        subSessionName(info.name || basename(boundWorkspace)),
+        boundWorkspace,
+        sessionId,
+      );
+    };
+
     const promptId = randomUUID();
     let lastEventId!: number;
     let pendingPermissionIds: readonly string[] | undefined;
@@ -3019,12 +3034,18 @@ export function createSubSessionLauncher(
         promptAdmission = new Promise<void>((resolve) => {
           markPromptAdmitted = resolve;
         });
+        const scheduled = isScheduledTaskRunSource(info);
+        const freshSource = !reusing && !scheduled && !isolatedWorkspace;
+        // Only sent follow-ups register on admission, before the prompt is written.
+        if (info.completion === 'first-turn' || freshSource)
+          onPromptDispatched ??= () => registerSource(sessionId);
         const onPromptAdmitted = () => {
+          if (promptAdmitted) return;
           promptAdmitted = true;
           markPromptAdmitted();
+          if (!onPromptDispatched) registerSource(sessionId);
         };
         // A scheduled run's caller is not who sent it.
-        const scheduled = isScheduledTaskRunSource(info);
         const source = scheduled
           ? undefined
           : remote
@@ -3056,7 +3077,7 @@ export function createSubSessionLauncher(
                       },
                     }
                   : scheduled
-                    ? { _meta: { 'qwen.daemon.followupSuggestionCount': 0 } }
+                    ? { _meta: { [META_KEYS.followupSuggestionCount]: 0 } }
                     : {}),
               } as Parameters<AcpSessionBridge['sendPrompt']>[1],
               dispatchSignal ??
@@ -3149,6 +3170,7 @@ export function createSubSessionLauncher(
           if (!promptDispatched) {
             throw new Error('The sub-session prompt was not dispatched.');
           }
+          registerSource(sessionId);
         } finally {
           clearTimeout(timer);
         }
@@ -4203,6 +4225,12 @@ export function createSubSessionLauncher(
     let record: OutgoingSubSessionTask | undefined;
     return {
       signal: stopAc.signal,
+      registerSource: createSessionSourceRegistrar(
+        callerSessionId,
+        opts,
+        stopAc.signal,
+        trackBackgroundWork,
+      ),
       reserve() {
         const release = take(activeOutgoing, key);
         if (!release) {
@@ -4644,6 +4672,7 @@ export function createSubSessionLauncher(
     // The target refuses empty or control-character text in these fields.
     const title = subSessionName(sessionTitle(bridge, callerSessionId) ?? '');
     const name = local.name ? subSessionName(local.name) : '';
+    const sourceTitle = name || subSessionName(basename(binding.workspaceCwd));
     const label = name || subSessionName(local.prompt);
     const callerReasoningEffort =
       local.model?.trim() || !remoteCapabilities.callerReasoningEffort
@@ -4731,6 +4760,7 @@ export function createSubSessionLauncher(
         link,
         request,
         (event) => {
+          report.registerSource?.linked(event, sourceTitle, link.name, sent);
           switch (event.type) {
             case 'accepted': {
               if (sessionId !== undefined) return;

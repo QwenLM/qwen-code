@@ -7,6 +7,11 @@
 // Japanese translations for Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    'メディアのアップロードに失敗しました。動画生成リクエストは送信されていません。',
+  'Video submission timed out.': '動画の送信がタイムアウトしました。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 応答が無効です。ベース URL と動画プロトコルを確認してください。',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '動画サービスの利用枠または残高が不足しています。利用枠と請求内容を確認してください。',
   'Reopen this session to resume tracking.':
@@ -307,6 +312,8 @@ export default {
     '圧縮されたターンへは巻き戻せません。より最近のターンをお試しください。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'このターンまで会話を巻き戻せません。モデル履歴と対応しなくなっています（再試行後など）。より最近のターンをお試しください。',
+  '{{count}} file changed': '{{count}} 件のファイルを変更',
+  '{{count}} files changed': '{{count}} 件のファイルを変更',
   'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
     '{{files}} を安全に復元できません。ファイルが変更されたか、履歴が不完全です。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
@@ -1538,6 +1545,8 @@ export default {
   'Context Usage': 'コンテキスト使用量',
   '% used': '% 使用',
   '% context used': '% コンテキスト使用',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    'クリップボードのテキストが上限の {{limit}} MiB を超えています。貼り付けるテキストの量を減らしてください。',
   'Context exceeds limit! Use /compress or /clear to reduce.':
     'コンテキストが制限を超えています！/compress または /clear を使用して減らしてください。',
   'No API response yet. Send a message to see actual usage.':

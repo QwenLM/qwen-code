@@ -32,6 +32,7 @@ import type { EditorHandle } from '../../hooks/useComposerCore';
 import { getComposerDraftStorageKey } from '../../hooks/useComposerCore';
 import { getSlashCommandCompletionResult } from '../../completions/slashCompletion';
 import { createInputAnnotationsFromComposerTags } from '../../utils/composerTag';
+import * as replyQuote from '../../utils/reply-quote';
 import type { ComponentProps } from 'react';
 import {
   ToolDetailsContext,
@@ -188,6 +189,10 @@ vi.mock('../ChatEditor', async () => {
               update('');
             },
             getText: () => input.current?.value ?? '',
+            submit: () =>
+              input.current?.form?.dispatchEvent(
+                new Event('submit', { bubbles: true, cancelable: true }),
+              ),
             focus: () => input.current?.focus(),
           }) as EditorHandle,
       );
@@ -7122,6 +7127,7 @@ describe('ManagedSessionsPage', () => {
     expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
     expect(mocks.client.submitPrompt.mock.calls[1]).toEqual(original);
     expect(messageErrorTexts()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
   });
 
   function seedPending(record: {
@@ -8207,6 +8213,28 @@ describe('ManagedSessionsPage', () => {
     );
     expect(container.querySelector('textarea')?.value).toBe('Keep this prompt');
     expect(container.querySelector('textarea')?.disabled).toBe(false);
+  });
+
+  it('retries a rejected quoted prompt with the full expanded content', async () => {
+    const quote = replyQuote.createReplyQuote({ messageId: 'a', text: 'Q' })!;
+    const expanded = replyQuote.expandPromptWithReplyQuotes([quote], 'Why?');
+    mocks.client.submitPrompt.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(413, 'a', 'b'),
+    );
+    await render('s1');
+    await input('Why?');
+    await act(async () => {
+      mocks.editorProps!.onSubmit!(expanded, undefined, undefined, vi.fn(), {
+        draftText: 'Why?',
+      });
+      await flush();
+    });
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(1);
+    await retryMessage();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledTimes(2);
+    expect(mocks.client.submitPrompt.mock.calls[1]![1]).toMatchObject({
+      text: expanded,
+    });
   });
 
   it('renders the unavailable fallback and no fetching when no provider is supplied', async () => {

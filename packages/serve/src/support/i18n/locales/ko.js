@@ -7,6 +7,11 @@
 // Korean translations for Qwen Code CLI
 
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '미디어 업로드에 실패했습니다. 동영상 생성 요청을 보내지 않았습니다.',
+  'Video submission timed out.': '동영상 제출 시간이 초과되었습니다.',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 응답이 잘못되었습니다. 기본 URL과 동영상 프로토콜을 확인하세요.',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '동영상 서비스의 할당량 또는 잔액이 부족합니다. 크레딧과 청구 내역을 확인하세요.',
   'Reopen this session to resume tracking.':
@@ -183,6 +188,8 @@ export default {
     '확장에서 제공하는 MCP 서버는 즐겨찾기에 추가할 수 없습니다.',
   'User level': '사용자 수준',
   'Project level': '프로젝트 수준',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '클립보드 텍스트가 {{limit}} MiB 제한을 초과합니다. 더 적은 양의 텍스트를 붙여넣어 보세요.',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '네이티브 클립보드 모듈을 불러오지 못해 클립보드 이미지 붙여넣기를 사용할 수 없습니다. Qwen Code를 다시 설치하거나 npm 설치 방법을 사용하세요.',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

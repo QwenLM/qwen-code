@@ -24,6 +24,8 @@ import {
   resolveReasoningForModel,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
 import {
@@ -46,6 +48,7 @@ import {
   resolveCliGenerationConfig,
 } from './support/utils/modelConfigUtils.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 type Snapshot = ReturnType<typeof readSettingsSnapshot>;
 export type SessionModelPolicyKey =
@@ -294,7 +297,7 @@ function currentAuthType(
 }
 
 function effectiveChannelBaseUrl(
-  model: AvailableModel,
+  model: Pick<AvailableModel, 'authType' | 'baseUrl' | 'registryBaseUrl'>,
   loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv>,
 ): string | undefined {
@@ -324,6 +327,63 @@ function effectiveChannelBaseUrl(
     return channelEndpointDigest(auth.baseUrl);
   }
   return channelEndpointDigest(model.baseUrl);
+}
+
+/**
+ * Mirror of the private `ModelRegistry.getDefaultBaseUrl`, shared so the
+ * session-policy channel hash and the model-edit reference migration agree on
+ * the endpoint a picker persists for an entry without a declared baseUrl.
+ */
+export function modelRegistryDefaultBaseUrl(authType: AuthType): string {
+  if (authType === AuthType.QWEN_OAUTH) return 'DYNAMIC_QWEN_OAUTH_BASE_URL';
+  if (authType === AuthType.USE_OPENAI) return DEFAULT_OPENAI_BASE_URL;
+  return '';
+}
+
+export function computeSessionModelPolicyChannel(
+  entry: {
+    authType: AuthType;
+    id: string;
+    baseUrl?: string;
+    envKey?: string;
+  },
+  loaded: Pick<Snapshot, 'merged'>,
+  environment: Readonly<NodeJS.ProcessEnv> = {},
+): string {
+  // Subscription catalog rows are rebuilt by registerSubscriptionModels with a
+  // fixed endpoint and no envKey; the persisted entry's declared baseUrl/envKey
+  // never reach the live channel, so normalize them away here too.
+  if (entry.authType === AuthType.QWEN_SUBSCRIPTION) {
+    return channel(
+      entry.authType,
+      entry.id,
+      effectiveChannelBaseUrl(
+        {
+          authType: entry.authType,
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          registryBaseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        },
+        loaded,
+        environment,
+      ),
+      undefined,
+    );
+  }
+  const defaultBaseUrl = modelRegistryDefaultBaseUrl(entry.authType);
+  return channel(
+    entry.authType,
+    entry.id,
+    effectiveChannelBaseUrl(
+      {
+        authType: entry.authType,
+        baseUrl: entry.baseUrl || defaultBaseUrl,
+        ...(entry.baseUrl ? { registryBaseUrl: entry.baseUrl } : {}),
+      },
+      loaded,
+      environment,
+    ),
+    entry.envKey,
+  );
 }
 
 const currentModels = z.object({
@@ -476,7 +536,7 @@ function capabilitiesForAvailableModel(
         ? [choice.value]
         : choice.options.map((nested) => nested.value),
     );
-    const meta = reasoningOption._meta?.['qwenCode/reasoning'];
+    const meta = reasoningOption._meta?.[META_KEYS.reasoning];
     const reasoningMeta =
       meta !== null && typeof meta === 'object'
         ? (meta as {

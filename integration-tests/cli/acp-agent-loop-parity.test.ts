@@ -409,7 +409,7 @@ const allowOnce = () => ({
               send({ id, error: { code: -32000, message: String(error) } });
             }
           } else if (method === 'craft/drainMidTurnQueue') {
-            send({ id, result: { messages: [], hasQueuedPrompt: false } });
+            send({ id, result: { messages: [] } });
           } else if (method === 'fs/write_text_file') {
             writeFileSync(
               String(params?.['path']),
@@ -990,6 +990,62 @@ const allowOnce = () => ({
       );
 
       expect(result.permissionsAt[0]).toBeLessThanOrEqual(started);
+    }, 120_000);
+
+    it('asks about a call of a subagent that another subagent started', async () => {
+      const delegate = (prompt: string) => ({
+        toolCalls: [
+          fakeToolCall(
+            'agent',
+            {
+              description: 'Delegate the command',
+              prompt,
+              subagent_type: 'general-purpose',
+              run_in_background: false,
+            },
+            prompt,
+          ),
+        ],
+      });
+      const result = await runRounds({
+        name: 'an approval of a nested subagent',
+        prompts: ['ROOT'],
+        requests: 6,
+        rounds: 2,
+        permissionRequests: 1,
+        settings: { tools: { approvalMode: 'auto-edit' } },
+        reply: (messages) => {
+          if (toolResults(messages) > 0) return { content: 'Done.' };
+          const prompts = messages
+            .filter((message) => message['role'] === 'user')
+            .map((message) => JSON.stringify(message['content']))
+            .join(' ');
+          if (prompts.includes('LEAF')) {
+            const command = 'mkdir made && echo ran-in-leaf';
+            return {
+              toolCalls: [
+                fakeToolCall('run_shell_command', { command }, 'leaf-call'),
+              ],
+            };
+          }
+          return delegate(prompts.includes('MIDDLE') ? 'LEAF' : 'MIDDLE');
+        },
+      });
+      expect(result.permissions).toMatchObject([
+        {
+          toolCallId: 'leaf-call',
+          rawInput: { command: 'mkdir made && echo ran-in-leaf' },
+        },
+      ]);
+      expect(
+        (result.requests as JsonObject[][]).some((messages) =>
+          messages.some(
+            (message) =>
+              message['role'] === 'tool' &&
+              JSON.stringify(message['content']).includes('ran-in-leaf'),
+          ),
+        ),
+      ).toBe(true);
     }, 120_000);
 
     it('runs UserPromptSubmit once per new message across tool-result requests', async () => {

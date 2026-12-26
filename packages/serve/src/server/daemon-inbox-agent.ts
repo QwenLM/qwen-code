@@ -41,6 +41,8 @@ export function mountDaemonInboxAgent(args: {
   executor: AgentDeps['executor'];
   adapters?: InboxAgentAdapters;
   isClosing(): boolean;
+  requestedSessionIdAdmission?: AgentDeps['requestedSessionIdAdmission'];
+  userSettings?: AgentDeps['userSettings'];
   bootLayers?: BootLayers;
   env: NodeJS.ProcessEnv;
 }): void {
@@ -53,6 +55,8 @@ export function mountDaemonInboxAgent(args: {
     executor,
     adapters,
     isClosing,
+    requestedSessionIdAdmission,
+    userSettings,
     bootLayers,
     env,
   } = args;
@@ -89,6 +93,8 @@ export function mountDaemonInboxAgent(args: {
         auditFilePath,
         executor,
         adapters,
+        requestedSessionIdAdmission,
+        userSettings,
         boot,
         isClosing,
       }),
