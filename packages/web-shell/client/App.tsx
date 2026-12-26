@@ -30301,6 +30301,9 @@ export function App({
                       observedContactsAvailable={workspace.capabilities?.features?.includes(
                         'workspace_channel_observed_contacts',
                       )}
+                      webhooksAvailable={workspace.capabilities?.features?.includes(
+                        'scheduled_task_webhooks',
+                      )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}
                       overloadDetail={overloadDetail}

@@ -146,6 +146,7 @@ import {
 } from './managed-local-web.js';
 import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
+import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
 import {
   mountWorkspaceMemoryRoutes,
   mountWorkspaceQualifiedMemoryRoutes,
@@ -228,6 +229,8 @@ import {
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
 } from './routes/scheduled-tasks.js';
+import { mountScheduledTaskWebhookTriggerRoutes } from './server-scheduled-task-webhooks.js';
+import { reconcileScheduledTaskWebhooks } from './scheduled-task-webhooks.js';
 import { registerChannelNotifyRoutes } from './routes/channel-notify.js';
 import {
   registerGoalsRoutes,
@@ -2836,6 +2839,22 @@ export function createServeApp(
     });
   }
 
+  // External scheduled-task webhook triggers sit ahead of `bearerAuth` because
+  // callers authenticate with per-task secrets rather than the daemon operator
+  // token; both surfaces share one per-task guard.
+  mountScheduledTaskWebhookTriggerRoutes(app, {
+    sandboxed,
+    profile: opts.profile,
+    primaryBoundWorkspace,
+    primaryBridge,
+    manageScheduledTaskSessions: deps.manageScheduledTaskSessions,
+    workspaceRegistry,
+    cleanupSession,
+    conversationRuntimeActivity,
+    rateLimiter,
+    daemonLog,
+  });
+
   let agentHostRateLimiter: RateLimiterInstance | undefined;
   // `session_send` relay for agent turns this daemon runs as a Host. Before
   // the bearer gate: the MCP child holds only a per-run token, and the route
@@ -2976,6 +2995,7 @@ export function createServeApp(
         '/managed/acp',
         '/managed/local',
         '/managed/local/ops',
+        '/managed/local/telemetry',
         '/managed/local-assets',
         '/api/agent',
         '/v1/agents',
@@ -3000,6 +3020,7 @@ export function createServeApp(
       },
     });
     mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
+    mountManagedLocalTelemetry(app, deps.managedLocalWeb);
   }
 
   installJsonBodyParser(app);
@@ -4919,8 +4940,10 @@ export function createServeApp(
           boundWorkspace: runtime.workspaceCwd,
           getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
           loadTimeoutMs: scheduledTaskRestoreTimeoutMs,
-          onTasksRead: (tasks) =>
-            registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
+          onTasksRead: (tasks) => {
+            registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
+            return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
+          },
           onError: (sessionId, err) => {
             process.stderr.write(
               `qwen serve: failed to rehydrate scheduled-task session ${sessionId}: ${
@@ -4975,8 +4998,10 @@ export function createServeApp(
         runtimeBaseDir: runtime.sessionRuntimeBaseDir,
         getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
         cleanupSession: (sessionId) => cleanupSession(runtime, sessionId),
-        onTasksRead: (tasks) =>
-          registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
+        onTasksRead: (tasks) => {
+          registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks);
+          return reconcileScheduledTaskWebhooks(runtime.workspaceCwd);
+        },
       });
       retentions.set(
         runtime.workspaceCwd,
