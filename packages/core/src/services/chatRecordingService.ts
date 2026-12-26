@@ -185,6 +185,7 @@ import type {
   AgentMentionRecordPayload,
   AgentMessageRecordPayload,
 } from '../agents/session-agents/contract.js';
+import { parseGoalStateRecordPayloadV2 } from '../goals/goal-reducer.js';
 import type {
   GoalRecord,
   GoalStateRecordPayloadV2,
@@ -1299,6 +1300,7 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
   sessionApprovalMode?: SessionApprovalModeRecordPayload;
   sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
   sessionAutomaticMemory?: autoMem.SessionAutomaticMemoryRecordPayload;
+  goalState?: GoalStateRecordPayloadV2;
 }
 
 /**
@@ -1436,6 +1438,7 @@ export class ChatRecordingService {
   private currentSessionApprovalMode:
     | SessionApprovalModeRecordPayload
     | undefined;
+  private currentGoalState: GoalStateRecordPayloadV2 | undefined;
   private readonly userDisplayTextsForTitle: Array<string | null | undefined> =
     [];
   /**
@@ -2588,6 +2591,7 @@ export class ChatRecordingService {
     this.currentSessionModel = undefined;
     this.currentSessionApprovalMode = undefined;
     this.currentSessionWorkflowMode = undefined;
+    this.currentGoalState = undefined;
     this.activeBranchRecords = [];
     this.summaries.restore();
     this.activeBranchBaseUuid = null;
@@ -2655,6 +2659,9 @@ export class ChatRecordingService {
             record.systemPayload,
           );
         }
+      } else if (record.subtype === 'goal_state') {
+        const payload = parseGoalStateRecordPayloadV2(record.systemPayload);
+        if (payload) this.currentGoalState = payload;
       }
     }
     if (persistedTitleInfo !== undefined) {
@@ -2736,6 +2743,7 @@ export class ChatRecordingService {
     this.currentSessionApprovalMode = state.sessionApprovalMode
       ? normalizeSessionApprovalModePayload(state.sessionApprovalMode)
       : undefined;
+    this.currentGoalState = parseGoalStateRecordPayloadV2(state.goalState);
     if (this.currentCustomTitle) {
       this.bytesSinceTitleAnchor = METADATA_REANCHOR_BYTES;
     }
@@ -3823,18 +3831,29 @@ export class ChatRecordingService {
     recordUuid: string,
     payload: GoalStateRecordPayloadV2,
   ): Promise<ChatRecord> {
+    const persistedPayload: GoalStateRecordPayloadV2 = {
+      ...payload,
+      snapshot: { ...payload.snapshot, activity: 'idle' },
+    };
     const record: ChatRecord = {
       ...this.createBaseRecord('system'),
       uuid: recordUuid,
       type: 'system',
       subtype: 'goal_state',
       provenance: 'goal_control',
-      systemPayload: {
-        ...payload,
-        snapshot: { ...payload.snapshot, activity: 'idle' },
-      },
+      systemPayload: persistedPayload,
     };
-    await this.appendRecordStrict(record);
+    const previous = this.currentGoalState;
+    // Assign before the awaited write so a rewind landing in the
+    // pending-write window re-appends the new snapshot rather than the
+    // stale one.
+    this.currentGoalState = persistedPayload;
+    try {
+      await this.appendRecordStrict(record);
+    } catch (error) {
+      this.currentGoalState = previous;
+      throw error;
+    }
     this.refreshGoalProjection(payload.snapshot.goal);
     return record;
   }
@@ -5264,6 +5283,17 @@ export class ChatRecordingService {
       if (this.currentSessionAutomaticMemory === 'off') {
         const base = this.createBaseRecord('system');
         this.appendRecord(autoMem.buildAutomaticMemoryRecord(base));
+      }
+      // Last-wins goal_state may now sit on the abandoned branch. Re-append
+      // the live snapshot so cold restore still sees the Goal Config is on.
+      if (this.currentGoalState) {
+        this.appendRecord({
+          ...this.createBaseRecord('system'),
+          type: 'system',
+          subtype: 'goal_state',
+          provenance: 'goal_control',
+          systemPayload: this.currentGoalState,
+        });
       }
       // Re-record surviving file history snapshots on the active branch so
       // they are visible to reconstructHistory on resume.
