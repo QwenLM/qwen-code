@@ -5,6 +5,7 @@
  */
 
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
+import { cleanupWorktreeSidecarsAfterPublish } from './session-move-sidecars.js';
 import {
   finalizeSessionRecencyFallback,
   stageTranscriptRecency,
@@ -5971,26 +5972,16 @@ export class SessionService {
             targetCwd: targetCwdFor(sessionId),
           },
         );
-        if (relocation !== undefined) {
-          assertCleanupOwned();
-          try {
-            this.removeFileIfExists(this.getWorktreeSessionPath(sessionId));
-          } catch (sidecarError) {
-            this.warn(
-              `moveSessions: failed to remove moved worktree sidecar for ${sessionId}: ${sidecarError}`,
-            );
-          }
-        }
-        if (!relocation?.worktreeSession) {
-          try {
-            assertCleanupOwned();
-            this.removeFileIfExists(target.getWorktreeSessionPath(sessionId));
-          } catch (sidecarError) {
-            this.warn(
-              `moveSessions: failed to remove stale target worktree sidecar for ${sessionId}: ${sidecarError}`,
-            );
-          }
-        }
+        cleanupWorktreeSidecarsAfterPublish({
+          sessionId,
+          sourceSidecarPath: this.getWorktreeSessionPath(sessionId),
+          targetSidecarPath: target.getWorktreeSessionPath(sessionId),
+          hasRelocation: relocation !== undefined,
+          relocationHasWorktree: Boolean(relocation?.worktreeSession),
+          assertCleanupOwned,
+          removeFileIfExists: (file) => this.removeFileIfExists(file),
+          warn: (message) => this.warn(message),
+        });
         // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
         // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
         try {
