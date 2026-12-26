@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Readable } from 'node:stream';
-import express from 'express';
+import { createManagedRuntimeHttpApp } from './managed-runtime-http.js';
 import {
   ownedManagedRuntimeRouteGate,
   registerManagedRuntimeAttestationRoute,
@@ -630,7 +630,7 @@ export async function startManagedRuntimeAttestationWorker(
     : undefined;
   if (externalMount && (await externalMount.resolve('')) === undefined)
     throw new Error(INVALID_BOOT_MESSAGE);
-  const app = express();
+  const app = createManagedRuntimeHttpApp();
   app.disable('x-powered-by');
   let csiMount: ManagedCsiMount | undefined;
   let csiWorkerModule: typeof import('./managed-csi-worker.js') | undefined;
@@ -873,7 +873,7 @@ export async function startManagedRuntimeAttestationWorker(
         ? createServer(
             ownedManagedRuntimeRouteGate(
               (() => {
-                const publicationApp = express();
+                const publicationApp = createManagedRuntimeHttpApp();
                 publicationApp.disable('x-powered-by');
                 publication.register(publicationApp, executor);
                 return publicationApp;

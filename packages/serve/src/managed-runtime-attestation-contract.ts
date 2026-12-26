@@ -6,8 +6,11 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import type { RequestListener } from 'node:http';
-import express from 'express';
 import type { Application, ErrorRequestHandler, RequestHandler } from 'express';
+import {
+  createManagedRuntimeJsonBodyMiddleware,
+  type ManagedRuntimeJsonBodyOptions,
+} from './managed-runtime-http.js';
 
 export const MANAGED_RUNTIME_ATTESTATION_BODY_LIMIT_BYTES = 16 * 1024;
 export const MANAGED_RUNTIME_TOOL_REQUEST_BODY_LIMIT_BYTES = 256 * 1024;
@@ -178,16 +181,11 @@ function isClosedAttestationRequest(
 }
 
 /** The JSON body parser of every owned route, limited to `limit` bytes. */
-export function managedRuntimeJsonBody(limit: number): RequestHandler {
-  return express.json({
-    // Compressed private requests add no value at these sizes. Refusing them
-    // keeps the limit on wire bytes and makes corrupt streams use the JSON
-    // protocol error instead of Express' HTML error handler.
-    inflate: false,
-    limit,
-    strict: true,
-    type: 'application/json',
-  });
+export function managedRuntimeJsonBody(
+  limit: number,
+  options?: ManagedRuntimeJsonBodyOptions,
+): RequestHandler {
+  return createManagedRuntimeJsonBodyMiddleware(limit, options);
 }
 
 export const managedRuntimeNoStore: RequestHandler = (_req, res, next) => {
@@ -323,7 +321,9 @@ export const handleManagedRuntimeJsonError: ErrorRequestHandler = (
       typeof error === 'object' &&
       'type' in error &&
       (error.type === 'charset.unsupported' ||
-        error.type === 'encoding.unsupported'))
+        error.type === 'encoding.unsupported' ||
+        error.type === 'request.size.invalid' ||
+        error.type === 'request.aborted'))
   ) {
     res.status(400).json({
       code: 'managed_runtime_attestation_invalid',
