@@ -243,7 +243,14 @@ function parseCreateRequest(
 function parseFileWriteBody(
   body: Record<string, unknown>,
   res: Response,
-): { scope: WorkspaceSkillScope; path: string; content: string } | undefined {
+):
+  | {
+      scope: WorkspaceSkillScope;
+      path: string;
+      content: string;
+      createOnly?: boolean;
+    }
+  | undefined {
   const scope = parseRequiredScope(body['scope'], res);
   if (!scope) return undefined;
   const filePath = body['path'];
@@ -262,7 +269,20 @@ function parseFileWriteBody(
     });
     return undefined;
   }
-  return { scope, path: filePath, content };
+  const createOnly = body['createOnly'];
+  if (createOnly !== undefined && typeof createOnly !== 'boolean') {
+    res.status(400).json({
+      error: '`createOnly` must be a boolean when provided',
+      code: 'invalid_skill_file_content',
+    });
+    return undefined;
+  }
+  return {
+    scope,
+    path: filePath,
+    content,
+    ...(createOnly === true ? { createOnly: true } : {}),
+  };
 }
 
 async function resolveConfiguredSkill(
@@ -522,6 +542,7 @@ export function registerWorkspaceSkillFilesRoutes(
               input.path,
               input.content,
               assertOpen,
+              { createOnly: input.createOnly === true },
             );
           },
         );
@@ -824,6 +845,7 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
                 input.path,
                 input.content,
                 assertOpen,
+                { createOnly: input.createOnly === true },
               );
             }),
         );

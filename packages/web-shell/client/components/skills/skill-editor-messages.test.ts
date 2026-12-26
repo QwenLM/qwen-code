@@ -10,7 +10,7 @@ import * as realMessages from './skill-editor-messages';
 import * as stubMessages from './skill-editor-messages.transcript-stub';
 
 describe('skill-editor-messages contract', () => {
-  it('defines matching keys across all 5 languages', () => {
+  it('defines matching keys across all 6 languages', () => {
     const enKeys = Object.keys(realMessages.SKILL_EDITOR_MESSAGES_EN).sort();
     expect(enKeys.length).toBeGreaterThan(0);
     for (const catalog of [
@@ -18,6 +18,7 @@ describe('skill-editor-messages contract', () => {
       realMessages.SKILL_EDITOR_MESSAGES_ZH_TW,
       realMessages.SKILL_EDITOR_MESSAGES_RU,
       realMessages.SKILL_EDITOR_MESSAGES_AR,
+      realMessages.SKILL_EDITOR_MESSAGES_JA,
     ]) {
       expect(Object.keys(catalog).sort()).toEqual(enKeys);
     }

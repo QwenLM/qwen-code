@@ -253,6 +253,7 @@ describe('SkillFilesEditor', () => {
       scope: 'workspace',
       path: 'scripts/run.sh',
       content: '',
+      createOnly: true,
     });
 
     // Delete companion file with confirmation dialog
@@ -439,7 +440,82 @@ describe('SkillFilesEditor', () => {
       scope: 'workspace',
       path: 'notes.md',
       content: '',
+      createOnly: true,
     });
+  });
+
+  it('refreshes the file tree when create-only finds an existing file', async () => {
+    const listFiles = vi
+      .fn()
+      .mockResolvedValueOnce({
+        skillName: 'demo-skill',
+        level: 'project',
+        scope: 'workspace',
+        writable: true,
+        files: [{ path: 'SKILL.md', size: 30 }],
+      } satisfies DaemonSkillFilesResult)
+      .mockResolvedValueOnce({
+        skillName: 'demo-skill',
+        level: 'project',
+        scope: 'workspace',
+        writable: true,
+        files: [
+          { path: 'SKILL.md', size: 30 },
+          { path: 'notes.md', size: 7 },
+        ],
+      } satisfies DaemonSkillFilesResult);
+    const writeFile = vi.fn().mockRejectedValue({
+      body: { code: 'skill_file_exists', error: 'exists' },
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={vi.fn().mockResolvedValue({
+              skillName: 'demo-skill',
+              path: 'SKILL.md',
+              content: 'manifest',
+              size: 8,
+              writable: true,
+            })}
+            writeFile={writeFile}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      findButton('New file', container)!.click();
+    });
+    await act(async () => {
+      setInputValue(
+        container.querySelector<HTMLInputElement>(
+          'input[aria-label="New file"]',
+        )!,
+        'notes.md',
+      );
+    });
+    await act(async () => {
+      findButton('Add', container)!.click();
+    });
+    await flush();
+    expect(writeFile).toHaveBeenCalledWith('demo-skill', {
+      scope: 'workspace',
+      path: 'notes.md',
+      content: '',
+      createOnly: true,
+    });
+    expect(container.textContent).toContain(
+      'A file with this path already exists.',
+    );
+    expect(listFiles).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-skill-file-path="notes.md"]'),
+    ).not.toBeNull();
   });
 
   it('ignores a file-list response that arrives after unmount', async () => {

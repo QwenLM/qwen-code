@@ -656,6 +656,12 @@ export function resolveGitHubSkill(sourceUrl: string): GitHubSkillPlan {
   }
   if (url.protocol !== 'https:')
     skillError('invalid_skill_source', 'GitHub URL must use HTTPS');
+  if (url.username || url.password) {
+    skillError(
+      'invalid_skill_source',
+      'GitHub Skill URLs must not include credentials',
+    );
+  }
   if (url.hostname === 'raw.githubusercontent.com') {
     if (!url.pathname.endsWith('/SKILL.md')) {
       skillError('invalid_skill_source', 'GitHub URL must point to SKILL.md');

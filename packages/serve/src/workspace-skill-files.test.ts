@@ -674,6 +674,80 @@ describe('workspace-skill-files', () => {
     },
   );
 
+  it('rejects create-only overwrites and concurrent create collisions', async () => {
+    const workspace = await makeTempDir('qwen-skill-create-only-');
+    const created = await createWorkspaceSkill(workspace, {
+      name: 'create-only-skill',
+      description: 'Create-only checks',
+      scope: 'workspace',
+    });
+    const descriptor = {
+      name: 'create-only-skill',
+      level: 'project' as const,
+      installedPath: created.installedPath,
+    };
+    await writeWorkspaceSkillFile(
+      workspace,
+      descriptor,
+      'workspace',
+      'notes.md',
+      'existing',
+    );
+    await expect(
+      writeWorkspaceSkillFile(
+        workspace,
+        descriptor,
+        'workspace',
+        'notes.md',
+        'overwrite',
+        undefined,
+        { createOnly: true },
+      ),
+    ).rejects.toMatchObject({ code: 'skill_file_exists', statusCode: 409 });
+    expect(
+      await fs.readFile(
+        path.join(path.dirname(created.installedPath!), 'notes.md'),
+        'utf8',
+      ),
+    ).toBe('existing');
+
+    const fresh = await writeWorkspaceSkillFile(
+      workspace,
+      descriptor,
+      'workspace',
+      'fresh.md',
+      'new',
+      undefined,
+      { createOnly: true },
+    );
+    expect(fresh.created).toBe(true);
+    expect(
+      await fs.readFile(
+        path.join(path.dirname(created.installedPath!), 'fresh.md'),
+        'utf8',
+      ),
+    ).toBe('new');
+  });
+
+  it('rejects GitHub source URLs that embed credentials', async () => {
+    const workspace = await makeTempDir('qwen-skill-credential-url-');
+    await expect(
+      installWorkspaceSkill(workspace, {
+        name: 'credential-skill',
+        scope: 'workspace',
+        source: {
+          type: 'github',
+          url: 'https://user:secret@github.com/example/skills/blob/main/SKILL.md',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_skill_source' });
+    expect(
+      await fs
+        .stat(path.join(workspace, '.qwen', 'skills', 'credential-skill'))
+        .catch(() => undefined),
+    ).toBeUndefined();
+  });
+
   it('records GitHub source metadata on install and computes diff summary on refresh', async () => {
     const workspace = await makeTempDir('qwen-skill-refresh-');
     const rawUrl =

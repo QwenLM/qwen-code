@@ -500,6 +500,17 @@ export function SkillFilesEditor({
   const performCreateFile = useCallback(async () => {
     if (!writable || !scope || addingFile || saving) return;
     const normalizedPath = newFilePath;
+    const refreshFileList = async () => {
+      const latest = await listFiles(skill.name, {
+        level: skill.level,
+      }).catch(() => undefined);
+      if (!latest) return;
+      setFiles(latest.files);
+      setWritable(latest.writable);
+      setScope(latest.scope);
+      setListError(null);
+      onSourceLoaded?.(latest);
+    };
     setAddingFile(true);
     setNewFileError(null);
     try {
@@ -507,7 +518,13 @@ export function SkillFilesEditor({
         scope,
         path: normalizedPath,
         content: '',
+        createOnly: true,
       });
+      if (!result.created) {
+        await refreshFileList();
+        setNewFileError(t('skills.files.error.pathExists'));
+        return;
+      }
       const createdEntry: DaemonSkillFileEntry = {
         path: result.path,
         size: result.size,
@@ -533,17 +550,25 @@ export function SkillFilesEditor({
       setDraftContent('');
       setSaveError(null);
     } catch (error) {
-      setNewFileError(
-        extractErrorDetail(error) ?? t('skills.files.error.save'),
-      );
+      if (extractErrorCode(error) === 'skill_file_exists') {
+        await refreshFileList();
+        setNewFileError(t('skills.files.error.pathExists'));
+      } else {
+        setNewFileError(
+          extractErrorDetail(error) ?? t('skills.files.error.save'),
+        );
+      }
     } finally {
       setAddingFile(false);
     }
   }, [
     addingFile,
+    listFiles,
     newFilePath,
+    onSourceLoaded,
     saving,
     scope,
+    skill.level,
     skill.name,
     t,
     writable,

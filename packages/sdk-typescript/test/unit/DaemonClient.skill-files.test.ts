@@ -96,11 +96,21 @@ describe('DaemonClient.workspaceConfigSkillFiles', () => {
         scope,
         path: 'SKILL.md',
         content: 'updated',
+        createOnly: true,
       });
       expect(restFetch.mock.calls[3]?.[0]).toBe(
         `${baseUrl}${prefix}/my-skill/file`,
       );
       expect(restFetch.mock.calls[3]?.[1]?.method).toBe('PUT');
+      const writeBody = restFetch.mock.calls[3]?.[1]?.body;
+      const parsedWriteBody =
+        typeof writeBody === 'string' ? JSON.parse(writeBody) : writeBody;
+      expect(parsedWriteBody).toMatchObject({
+        scope,
+        path: 'SKILL.md',
+        content: 'updated',
+        createOnly: true,
+      });
 
       restFetch.mockResolvedValueOnce(
         Response.json({

@@ -40,6 +40,7 @@ async function makeTempDir(prefix: string): Promise<string> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -95,8 +96,11 @@ function createRouteHarness(options: {
   skillsByCwd: Record<string, ServeWorkspaceSkillsStatus['skills']>;
 }) {
   const primaryInstall = vi.fn(
-    (cwd: string, req: WorkspaceSkillInstallRequest) =>
-      installWorkspaceSkill(cwd, req),
+    (
+      cwd: string,
+      req: WorkspaceSkillInstallRequest,
+      _options?: { beforePublish?: () => void },
+    ) => installWorkspaceSkill(cwd, req),
   );
   const secondaryInstall = vi.fn(
     (
@@ -447,5 +451,113 @@ describe('workspace-skill-files routes & ownership', () => {
       typeof harness.secondaryInstall.mock.calls[0]?.[2]?.beforePublish,
     ).toBe('function');
     expect(harness.primaryInstall).not.toHaveBeenCalled();
+  });
+
+  it('supports singular global create, files, write, create-only conflict, delete, and refresh', async () => {
+    const qwenHome = await makeTempDir('qwen-global-home-');
+    const primaryCwd = await makeTempDir('qwen-primary-global-');
+    const secondaryCwd = await makeTempDir('qwen-secondary-global-');
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    const rawUrl =
+      'https://raw.githubusercontent.com/example/skills/main/global-skill/SKILL.md';
+    let bodyText = '---\nname: global-skill\ndescription: Global\n---\n\nOne\n';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response(bodyText, { status: 200 }),
+    );
+    const skillsByCwd: Record<string, ServeWorkspaceSkillsStatus['skills']> = {
+      [primaryCwd]: [],
+      [secondaryCwd]: [],
+    };
+    const harness = createRouteHarness({
+      primaryCwd,
+      secondaryCwd,
+      skillsByCwd,
+    });
+
+    const created = await request(harness.app)
+      .post('/workspace/config/skills/create')
+      .send({
+        name: 'global-skill',
+        description: 'Global skill',
+        scope: 'global',
+      });
+    expect(created.status).toBe(200);
+    const globalSkillDir = path.join(qwenHome, 'skills', 'global-skill');
+    const manifestPath = path.join(globalSkillDir, 'SKILL.md');
+    expect(await fs.readFile(manifestPath, 'utf8')).toContain(
+      'name: "global-skill"',
+    );
+
+    skillsByCwd[primaryCwd]!.push({
+      kind: 'skill',
+      status: 'ok',
+      name: 'global-skill',
+      description: 'Global skill',
+      level: 'user',
+      modelInvocable: true,
+      installedPath: manifestPath,
+    });
+
+    const listed = await request(harness.app).get(
+      '/workspace/config/skills/global-skill/files?level=user',
+    );
+    expect(listed.status).toBe(200);
+    expect(listed.body.writable).toBe(true);
+    expect(listed.body.files.map((f: { path: string }) => f.path)).toContain(
+      'SKILL.md',
+    );
+
+    const written = await request(harness.app)
+      .put('/workspace/config/skills/global-skill/file')
+      .send({
+        scope: 'global',
+        path: 'references/guide.md',
+        content: 'hello',
+      });
+    expect(written.status).toBe(200);
+    expect(written.body.created).toBe(true);
+
+    const conflict = await request(harness.app)
+      .put('/workspace/config/skills/global-skill/file')
+      .send({
+        scope: 'global',
+        path: 'references/guide.md',
+        content: '',
+        createOnly: true,
+      });
+    expect(conflict.status).toBe(409);
+    expect(conflict.body.code).toBe('skill_file_exists');
+
+    const read = await request(harness.app).get(
+      '/workspace/config/skills/global-skill/file?level=user&path=references%2Fguide.md',
+    );
+    expect(read.status).toBe(200);
+    expect(read.body.content).toBe('hello');
+
+    const removed = await request(harness.app).delete(
+      '/workspace/config/skills/global-skill/file?scope=global&path=references%2Fguide.md',
+    );
+    expect(removed.status).toBe(200);
+    expect(removed.body.deleted).toBe(true);
+
+    await fs.writeFile(
+      path.join(globalSkillDir, '.qwen-skill-source.json'),
+      JSON.stringify({
+        type: 'github',
+        url: rawUrl,
+        installedAt: '2026-12-22T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    bodyText = '---\nname: global-skill\ndescription: Updated\n---\n\nTwo\n';
+    const refreshed = await request(harness.app)
+      .post('/workspace/config/skills/global-skill/refresh-source')
+      .send({ scope: 'global' });
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.changes.updated).toEqual(['SKILL.md']);
+    expect(
+      typeof harness.primaryInstall.mock.calls[0]?.[2]?.beforePublish,
+    ).toBe('function');
+    expect(await fs.readFile(manifestPath, 'utf8')).toContain('Two');
   });
 });

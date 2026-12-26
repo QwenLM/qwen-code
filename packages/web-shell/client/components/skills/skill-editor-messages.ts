@@ -385,3 +385,81 @@ export const SKILL_EDITOR_MESSAGES_AR: Record<string, MessageEntry> = {
   'skills.refresh.failed': 'فشل تحديث المهارة من المصدر.',
   'skills.refresh.done': 'تم',
 };
+
+export const SKILL_EDITOR_MESSAGES_JA: Record<string, MessageEntry> = {
+  'skills.create.action': '新しいスキル',
+  'skills.create.title': '新しいスキル',
+  'skills.create.description':
+    '基本的な SKILL.md マニフェストを含む新しいスキルを作成します。',
+  'skills.create.name': 'スキル名',
+  'skills.create.namePlaceholder': '例: code-review',
+  'skills.create.descriptionLabel': '説明',
+  'skills.create.descriptionPlaceholder':
+    'このスキルでエージェントができること',
+  'skills.create.bodyLabel': '手順（任意）',
+  'skills.create.bodyPlaceholder':
+    'frontmatter の後に追加する Markdown の手順（任意）…',
+  'skills.create.submit': 'スキルを作成',
+  'skills.create.creating': '作成中…',
+  'skills.create.succeeded': (v) =>
+    `スキル「${v?.['name'] ?? ''}」を作成しました。`,
+  'skills.create.failed': 'スキルの作成に失敗しました。',
+  'skills.create.error.descriptionRequired': 'スキルの説明を入力してください。',
+  'skills.create.error.alreadyExists':
+    '選択したスコープに同じ名前のスキルがすでに存在します。',
+  'skills.create.shadowed': (v) =>
+    `スキル「${v?.['name'] ?? ''}」を作成しましたが、同じ名前の優先度の高いスキルによって表示されていません。`,
+  'skills.files.title': 'ファイル',
+  'skills.files.readOnly': '読み取り専用',
+  'skills.files.loading': 'ファイルを読み込み中…',
+  'skills.files.loadingFile': 'ファイルを読み込み中…',
+  'skills.files.empty': 'このスキルディレクトリにファイルはありません。',
+  'skills.files.selectPrompt': 'ファイルを選択して内容を表示します。',
+  'skills.files.newFile': '新しいファイル',
+  'skills.files.newFilePlaceholder': '例: references/guide.md',
+  'skills.files.add': '追加',
+  'skills.files.save': '保存',
+  'skills.files.saving': '保存中…',
+  'skills.files.saved': '保存しました',
+  'skills.files.discard': '破棄',
+  'skills.files.modified': '未保存',
+  'skills.files.deleteFile': 'ファイルを削除',
+  'skills.files.deleteConfirmTitle': 'ファイルを削除しますか？',
+  'skills.files.deleteConfirmDescription': (v) =>
+    `「${v?.['path'] ?? ''}」を削除しますか？この操作は元に戻せません。`,
+  'skills.files.binaryNotice': 'バイナリファイルはインライン編集できません。',
+  'skills.files.tooLargeNotice':
+    'このファイルはインラインエディタの上限 1 MiB を超えています。',
+  'skills.files.unsavedTitle': '未保存の変更を破棄しますか？',
+  'skills.files.unsavedDescription':
+    '現在のファイルに未保存の変更があります。このまま移動すると変更は失われます。',
+  'skills.files.unsavedDiscard': '変更を破棄',
+  'skills.files.unsavedStay': '編集を続ける',
+  'skills.files.error.loadList': 'スキルのファイル一覧を読み込めませんでした。',
+  'skills.files.error.loadFile': 'ファイルの内容を読み込めませんでした。',
+  'skills.files.error.save': 'ファイルを保存できませんでした。',
+  'skills.files.error.delete': 'ファイルを削除できませんでした。',
+  'skills.files.error.invalidPath':
+    '相対ファイルパスを入力してください（「..」や先頭のスラッシュは不可）。',
+  'skills.files.error.pathExists': 'このパスのファイルはすでに存在します。',
+  'skills.files.error.readOnly':
+    'このスキルは読み取り専用のため編集できません。',
+  'skills.refresh.action': 'ソースから更新',
+  'skills.refresh.title': 'スキルをソースから更新',
+  'skills.refresh.description':
+    '記録された GitHub ソースから最新のファイルをダウンロードします。一致するファイルは置き換えられ、上流に存在しないローカルファイルは削除されます。',
+  'skills.refresh.sourceLabel': 'ソース',
+  'skills.refresh.lastUpdated': '最終更新',
+  'skills.refresh.unsavedWarning':
+    'エディタに未保存の変更があります。更新するとファイルが上書きされ、上流に存在しないローカルファイルは削除されます。',
+  'skills.refresh.submit': '今すぐ更新',
+  'skills.refresh.refreshing': '更新中…',
+  'skills.refresh.upToDate': 'すでに最新です。変更はありません。',
+  'skills.refresh.summary': (v) =>
+    `追加 ${v?.['added'] ?? 0} 件、更新 ${v?.['updated'] ?? 0} 件、削除 ${v?.['removed'] ?? 0} 件、変更なし ${v?.['unchanged'] ?? 0} 件`,
+  'skills.refresh.added': '追加',
+  'skills.refresh.updated': '更新',
+  'skills.refresh.removed': '削除',
+  'skills.refresh.failed': 'ソースからのスキル更新に失敗しました。',
+  'skills.refresh.done': '完了',
+};

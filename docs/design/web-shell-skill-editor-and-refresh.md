@@ -95,9 +95,10 @@ Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam`
 - **Detail page multi-file editor (`SkillFilesEditor.tsx` + `SkillFileTree.tsx`)**:
   - Nested file tree (`SKILL.md` pinned first, collapsible folders, dirty indicator dot, delete icon for companion files when writable).
   - Monospace text editor with `Save` (`Cmd/Ctrl+S`), `Discard`, `New file`, `Delete file` (with `AlertDialog` confirmation), inline frontmatter/save error banner, read-only badge and disabled editing for read-only Skills, and friendly notices for binary or `>1 MiB` files.
+  - New-file creation uses create-only (`createOnly`) writes: a concurrently created path returns a conflict, refreshes the file tree, and is never overwritten with empty content.
   - Unsaved-changes guard on file switch, new-file creation, navigating back/closing the Skills page (`AlertDialog`), and browser `beforeunload`.
 - **Refresh Source dialog (`SkillRefreshDialog.tsx`)**: Action button is shown in the detail header only when the Skill is writable and has recorded GitHub `source` metadata. Displays the URL, last-updated time, an unsaved-edits warning when dirty, and a structured added/updated/removed/unchanged summary after refresh.
-- **Localization**: All new strings are localized across all 5 Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`).
+- **Localization**: All new strings are localized across all 6 Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`, `ja`).
 
 ## Acceptance Criteria
 

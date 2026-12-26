@@ -52,6 +52,7 @@ export interface DaemonSkillFileWriteRequest {
   scope: DaemonSkillScope;
   path: string;
   content: string;
+  createOnly?: boolean;
 }
 
 export interface DaemonSkillFileWriteResult {

@@ -805,6 +805,7 @@ export async function writeWorkspaceSkillFile(
   rawFilePath: string,
   content: string,
   assertGenerationOpen?: () => void,
+  options?: { createOnly?: boolean },
 ): Promise<WorkspaceSkillFileWriteResult> {
   assertGenerationOpen?.();
   const normalizedPath = normalizeSkillFilePath(rawFilePath);
@@ -835,6 +836,13 @@ export async function writeWorkspaceSkillFile(
     normalizedPath,
     { requireExists: false },
   );
+  if (options?.createOnly && existingStats) {
+    fileError(
+      'skill_file_exists',
+      `Skill file already exists: ${normalizedPath}`,
+      409,
+    );
+  }
 
   if (normalizedPath.toLowerCase() === 'skill.md') {
     if (normalizedPath !== 'SKILL.md') {
@@ -889,7 +897,23 @@ export async function writeWorkspaceSkillFile(
       await fs.chmod(tempPath, existingStats.mode & 0o777);
     }
     assertGenerationOpen?.();
-    await fs.rename(tempPath, targetPath);
+    if (options?.createOnly) {
+      try {
+        await fs.link(tempPath, targetPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          fileError(
+            'skill_file_exists',
+            `Skill file already exists: ${normalizedPath}`,
+            409,
+          );
+        }
+        throw error;
+      }
+      await fs.rm(tempPath, { force: true }).catch(() => undefined);
+    } else {
+      await fs.rename(tempPath, targetPath);
+    }
   } catch (error) {
     await fs.rm(tempPath, { force: true }).catch(() => undefined);
     throw error;
