@@ -50,7 +50,11 @@ import { APPROVAL_MODES, deriveConfig } from '../config/config.js';
 import { exposeAgentMcpServers } from '../config/config-agent-mcp.js';
 import type { HookDefinition, HookEventName } from '../hooks/types.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
-import type { ReasoningEffort } from '../core/reasoning-effort.js';
+import {
+  normalizeReasoningEffort,
+  REASONING_EFFORT_TIERS,
+  type ReasoningEffort,
+} from '../core/reasoning-effort.js';
 import {
   createRuntimeContentGeneratorView,
   resolveAgentReasoningTier,
@@ -827,6 +831,10 @@ export class SubagentManager {
       frontmatter['model'] = config.model;
     }
 
+    if (config.effort !== undefined) {
+      frontmatter['effort'] = config.effort;
+    }
+
     if (config.runConfig) {
       frontmatter['runConfig'] = config.runConfig;
     }
@@ -1058,6 +1066,7 @@ export class SubagentManager {
               ? config.model
               : undefined,
           ],
+          ['effort', config.effort],
           [
             'modelConfigOverrides',
             Object.keys(options?.modelConfigOverrides ?? {}).length > 0
@@ -1670,6 +1679,11 @@ export class SubagentManager {
     );
     const modelConfig: ModelConfig = {
       ...(resolvedModel ? { model: resolvedModel.modelId } : {}),
+      // The definition's `effort` is the base tier of this agent; a caller's
+      // `modelConfigOverrides.reasoningEffort` replaces it at spawn time.
+      ...(config.effort !== undefined
+        ? { reasoningEffort: config.effort }
+        : {}),
     };
 
     const runConfig: RunConfig = {
@@ -2270,6 +2284,19 @@ function parseSubagentContent(
       );
     }
 
+    // effort: a tier `/effort` accepts, for this agent alone. CC also takes
+    // an integer budget here; that form is dropped until it is ported.
+    const effortRaw = frontmatter['effort'];
+    const effort =
+      typeof effortRaw === 'string'
+        ? normalizeReasoningEffort(effortRaw)
+        : undefined;
+    if (effortRaw !== undefined && effort === undefined) {
+      debugLogger.warn(
+        `Agent file ${filePath} has invalid effort '${effortRaw}'. Valid values: ${REASONING_EFFORT_TIERS.join(', ')}. Dropping field.`,
+      );
+    }
+
     // mcpServers: record-of-records shape (CC `gS8` shallow validation).
     // Strict per-spec union is deferred to the runtime MCP loader.
     const mcpServersRaw = frontmatter['mcpServers'];
@@ -2436,6 +2463,7 @@ function parseSubagentContent(
       systemPrompt: systemPrompt.trim(),
       filePath,
       model,
+      ...(effort !== undefined ? { effort } : {}),
       runConfig: runConfig as Partial<RunConfig>,
       color,
       level,
