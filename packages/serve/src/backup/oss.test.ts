@@ -1,5 +1,6 @@
 /**
  * @license
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -270,6 +271,7 @@ describe('OssBackupStorage', () => {
     `<IsTruncated>false</IsTruncated><Contents><Key>${'z'.repeat(root.length)}${manifest}</Key></Contents>`,
     `<IsTruncated>false</IsTruncated><Contents><Key>${root}snapshots/${'c'.repeat(31)}.enc</Key></Contents>`,
     `<IsTruncated>false</IsTruncated><Contents><Key>${root}${manifest}.bak</Key></Contents>`,
+    `<IsTruncated>false</IsTruncated><Contents><Key>${root}${manifest}</Key><Key>${root}snapshots/${'c'.repeat(32)}.enc</Key></Contents>`,
     '<IsTruncated>true<x/>false</IsTruncated>',
     '<IsTruncated>true</IsTruncated><NextContinuationToken>a<x/>b</NextContinuationToken>',
     `<IsTruncated>false</IsTruncated><Contents><Key>${root}${manifest}<x/>tail</Key></Contents>`,
@@ -295,10 +297,14 @@ describe('OssBackupStorage', () => {
     }
   });
 
-  it('rejects excessively nested XML', async () => {
-    const xml = `<ListBucketResult>${'<a>'.repeat(50_000)}${'</a>'.repeat(50_000)}</ListBucketResult>`;
-    const store = new OssBackupStorage(options, async () => page(xml));
-    await expect(store.list('snapshots/')).rejects.toThrow('Invalid OSS XML');
+  it('rejects excessively nested XML and pins the 32-element depth boundary', async () => {
+    for (const depth of [31, 32, 50_000]) {
+      const body = `${'<a>'.repeat(depth)}${'</a>'.repeat(depth)}`;
+      const store = new OssBackupStorage(options, async () => page(body));
+      await expect(store.list('snapshots/')).rejects.toThrow(
+        depth <= 31 ? 'Invalid OSS pagination' : 'Invalid OSS XML',
+      );
+    }
   });
 
   it('rejects invalid namespaces and missing STS before any request', async () => {
@@ -335,5 +341,113 @@ describe('OssBackupStorage', () => {
     }
     await expect(store.list('objects/')).rejects.toThrow();
     expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('assembles multi-chunk streams and cancels once maxBytes is reached', async () => {
+    for (const [limit, expected, maxPulls] of [
+      [5, 'abcde', 3],
+      [6, 'abcdef', 3],
+    ] as const) {
+      let pulls = 0;
+      let cancelled = false;
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulls++;
+            controller.enqueue(Buffer.from(pulls === 1 ? 'abc' : 'def'));
+            if (pulls >= 4) controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const store = new OssBackupStorage(
+        options,
+        async () => new Response(stream),
+      );
+      const data = await store.get(object, limit);
+      expect(Buffer.from(data!).toString()).toBe(expected);
+      expect(cancelled).toBe(true);
+      expect(pulls).toBeLessThanOrEqual(maxPulls);
+    }
+  });
+
+  it('surfaces PublicEndpointForbidden from PUT after an unversioned check', async () => {
+    const transport = vi.fn<typeof fetch>(async (_url, init) =>
+      init?.method === 'PUT'
+        ? error(400, 'PublicEndpointForbidden')
+        : unversioned(),
+    );
+    const store = new OssBackupStorage(options, transport);
+    await expect(
+      store.putIfAbsent(manifest, new Uint8Array([1])),
+    ).rejects.toThrow(/PublicEndpointForbidden.*endpoint/);
+    expect(
+      transport.mock.calls.map(([, init]) => init?.method ?? 'GET'),
+    ).toEqual(['GET', 'PUT']);
+  });
+
+  it('lists a multi-key page in order with a matching KeyCount and cursor', async () => {
+    const keys = [
+      manifest,
+      `snapshots/${'c'.repeat(32)}.enc`,
+      `snapshots/${'d'.repeat(32)}.enc`,
+    ];
+    const pageXml = `<KeyCount>${keys.length}</KeyCount>${keys.map((k) => `<Contents><Key>${root}${k}</Key></Contents>`).join('')}<IsTruncated>true</IsTruncated><NextContinuationToken>tok-2</NextContinuationToken>`;
+    const store = new OssBackupStorage(options, async () => page(pageXml));
+    expect(await store.list('snapshots/')).toEqual({
+      keys,
+      nextCursor: 'tok-2',
+    });
+  });
+
+  it('bounds XML and error bodies and cancels oversized streams', async () => {
+    let cancelled = false;
+    const bigChunk = new Uint8Array(64 * 1024);
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          controller.enqueue(bigChunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const store = new OssBackupStorage(
+      options,
+      async () => new Response(stream),
+    );
+    await expect(store.list('snapshots/')).rejects.toThrow(
+      'OSS response body too large',
+    );
+    expect(cancelled).toBe(true);
+  });
+
+  it('includes OSS request id and 5xx error codes in error messages', async () => {
+    const transport = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response('<Error><Code>SlowDown</Code></Error>', {
+          status: 503,
+          headers: { 'x-oss-request-id': 'req-abc-123' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response('<Error><Code>AccessDenied</Code></Error>', {
+          status: 403,
+          headers: { 'x-oss-request-id': 'req-def-456' },
+        }),
+      );
+    const store = new OssBackupStorage(options, transport);
+    await expect(store.get(object, 10)).rejects.toThrow(
+      /503 \(SlowDown\).*req-abc-123/,
+    );
+    await expect(store.get(object, 10)).rejects.toThrow(
+      /403 \(AccessDenied\).*req-def-456/,
+    );
   });
 });

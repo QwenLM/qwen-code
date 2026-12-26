@@ -1,5 +1,6 @@
 /**
  * @license
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -22,6 +23,7 @@ interface OssOptions {
 
 const snapshot = /^snapshots\/[a-f0-9]{32}\.enc$/;
 const object = /^objects\/[a-f0-9]{32}\/[a-f0-9]{32}$/;
+const maxXmlBytes = 4 * 1024 * 1024;
 
 function parseXml(xml: string, root: string) {
   const fields = new Map<string, string[]>();
@@ -82,6 +84,48 @@ function parseXml(xml: string, root: string) {
       return values[0];
     },
   };
+}
+
+async function readBounded(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  if (!response.body || maxBytes === 0) {
+    await response.body?.cancel();
+    return new Uint8Array(0);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const part =
+        value.byteLength > maxBytes - size
+          ? value.subarray(0, maxBytes - size)
+          : value;
+      chunks.push(part);
+      size += part.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const part of chunks) {
+    data.set(part, offset);
+    offset += part.byteLength;
+  }
+  return data;
+}
+
+async function parseBoundedXml(response: Response, root: string) {
+  const data = await readBounded(response, maxXmlBytes + 1);
+  if (data.byteLength > maxXmlBytes) {
+    throw new Error('OSS response body too large');
+  }
+  return parseXml(new TextDecoder().decode(data), root);
 }
 
 function hmac(key: string | Buffer, value: string) {
@@ -199,14 +243,17 @@ export class OssBackupStorage implements BackupStorage {
       },
     );
     if (response.status === 200) return response;
-    if (response.status >= 400 && response.status < 500) {
-      const body = await response.text();
-      let code: string | undefined;
-      try {
-        code = parseXml(body, 'Error').one('Code');
-      } catch {
-        code = undefined;
-      }
+    if (response.status >= 400 && response.status < 600) {
+      const error = await parseBoundedXml(response, 'Error').catch(
+        () => undefined,
+      );
+      const code = error?.one('Code');
+      const rawId = response.headers.get('x-oss-request-id');
+      const requestId =
+        rawId && /^[A-Za-z0-9-]{1,128}$/.test(rawId)
+          ? ` [request-id: ${rawId}]`
+          : '';
+      const tag = code && /^[A-Za-z0-9]{1,64}$/.test(code) ? ` (${code})` : '';
       if (key && response.status === (data ? 409 : 404)) {
         if (code === (data ? 'FileAlreadyExists' : 'NoSuchKey')) {
           return undefined;
@@ -214,22 +261,27 @@ export class OssBackupStorage implements BackupStorage {
       }
       if (code === 'PublicEndpointForbidden') {
         throw new Error(
-          'OSS public endpoint is blocked for this account or bucket (PublicEndpointForbidden); configure endpoint with a VPC internal or custom HTTPS origin',
+          `OSS public endpoint is blocked for this account or bucket (PublicEndpointForbidden); configure endpoint with a VPC internal or custom HTTPS origin${requestId}`,
         );
       }
-      if (code && /^[A-Za-z0-9]{1,64}$/.test(code)) {
-        throw new Error(`OSS ${method} failed: ${response.status} (${code})`);
-      }
-      throw new Error(`OSS ${method} failed: ${response.status}`);
+      throw new Error(
+        `OSS ${method} failed: ${response.status}${tag}${requestId}`,
+      );
     }
     await response.body?.cancel();
     throw new Error(`OSS ${method} failed: ${response.status}`);
   }
 
+  private async bucketGet(query: string): Promise<Response> {
+    const response = await this.request('', query);
+    if (!response) throw new Error('OSS bucket request failed');
+    return response;
+  }
+
   async putIfAbsent(key: string, data: Uint8Array): Promise<boolean> {
     const path = this.keyPath(key);
-    const versioning = await this.request('', 'versioning');
-    parseXml(await versioning!.text(), 'VersioningConfiguration');
+    const versioning = await this.bucketGet('versioning');
+    await parseBoundedXml(versioning, 'VersioningConfiguration');
     const response = await this.request(path, '', data);
     if (!response) return false;
     await response.body?.cancel();
@@ -244,35 +296,7 @@ export class OssBackupStorage implements BackupStorage {
       throw new Error('Invalid maxBytes');
     }
     const response = await this.request(this.keyPath(key), '');
-    if (response === undefined) return undefined;
-    if (!response.body || maxBytes === 0) {
-      await response.body?.cancel();
-      return new Uint8Array(0);
-    }
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      while (size < maxBytes) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const part =
-          value.byteLength > maxBytes - size
-            ? value.subarray(0, maxBytes - size)
-            : value;
-        chunks.push(part);
-        size += part.byteLength;
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
-    }
-    const data = new Uint8Array(size);
-    let offset = 0;
-    for (const part of chunks) {
-      data.set(part, offset);
-      offset += part.byteLength;
-    }
-    return data;
+    return response === undefined ? undefined : readBounded(response, maxBytes);
   }
 
   async list(
@@ -285,8 +309,8 @@ export class OssBackupStorage implements BackupStorage {
         ? ''
         : `continuation-token=${encodeURIComponent(cursor).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}&`;
     const query = `${token}list-type=2&prefix=${encodeURIComponent(this.root + prefix)}`;
-    const response = await this.request('', query);
-    const page = parseXml(await response!.text(), 'ListBucketResult');
+    const response = await this.bucketGet(query);
+    const page = await parseBoundedXml(response, 'ListBucketResult');
     const keys = page.all('Contents/Key').map((name) => {
       const key = name.slice(this.root.length);
       if (!name.startsWith(this.root) || !snapshot.test(key)) {

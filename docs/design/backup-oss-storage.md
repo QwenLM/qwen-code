@@ -12,9 +12,9 @@ By default the adapter constructs the public HTTPS origin `https://<bucket>.oss-
 
 ## Storage contract
 
-- `putIfAbsent`: checking object existence before writing would race another writer. Instead, check bucket versioning before every PUT and require an empty `VersioningConfiguration`. Sign `Content-MD5` and `x-oss-forbid-overwrite: true`. Only `409 FileAlreadyExists` returns `false`. Reject an unexpected `x-oss-version-id` even on HTTP 200.
+- `putIfAbsent`: checking object existence before writing would race another writer. Instead, check bucket versioning before every PUT and require an empty `VersioningConfiguration`. Sign `Content-MD5` and `x-oss-forbid-overwrite: true`. Only `409 FileAlreadyExists` returns `false`. Reject an unexpected `x-oss-version-id` even on HTTP 200. XML responses are read with a 4 MiB bound (`readBounded` cancels the stream) and oversize bodies are rejected.
 - `get`: read at most `maxBytes` bytes by streaming and cancelling the response body once enough bytes arrive (the caller passes `limit + 1` to detect oversized values). `maxBytes` must be a non-negative safe integer. Only `404 NoSuchKey` returns `undefined`. An empty object is a successful read; a missing bucket or partial response is an error.
-- `list`: use ListObjectsV2 only for `snapshots/`. Return relative keys and preserve opaque cursors. Require one direct `Key` per `Contents`, a unique matching `KeyCount` if present and a new nonempty token on truncated pages. Reject keys outside the repository, nested elements inside `IsTruncated`, `NextContinuationToken`, `Key` or `Error` fields, mixed field text after children, XML nesting deeper than 32 levels and inconsistent pagination.
+- `list`: use ListObjectsV2 only for `snapshots/`. Return relative keys and preserve opaque cursors. Require one direct `Key` per `Contents`, a unique matching `KeyCount` if present and a new nonempty token on truncated pages. Reject keys outside the repository, nested elements inside `IsTruncated`, `NextContinuationToken`, `Key` or `Error` fields, mixed field text after children, XML nesting deeper than 32 levels (32 elements allowed including root) and inconsistent pagination. Non-200 responses include the bounded OSS error code (for 4xx and 5xx) and validated `x-oss-request-id` in failure messages.
 
 ## Operational constraints
 

@@ -12,9 +12,9 @@
 
 ## 存储契约
 
-- `putIfAbsent`：先查对象是否存在再写入会与其他写入者竞争。因此每次 PUT 前检查桶版本控制，要求 `VersioningConfiguration` 为空。将 `Content-MD5` 和 `x-oss-forbid-overwrite: true` 纳入签名。仅 `409 FileAlreadyExists` 返回 `false`。即使 HTTP 200，出现意外的 `x-oss-version-id` 也报错。
+- `putIfAbsent`：先查对象是否存在再写入会与其他写入者竞争。因此每次 PUT 前检查桶版本控制，要求 `VersioningConfiguration` 为空。将 `Content-MD5` 和 `x-oss-forbid-overwrite: true` 纳入签名。仅 `409 FileAlreadyExists` 返回 `false`。即使 HTTP 200，出现意外的 `x-oss-version-id` 也报错。XML 响应通过 4 MiB 上限的 `readBounded` 读取并取消流，超限直接拒绝。
 - `get`：流式读取最多 `maxBytes` 字节，达到长度即取消响应流（调用方传 `limit + 1` 以识别超限）。`maxBytes` 必须是非负安全整数。仅 `404 NoSuchKey` 返回 `undefined`。空对象读取成功；桶不存在或部分响应则报错。
-- `list`：只用 ListObjectsV2 列举 `snapshots/`，返回相对键并保留不透明游标。每个 `Contents` 必须恰有一个直接子元素 `Key`，可选 `KeyCount` 必须唯一且与实际数量一致，截断页必须给出不同于当前游标的非空令牌。拒绝仓库外的键、`IsTruncated`/`NextContinuationToken`/`Key`/`Error` 字段内嵌套子元素、子元素后混入字段文本、超过 32 层的 XML 嵌套以及不一致的分页信息。
+- `list`：只用 ListObjectsV2 列举 `snapshots/`，返回相对键并保留不透明游标。每个 `Contents` 必须恰有一个直接子元素 `Key`，可选 `KeyCount` 必须唯一且与实际数量一致，截断页必须给出不同于当前游标的非空令牌。拒绝仓库外的键、`IsTruncated`/`NextContinuationToken`/`Key`/`Error` 字段内嵌套子元素、子元素后混入字段文本、超过 32 层（含根元素共 32 个元素以内允许）的 XML 嵌套以及不一致的分页信息。非 200 响应的失败消息包含限长读取的 OSS 错误码（覆盖 4xx 与 5xx）与经校验的 `x-oss-request-id`。
 
 ## 运行约束
 
