@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { utimes } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -12,6 +13,8 @@ import {
   runWithToolCallSource,
 } from '../code-mode/tool-call-runtime.js';
 import { CODE_MODE_MAX_OUTPUT_CHARS } from '../code-mode/protocol.js';
+import { memoryFreshnessNote } from '../memory/memoryAge.js';
+import { getAutoMemoryRoot } from '../memory/paths.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import {
   cleanupTmpDir,
@@ -24,6 +27,7 @@ describe('Code Mode text pages', () => {
   let root: string;
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await cleanupTmpDir(root);
   });
 
@@ -33,6 +37,18 @@ describe('Code Mode text pages', () => {
     signatureOnly = false,
   ) {
     root = await createTmpDir({ 'data.json': source });
+    return pageReader(
+      join(root, 'data.json'),
+      truncateToolOutputThreshold,
+      signatureOnly,
+    );
+  }
+
+  function pageReader(
+    filePath: string,
+    truncateToolOutputThreshold?: number,
+    signatureOnly = false,
+  ) {
     const tool = new ReadFileTool(
       makeFakeConfig({
         targetDir: root,
@@ -43,7 +59,7 @@ describe('Code Mode text pages', () => {
     );
     return async (offset: number, limit?: number, notices = '') => {
       const invocation = tool.build({
-        file_path: join(root, 'data.json'),
+        file_path: filePath,
         offset,
         limit,
       });
@@ -270,6 +286,41 @@ describe('Code Mode text pages', () => {
       CODE_MODE_MAX_OUTPUT_CHARS,
     );
     expect(fields).not.toHaveProperty('rawText');
+  });
+
+  it('preserves the entire memory reminder and page header when notices compete for space', async () => {
+    vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '1');
+    const line = 'x'.repeat(99_000);
+    root = await createTmpDir({
+      '.qwen': { memory: { 'topic.md': line + '\nend' } },
+    });
+    const path = join(getAutoMemoryRoot(root), 'topic.md');
+    const aged = new Date(Date.now() - 3 * 86_400_000);
+    await utimes(path, aged, aged);
+    const page = pageReader(path);
+    const { output: receipt, ...fields } = await page(0);
+    const prefix =
+      memoryFreshnessNote(aged.getTime()) +
+      'Showing lines 1-1 of 2 total lines.\n\n---\n\n';
+    expect(receipt.startsWith(prefix)).toBe(true);
+    expect(fields).toHaveProperty('rawText', line);
+
+    const marker = '... [truncated]';
+    const available =
+      CODE_MODE_MAX_OUTPUT_CHARS - JSON.stringify(fields).length;
+    const notice =
+      '\n' + 'y'.repeat(available - prefix.length - marker.length - 1);
+    const exact = await page(0, undefined, notice);
+    expect(exact.output).toBe(prefix + marker + notice);
+    expect(exact).toHaveProperty('rawText', line);
+    expect(exact).toHaveProperty('nextOffset', 1);
+
+    // One more character would cut into the protected prefix.
+    const overflow = await page(0, undefined, notice + 'y');
+    expect(overflow).toEqual({
+      output: receipt + notice + 'y',
+      truncated: true,
+    });
   });
 
   it('clips the display at a code point boundary before appending a notice', async () => {

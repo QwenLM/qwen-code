@@ -393,7 +393,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     }
 
     let llmContent: PartListUnion;
-    let displayHeader = '';
+    let displayPrefixLength = 0;
     if (
       result.isTruncated &&
       result.linesShown &&
@@ -403,7 +403,8 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       const total = result.originalLineCount!;
       const totalLabel =
         result.originalLineCountExact === false ? `at least ${total}` : total;
-      displayHeader = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n`;
+      const displayHeader = `Showing lines ${start}-${end} of ${totalLabel} total lines.\n\n---\n\n`;
+      displayPrefixLength = displayHeader.length;
       llmContent = displayHeader + result.llmContent;
     } else if (result.emptyTextRange) {
       llmContent = result.returnDisplay;
@@ -446,6 +447,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
         const memStat = stats ?? (await fs.stat(contentPath));
         const note = memoryFreshnessNote(memStat.mtimeMs);
         if (note) {
+          displayPrefixLength += note.length;
           llmContent = note + llmContent;
         }
       } catch {
@@ -532,7 +534,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
             }),
             truncated: result.isTruncated === true,
           };
-        }, displayHeader.length)),
+        }, displayPrefixLength)),
     };
   }
 
