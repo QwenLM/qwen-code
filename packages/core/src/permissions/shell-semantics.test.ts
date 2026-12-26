@@ -66,6 +66,40 @@ describe('extractShellOperations', () => {
       'cat secrets.txt',
       [read(`${CWD}/secrets.txt`)],
     ],
+    [
+      'git: --no-index after -- is a pathspec',
+      'git diff -- --no-index notes.txt other.txt',
+      [],
+    ],
+    [
+      'git: revision diff does not read operands as local files',
+      'git diff main HEAD',
+      [],
+    ],
+    [
+      'git: resolve diff operands after global options and repeated -C',
+      'git --git-dir .git --work-tree=. -C sub -C dir diff --no-index -- notes.txt other.txt',
+      [read(`${CWD}/sub/dir/notes.txt`), read(`${CWD}/sub/dir/other.txt`)],
+    ],
+    [
+      'git: dynamic -C affects only relative paths',
+      'git -C "$DIR" diff --no-index notes.txt /tmp/other.txt',
+      [
+        uncertainRead(`${CWD}/notes.txt`),
+        uncertainRead('/tmp/other.txt', false),
+      ],
+    ],
+    ['git: missing second operand', 'git diff --no-index -- notes.txt', []],
+    [
+      'git: skip option values and preserve quoted operands',
+      "git -C sub diff --no-index --output notes.txt 'no*.txt' other.txt",
+      [read(`${CWD}/sub/no*.txt`), read(`${CWD}/sub/other.txt`)],
+    ],
+    [
+      'rg: read pattern and ignore files but keep recursive search roots',
+      'rg -ifpatterns --ignore-file=ignore src',
+      [read(`${CWD}/patterns`), read(`${CWD}/ignore`), dir(`${CWD}/src`)],
+    ],
     ['cat: flags are ignored', 'cat -n /etc/hosts', [read('/etc/hosts')]],
     [
       'cat: quoted path',
@@ -88,7 +122,17 @@ describe('extractShellOperations', () => {
     [
       'grep: -f patternfile — positionals are file paths',
       'grep -f patterns.txt /etc/hosts',
-      [read('/etc/hosts')],
+      [read(`${CWD}/patterns.txt`), read('/etc/hosts')],
+    ],
+    [
+      'grep: repeated pattern and exclude files are read even in recursive mode',
+      'grep -r -fa --file b --exclude-from=c pattern-dir',
+      [
+        read(`${CWD}/a`),
+        read(`${CWD}/b`),
+        read(`${CWD}/c`),
+        dir(`${CWD}/pattern-dir`),
+      ],
     ],
     [
       'grep: -n is line numbers and does not consume the pattern',
