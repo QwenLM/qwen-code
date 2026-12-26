@@ -2108,6 +2108,18 @@ export default {
 
   // === Core: added from PR #3328 ===
   'Open the memory manager.': 'Открыть менеджер памяти.',
+  'Print the combined memory content the session carries.':
+    'Выводит объединённое содержимое памяти, которое несёт сессия.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'Использование: /memory show, /memory migrate-team или /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'Иерархическая память (QWEN.md или другие контекстные файлы) загружена, но её содержимое пусто.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'Иерархическая память (QWEN.md или другие контекстные файлы) сейчас не загружена.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'Память загружена из контекстных файлов: {{count}}.\n\nТекущее объединённое содержимое памяти:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'Текущее объединённое содержимое памяти:\n```markdown\n{{content}}\n```',
   'Save a durable memory to the memory system.':
     'Сохранить долгосрочную память в системе памяти.',
   Tools: 'Инструменты',

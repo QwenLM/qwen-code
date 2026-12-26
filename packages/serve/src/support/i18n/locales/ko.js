@@ -2574,6 +2574,18 @@ export default {
     '계획 모드가 아닙니다. 먼저 "/plan"으로 계획 모드에 들어가세요.',
   "Set up Qwen Code's status line UI": 'Qwen Code 상태 표시줄 UI 설정',
   'Open the memory manager.': '메모리 관리자를 엽니다.',
+  'Print the combined memory content the session carries.':
+    '세션이 보유한 통합 메모리 내용을 출력합니다.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    '사용법: /memory show, /memory migrate-team 또는 /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    '계층 메모리(QWEN.md 또는 기타 컨텍스트 파일)가 로드되었지만 내용이 비어 있습니다.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    '현재 로드된 계층 메모리(QWEN.md 또는 기타 컨텍스트 파일)가 없습니다.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    '{{count}}개의 컨텍스트 파일에서 메모리를 로드했습니다.\n\n현재 통합 메모리 내용:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    '현재 통합 메모리 내용:\n```markdown\n{{content}}\n```',
   'Show current process memory diagnostics': '현재 프로세스 메모리 진단 표시',
   'Record a CPU profile for Chrome DevTools analysis':
     'Chrome DevTools 분석용 CPU 프로필 기록',
