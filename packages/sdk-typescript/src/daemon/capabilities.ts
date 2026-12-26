@@ -387,6 +387,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // than probing it optimistically; runtime `gh` availability is reported
   // per-request through `github_cli_unavailable` / `github_pr_files_failed`.
   workspace_github_pr_files: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/discussion-summary`
+  // fetches a bounded on-demand summary of one PR's verification report,
+  // unresolved inline review threads, and recent comments through the host
+  // `gh` channel (read-only, short TTL cached, zero background polling).
+  workspace_github_pr_discussion_summary: { since: 'v1' },
   // `GET /workspaces/:workspace/github/prs/resolve?ref=<number|url>` resolves
   // one pull request reference (open, merged, or closed) via `gh pr view` in
   // the workspace or session worktree repository (read-only), enabling Web
