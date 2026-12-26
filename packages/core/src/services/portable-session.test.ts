@@ -241,6 +241,45 @@ describe('preparePortableSession', () => {
     );
   });
 
+  it('keeps the Teammate turn marker on exported notifications', () => {
+    const teammate = {
+      type: 'user',
+      subtype: 'notification',
+      uuid: 'teammate',
+      parentUuid: user.uuid,
+      provenance: 'system',
+      deliveredTurn: true,
+      teammateTurn: true,
+      message: { role: 'user', parts: [{ text: 'teammate report' }] },
+      systemPayload: { displayText: 'teammate report' },
+    };
+    const cold = {
+      type: 'user',
+      subtype: 'notification',
+      uuid: 'cold',
+      parentUuid: teammate.uuid,
+      provenance: 'system',
+      deliveredTurn: true,
+      message: { role: 'user', parts: [{ text: 'cold report' }] },
+      systemPayload: { displayText: 'cold report' },
+    };
+    const exported = preparePortableSession(
+      history(user, teammate, cold),
+      source,
+    );
+    const lines = exported.jsonl
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { uuid: string });
+    const byUuid = (uuid: string) => lines.find((line) => line.uuid === uuid);
+    expect(byUuid('teammate')).toMatchObject({
+      subtype: 'notification',
+      deliveredTurn: true,
+      teammateTurn: true,
+    });
+    expect(byUuid('cold')).not.toHaveProperty('teammateTurn');
+  });
+
   it.each([true, false])(
     'preserves only a verified Goal ending (matching permit: %s)',
     async (matches) => {
