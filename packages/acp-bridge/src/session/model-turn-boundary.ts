@@ -204,19 +204,30 @@ export class ModelTurnBoundary {
       source: TSource | undefined,
     ) => Promise<SetSessionModelResponse>,
   ): Promise<SetSessionModelResponse> {
+    const publishFailure = (error: unknown) => {
+      owner.events.publish({
+        type: 'model_switch_failed',
+        data: {
+          sessionId: owner.sessionId,
+          requestedModelId: req.modelId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        ...(originatorClientId ? { originatorClientId } : {}),
+      });
+    };
+    if (ModelTurnBoundary.cancelId(req) === undefined) {
+      try {
+        precheck();
+      } catch (error) {
+        publishFailure(error);
+        return Promise.reject(error);
+      }
+    }
     return this.select(owner, req, async (change) => {
       try {
         precheck();
       } catch (error) {
-        owner.events.publish({
-          type: 'model_switch_failed',
-          data: {
-            sessionId: owner.sessionId,
-            requestedModelId: req.modelId,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
+        publishFailure(error);
         throw error;
       }
       const applySource =
@@ -490,6 +501,7 @@ export function runModelSwitchBoundary<
   source: TSource | undefined,
   assertLive: (sessionId: string, entry: TEntry) => void,
   assertAdmits: (entry: TEntry) => void,
+  isClosing: (entry: TEntry) => boolean,
   dispatch: (
     sessionId: string,
     change: SetSessionModelRequest,
@@ -503,7 +515,7 @@ export function runModelSwitchBoundary<
     source,
     () => {
       assertLive(entry.sessionId, entry);
-      if (entry.closing) throw new SessionNotFoundError(entry.sessionId);
+      if (isClosing(entry)) throw new SessionNotFoundError(entry.sessionId);
       assertAdmits(entry);
     },
     (change, src) => dispatch(entry.sessionId, change, src),

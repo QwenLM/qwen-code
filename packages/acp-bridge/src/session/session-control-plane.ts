@@ -16006,6 +16006,7 @@ export function createSessionControlPlane(
           context,
           assertLivePromptEntry,
           assertChannelAdmitsPrompts,
+          isClosingOrAuthorizingClose,
           bridgeApi.setSessionModel,
         );
       }
@@ -16179,6 +16180,7 @@ export function createSessionControlPlane(
         ? entry.modelBoundary.prepareSwitch(entry, true)
         : undefined;
       const work = entry.modelChangeQueue.then(async () => {
+        let applied = false;
         try {
           assertCurrentOwner();
           if (isModelChange) entry.modelRoundtripInFlight = true;
@@ -16196,23 +16198,24 @@ export function createSessionControlPlane(
                   transportClosed,
                 ),
             );
-            assertCurrentOwner();
-            if (entry.restoreState) {
-              entry.restoreState.configOptions = response.configOptions;
-            }
             if (isModelChange) {
               const currentModel = modelIdFromConfigOptionResponse(response);
               if (currentModel) {
                 publishModelSwitched(entry, currentModel, undefined);
               }
               entry.modelBoundary.settleSwitch(entry, held, false, true);
+              applied = true;
+            }
+            assertCurrentOwner();
+            if (entry.restoreState) {
+              entry.restoreState.configOptions = response.configOptions;
             }
             return response;
           } finally {
             if (isModelChange) entry.modelRoundtripInFlight = false;
           }
         } catch (err) {
-          if (isModelChange) {
+          if (isModelChange && !applied) {
             if (err instanceof BridgeTimeoutError) {
               entry.modelBoundary.settleSwitch(entry, held, false, true);
             } else {

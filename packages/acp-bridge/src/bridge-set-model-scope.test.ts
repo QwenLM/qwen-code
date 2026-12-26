@@ -695,45 +695,42 @@ describe('bridge session/set_model turn-boundary drain guards', () => {
     };
   }
 
-  it('holds background turn admission until a draining model switch finishes applying', async () => {
-    const { bridge, session, releaseApply, start, cleanup } =
-      await startDrainingSwitch();
-    try {
-      const admission = start();
-      const early = await Promise.race([
-        admission.then(() => 'settled'),
-        new Promise<string>((resolve) =>
-          setTimeout(() => resolve('waiting'), 30),
-        ),
-      ]);
-      expect(early).toBe('waiting');
-      expect(
-        bridge.getSessionSummary(session.sessionId).backgroundTurn,
-      ).toBeUndefined();
-      releaseApply();
-      await expect(admission).resolves.toEqual({ accepted: true });
-      expect(
-        bridge.getSessionSummary(session.sessionId).backgroundTurn,
-      ).toMatchObject({ turnId: admittedBackgroundTurn.turnId });
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it('refuses background admission without leaving backgroundTurn when the model fence outlives the wait budget', async () => {
-    const { bridge, session, releaseApply, start, cleanup } =
-      await startDrainingSwitch();
-    try {
-      await expect(start()).resolves.toEqual({ accepted: false });
-      expect(
-        bridge.getSessionSummary(session.sessionId).backgroundTurn,
-      ).toBeUndefined();
-      releaseApply();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    } finally {
-      await cleanup();
-    }
-  });
+  it.each(['holds', 'refuses'] as const)(
+    'background admission %s when a draining model switch outlives the wait budget',
+    async (mode) => {
+      const { bridge, session, releaseApply, start, cleanup } =
+        await startDrainingSwitch();
+      try {
+        const admission = start();
+        if (mode === 'holds') {
+          const early = await Promise.race([
+            admission.then(() => 'settled'),
+            new Promise<string>((resolve) =>
+              setTimeout(() => resolve('waiting'), 30),
+            ),
+          ]);
+          expect(early).toBe('waiting');
+          expect(
+            bridge.getSessionSummary(session.sessionId).backgroundTurn,
+          ).toBeUndefined();
+          releaseApply();
+          await expect(admission).resolves.toEqual({ accepted: true });
+          expect(
+            bridge.getSessionSummary(session.sessionId).backgroundTurn,
+          ).toMatchObject({ turnId: admittedBackgroundTurn.turnId });
+        } else {
+          await expect(admission).resolves.toEqual({ accepted: false });
+          expect(
+            bridge.getSessionSummary(session.sessionId).backgroundTurn,
+          ).toBeUndefined();
+          releaseApply();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      } finally {
+        await cleanup();
+      }
+    },
+  );
 
   it('rejects a context status read that raced with the session closing', async () => {
     let releaseStatus!: () => void;
