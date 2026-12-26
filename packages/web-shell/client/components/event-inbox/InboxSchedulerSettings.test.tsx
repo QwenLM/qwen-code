@@ -77,6 +77,43 @@ function click(name: string) {
 }
 
 describe('InboxSchedulerSettings', () => {
+  it('offers explicitly authorized HTTP routes only for decisions', () => {
+    const id = 'inbox-http:synthetic';
+    setup({ view: { ...view, modelServiceIds: ['model1', id] } });
+    const decision = within(screen.getByLabelText('Decision model'));
+    const session = within(screen.getByLabelText('New session model'));
+    expect(decision.getByRole('option', { name: id })).toBeTruthy();
+    expect(session.queryByRole('option', { name: id })).toBeNull();
+    expect(session.getByRole('option', { name: 'model1' })).toBeTruthy();
+  });
+
+  it.each([{ modelServiceIds: [] }, { modelServiceIds: ['synthetic-model'] }])(
+    'offers read-only connection help with $modelServiceIds',
+    ({ modelServiceIds }) => {
+      const { onEdit, onPreview, onSave } = setup({
+        view: { ...view, modelServiceIds },
+      });
+      const summary = screen.getByText('Can’t find a model?');
+      const help = summary.closest('details');
+      expect(help?.open).toBe(false);
+      fireEvent.click(summary);
+      expect(help?.open).toBe(true);
+      expect(help?.textContent).toContain('Prefer HTTPS');
+      expect(help?.textContent).toContain(
+        'non-loopback HTTP, the exact base URL must be allowed in the user setting serve.inboxHttpModelBaseUrls',
+      );
+      expect(help?.textContent).toContain(
+        'credentials and event content in plain text',
+      );
+      expect(help?.textContent).not.toMatch(/synthetic-model|https?:\/\//i);
+      fireEvent.click(summary);
+      expect(help?.open).toBe(false);
+      expect(onEdit).not.toHaveBeenCalled();
+      expect(onPreview).not.toHaveBeenCalled();
+      expect(onSave).not.toHaveBeenCalled();
+    },
+  );
+
   it('previews an edited snapshot without saving and submits the same structured policy and knowledge', () => {
     const { onPreview, onSave, onEdit } = setup();
     change('Mode', 'assist');
