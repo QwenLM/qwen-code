@@ -13,12 +13,10 @@ import { createSpawnChannelFactory } from '@qwen-code/acp-bridge/spawnChannel';
 import { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
 import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { getServeAppLifecycle } from '../serve-app-lifecycle.js';
+import { createServeStandbyRuntimeBridge } from '../standby/run-serve-helpers.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
 import { createWorkspaceTrustReconciler } from '../workspace-trust-reconciler.js';
-import type {
-  PendingDirectBindRequest,
-  StandbyBindStateReader,
-} from './standby-control.js';
+import type { StandbyBindStateReader } from './standby-control.js';
 import {
   authed,
   bindCode,
@@ -56,12 +54,8 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
       makeDir('s-'),
       new ProcessRegistry(),
     ];
-    const [script, pending] = [
-      createStandbyStubScript(sDir),
-      new Map<string, PendingDirectBindRequest>(),
-    ];
+    const script = createStandbyStubScript(sDir);
     regs.push(reg);
-    const bsRef: { current?: StandbyBindStateReader } = {};
     const childEnv = { ...process.env, QWEN_CLI_ENTRY: script };
     const spec = {
       execPath: process.execPath,
@@ -71,33 +65,32 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
       childEnv,
       standbyCwd: sDir,
     };
+    const standbyBridge = createServeStandbyRuntimeBridge(true);
+    const poolOpts = standbyBridge.getStandbyPoolOptions(
+      { standbyReplenish: 'idle' } as never,
+      false,
+      undefined,
+    );
     const pool = new StandbyChannelPool({
       processRegistry: reg,
       resolveLaunchSpec: () => spec,
       initialWarmupDelayMs: 0,
       replenishDelayMs: dly,
       idleTtlMs: 0,
-      replenishMode: 'idle',
-      hasLiveBoundChild: () =>
-        reg.committedProcessCount > pool.standbyOwnedProcessCount ||
-        bsRef.current?.isBound() === true,
+      replenishMode: poolOpts.standbyReplenish,
+      hasLiveBoundChild: poolOpts.hasLiveBoundChild,
     });
     pools.push(pool);
     const factory = createSpawnChannelFactory({
       sourceEnv: childEnv,
       processRegistry: reg,
-      standbyPool: pool,
-      consumeDirectBindRequest: (c) => {
-        const r = pending.get(c);
-        return (pending.delete(c), r);
-      },
+      ...standbyBridge.getChannelFactoryOptions(pool),
     });
-    const { app, bindState } = mkApp(pDir, {
+    const bridgeDeps = standbyBridge.getServeAppDeps(pool, async () => {});
+    const { app, registry, bindState } = mkApp(pDir, {
       standbyPool: pool,
-      registerPendingDirectBind: (c, q) => (
-        pending.set(c, q),
-        () => pending.delete(c)
-      ),
+      registerPendingDirectBind: bridgeDeps.registerPendingDirectBind,
+      onStandbyBindStateReady: bridgeDeps.onStandbyBindStateReady,
       createWorkspaceRuntime: async (cwd, o) => {
         let ch: Awaited<ReturnType<typeof factory>> | undefined;
         return makeRt(cwd, {
@@ -113,7 +106,8 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
         });
       },
     });
-    return ((bsRef.current = bindState), { app, pool, bindState });
+    standbyBridge.bindLiveChildCheck(reg, pool, registry);
+    return { app, pool, registry, reg, bindState };
   };
 
   it('C1: blocks duplicate replenish during slow init and recovers cleanly after failed claim', async () => {
@@ -469,9 +463,16 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
     await checkReject(mkApp(p2!, { workspaceRegistry: uReg }), 403);
     const cl = mkApp(p2!, { createWorkspaceRuntime: rf });
     await checkReject(cl, 503, () => cl.bindState!.sealAndWait());
-    const ok = mkApp(p2!, { createWorkspaceRuntime: rf });
+    const okReg = createWorkspaceRegistry([
+      makeRt(p2!, { primary: true, pid: 7890 }),
+    ]);
+    const ok = mkApp(p2!, {
+      workspaceRegistry: okReg,
+      createWorkspaceRuntime: rf,
+    });
     const stale = makeRt(p2!, { primary: true });
     await checkReject(ok, 409, undefined, () => stale);
+    await ok.primary.bridge.preheat();
     ok.bindState!.beginPrimarySpawnLatch(p2!, () => ok.primary)!.commit(7890);
     expect(await bindCode(ok.app, w2!)).toBe(ALREADY_BOUND);
     expect((await bindCwd(ok.app, p2!)).body.acpPid).toBe(7890);
@@ -556,5 +557,128 @@ describe('createServeApp({ standbyOnly: true }) integration regressions', () => 
       runtimeEpoch: 1,
     });
     expect(secApp.primary.bridge.preheat).not.toHaveBeenCalled();
+  });
+
+  it('unblocks idle replenishment after bound child exit and revives via repeat same-directory bind', async () => {
+    const [boundDir, otherDir] = [makeDir('rb-'), makeDir('ro-')];
+    const live = makeLiveSetup(0);
+    live.pool.scheduleInitialWarmup();
+    expect(await live.pool.waitForReady(5_000)).toBe(true);
+
+    const first = await bindCwd(live.app, boundDir);
+    expect(first.status).toBe(200);
+    const firstPid = first.body.acpPid as number;
+    expect(firstPid).toBeGreaterThan(0);
+    expect(live.bindState?.isBound()).toBe(true);
+    await sleep(60);
+    expect(live.pool.snapshot()).toMatchObject({
+      warmupsStarted: 1,
+      claimsSucceeded: 1,
+      state: 'idle',
+    });
+
+    const boundRt = live.registry.getByWorkspaceCwd(boundDir)!;
+    await boundRt.bridge.shutdown?.();
+    expect(boundRt.bridge.isChannelLive()).toBe(false);
+    expect(live.bindState?.isBound()).toBe(true);
+    expect(await bindCode(live.app, otherDir)).toBe(ALREADY_BOUND);
+
+    await vi.waitFor(
+      () => {
+        expect(live.pool.snapshot()).toMatchObject({
+          state: 'ready',
+          warmupsStarted: 2,
+        });
+      },
+      { timeout: 5_000 },
+    );
+    const replenishedPid = live.pool.snapshot().pid!;
+    expect(replenishedPid).toBeGreaterThan(0);
+    expect(replenishedPid).not.toBe(firstPid);
+
+    const revived = await bindCwd(live.app, boundDir);
+    expect(revived.status).toBe(200);
+    expect(revived.body).toMatchObject({
+      bound: true,
+      workspaceCwd: boundDir,
+      acpPid: replenishedPid,
+    });
+    expect(live.pool.snapshot().claimsSucceeded).toBe(2);
+    expect(await bindCode(live.app, otherDir)).toBe(ALREADY_BOUND);
+  });
+
+  it('returns fresh PID when bound child is replaced, coalesces revival on exit, keeps pin on failure, and fails closed if guard closes', async () => {
+    const [pDir, dirA, dirB] = [makeDir('rp-'), makeDir('ra-'), makeDir('rb-')];
+    const revive: {
+      nextPid: number;
+      shouldFail: boolean;
+      gate?: ReturnType<typeof deferred>;
+      started?: ReturnType<typeof deferred>;
+    } = { nextPid: 4217, shouldFail: false };
+    const { app, registry, bindState } = mkApp(pDir, {
+      createWorkspaceRuntime: runtimeFactory(async () => {
+        revive.started?.resolve();
+        if (revive.gate) await revive.gate.promise;
+        if (revive.shouldFail) throw new Error('secret-revival-failure');
+        return revive.nextPid;
+      }),
+    });
+
+    const initial = await bindCwd(app, dirA);
+    expect(initial.status).toBe(200);
+    expect(initial.body.acpPid).toBe(4217);
+    const rt = registry.getByWorkspaceCwd(dirA)!;
+
+    // External replacement yields new PID 8741 -> repeat bind reports 8741 without re-preheating.
+    await rt.bridge.shutdown?.();
+    revive.nextPid = 8741;
+    await rt.bridge.preheat();
+    expect(rt.bridge.preheat).toHaveBeenCalledTimes(2);
+    const afterReplace = await bindCwd(app, dirA);
+    expect(afterReplace.status).toBe(200);
+    expect(afterReplace.body).toEqual({
+      bound: true,
+      workspaceCwd: dirA,
+      acpPid: 8741,
+      bindMs: 0,
+    });
+    expect(rt.bridge.preheat).toHaveBeenCalledTimes(2);
+
+    // Child exits -> different directory still gets 409; failed revival keeps pin and returns sanitized 500.
+    await rt.bridge.shutdown?.();
+    expect(await bindCode(app, dirB)).toBe(ALREADY_BOUND);
+    revive.shouldFail = true;
+    const failedRevive = await bindCwd(app, dirA);
+    expect(failedRevive.status).toBe(500);
+    expect(failedRevive.body).toEqual({
+      code: 'STANDBY_BIND_FAILED',
+      error: 'Failed to bind standby ACP.',
+    });
+    expect(bindState?.isBound()).toBe(true);
+    expect(await bindCode(app, dirB)).toBe(ALREADY_BOUND);
+
+    // Concurrent repeat same-directory binds coalesce onto a single revival and return fresh PID 9321.
+    revive.shouldFail = false;
+    revive.nextPid = 9321;
+    revive.started = deferred();
+    revive.gate = deferred();
+    const preheatCallsBefore = vi.mocked(rt.bridge.preheat).mock.calls.length;
+    const req1 = bindCwd(app, dirA).then((r) => r);
+    await revive.started.promise;
+    const req2 = bindCwd(app, dirA).then((r) => r);
+    await sleep(20);
+    expect(await bindCode(app, dirB)).toBe(ALREADY_BOUND);
+    revive.gate.resolve();
+    const [res1, res2] = await Promise.all([req1, req2]);
+    expect([res1.status, res2.status]).toEqual([200, 200]);
+    expect([res1.body.acpPid, res2.body.acpPid]).toEqual([9321, 9321]);
+    expect(rt.bridge.preheat).toHaveBeenCalledTimes(preheatCallsBefore + 1);
+    expect(await bindCode(app, dirB)).toBe(ALREADY_BOUND);
+
+    // Closed runtime generation guard fails closed with 409 WORKSPACE_UNAVAILABLE.
+    rt.generationGuard!.close();
+    const unavailable = await bindCwd(app, dirA);
+    expect(unavailable.status).toBe(409);
+    expect(unavailable.body.code).toBe('WORKSPACE_UNAVAILABLE');
   });
 });

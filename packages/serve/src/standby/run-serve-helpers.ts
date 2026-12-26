@@ -225,7 +225,6 @@ export function createServeStandbyRuntimeBridge(
       hasLiveBoundChildRef = () =>
         processRegistry.committedProcessCount >
           (standbyPool?.standbyOwnedProcessCount ?? 0) ||
-        standbyBindStateRef?.isBound() === true ||
         workspaceRegistry
           .listManaged()
           .some((entry) => entry.bridge.isChannelLive?.() === true);

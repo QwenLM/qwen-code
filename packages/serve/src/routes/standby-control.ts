@@ -333,6 +333,7 @@ export function registerStandbyControlRoutes(
   deps: RegisterStandbyControlRoutesDeps,
 ): StandbyBindStateReader {
   let state: StandbyBindState = { status: 'unbound' };
+  let boundRecoveryPromise: Promise<{ readonly acpPid: number }> | undefined;
   let sealed = false;
   const reservedWorkspaceRoots = deps.reservedWorkspaceRoots ?? [];
   const isClosing = (): boolean => sealed || deps.isClosing?.() === true;
@@ -366,6 +367,34 @@ export function registerStandbyControlRoutes(
         // Preserve the primary bind error.
       }
     }
+  };
+
+  const resolveActiveBoundRuntime = (
+    canonicalCwd: string,
+  ): WorkspaceRuntime => {
+    const entry =
+      deps.workspaceRegistry.getManagedEntryByWorkspaceCwd(canonicalCwd);
+    if (
+      !entry ||
+      entry.state !== 'active' ||
+      !entry.current?.runtime ||
+      entry.current.guard.closed ||
+      entry.current.runtime.generationGuard?.closed === true
+    ) {
+      throw new StandbyBindHttpError(
+        409,
+        'WORKSPACE_UNAVAILABLE',
+        'Target workspace runtime is no longer active.',
+      );
+    }
+    if (!entry.current.runtime.trusted) {
+      throw new StandbyBindHttpError(
+        403,
+        'untrusted_workspace',
+        'Target workspace is not trusted.',
+      );
+    }
+    return entry.current.runtime;
   };
 
   const preheatAndValidatePid = async (
@@ -625,6 +654,9 @@ export function registerStandbyControlRoutes(
       if (state.status === 'binding') {
         await state.promise.catch(() => undefined);
       }
+      if (boundRecoveryPromise) {
+        await boundRecoveryPromise.catch(() => undefined);
+      }
     },
   };
 
@@ -658,19 +690,101 @@ export function registerStandbyControlRoutes(
       const { requestedWorkspaceCwd, canonicalCwd } = parsed;
 
       if (state.status === 'bound') {
-        if (state.canonicalCwd === canonicalCwd) {
+        if (state.canonicalCwd !== canonicalCwd) {
+          res.status(409).json({
+            code: 'STANDBY_ALREADY_BOUND',
+            error: 'Standby ACP is already bound to another workspace.',
+          });
+          return;
+        }
+        if (isClosing()) {
+          res.status(503).json({
+            code: 'daemon_shutting_down',
+            error: 'Daemon is shutting down.',
+          });
+          return;
+        }
+        let boundRuntime: WorkspaceRuntime;
+        try {
+          boundRuntime = resolveActiveBoundRuntime(canonicalCwd);
+        } catch (error) {
+          sendBindError(res, error, deps.onDiagnosticLine);
+          return;
+        }
+        if (boundRecoveryPromise) {
+          try {
+            const result = await boundRecoveryPromise;
+            res.status(200).json({
+              bound: true,
+              workspaceCwd: requestedWorkspaceCwd,
+              acpPid: result.acpPid,
+              bindMs: Math.max(0, Math.round(Date.now() - startedAt)),
+            });
+          } catch (error) {
+            sendBindError(res, error, deps.onDiagnosticLine);
+          }
+          return;
+        }
+        const isLive =
+          (boundRuntime.bridge.isWorkspaceControlLive?.() ??
+            boundRuntime.bridge.isChannelLive?.()) === true;
+        const livePid = isLive
+          ? boundRuntime.bridge.getWorkspaceControlPid?.()
+          : undefined;
+        if (
+          isLive &&
+          typeof livePid === 'number' &&
+          Number.isInteger(livePid) &&
+          livePid > 0
+        ) {
+          if (state.acpPid !== livePid) {
+            state = { ...state, acpPid: livePid };
+          }
           res.status(200).json({
             bound: true,
             workspaceCwd: requestedWorkspaceCwd,
-            acpPid: state.acpPid,
+            acpPid: livePid,
             bindMs: 0,
           });
           return;
         }
-        res.status(409).json({
-          code: 'STANDBY_ALREADY_BOUND',
-          error: 'Standby ACP is already bound to another workspace.',
-        });
+        const runRecovery = async (): Promise<{ readonly acpPid: number }> => {
+          const freshPid = await preheatAndValidatePid(
+            boundRuntime,
+            canonicalCwd,
+          );
+          const currentRuntime = resolveActiveBoundRuntime(canonicalCwd);
+          if (currentRuntime !== boundRuntime) {
+            throw new StandbyBindHttpError(
+              409,
+              'WORKSPACE_UNAVAILABLE',
+              'Target workspace runtime is no longer active.',
+            );
+          }
+          if (state.status === 'bound' && state.canonicalCwd === canonicalCwd) {
+            state = { ...state, acpPid: freshPid };
+          }
+          return { acpPid: freshPid };
+        };
+        const recoveryPromise = runRecovery();
+        boundRecoveryPromise = recoveryPromise;
+        const clearRecovery = () => {
+          if (boundRecoveryPromise === recoveryPromise) {
+            boundRecoveryPromise = undefined;
+          }
+        };
+        void recoveryPromise.then(clearRecovery, clearRecovery);
+        try {
+          const result = await recoveryPromise;
+          res.status(200).json({
+            bound: true,
+            workspaceCwd: requestedWorkspaceCwd,
+            acpPid: result.acpPid,
+            bindMs: Math.max(0, Math.round(Date.now() - startedAt)),
+          });
+        } catch (error) {
+          sendBindError(res, error, deps.onDiagnosticLine);
+        }
         return;
       }
 
