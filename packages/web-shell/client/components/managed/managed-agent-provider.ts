@@ -382,6 +382,8 @@ export interface ManagedAgentSessionSummary {
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
   prs?: DaemonSessionPrInfo[];
+  pendingApproval?: boolean;
+  pendingQuestion?: boolean;
   approvalMode?: ManagedApprovalMode;
   initialApprovalMode?: ManagedApprovalMode;
   approvalRevision?: number;
