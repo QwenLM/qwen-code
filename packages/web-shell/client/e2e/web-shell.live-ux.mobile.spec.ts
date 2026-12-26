@@ -271,7 +271,7 @@ test('S1+S3: mobile + menu puts Open Live Voice above the fold, compacts media i
   await expect(fade).toHaveCount(0);
 });
 
-test('S2: mobile composer exposes inline Live button on welcome and wide active sessions while retreating cleanly on narrow/running layouts @smoke', async ({
+test('S2: mobile composer exposes inline Live button on welcome and wide active sessions while retreating cleanly on narrow/running layouts', async ({
   page,
 }, testInfo) => {
   // 1) Welcome / new session at narrow 375px: inline Live trigger is directly visible
@@ -383,7 +383,7 @@ test('S2: mobile composer exposes inline Live button on welcome and wide active 
   expect(runningRowCheck.scrollWidth).toBe(390);
 });
 
-test('S4: phone navigation sheet promotes Live before Event Inbox only when Live is enabled @smoke', async ({
+test('S4: phone navigation sheet promotes Live before Event Inbox only when Live is enabled', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });

@@ -171,6 +171,18 @@ final class RuntimeExecutionState {
                 executionCallId).record();
     }
 
+    /** The Runtime Session that owns an execution of this Harness Session. */
+    String requireOwner(String harnessSessionId, String executionCallId) {
+        ToolExecutionRecord record = executionRepository
+                .findByExecutionCallId(executionCallId);
+        if (record == null
+                || !record.getHarnessSessionId().equals(harnessSessionId)) {
+            throw notFound("runtime_execution_not_found",
+                    "Runtime execution was not found");
+        }
+        return record.getRuntimeSessionId();
+    }
+
     /**
      * A terminal record comes back with the saved binding and Session rows
      * that prove its ownership; any other record comes back without them.

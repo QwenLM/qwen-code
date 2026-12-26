@@ -28,6 +28,7 @@ import org.springframework.jdbc.core.RowMapper;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -161,7 +162,8 @@ final class AgentStoreRows {
                     + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
                     + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
                     + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
-                    + " ma_session.public_child_agents_version, ma_session.model_config_digest, ma_session.memory_store_id,"
+                    + " ma_session.public_child_agents_version, ma_session.model_config_digest,"
+                    + " ma_session.is_model_config_reasoning, ma_session.memory_store_id,"
                     + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
                     + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
                     + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
@@ -223,7 +225,8 @@ final class AgentStoreRows {
                 result.getString("tool_profile"),
                 result.getString("agent_definition_digest"), result.getInt("public_child_agents_version"),
                 result.getString("model_config_digest"), result.getString("memory_store_id"), result.getBoolean("owner_only"),
-                result.getString("preview"), counters.lastActivity());
+                result.getString("preview"), counters.lastActivity(),
+                result.getBoolean("is_model_config_reasoning"));
     }
 
     private static Long optionalLong(ResultSet result, String column)
@@ -268,9 +271,20 @@ final class AgentStoreRows {
 
     Optional<SessionRecord> findSession(String tenantId,
             String sessionId) {
+        return findSession(tenantId, sessionId, false);
+    }
+
+    private Optional<SessionRecord> findSession(String tenantId, String sessionId, boolean historyPage) {
+        // H2 REPEATABLE_READ snapshots tables on first access. The first session query
+        // already reads stream progress, so open every table a history page reads in
+        // the same statement.
+        String pageTables = historyPage && JdbcLockClauses.isH2(jdbc)
+                ? " LEFT JOIN ma_message m ON 1 = 0 LEFT JOIN ma_resource r ON 1 = 0"
+                        + " LEFT JOIN ma_public_event e ON 1 = 0 LEFT JOIN ma_turn t ON 1 = 0"
+                : "";
         List<SessionRecord> rows =
                 jdbc.query(
-                        SESSION_WITH_STREAM + " WHERE ma_session.session_kind = 'PUBLIC' AND"
+                        SESSION_WITH_STREAM + pageTables + " WHERE ma_session.session_kind = 'PUBLIC' AND"
                                 + " ma_session.tenant_id = ? AND ma_session.session_id = ?",
                         sessionMapper,
                         tenantId,
@@ -300,7 +314,11 @@ final class AgentStoreRows {
     }
 
     SessionRecord requireSession(String tenantId, String sessionId) {
-        return findSession(tenantId, sessionId).orElseThrow(() ->
+        return requireSession(tenantId, sessionId, false);
+    }
+
+    SessionRecord requireSession(String tenantId, String sessionId, boolean historyPage) {
+        return findSession(tenantId, sessionId, historyPage).orElseThrow(() ->
                 new ManagedAgentException(404, "session_not_found",
                         "The Session was not found."));
     }
@@ -537,14 +555,27 @@ final class AgentStoreRows {
         return false;
     }
 
+    /** Leads with the creation time, as UUIDv7 does, so global indexes append new ids instead of scattering them. */
     static String publicId(String prefix) {
-        return prefix + "_" + UUID.randomUUID().toString()
-                .replace("-", "");
+        return prefix + "_" + String.format("%012x", System.currentTimeMillis())
+                + UUID.randomUUID().toString().replace("-", "").substring(12);
     }
 
     record StreamCounters(long lastSequence, long floorSequence, Long lastActivity) {}
 
     static String placeholders(int count) {
         return String.join(", ", Collections.nCopies(count, "?"));
+    }
+
+    /** One IN list per tenant: MySQL plans it like a tenant-and-key OR per key, but parses and optimizes it faster. */
+    static String keysByTenant(String tenantColumn, String keyColumn, Map<String, List<String>> keys,
+            List<Object> arguments) {
+        List<String> groups = new ArrayList<>(keys.size());
+        keys.forEach((tenant, ids) -> {
+            arguments.add(tenant);
+            arguments.addAll(ids);
+            groups.add("(" + tenantColumn + " = ? AND " + keyColumn + " IN (" + placeholders(ids.size()) + "))");
+        });
+        return "(" + String.join(" OR ", groups) + ")";
     }
 }

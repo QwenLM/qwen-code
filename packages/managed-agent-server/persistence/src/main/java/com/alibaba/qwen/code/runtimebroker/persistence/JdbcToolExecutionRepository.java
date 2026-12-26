@@ -561,6 +561,11 @@ public final class JdbcToolExecutionRepository
         return JdbcToolExecutionObservations.resolve(dataSource, expected, resolutionResult, resolutionTime, false);
     }
 
+    @Override
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time) {
+        return JdbcToolExecutionObservations.abandonFenced(dataSource, expected, evidenceId, time);
+    }
+
     private static String scanCursor(RuntimeSessionRecord session, String afterExecutionCallId, int limit) {
         if (session == null || limit < 1 || limit > 100) {
             throw new IllegalArgumentException("session and limit in [1, 100] are required");
@@ -732,6 +737,35 @@ public final class JdbcToolExecutionRepository
         }
         return JdbcRepositorySupport.read(dataSource, connection ->
                 hasActiveByBinding(connection, id, runtimeGeneration));
+    }
+
+    @Override
+    public boolean hasActiveNonTerminalByBinding(String bindingId,
+            long runtimeGeneration) {
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
+        if (runtimeGeneration <= 0) {
+            throw new IllegalArgumentException(
+                    "runtimeGeneration must be positive");
+        }
+        String sql = "SELECT binding_id FROM ma_tool_execution "
+                + "WHERE binding_id = ? AND runtime_generation = ? "
+                + "AND execution_state NOT IN ('SETTLED', 'ABANDONED') "
+                + "AND NOT (execution_state = 'PREPARED'"
+                + " AND execution_call_id LIKE 'terminal-attach:%:process')";
+        return JdbcRepositorySupport.read(dataSource, connection -> {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                JdbcRepositorySupport.setIdentity(statement, 1, id);
+                statement.setLong(2, runtimeGeneration);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        if (id.equals(result.getString("binding_id"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        });
     }
 
     @Override

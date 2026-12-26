@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from '../internal/testUtils.js';
@@ -16,6 +17,7 @@ import {
   CHANNEL_LIVENESS_META_KEY,
   MODEL_ROUTE_HEALTH_META_KEY,
 } from '../bridgeTypes.js';
+import { PRIVATE_PARENT_CAPABILITY_META_KEY } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { createChannelInitializeRequest } from './channel-handshake.js';
 import { CHANNEL_LIVENESS_INTERVAL_MS } from './channel-liveness.js';
 import { SERVE_STATUS_EXT_METHODS } from '../status.js';
@@ -24,6 +26,24 @@ describe('channel handshake', () => {
   it('advertises model route health ingestion in the initialize request meta', () => {
     const request = createChannelInitializeRequest('private-parent', false);
     expect(request._meta?.[MODEL_ROUTE_HEALTH_META_KEY]).toBe(1);
+  });
+
+  it('sends the request the conformance cases send', () => {
+    const recorded = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../acp-protocol/conformance/initialize-request.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    );
+    expect(
+      createChannelInitializeRequest(
+        recorded._meta[PRIVATE_PARENT_CAPABILITY_META_KEY],
+        false,
+      ),
+    ).toEqual(recorded);
   });
 
   it.each([2, '1'])(

@@ -51,12 +51,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release-sdk:
+  build:
     runs-on: 'ubuntu-latest'
     timeout-minutes: 90
-    environment:
-      name: 'production-release'
-      url: '${{ github.server_url }}/${{ github.repository }}/releases/tag/sdk-typescript-${{ steps.version.outputs.RELEASE_TAG }}'
     if: |-
       ${{
         github.repository == 'QwenLM/qwen-code' &&
@@ -70,13 +67,19 @@ jobs:
         )
       }}
     permissions:
-      contents: 'write'
-      packages: 'write'
-      id-token: 'write'
-      issues: 'write'
-      pull-requests: 'write'
+      contents: 'read'
     outputs:
+      release_sha: '${{ steps.source.outputs.sha }}'
+      is_nightly: '${{ steps.vars.outputs.is_nightly }}'
+      is_preview: '${{ steps.vars.outputs.is_preview }}'
+      is_dry_run: '${{ steps.vars.outputs.is_dry_run }}'
       RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+      release_version: '${{ steps.version.outputs.RELEASE_VERSION }}'
+      npm_tag: '${{ steps.version.outputs.NPM_TAG }}'
+      previous_release_tag: '${{ steps.version.outputs.PREVIOUS_RELEASE_TAG }}'
+      cli_source_mode: '${{ steps.cli_source.outputs.mode }}'
+      cli_version: "${{ steps.cli_source.outputs.mode == 'npm_latest' && steps.cli_version_npm.outputs.CLI_VERSION || steps.cli_build.outputs.CLI_VERSION }}"
+      artifact_sha256: '${{ steps.artifact_digest.outputs.sha256 }}'
 
     steps:
       - name: 'Checkout'
@@ -290,11 +293,6 @@ jobs:
           echo "CLI bundle built successfully at ./dist/"
           ls -la ./dist/
 
-      - name: 'Configure Git User'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
       - name: 'Build SDK'
         working-directory: 'packages/sdk-typescript'
         run: |-
@@ -329,7 +327,16 @@ jobs:
         run: |
           export SANDBOX_FLAGS="${SANDBOX_FLAGS:-} --label org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}"
           trap 'docker ps -aq --filter "label=org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}" | xargs -r docker rm -f' EXIT
-          npm run test:integration:sdk:sandbox:none
+          # A dispatched or tagged ref can predate the credential-free suite.
+          has_release_suite="$(node -p "typeof require('./package.json').scripts?.['test:integration:sdk:release'] === 'string'")"
+          if [[ "$has_release_suite" == true ]]; then
+            unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_MODEL
+            QWEN_SANDBOX=false npm run test:integration:sdk:release
+          else
+            echo "::notice::This ref predates the credential-free SDK release suite. Running its live integration tests."
+            npm run test:integration:sdk:sandbox:none
+          fi
+
           sandbox_image="qwen-sdk-release:${RELEASE_CONTAINER_OWNER}"
           # A manually selected older release ref may predate this helper.
           if [[ -f .github/scripts/apt-mirror-probe.sh ]]; then
@@ -348,7 +355,11 @@ jobs:
           QWEN_SANDBOX=docker npm run build:sandbox -- --no-prune -i "$sandbox_image"
           export QWEN_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' "$sandbox_image")"
           [[ "$QWEN_SANDBOX_IMAGE" == sha256:* ]]
-          QWEN_SANDBOX=docker npx vitest run --root ./integration-tests --poolOptions.forks.maxForks 2 sdk-typescript
+          if [[ "$has_release_suite" == true ]]; then
+            QWEN_SANDBOX=docker npm run test:integration:sdk:release
+          else
+            QWEN_SANDBOX=docker npx vitest run --root ./integration-tests --poolOptions.forks.maxForks 2 sdk-typescript
+          fi
         env:
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
           RELEASE_CONTAINER_OWNER: '${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}'
@@ -393,10 +404,124 @@ jobs:
           CLI_PACKAGE_PATH: "${{ steps.cli_source.outputs.mode == 'npm_latest' && format('{0}/package', steps.cli_download.outputs.CLI_TMP_DIR) || '' }}"
         run: 'node "${RUNNER_TEMP}/sdk-release-package.mjs" pack "${RUNNER_TEMP}/sdk-release" "$RELEASE_VERSION" "$CLI_VERSION"'
 
+      - name: 'Record artifact SHA-256 manifest'
+        id: 'artifact_digest'
+        run: |-
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/sdk-release"
+          LC_ALL=C sha256sum required-native-binaries.json sdk.tgz > SHA256SUMS
+          echo "sha256=$(sha256sum SHA256SUMS | awk '{print $1}')" >> "${GITHUB_OUTPUT}"
+
+      - name: 'Upload SDK release artifact'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'sdk-typescript-release'
+          path: '${{ runner.temp }}/sdk-release'
+          if-no-files-found: 'error'
+          retention-days: 1
+
+      - name: 'Dry-run npm publish check'
+        if: "${{ steps.vars.outputs.is_dry_run == 'true' }}"
+        env:
+          NPM_TAG: '${{ steps.version.outputs.NPM_TAG }}'
+        run: |-
+          set -euo pipefail
+          npm publish "${RUNNER_TEMP}/sdk-release/sdk.tgz" --ignore-scripts --access public --tag="$NPM_TAG" --dry-run
+
+  publish:
+    needs: ['build']
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 30
+    environment:
+      name: 'production-release'
+      url: '${{ github.server_url }}/${{ github.repository }}/releases/tag/sdk-typescript-${{ needs.build.outputs.RELEASE_TAG }}'
+    if: |-
+      ${{
+        github.repository == 'QwenLM/qwen-code' &&
+        needs.build.outputs.is_dry_run == 'false'
+      }}
+    permissions:
+      contents: 'write'
+      packages: 'write'
+      id-token: 'write'
+      pull-requests: 'write'
+
+    steps:
+      - name: 'Validate candidate SHA and artifact metadata'
+        env:
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+          RELEASE_TAG: '${{ needs.build.outputs.RELEASE_TAG }}'
+          RELEASE_VERSION: '${{ needs.build.outputs.release_version }}'
+          NPM_TAG: '${{ needs.build.outputs.npm_tag }}'
+          CLI_VERSION: '${{ needs.build.outputs.cli_version }}'
+          CLI_SOURCE_MODE: '${{ needs.build.outputs.cli_source_mode }}'
+        run: |-
+          set -euo pipefail
+          [[ "${RELEASE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_sha: ${RELEASE_SHA}"; exit 1; }
+          [[ "${ARTIFACT_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid artifact_sha256: ${ARTIFACT_SHA256}"; exit 1; }
+          [[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid RELEASE_TAG: ${RELEASE_TAG}"; exit 1; }
+          [[ "${RELEASE_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::Invalid release_version: ${RELEASE_VERSION}"; exit 1; }
+          [[ "${NPM_TAG}" =~ ^(latest|preview|nightly)$ ]] || { echo "::error::Invalid npm_tag: ${NPM_TAG}"; exit 1; }
+          [[ -n "${CLI_VERSION}" ]] || { echo '::error::Missing cli_version'; exit 1; }
+          [[ "${CLI_SOURCE_MODE}" =~ ^(npm_latest|build_from_source)$ ]] || { echo "::error::Invalid cli_source_mode: ${CLI_SOURCE_MODE}"; exit 1; }
+
+      - name: 'Checkout verified candidate commit'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ needs.build.outputs.release_sha }}'
+          fetch-depth: 0
+
+      - name: 'Verify checked-out commit matches candidate SHA'
+        env:
+          RELEASE_SHA: '${{ needs.build.outputs.release_sha }}'
+        run: |-
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          [[ "${actual_sha}" == "${RELEASE_SHA}" ]] || { echo "::error::Checked out ${actual_sha}, expected ${RELEASE_SHA}"; exit 1; }
+
+      - name: 'Setup Node.js'
+        uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
+        with:
+          node-version-file: '.nvmrc'
+          package-manager-cache: false
+          registry-url: 'https://registry.npmjs.org'
+          scope: '@qwen-code'
+
+      - name: 'Install npm 11'
+        run: 'npm install --global npm@11.19.0'
+
+      - name: 'Download SDK release artifact'
+        uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
+        with:
+          name: 'sdk-typescript-release'
+          path: '${{ runner.temp }}/sdk-release'
+
+      - name: 'Verify artifact SHA-256 digests'
+        id: 'verify_artifact'
+        env:
+          ARTIFACT_SHA256: '${{ needs.build.outputs.artifact_sha256 }}'
+        run: |-
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/sdk-release"
+          actual_files="$(find . -maxdepth 2 -not -path . | sed 's|^\./||' | LC_ALL=C sort)"
+          expected_files=$'SHA256SUMS\nrequired-native-binaries.json\nsdk.tgz'
+          [[ "${actual_files}" == "${expected_files}" ]] || { echo "::error::Unexpected files in sdk-typescript-release artifact: ${actual_files}"; exit 1; }
+          printf '%s  SHA256SUMS\n' "${ARTIFACT_SHA256}" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+
+      - name: 'Fetch SDK packaging helper from workflow revision'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          WORKFLOW_SHA: '${{ github.workflow_sha }}'
+        run: |-
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/contents/.github/scripts/sdk-release-package.mjs?ref=${WORKFLOW_SHA}" --jq .content | base64 --decode > "${RUNNER_TEMP}/sdk-release-package.mjs"
+
       - name: 'Validate and restore SDK release manifest'
         env:
-          RELEASE_VERSION: '${{ steps.version.outputs.RELEASE_VERSION }}'
-          CLI_VERSION: "${{ steps.cli_source.outputs.mode == 'npm_latest' && steps.cli_version_npm.outputs.CLI_VERSION || steps.cli_build.outputs.CLI_VERSION }}"
+          RELEASE_VERSION: '${{ needs.build.outputs.release_version }}'
+          CLI_VERSION: '${{ needs.build.outputs.cli_version }}'
         run: |-
           node "${RUNNER_TEMP}/sdk-release-package.mjs" validate "${RUNNER_TEMP}/sdk-release" "$RELEASE_VERSION" "$CLI_VERSION"
           tar -xOf "${RUNNER_TEMP}/sdk-release/sdk.tgz" package/package.json > packages/sdk-typescript/package.json
@@ -405,16 +530,11 @@ jobs:
 
       - name: 'Publish @qwen-code/sdk'
         env:
-          RELEASE_VERSION: '${{ steps.version.outputs.RELEASE_VERSION }}'
-          NPM_TAG: '${{ steps.version.outputs.NPM_TAG }}'
-          DRY_RUN: '${{ steps.vars.outputs.is_dry_run }}'
+          RELEASE_VERSION: '${{ needs.build.outputs.release_version }}'
+          NPM_TAG: '${{ needs.build.outputs.npm_tag }}'
         run: |-
           set -euo pipefail
           tarball="${RUNNER_TEMP}/sdk-release/sdk.tgz"
-          if [[ "$DRY_RUN" == 'true' ]]; then
-            npm publish "$tarball" --ignore-scripts --provenance --access public --tag="$NPM_TAG" --dry-run
-            exit 0
-          fi
           local_integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
           if remote_integrity=$(npm view "@qwen-code/sdk@${RELEASE_VERSION}" dist.integrity --json 2>"${RUNNER_TEMP}/sdk-npm-error"); then
             [[ "$(jq -r . <<< "$remote_integrity")" == "$local_integrity" ]] || { echo '::error::SDK version already exists with different bytes'; exit 1; }
@@ -428,10 +548,10 @@ jobs:
 
       - name: 'Create and switch to a release branch'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && steps.vars.outputs.is_nightly == 'false' && steps.vars.outputs.is_preview == 'false' }}
+          ${{ needs.build.outputs.is_nightly == 'false' && needs.build.outputs.is_preview == 'false' }}
         id: 'release_branch'
         env:
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.RELEASE_TAG }}'
         run: |-
           BRANCH_NAME="release/sdk-typescript/${RELEASE_TAG}"
           git switch -c "${BRANCH_NAME}"
@@ -439,11 +559,11 @@ jobs:
 
       - name: 'Commit and Push package version (stable only)'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && steps.vars.outputs.is_nightly == 'false' && steps.vars.outputs.is_preview == 'false' }}
+          ${{ needs.build.outputs.is_nightly == 'false' && needs.build.outputs.is_preview == 'false' }}
         id: 'persist_source'
         env:
           BRANCH_NAME: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.RELEASE_TAG }}'
         run: |-
           set -euo pipefail
           # Only persist version bumps after a successful publish.
@@ -488,18 +608,18 @@ jobs:
 
       - name: 'Create GitHub Release and Tag'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && (steps.vars.outputs.is_nightly == 'true' || steps.vars.outputs.is_preview == 'true' || steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true') }}
+          ${{ needs.build.outputs.is_nightly == 'true' || needs.build.outputs.is_preview == 'true' || steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_BRANCH: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
-          PREVIOUS_RELEASE_TAG: '${{ steps.version.outputs.PREVIOUS_RELEASE_TAG }}'
-          IS_NIGHTLY: '${{ steps.vars.outputs.is_nightly }}'
-          IS_PREVIEW: '${{ steps.vars.outputs.is_preview }}'
+          RELEASE_TAG: '${{ needs.build.outputs.RELEASE_TAG }}'
+          PREVIOUS_RELEASE_TAG: '${{ needs.build.outputs.previous_release_tag }}'
+          IS_NIGHTLY: '${{ needs.build.outputs.is_nightly }}'
+          IS_PREVIEW: '${{ needs.build.outputs.is_preview }}'
           HAS_PERSISTED_SOURCE: '${{ steps.persist_source.outputs.HAS_PERSISTED_SOURCE }}'
-          REF: '${{ steps.source.outputs.sha }}'
-          CLI_VERSION: "${{ steps.cli_source.outputs.mode == 'npm_latest' && steps.cli_version_npm.outputs.CLI_VERSION || steps.cli_build.outputs.CLI_VERSION }}"
-          CLI_SOURCE_MODE: '${{ steps.cli_source.outputs.mode }}'
+          REF: '${{ needs.build.outputs.release_sha }}'
+          CLI_VERSION: '${{ needs.build.outputs.cli_version }}'
+          CLI_SOURCE_MODE: '${{ needs.build.outputs.cli_source_mode }}'
         run: |-
           # For stable releases, use the release branch when it was pushed.
           if [[ "${IS_NIGHTLY}" == "true" || "${IS_PREVIEW}" == "true" ]]; then
@@ -554,12 +674,12 @@ jobs:
 
       - name: 'Create PR to merge release branch into main'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && steps.vars.outputs.is_nightly == 'false' && steps.vars.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
+          ${{ needs.build.outputs.is_nightly == 'false' && needs.build.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
         id: 'pr'
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           RELEASE_BRANCH: '${{ steps.release_branch.outputs.BRANCH_NAME }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.RELEASE_TAG }}'
         run: |-
           set -euo pipefail
 
@@ -581,11 +701,11 @@ jobs:
 
       - name: 'Enable auto-merge for release PR'
         if: |-
-          ${{ steps.vars.outputs.is_dry_run == 'false' && steps.vars.outputs.is_nightly == 'false' && steps.vars.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
+          ${{ needs.build.outputs.is_nightly == 'false' && needs.build.outputs.is_preview == 'false' && steps.persist_source.outputs.HAS_PERSISTED_SOURCE == 'true' }}
         env:
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           PR_URL: '${{ steps.pr.outputs.PR_URL }}'
-          RELEASE_TAG: '${{ steps.version.outputs.RELEASE_TAG }}'
+          RELEASE_TAG: '${{ needs.build.outputs.RELEASE_TAG }}'
         run: |-
           set -euo pipefail
           # Keep [skip ci] only on the squash commit that lands on main. The
@@ -602,8 +722,8 @@ jobs:
             --subject "chore(release): sdk-typescript ${RELEASE_TAG} [skip ci]"
 
   report-failure:
-    needs: ['release-sdk']
-    if: "${{ always() && github.repository == 'QwenLM/qwen-code' && inputs.dry_run != true && needs.release-sdk.result == 'failure' }}"
+    needs: ['build', 'publish']
+    if: "${{ always() && github.repository == 'QwenLM/qwen-code' && inputs.dry_run != true && (needs.build.result == 'failure' || needs.publish.result == 'failure') }}"
     runs-on: 'ubuntu-latest'
     permissions:
       issues: 'write'
@@ -612,7 +732,7 @@ jobs:
         env:
           GH_TOKEN: '${{ github.token }}'
           GH_REPO: '${{ github.repository }}'
-          RELEASE_TAG: "${{ needs.release-sdk.outputs.RELEASE_TAG || 'N/A' }}"
+          RELEASE_TAG: "${{ needs.build.outputs.RELEASE_TAG || 'N/A' }}"
           DETAILS_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
         run: |-
           gh issue create \

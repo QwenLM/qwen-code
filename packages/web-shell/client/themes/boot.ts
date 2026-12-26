@@ -13,7 +13,7 @@ import {
 } from './browser-theme';
 
 try {
-  const mode = resolveMode(readMode()) ?? 'dark';
+  const mode = resolveMode(readMode());
   const appearance = readAppearance();
   const care = readCareMode();
   paintDocument(mode, appearance, care);

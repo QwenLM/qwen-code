@@ -429,4 +429,40 @@ describe('FollowupSuggestionList touch collapse', () => {
       expect(toggle().getAttribute('aria-label')).toBe(collapseLabel);
     },
   );
+
+  it('aligns inline follow-up rows flush with body text while keeping send-control pill padding', () => {
+    mockPointer(false);
+    const view = mount({ items: entries('First', 'Second') });
+    const inlineChip = chips(view.container)[0]!;
+    expect(inlineChip.classList.contains('px-0')).toBe(true);
+    expect(inlineChip.classList.contains('px-3')).toBe(false);
+    expect(inlineChip.classList.contains('px-2.5')).toBe(false);
+    expect(inlineChip.closest('li')!.classList.contains('-ms-2')).toBe(false);
+    expect(inlineChip.closest('li')!.classList.contains('ps-2')).toBe(false);
+
+    view.rerender({ onDismiss: vi.fn() });
+    const dismissibleChip = chips(view.container)[0]!;
+    expect(dismissibleChip.classList.contains('px-0')).toBe(true);
+    expect(dismissibleChip.closest('li')!.classList.contains('-ms-2')).toBe(
+      true,
+    );
+    expect(dismissibleChip.closest('li')!.classList.contains('ps-2')).toBe(
+      true,
+    );
+
+    view.rerender({
+      collapsible: false,
+      showSendControls: true,
+      onDismiss: vi.fn(),
+    });
+    const sendControlChip = chips(view.container)[0]!;
+    expect(sendControlChip.classList.contains('px-3')).toBe(true);
+    expect(sendControlChip.classList.contains('px-0')).toBe(false);
+    expect(sendControlChip.closest('li')!.classList.contains('-ms-2')).toBe(
+      false,
+    );
+    expect(sendControlChip.closest('li')!.classList.contains('ps-2')).toBe(
+      false,
+    );
+  });
 });

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -17,6 +18,8 @@ import {
   GitBranchIcon,
   HistoryIcon,
   ImageIcon,
+  Link2Icon,
+  MessageCircleIcon,
   MessageCircleQuestionIcon,
   PaperclipIcon,
   PlugIcon,
@@ -27,8 +30,10 @@ import {
   UploadIcon,
   XIcon,
 } from 'lucide-react';
-import { useI18n } from '../../i18n';
+import { useI18n, type WebShellLanguage } from '../../i18n';
+import { PromptLinkManagerContext } from '../../config/standalone';
 import type { CommandInfo } from '../../adapters/types';
+import { DataFileHint } from './DataFileHint';
 import {
   getSlashCommandCompletionResult,
   type SkillInfo,
@@ -87,7 +92,9 @@ export interface AddMenuProps {
   availabilityKey: string;
   workspaceClient?: object;
   addFileAvailable: boolean;
+  imagesOnly?: boolean;
   uploadAvailable: boolean;
+  uploadLimit?: number;
   onAddFiles: (files: File[], destination: 'attach' | 'upload') => void;
   onFilePickerCancel: () => void;
   onInsertReference: (tag: WebShellComposerTag) => void;
@@ -145,6 +152,36 @@ type MobilePage =
 const ADD_MENU_SEARCH_DEBOUNCE_MS = 150;
 const ACTION_ROW_CLASS =
   'min-h-[52px] gap-[10px] rounded-[10px] p-[6px] font-normal';
+
+const PROMPT_LINK_MENU_COPY: Record<
+  WebShellLanguage,
+  { readonly label: string; readonly description: string }
+> = {
+  en: {
+    label: 'Prompt links',
+    description: 'Share a tracked draft link or check usage',
+  },
+  'zh-CN': {
+    label: '提示词链接',
+    description: '生成可追踪分享链接或查看使用状态',
+  },
+  'zh-TW': {
+    label: '提示詞連結',
+    description: '產生可追蹤分享連結或查看使用狀態',
+  },
+  ru: {
+    label: 'Ссылки на запросы',
+    description: 'Поделиться ссылкой или проверить статус',
+  },
+  ar: {
+    label: 'روابط الطلبات',
+    description: 'مشاركة رابط قابل للتتبع أو متابعة الاستخدام',
+  },
+  ja: {
+    label: 'プロンプトリンク',
+    description: '追跡可能な共有リンクを作成または使用状況を確認',
+  },
+};
 
 function ActionContent({
   icon,
@@ -301,6 +338,10 @@ function SearchableProviderSubmenu({
           enterKeyHint={mobile ? 'search' : undefined}
           data-testid={`${testIdPrefix}-search`}
           onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            // Radix typeahead would move focus to the first matching result.
+            if (!mobile && event.key.length === 1) event.stopPropagation();
+          }}
           className={
             mobile
               ? 'h-11 rounded-md border bg-background px-3 text-base outline-none'
@@ -385,7 +426,9 @@ export function AddMenu({
   availabilityKey,
   workspaceClient,
   addFileAvailable,
+  imagesOnly,
   uploadAvailable,
+  uploadLimit,
   onAddFiles,
   onFilePickerCancel,
   onInsertReference,
@@ -407,6 +450,8 @@ export function AddMenu({
   onOpenChange,
 }: AddMenuProps) {
   const { t, language } = useI18n();
+  const openPromptLinksManager = useContext(PromptLinkManagerContext);
+  const promptLinkMenuCopy = PROMPT_LINK_MENU_COPY[language];
   const workflowDescriptionId = useId();
   const actionDescriptionId = useId();
   const workflowControl = workflow
@@ -475,11 +520,21 @@ export function AddMenu({
       skills: Boolean(onSkillsOpenChange) || skills.length > 0,
     };
   }, [open, getWorkspaceActions, onSkillsOpenChange, skills.length]);
+  const showMobileFiles =
+    !disabled &&
+    !mobileActions?.shellMode &&
+    (addFileAvailable || uploadAvailable);
+  const fileHint = (
+    <DataFileHint
+      attach={addFileAvailable && !imagesOnly}
+      uploadLimit={uploadAvailable ? uploadLimit : undefined}
+    />
+  );
   const anyAvailable =
     addFileAvailable ||
     uploadAvailable ||
     availability.referenceFile ||
-    (mobileActions !== undefined && availability.sessions) ||
+    availability.sessions ||
     availability.extensions ||
     availability.mcp ||
     availability.skills;
@@ -828,35 +883,34 @@ export function AddMenu({
                           />
                         </Button>
                       )}
-                    {!disabled &&
-                      !mobileActions.shellMode &&
-                      (addFileAvailable || uploadAvailable) && (
-                        <div
-                          className={menuStyles.mobileQuickGrid}
-                          data-web-shell-mobile-add-menu-quick-grid
-                        >
-                          {addFileAvailable && (
-                            <>
-                              <Button
-                                variant="ghost"
-                                className={mobileQuickTileClass}
-                                onClick={() => pickMobileFiles('photos')}
-                              >
-                                <ActionContent
-                                  icon={<ImageIcon />}
-                                  label={t('composerMobile.photos')}
-                                />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                className={mobileQuickTileClass}
-                                onClick={() => pickMobileFiles('camera')}
-                              >
-                                <ActionContent
-                                  icon={<CameraIcon />}
-                                  label={t('composerMobile.camera')}
-                                />
-                              </Button>
+                    {showMobileFiles && (
+                      <div
+                        className={menuStyles.mobileQuickGrid}
+                        data-web-shell-mobile-add-menu-quick-grid
+                      >
+                        {addFileAvailable && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('photos')}
+                            >
+                              <ActionContent
+                                icon={<ImageIcon />}
+                                label={t('composerMobile.photos')}
+                              />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              className={mobileQuickTileClass}
+                              onClick={() => pickMobileFiles('camera')}
+                            >
+                              <ActionContent
+                                icon={<CameraIcon />}
+                                label={t('composerMobile.camera')}
+                              />
+                            </Button>
+                            {!imagesOnly && (
                               <Button
                                 variant="ghost"
                                 className={mobileQuickTileClass}
@@ -867,22 +921,24 @@ export function AddMenu({
                                   label={t('composerMobile.files')}
                                 />
                               </Button>
-                            </>
-                          )}
-                          {uploadAvailable && (
-                            <Button
-                              variant="ghost"
-                              className={mobileQuickTileClass}
-                              onClick={() => pickMobileFiles('upload')}
-                            >
-                              <ActionContent
-                                icon={<UploadIcon />}
-                                label={t('composer.dropChoice.upload')}
-                              />
-                            </Button>
-                          )}
-                        </div>
-                      )}
+                            )}
+                          </>
+                        )}
+                        {uploadAvailable && (
+                          <Button
+                            variant="ghost"
+                            className={mobileQuickTileClass}
+                            onClick={() => pickMobileFiles('upload')}
+                          >
+                            <ActionContent
+                              icon={<UploadIcon />}
+                              label={t('composer.dropChoice.upload')}
+                            />
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                    {showMobileFiles && fileHint}
                     {(
                       [
                         [
@@ -993,6 +1049,23 @@ export function AddMenu({
                         )}
                       </>
                     )}
+                    {!disabled &&
+                      !mobileActions.shellMode &&
+                      openPromptLinksManager &&
+                      !simpleMode && (
+                        <Button
+                          variant="ghost"
+                          className={`${mobileRowClass} ${ACTION_ROW_CLASS}`}
+                          data-testid="composer-add-menu-prompt-links"
+                          onClick={() => closeAndRun(openPromptLinksManager)}
+                        >
+                          <ActionContent
+                            icon={<Link2Icon />}
+                            label={promptLinkMenuCopy.label}
+                            description={promptLinkMenuCopy.description}
+                          />
+                        </Button>
+                      )}
                     {!disabled &&
                       !mobileActions.shellMode &&
                       btw &&
@@ -1238,7 +1311,7 @@ export function AddMenu({
             align="start"
             side="top"
             sideOffset={6}
-            className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px]"
+            className="w-[320px] max-w-[calc(100vw-1rem)] p-[6px] sm:w-max sm:min-w-[320px] sm:max-w-[384px]"
             onClick={(event) => event.stopPropagation()}
             onFocusOutside={(event) => {
               // Preparing the Skills session moves focus to the composer.
@@ -1257,6 +1330,7 @@ export function AddMenu({
           >
             {disabled ? null : !anyAvailable ? (
               (simpleMode || !btw) &&
+              (simpleMode || !openPromptLinksManager) &&
               !onHistory &&
               !workflowControl &&
               !(shell && !simpleMode) &&
@@ -1267,10 +1341,20 @@ export function AddMenu({
               )
             ) : shellModeActive ? null : (
               <>
-                {addFileAvailable || uploadAvailable ? (
+                {imagesOnly && !uploadAvailable ? (
+                  <DropdownMenuItem
+                    className={ACTION_ROW_CLASS}
+                    onSelect={() => pickFiles('attach')}
+                  >
+                    <ActionContent
+                      icon={<ImageIcon />}
+                      label={t('composerMobile.photos')}
+                    />
+                  </DropdownMenuItem>
+                ) : addFileAvailable || uploadAvailable ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger
-                      className={ACTION_ROW_CLASS}
+                      className={menuStyles.desktopRow}
                       data-testid="composer-add-menu-file"
                       aria-label={t('composerAdd.file.label')}
                       aria-describedby={`${actionDescriptionId}-file`}
@@ -1278,13 +1362,21 @@ export function AddMenu({
                       <ActionContent
                         icon={<PaperclipIcon />}
                         label={t('composerAdd.file.label')}
-                        description={t('composerAdd.file.description')}
+                        description={
+                          addFileAvailable && uploadAvailable
+                            ? t('composerAdd.file.description')
+                            : t(
+                                addFileAvailable
+                                  ? 'composer.dropChoice.reference'
+                                  : 'composer.dropChoice.upload',
+                              )
+                        }
                         descriptionId={`${actionDescriptionId}-file`}
                       />
                     </DropdownMenuSubTrigger>
                     <DropdownMenuSubContent
                       collisionPadding={8}
-                      className="w-48 max-w-[calc(100vw-1rem)] sm:w-56"
+                      className="max-h-[var(--radix-dropdown-menu-content-available-height)] w-64 max-w-[min(calc(100vw-1rem),var(--radix-dropdown-menu-content-available-width))] overflow-y-auto sm:w-72"
                     >
                       <DropdownMenuItem
                         disabled={!addFileAvailable}
@@ -1304,12 +1396,13 @@ export function AddMenu({
                           ? t('composer.dropChoice.upload')
                           : t('composerAdd.file.uploadDisabled')}
                       </DropdownMenuItem>
+                      {fileHint}
                     </DropdownMenuSubContent>
                   </DropdownMenuSub>
                 ) : null}
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.files}
                     aria-describedby={`${actionDescriptionId}-files`}
                     disabled={!availability.referenceFile}
@@ -1345,9 +1438,52 @@ export function AddMenu({
                     />
                   </DropdownMenuSubContent>
                 </DropdownMenuSub>
+                {availability.sessions && (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger
+                      className={menuStyles.desktopRow}
+                      aria-label={pageLabels.sessions}
+                      aria-describedby={`${actionDescriptionId}-sessions`}
+                      data-testid="composer-add-menu-sessions"
+                      onPointerMove={() => setReferenceSearchAutoFocus(false)}
+                      onPointerLeave={(event) => {
+                        // A direct move into a left-opening submenu can miss
+                        // Radix's pointer grace area and close the results.
+                        const next = event.relatedTarget;
+                        if (
+                          next instanceof Element &&
+                          next.closest('[role="menu"]')?.id ===
+                            event.currentTarget.getAttribute('aria-controls')
+                        ) {
+                          event.preventDefault();
+                        }
+                      }}
+                      onClick={() => setReferenceSearchAutoFocus(true)}
+                    >
+                      <ActionContent
+                        icon={<MessageCircleIcon />}
+                        label={pageLabels.sessions}
+                        description={pageDescriptions.sessions}
+                        descriptionId={`${actionDescriptionId}-sessions`}
+                      />
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent
+                      collisionPadding={8}
+                      className="max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto p-0"
+                    >
+                      <SearchableProviderSubmenu
+                        provider={sessionsProvider}
+                        onInsertReference={insertReference}
+                        placeholder={t('sidebar.searchPlaceholder')}
+                        testIdPrefix="composer-add-menu-sessions"
+                        autoFocusSearch={referenceSearchAutoFocus}
+                      />
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                )}
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.extensions}
                     aria-describedby={`${actionDescriptionId}-extensions`}
                     disabled={!availability.extensions}
@@ -1379,7 +1515,7 @@ export function AddMenu({
                 </DropdownMenuSub>
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.mcp}
                     aria-describedby={`${actionDescriptionId}-mcp`}
                     disabled={!availability.mcp}
@@ -1414,7 +1550,7 @@ export function AddMenu({
                   onOpenChange={handleSkillsSubmenuOpenChange}
                 >
                   <DropdownMenuSubTrigger
-                    className={ACTION_ROW_CLASS}
+                    className={menuStyles.desktopRow}
                     aria-label={pageLabels.skills}
                     aria-describedby={`${actionDescriptionId}-skills`}
                     disabled={!availability.skills}
@@ -1479,7 +1615,7 @@ export function AddMenu({
               <>
                 <DropdownMenuSeparator className={menuStyles.separator} />
                 <DropdownMenuItem
-                  className={ACTION_ROW_CLASS}
+                  className={menuStyles.desktopRow}
                   disabled={Boolean(btw.disabledReason)}
                   data-testid="composer-add-menu-btw"
                   onSelect={() => closeAndRun(btw.onSelect)}
@@ -1506,7 +1642,7 @@ export function AddMenu({
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuCheckboxItem
-                  className={`${ACTION_ROW_CLASS} ${menuStyles.planRow}`}
+                  className={`${menuStyles.desktopRow} ${menuStyles.planRow}`}
                   checked={shellModeActive}
                   aria-label={t(
                     shellModeActive
@@ -1543,7 +1679,7 @@ export function AddMenu({
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuItem
-                  className={ACTION_ROW_CLASS}
+                  className={menuStyles.desktopRow}
                   data-testid="composer-add-menu-history"
                   onSelect={() => closeAndRun(onHistory)}
                 >
@@ -1559,11 +1695,34 @@ export function AddMenu({
                 </DropdownMenuItem>
               </>
             ) : null}
+            {!disabled &&
+            openPromptLinksManager &&
+            !simpleMode &&
+            !shellModeActive ? (
+              <>
+                {(anyAvailable ||
+                  (!simpleMode && Boolean(btw)) ||
+                  Boolean(onHistory)) && (
+                  <DropdownMenuSeparator className={menuStyles.separator} />
+                )}
+                <DropdownMenuItem
+                  className={ACTION_ROW_CLASS}
+                  data-testid="composer-add-menu-prompt-links"
+                  onSelect={() => closeAndRun(openPromptLinksManager)}
+                >
+                  <ActionContent
+                    icon={<Link2Icon />}
+                    label={promptLinkMenuCopy.label}
+                    description={promptLinkMenuCopy.description}
+                  />
+                </DropdownMenuItem>
+              </>
+            ) : null}
             {!disabled && plan && !simpleMode && !shellModeActive ? (
               <>
                 <DropdownMenuSeparator className={menuStyles.separator} />
                 <DropdownMenuCheckboxItem
-                  className={`${ACTION_ROW_CLASS} ${menuStyles.planRow}`}
+                  className={`${menuStyles.desktopRow} ${menuStyles.planRow}`}
                   checked={plan.checked}
                   disabled={plan.disabled}
                   data-testid="composer-add-menu-plan"
@@ -1589,7 +1748,7 @@ export function AddMenu({
                   <DropdownMenuSeparator className={menuStyles.separator} />
                 )}
                 <DropdownMenuCheckboxItem
-                  className={ACTION_ROW_CLASS}
+                  className={menuStyles.desktopRow}
                   checked={Boolean(workflowControl.mode?.requested)}
                   disabled={workflowControl.disabled}
                   aria-label={workflowControl.messages.label}
@@ -1609,10 +1768,10 @@ export function AddMenu({
                   <span className={menuStyles.iconTile} aria-hidden="true">
                     <GitBranchIcon />
                   </span>
-                  <span className="flex min-w-0 flex-1 flex-col">
+                  <span className={menuStyles.actionText}>
                     <span className="truncate">{t('workflow.title')}</span>
                     <span
-                      className="hidden truncate text-xs text-muted-foreground sm:block"
+                      className={`hidden sm:block ${menuStyles.description}`}
                       aria-hidden="true"
                       data-workflow-summary
                     >
@@ -1632,6 +1791,7 @@ export function AddMenu({
         key={fileInputGeneration}
         ref={fileInputRef}
         type="file"
+        accept={imagesOnly ? 'image/*' : undefined}
         multiple
         hidden
         onChange={handleFileInputChange}

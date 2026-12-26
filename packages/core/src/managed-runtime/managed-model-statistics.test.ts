@@ -6,7 +6,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import { describe, expect, it } from 'vitest';
+import { OpenAIContentConverter } from '../core/openaiContentGenerator/converter.js';
+import { buildAnthropicUsageMetadata } from '../core/anthropicContentGenerator/usage.js';
+import {
+  startModelInvocationObservation,
+  withModelObservationScope,
+} from '../telemetry/model-observation.js';
 import {
   addModelStatisticsGap,
   boundManagedCommittedContext,
@@ -132,6 +139,92 @@ describe('bounded Managed model statistics', () => {
     expect(() =>
       parseManagedStatisticsEnvelope('managed-session-model-stats', body),
     ).toThrow('snapshotRevision');
+  });
+
+  it('distinguishes unreported cache fields from explicitly reported zero through observation', () => {
+    const openaiUsage = (cachedTokens?: number) =>
+      OpenAIContentConverter.convertOpenAIResponseToLlm(
+        {
+          object: 'chat.completion',
+          id: 'chatcmpl-cache',
+          created: 1,
+          model: 'qwen-test',
+          choices: [],
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            total_tokens: 120,
+            ...(cachedTokens === undefined
+              ? {}
+              : { prompt_tokens_details: { cached_tokens: cachedTokens } }),
+          },
+        } as never,
+        { model: 'qwen-test', modalities: {}, startTime: 0 },
+      ).usageMetadata;
+    const record = (
+      makeUsage: () => GenerateContentResponseUsageMetadata | undefined,
+    ) => {
+      const statistics = createManagedModelStatistics();
+      const tracker = withModelObservationScope(
+        {
+          sessionId: 'session-1',
+          source: 'main',
+          observe: (event) => recordManagedModelObservation(statistics, event),
+          observationFailed: () => {},
+        },
+        () =>
+          startModelInvocationObservation({
+            sessionId: 'session-1',
+            executionId: randomUUID(),
+            model: 'qwen-test',
+            startedAt: 0,
+            retryAttempt: 1,
+          }),
+      )!;
+      tracker.update(makeUsage());
+      tracker.finish('success');
+      return statistics;
+    };
+
+    const unreportedOpenAi = record(() => openaiUsage());
+    expect(unreportedOpenAi.totals.usageKnown).toMatchObject({
+      prompt: 1,
+      cached: 0,
+    });
+    expect(unreportedOpenAi.coverage.gaps).toContain('missing_usage');
+
+    const zeroOpenAi = record(() => openaiUsage(0));
+    expect(zeroOpenAi.totals.usageKnown).toMatchObject({
+      prompt: 1,
+      cached: 1,
+    });
+
+    const unreportedAnthropic = record(() =>
+      buildAnthropicUsageMetadata({
+        inputTokens: 100,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 20,
+      }),
+    );
+    expect(unreportedAnthropic.totals.usageKnown).toMatchObject({
+      prompt: 1,
+      cached: 0,
+    });
+
+    const zeroAnthropic = record(() =>
+      buildAnthropicUsageMetadata({
+        inputTokens: 100,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 20,
+        cacheReadTokensReported: true,
+      }),
+    );
+    expect(zeroAnthropic.totals.usageKnown).toMatchObject({
+      prompt: 1,
+      cached: 1,
+    });
   });
 
   it('counts invocations independently of business parsing, and preserves unknown token fields', () => {

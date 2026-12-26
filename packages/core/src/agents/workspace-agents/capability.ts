@@ -48,6 +48,7 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.WEB_FETCH]: 'deny',
   [ToolNames.WEB_SEARCH]: 'deny',
   [ToolNames.IMAGE_GEN]: 'deny',
+  [ToolNames.VIDEO_GEN]: 'deny',
   [ToolNames.LS]: 'allow',
   [ToolNames.LSP]: 'deny',
   [ToolNames.ASK_USER_QUESTION]: 'deny',

@@ -7,7 +7,7 @@ import {
 
 test.use({ ...devices['Pixel 7'] });
 
-test('manual update panel survives drawer Escape and touch scrolling @smoke', async ({
+test('manual update panel survives drawer Escape and touch scrolling', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();

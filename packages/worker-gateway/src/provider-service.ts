@@ -1,0 +1,699 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { newHandleId, sha256Hex } from './crypto-utils.js';
+import { GatewayError, isGatewayError } from './errors.js';
+import {
+  clampWorkerErrorStatus,
+  isValidWorkerSuccessStatus,
+  requireStrictOrigin,
+} from './http-utils.js';
+import { translateBootForWorker } from './path-mapping.js';
+import type { RelayCoordinator } from './relay-coordinator.js';
+import type { GatewayStore } from './store.js';
+import type { WorkerStreamRegistry } from './stream-registry.js';
+import type { PersonalWorkspaceRecord, RuntimeLeaseRecord } from './types.js';
+import type { WorkerService } from './worker-service.js';
+
+export type ProviderRuntimeState = 'RUNNING' | 'STARTING' | 'GONE' | 'UNKNOWN';
+export type StorageContinuity = 'confirms' | 'denies' | 'unknown';
+export type ExternalProviderHandle = string | Record<string, unknown>;
+
+export interface ExternalProviderStorageEvidence {
+  readonly storageRef: string;
+  readonly mountRoot: string;
+  readonly continuity: StorageContinuity;
+}
+
+export interface ExternalProviderResponse {
+  readonly protocolVersion: 1;
+  readonly handle: ExternalProviderHandle;
+  readonly state: ProviderRuntimeState;
+  readonly endpoint?: string;
+  readonly storage?: ExternalProviderStorageEvidence;
+}
+
+export interface ProviderServiceOptions {
+  readonly store: GatewayStore;
+  readonly relay: RelayCoordinator;
+  readonly streams: WorkerStreamRegistry;
+  readonly workerService: WorkerService;
+  readonly getProxyOrigin: () => string;
+  readonly controlTimeoutMs?: number;
+  readonly now?: () => number;
+}
+
+const DEFAULT_CONTROL_TIMEOUT_MS = 30_000;
+
+function asObject(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value.trim()
+    : null;
+}
+
+const MAX_HANDLE_DEPTH = 16;
+
+function canonicalizeValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_HANDLE_DEPTH) {
+    throw new GatewayError(
+      400,
+      'invalid_handle',
+      'External runtime handle nesting exceeds maximum depth.',
+    );
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const sorted = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      Object.defineProperty(sorted, key, {
+        value: canonicalizeValue(
+          (value as Record<string, unknown>)[key],
+          depth + 1,
+        ),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function normalizeHandle(
+  value: unknown,
+): { readonly key: string; readonly raw: ExternalProviderHandle } | null {
+  const str = asNonEmptyString(value);
+  if (str !== null) {
+    return { key: `str:${str}`, raw: str };
+  }
+  const obj = asObject(value);
+  if (obj !== null && Object.keys(obj).length > 0) {
+    const canonical = canonicalizeValue(obj) as Record<string, unknown>;
+    return { key: `json:${JSON.stringify(canonical)}`, raw: canonical };
+  }
+  return null;
+}
+
+function normalizeStoredHandleKey(stored: string): string {
+  if (stored.startsWith('str:') || stored.startsWith('json:')) {
+    return stored;
+  }
+  return `str:${stored}`;
+}
+
+function decodeStoredHandle(stored: string): ExternalProviderHandle {
+  if (stored.startsWith('str:')) {
+    return stored.slice('str:'.length);
+  }
+  if (stored.startsWith('json:')) {
+    try {
+      const parsed: unknown = JSON.parse(stored.slice('json:'.length));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Fall back to literal string if unparseable.
+    }
+  }
+  return stored;
+}
+
+function requireProtocolVersionOne(body: Record<string, unknown>): void {
+  if (body['protocolVersion'] !== 1) {
+    throw new GatewayError(
+      400,
+      'invalid_protocol_version',
+      'External provider requests must declare protocolVersion: 1.',
+    );
+  }
+}
+
+function parseJsonObject(raw: string | undefined): Record<string, unknown> {
+  if (!raw || raw.trim().length === 0) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to 502 error.
+  }
+  throw new GatewayError(
+    502,
+    'personal_worker_invalid_response',
+    'Personal worker returned invalid JSON.',
+  );
+}
+
+/**
+ * Implements the Java `ExternalHttpRuntimeClient` contract (`/provision`,
+ * `/observe`, `/reattach`) on top of Personal NAT Workers and translates
+ * synthetic virtual `mountRoot` values (`/personal/<workspaceId>`) to real
+ * host canonical paths.
+ */
+export class ExternalProviderService {
+  readonly #store: GatewayStore;
+  readonly #relay: RelayCoordinator;
+  readonly #streams: WorkerStreamRegistry;
+  readonly #workerService: WorkerService;
+  readonly #getProxyOrigin: () => string;
+  readonly #controlTimeoutMs: number;
+  readonly #now: () => number;
+
+  constructor(options: ProviderServiceOptions) {
+    this.#store = options.store;
+    this.#relay = options.relay;
+    this.#streams = options.streams;
+    this.#workerService = options.workerService;
+    this.#getProxyOrigin = options.getProxyOrigin;
+    this.#controlTimeoutMs =
+      options.controlTimeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
+    this.#now = options.now ?? (() => Date.now());
+  }
+
+  async provision(
+    body: Record<string, unknown>,
+  ): Promise<ExternalProviderResponse> {
+    requireProtocolVersionOne(body);
+    const proxyOrigin = requireStrictOrigin(this.#getProxyOrigin());
+
+    const scope = asObject(body['scope']);
+    const bootObj = asObject(body['boot']);
+    const bootContext =
+      bootObj && bootObj['type'] !== 'boot'
+        ? asObject(bootObj['context'])
+        : null;
+    const bootStorage =
+      asObject(body['storage']) ??
+      (bootObj ? asObject(bootObj['storage']) : null);
+
+    const tenantId =
+      asNonEmptyString(scope?.['tenantId']) ??
+      asNonEmptyString(bootContext?.['tenantId']) ??
+      asNonEmptyString(bootObj?.['tenantId']);
+    const workspaceId =
+      asNonEmptyString(scope?.['workspaceId']) ??
+      asNonEmptyString(bootContext?.['workspaceId']) ??
+      asNonEmptyString(bootObj?.['workspaceId']);
+    const physicalKey = asNonEmptyString(bootStorage?.['physicalKey']);
+    const storageProviderId = asNonEmptyString(bootStorage?.['providerId']);
+    const rawRegistrationRevision = bootStorage?.['registrationRevision'];
+    const scopeWorkspaceCwd = asNonEmptyString(scope?.['workspaceCwd']);
+
+    if (!tenantId || (!workspaceId && !physicalKey)) {
+      throw new GatewayError(
+        400,
+        'invalid_provision_request',
+        'Provision request must identify tenantId and workspaceId or storage.physicalKey.',
+      );
+    }
+
+    const workspace = this.#resolveWorkspace(
+      tenantId,
+      workspaceId,
+      physicalKey,
+    );
+    if (!workspace) {
+      throw new GatewayError(
+        404,
+        'external_storage_registration_not_found',
+        'No registered personal workspace matches this provision request.',
+      );
+    }
+    if (physicalKey && workspace.physicalKey !== physicalKey) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Provision storage physicalKey does not match the registered personal workspace.',
+      );
+    }
+    if (storageProviderId && workspace.providerId !== storageProviderId) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Provision storage providerId does not match the registered personal workspace.',
+      );
+    }
+    if (
+      rawRegistrationRevision !== undefined &&
+      rawRegistrationRevision !== workspace.registrationRevision
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Provision storage registrationRevision does not match the registered personal workspace.',
+      );
+    }
+    if (scopeWorkspaceCwd && scopeWorkspaceCwd !== workspace.virtualMountRoot) {
+      throw new GatewayError(
+        409,
+        'external_storage_scope_mismatch',
+        'Provision scope workspaceCwd does not match the registered virtual mountRoot.',
+      );
+    }
+
+    const node = this.#store.findNodeById(workspace.tenantId, workspace.nodeId);
+    if (
+      !node ||
+      node.status !== 'ACTIVE' ||
+      node.actorId !== workspace.actorId
+    ) {
+      throw new GatewayError(
+        409,
+        'personal_worker_inactive',
+        'Owning personal worker device is no longer active.',
+      );
+    }
+    const online = this.#workerService.isNodeOnline(
+      node,
+      this.#streams.hasActiveStream(node.tenantId, node.nodeId),
+    );
+    if (!online) {
+      throw new GatewayError(
+        503,
+        'personal_worker_offline',
+        'Personal worker device is currently offline.',
+      );
+    }
+
+    const translated = translateBootForWorker(
+      body['boot'],
+      workspace.virtualMountRoot,
+      workspace.canonicalRoot,
+    );
+    if (
+      translated.tenantId !== workspace.tenantId ||
+      translated.workspaceId !== workspace.workspaceId
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Boot tenantId/workspaceId does not match the registered personal workspace.',
+      );
+    }
+
+    const normalizedHandle = normalizeHandle(body['handle']);
+    const generatedHandle = newHandleId();
+    const handleKey = normalizedHandle
+      ? normalizedHandle.key
+      : `str:${generatedHandle}`;
+    const handleValue: ExternalProviderHandle = normalizedHandle
+      ? normalizedHandle.raw
+      : generatedHandle;
+    const existingByHandle = normalizedHandle
+      ? this.#findLeaseByNormalizedHandle(normalizedHandle)
+      : this.#store.findLeaseByHandle(handleKey);
+    if (
+      existingByHandle &&
+      (existingByHandle.leaseId !== translated.leaseId ||
+        existingByHandle.tenantId !== workspace.tenantId ||
+        existingByHandle.workspaceId !== workspace.workspaceId)
+    ) {
+      throw new GatewayError(
+        409,
+        'handle_conflict',
+        'Provision handle is already bound to a different runtime lease or workspace.',
+      );
+    }
+    const existingByLeaseId = this.#store.findLeaseById(translated.leaseId);
+    if (
+      existingByLeaseId &&
+      (existingByLeaseId.tenantId !== workspace.tenantId ||
+        existingByLeaseId.workspaceId !== workspace.workspaceId ||
+        normalizeStoredHandleKey(existingByLeaseId.handle) !== handleKey)
+    ) {
+      throw new GatewayError(
+        409,
+        'lease_conflict',
+        'Lease ID is already bound to a different workspace or provision handle.',
+      );
+    }
+    const provisionRequestId =
+      asNonEmptyString(body['provisionRequestId']) ??
+      translated.provisionRequestId;
+    const identity = asNonEmptyString(body['identity']);
+
+    const reply = await this.#relay.send(node.tenantId, node.nodeId, {
+      kind: 'PROVISION',
+      method: 'POST',
+      path: '/provision',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        canonicalRoot: workspace.canonicalRoot,
+        boot: translated.workerBoot,
+        externalStorage: {
+          kind: 'external',
+          physicalKey: workspace.physicalKey,
+          aliasPath: workspace.virtualMountRoot,
+          mountRoot: workspace.virtualMountRoot,
+          registrationRevision: workspace.registrationRevision,
+        },
+      }),
+      timeoutMs: this.#controlTimeoutMs,
+    });
+    if (!isValidWorkerSuccessStatus(reply.status)) {
+      throw new GatewayError(
+        clampWorkerErrorStatus(reply.status, 503),
+        reply.errorCode ?? 'personal_worker_provision_failed',
+        'Personal worker failed to start local runtime worker.',
+      );
+    }
+
+    const ready = parseJsonObject(reply.body);
+    if (
+      ready['runtimeInstanceId'] !== translated.runtimeInstanceId ||
+      ready['runtimeIncarnation'] !== translated.runtimeIncarnation ||
+      ready['leaseId'] !== translated.leaseId ||
+      (ready['epoch'] !== undefined && ready['epoch'] !== translated.leaseEpoch)
+    ) {
+      throw new GatewayError(
+        502,
+        'personal_worker_attestation_mismatch',
+        'Personal worker ready envelope did not match the provisioned boot document.',
+      );
+    }
+
+    const now = this.#now();
+    const leaseRecord: RuntimeLeaseRecord = {
+      leaseId: translated.leaseId,
+      leaseTokenHash: sha256Hex(translated.leaseToken),
+      leaseEpoch: translated.leaseEpoch,
+      handle: handleKey,
+      runtimeInstanceId: translated.runtimeInstanceId,
+      runtimeIncarnation: translated.runtimeIncarnation,
+      provisionRequestId,
+      identity,
+      tenantId: workspace.tenantId,
+      actorId: workspace.actorId,
+      workspaceId: workspace.workspaceId,
+      nodeId: workspace.nodeId,
+      canonicalRoot: workspace.canonicalRoot,
+      virtualMountRoot: workspace.virtualMountRoot,
+      providerId: workspace.providerId,
+      physicalKey: workspace.physicalKey,
+      registrationRevision: workspace.registrationRevision,
+      storageRef: workspace.storageRef,
+      state: 'RUNNING',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.#store.upsertLease(leaseRecord);
+
+    return {
+      protocolVersion: 1,
+      handle: handleValue,
+      state: 'RUNNING',
+      endpoint: proxyOrigin,
+      storage: {
+        storageRef: workspace.storageRef,
+        mountRoot: workspace.virtualMountRoot,
+        continuity: 'confirms',
+      },
+    };
+  }
+
+  async observe(
+    body: Record<string, unknown>,
+  ): Promise<ExternalProviderResponse> {
+    requireProtocolVersionOne(body);
+    const normalizedHandle = normalizeHandle(body['handle']);
+    const provisionRequestId = asNonEmptyString(body['provisionRequestId']);
+    if (!normalizedHandle && !provisionRequestId) {
+      throw new GatewayError(
+        400,
+        'invalid_observe_request',
+        'Observe request requires handle or provisionRequestId.',
+      );
+    }
+
+    const lease =
+      (normalizedHandle
+        ? this.#findLeaseByNormalizedHandle(normalizedHandle)
+        : null) ??
+      (provisionRequestId
+        ? this.#store.findLeaseByProvisionRequestId(provisionRequestId)
+        : null);
+    if (!lease) {
+      return {
+        protocolVersion: 1,
+        handle: normalizedHandle ? normalizedHandle.raw : provisionRequestId!,
+        state: 'GONE',
+      };
+    }
+
+    const identity = asNonEmptyString(body['identity']);
+    if (identity && lease.identity && identity !== lease.identity) {
+      return {
+        protocolVersion: 1,
+        handle: decodeStoredHandle(lease.handle),
+        state: 'GONE',
+      };
+    }
+
+    return this.#observeLease(lease);
+  }
+
+  async reattach(
+    body: Record<string, unknown>,
+  ): Promise<ExternalProviderResponse> {
+    requireProtocolVersionOne(body);
+    const normalizedHandle = normalizeHandle(body['handle']);
+    const provisionRequestId = asNonEmptyString(body['provisionRequestId']);
+    if (!normalizedHandle) {
+      throw new GatewayError(
+        400,
+        'invalid_reattach_request',
+        'Reattach request requires handle.',
+      );
+    }
+
+    const lease =
+      this.#findLeaseByNormalizedHandle(normalizedHandle) ??
+      (provisionRequestId
+        ? this.#store.findLeaseByProvisionRequestId(provisionRequestId)
+        : null);
+    if (!lease) {
+      return {
+        protocolVersion: 1,
+        handle: normalizedHandle.raw,
+        state: 'GONE',
+      };
+    }
+
+    const identity = asNonEmptyString(body['identity']);
+    if (identity && lease.identity && identity !== lease.identity) {
+      return {
+        protocolVersion: 1,
+        handle: decodeStoredHandle(lease.handle),
+        state: 'GONE',
+      };
+    }
+
+    const requestedEndpoint = asNonEmptyString(body['endpoint']);
+    const proxyOrigin = requireStrictOrigin(this.#getProxyOrigin());
+    if (requestedEndpoint) {
+      const normalizedRequested = requireStrictOrigin(requestedEndpoint);
+      if (normalizedRequested !== proxyOrigin) {
+        // Endpoint identity changed beyond this gateway origin; do not forge adoption.
+        return {
+          protocolVersion: 1,
+          handle: decodeStoredHandle(lease.handle),
+          state: 'GONE',
+        };
+      }
+    }
+
+    // Reattach only adopts the exact original live runtime; it never replaces a GONE runtime.
+    return this.#observeLease(lease);
+  }
+
+  async #observeLease(
+    lease: RuntimeLeaseRecord,
+  ): Promise<ExternalProviderResponse> {
+    const publicHandle = decodeStoredHandle(lease.handle);
+    if (lease.state === 'STOPPED') {
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'GONE',
+      };
+    }
+
+    const workspace = this.#store.findWorkspaceById(
+      lease.tenantId,
+      lease.workspaceId,
+    );
+    const node = this.#store.findNodeById(lease.tenantId, lease.nodeId);
+    if (
+      !workspace ||
+      !node ||
+      node.status !== 'ACTIVE' ||
+      node.actorId !== lease.actorId
+    ) {
+      this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'GONE',
+      };
+    }
+
+    const online = this.#workerService.isNodeOnline(
+      node,
+      this.#streams.hasActiveStream(node.tenantId, node.nodeId),
+    );
+    if (!online) {
+      // Worker is offline: report UNKNOWN without `storage` so Java keeps ownership
+      // adoptable while waiting for the personal machine to reconnect.
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'UNKNOWN',
+      };
+    }
+
+    let reply;
+    try {
+      reply = await this.#relay.send(node.tenantId, node.nodeId, {
+        kind: 'OBSERVE',
+        method: 'POST',
+        path: '/observe',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          runtimeInstanceId: lease.runtimeInstanceId,
+          runtimeIncarnation: lease.runtimeIncarnation,
+        }),
+        timeoutMs: this.#controlTimeoutMs,
+      });
+    } catch (error) {
+      if (isGatewayError(error) && error.status === 503) {
+        return {
+          protocolVersion: 1,
+          handle: publicHandle,
+          state: 'UNKNOWN',
+        };
+      }
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'UNKNOWN',
+      };
+    }
+
+    if (!isValidWorkerSuccessStatus(reply.status)) {
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'UNKNOWN',
+      };
+    }
+
+    let observed: Record<string, unknown>;
+    try {
+      observed = parseJsonObject(reply.body);
+    } catch {
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'UNKNOWN',
+      };
+    }
+
+    const workerState = asNonEmptyString(observed['state']) ?? 'unknown';
+    const observedRuntimeId = asNonEmptyString(observed['runtimeInstanceId']);
+    const observedIncarnation = asNonEmptyString(
+      observed['runtimeIncarnation'],
+    );
+
+    if (workerState === 'absent') {
+      this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'GONE',
+      };
+    }
+
+    if (workerState === 'alive') {
+      if (
+        observedRuntimeId !== lease.runtimeInstanceId ||
+        observedIncarnation !== lease.runtimeIncarnation
+      ) {
+        this.#store.updateLeaseState(lease.leaseId, 'STOPPED', this.#now());
+        return {
+          protocolVersion: 1,
+          handle: publicHandle,
+          state: 'GONE',
+        };
+      }
+      const proxyOrigin = requireStrictOrigin(this.#getProxyOrigin());
+      return {
+        protocolVersion: 1,
+        handle: publicHandle,
+        state: 'RUNNING',
+        endpoint: proxyOrigin,
+        storage: {
+          storageRef: lease.storageRef,
+          mountRoot: lease.virtualMountRoot,
+          continuity: 'confirms',
+        },
+      };
+    }
+
+    return {
+      protocolVersion: 1,
+      handle: publicHandle,
+      state: 'UNKNOWN',
+    };
+  }
+
+  #findLeaseByNormalizedHandle(normalized: {
+    readonly key: string;
+    readonly raw: ExternalProviderHandle;
+  }): RuntimeLeaseRecord | null {
+    const byKey = this.#store.findLeaseByHandle(normalized.key);
+    if (byKey) {
+      return byKey;
+    }
+    if (
+      typeof normalized.raw === 'string' &&
+      !normalized.raw.startsWith('json:') &&
+      !normalized.raw.startsWith('str:')
+    ) {
+      return this.#store.findLeaseByHandle(normalized.raw);
+    }
+    return null;
+  }
+
+  #resolveWorkspace(
+    tenantId: string,
+    workspaceId: string | null,
+    physicalKey: string | null,
+  ): PersonalWorkspaceRecord | null {
+    if (workspaceId) {
+      const byId = this.#store.findWorkspaceById(tenantId, workspaceId);
+      if (byId) {
+        return byId;
+      }
+    }
+    if (physicalKey) {
+      return this.#store.findWorkspaceByPhysicalKey(tenantId, physicalKey);
+    }
+    return null;
+  }
+}

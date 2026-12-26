@@ -80,6 +80,7 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.backgroundActionParking()).isTrue();
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
+            assertThat(advertised.stepHandOver()).isTrue();
             assertThat(advertised.ephemeralTextDeltas()).isTrue();
             assertThat(advertised.commitBatches()).isTrue();
             assertThat(advertised.actionParkIdleMs()).isEqualTo(30_000L);
@@ -89,8 +90,9 @@ class ManagedSessionStoreControllerTest {
         assertThat(withoutParking.actionParking()).isFalse();
         assertThat(withoutParking.actionParkIdleMs()).isNull();
         ReflectionTestUtils.setField(controller, "wakeDispatch", false);
-        assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
-                .suspensionPlacementRelease()).isFalse();
+        WriterGrant withoutWakes = controller.acquire(tenant, "session", "token", null, new HttpHeaders());
+        assertThat(withoutWakes.suspensionPlacementRelease()).isFalse();
+        assertThat(withoutWakes.stepHandOver()).isFalse();
         assertThat(grant.wakeDispatch()).isFalse();
         assertThat(grant.runtimeObservation()).isFalse();
         assertThat(grant.actionParking()).isFalse();

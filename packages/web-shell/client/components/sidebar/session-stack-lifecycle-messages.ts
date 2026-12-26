@@ -35,6 +35,35 @@ export const SESSION_STACK_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.stackSync.refused': 'not accepted; retry in a moment',
   'sidebar.stackSync.close': 'Close',
 };
+export const SESSION_STACK_MESSAGES_JA: Record<string, MessageEntry> = {
+  'sidebar.sessionStackPosition': (v) =>
+    `スタック ${v?.['position'] ?? 0}/${v?.['count'] ?? 0}`,
+  'sidebar.sessionStackCurrent': '現在',
+  'sidebar.sessionStackMember': (v) =>
+    `スタックされたセッションを開く: ${v?.['name'] ?? ''}`,
+  'chatHeader.openStackUpstream': (v) =>
+    `アップストリームセッションを開く: ${v?.['name'] ?? ''}`,
+  'sidebar.stackSync.retarget': 'アップストリームにマージ済み',
+  'sidebar.stackSync.stale': 'ベースより遅れ',
+  'sidebar.stackSync.blocked': 'アップストリームがブロック中',
+  'sidebar.stackSync.action': 'アップストリームと同期',
+  'sidebar.stackSync.target': (v) => `下流セッション: ${v?.['name'] ?? ''}`,
+  'sidebar.stackSync.summaryMerged': (v) =>
+    `PR #${v?.['number'] ?? ''} マージされました。下流のブランチには新しいベースと PR のターゲット変更が必要です。`,
+  'sidebar.stackSync.summaryStale': (v) =>
+    `アップストリーム HEAD ${v?.['sha'] ?? ''} はダウンストリームのベースより進んでいます。`,
+  'sidebar.stackSync.summaryBlocked':
+    'アップストリームがブロックされています。ダウンストリームを同期する前に解決してください。',
+  'sidebar.stackSync.confirm': '同期リクエストを送信',
+  'sidebar.stackSync.cancel': 'キャンセル',
+  'sidebar.stackSync.sending': '送信中…',
+  'sidebar.stackSync.sent': '同期リクエストを送信しました',
+  'sidebar.stackSync.failed': (v) =>
+    `送信に失敗しました: ${v?.['error'] ?? ''}`,
+  'sidebar.stackSync.refused':
+    '受理されませんでした。しばらくしてから再試行してください',
+  'sidebar.stackSync.close': '閉じる',
+};
 
 export const SESSION_STACK_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionStackPosition': (v) =>

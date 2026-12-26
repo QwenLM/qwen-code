@@ -102,7 +102,9 @@ function PermissionInput({
   return (
     <box id="screen-reader-input-line" flexDirection="row">
       {before ? <text fg={C.text}>{before}</text> : null}
-      <text bg={C.accent}>{sanitizeTerminalLine(spans.at) || ' '}</text>
+      <text fg={C.hover} bg={C.accent}>
+        {sanitizeTerminalLine(spans.at) || ' '}
+      </text>
       {after ? <text fg={value ? C.text : C.dim}>{after}</text> : null}
     </box>
   );
@@ -1051,7 +1053,7 @@ export function OpenTuiPermissionsDialog(props: OpenTuiPermissionsDialogProps) {
                   ? 'screen-reader-selected-tab'
                   : 'screen-reader-unselected-tab'
               }
-              fg={i === activeTabIndex ? '#000000' : C.dim}
+              fg={i === activeTabIndex ? C.hover : C.dim}
               bg={i === activeTabIndex ? C.accent : undefined}
               attributes={i === activeTabIndex ? 1 : undefined}
             >

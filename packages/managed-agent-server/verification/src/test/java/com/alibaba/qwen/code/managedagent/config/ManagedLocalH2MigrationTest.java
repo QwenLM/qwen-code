@@ -91,7 +91,7 @@ class ManagedLocalH2MigrationTest {
                         .load();
         new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
 
-        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
         JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
         assertThat(
                         jdbc.queryForList(
@@ -99,7 +99,18 @@ class ManagedLocalH2MigrationTest {
                                         + " WHERE success = TRUE AND version IS NOT NULL"
                                         + " ORDER BY installed_rank",
                                 String.class))
-                .containsExactly("1", "2", "3", "4", "5", "6", "7");
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+        assertThat(
+                        jdbc.queryForMap(
+                                "SELECT reasoning_effort, is_model_config_reasoning FROM ma_session"
+                                        + " WHERE session_id = 'sess-v1'"))
+                .containsEntry("reasoning_effort", null)
+                .containsEntry("is_model_config_reasoning", 0);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT reasoning_effort FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isNull();
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT phase_timings_json FROM ma_turn WHERE turn_id = 'turn-v1'",
@@ -500,7 +511,7 @@ class ManagedLocalH2MigrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {1, 4})
+    @ValueSource(ints = {1, 4, 11, 12})
     void upgradesFileBackedCatalogToTheShippedSchema(int version, @TempDir Path tempDir) throws Exception {
         Path dataDir = prepareLocalDataDir(tempDir);
         DataSource source = fileH2DataSource(dataDir);
@@ -512,13 +523,107 @@ class ManagedLocalH2MigrationTest {
         Flyway flyway = Flyway.configure().dataSource(reopened)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(7);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(13);
         assertThat(new JdbcTemplate(reopened).queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
         assertThat(new JdbcTemplate(reopened).queryForObject(
                 "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
                 .isEqualTo("qwen-code");
+    }
+
+    @Test
+    void upgradesRealFileBackedH2CatalogFromV12CreatesStatusTablesAndIndexes(
+            @TempDir Path tempDir) throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        DataSource v12Source = fileH2DataSource(dataDir);
+        Flyway.configure().dataSource(v12Source).locations(ManagedSchema.FLYWAY_LOCATION)
+                .target("12").load().migrate();
+        seedHistoricalLocalData(v12Source);
+        JdbcTemplate v12Jdbc = new JdbcTemplate(v12Source);
+        assertThat(v12Jdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
+                        + " ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12");
+        v12Jdbc.update(
+                "INSERT INTO ma_runtime_session (scope_id, runtime_session_id, tenant_id,"
+                        + " workspace_id, workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, harness_session_id, turn_kind, binding_id,"
+                        + " runtime_generation, session_state, record_version, last_active_at)"
+                        + " VALUES ('scope-v12', 'runtime-v12', 'local', 'ws-v1', 1, '/workspace',"
+                        + " 'digest', 'session', 'harness', 'bootstrap', 'binding', 1, 'READY', 0, 1)");
+        assertThat(v12Jdbc.queryForObject(
+                "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES"
+                        + " WHERE LOWER(TABLE_NAME) = 'ma_tenant_quota'",
+                Integer.class)).isZero();
+
+        DataSource upgradedSource = fileH2DataSource(dataDir);
+        Flyway upgradedFlyway = Flyway.configure().dataSource(upgradedSource)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load();
+        new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
+
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(13);
+        JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
+        assertThat(jdbc.queryForList(
+                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13");
+        assertThat(jdbc.queryForObject(
+                "SELECT session_state FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'",
+                String.class)).isEqualTo("READY");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_runtime_session WHERE runtime_session_id = 'runtime-v12'"
+                        + " AND mount_claim_hash IS NULL",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT display_name FROM ma_workspace WHERE workspace_id = 'ws-v1'",
+                String.class)).isEqualTo("Local Dogfood Workspace");
+        assertThat(jdbc.queryForObject(
+                "SELECT parts_json FROM ma_message WHERE item_id = 'msg-v1'",
+                String.class)).isEqualTo("[{\"type\":\"text\",\"text\":\"hello from v1\"}]");
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_request_receipt", Integer.class)).isEqualTo(1);
+
+        jdbc.update("INSERT INTO ma_tenant_quota (tenant_id, gmt_create, gmt_modified)"
+                + " VALUES ('local', 1, 1)");
+        assertThat(jdbc.queryForObject(
+                "SELECT max_concurrent_turns FROM ma_tenant_quota WHERE tenant_id = 'local'",
+                Integer.class)).isEqualTo(32);
+        jdbc.update("INSERT INTO ma_usage_rollup_hourly (tenant_id, bucket_hour_ms,"
+                + " workspace_id, source_kind, model_key, model_display_name,"
+                + " gmt_create, gmt_modified)"
+                + " VALUES ('local', 3600000, 'ws-v1', 'main', ?, 'qwen', 1, 1)",
+                "a".repeat(64));
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_usage_rollup_hourly WHERE tenant_id = 'local'",
+                Integer.class)).isEqualTo(1);
+        jdbc.update("INSERT INTO ma_ops_audit_log (audit_id, operator_principal,"
+                + " action_kind, target_scope, target_id, idempotency_key,"
+                + " request_digest, reason, outcome, result_json, gmt_create)"
+                + " VALUES ('audit-v12', 'ops', 'HARNESS_DRAIN', 'HARNESS', 'harness-v12',"
+                + " 'idem-v12', ?, 'upgrade check', 'APPLIED', '{}', 1)",
+                "sha256:" + "b".repeat(64));
+        jdbc.update("INSERT INTO ma_ops_harness_drain (instance_id, is_draining, reason,"
+                + " operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                + " VALUES ('harness-v12', 1, 'upgrade check', 'ops', 'audit-v12', 1, 1)");
+        jdbc.update("INSERT INTO ma_ops_tenant_throttle (tenant_id, max_active_turns,"
+                + " reason, operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                + " VALUES ('local', 2, 'upgrade check', 'ops', 'audit-v12', 1, 1)");
+        assertThat(jdbc.queryForObject(
+                "SELECT is_draining FROM ma_ops_harness_drain WHERE instance_id = 'harness-v12'",
+                Integer.class)).isEqualTo(1);
+        for (String index : List.of(
+                "idx_ma_turn_tenant_status_modified",
+                "idx_ma_runtime_workspace_active",
+                "idx_ma_usage_rollup_tenant_hour",
+                "idx_ma_usage_rollup_tenant_ws_hour",
+                "idx_ma_ops_audit_target",
+                "idx_ma_ops_audit_created",
+                "idx_ma_ops_tenant_throttle_expiry")) {
+            assertThat(jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEXES"
+                            + " WHERE LOWER(INDEX_NAME) = ?",
+                    Integer.class, index)).as(index).isEqualTo(1);
+        }
     }
 
     private static Path prepareLocalDataDir(Path tempDir) throws Exception {

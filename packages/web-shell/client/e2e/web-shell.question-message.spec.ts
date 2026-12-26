@@ -217,10 +217,11 @@ test('completed questions stay visible outside Processed after reload', async ({
       '2 searches',
     );
     await execution.hover();
-    const turnTooltip = page.locator('[data-turn-summary-tooltip]');
-    await expect(turnTooltip).toBeVisible();
-    await expect(turnTooltip).toContainText('2 searches');
-    await expect(turnTooltip).toContainText('2 tool calls');
+    await page.waitForTimeout(300);
+    await expect(page.locator('[data-turn-summary-tooltip]')).toHaveCount(0);
+    await expect(
+      list.getByRole('button', { name: 'Expand steps', exact: true }),
+    ).toHaveAttribute('aria-description', /2 searches.*2 tool calls/);
     await page.mouse.move(0, 0);
     const partialRow = list.locator(
       '[data-transcript-tool-call-id="partial-ask"]',

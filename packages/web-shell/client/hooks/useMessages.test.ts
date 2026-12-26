@@ -15,7 +15,7 @@ import {
   type BackgroundAgentResolution,
   getBackgroundAgentNotificationKey,
   getPendingBackgroundAgentKey,
-  projectStreamingTailMessages,
+  projectStreamingTailResult,
   reconcileBackgroundAgentResolutions,
   transcriptBlocksToLocalizedMessages,
   useMessagesFromBlocks,
@@ -404,7 +404,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     const messages = transcriptBlocksToLocalizedMessages([thought], t);
 
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         {
           blocks: [thought],
           messages,
@@ -423,7 +423,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
           tailAppendBarrierRevision: 1,
           tailBlockId: thought.id,
         },
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 
@@ -438,31 +438,31 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     });
     const messages = transcriptBlocksToLocalizedMessages([user, assistant], t);
 
-    const projected = projectStreamingTailMessages(
+    const projected = projectStreamingTailResult(
       { blocks: [user, assistant], messages, t },
       [user, { ...assistant, text: 'ab' }],
       t,
-    );
+    )?.messages;
 
     expect(projected?.[0]).toBe(messages[0]);
     expect(projected?.[1]).not.toBe(messages[1]);
     expect(projected?.[1]).toMatchObject({ content: 'ab' });
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         { blocks: [user, assistant], messages, t },
         [
           { ...user, text: 'changed' },
           { ...assistant, text: 'ab' },
         ],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         { blocks: [user, assistant], messages, t },
         [user, { ...assistant, text: 'replacement' }],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 
@@ -482,7 +482,8 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     store.dispatch({ type: 'assistant.text.delta', text: 'Model reply' });
     const nextBlocks = store.getSnapshot().blocks;
     expect(
-      projectStreamingTailMessages({ blocks, messages, t }, nextBlocks, t),
+      projectStreamingTailResult({ blocks, messages, t }, nextBlocks, t)
+        ?.messages,
     ).toBeUndefined();
     expect(transcriptBlocksToLocalizedMessages(nextBlocks, t)).toMatchObject([
       { content: 'Subagent output', parentToolCallId: 'missing-call' },
@@ -513,12 +514,12 @@ describe('transcriptBlocksToLocalizedMessages', () => {
 
       store.dispatch({ type, text: ' two' });
       const nextBlocks = store.getSnapshot().blocks;
-      const projected = projectStreamingTailMessages(
+      const projected = projectStreamingTailResult(
         { blocks, messages, t, blockChangeSummary },
         nextBlocks,
         t,
         store.getBlockChangeSummary?.(),
-      );
+      )?.messages;
 
       expect(projected).toEqual(
         transcriptBlocksToLocalizedMessages(nextBlocks, t),
@@ -603,7 +604,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     const messages = transcriptBlocksToLocalizedMessages([user, assistant], t);
     const source = {};
 
-    const projected = projectStreamingTailMessages(
+    const projected = projectStreamingTailResult(
       {
         blocks: [user, assistant],
         messages,
@@ -622,7 +623,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         tailAppendBarrierRevision: 1,
         tailBlockId: assistant.id,
       },
-    );
+    )?.messages;
 
     expect(projected?.[0]).toBe(messages[0]);
     expect(projected).toMatchObject([
@@ -630,18 +631,18 @@ describe('transcriptBlocksToLocalizedMessages', () => {
       { role: 'insight_progress' },
     ]);
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         { blocks: [user, assistant], messages, t },
         [user, completedAssistant],
         t,
-      ),
+      )?.messages,
     ).toMatchObject([{ role: 'user' }, { role: 'insight_progress' }]);
 
     const partialReady = {
       ...completedAssistant,
       text: `${completedAssistant.text}\n{"insight_ready":{"path":"/tmp/report.md"`,
     };
-    const partialReadyMessages = projectStreamingTailMessages(
+    const partialReadyMessages = projectStreamingTailResult(
       {
         blocks: [user, completedAssistant],
         messages: projected!,
@@ -660,12 +661,12 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         tailAppendBarrierRevision: 1,
         tailBlockId: assistant.id,
       },
-    );
+    )?.messages;
     const completedReady = {
       ...partialReady,
       text: `${partialReady.text}}}`,
     };
-    const readyMessages = projectStreamingTailMessages(
+    const readyMessages = projectStreamingTailResult(
       {
         blocks: [user, partialReady],
         messages: partialReadyMessages!,
@@ -684,7 +685,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         tailAppendBarrierRevision: 1,
         tailBlockId: assistant.id,
       },
-    );
+    )?.messages;
 
     expect(readyMessages?.[0]).toBe(messages[0]);
     expect(readyMessages).toMatchObject([
@@ -703,7 +704,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
     });
 
     expect(
-      projectStreamingTailMessages(
+      projectStreamingTailResult(
         {
           blocks: [thought],
           messages: [
@@ -718,7 +719,7 @@ describe('transcriptBlocksToLocalizedMessages', () => {
         },
         [{ ...thought, text: 'prefix "insight_progress":{}' }],
         t,
-      ),
+      )?.messages,
     ).toBeUndefined();
   });
 

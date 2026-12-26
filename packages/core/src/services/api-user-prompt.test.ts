@@ -47,8 +47,6 @@ const compressedPrefix = (): Content[] => [
 ];
 
 const CLEARED_MEDIA = '[Old inline media cleared: image/png]';
-const TODO_GUARD = '[Todo Stop Guard] continue';
-const isTodoGuard = (text: string) => text.startsWith('[Todo Stop Guard] ');
 
 describe('isApiUserPrompt', () => {
   it('accepts a plain user prompt and rejects non-prompt entries', () => {
@@ -105,25 +103,6 @@ describe('isApiUserPrompt', () => {
       };
       expect(
         isApiUserPrompt(mixed, { excludeClearedMediaPlaceholders: true }),
-      ).toBe(true);
-    });
-  });
-
-  describe('excludeTextPart (the ACP binding)', () => {
-    it('drops an entry carrying a matching text part', () => {
-      expect(isApiUserPrompt(user(TODO_GUARD))).toBe(true);
-      expect(
-        isApiUserPrompt(user(TODO_GUARD), { excludeTextPart: isTodoGuard }),
-      ).toBe(false);
-    });
-
-    it('is not applied unless the caller opts in', () => {
-      // The two bindings differ here by design: the TUI binding does not
-      // exclude guard prompts, the ACP binding does.
-      expect(
-        isApiUserPrompt(user(TODO_GUARD), {
-          excludeClearedMediaPlaceholders: true,
-        }),
       ).toBe(true);
     });
   });
@@ -297,10 +276,10 @@ describe('countApiUserPrompts', () => {
   });
 
   it('honours the binding options', () => {
-    const history: Content[] = [user('A'), user(TODO_GUARD), user('B')];
+    const history: Content[] = [user('A'), user(CLEARED_MEDIA), user('B')];
     expect(countApiUserPrompts(history)).toBe(3);
-    expect(countApiUserPrompts(history, { excludeTextPart: isTodoGuard })).toBe(
-      2,
-    );
+    expect(
+      countApiUserPrompts(history, { excludeClearedMediaPlaceholders: true }),
+    ).toBe(2);
   });
 });

@@ -239,12 +239,13 @@ function buildInheritedAgentContentGeneratorConfig(
     );
   }
   if (
+    resolvedModel?.videoOnly ||
     resolvedModel?.imageOnly ||
     resolvedModel?.voiceOnly ||
     resolvedModel?.realtimeOnly
   ) {
     throw new Error(
-      `${resolvedModel.imageOnly ? 'Image' : resolvedModel.voiceOnly ? 'Voice' : 'Realtime'}-only model '${resolvedModel.id}' cannot be used for content generation`,
+      `${resolvedModel.videoOnly ? 'Video' : resolvedModel.imageOnly ? 'Image' : resolvedModel.voiceOnly ? 'Voice' : 'Realtime'}-only model '${resolvedModel.id}' cannot be used for content generation`,
     );
   }
 

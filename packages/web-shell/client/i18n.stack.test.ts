@@ -19,6 +19,7 @@ describe('session stack sync catalog parity', () => {
     expect(sessionStackStub.SESSION_STACK_MESSAGES_ZH_TW).toEqual({});
     expect(sessionStackStub.SESSION_STACK_MESSAGES_RU).toEqual({});
     expect(sessionStackStub.SESSION_STACK_MESSAGES_AR).toEqual({});
+    expect(sessionStackStub.SESSION_STACK_MESSAGES_JA).toEqual({});
     const varsA = {
       name: 'Downstream slice',
       number: 42,
@@ -38,7 +39,7 @@ describe('session stack sync catalog parity', () => {
     for (const key of keys) {
       const enA = getTranslator('en')(key, varsA);
       expect(enA).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const a = getTranslator(language)(key, varsA);
         const b = getTranslator(language)(key, varsB);
         expect(a).not.toBe(key);
@@ -81,7 +82,7 @@ describe('stacked session catalog parity', () => {
         expect(en).toContain(`${vars.position}/${vars.count}`);
       }
       if (vars?.name !== undefined) expect(en).toContain(String(vars.name));
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);

@@ -206,9 +206,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     try {
       expect(await getStatus(true)).toMatchObject(expectedPreview('low'));
-      expect(await getStatus(false)).toMatchObject(expectedPreview('medium'));
+      expect(await getStatus(false)).toMatchObject(expectedPreview('xhigh'));
       Object.assign(settings, { isTrusted: false });
-      expect(await getStatus(true)).toMatchObject(expectedPreview('medium'));
+      expect(await getStatus(true)).toMatchObject(expectedPreview('xhigh'));
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

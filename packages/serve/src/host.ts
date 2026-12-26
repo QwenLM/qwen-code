@@ -22,6 +22,7 @@ export type ServeUpdateCheckResult =
         update: {
           current: string;
           latest: string;
+          releaseTag?: string;
         };
       };
     }
@@ -68,6 +69,7 @@ export interface ServeSelfUpdateHost {
   prepareStandaloneUpdate(
     standaloneDir: string,
     latestVersion: string,
+    options?: { releaseTag?: string },
   ): Promise<ServeStagedUpdate>;
   stageManagedNpmUpdate(
     latestVersion: string,
@@ -95,6 +97,11 @@ export interface ServeHost {
     (workspaceDir: string) => Promise<ExtensionManager>
   >;
   readonly selfUpdate?: ServeSelfUpdateHost;
+  /**
+   * For a host that carries Web Shell inside its executable: writes what is
+   * missing of it below `cacheDir` and returns its directory.
+   */
+  unpackWebShell?(cacheDir: string): string;
 }
 
 const defaultServeHost: ServeHost = {

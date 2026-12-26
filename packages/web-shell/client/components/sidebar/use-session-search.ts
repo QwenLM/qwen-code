@@ -40,6 +40,7 @@ export interface SessionSearchOptions {
     cwd: string;
     trusted?: boolean;
     displayName?: string;
+    primary?: boolean;
   }[];
   initialSessions: readonly DaemonSessionSummary[];
   primaryWorkspaceCwd?: string;

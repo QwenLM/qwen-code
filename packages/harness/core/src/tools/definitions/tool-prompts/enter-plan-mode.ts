@@ -13,12 +13,29 @@ import {
   READ_FILE_TOOL_NAME,
   EXIT_PLAN_MODE_TOOL_NAME,
   AGENT_TOOL_NAME,
+  SHELL_TOOL_NAME,
 } from '../base-declarations.js';
 
 /**
  * Returns the description for `EnterPlanMode`.
  */
-export function getEnterPlanModeDescription(): string {
+export function getEnterPlanModeDescription(
+  declaredToolNames?: ReadonlySet<string>,
+): string {
+  const searchTools = [GLOB_TOOL_NAME, GREP_TOOL_NAME, READ_FILE_TOOL_NAME]
+    .filter((name) => declaredToolNames?.has(name) ?? true);
+  if (
+    declaredToolNames?.has(SHELL_TOOL_NAME) &&
+    !declaredToolNames.has(GLOB_TOOL_NAME) &&
+    !declaredToolNames.has(GREP_TOOL_NAME)
+  ) {
+    searchTools.unshift(`${SHELL_TOOL_NAME} with find or grep`);
+  }
+  const exploration = searchTools.length === 3 && searchTools[0] === GLOB_TOOL_NAME
+    ? `using ${GLOB_TOOL_NAME}, ${GREP_TOOL_NAME}, and ${READ_FILE_TOOL_NAME} tools`
+    : searchTools.length
+      ? `using ${searchTools.join(', ')}`
+      : 'using the available tools';
   return `Use this tool proactively when you're about to start a non-trivial implementation task. Getting user sign-off on your approach before writing code prevents wasted effort and ensures alignment. This tool transitions you into plan mode where you can explore the codebase and design an implementation approach for user approval.
 
 ## When to Use This Tool
@@ -64,7 +81,7 @@ Only skip ${ENTER_PLAN_MODE_TOOL_NAME} for simple tasks:
 ## What Happens in Plan Mode
 
 In plan mode, you'll:
-1. Thoroughly explore the codebase using ${GLOB_TOOL_NAME}, ${GREP_TOOL_NAME}, and ${READ_FILE_TOOL_NAME} tools
+1. Thoroughly explore the codebase ${exploration}
 2. Understand existing patterns and architecture
 3. Design an implementation approach
 4. Present your plan to the user for approval

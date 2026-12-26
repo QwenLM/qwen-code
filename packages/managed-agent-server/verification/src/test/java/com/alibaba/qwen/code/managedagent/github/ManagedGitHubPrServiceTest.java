@@ -1,0 +1,636 @@
+package com.alibaba.qwen.code.managedagent.github;
+
+import com.alibaba.qwen.code.managedagent.channel.ManagedChannelService;
+import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelCredential;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.RegisterChannelRequest;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.BindSessionPrCommand;
+import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.InternalCreatedPr;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryRepository;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelInstanceStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionPrStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceGitHubCredentialStore;
+import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.ChannelInstance;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.Source;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class ManagedGitHubPrServiceTest {
+    private static final String TENANT = "tenant-gh";
+    private static final String WORKSPACE = "ws-gh-1";
+    private static final String SESSION = "sess-gh-1";
+    private static final String ACTOR = "actor-op";
+
+    private JdbcTemplate jdbc;
+    private ObjectMapper json;
+    private JdbcManagedSessionPrStore prStore;
+    private JdbcWorkspaceGitHubCredentialStore credentialStore;
+    private ManagedAgentService sessions;
+    private ManagedWorkspaceRegistry workspaces;
+    private ManagedSessionStore internalSessions;
+    private WorkspaceGitHubExecutor executor;
+    private ManagedAgentProperties properties;
+    private ManagedGitHubPrService service;
+
+    @BeforeEach
+    void setUp() {
+        var source = new DriverManagerDataSource(
+                "jdbc:h2:mem:managed-gh-" + UUID.randomUUID()
+                        + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+                "sa", "");
+        ManagedSchema.initialize(source);
+        jdbc = new JdbcTemplate(source);
+        var tx = new DataSourceTransactionManager(source);
+        json = new ObjectMapper();
+        var protector = new AesGcmSecretProtector("key-1", new byte[32]);
+        prStore = new JdbcManagedSessionPrStore(jdbc, tx, json);
+        credentialStore = new JdbcWorkspaceGitHubCredentialStore(jdbc, tx, json, protector);
+        sessions = mock(ManagedAgentService.class);
+        workspaces = mock(ManagedWorkspaceRegistry.class);
+        internalSessions = mock(ManagedSessionStore.class);
+        executor = mock(WorkspaceGitHubExecutor.class);
+        properties = new ManagedAgentProperties();
+        service = new ManagedGitHubPrService(
+                sessions, workspaces, prStore, credentialStore, executor, internalSessions, properties, json);
+
+        jdbc.update(
+                "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
+                        + " display_name, config_ref, policy_ref, state, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 1, 'storage-1', 'repo', ?, ?, 'ACTIVE', 1, 1)",
+                TENANT, WORKSPACE, "cfg".getBytes(), "pol".getBytes());
+        jdbc.update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, agent_revision, title, status,"
+                        + " harness_boot_id, harness_event_epoch, harness_last_event_id, version,"
+                        + " workspace_id, workspace_generation, workspace_storage_id, cwd_relative,"
+                        + " context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref,"
+                        + " approval_mode, tool_profile, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'agent-1', '1', 'test', 'ACTIVE', 'boot', 'ep', 0, 1,"
+                        + " ?, 1, 'storage-1', '.', ?, 1, ?, ?, 'default', 'hosted-workspace-files/1', 1, 1)",
+                TENANT, SESSION, WORKSPACE, "ctx".getBytes(), "cfg".getBytes(), "pol".getBytes());
+
+        ContextBinding binding = new ContextBinding(TENANT, WORKSPACE, 1L, "storage-1", ".", "cfg", 1);
+        SessionRecord session = new SessionRecord(
+                TENANT, SESSION, "agent-1", "1", "test", "ACTIVE", "boot", "ep",
+                0L, 0L, 0L, 1L, 1L, null, 1L, binding, "default", "workspace", null, 0);
+        when(sessions.requireReadableSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(workspaces.canRead(TENANT, ACTOR, WORKSPACE)).thenReturn(true);
+        when(workspaces.accessOf(TENANT, ACTOR, WORKSPACE)).thenReturn(WorkspaceAccess.OPERATOR);
+    }
+
+    @Test
+    void credentialResolutionFollowsWorkspaceThenActiveChannelThenLocalFallback() {
+        // Remote default: fail closed (NONE)
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).source()).isEqualTo(Source.NONE);
+        // Local mode enabled: falls back to LOCAL_GH
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, true).source()).isEqualTo(Source.LOCAL_GH);
+
+        // Active GitHub channel token provides fallback when workspace token is unset
+        insertChannel("ch-gh-1", "github", "active", 1L);
+        credentialStore.setChannelCredential(TENANT, WORKSPACE, "ch-gh-1", 1L, "ghp_channel_token", "github.com");
+        var fromChannel = credentialStore.resolve(TENANT, WORKSPACE, false);
+        assertThat(fromChannel.source()).isEqualTo(Source.CHANNEL);
+        assertThat(fromChannel.token()).isEqualTo("ghp_channel_token");
+
+        // Workspace explicit token takes precedence over channel token
+        var status = credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_workspace_token", "ghe.internal", false);
+        assertThat(status.configured()).isTrue();
+        assertThat(status.source()).isEqualTo(Source.WORKSPACE);
+        assertThat(status.host()).isEqualTo("ghe.internal");
+        var fromWorkspace = credentialStore.resolve(TENANT, WORKSPACE, false);
+        assertThat(fromWorkspace.source()).isEqualTo(Source.WORKSPACE);
+        assertThat(fromWorkspace.token()).isEqualTo("ghp_workspace_token");
+        assertThat(fromWorkspace.host()).isEqualTo("ghe.internal");
+
+        // Stored rows never contain plaintext token
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT encrypted_values, configured_keys_json FROM ma_extension_settings WHERE tenant_id = ?",
+                TENANT);
+        for (Map<String, Object> row : rows) {
+            assertThat(String.valueOf(row.get("encrypted_values"))).doesNotContain("ghp_workspace_token");
+            assertThat(String.valueOf(row.get("configured_keys_json"))).doesNotContain("ghp_workspace_token");
+        }
+
+        // Clearing workspace credential falls back to active channel again
+        var afterClear = credentialStore.clearWorkspaceCredential(TENANT, WORKSPACE, false);
+        assertThat(afterClear.configured()).isTrue();
+        assertThat(afterClear.source()).isEqualTo(Source.CHANNEL);
+
+        // Disconnecting the channel drops fallback back to NONE in remote mode
+        jdbc.update("UPDATE ma_channel_instance SET state = 'disconnected' WHERE channel_id = ?", "ch-gh-1");
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).source()).isEqualTo(Source.NONE);
+    }
+
+    @Test
+    void remoteModeFailsClosedWithoutCredentialsAndNeverInvokesWorker() {
+        assertThatThrownBy(() -> service.listWorkspacePrs(TENANT, ACTOR, WORKSPACE, ".", "open", null, null, 20))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("github_credential_required");
+                });
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void localModeAllowsHostGhFallbackWhenExplicitlyEnabled() {
+        properties.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        AtomicReference<Map<String, Object>> captured = new AtomicReference<>();
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any()))
+                .thenAnswer(inv -> {
+                    captured.set(inv.getArgument(5));
+                    return Map.of("protocolVersion", 1, "kind", "ok", "prs", List.of(), "truncated", false);
+                });
+
+        Map<String, Object> result = service.listWorkspacePrs(TENANT, ACTOR, WORKSPACE, ".", "open", null, null, 15);
+        assertThat(result.get("kind")).isEqualTo("ok");
+        assertThat(captured.get().get("auth")).isEqualTo(Map.of("mode", "local_gh"));
+    }
+
+    @Test
+    void bindOfflineByUrlRefreshViaWorkerAndUnbindPersistAndProject() {
+        // Offline URL bind works even without credentials in remote mode
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/42/files",
+                null, null, null, null, null, null, "author"));
+        assertThat(bound.prs()).hasSize(1);
+        WebShellSessionPr pr = bound.prs().getFirst();
+        assertThat(pr.number()).isEqualTo(42);
+        assertThat(pr.url()).isEqualTo("https://github.com/org/repo/pull/42");
+        assertThat(pr.role()).isEqualTo("author");
+
+        // Batch query projects the bound PR and isolates across tenants
+        assertThat(prStore.findSessionPrs(TENANT, List.of(SESSION)).get(SESSION)).hasSize(1);
+        assertThat(prStore.findSessionPrs("other-tenant", List.of(SESSION))).isEmpty();
+
+        // Configure workspace token and refresh state + activity via shared worker
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_refresh_tok", null, false);
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any()))
+                .thenReturn(Map.of(
+                        "protocolVersion", 1,
+                        "kind", "ok",
+                        "results", List.of(Map.of(
+                                "requestedUrl", "https://github.com/org/repo/pull/42",
+                                "url", "https://github.com/org/repo/pull/42",
+                                "kind", "ok",
+                                "state", "open",
+                                "isDraft", false,
+                                "headRefName", "feat/shared-gh",
+                                "baseRefName", "main",
+                                "mergeStateStatus", "clean",
+                                "activity", Map.of("checks", "passing", "reviewDecision", "approved")))));
+
+        var refreshed = service.refreshSessionPrs(TENANT, ACTOR, SESSION);
+        assertThat(refreshed.prs()).hasSize(1);
+        WebShellSessionPr updated = refreshed.prs().getFirst();
+        assertThat(updated.state()).isEqualTo("open");
+        assertThat(updated.headRefName()).isEqualTo("feat/shared-gh");
+        assertThat(updated.activity().path("checks").asText()).isEqualTo("passing");
+
+        // Unbind removes PR
+        var afterUnbind = service.unbindSessionPr(TENANT, ACTOR, SESSION, 42, null);
+        assertThat(afterUnbind.prs()).isEmpty();
+        assertThat(prStore.findSessionPrs(TENANT, SESSION)).isEmpty();
+    }
+
+    @Test
+    void bindByNumberUsesSessionScopedLocatorAndPersistsResolvedPr() {
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_bind_tok", null, false);
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(SESSION), isNull(), isNull(), any()))
+                .thenReturn(Map.of(
+                        "protocolVersion", 1,
+                        "kind", "ok",
+                        "pr", Map.of(
+                                "number", 321,
+                                "url", "https://github.com/org/repo/pull/321",
+                                "state", "open")));
+
+        var result = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "#321", null, null, null, null, null, null, null));
+
+        assertThat(result.prs()).hasSize(1);
+        assertThat(result.prs().getFirst().number()).isEqualTo(321);
+        verify(executor).execute(eq(TENANT), eq(ACTOR), eq(SESSION), isNull(), isNull(), any());
+    }
+
+    @Test
+    void bindByNumberRejectsMalformedWorkerPayloadWithoutPersisting() {
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_bind_tok", null, false);
+        List<Map<String, Object>> malformed = List.of(
+                Map.of("url", "https://github.com/org/repo/pull/321", "state", "open"),
+                Map.<String, Object>of(
+                        "number", "321", "url", "https://github.com/org/repo/pull/321", "state", "open"),
+                Map.of("number", 321, "state", "open"),
+                Map.of("number", 321, "url", "https://github.com/org/repo/pull/999", "state", "open"),
+                Map.of("number", 321, "url", "file:///tmp/pull/321", "state", "open"));
+        for (Map<String, Object> pr : malformed) {
+            when(executor.execute(eq(TENANT), eq(ACTOR), eq(SESSION), isNull(), isNull(), any()))
+                    .thenReturn(Map.of("protocolVersion", 1, "kind", "ok", "pr", pr));
+            assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                    SESSION, "#321", null, null, null, null, null, null, null)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(404);
+                        assertThat(ex.getCode()).isEqualTo("pr_not_found");
+                    });
+        }
+        assertThat(prStore.findSessionPrs(TENANT, SESSION)).isEmpty();
+    }
+
+    @Test
+    void refreshIgnoresMalformedOrMismatchedWorkerUrlAndKeepsCanonicalBinding() {
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/42",
+                null, null, "open", null, null, null, "author"));
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_refresh_tok", null, false);
+        for (String workerUrl : List.of(
+                "https://github.com/org/repo/pull/99",
+                "file:///tmp/pull/42",
+                "javascript:alert(1)")) {
+            when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any()))
+                    .thenReturn(Map.of(
+                            "protocolVersion", 1,
+                            "kind", "ok",
+                            "results", List.of(Map.of(
+                                    "requestedUrl", "https://github.com/org/repo/pull/42",
+                                    "url", workerUrl,
+                                    "kind", "ok",
+                                    "state", "merged"))));
+            var refreshed = service.refreshSessionPrs(TENANT, ACTOR, SESSION);
+            WebShellSessionPr pr = refreshed.prs().getFirst();
+            assertThat(pr.number()).isEqualTo(42);
+            assertThat(pr.url()).isEqualTo("https://github.com/org/repo/pull/42");
+            assertThat(pr.state()).isEqualTo("merged");
+        }
+    }
+
+    @Test
+    void internalAutoCaptureAuthorizesWriterInsideWriteTransactionAndBlocksStaleWriter() {
+        AtomicReference<Boolean> txActiveDuringAuthorize = new AtomicReference<>(false);
+        org.mockito.Mockito.doAnswer(inv -> {
+            txActiveDuringAuthorize.set(TransactionSynchronizationManager.isActualTransactionActive());
+            return null;
+        }).when(internalSessions).authorizeOrdinary(eq(TENANT), eq(SESSION), eq("writer-tok"), any());
+
+        var recorded = service.recordCreatedPrsInternal(
+                TENANT, SESSION, "writer-tok", WORKSPACE, "writer-1", 3L,
+                List.of(new InternalCreatedPr(99, "https://github.com/org/repo/pull/99", "open", "feat/auto")));
+        verify(internalSessions).authorizeOrdinary(eq(TENANT), eq(SESSION), eq("writer-tok"), any());
+        assertThat(txActiveDuringAuthorize.get()).isTrue();
+        assertThat(recorded.prs()).hasSize(1);
+        assertThat(recorded.prs().getFirst().number()).isEqualTo(99);
+        assertThat(recorded.prs().getFirst().source()).isEqualTo("create");
+        assertThat(recorded.prs().getFirst().headRefName()).isEqualTo("feat/auto");
+
+        // After writer takeover / draining, authorizeOrdinary fails inside the same transaction and commits nothing
+        org.mockito.Mockito.doThrow(new ManagedAgentException(409, "writer_conflict", "Writer lease superseded."))
+                .when(internalSessions).authorizeOrdinary(eq(TENANT), eq(SESSION), eq("stale-tok"), any());
+        assertThatThrownBy(() -> service.recordCreatedPrsInternal(
+                TENANT, SESSION, "stale-tok", WORKSPACE, "writer-old", 2L,
+                List.of(new InternalCreatedPr(100, "https://github.com/org/repo/pull/100", "open", "feat/stale"))))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getStatus()).isEqualTo(409));
+        assertThat(prStore.findSessionPrs(TENANT, SESSION))
+                .extracting(WebShellSessionPr::number)
+                .containsExactly(99);
+    }
+
+    @Test
+    void refreshPreservesConcurrentBindAndUnbindWithoutResurrectingUnboundPrs() {
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/1",
+                null, null, "open", null, null, null, "author"));
+        service.setWorkspaceCredential(TENANT, ACTOR, WORKSPACE, "ghp_refresh_tok", null, false);
+
+        when(executor.execute(eq(TENANT), eq(ACTOR), eq(null), eq(WORKSPACE), eq("."), any()))
+                .thenAnswer(inv -> {
+                    // While refresh is waiting on GitHub, concurrently unbind #1 and bind #2
+                    service.unbindSessionPr(TENANT, ACTOR, SESSION, 1, "https://github.com/org/repo/pull/1");
+                    service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                            SESSION, "https://github.com/org/repo/pull/2",
+                            null, null, "open", null, null, null, "author"));
+                    return Map.of(
+                            "protocolVersion", 1,
+                            "kind", "ok",
+                            "results", List.of(Map.of(
+                                    "requestedUrl", "https://github.com/org/repo/pull/1",
+                                    "url", "https://github.com/org/repo/pull/1",
+                                    "kind", "ok",
+                                    "state", "merged")));
+                });
+
+        var refreshed = service.refreshSessionPrs(TENANT, ACTOR, SESSION);
+        assertThat(refreshed.prs()).extracting(WebShellSessionPr::number).containsExactly(2);
+        assertThat(prStore.findSessionPrs(TENANT, SESSION))
+                .extracting(WebShellSessionPr::number)
+                .containsExactly(2);
+    }
+
+    @Test
+    void unbindRejectsMismatchedNumberAndUrlAndNeverDeletesTwoPrs() {
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/1",
+                null, null, "open", null, null, null, "author"));
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/2",
+                null, null, "open", null, null, null, "author"));
+
+        // Service rejects mismatched number=1 with PR #2 URL
+        assertThatThrownBy(() -> service.unbindSessionPr(
+                TENANT, ACTOR, SESSION, 1, "https://github.com/org/repo/pull/2"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_pr_reference");
+                });
+        assertThat(prStore.findSessionPrs(TENANT, SESSION))
+                .extracting(WebShellSessionPr::number)
+                .containsExactly(1, 2);
+
+        // Store-level defense-in-depth also requires both number AND canonical URL match
+        prStore.unbindPr(TENANT, SESSION, WORKSPACE, 1, "https://github.com/org/repo/pull/2");
+        assertThat(prStore.findSessionPrs(TENANT, SESSION))
+                .extracting(WebShellSessionPr::number)
+                .containsExactly(1, 2);
+
+        // Matching number + URL removes only #1
+        var afterValidUnbind = service.unbindSessionPr(
+                TENANT, ACTOR, SESSION, 1, "https://github.com/org/repo/pull/1");
+        assertThat(afterValidUnbind.prs()).extracting(WebShellSessionPr::number).containsExactly(2);
+    }
+
+    @Test
+    void unbindWithoutUrlRejectsAmbiguousCrossRepoNumberAndKeepsBothBindings() {
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/alpha/pull/42",
+                null, null, "open", null, null, null, "author"));
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/bravo/pull/42",
+                null, null, "open", null, null, null, "author"));
+
+        assertThatThrownBy(() -> service.unbindSessionPr(TENANT, ACTOR, SESSION, 42, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("ambiguous_pr_number");
+                });
+        assertThat(prStore.findSessionPrs(TENANT, SESSION))
+                .extracting(WebShellSessionPr::url)
+                .containsExactly(
+                        "https://github.com/org/alpha/pull/42",
+                        "https://github.com/org/bravo/pull/42");
+
+        var afterExplicit = service.unbindSessionPr(
+                TENANT, ACTOR, SESSION, 42, "https://github.com/org/alpha/pull/42");
+        assertThat(afterExplicit.prs())
+                .extracting(WebShellSessionPr::url)
+                .containsExactly("https://github.com/org/bravo/pull/42");
+    }
+
+    @Test
+    void channelRegisterRejectsInvalidCredentialBeforeMutatingConnectionState() {
+        JdbcChannelInstanceStore channelStore = new JdbcChannelInstanceStore(jdbc);
+        ManagedChannelService channelService = newChannelService(channelStore);
+        String channelId = "ch-invalid-host";
+        ChannelPolicy policy = new ChannelPolicy("github", "allowlist", List.of("octocat"), "followup");
+
+        channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy, null));
+        channelService.disconnect(TENANT, channelId);
+
+        assertThatThrownBy(() -> channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 2L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_tok", "https://bad host"))))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_request");
+                });
+
+        ChannelInstance untouched = channelStore.findInstance(TENANT, channelId).orElseThrow();
+        assertThat(untouched.state()).isEqualTo("disconnected");
+        assertThat(untouched.accountGeneration()).isEqualTo(1L);
+
+        // Generation 1 retry still succeeds without hitting channel_generation_stale
+        var retried = channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy, null));
+        assertThat(retried.accountGeneration()).isEqualTo(1L);
+        assertThat(retried.state()).isEqualTo("connected");
+    }
+
+    @Test
+    void concurrentChannelRegistrationCannotWriteGen1CredentialIntoGen2() {
+        ChannelPolicy policy = new ChannelPolicy("github", "allowlist", List.of("octocat"), "followup");
+        String channelId = "ch-race";
+        AtomicBoolean injectedGen2 = new AtomicBoolean(false);
+        AtomicReference<ManagedChannelService> serviceRef = new AtomicReference<>();
+
+        JdbcChannelInstanceStore interleavingStore = new JdbcChannelInstanceStore(jdbc) {
+            @Override
+            public Optional<ChannelInstance> findInstance(String tenantId, String id) {
+                Optional<ChannelInstance> found = super.findInstance(tenantId, id);
+                if (found.isPresent()
+                        && found.get().accountGeneration() == 1L
+                        && injectedGen2.compareAndSet(false, true)) {
+                    // Simulate generation 2 registering without a credential between gen 1 write and read-back
+                    serviceRef.get().register(TENANT, channelId, new RegisterChannelRequest(
+                            "github", "octocat", 2L, ACTOR, WORKSPACE, ".", policy, null));
+                    return super.findInstance(tenantId, id);
+                }
+                return found;
+            }
+        };
+        ManagedChannelService channelService = newChannelService(interleavingStore);
+        serviceRef.set(channelService);
+
+        channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_gen1_secret", "github.com")));
+
+        assertThat(injectedGen2.get()).isTrue();
+        ChannelInstance current = interleavingStore.findInstance(TENANT, channelId).orElseThrow();
+        assertThat(current.accountGeneration()).isEqualTo(2L);
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).source()).isEqualTo(Source.NONE);
+
+        // When secret protection is disabled, GitHub channel registration still commits cleanly
+        var noSecretStore = new JdbcWorkspaceGitHubCredentialStore(
+                jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), new ObjectMapper(), null);
+        ManagedChannelService noSecretService = new ManagedChannelService(
+                new JdbcChannelInstanceStore(jdbc),
+                new JdbcChannelRouteRepository(jdbc),
+                new JdbcChannelDeliveryRepository(jdbc),
+                new JdbcChannelSegmentRepository(jdbc),
+                sessions,
+                workspaces,
+                mock(HarnessConnector.class),
+                new ObjectMapper(),
+                properties);
+        noSecretService.configureGitHubCredentials(noSecretStore);
+        var noSecretView = noSecretService.register(TENANT, "ch-no-secret", new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_tok", "github.com")));
+        assertThat(noSecretView.state()).isEqualTo("connected");
+    }
+
+    private ManagedChannelService newChannelService(JdbcChannelInstanceStore channelStore) {
+        properties.getChannels().setEnabled(true);
+        ManagedChannelService channelService = new ManagedChannelService(
+                channelStore,
+                new JdbcChannelRouteRepository(jdbc),
+                new JdbcChannelDeliveryRepository(jdbc),
+                new JdbcChannelSegmentRepository(jdbc),
+                sessions,
+                workspaces,
+                mock(HarnessConnector.class),
+                new ObjectMapper(),
+                properties);
+        channelService.configureGitHubCredentials(credentialStore);
+        return channelService;
+    }
+
+    @Test
+    void channelCredentialIsGenerationBoundAndSupportsMaxLength128CharChannelId() {
+        String maxLenChannel = "c".repeat(128);
+        insertChannel(maxLenChannel, "github", "connected", 1L);
+        credentialStore.setChannelCredential(
+                TENANT, WORKSPACE, maxLenChannel, 1L, "ghp_gen1_token", "ghe.example.com:8443");
+        var gen1 = credentialStore.resolve(TENANT, WORKSPACE, false);
+        assertThat(gen1.source()).isEqualTo(Source.CHANNEL);
+        assertThat(gen1.token()).isEqualTo("ghp_gen1_token");
+        assertThat(gen1.host()).isEqualTo("ghe.example.com:8443");
+
+        // Channel re-registers at generation 2 without storing a credential: gen-1 token must NOT be reused
+        jdbc.update(
+                "UPDATE ma_channel_instance SET account_generation = 2, state = 'connected'"
+                        + " WHERE tenant_id = ? AND channel_id = ?",
+                TENANT, maxLenChannel);
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).source()).isEqualTo(Source.NONE);
+
+        // Storing generation 2 token succeeds; stale generation 1 write is rejected
+        credentialStore.setChannelCredential(
+                TENANT, WORKSPACE, maxLenChannel, 2L, "ghp_gen2_token", "github.com:443");
+        var gen2 = credentialStore.resolve(TENANT, WORKSPACE, false);
+        assertThat(gen2.source()).isEqualTo(Source.CHANNEL);
+        assertThat(gen2.token()).isEqualTo("ghp_gen2_token");
+        assertThat(gen2.host()).isEqualTo("github.com");
+
+        assertThatThrownBy(() -> credentialStore.setChannelCredential(
+                TENANT, WORKSPACE, maxLenChannel, 1L, "ghp_stale_token", "github.com"))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> assertThat(((ManagedAgentException) err).getCode())
+                        .isEqualTo("stale_channel_generation"));
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).token()).isEqualTo("ghp_gen2_token");
+    }
+
+    @Test
+    void credentialHostValidationAcceptsBracketedIpv6AndTrailingDotFqdn() {
+        credentialStore.validateChannelCredential("ghp_x", "[::1]:8443");
+        credentialStore.validateChannelCredential("ghp_x", "ghe.example.com.:8443");
+        assertThat(credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_x", "ghe.example.com.:8443", false).host())
+                .isEqualTo("ghe.example.com:8443");
+        assertThat(credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_x", "[::1]:8443", false).host())
+                .isEqualTo("[::1]:8443");
+        assertThat(credentialStore.setWorkspaceCredential(
+                TENANT, WORKSPACE, "ghp_x", "github.com:443", false).host())
+                .isEqualTo("github.com");
+    }
+
+    @Test
+    void bindSessionPrRejectsNonCanonicalUrlsAndAcceptsWorkerSuffixes() {
+        List<String> rejected = List.of(
+                "https://github.com/../x/pull/1",
+                "https://github.com/o/../pull/1",
+                "https://github.com/./r/pull/1",
+                "https://github.com/%2e%2e/x/pull/1",
+                "https://github.com/" + "a".repeat(2050) + "/r/pull/1");
+        for (String url : rejected) {
+            assertThatThrownBy(() -> service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                    SESSION, url, null, null, null, null, null, null, null)))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .satisfies(err -> {
+                        var ex = (ManagedAgentException) err;
+                        assertThat(ex.getStatus()).isEqualTo(400);
+                        assertThat(ex.getCode()).isEqualTo("invalid_pr_reference");
+                    });
+        }
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/repo/pull/42.diff",
+                null, null, null, null, null, null, null));
+        assertThat(bound.prs()).hasSize(1);
+        assertThat(bound.prs().getFirst().url()).isEqualTo("https://github.com/org/repo/pull/42");
+    }
+
+    @Test
+    void bindOfflineUrlPersistsForWorkspaceLessSession() {
+        String noWorkspaceSession = "sess-gh-nows";
+        jdbc.update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                        + " harness_event_epoch, harness_last_event_id, gmt_create, gmt_modified, approval_mode)"
+                        + " VALUES (?, ?, 'agent-1', 'test', 'ACTIVE', 'ep', 0, 1, 1, 'default')",
+                TENANT, noWorkspaceSession);
+        SessionRecord record = new SessionRecord(
+                TENANT, noWorkspaceSession, "agent-1", "1", "test", "ACTIVE", "boot", "ep",
+                0L, 0L, 0L, 1L, 1L, null, 1L, null, "default", "workspace", null, 0);
+        when(sessions.requireReadableSession(TENANT, ACTOR, noWorkspaceSession)).thenReturn(record);
+        when(workspaces.isSessionOwner(TENANT, ACTOR, noWorkspaceSession)).thenReturn(true);
+
+        var bound = service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                noWorkspaceSession, "https://github.com/org/repo/pull/42",
+                null, null, null, null, null, null, null));
+        assertThat(bound.prs()).hasSize(1);
+        assertThat(prStore.findSessionPrs(TENANT, noWorkspaceSession)).hasSize(1);
+    }
+
+    private void insertChannel(String channelId, String platform, String state, long accountGeneration) {
+        jdbc.update(
+                "INSERT INTO ma_channel_instance (tenant_id, channel_id, platform, account_id,"
+                        + " account_generation, state, actor_id, workspace_id, cwd_relative,"
+                        + " policy_json, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, 'acct-1', ?, ?, ?, ?, '.', '{}', 1, 1)",
+                TENANT, channelId, platform, accountGeneration, state, ACTOR, WORKSPACE);
+    }
+}

@@ -211,6 +211,11 @@ When the CLI emits a `can_use_tool` control request, the SDK routes it through
 - Default timeout: 60 seconds, configurable with `timeout.can_use_tool`
 - Timeout fallback: deny
 - Callback exceptions: converted to deny with an error message
+- `updatedInput` replaces the whole input of the call. Leave it out, or return
+  the input unchanged, to run the call as it is. A changed input is validated
+  and checked against the deny rules before it runs; if it fails, the call
+  fails and neither version runs. In Plan mode, a shell command whose input was
+  changed is declined. For `ask_user_question`, only its `answers` are used
 - Callback context: `cancel_event`, `suggestions`, and `blocked_path`
 - Callback contract: `can_use_tool` must be an async callable: an `async def`
   function or an instance with an async `__call__` method accepting

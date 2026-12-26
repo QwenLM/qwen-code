@@ -91,6 +91,12 @@ public interface ToolExecutionRepository {
     public ToolExecutionRecord resolveUnsettled(ToolExecutionRecord expected,
             Map<String, Object> resolutionResult, Instant resolutionTime);
 
+    /**
+     * Marks an unchanged UNKNOWN record ABANDONED on the evidence of a Runtime
+     * fence; returns null when the record changed or is no longer UNKNOWN.
+     */
+    public ToolExecutionRecord abandonFenced(ToolExecutionRecord expected, String evidenceId, Instant time);
+
     /** At most 100 potentially dispatched executions belonging to this exact
      * Session and binding generation, ordered by execution ID hash. The
      * exclusive cursor is an execution ID, including one already settled. */
@@ -175,6 +181,15 @@ public interface ToolExecutionRepository {
     /** Any nonterminal execution still points at this binding generation.
      * UNKNOWN counts as active; terminal uncertainty is not physical stop proof. */
     public boolean hasActiveByBinding(String bindingId, long runtimeGeneration);
+
+    /**
+     * Checks for non-terminal tool executions excluding interactive Web Terminal
+     * PTY process holds ({@code PREPARED} {@code terminal-attach:*:process}),
+     * which represent live interactive shells rather than model tool calls.
+     */
+    public default boolean hasActiveNonTerminalByBinding(String bindingId, long runtimeGeneration) {
+        return hasActiveByBinding(bindingId, runtimeGeneration);
+    }
 
     /**
      * Finds a non-terminal execution currently blocking a shared external

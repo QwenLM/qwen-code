@@ -534,4 +534,28 @@ describe('QCS automatic threshold cap', () => {
       expect(observe).not.toHaveBeenCalled();
     },
   );
+
+  it('opens the rapid-refill circuit breaker at the independent constant regardless of maxConsecutiveFailures', async () => {
+    forceLowAutoCompactThreshold();
+    const openCtx = createContext(5);
+    openCtx.input.autoCompactTracking.turnsSinceLastAutoCompact = 0;
+    openCtx.input.autoCompactTracking.consecutiveRapidRefills = 3;
+
+    const openResult = await runAutoCompactStage(openCtx);
+
+    expect(openResult.newHistory).toBeNull();
+    expect(openResult.info.compressionStatus).toBe(CompressionStatus.NOOP);
+    expect(openCtx.input.autoCompactTracking.turnsSinceLastAutoCompact).toBe(1);
+    expect(openCtx.input.modelProviderManager.select).not.toHaveBeenCalled();
+
+    const belowCtx = createContext(1);
+    belowCtx.input.autoCompactTracking.turnsSinceLastAutoCompact = 0;
+    belowCtx.input.autoCompactTracking.consecutiveRapidRefills = 2;
+
+    const belowResult = await runAutoCompactStage(belowCtx);
+
+    expect(belowResult.info.compressionStatus).toBe(
+      CompressionStatus.COMPRESSED,
+    );
+  });
 });

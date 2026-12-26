@@ -100,7 +100,7 @@ async function openSheet(
   await expect(sheet).toBeVisible();
   return sheet;
 }
-test('selects the next same-name channel on the first touch tap while saving a fresh alias @smoke', async ({
+test('selects the next same-name channel on the first touch tap while saving a fresh alias', async ({
   page,
 }, testInfo) => {
   const alphaKey = 'c'.repeat(64);
@@ -133,7 +133,7 @@ test('selects the next same-name channel on the first touch tap while saving a f
   await expect(alpha).toContainText('TouchBlue');
 });
 
-test('keeps the modal focus loop while editing a channel alias @smoke', async ({
+test('keeps the modal focus loop while editing a channel alias', async ({
   page,
 }, testInfo) => {
   const scenario = channelScenario('e'.repeat(64), 'f'.repeat(64));
