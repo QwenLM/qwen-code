@@ -643,6 +643,7 @@ export const DialogManager = ({
           </Text>
         </Box>
         <ToolConfirmationMessage
+          key={approval.approvalId ?? approval.teammateName}
           confirmationDetails={approval.details}
           config={config}
           isFocused

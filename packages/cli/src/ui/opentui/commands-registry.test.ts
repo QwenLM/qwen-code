@@ -93,6 +93,7 @@ const ALL_DIALOG_KINDS: readonly InkDialogKind[] = [
   'artifacts',
   'diff',
   'stats',
+  'swarm_board',
 ];
 
 describe('routeDialogToOpenTui (ink dialog-switch parity)', () => {
@@ -150,6 +151,7 @@ describe('routeDialogToOpenTui (ink dialog-switch parity)', () => {
       ['artifacts', 'artifacts'],
       ['diff', 'diff'],
       ['stats', 'stats'],
+      ['swarm_board', 'swarm_board'],
     ];
     for (const [dialog, target, extras] of targets) {
       expect(

@@ -97,6 +97,7 @@ export class SwarmActivation {
     options: SwarmActivationOptions = {},
   ): Promise<SwarmActivationResult> {
     if (!config.isSwarmEnabled()) {
+      await SwarmActivation.deactivate(config);
       return {
         activated: false,
         reason: 'disabled',
@@ -109,8 +110,7 @@ export class SwarmActivation {
     let manager = config.getSwarmManager();
 
     if (manager && manager.getSessionId() !== sessionId) {
-      await manager.dispose();
-      config.setSwarmManager(null);
+      await SwarmActivation.deactivate(config);
       manager = null;
     }
 

@@ -59,6 +59,7 @@ const ESC = '\u001B';
 const OPTION_COMPOSED_GLYPHS: Record<string, string> = {
   '†': 't', // Option+t → "expand thinking"
   '√': 'v', // Option+v → paste clipboard image
+  ß: 's', // Option+s → toggle Swarm board
 };
 export const PASTE_MODE_PREFIX = `${ESC}[200~`;
 export const PASTE_MODE_SUFFIX = `${ESC}[201~`;

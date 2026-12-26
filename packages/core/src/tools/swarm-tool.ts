@@ -10,6 +10,7 @@ import type {
   SwarmResultDisplay,
 } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
+import type { PermissionDecision } from '../permissions/types.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type { Config } from '../config/config.js';
 import {
@@ -77,6 +78,10 @@ function formatStatusLines(
   return lines.join('\n');
 }
 
+function isPrototypeKey(name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(Object.prototype, name);
+}
+
 class SwarmToolInvocation extends BaseToolInvocation<
   SwarmToolParams,
   ToolResult
@@ -86,6 +91,13 @@ class SwarmToolInvocation extends BaseToolInvocation<
     params: SwarmToolParams,
   ) {
     super(params);
+  }
+
+  override async getDefaultPermission(): Promise<PermissionDecision> {
+    if (this.params.action === 'status' || this.params.action === 'models') {
+      return 'allow';
+    }
+    return 'ask';
   }
 
   getDescription(): string {
@@ -129,8 +141,14 @@ class SwarmToolInvocation extends BaseToolInvocation<
     try {
       switch (action) {
         case 'add': {
-          if (!this.params.name?.trim()) {
+          const trimmedName = this.params.name?.trim();
+          if (!trimmedName) {
             return errorResult('`name` is required for swarm action "add".');
+          }
+          if (isPrototypeKey(trimmedName)) {
+            return errorResult(
+              `Invalid swarm member name "${trimmedName}". Reserved prototype key.`,
+            );
           }
           if (!this.params.brief?.trim()) {
             return errorResult('`brief` is required for swarm action "add".');
@@ -139,7 +157,7 @@ class SwarmToolInvocation extends BaseToolInvocation<
             callerName === SWARM_COORDINATOR_NAME,
           );
           const addParams: SwarmAddParams = {
-            name: this.params.name.trim(),
+            name: trimmedName,
             brief: this.params.brief,
             ...(this.params.n !== undefined ? { n: this.params.n } : {}),
             ...(this.params.tasks !== undefined
@@ -250,9 +268,20 @@ class SwarmToolInvocation extends BaseToolInvocation<
           if (!this.params.model?.trim()) {
             return errorResult('`model` is required for swarm action "model".');
           }
+          const targetName = this.params.name?.trim();
+          if (!targetName || targetName === SWARM_COORDINATOR_NAME) {
+            return errorResult(
+              'Switching the coordinator model via `swarm(action: "model")` is not supported; pass a worker name (or "all" / "<base>-*") or use `/model` for the coordinator.',
+            );
+          }
+          if (isPrototypeKey(targetName)) {
+            return errorResult(
+              `Invalid swarm member name "${targetName}". Reserved prototype key.`,
+            );
+          }
           const manager = await this.resolveManager(false);
           const res = await manager.switchModel(callerName, {
-            ...(this.params.name ? { name: this.params.name.trim() } : {}),
+            name: targetName,
             model: this.params.model.trim(),
             ...(this.params.reason ? { reason: this.params.reason } : {}),
           });
@@ -293,12 +322,18 @@ class SwarmToolInvocation extends BaseToolInvocation<
         }
 
         case 'kill': {
-          if (!this.params.name?.trim()) {
+          const targetName = this.params.name?.trim();
+          if (!targetName) {
             return errorResult('`name` is required for swarm action "kill".');
+          }
+          if (isPrototypeKey(targetName)) {
+            return errorResult(
+              `Invalid swarm member name "${targetName}". Reserved prototype key.`,
+            );
           }
           const manager = await this.resolveManager(false);
           const res = await manager.kill(callerName, {
-            name: this.params.name.trim(),
+            name: targetName,
           });
           const wtNote = res.worktreeRemoved
             ? ' (isolated worktree removed)'

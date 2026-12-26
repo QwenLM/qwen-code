@@ -388,6 +388,13 @@ export default {
   'toolDisplayName.TeamCreate': '创建团队',
   'toolDisplayName.TeamDelete': '删除团队',
   'toolDisplayName.TeamPlanApproval': '团队计划审批',
+  'toolDisplayName.Swarm': 'Swarm 编排',
+  'toolDisplayName.SwarmPlan': 'Swarm 计划',
+  'toolDisplayName.PostMessage': '发布留言',
+  'toolDisplayName.ReadBoard': '读取留言板',
+  'toolDisplayName.SwarmWait': '等待 Swarm 唤醒',
+  'Start or control a Swarm multi-agent session':
+    '启动或控制 Swarm 多智能体协作会话',
   'toolDisplayName.SendMessage': '发送消息',
   'toolDisplayName.RequestShutdown': '请求下线',
   'toolDisplayName.StructuredOutput': '结构化输出',

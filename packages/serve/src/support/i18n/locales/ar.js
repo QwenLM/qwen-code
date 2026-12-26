@@ -436,6 +436,13 @@ export default {
   'toolDisplayName.TeamCreate': 'إنشاء فريق',
   'toolDisplayName.TeamDelete': 'حذف فريق',
   'toolDisplayName.TeamPlanApproval': 'موافقة خطة الفريق',
+  'toolDisplayName.Swarm': 'تنسيق Swarm',
+  'toolDisplayName.SwarmPlan': 'خطة Swarm',
+  'toolDisplayName.PostMessage': 'نشر رسالة',
+  'toolDisplayName.ReadBoard': 'قراءة اللوحة',
+  'toolDisplayName.SwarmWait': 'انتظار Swarm',
+  'Start or control a Swarm multi-agent session':
+    'بدء أو التحكم في جلسة Swarm متعددة الوكلاء',
   'toolDisplayName.SendMessage': 'إرسال رسالة',
   'toolDisplayName.RequestShutdown': 'طلب إيقاف',
   'toolDisplayName.StructuredOutput': 'مخرجات مهيكلة',
