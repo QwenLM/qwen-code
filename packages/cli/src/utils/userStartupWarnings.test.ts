@@ -81,7 +81,7 @@ describe('getUserStartupWarnings', () => {
     vi.mocked(canUseRipgrep).mockRejectedValueOnce(probeError);
     const warnings = await getUserStartupWarnings(startupOptions);
     expect(warnings).toEqual([
-      'Ripgrep could not run. Falling back to built-in grep. Install a working rg on PATH for faster searches.',
+      'Ripgrep could not run. Falling back to built-in grep. Install a working rg on PATH for faster searches. Run with --debug for details.',
     ]);
     expect(debugLoggerMock.debug).toHaveBeenCalledTimes(1);
     expect(debugLoggerMock.debug).toHaveBeenCalledWith(

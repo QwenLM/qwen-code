@@ -58,7 +58,7 @@ const ripgrepAvailabilityCheck: WarningCheck = {
       return null;
     } catch (error) {
       debugLogger.debug('Ripgrep availability check failed', error);
-      return 'Ripgrep could not run. Falling back to built-in grep. Install a working rg on PATH for faster searches.';
+      return 'Ripgrep could not run. Falling back to built-in grep. Install a working rg on PATH for faster searches. Run with --debug for details.';
     }
   },
 };
