@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+  markRequestDispatched,
   observeRequestDispatch,
   wrapFetchForRequestDispatch,
 } from './request-dispatch.js';
@@ -53,5 +54,25 @@ describe('wrapFetchForRequestDispatch', () => {
     const res = await wrapped();
     expect(res.status).toBe(200);
     expect(baseFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('chains nested observers and resets isolation when undefined is passed', async () => {
+    const calls: string[] = [];
+    await observeRequestDispatch(
+      () => calls.push('outer'),
+      async () => {
+        await observeRequestDispatch(
+          () => calls.push('inner'),
+          async () => {
+            markRequestDispatched();
+          },
+        );
+        await observeRequestDispatch(undefined, async () => {
+          markRequestDispatched();
+        });
+        markRequestDispatched();
+      },
+    );
+    expect(calls).toEqual(['outer', 'inner', 'outer']);
   });
 });

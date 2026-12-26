@@ -171,6 +171,7 @@ import {
   type SessionAttachmentReference,
   type SessionAttachmentStore,
 } from './session/sessionAttachments.js';
+import { handleLlmRequestDispatchedNotification } from './session/prompt-dispatch-waiter.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
@@ -1138,6 +1139,11 @@ export class BridgeClient implements Client {
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
+    private readonly onLlmRequestDispatched?: (
+      sessionId: string,
+      promptId: string,
+      dispatchedAtMs: number,
+    ) => void,
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -3866,6 +3872,13 @@ export class BridgeClient implements Client {
       void _v;
       void _sid;
       this.publishExtNotification(sessionId, 'terminal_sequence', rest, true);
+      return;
+    }
+    if (method === CHILD_NOTIFICATIONS.llmRequestDispatched) {
+      handleLlmRequestDispatchedNotification(
+        params,
+        this.onLlmRequestDispatched,
+      );
       return;
     }
     if (method === CHILD_NOTIFICATIONS.artifactEvent) {

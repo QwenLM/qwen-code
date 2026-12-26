@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**状态**：提案中（PR-1、PR-2 与 PR-3 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
+**状态**：提案中（PR-1 至 PR-4 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
 **日期**：2026-12-26
 
 ## 问题背景
@@ -79,9 +79,9 @@
 
 - 新增 `POST /workspaces/:workspace/bootstrap-and-prompt`（路由归属：**selected-runtime**）：
   - 严格校验 `:workspace`（`workspaceCwd`）与请求体（`sessionId`、`promptAttemptId`、位于 `workspaceCwd` 内的 `workingDir`、64 位十六进制 `expectedConfigDigest`、`bootstrapWaitMs` `0..300`、`model`、`mode`、`deferMcpDiscovery`、`prompt: { text, attachments }`）。
-  - 在查询工作区注册表之前，先发起仅限回环的 `GET http://127.0.0.1:${BOOTSTRAP_COORDINATOR_PORT:-8090}/internal/bootstrap/await`（通过可配置的回环 bootstrap 协调服务端口环境变量指定，默认 `8090`；带 Bearer Token、`redirect: 'error'`、有界超时与响应上限，并将 Token 环境变量加入 `SCRUBBED_CHILD_ENV_KEYS` 防止子进程读取）。
-  - `READY` 走 `bootstrapHit: true`；`SKIPPED`/`TIMEOUT`/异常时校验工作区配置回执文件（`O_NOFOLLOW`、常规文件、`<= 512 KiB`、`configurationDigest` 字段）且工作区已激活受信任则走 `bootstrapHit: false`，否则返回 `409 { code: "BOOTSTRAP_DIGEST_MISMATCH", actualConfigDigest }`（有效 64 位摘要或 64 位零值哨兵）。
-  - 原子执行冲突检查（`409 ATTEMPT_IN_FLIGHT`、`409 SESSION_ALREADY_EXISTS`），生成严格区别于 `promptAttemptId` 的 `promptId`，在首轮入队前抑制早发事件使入队前 cursor 严格为 `"0"` 且匹配 `eventEpoch`（兼容 `QWEN_SERVE_SSE_COALESCE_MS=0` 连续回放），返回 `clientId` 与整型 epoch ms `t3_container_in_ms`、`t4_llm_request_sent_ms`（由 `wrapFetchForRequestDispatch` 通过 ACP `extNotification` 上报，与早结束/错误/短超时竞速，绝不等待 LLM 首 Token）。
+  - 在查询工作区注册表之前，先发起仅限回环的 `GET http://127.0.0.1:${QWEN_BOOTSTRAP_COORDINATOR_PORT:-8090}/internal/bootstrap/await`（通过 `QWEN_BOOTSTRAP_COORDINATOR_PORT` 环境变量指定，默认 `8090`；带 Bearer Token `QWEN_BOOTSTRAP_COORDINATOR_TOKEN` ?? `QWEN_SERVER_TOKEN`、`redirect: 'error'`、有界超时与 `<= 64 KiB` 响应上限，并将 `QWEN_BOOTSTRAP_COORDINATOR_TOKEN` 加入 `SCRUBBED_CHILD_ENV_KEYS` 防止子进程读取，始终传入 `:workspace` 即 `workspaceCwd` 而非 `workingDir`）。
+  - `READY` 走 `bootstrapHit: true`；`SKIPPED`/`TIMEOUT`/异常时校验工作区配置回执文件（`QWEN_BOOTSTRAP_RECEIPT_REL_PATH`，默认 `.qwen/configuration-receipt.json`，逐段 `O_NOFOLLOW` 防软链逃逸、常规文件、`<= 512 KiB`、`configurationDigest` 字段）且工作区已激活受信任则走 `bootstrapHit: false`，否则返回 `409 { code: "BOOTSTRAP_DIGEST_MISMATCH", actualConfigDigest }`（有效 64 位摘要或 64 位零值哨兵）。
+  - 原子执行冲突检查（`409 ATTEMPT_IN_FLIGHT`、`409 SESSION_ALREADY_EXISTS`），生成严格区别于 `promptAttemptId` 的 `promptId`，在首轮入队前通过 `suppressStartupEvents: true` 抑制启动早发事件使入队前 cursor 严格为 `"0"` 且匹配 `eventEpoch`（兼容 `QWEN_SERVE_SSE_COALESCE_MS=0` 连续回放），返回 `clientId` 与整型 epoch ms `t3_container_in_ms`、`t4_llm_request_sent_ms`（通过链式 `observeRequestDispatch` / `wrapFetchForRequestDispatch` 经 `CHILD_NOTIFICATIONS.llmRequestDispatched` 上报且不写入 SSE 事件总线，与早结束/错误/短超时竞速，绝不等待 LLM 首 Token）。
 - 扩展 `GET /session/:id/turns/:promptId`（路由归属：**live-session-owner** + 有界融合回执表），在 `withOwnerReadSession` 之前先查融合 attempt 回执（执行中绝不返回 `404`；保留工作区信任/排空校验及既有 `promptId` 实时状态查询行为）。
 - 在 `--standby-only` 下置 `features.bootstrapAndPromptV1 = true`。
 

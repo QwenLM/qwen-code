@@ -321,6 +321,7 @@ export const CHILD_NOTIFICATIONS = {
   sessionGenerationEvent: 'qwen/notify/session/generation/event',
   goalChanged: 'qwen/notify/session/goal-changed',
   lastUserPrompt: 'qwen/notify/session/last-user-prompt',
+  llmRequestDispatched: 'qwen/notify/session/llm-request-dispatched',
   mcpBudgetEvent: 'qwen/notify/session/mcp-budget-event',
   mcpChanged: 'qwen/notify/session/mcp-changed',
   modeUpdate: 'qwen/notify/session/mode-update',

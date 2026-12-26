@@ -197,6 +197,7 @@ describe('createSpawnChannelFactory env policy', () => {
       QWEN_SERVER_TOKEN: 'override-secret',
       QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN: 'override-guard-secret',
       QWEN_MANAGED_RUNTIME_BROKER_TOKEN: 'override-broker-secret',
+      QWEN_BOOTSTRAP_COORDINATOR_TOKEN: 'override-coordinator-secret',
     });
 
     const spawnOptions = mockSpawn.mock.calls[0]?.[2] as
@@ -215,6 +216,9 @@ describe('createSpawnChannelFactory env policy', () => {
     );
     expect(spawnOptions?.env).not.toHaveProperty(
       'QWEN_MANAGED_RUNTIME_BROKER_TOKEN',
+    );
+    expect(spawnOptions?.env).not.toHaveProperty(
+      'QWEN_BOOTSTRAP_COORDINATOR_TOKEN',
     );
     expect(spawnOptions?.env?.['QWEN_CODE_NO_RELAUNCH']).toBe('true');
   });

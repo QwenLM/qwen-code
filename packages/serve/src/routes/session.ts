@@ -475,6 +475,7 @@ interface RegisterSessionRoutesDeps {
     sessionId: string;
   }) => void;
   onFirstTurnSettled?: () => void;
+  handleFusedAttemptTurnLookup?: RequestHandler;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
@@ -10749,6 +10750,9 @@ export function registerSessionRoutes(
 
   app.get(
     '/session/:id/turns/:promptId',
+    ...(deps.handleFusedAttemptTurnLookup
+      ? [deps.handleFusedAttemptTurnLookup]
+      : []),
     withOwnerReadSession(
       'GET /session/:id/turns/:promptId',
       async (req, res, sessionId, runtime) => {

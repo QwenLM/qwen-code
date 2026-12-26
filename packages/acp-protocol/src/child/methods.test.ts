@@ -163,6 +163,7 @@ const CHILD_TO_DAEMON_NOTIFICATIONS = [
   'qwen/notify/session/generation/event',
   'qwen/notify/session/goal-changed',
   'qwen/notify/session/last-user-prompt',
+  'qwen/notify/session/llm-request-dispatched',
   'qwen/notify/session/mcp-budget-event',
   'qwen/notify/session/mcp-changed',
   'qwen/notify/session/mod-log',

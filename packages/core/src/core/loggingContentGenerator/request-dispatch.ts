@@ -19,7 +19,20 @@ export function observeRequestDispatch<T>(
   onDispatch: (() => void) | undefined,
   fn: () => T,
 ): T {
-  return requestDispatchContext.run(onDispatch, fn);
+  if (onDispatch === undefined) {
+    return requestDispatchContext.run(undefined, fn);
+  }
+  const parent = requestDispatchContext.getStore();
+  const combined = parent
+    ? () => {
+        try {
+          parent();
+        } finally {
+          onDispatch();
+        }
+      }
+    : onDispatch;
+  return requestDispatchContext.run(combined, fn);
 }
 
 /** Called by providers immediately before sending a built request. */
