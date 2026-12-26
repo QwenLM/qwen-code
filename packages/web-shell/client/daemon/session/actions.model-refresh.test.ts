@@ -33,7 +33,7 @@ describe('model catalog refresh races', () => {
     await h.actions.setModel('new-model', { cancelPending: 'one' });
     expect(setSessionModel).toHaveBeenLastCalledWith(
       'session-a',
-      'new-model',
+      '',
       h.session.clientId,
       expect.objectContaining({ cancelPending: 'one', persistDefault: false }),
     );

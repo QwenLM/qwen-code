@@ -12,6 +12,39 @@ import { useComposerEffort } from './use-composer-effort';
 type ShortcutArgs = Parameters<typeof useModelShortcuts>;
 type ComposerArgs = Parameters<typeof useComposerEffort>[0];
 
+export function runModelPick(args: {
+  modelId: string;
+  source?: 'sheet';
+  currentModel: string;
+  modelControlsDisabled: boolean;
+  rowBlocked: boolean;
+  busy: boolean;
+  hasDisabledItem: boolean;
+  pending: boolean;
+  dismiss: () => void;
+  select: () => void;
+}) {
+  if (
+    args.modelControlsDisabled ||
+    args.busy ||
+    args.hasDisabledItem ||
+    (args.source === 'sheet' && args.modelId === args.currentModel)
+  ) {
+    return;
+  }
+  const active = args.modelId === args.currentModel;
+  if (args.rowBlocked) {
+    if (active && args.source !== 'sheet') args.dismiss();
+    return;
+  }
+  if (active && args.pending) {
+    if (args.source !== 'sheet') args.dismiss();
+    return;
+  }
+  args.select();
+  if (args.source !== 'sheet') args.dismiss();
+}
+
 export function useChatEditorModelControls({
   modelScope,
   onSelectModel,

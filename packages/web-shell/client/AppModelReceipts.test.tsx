@@ -224,6 +224,21 @@ describe('composer selection receipts', () => {
 
     const setSessionModel = vi.fn().mockResolvedValue({});
     Object.assign(mockWorkspace.client, { setSessionModel });
+    mockSessionActions.setModel.mockClear();
+    Object.assign(window, { __TAURI__: { core: { invoke: vi.fn() } } });
+    await act(async () => {
+      await activate!('/tmp/project', 'session-1', 'model-b');
+    });
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'session-1',
+      'model-b',
+      'client-1',
+      { persistDefault: false, atTurnBoundary: true },
+    );
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    delete (window as { __TAURI__?: unknown }).__TAURI__;
+
+    setSessionModel.mockClear();
     mockConnection.status = 'connecting';
     await act(async () => {
       await activate!('/tmp/project', 'session-1', 'model-b');
@@ -234,18 +249,6 @@ describe('composer selection receipts', () => {
       'client-1',
       { persistDefault: false, atTurnBoundary: true },
     );
-    Object.assign(window, { __TAURI__: { core: { invoke: vi.fn() } } });
-    setSessionModel.mockClear();
-    await act(async () => {
-      await activate!('/tmp/project', 'session-1', 'model-b');
-    });
-    expect(setSessionModel).toHaveBeenCalledWith(
-      'session-1',
-      'model-b',
-      'client-1',
-      { persistDefault: false, atTurnBoundary: true },
-    );
-    delete (window as { __TAURI__?: unknown }).__TAURI__;
     mockConnection.status = 'connected';
   });
 

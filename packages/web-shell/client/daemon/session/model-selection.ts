@@ -8,7 +8,7 @@ export function selectSessionModel(
 ) {
   return session.client.setSessionModel(
     session.sessionId,
-    modelId,
+    selection.cancelPending !== undefined ? '' : modelId,
     session.clientId,
     {
       persistDefault: false,

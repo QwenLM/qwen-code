@@ -4,7 +4,10 @@ import {
   type SetSessionModelRequest,
   type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
-import { SessionNotFoundError } from '../bridgeErrors.js';
+import {
+  PromptDeadlineExceededError,
+  SessionNotFoundError,
+} from '../bridgeErrors.js';
 import type { EventBus } from '../eventBus.js';
 import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import { hasModelSwitchGuard } from './model-switch-guard.js';
@@ -165,9 +168,9 @@ export class ModelTurnBoundary {
 
   takePending(owner: ModelTurnBoundaryOwner) {
     const pending = this.pending;
+    this.takenPending = pending;
     if (!pending) return undefined;
     this.pending = undefined;
-    this.takenPending = pending;
     this.publish(owner);
     return pending;
   }
@@ -217,10 +220,17 @@ export class ModelTurnBoundary {
     isClosing: () => boolean,
     assertLive: (sessionId: string, entry: T) => void,
     owner: T,
+    abortSignal?: AbortSignal,
   ) {
+    const waited = this.applying.size > 0;
     await this.waitForApplying();
     assertLive(sessionId, owner);
     if (isClosing()) throw new SessionNotFoundError(sessionId);
+    if (waited && abortSignal?.aborted) {
+      const reason = abortSignal.reason;
+      if (reason instanceof PromptDeadlineExceededError) throw reason;
+      throw new DOMException('Prompt aborted', 'AbortError');
+    }
   }
 
   withSnapshot<T extends { state: Record<string, unknown> }>(status: T) {

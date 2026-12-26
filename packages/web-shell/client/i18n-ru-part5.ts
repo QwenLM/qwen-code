@@ -267,6 +267,8 @@ export const RU_PART5: Record<
   'model.switch': 'Сменить модель',
   'model.afterTurn': 'Сменить после этого хода',
   'model.pending': (v) => `Следующий ход: ${v?.model}`,
+  'model.pendingAnnounce': (v) =>
+    `Смена модели запланирована на следующий ход: ${v?.model}`,
   'model.cancelPending': 'Отменить смену',
   'model.unknown': 'неизвестно',
   'resume.current': 'текущая',

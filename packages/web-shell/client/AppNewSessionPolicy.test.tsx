@@ -593,7 +593,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
     );
   });
 
-  it('records the last-used model when a switch is queued for the next turn', async () => {
+  it('does not persist a queued switch into the last-used record', async () => {
     configureWelcomeWithPolicy({
       modelMode: 'last-used',
       modelScope: 'user',
@@ -629,9 +629,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
       daemonBaseUrl: '',
       workspaceCwd: '/tmp/project',
     });
-    expect(readLastUsedSessionSelection(storageKey)?.modelId).toBe(
-      'beta(openai)',
-    );
+    expect(readLastUsedSessionSelection(storageKey)).toBeUndefined();
   });
 
   it('captures active session model and effort on createNewSession for inherit policy and submits startupConfig', async () => {

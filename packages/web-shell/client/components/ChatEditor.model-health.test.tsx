@@ -588,6 +588,28 @@ describe('ChatEditor model route health UI', () => {
     expect(onSelectModel).toHaveBeenCalledWith('ds-degraded');
   });
 
+  it('dismisses the picker when the active row is clicked while rows are blocked', () => {
+    const onSelectModel = vi.fn();
+    const host = renderEditor({
+      language: 'en',
+      currentModel: 'ds-slow-403',
+      modelScope: { busy: true },
+      onSelectModel,
+    });
+    act(() => {
+      host
+        .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')
+        ?.click();
+    });
+    const activeRow = document.querySelector<HTMLButtonElement>(
+      '[data-model-id="ds-slow-403"]',
+    )!;
+    expect(activeRow.getAttribute('aria-disabled')).toBeNull();
+    act(() => activeRow.click());
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-model-id="ds-slow-403"]')).toBeNull();
+  });
+
   it('renders the pending switch row inside the picker and cancels via the session callback', async () => {
     const onSelectModel = vi.fn();
     const host = renderEditor({
@@ -615,6 +637,11 @@ describe('ChatEditor model route health UI', () => {
     expect(
       host.querySelector('[data-web-shell-model-pending-trigger]'),
     ).not.toBeNull();
+    expect(
+      Array.from(host.querySelectorAll('[role="status"]')).some((status) =>
+        status.textContent?.includes('Model switch queued for the next turn:'),
+      ),
+    ).toBe(true);
     await act(async () => {
       host
         .querySelector<HTMLButtonElement>(

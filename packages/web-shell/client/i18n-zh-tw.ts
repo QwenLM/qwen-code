@@ -4391,6 +4391,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.switch': '切換模型',
   'model.afterTurn': '本輪結束後切換',
   'model.pending': (v) => `下輪生效：${v?.model}`,
+  'model.pendingAnnounce': (v) => `已排隊切換模型，下輪生效：${v?.model}`,
   'model.cancelPending': '撤銷切換',
   'model.unknown': '未知',
   'resume.current': '當前',

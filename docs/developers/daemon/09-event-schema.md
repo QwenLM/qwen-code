@@ -93,11 +93,11 @@ This status marker does not set `awaitingResync`.
 
 ### Models
 
-| Type                    | Direction | Payload                                                                                                                                         |
-| ----------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model_switched`        | S->C      | `sessionId, modelId`                                                                                                                            |
-| `model_switch_failed`   | S->C      | `sessionId, requestedModelId, error: string`                                                                                                    |
-| `model_pending_changed` | S->C      | `sessionId, revision, epoch, id?, modelId?` — absent `id`/`modelId` means no turn-boundary intent is pending; `revision` increases per session. |
+| Type                    | Direction | Payload                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `model_switched`        | S->C      | `sessionId, modelId`                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `model_switch_failed`   | S->C      | `sessionId, requestedModelId, error: string`                                                                                                                                                                                                                                                                                                                                                                                         |
+| `model_pending_changed` | S->C      | `sessionId, revision, epoch, id?, modelId?` — `revision` starts at 0 and increases within one `epoch`; `epoch` changes when the daemon recreates the session's live entry (restart/`load`/`resume`/reattach), so compare `(epoch, revision)` and never compare revisions across epochs. A guarded switch withdraws the pending intent while it is held, so an absent `id`/`modelId` does not by itself mean the switch was accepted. |
 
 ### MCP guardrails (PR 14b + F2)
 

@@ -215,6 +215,11 @@ describe('model selection scope and turn boundary', () => {
         desktopBtn.querySelector('[data-web-shell-model-pending-indicator]')
           ?.textContent,
       ).toBe('Beta');
+      const arrow = Array.from(desktopBtn.querySelectorAll('span')).find(
+        (span) => span.textContent === '→',
+      );
+      expect(arrow?.className).toContain('ms-1');
+      expect(arrow?.className).toContain('rtl:rotate-180');
 
       act(() => {
         root.render(
@@ -257,7 +262,7 @@ describe('model selection scope and turn boundary', () => {
     expect(isQueuedModelSwitch(undefined)).toBe(false);
   });
 
-  it('normalizes pending model events without adding transcript debug output', () => {
+  it('normalizes pending model events into a typed event without transcript debug output', () => {
     expect(
       normalizeDaemonEvent({
         v: 1,
@@ -270,7 +275,16 @@ describe('model selection scope and turn boundary', () => {
           modelId: 'next-model',
         },
       } as Parameters<typeof normalizeDaemonEvent>[0]),
-    ).toEqual([]);
+    ).toMatchObject([
+      {
+        type: 'model.pending',
+        sessionId: 'session',
+        epoch: 'epoch',
+        revision: 1,
+        id: 'intent',
+        modelId: 'next-model',
+      },
+    ]);
   });
 
   it('rejects stale pending snapshots and binds boundary state to the active session', () => {

@@ -4133,7 +4133,8 @@
           "configOptions": {
             "type": ["array", "null"],
             "items": {}
-          }
+          },
+          "modelBoundary": { "$ref": "#/components/schemas/ModelBoundary" }
         },
         "additionalProperties": true
       },
@@ -4609,6 +4610,17 @@
         },
         "additionalProperties": false
       },
+      "ModelBoundary": {
+        "type": "object",
+        "required": ["epoch", "revision"],
+        "properties": {
+          "epoch": { "type": "string" },
+          "revision": { "type": "number" },
+          "id": { "type": "string" },
+          "modelId": { "type": "string" }
+        },
+        "additionalProperties": true
+      },
       "SessionModelRequest": {
         "type": "object",
         "required": ["modelId"],
@@ -4623,6 +4635,41 @@
             "description": "Optional request metadata: `qwen.session.modelPersistDefault`, `modelAtTurnBoundary`, `cancelPendingModel`, and the model switch guard."
           }
         },
+        "allOf": [
+          {
+            "if": {
+              "required": ["modelId"],
+              "properties": { "modelId": { "const": "" } }
+            },
+            "then": {
+              "required": ["_meta"],
+              "properties": {
+                "_meta": {
+                  "type": "object",
+                  "required": ["cancelPendingModel"],
+                  "properties": {
+                    "cancelPendingModel": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": ["_meta"],
+              "properties": {
+                "_meta": {
+                  "type": "object",
+                  "required": ["cancelPendingModel"]
+                }
+              }
+            },
+            "then": {
+              "required": ["modelId"],
+              "properties": { "modelId": { "maxLength": 0 } }
+            }
+          }
+        ],
         "additionalProperties": false
       },
       "SessionModelResult": {
@@ -4630,7 +4677,10 @@
         "properties": {
           "_meta": {
             "type": ["object", "null"],
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": {
+              "modelBoundary": { "$ref": "#/components/schemas/ModelBoundary" }
+            }
           }
         },
         "additionalProperties": true

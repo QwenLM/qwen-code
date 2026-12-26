@@ -7,8 +7,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   MODEL_SWITCH_GUARD_META_KEY,
-  PROMPT_CANCEL_METHOD,
-  PROMPT_CANCEL_REASON_META_KEY,
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
@@ -16,7 +14,10 @@ import {
   ModelTurnBoundary,
   type ModelTurnBoundaryOwner,
 } from './session/model-turn-boundary.js';
-import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import {
+  SERVE_CONTROL_EXT_METHODS,
+  SERVE_STATUS_EXT_METHODS,
+} from './status.js';
 
 interface RecordedSetModelCall {
   sessionId: string;
@@ -65,7 +66,7 @@ function boundaryMeta(extra: Record<string, unknown> = {}) {
 }
 
 describe('bridge session/set_model turn-boundary races', () => {
-  it('preserves pre-dispatch cancellation intent while waiting for a model switch', async () => {
+  it('blocks a queued prompt cancelled while waiting for a model switch', async () => {
     let finishFirst!: () => void;
     const firstTurn = new Promise<void>((resolve) => {
       finishFirst = resolve;
@@ -144,19 +145,9 @@ describe('bridge session/set_model turn-boundary races', () => {
       ).toEqual({ removed: true });
       releaseApply();
       await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-      // A cancellation that lands before forward still reaches the child:
-      // the prompt is forwarded and the cancel handshake carries the intent.
-      void second.catch(() => {});
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(2));
-      await vi.waitFor(() =>
-        expect(handle.agent.extMethodCalls).toContainEqual({
-          method: PROMPT_CANCEL_METHOD,
-          params: {
-            sessionId: session.sessionId,
-            _meta: { [PROMPT_CANCEL_REASON_META_KEY]: 'user' },
-          },
-        }),
-      );
+      await expect(second).rejects.toMatchObject({ name: 'AbortError' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(handle.agent.promptCalls).toHaveLength(1);
     } finally {
       releaseApply();
       finishFirst();
@@ -304,7 +295,7 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it('keeps deadline settlement while a queued prompt waits for a model switch', async () => {
+  it('blocks a queued prompt whose deadline expired while waiting for a model switch', async () => {
     let finishFirst!: () => void;
     const firstTurn = new Promise<void>((resolve) => {
       finishFirst = resolve;
@@ -364,7 +355,8 @@ describe('bridge session/set_model turn-boundary races', () => {
       await expect(second).rejects.toMatchObject({
         name: 'PromptDeadlineExceededError',
       });
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(2));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(handle.agent.promptCalls).toHaveLength(1);
     } finally {
       releaseApply();
       finishFirst();
@@ -455,6 +447,155 @@ describe('bridge session/set_model turn-boundary races', () => {
       releaseClose();
       releaseApply();
       finishFirst();
+      await bridge.shutdown();
+    }
+  });
+
+  it('clears a held intent when a guarded switch fails with a non-refusal error', async () => {
+    let finishTurn!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finishTurn = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let failContext = false;
+    const order: string[] = [];
+    let modelCalls = 0;
+    const handle = makeChannel({
+      promptImpl: async () => {
+        order.push('prompt');
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_STATUS_EXT_METHODS.sessionContext && failContext) {
+          throw new Error('context down');
+        }
+        return guardedStatusPayload(params);
+      },
+    });
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        order.push(req.modelId);
+        modelCalls++;
+        if (modelCalls === 1) await firstGate;
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const status = await bridge.getSessionContextStatus(session.sessionId);
+      const guard = (status as { modelSwitchGuard?: { token?: string } })
+        .modelSwitchGuard;
+      const occupying = bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'first',
+      });
+      await vi.waitFor(() => expect(order).toEqual(['first']));
+      const prompt = bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'test' }],
+      });
+      await vi.waitFor(() => expect(order).toEqual(['first', 'prompt']));
+      await bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'model-b',
+        _meta: boundaryMeta(),
+      });
+      const guarded = bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'model-a',
+        _meta: {
+          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+          [MODEL_SWITCH_GUARD_META_KEY]: guard?.token,
+        },
+      });
+      void guarded.catch(() => {});
+      finishTurn();
+      await prompt;
+      failContext = true;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      releaseFirst();
+      await occupying;
+      await expect(guarded).rejects.toThrow();
+      failContext = false;
+      await vi.waitFor(() => expect(order).toEqual(['first', 'prompt']));
+      const after = await bridge.getSessionContextStatus(session.sessionId);
+      expect(after.state['modelBoundary']).not.toHaveProperty('id');
+    } finally {
+      releaseFirst();
+      finishTurn();
+      await bridge.shutdown();
+    }
+  });
+
+  it('restores a pending intent when a config-driven model change fails', async () => {
+    let finishTurn!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      finishTurn = resolve;
+    });
+    const order: string[] = [];
+    const handle = makeChannel({
+      promptImpl: async () => {
+        await turn;
+        return { stopReason: 'end_turn' };
+      },
+      extMethodImpl: async (_method, params) => statusPayload(params),
+    });
+    vi.spyOn(handle.agent, 'setSessionConfigOption').mockRejectedValueOnce(
+      new Error('config denied'),
+    );
+    Object.assign(handle.agent, {
+      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+        order.push(req.modelId);
+        return {};
+      },
+    });
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const prompt = bridge.sendPrompt(session.sessionId, {
+        sessionId: session.sessionId,
+        prompt: [{ type: 'text', text: 'test' }],
+      });
+      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
+      await bridge.setSessionModel(session.sessionId, {
+        sessionId: session.sessionId,
+        modelId: 'beta',
+        _meta: boundaryMeta(),
+      });
+      const before = await bridge.getSessionContextStatus(session.sessionId);
+      const pendingBefore = before.state['modelBoundary'] as {
+        id?: string;
+        modelId?: string;
+      };
+      expect(pendingBefore.modelId).toBe('beta');
+      await expect(
+        bridge.setSessionConfigOption(
+          session.sessionId,
+          {
+            sessionId: session.sessionId,
+            configId: 'model',
+            value: 'model-a',
+          } as never,
+          { clientId: session.clientId },
+        ),
+      ).rejects.toThrow();
+      const after = await bridge.getSessionContextStatus(session.sessionId);
+      const pendingAfter = after.state['modelBoundary'] as {
+        id?: string;
+        modelId?: string;
+      };
+      expect(pendingAfter.id).toBe(pendingBefore.id);
+      expect(pendingAfter.modelId).toBe('beta');
+      finishTurn();
+      await prompt;
+      await vi.waitFor(() => expect(order).toEqual(['beta']));
+    } finally {
+      finishTurn();
       await bridge.shutdown();
     }
   });
@@ -940,6 +1081,57 @@ describe('bridge session/set_model turn-boundary races', () => {
       boundary.restorePending(owner, taken);
       expect(boundary.snapshot().id).toBeUndefined();
       expect(boundary.snapshot().revision).toBe(2);
+    });
+
+    it('lets a newer switch supersede an intent held by a guarded switch', () => {
+      const dispatch = vi.fn(async () => ({}));
+      const boundary = new ModelTurnBoundary();
+      const owner = {
+        sessionId: 'session-1',
+        events: { publish: vi.fn() },
+        promptActive: true,
+      } as unknown as ModelTurnBoundaryOwner;
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        dispatch,
+      );
+      const held = boundary.prepareSwitch(owner, true);
+      expect(held?.modelId).toBe('beta');
+      expect(boundary.prepareSwitch(owner, false)).toBeUndefined();
+      boundary.settleSwitch(owner, held, true);
+      expect(boundary.snapshot().id).toBeUndefined();
+      owner.promptActive = false;
+      boundary.drain(owner);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it('commits a failed explicit switch so its held intent cannot be restored', () => {
+      const boundary = new ModelTurnBoundary();
+      const owner = {
+        sessionId: 'session-1',
+        events: { publish: vi.fn() },
+        promptActive: true,
+      } as unknown as ModelTurnBoundaryOwner;
+      void boundary.select(
+        owner,
+        {
+          sessionId: 'session-1',
+          modelId: 'beta',
+          _meta: { modelAtTurnBoundary: true },
+        },
+        async () => ({}),
+      );
+      const held = boundary.prepareSwitch(owner, true);
+      expect(held?.modelId).toBe('beta');
+      boundary.settleSwitch(owner, held, false);
+      expect(boundary.snapshot().id).toBeUndefined();
+      boundary.restorePending(owner, held);
+      expect(boundary.snapshot().id).toBeUndefined();
     });
   });
 });

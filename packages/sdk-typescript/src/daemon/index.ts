@@ -373,6 +373,7 @@ export type {
   DaemonUiMcpServerRestartRefusedEvent,
   DaemonUiMcpServerChangedEvent,
   DaemonUiModelChangedEvent,
+  DaemonUiModelPendingEvent,
   DaemonUiPermissionOption,
   DaemonUiPermissionRequestEvent,
   DaemonUiPermissionResolvedEvent,

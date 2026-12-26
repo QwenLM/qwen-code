@@ -228,7 +228,10 @@ import {
 } from './ui/popover';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Button } from './ui/button';
-import { useChatEditorModelControls } from './chat-editor-model-controls';
+import {
+  runModelPick,
+  useChatEditorModelControls,
+} from './chat-editor-model-controls';
 import type { ModelSelection, ModelScopeState } from './ModelScope';
 import { Switch } from './ui/switch';
 import {
@@ -3200,33 +3203,26 @@ export const ChatEditor = memo(
     }, [onTogglePlan, core, planControlsDisabled]);
 
     const handleModelSelect = (modelId: string, source?: 'sheet') => {
-      if (
-        modelControlsDisabled ||
-        rowBlocked ||
-        choices.busy ||
-        modelItems.some((item) => item.id === modelId && item.disabled) ||
-        (source === 'sheet' && modelId === currentModel)
-      ) {
-        return;
-      }
-      if (modelId === currentModel && modelScope?.pending) {
-        // Clicking the active row must not queue a self-switch that would
-        // replace the pending target.
-        if (source !== 'sheet') {
-          setModelDropdownOpen(false);
-          core.closeSlashMenu();
-          core.closeAtMenu();
-          core.focus();
-        }
-        return;
-      }
-      void choices.selectModel(modelId);
-      if (source !== 'sheet') {
+      const dismiss = () => {
         setModelDropdownOpen(false);
         core.closeSlashMenu();
         core.closeAtMenu();
         core.focus();
-      }
+      };
+      runModelPick({
+        modelId,
+        source,
+        currentModel,
+        modelControlsDisabled,
+        rowBlocked,
+        busy: choices.busy,
+        hasDisabledItem: modelItems.some(
+          (item) => item.id === modelId && item.disabled,
+        ),
+        pending: Boolean(modelScope?.pending),
+        dismiss,
+        select: () => void choices.selectModel(modelId),
+      });
     };
     const recent = choices.recent
       .flatMap(({ id, effort }) => {
@@ -4528,6 +4524,11 @@ export const ChatEditor = memo(
                 />
               }
             />
+            <span className="sr-only" role="status" aria-live="polite">
+              {scope.pendingLabel
+                ? t('model.pendingAnnounce', { model: scope.pendingLabel })
+                : undefined}
+            </span>
           </div>
         )}
       </>

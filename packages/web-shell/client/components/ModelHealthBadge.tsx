@@ -299,13 +299,13 @@ export const ModelTriggerButton = forwardRef<
             <>
               <span className="truncate">{displayText}</span>
               <span
-                className="ml-1 shrink-0 text-muted-foreground"
+                className="ms-1 shrink-0 text-muted-foreground rtl:rotate-180"
                 aria-hidden="true"
               >
                 →
               </span>
               <span
-                className="ml-1 truncate text-muted-foreground"
+                className="ms-1 truncate text-muted-foreground"
                 data-web-shell-model-pending-indicator
               >
                 {pendingLabel}

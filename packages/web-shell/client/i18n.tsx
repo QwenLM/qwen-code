@@ -4562,6 +4562,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.switch': 'Switch Model',
   'model.afterTurn': 'Switch after this turn',
   'model.pending': (v) => `Next turn: ${v?.model}`,
+  'model.pendingAnnounce': (v) =>
+    `Model switch queued for the next turn: ${v?.model}`,
   'model.cancelPending': 'Cancel switch',
   'model.unknown': 'unknown',
   'resume.current': 'current',

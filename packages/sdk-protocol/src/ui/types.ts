@@ -42,6 +42,7 @@ export type DaemonUiEventType =
   | 'permission.request'
   | 'permission.resolved'
   | 'model.changed'
+  | 'model.pending'
   | 'status'
   | 'error'
   | 'debug'
@@ -399,6 +400,15 @@ export interface DaemonUiPermissionResolvedEvent extends DaemonUiEventBase {
 export interface DaemonUiModelChangedEvent extends DaemonUiEventBase {
   type: 'model.changed';
   modelId: string;
+}
+
+export interface DaemonUiModelPendingEvent extends DaemonUiEventBase {
+  type: 'model.pending';
+  sessionId?: string;
+  epoch?: string;
+  revision: number;
+  id?: string;
+  modelId?: string;
 }
 
 /**
@@ -864,6 +874,7 @@ export type DaemonUiEvent =
   | DaemonUiPermissionRequestEvent
   | DaemonUiPermissionResolvedEvent
   | DaemonUiModelChangedEvent
+  | DaemonUiModelPendingEvent
   | DaemonUiStatusEvent
   | DaemonUiErrorEvent
   // Session-meta events

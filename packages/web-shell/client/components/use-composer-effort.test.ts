@@ -125,7 +125,7 @@ describe('composer model and effort choices', () => {
     expect(result.current.busy).toBe(false);
   });
 
-  it('clears pending effort busy state when the model never changes', async () => {
+  it('releases busy on timeout and still applies a late confirmed effort', async () => {
     vi.useFakeTimers();
     const { result, rerender, write, initialProps } = setup();
     act(() => {
@@ -142,13 +142,16 @@ describe('composer model and effort choices', () => {
     expect(initialProps.onEffort).not.toHaveBeenCalled();
     expect(initialProps.close).not.toHaveBeenCalled();
     expect(localStorage.length).toBe(0);
-    rerender({
-      ...initialProps,
-      currentModel: 'b',
-      reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+    await act(async () => {
+      rerender({
+        ...initialProps,
+        currentModel: 'b',
+        reasoning: { enabled: true, effort: 'low', efforts: ['low', 'high'] },
+      });
+      await Promise.resolve();
     });
-    expect(initialProps.onEffort).not.toHaveBeenCalled();
-    expect(initialProps.close).not.toHaveBeenCalled();
+    expect(initialProps.onEffort).toHaveBeenCalledExactlyOnceWith('high');
+    expect(initialProps.close).toHaveBeenCalledOnce();
   });
 
   it('drops empty ids and duplicate stored combinations', () => {

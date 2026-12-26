@@ -4526,6 +4526,8 @@ ${v.url}`
   'model.switch': 'モデルを切り替え',
   'model.afterTurn': 'このターンの終了後に切り替え',
   'model.pending': (v) => `次のターン: ${v?.model}`,
+  'model.pendingAnnounce': (v) =>
+    `モデル切り替えを次のターンに予約しました: ${v?.model}`,
   'model.cancelPending': '切り替えをキャンセル',
   'model.unknown': '不明',
   'resume.current': '現在',

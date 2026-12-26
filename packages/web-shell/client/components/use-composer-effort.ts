@@ -165,6 +165,7 @@ export function useComposerEffort({
         !reasoningPreviewSupports(reasoning, value)
       )
         return;
+      setPending(undefined);
       const source =
         typeof sourceOrOptions === 'string'
           ? sourceOrOptions
@@ -198,6 +199,7 @@ export function useComposerEffort({
   async function selectModel(id: string, effort?: ReasoningSelection) {
     if (id === currentModel && effort) return selectEffort(effort);
     if (request.current || disabled || !onModel) return;
+    setPending(undefined);
     const token = Symbol();
     request.current = token;
     setBusy(true);
@@ -224,8 +226,16 @@ export function useComposerEffort({
 
   // Read the committed target's controls and callback, never the previous render's.
   useLayoutEffect(() => {
-    if (!pending || pending.token !== request.current) return;
+    if (!pending) return;
+    if (request.current !== null && pending.token !== request.current) return;
     if (currentModel !== pending.id) {
+      if (request.current === null) {
+        // Confirmation timed out; keep the held effort until the target
+        // arrives, then apply it instead of silently dropping the pick.
+        if (!disabled && currentModel === pending.sourceModel) return;
+        setPending(undefined);
+        return;
+      }
       // The displayed model can trail the confirmed connection state by one
       // layout pass. Hold the pending effort until the prop catches up, but
       // release it once the target moves elsewhere or the control is disabled.
@@ -235,9 +245,11 @@ export function useComposerEffort({
       setBusy(false);
       return;
     }
-    request.current = null;
+    if (request.current === pending.token) {
+      request.current = null;
+      setBusy(false);
+    }
     setPending(undefined);
-    setBusy(false);
     if (disabled) return;
     if (!pending.effort) {
       if (reasoning) {
@@ -262,7 +274,6 @@ export function useComposerEffort({
     const timer = setTimeout(() => {
       if (request.current !== pending.token) return;
       request.current = null;
-      setPending(undefined);
       setBusy(false);
     }, PENDING_CONFIRM_TIMEOUT_MS);
     return () => clearTimeout(timer);

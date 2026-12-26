@@ -2411,10 +2411,11 @@ export function ChatPane({
       try {
         const result = await actions.setModel(modelId, selection ?? {});
         if (!owner.isCurrent()) return false;
-        if (!selection?.cancelPending) {
+        const queued = isQueuedModelSwitch(result);
+        if (!selection?.cancelPending && !queued) {
           recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
         }
-        return isQueuedModelSwitch(result) ? 'queued' : true;
+        return queued ? 'queued' : true;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, 'Failed to switch model');
         return false;
@@ -2714,9 +2715,15 @@ export function ChatPane({
     workspace.workspaceCwd,
   ]);
 
+  const modelControlsDisabled =
+    readOnly ||
+    connection.loadingTranscript ||
+    connection.catchingUp ||
+    connection.status !== 'connected';
   const modelScopeControlProps = useModelScopeProps(
     connection,
     streamingState !== 'idle' || sessionHasActivePrompt,
+    modelControlsDisabled,
   );
 
   return (

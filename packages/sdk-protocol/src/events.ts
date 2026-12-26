@@ -1426,6 +1426,7 @@ export interface DaemonSessionViewState {
   pendingPermissions: Record<string, DaemonPermissionRequestData>;
   lastSessionUpdate?: DaemonSessionUpdateData;
   lastModelSwitchFailure?: DaemonModelSwitchFailedData;
+  lastModelBoundary?: DaemonModelPendingChangedData;
   terminalEvent?:
     | DaemonSessionDiedEvent
     | DaemonSessionClosedEvent
@@ -1673,6 +1674,7 @@ export function createDaemonSessionViewState(
     recordingDegraded: seed.recordingDegraded ?? false,
     lastSessionUpdate: seed.lastSessionUpdate,
     lastModelSwitchFailure: seed.lastModelSwitchFailure,
+    lastModelBoundary: seed.lastModelBoundary,
     terminalEvent: seed.terminalEvent,
     streamError: seed.streamError,
     unrecognizedKnownEventCount: seed.unrecognizedKnownEventCount ?? 0,
@@ -2215,6 +2217,7 @@ export function reduceDaemonSessionEvent(
       return {
         ...base,
         sessionId: event.data.sessionId,
+        lastModelBoundary: event.data,
       };
     case 'session_died':
       return {

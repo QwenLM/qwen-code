@@ -7829,6 +7829,11 @@ export class DaemonClient {
       modelSwitchGuard?: string;
     },
   ): Promise<SetModelResult> {
+    if (options?.cancelPending !== undefined && modelId !== '') {
+      throw new Error(
+        '`cancelPending` cannot be combined with a non-empty modelId; send one or the other',
+      );
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/model`,
       {

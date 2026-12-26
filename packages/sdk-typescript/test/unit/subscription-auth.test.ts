@@ -132,11 +132,18 @@ describe('Subscription transport', () => {
       persistDefault: false,
       atTurnBoundary: true,
     });
-    await client.setSessionModel('s', 'a', 'c', {
+    await client.setSessionModel('s', '', 'c', {
       persistDefault: false,
       atTurnBoundary: true,
       cancelPending: 'intent',
     });
+    await expect(
+      client.setSessionModel('s', 'a', 'c', {
+        persistDefault: false,
+        atTurnBoundary: true,
+        cancelPending: 'intent',
+      }),
+    ).rejects.toThrow('`cancelPending` cannot be combined');
     expect(
       fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
     ).toEqual([
