@@ -573,8 +573,14 @@ describe('tokenize', () => {
     ['用GitHub创建issue', ['用github创建issue', 'github', '创建', 'issue']],
     ['+天气预报', ['+天气预报', '天气', '气预', '预报']],
     ['查询+github', ['查询+github', '查询', 'github']],
+    ['查询++github', ['查询++github', '查询', 'github']],
+    ['票', ['票']],
   ])('adds character pairs for text without spaces: %s', (query, terms) => {
     expect(tokenize(query)).toEqual(terms);
+  });
+
+  it('adds at most 64 character pairs', () => {
+    expect(tokenize('天气'.repeat(400))).toHaveLength(1 + 64);
   });
 });
 
@@ -1972,6 +1978,7 @@ describe('ToolSearchTool', () => {
     ['a Chinese sentence', '帮我查询明天的天气'],
     ['Chinese and English in one term', '用weather查询'],
     ['a part of its Chinese searchHint', '看看气象'],
+    ['a single Chinese character', '报'],
     ['a required term next to Chinese text', '+weather 查询火车票'],
   ])('keyword search ranks a tool first by %s', async (_title, query) => {
     defer('query_trains', '查询火车票');

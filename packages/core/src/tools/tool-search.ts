@@ -115,6 +115,8 @@ const TOOL_SEARCH_STOP_WORDS = new Set([
 // The group makes split() keep the runs.
 const CJK_RUN =
   /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+)/u;
+// A limit, because each part is looked up in every tool. Memory recall has the same.
+const MAX_CJK_PARTS = 64;
 
 const ACTION_TERM_ALIASES = new Map<string, string[]>([
   ['cancel', ['cancel', 'delete', 'remove', 'stop', 'clear']],
@@ -625,12 +627,12 @@ export class ToolSearchTool extends BaseDeclarativeTool<
 // ---------- pure helpers (exported for tests) ----------
 
 export function tokenize(query: string): string[] {
-  return query
+  const terms = query
     .toLowerCase()
     .split(/\s+/g)
     .map(normalizeSearchTerm)
-    .filter((t): t is string => t !== null)
-    .flatMap((term) => [term, ...splitCjk(term)]);
+    .filter((t): t is string => t !== null);
+  return [...terms, ...terms.flatMap(splitCjk).slice(0, MAX_CJK_PARTS)];
 }
 
 /**
@@ -640,11 +642,12 @@ export function tokenize(query: string): string[] {
  */
 function splitCjk(term: string): string[] {
   const text = term.replace(/^\+/, '');
+  if (!CJK_RUN.test(text)) return [];
   return text
     .split(CJK_RUN)
     .flatMap((part) => {
       if (!CJK_RUN.test(part)) {
-        return normalizeSearchTerm(part.replace(/^\+/, '')) ?? [];
+        return normalizeSearchTerm(part.replace(/^\++/, '')) ?? [];
       }
       const chars = Array.from(part);
       return chars.slice(1).map((char, i) => chars[i] + char);
@@ -661,7 +664,8 @@ function normalizeSearchTerm(raw: string): string | null {
     /^[^\p{L}\p{N}_.+#-]+|[^\p{L}\p{N}_.+#-]+$/gu,
     '',
   );
-  if (normalized.length < 2 || TOOL_SEARCH_STOP_WORDS.has(normalized)) {
+  const isShort = normalized.length < 2 && !CJK_RUN.test(normalized);
+  if (isShort || TOOL_SEARCH_STOP_WORDS.has(normalized)) {
     return null;
   }
   return required ? `+${normalized}` : normalized;
