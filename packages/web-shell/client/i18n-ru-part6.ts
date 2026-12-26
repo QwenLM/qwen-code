@@ -481,6 +481,9 @@ export const RU_PART6: Record<
   'channels.action.start': 'Запустить',
   'channels.action.stop': 'Остановить',
   'channels.action.restart': 'Перезапустить',
+  'channels.action.restartNamed': (v) => `Перезапустить ${v?.name ?? 'канал'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Подключать при запуске Qwen Code: ${v?.name ?? 'канал'}`,
   'channels.action.retry': 'Повторить',
   'channels.action.edit': 'Изменить',
   'channels.action.editNamed': (v) => `Изменить ${v?.name ?? 'канал'}`,

@@ -5418,6 +5418,9 @@ export const ZH: Messages = {
   'channels.action.start': '启动',
   'channels.action.stop': '停止',
   'channels.action.restart': '重启',
+  'channels.action.restartNamed': (v) => `重启${v?.name ?? '频道'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code 启动时自动连接：${v?.name ?? '频道'}`,
   'channels.action.retry': '重试',
   'channels.action.edit': '编辑',
   'channels.action.editNamed': (v) => `编辑${v?.name ?? '频道'}`,

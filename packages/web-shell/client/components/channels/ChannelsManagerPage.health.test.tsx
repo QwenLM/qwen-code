@@ -70,10 +70,10 @@ afterEach(() => {
   host.remove();
 });
 
-function render(cwd = '/a') {
+function render(cwd = '/a', language: 'en' | 'zh-CN' = 'en') {
   act(() =>
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <ChannelsManagerPage workspaceCwd={cwd} />
       </I18nProvider>,
     ),
@@ -105,6 +105,10 @@ it('filters all five runtime states independently without changing counts or ret
     expect(filters()[i + 1].getAttribute('aria-pressed')).toBe('true');
     expect(filters()[0].textContent).toBe('All 5');
   }
+  expect(badges()).toEqual(['stopped']);
+  act(() => filters()[0].click());
+  expect(badges()).toHaveLength(5);
+  expect(filters()[0].getAttribute('aria-pressed')).toBe('true');
   render('/b');
   expect(badges()).toHaveLength(5);
   expect(events).toHaveBeenLastCalledWith(
@@ -154,16 +158,21 @@ it('shares one bounded journal and displays only the newest qualifying times per
           channel: 'starting',
           type: 'inbound',
           outcome: 'accepted',
-          at: '2027-02-30T00:00:00.000Z',
+          at: '2028-02-29T00:00:00.000Z',
         },
         {
           channel: 'starting',
           type: 'inbound',
-          outcome: 'accepted',
-          at: '2028-02-29T00:00:00.000Z',
+          outcome: 'skipped',
+          at: '2029-01-01T00:00:00.000Z',
         },
-        { channel: 'starting', type: 'inbound', outcome: 'skipped', at: later },
         { channel: 'partial', type: 'inbound', outcome: 'accepted', at: 'bad' },
+        {
+          channel: 'partial',
+          type: 'inbound',
+          outcome: 'accepted',
+          at: '2027-02-30T00:00:00.000Z',
+        },
         {
           channel: 'error',
           type: 'inbound',
@@ -255,14 +264,90 @@ it('keeps startup preference visible without enabling read-only writes', async (
   expect(startup).not.toHaveBeenCalled();
 });
 
-it('disables card writes while a refresh is loading while keeping More focusable', async () => {
+it('renders enabled startup preference and locale-composed accessible names', async () => {
   channels.mockReturnValue({
-    channels: instances,
+    channels: {
+      connected: { ...instances.connected, startsWithServe: true },
+      stopped: instances.stopped,
+    },
     catalog: [],
     snapshot: { revision: '1' },
     setStartup: startup,
-    loading: true,
   });
+  render('/a', 'zh-CN');
+  const card = host
+    .querySelector('[data-runtime-state="connected"]')!
+    .closest('[data-slot="card"]')!;
+  const more = card.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+  expect(more).not.toBeNull();
+  await act(async () => {
+    more!.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const checkbox = document.querySelector<HTMLElement>(
+    '[role="menuitemcheckbox"]',
+  );
+  expect(checkbox?.getAttribute('aria-checked')).toBe('true');
+  expect(checkbox?.getAttribute('aria-label')).toBe(
+    'Qwen Code 启动时自动连接：connected',
+  );
+  const restart = document.querySelector<HTMLElement>('[role="menuitem"]');
+  expect(restart?.getAttribute('aria-label')).toBe('重启connected');
+  await act(async () => {
+    checkbox?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  expect(startup).toHaveBeenCalledWith('connected', {
+    expectedRevision: '1',
+    enabled: false,
+  });
+});
+
+it('disables card writes while a refresh is loading while keeping More focusable', async () => {
+  const catalog = [
+    { type: 'github', displayName: 'GitHub', manageable: true, fields: [] },
+    { type: 'dingtalk', displayName: 'DingTalk', manageable: true, fields: [] },
+    {
+      type: 'dingtalk-webhook',
+      displayName: 'DingTalk Webhook',
+      manageable: true,
+      outboundOnly: true,
+      fields: [],
+    },
+  ];
+  const mockLoading = (loading: boolean) =>
+    channels.mockReturnValue({
+      channels: instances,
+      catalog,
+      snapshot: { revision: '1' },
+      setStartup: startup,
+      loading,
+    });
+  mockLoading(false);
+  render();
+  const platformButton = () =>
+    host.querySelector<HTMLButtonElement>(
+      '[data-testid="channel-platform-dingtalk"]',
+    );
+  const editButton = () =>
+    host.querySelector<HTMLButtonElement>('[aria-label="Edit connected"]');
+  const methodButtons = () =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ).filter(
+      (button) =>
+        button.textContent?.includes('Application bot') ||
+        button.textContent?.includes('Webhook (send only)'),
+    );
+  expect(editButton()?.hasAttribute('disabled')).toBe(false);
+  await act(async () => {
+    platformButton()?.click();
+  });
+  expect(methodButtons()).toHaveLength(2);
+  for (const button of methodButtons())
+    expect(button.hasAttribute('disabled')).toBe(false);
+
+  mockLoading(true);
   render();
   const more = host.querySelector('[aria-label="More actions for connected"]');
   expect(more?.hasAttribute('disabled')).toBe(false);
@@ -270,6 +355,10 @@ it('disables card writes while a refresh is loading while keeping More focusable
     (button) => button.textContent === 'Start',
   );
   expect(start?.hasAttribute('disabled')).toBe(true);
+  expect(editButton()?.hasAttribute('disabled')).toBe(true);
+  expect(platformButton()?.hasAttribute('disabled')).toBe(true);
+  for (const button of methodButtons())
+    expect(button.hasAttribute('disabled')).toBe(true);
   await act(async () => {
     more?.dispatchEvent(
       new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
@@ -279,6 +368,60 @@ it('disables card writes while a refresh is loading while keeping More focusable
   expect(items).toHaveLength(3);
   for (const item of items)
     expect(item.getAttribute('aria-disabled')).toBe('true');
+
+  mockLoading(false);
+  render();
+  expect(editButton()?.hasAttribute('disabled')).toBe(false);
+  expect(platformButton()?.hasAttribute('disabled')).toBe(false);
+  for (const button of methodButtons())
+    expect(button.hasAttribute('disabled')).toBe(false);
+});
+
+it('disables delete confirmation while loading', async () => {
+  const catalog = [
+    { type: 'github', displayName: 'GitHub', manageable: true, fields: [] },
+  ];
+  const remove = vi.fn().mockResolvedValue(undefined);
+  const mockLoading = (loading: boolean) =>
+    channels.mockReturnValue({
+      channels: { connected: instances.connected },
+      catalog,
+      snapshot: { revision: '1' },
+      setStartup: startup,
+      loading,
+      remove,
+    });
+  mockLoading(false);
+  render();
+  const more = host.querySelector('[aria-label="More actions for connected"]');
+  await act(async () => {
+    more?.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+  });
+  const deleteItem = document.querySelector<HTMLElement>(
+    '[role="menuitem"][aria-label="Delete connected"]',
+  );
+  expect(deleteItem).not.toBeNull();
+  await act(async () => {
+    deleteItem!.click();
+  });
+  const dialogButton = (text: string) =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[role="alertdialog"] button',
+      ),
+    ).find((button) => button.textContent === text);
+  expect(dialogButton('Delete')?.hasAttribute('disabled')).toBe(false);
+  expect(dialogButton('Cancel')?.hasAttribute('disabled')).toBe(false);
+  mockLoading(true);
+  render();
+  expect(dialogButton('Delete')?.hasAttribute('disabled')).toBe(true);
+  expect(dialogButton('Cancel')?.hasAttribute('disabled')).toBe(true);
+  mockLoading(false);
+  render();
+  expect(dialogButton('Delete')?.hasAttribute('disabled')).toBe(false);
+  expect(dialogButton('Cancel')?.hasAttribute('disabled')).toBe(false);
 });
 
 it('disables menu writes while another channel action is in flight', async () => {
@@ -565,12 +708,15 @@ it('disables editor save on a busy workspace and re-enables it for another works
   });
 });
 
-it('clears a failed card action after a successful refresh', async () => {
+it('clears a failed card action only after a successful refresh', async () => {
   const setStartup = vi.fn().mockRejectedValue(new Error('revision conflict'));
-  const reload = vi.fn().mockResolvedValue({
-    catalog: [],
-    snapshot: { revision: '2', instances },
-  });
+  const reload = vi
+    .fn()
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValue({
+      catalog: [],
+      snapshot: { revision: '2', instances },
+    });
   channels.mockReturnValue({
     channels: instances,
     catalog: [],
@@ -598,11 +744,16 @@ it('clears a failed card action after a successful refresh', async () => {
   await act(async () => {
     refresh?.click();
   });
-  expect(reload).toHaveBeenCalled();
+  expect(reload).toHaveBeenCalledTimes(1);
+  expect(host.textContent).toContain('revision conflict');
+  await act(async () => {
+    refresh?.click();
+  });
+  expect(reload).toHaveBeenCalledTimes(2);
   expect(host.textContent).not.toContain('revision conflict');
 });
 
-it('skips reads for untrusted or empty workspaces', () => {
+it('skips journal reads for untrusted or empty workspaces', () => {
   render('/untrusted');
   expect(events).toHaveBeenLastCalledWith(
     expect.objectContaining({ enabled: false }),

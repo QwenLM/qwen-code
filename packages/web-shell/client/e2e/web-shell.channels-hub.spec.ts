@@ -19,7 +19,10 @@ const CHANNELS_SCENARIO_FEATURES = [
 
 interface ChannelsMockOptions {
   startupGate?: Promise<void>;
-  onStartupRequest?: (name: string, enabled: boolean) => void;
+  onStartupRequest?: (
+    name: string,
+    body: { expectedRevision?: string; enabled?: boolean },
+  ) => void;
 }
 
 async function installChannelsMock(
@@ -78,27 +81,6 @@ async function installChannelsMock(
     limit: string | null;
   }> = [];
 
-  await page.route('**/channels/types*', async (route) => {
-    await route.fulfill({
-      json: {
-        types: [
-          {
-            type: 'github',
-            displayName: 'GitHub',
-            manageable: true,
-            fields: [],
-          },
-          {
-            type: 'dingtalk',
-            displayName: 'DingTalk',
-            manageable: true,
-            fields: [],
-          },
-        ],
-      },
-    });
-  });
-
   await page.route('**/channels/events*', async (route) => {
     const url = new URL(route.request().url());
     const channel =
@@ -153,8 +135,11 @@ async function installChannelsMock(
   await page.route('**/channels/*/startup', async (route) => {
     const url = new URL(route.request().url());
     const name = decodeURIComponent(url.pathname.split('/').at(-2) ?? '');
-    const body = route.request().postDataJSON() as { enabled?: boolean };
-    options.onStartupRequest?.(name, Boolean(body.enabled));
+    const body = route.request().postDataJSON() as {
+      expectedRevision?: string;
+      enabled?: boolean;
+    };
+    options.onStartupRequest?.(name, body);
     if (options.startupGate) await options.startupGate;
     const instance = snapshot.instances[name];
     if (!instance) {
@@ -254,10 +239,16 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
       releaseStartup = resolve;
     });
     let startupSeen = false;
+    const startupCalls: Array<{
+      name: string;
+      expectedRevision?: string;
+      enabled?: boolean;
+    }> = [];
     await installChannelsMock(page, baseURL!, {
       startupGate,
-      onStartupRequest: () => {
+      onStartupRequest: (name, body) => {
         startupSeen = true;
+        startupCalls.push({ name, ...body });
       },
     });
     await page.goto('/channels?language=en-US');
@@ -277,6 +268,9 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     await page.keyboard.press('Space');
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
     await expect.poll(() => startupSeen).toBe(true);
+    await expect
+      .poll(() => startupCalls)
+      .toEqual([{ name: 'gh-bot', expectedRevision: 'rev-1', enabled: false }]);
     const activeLabel = () =>
       page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
     await expect.poll(activeLabel).toBe('More actions for gh-bot');
@@ -288,6 +282,10 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
     );
     releaseStartup();
     await reload;
+    await expect.poll(activeLabel).toBe('More actions for gh-bot');
+    await more.click();
+    await expect(checkbox).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
     await expect.poll(activeLabel).toBe('More actions for gh-bot');
     await page.keyboard.press('Tab');
     const next = await page.evaluate(() => ({

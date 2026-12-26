@@ -5677,6 +5677,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'channels.action.start': '啟動',
   'channels.action.stop': '停止',
   'channels.action.restart': '重啟',
+  'channels.action.restartNamed': (v) => `重啟${v?.name ?? '頻道'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Qwen Code 啟動時自動連線：${v?.name ?? '頻道'}`,
   'channels.action.retry': '重試',
   'channels.action.edit': '編輯',
   'channels.action.editNamed': (v) => `編輯${v?.name ?? '頻道'}`,

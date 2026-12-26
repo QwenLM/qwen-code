@@ -4683,6 +4683,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'channels.action.start': 'بدء',
   'channels.action.stop': 'إيقاف',
   'channels.action.restart': 'إعادة تشغيل',
+  'channels.action.restartNamed': (v) =>
+    `إعادة تشغيل ${v?.['name'] ?? 'القناة'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `الاتصال عند بدء تشغيل Qwen Code: ${v?.['name'] ?? 'القناة'}`,
   'channels.action.retry': 'إعادة المحاولة',
   'channels.action.edit': 'تعديل',
   'channels.action.editNamed': (v) => `تعديل ${v?.['name'] ?? 'القناة'}`,

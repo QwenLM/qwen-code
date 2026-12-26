@@ -1012,7 +1012,10 @@ export function ChannelsManagerPage({
                                   disabled={
                                     !canManage || busy !== null || loading
                                   }
-                                  aria-label={`${t('channels.action.restart')}: ${channel.name}`}
+                                  aria-label={t(
+                                    'channels.action.restartNamed',
+                                    { name: channel.name },
+                                  )}
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -1031,7 +1034,10 @@ export function ChannelsManagerPage({
                                   !snapshot ||
                                   loading
                                 }
-                                aria-label={`${t('channels.startsWithServe')}: ${channel.name}`}
+                                aria-label={t(
+                                  'channels.action.startWithServeNamed',
+                                  { name: channel.name },
+                                )}
                                 aria-describedby={`channel-startup-hint-${startupHintId}-${index}`}
                                 onCheckedChange={(enabled) =>
                                   void runAction(channel, 'startup', () =>

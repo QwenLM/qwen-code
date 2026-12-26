@@ -5751,6 +5751,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'channels.action.start': 'Start',
   'channels.action.stop': 'Stop',
   'channels.action.restart': 'Restart',
+  'channels.action.restartNamed': (v) => `Restart ${v?.name ?? 'Channel'}`,
+  'channels.action.startWithServeNamed': (v) =>
+    `Connect when Qwen Code starts: ${v?.name ?? 'Channel'}`,
   'channels.action.retry': 'Retry',
   'channels.action.edit': 'Edit',
   'channels.action.editNamed': (v) => `Edit ${v?.name ?? 'Channel'}`,
