@@ -6,7 +6,7 @@
 
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   accessSync,
@@ -942,10 +942,13 @@ export function resolveManagedLocalWorkerGatewayConfig(
       `Worker gateway managementToken (${MANAGED_LOCAL_WORKER_GATEWAY_ENV_KEYS.managementToken}) is required when publicHost "${publicHost}" is not a loopback address.`,
     );
   }
+  const officialEntry = isOfficialWorkerGatewayCommand(command, args);
+  if (officialEntry) {
+    assertWorkerGatewaySqliteSupport(command);
+  }
   const effectiveManagementToken =
     managementToken ??
-    (isLoopbackGatewayHost(publicHost) &&
-    isTrustedManagedWorkerGatewaySpawn(command, args, publicHost, publicUrl)
+    (officialEntry && isLoopbackGatewayBinding(publicHost, publicUrl)
       ? `wg_mgmt_${randomBytes(24).toString('hex')}`
       : undefined);
 
@@ -1077,17 +1080,13 @@ export function resolveDefaultManagedWorkerGatewayEntry(): string | undefined {
   return trustedManagedWorkerGatewayEntries()[0];
 }
 
-function isTrustedManagedWorkerGatewaySpawn(
+function isOfficialWorkerGatewayCommand(
   command: string,
   args: readonly string[],
-  publicHost: string,
-  publicUrl: string,
 ): boolean {
   if (
     command !== getJsInterpreterCommand(import.meta.url).command ||
-    args.length !== 1 ||
-    !isLoopbackGatewayHost(publicHost) ||
-    !isLoopbackGatewayHost(new URL(publicUrl).hostname)
+    args.length !== 1
   ) {
     return false;
   }
@@ -1108,14 +1107,42 @@ function isTrustedManagedWorkerGatewaySpawn(
   return trustedManagedWorkerGatewayEntries().includes(resolvedArg);
 }
 
+let verifiedSqliteInterpreter: string | undefined;
+
+function assertWorkerGatewaySqliteSupport(command: string): void {
+  // Startup and restart resolve the same config repeatedly. The child may use
+  // a different interpreter or run without the parent's experimental flags.
+  if (verifiedSqliteInterpreter === command) return;
+  const result = spawnSync(
+    command,
+    ['--input-type=module', '-e', "import { DatabaseSync } from 'node:sqlite'"],
+    { env: {}, stdio: 'ignore', timeout: 5_000 },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(
+      'The bundled worker gateway requires node:sqlite. Use Node.js 22.13 or newer with SQLite enabled.',
+    );
+  }
+  verifiedSqliteInterpreter = command;
+}
+
+function isLoopbackGatewayBinding(
+  publicHost: string,
+  publicUrl: string,
+): boolean {
+  return (
+    isLoopbackGatewayHost(publicHost) &&
+    isLoopbackGatewayHost(new URL(publicUrl).hostname)
+  );
+}
+
 export function isManagedWorkerGatewayEntry(
   config: ManagedLocalWorkerGatewaySpawnConfig,
 ): boolean {
-  return isTrustedManagedWorkerGatewaySpawn(
-    config.command,
-    config.args,
-    config.publicHost,
-    config.publicUrl,
+  return (
+    isLoopbackGatewayBinding(config.publicHost, config.publicUrl) &&
+    isOfficialWorkerGatewayCommand(config.command, config.args)
   );
 }
 

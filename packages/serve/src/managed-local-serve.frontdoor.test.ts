@@ -43,7 +43,10 @@ const mocks = vi.hoisted(() => ({
   loadModels: vi.fn(),
 }));
 
-vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('node:child_process', () => ({
+  spawn: mocks.spawn,
+  spawnSync: () => ({ status: 0 }),
+}));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
   readManagedLocalRuntimeMetadata: async () => ({}),
@@ -73,7 +76,7 @@ vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
 // The gateway reaches managed-local-process-rss, which promisifies execFile at
-// module scope — unavailable under the spawn-only child_process mock above.
+// module scope — unavailable under the child_process mock above.
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: vi.fn(),
 }));

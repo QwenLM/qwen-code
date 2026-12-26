@@ -44,7 +44,8 @@
 
 ## 约束与风险
 
-- **包体积**：打包 `worker-gateway` 与 `ws` 约增加 311 KiB，数据库使用 Node 22 内置 `node:sqlite`，无原生插件依赖。
+- 打包 `worker-gateway` 与 `ws` 使 `dist/` 约增加 311 KiB，无原生插件依赖。
+- 官方网关要求启用 SQLite 的 Node.js 22.13 及以上版本。启动和重启预检使用选定的子进程解释器从 `node:sqlite` 导入 `DatabaseSync`，不继承父进程的启动参数。导入失败时，重启流程会保留正在运行的守护进程。禁用网关、使用自定义入口或外部网关时跳过此检查。
 - **独立包与 npm 打包清单同步**：新增必选 `dist/` 产物需同步更新 `prepare-package.js`、`create-standalone-package.js` 及其测试夹具（`package-assets.test.js`、`prepare-package-web-shell-compression.test.js`、`install-script.test.js`）。
 - **既有测试预期变更**：`daemon-managed.worker-gateway.test.ts` 与 `managed-local-serve.frontdoor.test.ts` 中原先假设“不传 `ENTRY` 必报错”或“官方回环不传令牌就禁用管理”的用例需更新，同时覆盖新的默认路径与真正的失败/自定义入口边界。
 
@@ -54,6 +55,7 @@
 2. 直接运行 `node dist/worker-gateway/cli.js` 可正常启动、响应 `/healthz`、强制校验 `X-Qwen-Management-Token` 并在 `SIGTERM` 时优雅退出。
 3. 打包测试（`package-assets.test.js`、`prepare-package-web-shell-compression.test.js`、`install-script.test.js`）以及 `packages/serve` 的 worker-gateway、frontdoor、daemon-managed 单元测试全部通过。
 4. 基于 `node dist/cli.js` 的端到端验证确认：
+   - 在 Node 22.12.0 上，预检会在停服前提示 SQLite 运行要求。在 Node 22.13.0 上，内置网关可正常启动。
    - 将 `dist/worker-gateway/cli.js` 移至无 `node_modules` 的隔离目录仍可独立运行。
    - 在打包布局下 `resolveManagedLocalWorkerGatewayConfig({ enabled: true })` 默认解析到 `dist/worker-gateway/cli.js`、通过 `isManagedWorkerGatewayEntry`、并在回环下自动生成 `wg_mgmt_*`；非回环无显式令牌仍报错，自定义入口不自动生成令牌。
    - `prepare-package.js` 在 `dist/package.json` 的 `files` 中包含 `worker-gateway`，且删掉 `dist/worker-gateway/cli.js` 时打包校验失败。

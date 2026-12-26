@@ -44,7 +44,8 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 
 ## Constraints and risks
 
-- **Package size**: Bundling `worker-gateway` and `ws` adds ~311 KiB to `dist/` and relies on Node 22's built-in `node:sqlite` with no native addons.
+- Bundling `worker-gateway` and `ws` adds ~311 KiB to `dist/` without native addons.
+- The official gateway requires Node.js 22.13+ with SQLite enabled. Startup and restart preflight use the selected child interpreter to import `DatabaseSync` from `node:sqlite` without inheriting the parent's flags. If the import fails, restart leaves the running daemon in place. Disabled, custom and external gateways skip this check.
 - **Standalone / npm packaging drift**: Adding a required `dist/` entry requires synchronized updates across `prepare-package.js`, `create-standalone-package.js`, and their test fixtures (`package-assets.test.js`, `prepare-package-web-shell-compression.test.js`, `install-script.test.js`).
 - **Existing tests assuming missing `ENTRY` or unset token**: Tests in `daemon-managed.worker-gateway.test.ts` and `managed-local-serve.frontdoor.test.ts` that previously asserted spawn-without-entry fails unconditionally or official-loopback-without-token disables management must be updated to test both the new default path and the true failure/custom-entry boundaries.
 
@@ -54,6 +55,7 @@ Two separate gaps prevent `QWEN_MANAGED_LOCAL_WORKER_GATEWAY=true` from working 
 2. Direct smoke run of `node dist/worker-gateway/cli.js` starts, serves `/healthz`, enforces `X-Qwen-Management-Token`, and shuts down cleanly on `SIGTERM`.
 3. Packaging tests (`package-assets.test.js`, `prepare-package-web-shell-compression.test.js`, `install-script.test.js`) and `packages/serve` worker-gateway / frontdoor / daemon-managed unit tests pass.
 4. E2E test against `node dist/cli.js` confirms:
+   - Node 22.12.0 reports the SQLite requirement before stopping a running daemon. Node 22.13.0 starts the bundled gateway.
    - `dist/worker-gateway/cli.js` runs self-contained from a relocated directory without `node_modules`.
    - `resolveManagedLocalWorkerGatewayConfig({ enabled: true })` from the bundled layout resolves `dist/worker-gateway/cli.js`, passes `isManagedWorkerGatewayEntry`, and auto-generates `wg_mgmt_*` on loopback while rejecting non-loopback without explicit token and withholding tokens from custom entries.
    - `prepare-package.js` succeeds with `worker-gateway` in `dist/package.json` `files` and fails when `dist/worker-gateway/cli.js` is removed.
