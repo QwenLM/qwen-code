@@ -62,6 +62,7 @@ export async function measure(mode) {
   });
   const exit = once(child, 'exit');
   const lines = createInterface({ input: child.stdout });
+  let sample, code, signal;
   try {
     let managedOnly = false;
     for await (const line of lines) {
@@ -77,24 +78,26 @@ export async function measure(mode) {
       const idleRssMiB = rssMb(pids);
       if (!pids.includes(child.pid) || !idleRssMiB || !(await healthy(url)))
         throw new Error('Not healthy at idle');
-      return { readyMs, idleRssMiB, processes: pids.length };
+      sample = { readyMs, idleRssMiB, processes: pids.length };
+      break;
     }
-    throw new Error('No ready line');
+    if (!sample) throw new Error('No ready line');
   } finally {
     lines.close();
     child.stdout.resume();
     child.kill('SIGTERM');
     const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
-    await exit;
+    [code, signal] = await exit;
     clearTimeout(timer);
   }
+  if (code !== 0) throw new Error(`CLI shutdown failed (${signal ?? code})`);
+  return sample;
 }
 
 export function sandboxArgs(state, runtime, java, mode) {
   const mounts = [
     ['/usr', '/usr'],
     ['/lib', '/lib'],
-    ['/lib64', '/lib64'],
     ['/bin', '/bin'],
     [path.join(runtime, '../etc'), '/etc'],
     [process.execPath, '/node/bin/node'],
@@ -114,6 +117,9 @@ export function sandboxArgs(state, runtime, java, mode) {
     '--die-with-parent',
     '--new-session',
     ...mounts.flatMap(([src, dest]) => ['--ro-bind', src, dest]),
+    '--ro-bind-try',
+    '/lib64',
+    '/lib64',
     '--proc',
     '/proc',
     '--dev',

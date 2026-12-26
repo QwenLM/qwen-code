@@ -98,6 +98,47 @@ it('uses private namespaces and only binds the mode state writable', () => {
   ).toEqual(['--bind', '/tmp/state', '/state']);
 });
 
+it('allows a missing /lib64 without making /lib optional', () => {
+  const args = sandboxArgs('/tmp/state', '/tmp/runtime', '/jdk', 'legacy');
+  expect(args[args.indexOf('/lib64') - 1]).toBe('--ro-bind-try');
+  expect(args[args.indexOf('/lib') - 1]).toBe('--ro-bind');
+});
+
+it('does not restart from state left by a forced cold shutdown', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'serve-pair-test-'));
+  const child = launch(legacy);
+  child.kill.mockImplementation((signal) => {
+    if (signal === 'SIGKILL') child.emit('exit', null, signal);
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ status: 'ok' })),
+  );
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const sample = vi.fn().mockImplementationOnce(() => measure('legacy'));
+    await Promise.all([
+      expect(runPairs(base, sample)).rejects.toThrow('SIGKILL'),
+      vi.advanceTimersByTimeAsync(30000),
+    ]);
+    expect(child.kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+    expect(sample).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+it('rejects a nonzero shutdown even after successful probes', async () => {
+  const child = launch(legacy);
+  child.kill.mockImplementation(() => child.emit('exit', 1, null));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ status: 'ok' })),
+  );
+  await expect(measure('legacy')).rejects.toThrow('CLI shutdown failed (1)');
+});
+
 it('refuses a hybrid gateway even with a WebShell banner and stops the CLI', async () => {
   const child = launch(managed);
   await expect(measure('managed-only')).rejects.toThrow(
