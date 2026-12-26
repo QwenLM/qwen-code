@@ -2715,11 +2715,7 @@ export function ChatPane({
     workspace.workspaceCwd,
   ]);
 
-  const modelControlsDisabled =
-    readOnly ||
-    connection.loadingTranscript ||
-    connection.catchingUp ||
-    connection.status !== 'connected';
+  const modelControlsDisabled = readOnly || Boolean(connection.runtimeStopped);
   const modelScopeControlProps = useModelScopeProps(
     connection,
     streamingState !== 'idle' || sessionHasActivePrompt,
