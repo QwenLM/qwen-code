@@ -16,7 +16,7 @@ node scripts/startup-benchmark/serve-pair.mjs
 
 ## 口径与限制
 
-- 一份 JSON 报告，顺序为 legacy 冷、legacy 暖、managed-only 冷、managed-only 暖。冷启动使用全新的项目、HOME、QWEN_HOME 和数据目录；暖启动在关停后复用同模式的磁盘状态，另起新进程。每次都有新的 `/tmp`。脚本在采样前一次性准备 Managed 运行时并以只读方式挂载；单次启动不含下载、构建、运行时准备或 JVM 复用，也不重启主机或清理页缓存。固定顺序和系统负载可能引入偏差，建议在空闲主机重复运行并保留原始样本。
+- 一份 JSON 报告，顺序为 legacy 冷、legacy 暖、managed-only 冷、managed-only 暖。冷启动使用全新的项目、HOME、QWEN_HOME 和数据目录；暖启动在关停后复用同模式的磁盘状态，另起新进程。每次都有新的 `/tmp`。脚本在采样前一次性复制 Managed 运行时产物并以只读方式挂载，这部分不计入 `readyMs`。计时启动不含下载或构建，也不复用 JVM；主机不重启，也不清理页缓存。Managed 冷启动的 `readyMs` 包含 CLI 解包 JAR 和建立启动缓存的时间；即使 CDS 训练未完成，暖启动也可复用该缓存。固定顺序和系统负载可能引入偏差，建议在空闲主机重复运行并保留原始样本。
 - 两组均在空项目下使用同一 bundle 的 `serve --hostname 127.0.0.1 --port 0`。Managed 追加 `--managed --managed-only --managed-data-dir /state/data`，其工作区不等同于旧模式的工作区绑定。`readyMs` 用单调时钟，从创建 CLI 进程前到模式对应启动行出现后 `/health` 首次返回 HTTP 200 且 `status: ok`。仅 Managed 探针使用启动行中的临时 Bearer 令牌，只访问回环且不跟随重定向。计时包含探针开销，仅表示入口可用，不代表模型回合、工作进程容量或界面渲染。
 - `idleMs`（无业务负载 5000 ms）后，`idleRssMiB` 汇总 CLI 及其进程树的 `/proc` VmRSS，包括采样时在树中的 Java 和工作进程。`processes` 是枚举到的进程数。不计观察器和沙箱。共享页重复计算，进程并发退出可能导致低估。不是 PSS、峰值或长期稳态。采样后再次探活。
 

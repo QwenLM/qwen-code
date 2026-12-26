@@ -9,25 +9,29 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   endpoint,
   measure,
+  resolveBenchmarkServerJar,
   runPairs,
   sandboxArgs,
 } from '../startup-benchmark/serve-pair.mjs';
 
-const spawn = vi.hoisted(() => vi.fn());
+const { spawn, processTree, rssMb } = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  processTree: vi.fn((pid) => [{ pid }, { pid: pid + 1 }]),
+  rssMb: vi.fn((pids) => pids.length * 10),
+}));
 vi.mock('node:child_process', async (original) => ({
   ...(await original()),
   spawn,
 }));
 vi.mock('node:timers/promises', () => ({ setTimeout: vi.fn() }));
-vi.mock('../startup-benchmark/lib.mjs', () => ({
-  processTree: (pid) => [{ pid }, { pid: pid + 1 }],
-  rssMb: (pids) => pids.length * 10,
-}));
+vi.mock('../startup-benchmark/lib.mjs', () => ({ processTree, rssMb }));
 
+const repoRoot = path.resolve(import.meta.dirname, '../..');
 const url = 'http://127.0.0.1:32123';
 const managed = `WebShell: ${url}/#token=fake`;
 const legacy = `qwen serve listening on ${url} (mode=local, workspace=/state/project)`;
@@ -96,6 +100,49 @@ it('uses private namespaces and only binds the mode state writable', () => {
   expect(
     args.slice(args.indexOf('--bind'), args.indexOf('--bind') + 3),
   ).toEqual(['--bind', '/tmp/state', '/state']);
+  for (const dest of ['/app/dist', '/app/node_modules']) {
+    const index = args.indexOf(dest);
+    expect(index).toBeGreaterThan(-1);
+    expect(args[index - 2]).toBe('--ro-bind');
+    expect(args[index - 1]).toBe(path.join(repoRoot, dest.slice(5)));
+  }
+});
+
+it('points missing server-local builds at the AOT profile', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'serve-pair-jar-'));
+  try {
+    const parent = path.join(root, 'packages', 'managed-agent-server');
+    fs.mkdirSync(parent, { recursive: true });
+    fs.writeFileSync(
+      path.join(parent, 'pom.xml'),
+      '<project><artifactId>qwen-managed-agent-parent</artifactId><version>1.0</version></project>',
+    );
+    expect(() => resolveBenchmarkServerJar(root)).toThrow(
+      '-Pmanaged-local-aot',
+    );
+    const fullJar = path.join(
+      parent,
+      'server',
+      'target',
+      'qwen-managed-agent-server-1.0-exec.jar',
+    );
+    fs.mkdirSync(path.dirname(fullJar), { recursive: true });
+    fs.writeFileSync(fullJar, 'full-jar');
+    expect(() => resolveBenchmarkServerJar(root)).toThrow(
+      '-Pmanaged-local-aot',
+    );
+    const localJar = path.join(
+      parent,
+      'server-local',
+      'target',
+      'qwen-managed-agent-server-local-1.0-exec.jar',
+    );
+    fs.mkdirSync(path.dirname(localJar), { recursive: true });
+    fs.writeFileSync(localJar, 'local-jar');
+    expect(resolveBenchmarkServerJar(root)).toBe(localJar);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it('allows a missing /lib64 without making /lib optional', () => {
@@ -154,6 +201,63 @@ it('stops on a failed probe without reporting a sample', async () => {
   expect(child.kill).toHaveBeenCalledWith('SIGTERM');
 });
 
+it('waits for a 200 status:ok health response before timing readiness', async () => {
+  const child = launch(legacy);
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      status: 200,
+      json: async () => ({ status: 'degraded' }),
+    })
+    .mockResolvedValueOnce({
+      status: 503,
+      json: async () => ({ status: 'ok' }),
+    })
+    .mockImplementation(async () => Response.json({ status: 'ok' }));
+  vi.stubGlobal('fetch', fetchMock);
+  const result = await measure('legacy');
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(result).toMatchObject({ processes: 2, idleRssMiB: 20 });
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
+it('keeps managed data under the single writable bind', async () => {
+  const child = launch(
+    `Mode: managed-only (no legacy local daemon)\n${managed}`,
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ status: 'ok' })),
+  );
+  await measure('managed-only');
+  const cliArgs = spawn.mock.calls[0][1];
+  const sandbox = sandboxArgs(
+    '/tmp/state',
+    '/tmp/runtime',
+    '/jdk',
+    'managed-only',
+  );
+  const bindTarget = sandbox[sandbox.indexOf('--bind') + 2];
+  const dataDir = cliArgs[cliArgs.indexOf('--managed-data-dir') + 1];
+  expect(dataDir.startsWith(`${bindTarget}/`)).toBe(true);
+  expect(child.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
+it('rejects incomplete process trees and zero RSS at idle', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => Response.json({ status: 'ok' })),
+  );
+  processTree.mockReturnValueOnce([]);
+  const treeChild = launch(legacy);
+  await expect(measure('legacy')).rejects.toThrow('Not healthy at idle');
+  expect(treeChild.kill).toHaveBeenCalledWith('SIGTERM');
+  rssMb.mockReturnValueOnce(0);
+  const rssChild = launch(legacy);
+  await expect(measure('legacy')).rejects.toThrow('Not healthy at idle');
+  expect(rssChild.kill).toHaveBeenCalledWith('SIGTERM');
+});
+
 it.each(['legacy', 'managed-only'])(
   'checks %s twice and sums the entire tree',
   async (mode) => {
@@ -170,6 +274,7 @@ it.each(['legacy', 'managed-only'])(
     expect(spawn.mock.calls[0][1].includes('--managed-only')).toBe(
       mode === 'managed-only',
     );
+    expect(delay).toHaveBeenCalledWith(5000);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(fetch).toHaveBeenCalledWith(
       `${url}/health`,

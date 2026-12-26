@@ -19,6 +19,31 @@ import { processTree, rssMb } from './lib.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const idleMs = 5000;
+const AOT_SERVER_LOCAL_BUILD =
+  'mvn -o -f packages/managed-agent-server/pom.xml -pl server-local -am -Pmanaged-local-aot package -DskipTests -Dcheckstyle.skip=true -Dspotbugs.skip=true';
+
+export function resolveBenchmarkServerJar(rootDir = root) {
+  let serverJar;
+  try {
+    serverJar = resolveServerJar({ root: rootDir, env: {} });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('Managed server JAR not found')
+    ) {
+      throw new Error(
+        `Managed server JAR not found under ${rootDir}. Build the AOT server-local JAR first with:\n  ${AOT_SERVER_LOCAL_BUILD}`,
+      );
+    }
+    throw error;
+  }
+  if (!serverJar.includes(`${path.sep}server-local${path.sep}`)) {
+    throw new Error(
+      `Managed server-local JAR not found at ${serverJar}. Build the AOT server-local JAR first with:\n  ${AOT_SERVER_LOCAL_BUILD}`,
+    );
+  }
+  return serverJar;
+}
 
 export function endpoint(mode, line) {
   if (mode === 'managed-only') return parseWebShellReadyLine(line) ?? undefined;
@@ -165,12 +190,10 @@ async function run() {
     throw new Error('Set JAVA_HOME to JDK 21');
   fs.accessSync(path.join(java, 'bin/java'), fs.constants.X_OK);
   fs.accessSync(path.join(root, 'dist/cli.js'));
-  const serverJar = resolveServerJar({ env: {} });
+  const serverJar = resolveBenchmarkServerJar();
   const version = JSON.parse(
     fs.readFileSync(path.join(root, 'package.json'), 'utf8'),
   ).version;
-  if (!serverJar.includes('/server-local/'))
-    throw new Error('Build server-local first');
   const base = fs.mkdtempSync('/tmp/qwen-serve-pair-');
   const controller = new AbortController();
   const abort = () => controller.abort();
