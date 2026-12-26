@@ -1,4 +1,4 @@
-import { expect, test } from './utils/test';
+import { expect, test, type Locator } from './utils/test';
 import type { DaemonSessionStatsStatus } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,
@@ -53,10 +53,28 @@ function statsFor(
   };
 }
 
+async function expectReadingFits(button: Locator) {
+  const metrics = await button.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return {
+      whiteSpace: style.whiteSpace,
+      fontSize: parseFloat(style.fontSize),
+      height: el.getBoundingClientRect().height,
+    };
+  });
+  expect(metrics.whiteSpace).toBe('nowrap');
+  expect(metrics.height).toBeLessThanOrEqual(metrics.fontSize * 1.5 + 4 + 0.5);
+  expect(await button.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+}
+
 for (const { width, language, theme } of [
   { width: 1200, language: 'zh-CN', theme: 'dark' },
   { width: 1200, language: 'en', theme: 'light' },
+  { width: 375, language: 'en', theme: 'light' },
   { width: 390, language: 'zh-CN', theme: 'light' },
+  { width: 430, language: 'zh-CN', theme: 'dark' },
 ]) {
   test(`composer usage reading ${width}px ${language} ${theme} @smoke`, async ({
     page,
@@ -99,11 +117,7 @@ for (const { width, language, theme } of [
     const zh = language === 'zh-CN';
     const bar = page.locator('[data-web-shell-composer-usage]');
     // 120,000 tok over 4,615 s; 92% of 4.08M input tokens cached.
-    await expect(bar).toHaveText(
-      zh
-        ? '2 轮·26 tok/s · 4.2M tok·缓存命中 92%'
-        : '2 turns·26 tok/s · 4.2M tok·92% cache hit',
-    );
+    await expect(bar).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(
         `composer-usage-${width}-${language}-${theme}.png`,
@@ -113,18 +127,25 @@ for (const { width, language, theme } of [
     expect(box).not.toBeNull();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(width);
-    if (width === 390) {
-      const overflows = await bar
-        .locator('[data-stat] > span')
-        .evaluateAll((elements) =>
-          elements.map((element) => element.scrollWidth - element.clientWidth),
-        );
-      expect(overflows).toHaveLength(2);
-      expect(overflows.every((overflow) => overflow <= 0)).toBe(true);
-    }
+    const button = bar.getByRole('button');
+    const primary = zh ? '2 轮 · 累计 4.2M tok' : '2 turns · 4.2M tok total';
+    const cache = zh ? '缓存 92%' : '92% cached';
+    const visible = width > 430 ? `${primary} · ${cache}` : primary;
+    await expect(button).toHaveText(`${visible} · 26 tok/s`, {
+      useInnerText: true,
+    });
+    await expect(button).toHaveAccessibleName(/92%/);
+    await expectReadingFits(button);
+    await bar.evaluate((el) => (el.style.width = '220px'));
+    await expect(button).toHaveText(primary, { useInnerText: true });
+    await expectReadingFits(button);
+    await bar.evaluate((el) => el.style.removeProperty('width'));
 
     // A usage update from a model response reads the stats again.
-    stats = statsFor(scenario.sessionId, scenario.workspaceCwd, 8_000_000);
+    stats = {
+      ...statsFor(scenario.sessionId, scenario.workspaceCwd, 987_530_000),
+      promptCount: 123456,
+    };
     const before = reads;
     await daemon.sendEvent({
       v: 1,
@@ -138,10 +159,151 @@ for (const { width, language, theme } of [
       },
     });
     await expect.poll(() => reads).toBeGreaterThan(before);
-    await expect(bar).toContainText('8.12M tok');
+    await expect(bar).toContainText('987.65M tok');
+    for (const [size, font] of [
+      [220, 12],
+      [330, 18],
+    ]) {
+      await bar.evaluate(
+        (el, [w, f]) => {
+          el.style.width = `${w}px`;
+          el.style.fontSize = `${f}px`;
+        },
+        [size, font],
+      );
+      await expect(button).toHaveText(
+        zh
+          ? '123456 轮 · 累计 987.65M tok'
+          : '123456 turns · 987.65M tok total',
+        { useInnerText: true },
+      );
+      await expectReadingFits(button);
+    }
+    for (const [size, font] of [
+      [200, 12],
+      [320, 18],
+    ]) {
+      await bar.evaluate(
+        (el, [w, f]) => {
+          el.style.width = `${w}px`;
+          el.style.fontSize = `${f}px`;
+        },
+        [size, font],
+      );
+      await expect(button).toHaveText('#123456 · 987.65M tok', {
+        useInnerText: true,
+      });
+      await expectReadingFits(button);
+    }
+    await bar.evaluate((el) => {
+      el.style.width = '200px';
+      el.style.fontSize = '18px';
+    });
+    await expect(button).toHaveText('#123456 · 987.65M', {
+      useInnerText: true,
+    });
+    await expect(button).toHaveAccessibleName(/123456.*987\.65M/);
+    await expectReadingFits(button);
+    await bar.evaluate((el) => {
+      el.style.width = '240px';
+      el.style.fontSize = '18px';
+    });
+    await expect(button).toHaveText('#123456 · 987.65M tok', {
+      useInnerText: true,
+    });
+    await expectReadingFits(button);
+    await bar.evaluate((el) => {
+      el.style.width = '130px';
+      el.style.fontSize = '12px';
+    });
+    await expect(button).toHaveText('#123456 · 987.65M', {
+      useInnerText: true,
+    });
+    await expectReadingFits(button);
+    await bar.evaluate((el) => el.removeAttribute('style'));
+    await button.click();
+    const panel = page.getByTestId('token-usage-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText(zh ? '123456 轮' : '123456 turns');
+  });
+}
 
-    await bar.getByRole('button').click();
-    await expect(page.getByTestId('token-usage-panel')).toBeVisible();
+for (const language of ['ru', 'ar']) {
+  test(`composer usage locale boundary fits ${language} @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript((language) => {
+      localStorage.setItem('qwen-code-web-shell-language', language);
+      localStorage.setItem('qwen-code-web-shell-theme', 'light');
+    }, language);
+    const scenario = createWebShellDaemonScenario({
+      events: [
+        userTextEvent('Summarize the repository layout.', { id: 1 }),
+        assistantTextEvent('The repository has core, cli and web-shell.', {
+          id: 2,
+        }),
+        turnCompleteEvent('usage-locale', { id: 3 }),
+      ],
+    });
+    const daemon = await installMockDaemon(page, scenario, {
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    const stats = {
+      ...statsFor(scenario.sessionId, scenario.workspaceCwd, 987_530_000),
+      promptCount: 123456,
+    };
+    if (language === 'ar') {
+      const model = stats.models['qwen3.8-max'];
+      model.tokens.cached = Math.round(model.tokens.prompt * 0.9999);
+      model.generation!.totalOutputSpeedTokens =
+        model.generation!.totalOutputSpeedDurationMs;
+    }
+    await page.route('**/session/*/stats', (route) =>
+      route.fulfill({ json: stats }),
+    );
+    await page.goto(`/session/${encodeURIComponent(scenario.sessionId)}`);
+    const connection = await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: connection.sessionId,
+        replayedCount: 3,
+      }),
+    );
+    const bar = page.locator('[data-web-shell-composer-usage]');
+    await expect(bar).toBeVisible();
+    const button = bar.getByRole('button');
+    for (const [width, font, compact] of [
+      [330, 18, false],
+      [310, 18, true],
+      [230, 12, false],
+      [216, 12, false],
+      [215, 12, true],
+      [200, 12, true],
+    ] as const) {
+      await bar.evaluate(
+        (el, [w, f]) => {
+          el.style.width = `${w}px`;
+          el.style.fontSize = `${f}px`;
+        },
+        [width, font],
+      );
+      expect((await button.innerText()).startsWith('#')).toBe(compact);
+      await expectReadingFits(button);
+    }
+    if (language === 'ar') {
+      await bar.evaluate((el) => {
+        el.style.width = '432px';
+        el.style.fontSize = '12px';
+      });
+      expect(await button.innerText()).not.toContain('%');
+      await expectReadingFits(button);
+      await bar.evaluate((el) => {
+        el.style.width = '480px';
+      });
+      expect(await button.innerText()).toContain('%');
+      await expectReadingFits(button);
+    }
   });
 }
 

@@ -38,17 +38,20 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function render(props: {
-  showResponseTokensPerSecond?: boolean;
-  hasActivePrompt?: boolean;
-  startedAt?: number;
-}): HTMLElement {
+function render(
+  props: {
+    showResponseTokensPerSecond?: boolean;
+    hasActivePrompt?: boolean;
+    startedAt?: number;
+  },
+  language: Parameters<typeof I18nProvider>[0]['language'] = 'en',
+): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <WebShellCustomizationProvider value={{}}>
           <StreamingStatus {...props} />
         </WebShellCustomizationProvider>
@@ -126,7 +129,7 @@ describe('StreamingStatus response speed', () => {
     });
     expect(metaText(container)).toMatch(/\b300 tok\b/);
     // Thought tokens stay in the estimate but never enter the response rate.
-    expect(metaText(container)).not.toContain('t/s');
+    expect(metaText(container)).not.toContain('tok/s');
   });
 
   it('keeps the end-of-turn rate on the answer phase in a thought then answer turn', () => {
@@ -136,7 +139,7 @@ describe('StreamingStatus response speed', () => {
       {
         kind: 'thought',
         id: 't1',
-        text: 'x'.repeat(2400), // 600 tokens of thought over 10s (60 t/s)
+        text: 'x'.repeat(2400), // 600 tokens of thought over 10s (60 tok/s)
         streaming: true,
         createdAt: 1,
         updatedAt: 1,
@@ -147,11 +150,11 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
-    expect(metaText(container)).not.toContain('t/s');
+    expect(metaText(container)).not.toContain('tok/s');
 
-    // Answer streams 200 tokens over 4s (50 t/s): the end-of-turn rate must
-    // remain the answer's 50 t/s, not (thought + answer) / 4s = 200 t/s or
-    // (thought + answer) / 14s = 57 t/s.
+    // Answer streams 200 tokens over 4s (50 tok/s): the end-of-turn rate must
+    // remain the answer's 50 tok/s, not (thought + answer) / 4s = 200 tok/s or
+    // (thought + answer) / 14s = 57 tok/s.
     mocks.streamingState = 'responding';
     mocks.blocks = [
       { ...mocks.blocks[0]!, streaming: false } as DaemonTranscriptBlock,
@@ -178,7 +181,7 @@ describe('StreamingStatus response speed', () => {
       vi.advanceTimersByTime(4000);
     });
     expect(metaText(container)).toMatch(/\b800 tok\b/);
-    expect(metaText(container)).toContain('50 t/s');
+    expect(metaText(container)).toContain('50 tok/s');
   });
 
   it('keeps a turn average when mounting mid-answer instead of tokens since mount', () => {
@@ -193,10 +196,10 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    // 400 tokens over 4s before mount + 0.5s observed = 4.5s => 89 t/s, not
-    // 400 / 0.5s = 800 t/s.
-    expect(metaText(container)).toContain('89 t/s');
-    expect(metaText(container)).not.toContain('800 t/s');
+    // 400 tokens over 4s before mount + 0.5s observed = 4.5s => 89 tok/s, not
+    // 400 / 0.5s = 800 tok/s.
+    expect(metaText(container)).toContain('89 tok/s');
+    expect(metaText(container)).not.toContain('800 tok/s');
   });
 
   it('waits for 500ms of active receiving before showing a live rate', () => {
@@ -206,11 +209,38 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(400);
     });
-    expect(container.textContent).not.toContain('t/s');
+    expect(container.textContent).not.toContain('tok/s');
     act(() => {
       vi.advanceTimersByTime(100);
     });
-    expect(metaText(container)).toContain('40 t/s');
+    expect(metaText(container)).toContain('40 tok/s');
+  });
+
+  it('rounds the 9.96 tok/s boundary through the shared speed formatter', () => {
+    vi.useFakeTimers();
+    const now = 100_000;
+    vi.setSystemTime(now);
+    stream('x'.repeat(200)); // 50 tokens
+    const container = render({
+      showResponseTokensPerSecond: true,
+      startedAt: now - 4520,
+    });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(metaText(container)).toContain('10 tok/s');
+    expect(metaText(container)).not.toContain('10.0 tok/s');
+  });
+
+  it('localizes the streaming rate unit', () => {
+    vi.useFakeTimers();
+    stream('x'.repeat(80)); // 20 tokens over 0.5s => 40
+    const container = render({ showResponseTokensPerSecond: true }, 'ru');
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(metaText(container)).toContain('40 ток/с');
+    expect(metaText(container)).not.toContain('tok/s');
   });
 
   it('omits the rate when no assistant tokens have arrived', () => {
@@ -220,7 +250,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(2000);
     });
-    expect(container.textContent).not.toContain('t/s');
+    expect(container.textContent).not.toContain('tok/s');
   });
 
   it('resets the receiving clock after the turn goes idle before a retry', () => {
@@ -242,11 +272,11 @@ describe('StreamingStatus response speed', () => {
       });
     };
     rerender();
-    // Turn 1 lasts 10 seconds at 20 t/s.
+    // Turn 1 lasts 10 seconds at 20 tok/s.
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
-    expect(metaText(container)).toContain('20 t/s');
+    expect(metaText(container)).toContain('20 tok/s');
 
     mocks.blocks = [
       { ...mocks.blocks[0]!, streaming: false } as DaemonTranscriptBlock,
@@ -257,7 +287,7 @@ describe('StreamingStatus response speed', () => {
       {
         kind: 'assistant',
         id: 'retry',
-        text: 'x'.repeat(800), // 200 tokens over 1s => 200 t/s
+        text: 'x'.repeat(800), // 200 tokens over 1s => 200 tok/s
         streaming: true,
         createdAt: 2,
         updatedAt: 2,
@@ -269,17 +299,17 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(metaText(container)).toContain('200 t/s');
+    expect(metaText(container)).toContain('200 tok/s');
   });
 
-  it('does not cap live rate at 125 t/s for fast streams', () => {
+  it('does not cap live rate at 125 tok/s for fast streams', () => {
     vi.useFakeTimers();
-    stream('x'.repeat(4000)); // 1000 tokens over 4s => 250 t/s
+    stream('x'.repeat(4000)); // 1000 tokens over 4s => 250 tok/s
     const container = render({ showResponseTokensPerSecond: true });
     act(() => {
       vi.advanceTimersByTime(4000);
     });
-    expect(metaText(container)).toContain('250 t/s');
+    expect(metaText(container)).toContain('250 tok/s');
   });
 
   it('catches up the displayed token counter proportionally for a large gap', () => {
@@ -382,9 +412,9 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
-    expect(container.textContent).not.toContain('t/s');
+    expect(container.textContent).not.toContain('tok/s');
 
-    // First streaming segment: 800 ASCII chars (200 tokens) over 2 seconds => 100 t/s.
+    // First streaming segment: 800 ASCII chars (200 tokens) over 2 seconds => 100 tok/s.
     mocks.streamingState = 'responding';
     mocks.blocks = [
       ...mocks.blocks,
@@ -402,7 +432,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(2_000);
     });
-    expect(metaText(container)).toContain('100 t/s');
+    expect(metaText(container)).toContain('100 tok/s');
 
     // Another 30s tool execution pause (hasActivePrompt keeps the turn alive).
     mocks.streamingState = 'idle';
@@ -414,9 +444,9 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(30_000);
     });
-    expect(container.textContent).not.toContain('t/s');
+    expect(container.textContent).not.toContain('tok/s');
 
-    // Second streaming segment: +1200 ASCII chars (+300 tokens => 500 total) over 3 seconds => 500 / 5s = 100 t/s.
+    // Second streaming segment: +1200 ASCII chars (+300 tokens => 500 total) over 3 seconds => 500 / 5s = 100 tok/s.
     mocks.streamingState = 'responding';
     mocks.blocks = [
       ...mocks.blocks,
@@ -434,7 +464,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(3_000);
     });
-    expect(metaText(container)).toContain('100 t/s');
+    expect(metaText(container)).toContain('100 tok/s');
   });
 
   it('resets active receiving time when a queued user turn begins without going idle', () => {
@@ -475,14 +505,14 @@ describe('StreamingStatus response speed', () => {
       });
     };
     rerender();
-    // Turn 1 streams for 10 seconds at 20 t/s.
+    // Turn 1 streams for 10 seconds at 20 tok/s.
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
-    expect(metaText(container)).toContain('20 t/s');
+    expect(metaText(container)).toContain('20 tok/s');
 
     // Queued Turn 2 starts back-to-back while hasActivePrompt stays true:
-    // 1600 ASCII chars (400 tok) over 2 seconds => 200 t/s (not 400 / 12s = 33 t/s).
+    // 1600 ASCII chars (400 tok) over 2 seconds => 200 tok/s (not 400 / 12s = 33 tok/s).
     mocks.blocks = [
       mocks.blocks[0]!,
       { ...mocks.blocks[1]!, streaming: false } as DaemonTranscriptBlock,
@@ -508,7 +538,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(2_000);
     });
-    expect(metaText(container)).toContain('200 t/s');
+    expect(metaText(container)).toContain('200 tok/s');
   });
 
   it.each([
@@ -532,7 +562,7 @@ describe('StreamingStatus response speed', () => {
         {
           kind: 'assistant',
           id: 'a1',
-          text: 'x'.repeat(6400), // 1600 tok over 4s => 400 t/s
+          text: 'x'.repeat(6400), // 1600 tok over 4s => 400 tok/s
           streaming: true,
           createdAt: 2,
           updatedAt: 2,
@@ -546,7 +576,7 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(4000);
       });
-      expect(metaText(container)).toContain('400 t/s');
+      expect(metaText(container)).toContain('400 tok/s');
 
       // Silent gap: streamingState goes idle while hasActivePrompt keeps the
       // turn alive, so the host drops startedAt to undefined.
@@ -559,9 +589,9 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(20_000);
       });
-      expect(container.textContent).not.toContain('t/s');
+      expect(container.textContent).not.toContain('tok/s');
 
-      // Resume: 2400 total tok over 4s + 2s of receiving = 400 t/s.
+      // Resume: 2400 total tok over 4s + 2s of receiving = 400 tok/s.
       mocks.streamingState = 'responding';
       mocks.blocks = [
         ...mocks.blocks,
@@ -579,7 +609,7 @@ describe('StreamingStatus response speed', () => {
       act(() => {
         vi.advanceTimersByTime(2000);
       });
-      expect(metaText(container)).toContain('400 t/s');
+      expect(metaText(container)).toContain('400 tok/s');
     },
   );
 
@@ -599,7 +629,7 @@ describe('StreamingStatus response speed', () => {
       {
         kind: 'assistant',
         id: 'a1',
-        text: 'x'.repeat(6400), // 1600 tok over 4s => 400 t/s
+        text: 'x'.repeat(6400), // 1600 tok over 4s => 400 tok/s
         streaming: true,
         createdAt: 2,
         updatedAt: 2,
@@ -613,7 +643,7 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(4000);
     });
-    expect(metaText(container)).toContain('400 t/s');
+    expect(metaText(container)).toContain('400 tok/s');
 
     mocks.blocks = [
       ...mocks.blocks,
@@ -631,10 +661,10 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(2000);
     });
-    // 2000 tok over 6s of receiving => 333 t/s, not a reset to 0 or the
-    // 104_000 anchor that would inflate it to 1000 t/s.
-    expect(metaText(container)).toContain('333 t/s');
-    expect(metaText(container)).not.toContain('1000 t/s');
+    // 2000 tok over 6s of receiving => 333 tok/s, not a reset to 0 or the
+    // 104_000 anchor that would inflate it to 1000 tok/s.
+    expect(metaText(container)).toContain('333 tok/s');
+    expect(metaText(container)).not.toContain('1000 tok/s');
   });
 
   it('does not accrue receiving time while streamingState is not responding', () => {
@@ -670,9 +700,9 @@ describe('StreamingStatus response speed', () => {
     act(() => {
       vi.advanceTimersByTime(1000);
     });
-    // 1000 tok over 1s of responding => 1000 t/s, not 1000 / 6s = 167 t/s.
-    expect(metaText(container)).toContain('1000 t/s');
-    expect(metaText(container)).not.toContain('167 t/s');
+    // 1000 tok over 1s of responding => 1000 tok/s, not 1000 / 6s = 167 tok/s.
+    expect(metaText(container)).toContain('1000 tok/s');
+    expect(metaText(container)).not.toContain('167 tok/s');
   });
 
   it('seeds once from the first defined startedAt when mounting during a silent gap', () => {
@@ -722,12 +752,12 @@ describe('StreamingStatus response speed', () => {
       },
     ];
     // Resume with the turn anchor: 22s since turn start at resume + 2s of
-    // receiving = 24s, so 2400 tok / 24s = 100 t/s (not tokens / 2s = 1200).
+    // receiving = 24s, so 2400 tok / 24s = 100 tok/s (not tokens / 2s = 1200).
     rerender({ hasActivePrompt: true, startedAt: 98_000 });
     act(() => {
       vi.advanceTimersByTime(2000);
     });
-    expect(metaText(container)).toContain('100 t/s');
-    expect(metaText(container)).not.toContain('1200 t/s');
+    expect(metaText(container)).toContain('100 tok/s');
+    expect(metaText(container)).not.toContain('1200 tok/s');
   });
 });

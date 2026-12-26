@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { DatabaseIcon, GaugeIcon } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
+  formatOutputSpeedHeadline,
+  formatOutputSpeedSource,
   formatOutputSpeedTooltip,
   formatSpeed,
   resolvePrimaryOutputSpeed,
@@ -65,8 +66,8 @@ export function formatCacheHitPercent(
 export { formatSpeed };
 
 /**
- * Reading under the composer: turns and the active model's recent main-request
- * output speed, then session token totals and cache hit. It reads the same
+ * Reading under the composer: turns, cumulative tokens, cache hit and
+ * the active model's recent main-request output speed. It reads the same
  * stats as the token usage panel, with the same definitions, and falls back to
  * the latest active main model or session totals when no active-model samples
  * exist.
@@ -81,6 +82,7 @@ export function ComposerUsageStats({
   onOpen,
 }: ComposerUsageStatsProps) {
   const { t } = useI18n();
+  const descriptionId = useId();
   const [status, setStatus] = useState<SessionUsageStatsSnapshot | null>(null);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
@@ -214,30 +216,49 @@ export function ComposerUsageStats({
     cachePercent !== undefined
       ? t('tokenUsage.bar.cacheHit', { percent: cachePercent })
       : undefined;
+  const tokenUnit = t('tokenUsage.bar.tokenUnit');
   const tokensText = t('tokenUsage.bar.tokens', {
     count: formatCompact(totals.total),
+    unit: tokenUnit,
   });
 
-  const activity = [turnsText, speedText].filter(
-    (part): part is string => !!part,
+  const speedLabel =
+    formatOutputSpeedTooltip(speedReading, formatSpeed, t) ??
+    (speedText
+      ? formatOutputSpeedHeadline(speedReading, speedText, t)
+      : undefined);
+  const reading = [turnsText, tokensText, cacheText, speedText]
+    .filter(Boolean)
+    .join(' · ');
+  const speedSource = formatOutputSpeedSource(speedReading, t);
+  const accessibleLabel = [reading, speedSource, t('tokenUsage.open')]
+    .filter(Boolean)
+    .join('. ');
+  const detailVars = {
+    total: formatCompact(totals.total),
+    input: formatCompact(totals.prompt),
+    cached: formatCompact(totals.cached),
+    output: formatCompact(totals.output),
+  };
+  const tokenDetail = t(
+    cacheHitUnknown
+      ? 'tokenUsage.tokenCompositionNoCache'
+      : 'tokenUsage.bar.detailTokens',
+    detailVars,
   );
-  const usage = [tokensText, cacheText].filter(
-    (part): part is string => !!part,
+  const description = t(
+    cacheHitUnknown
+      ? 'tokenUsage.tokenCompositionNoCache'
+      : 'tokenUsage.bar.detailBreakdown',
+    detailVars,
   );
-  const reading = [...activity, ...usage].join(' · ');
-  const speedTooltip = formatOutputSpeedTooltip(speedReading, formatSpeed, t);
-  const tokenDetail = cacheHitUnknown
-    ? undefined
-    : t('tokenUsage.bar.detailTokens', {
-        total: formatCompact(totals.total),
-        input: formatCompact(totals.prompt),
-        cached: formatCompact(totals.cached),
-        output: formatCompact(totals.output),
-      });
-  const titleParts = [speedTooltip, tokenDetail].filter(
-    (part): part is string => Boolean(part),
-  );
-  const title = titleParts.length > 0 ? titleParts.join('\n') : undefined;
+  const title = [
+    [turnsText, cacheText].filter(Boolean).join(' · '),
+    tokenDetail,
+    speedLabel,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return (
     <div className={styles.bar} data-web-shell-composer-usage>
@@ -246,50 +267,24 @@ export function ComposerUsageStats({
         className={styles.reading}
         onClick={onOpen}
         disabled={!onOpen}
-        aria-label={
-          speedTooltip
-            ? `${reading}. ${speedTooltip}. ${t('tokenUsage.open')}`
-            : `${reading}. ${t('tokenUsage.open')}`
-        }
+        aria-label={accessibleLabel}
+        aria-describedby={descriptionId}
         title={title}
       >
-        {activity.length > 0 && (
-          <span className={styles.group} data-stat="activity">
-            <GaugeIcon
-              className={styles.icon}
-              strokeWidth={1.5}
-              aria-hidden="true"
-            />
-            <Segments parts={activity} />
-          </span>
-        )}
-        {activity.length > 0 && <span aria-hidden="true"> · </span>}
-        <span className={styles.group} data-stat="usage">
-          <DatabaseIcon
-            className={styles.icon}
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <Segments parts={usage} />
+        <span className={styles.primary}>
+          {[turnsText, tokensText].filter(Boolean).join(' · ')}
         </span>
+        <span className={styles.compact} dir="ltr" aria-hidden="true">
+          {turnsText && `#${status.promptCount} · `}
+          {formatCompact(totals.total)}
+          <span className={styles.unit}> {tokenUnit}</span>
+        </span>
+        {cacheText && <span className={styles.cache}> · {cacheText}</span>}
+        {speedText && <span className={styles.speed}> · {speedText}</span>}
       </button>
+      <span id={descriptionId} className="sr-only">
+        {description}
+      </span>
     </div>
-  );
-}
-
-function Segments({ parts }: { parts: string[] }) {
-  return (
-    <span className={styles.text}>
-      {parts.map((part, index) => (
-        <span key={index}>
-          {index > 0 && (
-            <span className={styles.separator} aria-hidden="true">
-              ·
-            </span>
-          )}
-          {part}
-        </span>
-      ))}
-    </span>
   );
 }

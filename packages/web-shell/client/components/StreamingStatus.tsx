@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
 import { formatTokenCount } from '../utils/formatTokenCount';
+import { formatSpeed } from './artifacts/tokenUsageTotals';
 import type { ComposerCompressionStripProps } from './composer/ComposerCompressionStrip';
 import { COMPOSER_COMPRESSION_NARROW_QUERY } from './composer/composer-compression-strip-policy';
 import { compactRetryReasonText } from './sidebar/retry-status-label';
@@ -212,7 +213,7 @@ export function StreamingStatus({
     isReceivingContent &&
     actualOutputTokens > 0 &&
     receivingElapsedMs >= 500
-      ? ` · ${formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000))}`
+      ? ` · ${t('tokenUsage.tokensPerSecond', { rate: formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000)) })}`
       : '';
   // Same copy on every pointer: touch devices may still have a hardware Esc
   // (iPad + keyboard), and the hint is a tappable button for those that don't.
@@ -430,8 +431,8 @@ export function StreamingStatus({
 }
 
 function formatTokensPerSecond(rate: number): string {
-  if (!Number.isFinite(rate) || rate <= 0) return '0 t/s';
-  return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} t/s`;
+  if (!Number.isFinite(rate) || rate <= 0) return '0';
+  return formatSpeed(rate);
 }
 
 function elapsedSeconds(startedAt: number): number {

@@ -4799,10 +4799,13 @@ export const ZH_TW: Record<string, MessageValue> = {
     `輸入 ${v?.input ?? 0} · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
-  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
-  'tokenUsage.bar.cacheHit': (v) => `快取命中 ${v?.percent ?? 0}%`,
+  'tokenUsage.bar.tokens': (v) => `累計 ${v?.count ?? 0} ${v?.unit ?? 'tok'}`,
+  'tokenUsage.bar.tokenUnit': 'tok',
+  'tokenUsage.bar.cacheHit': (v) => `快取 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `總計 ${v?.total ?? 0} · 輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `輸入 ${v?.input ?? 0}（快取 ${v?.cached ?? 0}） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主對話有效速度（含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -4813,6 +4816,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     `${v?.model ? `${v.model} · ` : ''}該模型累計生成速度（不含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `純生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `會話均值 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `會話均值（純生成） ${v?.speed ?? ''}`,
   'channelEvents.title': '頻道事件',
   'channelEvents.subtitle':
     '每個頻道做了什麼：接收或跳過了什麼、發表了什麼、入站任務如何流轉、輪詢是否正常。',

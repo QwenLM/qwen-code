@@ -1,15 +1,22 @@
 .bar {
+  position: relative;
+  container-type: inline-size;
   display: flex;
   justify-content: center;
   min-width: 0;
   margin: -4px 0 8px;
   flex-shrink: 0;
+  /* @container em thresholds below resolve against this font-size. */
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .reading {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   min-width: 0;
   max-width: 100%;
   padding: 2px 8px;
@@ -17,10 +24,6 @@
   border-radius: 6px;
   background: none;
   font: inherit;
-  font-size: var(
-    --web-shell-text-xs,
-    calc(12px * var(--web-shell-font-scale, 1))
-  );
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
@@ -51,25 +54,41 @@
   }
 }
 
-.group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
+.compact {
+  display: none;
 }
 
-.icon {
-  width: 14px;
-  height: 14px;
-  flex: none;
+@container (width < 13em) {
+  .unit {
+    display: none;
+  }
 }
 
-.text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@container (width < 18em) {
+  .primary {
+    display: none;
+  }
+
+  .compact {
+    display: inline;
+  }
 }
 
-.separator {
-  margin: 0 6px;
+@container (width < 40em) {
+  .cache {
+    display: none;
+  }
+}
+
+@container (width < 27em) {
+  .speed {
+    display: none;
+  }
+}
+
+@container (width < 21em) {
+  .reading {
+    padding-inline: 0;
+    letter-spacing: -0.03em;
+  }
 }

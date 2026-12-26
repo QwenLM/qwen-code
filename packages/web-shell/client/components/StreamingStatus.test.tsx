@@ -260,15 +260,15 @@ describe('StreamingStatus response speed', () => {
   }
 
   it.each([
-    { chars: 80, rate: '4.0 t/s' },
-    { chars: 400, rate: '20 t/s' },
+    { chars: 80, rate: '4.0 tok/s' },
+    { chars: 400, rate: '20 tok/s' },
   ])(
     'shows $rate from the current token estimate over elapsed time',
     ({ chars, rate }) => {
       vi.useFakeTimers();
       stream('x'.repeat(chars));
       const container = render({}, { showResponseTokensPerSecond: true });
-      expect(container.textContent).not.toContain('t/s');
+      expect(container.textContent).not.toContain('tok/s');
       act(() => {
         vi.advanceTimersByTime(5000);
       });
@@ -291,7 +291,7 @@ describe('StreamingStatus response speed', () => {
       container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
     expect(metaText).toMatch(/\b20 tok\b/);
     expect(metaText).not.toContain('tokens');
-    expect(container.textContent).not.toContain('t/s');
+    expect(container.textContent).not.toContain('tok/s');
   });
 
   it('hides the rate while waiting even if the transcript retains a streaming block', () => {
@@ -306,7 +306,7 @@ describe('StreamingStatus response speed', () => {
       container.querySelector('[class*="streamingMeta"]')?.textContent ?? '';
     expect(metaText).toMatch(/\b20 tok\b/);
     expect(metaText).not.toContain('tokens');
-    expect(container.textContent).not.toContain('t/s');
+    expect(container.textContent).not.toContain('tok/s');
   });
 });
 

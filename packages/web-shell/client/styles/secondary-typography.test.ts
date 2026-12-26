@@ -697,11 +697,40 @@ describe('secondary typography floor, scaling, and anti-clipping contracts', () 
     expect(chip.get('min-height')).toBeDefined();
     expect(chip.get('height')).toBe('auto');
 
+    const usageBar = getRuleDecls(
+      '../components/ComposerUsageStats.module.css',
+      '.bar',
+    )[0]!;
+    expect(usageBar.get('font-size')).toContain('--web-shell-text-xs');
+    expect(usageBar.get('font-size')).toContain('--web-shell-font-scale');
+    expect(usageBar.get('container-type')).toBe('inline-size');
     const usageReading = getRuleDecls(
       '../components/ComposerUsageStats.module.css',
       '.reading',
     )[0]!;
     expect(usageReading.get('line-height')).not.toMatch(/px$/);
+    expect(usageReading.get('font-size')).toBeUndefined();
+    for (const [query, selector, display] of [
+      ['width < 13em', '.unit', 'none'],
+      ['width < 18em', '.primary', 'none'],
+      ['width < 18em', '.compact', 'inline'],
+      ['width < 40em', '.cache', 'none'],
+      ['width < 27em', '.speed', 'none'],
+    ] as const) {
+      const decls = getRuleDeclsInAtRule(
+        '../components/ComposerUsageStats.module.css',
+        query,
+        selector,
+      )[0]!;
+      expect(decls.get('display'), `${query} ${selector}`).toBe(display);
+    }
+    const usageTight = getRuleDeclsInAtRule(
+      '../components/ComposerUsageStats.module.css',
+      'width < 21em',
+      '.reading',
+    )[0]!;
+    expect(usageTight.get('padding-inline')).toBe('0');
+    expect(usageTight.get('letter-spacing')).toBe('-0.03em');
 
     // DialogPrimitives .tools-status-badge & EnvironmentPanel .agentTag
     const toolsBadge = getRuleDecls(

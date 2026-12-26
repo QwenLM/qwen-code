@@ -543,6 +543,47 @@ export function resolvePrimaryOutputSpeed(
   };
 }
 
+function trimSpeedSource(value: string): string {
+  return value.replace(/[\s:：·,،]+$/u, '');
+}
+
+function outputSpeedHeadlineKey(reading: OutputSpeedReading): string {
+  if (!reading.isRecent && !reading.modelLabel) {
+    return reading.legacy
+      ? 'tokenUsage.bar.speedSessionAvgGeneration'
+      : 'tokenUsage.bar.speedSessionAvg';
+  }
+  if (reading.isRecent) {
+    return reading.legacy
+      ? 'tokenUsage.bar.speedRecentGeneration'
+      : 'tokenUsage.bar.speedRecentEffective';
+  }
+  return reading.legacy
+    ? 'tokenUsage.bar.speedModelGeneration'
+    : 'tokenUsage.bar.speedModelEffective';
+}
+
+export function formatOutputSpeedHeadline(
+  reading: OutputSpeedReading | undefined,
+  formattedSpeed: string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  if (!reading) return undefined;
+  return t(outputSpeedHeadlineKey(reading), {
+    model: reading.modelLabel ?? '',
+    count: reading.sampleCount ?? 0,
+    speed: formattedSpeed,
+  });
+}
+
+export function formatOutputSpeedSource(
+  reading: OutputSpeedReading | undefined,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string | undefined {
+  const source = formatOutputSpeedHeadline(reading, '', t);
+  return source ? trimSpeedSource(source) || undefined : undefined;
+}
+
 export function formatOutputSpeedTooltip(
   reading: OutputSpeedReading | undefined,
   formatRate: (rate: number) => string,
@@ -553,26 +594,7 @@ export function formatOutputSpeedTooltip(
   const formattedSpeed = t('tokenUsage.tokensPerSecond', {
     rate: formatRate(reading.speed),
   });
-  const headline = reading.isRecent
-    ? t(
-        reading.legacy
-          ? 'tokenUsage.bar.speedRecentGeneration'
-          : 'tokenUsage.bar.speedRecentEffective',
-        {
-          model: reading.modelLabel ?? '',
-          count: reading.sampleCount ?? 0,
-          speed: formattedSpeed,
-        },
-      )
-    : t(
-        reading.legacy
-          ? 'tokenUsage.bar.speedModelGeneration'
-          : 'tokenUsage.bar.speedModelEffective',
-        {
-          model: reading.modelLabel ?? '',
-          speed: formattedSpeed,
-        },
-      );
+  const headline = formatOutputSpeedHeadline(reading, formattedSpeed, t)!;
   const extras: string[] = [];
   if (!reading.legacy && reading.generationSpeed !== undefined) {
     extras.push(

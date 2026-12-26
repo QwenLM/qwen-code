@@ -196,10 +196,13 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.unavailable': 'Usage is unavailable for this session.',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${Number(v?.count) === 1 ? 'turn' : 'turns'}`,
-  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
-  'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% cache hit`,
+  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} ${v?.unit ?? 'tok'} total`,
+  'tokenUsage.bar.tokenUnit': 'tok',
+  'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% cached`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Total ${v?.total ?? 0} · Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}Recent ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'main request' : 'main requests'} (incl. TTFT): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -210,6 +213,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}Model cumulative (generation only): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `Generation ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `Session avg ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `Session avg (generation only) ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'Live history · 1 min',
   'tokenUsage.history.minutesSection': 'By minute',
   'tokenUsage.history.cache': 'Cache hit',
@@ -382,10 +387,13 @@ export const TOKEN_USAGE_MESSAGES_JA: Record<string, TokenUsageMessage> = {
   'tokenUsage.unavailable': 'このセッションでは使用量を取得できません。',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${Number(v?.count) === 1 ? 'ターン' : 'ターン'}`,
-  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0}tok`,
-  'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% キャッシュヒット`,
+  'tokenUsage.bar.tokens': (v) => `累計 ${v?.count ?? 0} ${v?.unit ?? 'tok'}`,
+  'tokenUsage.bar.tokenUnit': 'tok',
+  'tokenUsage.bar.cacheHit': (v) => `キャッシュ ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
-    `合計 ${v?.total ?? 0} · 入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}） · 出力 ${v?.output ?? 0}`,
+    `合計 ${v?.total ?? 0} · 入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}) · 出力 ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `入力 ${v?.input ?? 0} (キャッシュ ${v?.cached ?? 0}) · 出力 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'メインリクエスト' : 'メインリクエスト'} (TTFT を含む): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -396,6 +404,8 @@ export const TOKEN_USAGE_MESSAGES_JA: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}モデル累計 (生成のみ): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `セッション平均 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `セッション平均（生成のみ） ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'ライブ履歴 · 1 分',
   'tokenUsage.history.minutesSection': '分別',
   'tokenUsage.history.cache': 'キャッシュヒット',
@@ -557,10 +567,13 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `输入 ${v?.input ?? 0} · 输出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '当前会话无法读取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 轮`,
-  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
-  'tokenUsage.bar.cacheHit': (v) => `缓存命中 ${v?.percent ?? 0}%`,
+  'tokenUsage.bar.tokens': (v) => `累计 ${v?.count ?? 0} ${v?.unit ?? 'tok'}`,
+  'tokenUsage.bar.tokenUnit': 'tok',
+  'tokenUsage.bar.cacheHit': (v) => `缓存 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `总计 ${v?.total ?? 0} · 输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主对话有效速度（含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -571,6 +584,8 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}该模型累计生成速度（不含首 token）：${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `纯生成 ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `会话均值 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `会话均值（纯生成） ${v?.speed ?? ''}`,
   'tokenUsage.history.title': '实时历史 · 分钟',
   'tokenUsage.history.minutesSection': '按分钟',
   'tokenUsage.history.cache': '缓存命中',
@@ -745,10 +760,13 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.unavailable': 'Расход для этой сессии недоступен.',
   'tokenUsage.bar.turns': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
-  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} ток`,
-  'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% попаданий в кэш`,
+  'tokenUsage.bar.tokens': (v) => `Всего ${v?.count ?? 0} ${v?.unit ?? 'ток'}`,
+  'tokenUsage.bar.tokenUnit': 'ток',
+  'tokenUsage.bar.cacheHit': (v) => `Кэш ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}${ruLatest(v?.count)} ${v?.count ?? 0} ${ruMainRequests(v?.count)} (с учётом TTFT): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -760,6 +778,8 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.speedGenDetail': (v) => `Генерация ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) =>
     `Среднее за сессию ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `Среднее за сессию (только генерация) ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'История в реальном времени · 1 мин',
   'tokenUsage.history.minutesSection': 'По минутам',
   'tokenUsage.history.cache': 'Попадания в кэш',
@@ -928,11 +948,26 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokenCompositionNoCache': (v) =>
     `الإدخال ${v?.input ?? 0} · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.unavailable': 'بيانات الاستخدام غير متوفرة لهذه الجلسة.',
-  'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} جولات`,
-  'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} رمز`,
-  'tokenUsage.bar.cacheHit': (v) => `إصابة التخزين المؤقت ${v?.percent ?? 0}%`,
+  'tokenUsage.bar.turns': (v) => {
+    const count = v?.count ?? 0;
+    return arPlural(
+      count,
+      '0 جولات',
+      'جولة واحدة',
+      'جولتان',
+      `${count} جولات`,
+      `${count} جولة`,
+      `${count} جولة`,
+    );
+  },
+  'tokenUsage.bar.tokens': (v) =>
+    `الإجمالي ${v?.count ?? 0} ${v?.unit ?? 'رمز'}`,
+  'tokenUsage.bar.tokenUnit': 'رمز',
+  'tokenUsage.bar.cacheHit': (v) => `المخزّن مؤقتًا ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
+  'tokenUsage.bar.detailBreakdown': (v) =>
+    `الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
   'tokenUsage.bar.speedRecentEffective': (v) =>
     `${v?.model ? `${v.model} · ` : ''}آخر ${arMainRequests(v?.count)} (شامل أول رمز): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedRecentGeneration': (v) =>
@@ -943,6 +978,8 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
     `${v?.model ? `${v.model} · ` : ''}السرعة التراكمية للنموذج (التوليد فقط): ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedGenDetail': (v) => `التوليد ${v?.speed ?? ''}`,
   'tokenUsage.bar.speedSessionAvg': (v) => `متوسط الجلسة ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvgGeneration': (v) =>
+    `متوسط الجلسة (التوليد فقط) ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'السجل المباشر · دقيقة',
   'tokenUsage.history.minutesSection': 'حسب الدقيقة',
   'tokenUsage.history.cache': 'إصابة التخزين المؤقت',

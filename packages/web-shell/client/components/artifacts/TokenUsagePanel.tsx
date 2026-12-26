@@ -231,7 +231,16 @@ export function TokenUsagePanel({
       ) : status === null ? (
         <div className={styles.empty}>{t('common.loading')}</div>
       ) : status.unavailable ? (
-        <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
+        <>
+          {status.promptCount > 0 && (
+            <div className={styles.heroMeta}>
+              <span className={styles.metaText}>
+                {t('tokenUsage.bar.turns', { count: status.promptCount })}
+              </span>
+            </div>
+          )}
+          <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
+        </>
       ) : (
         <TokenUsageBody
           status={status}
@@ -300,10 +309,38 @@ function TokenUsageBody({
       }
     />
   );
+  const turnsMeta =
+    status.promptCount > 0 ? (
+      <span className={styles.metaText}>
+        {t('tokenUsage.bar.turns', { count: status.promptCount })}
+      </span>
+    ) : null;
+  const heroMeta = (
+    <div className={styles.heroMeta}>
+      {turnsMeta}
+      <button
+        type="button"
+        className={styles.refreshButton}
+        aria-label={t('tokenUsage.refresh')}
+        title={t('tokenUsage.refresh')}
+        onClick={onRefresh}
+      >
+        <RefreshCwIcon size={14} aria-hidden="true" />
+      </button>
+      {lastUpdated > 0 && (
+        <span className={styles.metaText}>
+          {t('tokenUsage.updatedAt', {
+            time: new Date(lastUpdated).toLocaleTimeString(),
+          })}
+        </span>
+      )}
+    </div>
+  );
   if (!entries.length) {
     return (
       <div key="boards" className={styles.boardsSingle}>
         <div key="secondary" className={styles.secondaryColumn}>
+          {turnsMeta && <div className={styles.heroMeta}>{turnsMeta}</div>}
           {timeline}
         </div>
       </div>
@@ -376,24 +413,7 @@ function TokenUsageBody({
   return (
     <div key="boards" className={styles.boards}>
       <div key="primary" className={styles.primaryColumn}>
-        <div className={styles.heroMeta}>
-          <button
-            type="button"
-            className={styles.refreshButton}
-            aria-label={t('tokenUsage.refresh')}
-            title={t('tokenUsage.refresh')}
-            onClick={onRefresh}
-          >
-            <RefreshCwIcon size={14} aria-hidden="true" />
-          </button>
-          {lastUpdated > 0 && (
-            <span className={styles.updatedAt}>
-              {t('tokenUsage.updatedAt', {
-                time: new Date(lastUpdated).toLocaleTimeString(),
-              })}
-            </span>
-          )}
-        </div>
+        {heroMeta}
         <dl className={styles.hero} data-testid="token-usage-hero">
           {figures.map(({ label, value, wide, title }) => (
             <div
