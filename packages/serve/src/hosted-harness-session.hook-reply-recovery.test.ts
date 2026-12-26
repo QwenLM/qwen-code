@@ -25,18 +25,27 @@ import {
   useRuntimeTakeover,
 } from './hosted-harness-session-takeover.test-helper.js';
 import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer, type ServerResponse } from 'node:http';
 import path from 'node:path';
 import supertest from 'supertest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { LocalJsonlManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
+import {
+  LocalJsonlManagedSessionJournalHandle,
+  LocalJsonlManagedSessionJournalStore,
+} from '@qwen-code/qwen-code-core/managed-runtime/local-jsonl-managed-session-journal-store.js';
 import { ManagedSessionRecordSink } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-record-sink.js';
+import { assertManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import type {
   ManagedHookControl,
   ManagedHookOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import type { runHostedHarnessTextTurn } from './hosted-harness-model.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import * as stdio from './support/utils/stdioHelpers.js';
 
 type ModelInput = Parameters<typeof runHostedHarnessTextTurn>[0];
 
@@ -84,11 +93,39 @@ async function visibleText() {
     .map(({ payload }) => payload['text']);
 }
 
+/** The parts of the last committed assistant message in the journal. */
+async function committedAssistantParts() {
+  const committed = (await journal()).findLast(
+    ({ kind, payload }) =>
+      kind === 'message.committed' && payload['role'] === 'assistant',
+  );
+  if (!committed) return undefined;
+  const resources = LocalManagedSessionResourceStore.create({
+    runtimeBaseDir: state.root,
+    sessionKey: {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: SESSION_ID,
+    },
+  });
+  const record = JSON.parse(
+    (
+      await resources.read(
+        assertManagedSessionDurableRef(
+          committed.payload['contentRef'],
+          'assistant message',
+        ),
+      )
+    ).toString('utf8'),
+  ) as ChatRecord;
+  return record.message?.parts;
+}
+
 /** Asks for one round as the model loop does, and publishes some of it. */
 async function reply(
   input: ModelInput,
   round: number,
-  text: string,
+  text?: string,
   pendingToolResults = false,
 ) {
   const history = [{ role: 'user', parts: [{ text: `request ${round}` }] }];
@@ -108,8 +145,10 @@ async function reply(
       undefined,
     ),
   );
-  await input.textDeltas!.delta(text);
-  await input.textDeltas!.flush();
+  if (text !== undefined) {
+    await input.textDeltas!.delta(text);
+    await input.textDeltas!.flush();
+  }
   return attempt;
 }
 
@@ -117,12 +156,23 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
   useRuntimeTakeover();
 
   let asynchronous: HookEventName | undefined;
+  let catalogEvents: HookEventName[];
+  let hookExecutions: Array<{
+    hookId: string;
+    lastAssistantMessage: unknown;
+  }>;
   let answers: Partial<
     Record<string, Omit<ManagedHookOperationView, 'operationId'>>
   >;
 
   beforeEach(() => {
     asynchronous = undefined;
+    catalogEvents = [
+      HookEventName.UserPromptSubmit,
+      HookEventName.Stop,
+      HookEventName.MessageDisplay,
+    ];
+    hookExecutions = [];
     answers = {};
     state.allowUnsealedTakeover = true;
     const broker = HostedWorkspaceBroker.prototype;
@@ -172,11 +222,7 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
             state: 'settled',
             catalog: {
               ...operation.pin,
-              hooks: [
-                HookEventName.UserPromptSubmit,
-                HookEventName.Stop,
-                HookEventName.MessageDisplay,
-              ].map((eventName) => ({
+              hooks: catalogEvents.map((eventName) => ({
                 hookId: eventName,
                 eventName,
                 sequential: false,
@@ -191,8 +237,17 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
           operation.kind === 'hook-execute'
             ? operation.operationId
             : operation.targetOperationId;
-        if (operation.kind === 'hook-execute')
+        if (operation.kind === 'hook-execute') {
           hookOf.set(operationId, operation.hookId);
+          hookExecutions.push({
+            hookId: operation.hookId,
+            lastAssistantMessage: (
+              operation.input as
+                | { last_assistant_message?: unknown }
+                | undefined
+            )?.last_assistant_message,
+          });
+        }
         return {
           operationId,
           state: 'settled',
@@ -203,6 +258,10 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
     );
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   /**
    * Loses the Harness while it runs `model`, which calls `reached` at the point
    * of the loss, and lets another one claim the Session.
@@ -210,6 +269,7 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
   async function loseHarness(
     definition: Record<string, unknown>,
     model: (input: ModelInput, reached: () => void) => Promise<unknown>,
+    initialMode: 'passive' | 'drive' | 'bare' = 'passive',
   ) {
     const reached = vi.fn();
     state.model.mockImplementationOnce(
@@ -239,15 +299,18 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
     });
 
     const replacement = await replacementApp();
-    const load = async (drive = false) => {
+    const load = async (mode: 'passive' | 'drive' | 'bare' = 'passive') => {
       const { body } = await replacementHeaders(
         supertest(replacement).post(`/session/${SESSION_ID}/load`),
       )
         .send({
           managedSessionStore: storeFor(BOOT_ID_2),
           ...definition,
-          [drive ? 'driveRuntimeRecovery' : 'passiveManagedRuntimeRecovery']:
-            true,
+          ...(mode === 'drive'
+            ? { driveRuntimeRecovery: true }
+            : mode === 'passive'
+              ? { passiveManagedRuntimeRecovery: true }
+              : {}),
         })
         .expect(200);
       return async () =>
@@ -259,7 +322,7 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
             .expect(200)
         ).body.recoveryBlocked;
     };
-    return { blocked: await load(), load };
+    return { blocked: await load(initialMode), load };
   }
 
   const completes = () =>
@@ -286,6 +349,7 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
     ['the first reply', HOOKS, 0, async () => {}],
     ['the first reply with MCP servers', MCP, 0, async () => {}],
     ['a reply after a tool', HOOKS, 1, runTool],
+    ['a reply after a tool with MCP servers', MCP, 1, runTool],
     [
       'a reply after a Stop Hook continued the Turn',
       HOOKS,
@@ -323,31 +387,104 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
     expect(state.model).toHaveBeenCalledTimes(2);
     expect(resumed()?.round).toBe(round);
     expect(await visibleText()).toEqual([]);
+    expect(await committedAssistantParts()).toEqual([{ text: 'hello back' }]);
     expect(
       (await journal()).filter(({ kind }) => kind === 'model.attempt').at(-1)
         ?.payload['state'],
     ).toBe('abandoned');
   });
 
-  it.each([HookEventName.Stop, HookEventName.MessageDisplay])(
-    'does not ask again once a %s Hook may have seen the reply',
-    async (event) => {
-      const { blocked } = await loseHarness(HOOKS, async (input, reached) => {
-        const attempt = await reply(input, 0, 'old text');
-        await attempt(true, []);
-        await input.hooks!.fire(
-          event,
-          attempt.attemptId,
-          { prompt_id: PROMPT_ID },
-          input.signal,
-        );
-        reached();
-        await never();
-      });
+  it('does not ask again once a Stop Hook may have seen the reply', async () => {
+    const log = vi
+      .spyOn(stdio, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+    const { blocked } = await loseHarness(HOOKS, async (input, reached) => {
+      const attempt = await reply(input, 0, 'old text');
+      await attempt(true, []);
+      await input.hooks!.fire(
+        HookEventName.Stop,
+        attempt.attemptId,
+        { prompt_id: PROMPT_ID },
+        input.signal,
+      );
+      reached();
+      await never();
+    });
+
+    expect(await blocked()).toBe(true);
+    expect(state.model).toHaveBeenCalledOnce();
+    expect(await visibleText()).toEqual(['old text']);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `model resume skipped (hook_after_request): prompt=${PROMPT_ID} operation=`,
+      ),
+    );
+  });
+
+  it('does not ask again once a MessageDisplay Hook may have seen the buffered reply', async () => {
+    const log = vi
+      .spyOn(stdio, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+    const { blocked } = await loseHarness(HOOKS, async (input, reached) => {
+      // Production drops textDeltas when an eligible MessageDisplay Hook is
+      // active, so the reply is buffered rather than journaled as deltas.
+      const attempt = await reply(input, 0);
+      await attempt(true, []);
+      await input.hooks!.fire(
+        HookEventName.MessageDisplay,
+        attempt.attemptId,
+        { prompt_id: PROMPT_ID },
+        input.signal,
+      );
+      reached();
+      await never();
+    });
+
+    expect(await blocked()).toBe(true);
+    expect(state.model).toHaveBeenCalledOnce();
+    expect(
+      (await journal()).filter(({ kind }) => kind === 'message.delta'),
+    ).toEqual([]);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `model resume skipped (hook_after_request): prompt=${PROMPT_ID} operation=`,
+      ),
+    );
+  });
+
+  it.each(['passive', 'bare'] as const)(
+    'does not ask again for a reply after a tool once a Stop Hook has finished (%s load)',
+    async (mode) => {
+      const log = vi
+        .spyOn(stdio, 'writeStderrLineSafe')
+        .mockImplementation(() => {});
+      const { blocked } = await loseHarness(
+        HOOKS,
+        async (input, reached) => {
+          await runTool(input);
+          const attempt = await reply(input, 1, 'old text', true);
+          await attempt(true, []);
+          await input.hooks!.fire(
+            HookEventName.Stop,
+            attempt.attemptId,
+            { prompt_id: PROMPT_ID },
+            input.signal,
+          );
+          reached();
+          await never();
+        },
+        mode,
+      );
 
       expect(await blocked()).toBe(true);
       expect(state.model).toHaveBeenCalledOnce();
+      expect(await outcome()).toBeUndefined();
       expect(await visibleText()).toEqual(['old text']);
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `model resume skipped (hook_after_request): prompt=${PROMPT_ID} operation=`,
+        ),
+      );
     },
   );
 
@@ -377,10 +514,14 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
 
     await completes();
     expect(await visibleText()).toEqual([]);
+    expect(await committedAssistantParts()).toEqual([{ text: 'hello back' }]);
   });
 
   it('asks again only when the outcome of every Hook is known', async () => {
     asynchronous = HookEventName.UserPromptSubmit;
+    const log = vi
+      .spyOn(stdio, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
     const { blocked, load } = await loseHarness(
       HOOKS,
       async (input, reached) => {
@@ -398,12 +539,217 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
     expect(await blocked()).toBe(true);
     expect(state.model).toHaveBeenCalledOnce();
     expect(await visibleText()).toEqual(['old text']);
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `model resume skipped (pending_hooks): prompt=${PROMPT_ID} pending_hooks=true`,
+      ),
+    );
 
     delete answers[HookEventName.UserPromptSubmit];
-    await load(true);
+    await load('drive');
     await completes();
     expect(state.model).toHaveBeenCalledTimes(2);
     expect(await visibleText()).toEqual([]);
+    expect(await committedAssistantParts()).toEqual([{ text: 'hello back' }]);
+  });
+
+  it('retracts partial text and runs Stop once for the replacement reply in the real model loop', async () => {
+    catalogEvents = [HookEventName.UserPromptSubmit, HookEventName.Stop];
+    const actualModel = await vi.importActual<
+      typeof import('./hosted-harness-model.js')
+    >('./hosted-harness-model.js');
+    state.model.mockImplementation(
+      actualModel.runHostedHarnessTextTurn as never,
+    );
+
+    const openStreams: ServerResponse[] = [];
+    let requests = 0;
+    const modelServer = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+        // drain request body
+      }
+      if (req.method !== 'POST') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      requests += 1;
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      const writeChunk = (
+        delta: Record<string, unknown>,
+        finishReason: string | null,
+      ) =>
+        res.write(
+          `data: ${JSON.stringify({
+            id: `reply-${requests}`,
+            object: 'chat.completion.chunk',
+            created: 0,
+            model: 'hook-reply-fixture',
+            choices: [{ index: 0, delta, finish_reason: finishReason }],
+          })}\n\n`,
+        );
+      if (requests === 1) {
+        writeChunk({ role: 'assistant', content: 'partial old text' }, null);
+        openStreams.push(res);
+        return;
+      }
+      writeChunk({ role: 'assistant', content: 'complete replacement' }, null);
+      writeChunk({}, 'stop');
+      res.end('data: [DONE]\n\n');
+    });
+    await new Promise<void>((resolve) =>
+      modelServer.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const address = modelServer.address();
+      if (!address || typeof address === 'string')
+        throw new Error('Failed to bind local model server');
+      const modelBaseUrl = `http://127.0.0.1:${address.port}/v1`;
+      const configDir = path.join(state.root, 'qwen-home');
+      await mkdir(configDir, { recursive: true });
+      await writeFile(
+        path.join(configDir, 'settings.json'),
+        JSON.stringify({
+          security: { auth: { selectedType: 'openai' } },
+          model: { name: 'hook-reply-fixture' },
+          telemetry: { enabled: false },
+          modelProviders: {
+            openai: [
+              {
+                id: 'hook-reply-fixture',
+                envKey: 'OPENAI_API_KEY',
+                baseUrl: modelBaseUrl,
+              },
+            ],
+          },
+        }),
+      );
+      vi.stubEnv('QWEN_HOME', configDir);
+      vi.stubEnv('QWEN_RUNTIME_DIR', path.join(state.root, 'qwen-runtime'));
+      vi.stubEnv('OPENAI_API_KEY', 'hook-reply-fixture-key');
+      vi.stubEnv('OPENAI_BASE_URL', modelBaseUrl);
+      vi.stubEnv('OPENAI_MODEL', 'hook-reply-fixture');
+      vi.stubEnv('QWEN_MODEL', 'hook-reply-fixture');
+
+      const server = await app(true);
+      const created = await headers(supertest(server).post('/session'))
+        .send({
+          sessionId: SESSION_ID,
+          sessionScope: 'thread',
+          managedSessionStore: store(),
+          approvalMode: 'yolo',
+          ...HOOKS,
+        })
+        .expect(200);
+      const prompt = [{ type: 'text', text: 'hello' }];
+      await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+        .set('X-Qwen-Client-Id', created.body.clientId)
+        .send({
+          prompt,
+          promptId: PROMPT_ID,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+      await vi.waitFor(
+        async () => expect(await visibleText()).toEqual(['partial old text']),
+        { timeout: settleTimeoutMs() },
+      );
+
+      const replacement = await replacementApp();
+      await replacementHeaders(
+        supertest(replacement).post(`/session/${SESSION_ID}/load`),
+      )
+        .send({
+          managedSessionStore: storeFor(BOOT_ID_2),
+          ...HOOKS,
+          passiveManagedRuntimeRecovery: true,
+        })
+        .expect(200);
+
+      await completes();
+      expect(requests).toBe(2);
+      expect(await visibleText()).toEqual(['complete replacement']);
+      expect(await committedAssistantParts()).toEqual([
+        { text: 'complete replacement' },
+      ]);
+      const stopCalls = hookExecutions.filter(
+        ({ hookId }) => hookId === HookEventName.Stop,
+      );
+      expect(stopCalls).toHaveLength(1);
+      expect(stopCalls[0]!.lastAssistantMessage).toBe('complete replacement');
+    } finally {
+      for (const stream of openStreams) stream.destroy();
+      modelServer.closeAllConnections();
+      await new Promise<void>((resolve) => modelServer.close(() => resolve()));
+    }
+  });
+
+  it('saves the model request inside the existing model.attempt transaction with no extra journal append', async () => {
+    const runAndCountAppends = async (saveRequest: boolean) => {
+      const appendSpy = vi.spyOn(
+        LocalJsonlManagedSessionJournalHandle.prototype,
+        'appendTransaction',
+      );
+      state.model.mockImplementationOnce(async (input) => {
+        const modelInput = input as unknown as ModelInput;
+        const attempt = saveRequest
+          ? await reply(modelInput, 0, 'answer')
+          : await (async () => {
+              const createdAttempt =
+                await modelInput.modelScope!.beginMainAttempt('fixture');
+              await modelInput.textDeltas!.delta('answer');
+              await modelInput.textDeltas!.flush();
+              return createdAttempt;
+            })();
+        await attempt(true, []);
+        return { text: 'answer', model: 'test-model' };
+      });
+      const server = await app(true);
+      const sessionId = saveRequest
+        ? SESSION_ID
+        : '99999999-9999-4999-8999-999999999999';
+      const created = await headers(supertest(server).post('/session'))
+        .send({
+          sessionId,
+          sessionScope: 'thread',
+          managedSessionStore: store(),
+          approvalMode: 'yolo',
+          ...HOOKS,
+        })
+        .expect(200);
+      appendSpy.mockClear();
+      const prompt = [{ type: 'text', text: 'hello' }];
+      await headers(supertest(server).post(`/session/${sessionId}/prompt`))
+        .set('X-Qwen-Client-Id', created.body.clientId)
+        .send({
+          prompt,
+          promptId: PROMPT_ID,
+          payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+        })
+        .expect(202);
+      await vi.waitFor(
+        async () => {
+          const status = await headers(
+            supertest(server).get(`/session/${sessionId}/status`),
+          )
+            .set('X-Qwen-Client-Id', created.body.clientId)
+            .expect(200);
+          expect(status.body.hasActivePrompt).toBe(false);
+        },
+        { timeout: settleTimeoutMs() },
+      );
+      const count = appendSpy.mock.calls.length;
+      appendSpy.mockRestore();
+      return count;
+    };
+
+    const withSavedRequest = await runAndCountAppends(true);
+    const withoutSavedRequest = await runAndCountAppends(false);
+    expect(withSavedRequest).toBe(withoutSavedRequest);
+    const attemptEvents = (await journal()).filter(
+      ({ kind }) => kind === 'model.attempt',
+    );
+    expect(attemptEvents[0]?.payload['recoveryRef']).toBeDefined();
   });
 
   it.each([

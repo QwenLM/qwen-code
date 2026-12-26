@@ -185,6 +185,7 @@ async function readHostedModelRequest(
   session: ManagedSession,
   promptId: string,
   allowCommittedOutput: boolean,
+  onHookBlocked?: (operationId: string) => void,
 ): Promise<HostedModelRequest | undefined> {
   const events = session.authority.eventsInSequenceRange(
     1,
@@ -337,23 +338,33 @@ async function readHostedModelRequest(
   // Any committed output after this request belongs to a different recovery path.
   // A Hook created after it may have seen the reply; only the operation that
   // creates a Hook record has the ID of that record.
-  if (
-    !allowCommittedOutput &&
-    events.some(
-      (event) =>
-        event.sequence > saved.throughSequence &&
-        ((event.kind === 'message.committed' &&
-          event.payload['role'] === 'assistant') ||
-          event.kind === 'tool.intent' ||
-          (event.kind === 'domain.committed' &&
-            event.payload['domain'] === 'hook_execution' &&
-            session.authority.extensionRecord(
-              'hook_execution',
-              event.payload['operationId'] as string,
-            ) !== undefined)),
+  if (!allowCommittedOutput) {
+    const after = events.filter(
+      (event) => event.sequence > saved.throughSequence,
+    );
+    if (
+      after.some(
+        (event) =>
+          (event.kind === 'message.committed' &&
+            event.payload['role'] === 'assistant') ||
+          event.kind === 'tool.intent',
+      )
     )
-  )
-    return undefined;
+      return undefined;
+    const hook = after.find(
+      (event) =>
+        event.kind === 'domain.committed' &&
+        event.payload['domain'] === 'hook_execution' &&
+        session.authority.extensionRecord(
+          'hook_execution',
+          event.payload['operationId'] as string,
+        ) !== undefined,
+    );
+    if (hook) {
+      onHookBlocked?.(hook.payload['operationId'] as string);
+      return undefined;
+    }
+  }
   const verdict = await session.authority.harnessRunAuthorization();
   if (
     verdict.status !== 'runnable' ||
@@ -380,8 +391,9 @@ async function readHostedModelRequest(
 export async function findHostedModelRequest(
   session: ManagedSession,
   promptId: string,
+  onHookBlocked?: (operationId: string) => void,
 ): Promise<HostedModelRequest | undefined> {
-  return readHostedModelRequest(session, promptId, false);
+  return readHostedModelRequest(session, promptId, false, onHookBlocked);
 }
 
 /**

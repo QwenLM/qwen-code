@@ -2,7 +2,7 @@
 
 [English](2026-12-24-hosted-hook-turn-recovery.md) | [简体中文](2026-12-24-hosted-hook-turn-recovery.zh-CN.md)
 
-状态：2026-12-24。第 1 步（#22362、#22367）、§4.4（#22426）和第 4 步（§4.5）已实现。第 2、3 步为提案，下文标为"原型"的结果来自一个临时构建。本文扩展 [2026-10-09-hosted-g3-step3-recovery](2026-10-09-hosted-g3-step3-recovery.md) 和 [2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)，这两份设计都不包含此类 Session。
+状态：2026-12-26。第 1 步（#22362、#22367）、第 2 步（#22546）、§4.4（#22426）和第 4 步（§4.5、#22445）已实现。第 3 步为提案，下文标为"原型"的结果来自一个临时构建。本文扩展 [2026-10-09-hosted-g3-step3-recovery](2026-10-09-hosted-g3-step3-recovery.md) 和 [2026-12-22-hosted-first-model-start-recovery](2026-12-22-hosted-first-model-start-recovery.md)，这两份设计都不包含此类 Session。
 
 ## 1. 问题与现状
 
@@ -107,7 +107,7 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 
 - 带 Hook 的 Session 与其他 Session 一样保存模型请求。它包含在现有的 `model.attempt` 事务中。
 - 对带 Hook 或 MCP server 的 Session，接管加载也会查找已保存的请求和已提交的回复。找到后由现有的恢复代码处理：移除旧文字，把旧的尝试标为 `abandoned`，并重新发送请求。
-- 对 Hook 增加一个条件：**这次尝试开始之后没有创建过 Hook 记录，也没有未完成的 Hook 记录。** 否则该回复可能已经交给 `Stop` 或 `MessageDisplay` Hook，Turn 保持受阻。
+- 对 Hook 增加一个条件：**这次尝试开始之后没有创建过 Hook 记录，也没有未完成的 Hook 记录。** 否则该回复可能已经交给 `Stop` 或 `MessageDisplay` Hook，加载会同时跳过模型请求恢复与回退到已保存工具结果的路径（并记录原因），Turn 保持受阻。
 
 该条件只需要 journal 就能判断。创建 Hook 记录的事件只带记录 id，之后的修订会追加 `:<revision>`。
 
@@ -180,7 +180,7 @@ Harness 进程死亡，或停止流程到达时限时，会由另一个 Harness 
 每一步的验收都包括单元测试和一个使用真实进程的集成测试：
 
 - **第 1 步。** 对 §1 中每个受阻的行，取消后 Turn 以 `cancelled` 结束，并且下一条消息能够完成。在取消时 Hook 仍在运行的情况下实测，用时不超过 0.5 秒；在 Shell 命令仍在运行的情况下，用时不超过约 2 秒，之后该命令已不再运行。无法中断的工具会让取消保持未完成，直到工具结束，随后的下一次重复会完成取消，最多再等约一分钟（§4.1）。没有 Hook 或工具再次运行。重复取消得到相同的回复。被拒绝的上报只发送一次。
-- **第 2 步。** Hook 的两行回复场景、Stop 续写，以及带 MCP 的第一条回复，都以一条回复完成，且没有旧文字。`Stop` 或 `MessageDisplay` Hook 已经开始的 Turn 不会重新请求。
+- **第 2 步。** Hook 的两行回复场景、Stop 续写，以及带 MCP 的两行回复场景，都以一条回复完成，且没有旧文字。`Stop` 或 `MessageDisplay` Hook 已经开始的 Turn（包括工具之后的回复）不会重新请求。
 - **第 3 步。** `UserPromptSubmit` Hook 运行中的 Turn 能够完成，每个 Hook 只运行一次，并且请求中包含 `SessionStart` 和 `UserPromptSubmit` 的上下文。
 - **§4.4。** 对于在崩溃之后、接管之前结束的 Shell 命令，取消能够结束 Turn，下一条消息能够完成，Session 能够关闭。没有 Hook 时，Turn 会自行以 `cancelled` 结束。如果命令遗留的子进程仍占用输出，结果保持"未知"。
 - **第 4 步。** 工具运行中的各行都能完成，包括只带 Hook 和同时带 Hook 与 MCP server 的 Session。每个工具只运行一次，`PreToolUse`、`PostToolUse` 和 `Stop` 也各运行一次。以下结果使用真实进程测得，时间从崩溃时算起：

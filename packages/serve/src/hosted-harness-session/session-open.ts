@@ -3203,6 +3203,14 @@ export function registerHostedSessionOpenRoutes({
         | undefined;
       let resumeModel: HostedModelRequest | undefined;
       let committedModelOutput: { promptId: string } | undefined;
+      let hookBlockedModelResume = false;
+      const noteHookAfterRequest =
+        (target: string) => (operationId: string) => {
+          hookBlockedModelResume = true;
+          writeStderrLineSafe(
+            `qwen serve: Hosted Session ${sessionId} model resume skipped (hook_after_request): prompt=${sanitizeDaemonLogLine(target)} operation=${sanitizeDaemonLogLine(operationId)}`,
+          );
+        };
       if (
         !lifecycle &&
         takeoverFlags &&
@@ -3213,8 +3221,21 @@ export function registerHostedSessionOpenRoutes({
           managed,
           unsettled,
         );
-        if (!committedModelOutput && !session.hooks?.hasPendingOperations)
-          resumeModel = await findHostedModelRequest(managed, unsettled);
+        if (!committedModelOutput) {
+          const candidate = await findHostedModelRequest(
+            managed,
+            unsettled,
+            noteHookAfterRequest(unsettled),
+          );
+          if (candidate && session.hooks?.hasPendingOperations) {
+            hookBlockedModelResume = true;
+            writeStderrLineSafe(
+              `qwen serve: Hosted Session ${sessionId} model resume skipped (pending_hooks): prompt=${sanitizeDaemonLogLine(unsettled)} pending_hooks=true`,
+            );
+          } else {
+            resumeModel = candidate;
+          }
+        }
         if (resumeModel) {
           const text = await hostedOriginalPromptText(managed, unsettled);
           if (text === undefined)
@@ -3583,15 +3604,23 @@ export function registerHostedSessionOpenRoutes({
           (item) => item.type === 'assistant',
         );
         const tail = current.slice(lastAssistant + 1);
-        if (promptId)
-          resume =
-            (await savedToolResults(
+        if (promptId && !resume && !hookBlockedModelResume) {
+          if (session.hooks && !takeoverFlags)
+            await findHostedModelRequest(
               managed,
               promptId,
-              authorization,
-              current,
-              fileHistory,
-            )) ?? resume;
+              noteHookAfterRequest(promptId),
+            );
+          if (!hookBlockedModelResume)
+            resume =
+              (await savedToolResults(
+                managed,
+                promptId,
+                authorization,
+                current,
+                fileHistory,
+              )) ?? resume;
+        }
         if (
           promptId &&
           authorization.status === 'runnable' &&
