@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,6 +100,7 @@ function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
   return {
     workspaceId,
     workspaceCwd,
+    bridge: { getSessionSummary: vi.fn() },
     sessionRuntimeBaseDir: join(home, `rt-${workspaceId}`),
     trusted: true,
     routeFileSystemFactory: sshWorkspace ? { sshWorkspace: true } : {},
@@ -116,7 +118,8 @@ function makeLearning(
   const app = express();
   app.use(express.json());
   const runtimeB = makeRuntime('ws-b');
-  const runtimes = [makeRuntime(), runtimeB, makeRuntime('ws-ssh', true)];
+  const runtime = makeRuntime();
+  const runtimes = [runtime, runtimeB, makeRuntime('ws-ssh', true)];
   const registry = {
     getByWorkspaceId: (id: string) =>
       runtimes.find((runtime) => runtime.workspaceId === id),
@@ -148,7 +151,7 @@ function makeLearning(
     resolveDefaultModelId: () => undefined,
     now: () => NOW,
   });
-  return { app, handle, runtimeB, feedback };
+  return { app, handle, runtime, runtimeB, feedback, service };
 }
 
 function makeCase(overrides: Partial<InboxCase> = {}): InboxCase {
@@ -199,6 +202,167 @@ function readEpisodes() {
 }
 
 describe('daemon inbox learning regressions', () => {
+  it.each([
+    ['private receipt', 'agent_private'],
+    ['inbox-agent', 'agent_private'],
+    ['review', 'other'],
+    ['verify', 'other'],
+    ['other workspace', 'other'],
+    ['other PR', 'other'],
+    ['unbound', 'other'],
+    ['missing', 'other'],
+    ['create', 'existing_developer'],
+  ])('checks the redirect destination (%s)', (scenario, kind) => {
+    const h = makeLearning(makeSettings(), {
+      list: () => ({ items: [] }),
+      journal: () => ({
+        intents: [
+          { action: 'create_session', receipt: { sessionId: 'private' } },
+        ],
+      }),
+    } as unknown as DaemonInboxLearningDeps['caseStore']);
+    const sessionId = scenario === 'private receipt' ? 'private' : 'target';
+    const number = scenario === 'other PR' ? 43 : 42;
+    const binding = {
+      number,
+      url: `https://github.com/org/repo-a/pull/${number}`,
+      source: scenario === 'review' ? 'review' : 'create',
+      role: scenario === 'verify' ? 'verify' : undefined,
+    };
+    if (scenario !== 'missing') {
+      h.runtime.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: (scenario === 'other workspace' ? h.runtimeB : h.runtime)
+          .workspaceCwd,
+        sourceType: scenario === 'inbox-agent' ? 'inbox-agent' : undefined,
+        prs: scenario === 'unbound' ? [] : [binding],
+      });
+    }
+    h.handle.recordDecision(
+      makeCase({ sessionId: 'private' }),
+      { revision: 3, decisionId: 'dec-1', choice: 'redirect', sessionId },
+      makeCase({ sessionId }),
+      ['failingCi'],
+    );
+    expect(readEpisodes()[0]).toMatchObject({
+      sessionOwnership: 'agent_private',
+      selectedTargetKind: kind,
+    });
+  });
+
+  it.each([
+    'direct',
+    'remine',
+    'unrelated',
+    'defer',
+    'no-policy-defer',
+    'cancel',
+    'legacy',
+  ])(
+    'rechecks developer preferences against current case feedback (%s)',
+    async (scenario) => {
+      const h = makeLearning(
+        makeSettings(scenario === 'no-policy-defer' ? { policies: [] } : {}),
+      );
+      const record = (
+        pr: number,
+        choice: 'redirect' | 'accept' | 'defer' | 'cancel',
+      ) => {
+        const sessionId = `developer-${pr}`;
+        const before = makeCase({
+          id: `case-${pr}`,
+          policyIds: scenario === 'no-policy-defer' ? [] : ['p-ci'],
+          correlationKey: JSON.stringify([
+            'ws-a',
+            'pr',
+            'github.com/org/repo-a',
+            pr,
+          ]),
+        });
+        h.runtime.bridge.getSessionSummary.mockReturnValue({
+          sessionId,
+          workspaceCwd: h.runtime.workspaceCwd,
+          prs: [
+            {
+              number: pr,
+              url: `https://github.com/org/repo-a/pull/${pr}`,
+              source: 'worktree',
+            },
+          ],
+        });
+        h.handle.recordDecision(
+          before,
+          {
+            revision: 3,
+            decisionId: 'dec-1',
+            choice,
+            ...(choice === 'redirect' ? { sessionId } : {}),
+          },
+          before,
+          [pr === 3 && scenario === 'unrelated' ? 'conflict' : 'failingCi'],
+        );
+      };
+      record(1, 'redirect');
+      record(2, 'redirect');
+      const base = '/daemon/inbox/agent/learning/proposals';
+      const mine = (app = h.app) =>
+        request(app).post(`${base}/mine`).set(AUTH).send({}).expect(200);
+      if (scenario === 'legacy') {
+        const page = await request(h.app)
+          .get('/daemon/inbox/agent/learning/episodes')
+          .set(AUTH)
+          .expect(200);
+        expect(page.body.items).toHaveLength(2);
+        expect(page.body.items[0]).not.toHaveProperty(
+          'verifiedDeveloperRedirect',
+        );
+        writeFileSync(
+          resolveInboxEpisodesFilePath(auditFilePath),
+          JSON.stringify({ version: 1, episodes: page.body.items }),
+        );
+        const [proposal] = (await mine(makeLearning(makeSettings()).app)).body
+          .created;
+        expect(proposal.draftExperience?.guidance ?? '').not.toContain(
+          'existing developer sessions',
+        );
+        return;
+      }
+      if (scenario.endsWith('defer') || scenario === 'cancel') {
+        record(3, scenario === 'cancel' ? 'cancel' : 'defer');
+        const [proposal] = (await mine()).body.created;
+        expect(proposal.contradictionCount).toBe(1);
+        expect(proposal.draftExperience?.guidance ?? '').not.toContain(
+          'existing developer sessions',
+        );
+        return;
+      }
+      const [proposal] = (await mine()).body.created;
+      expect(proposal.draftExperience.guidance).toContain(
+        'existing developer sessions',
+      );
+      record(3, 'accept');
+      if (scenario === 'remine') {
+        await mine();
+        const stale = await request(h.app)
+          .get(`${base}?status=superseded`)
+          .set(AUTH)
+          .expect(200);
+        expect(stale.body.items).toMatchObject([{ id: proposal.id }]);
+      }
+      const valid = scenario === 'unrelated';
+      await request(h.app)
+        .post(`${base}/${proposal.id}/decide`)
+        .set(AUTH)
+        .send({
+          choice: 'accept',
+          settingsRevision: h.service.current().revision,
+          expectedReplayId: proposal.replaySummary.id,
+        })
+        .expect(valid ? 200 : 409);
+      expect(h.handle.readActiveExperience('ws-a')).toHaveLength(valid ? 1 : 0);
+    },
+  );
+
   it('does not reload settings when reconciling an empty proposal store', () => {
     const { handle } = makeLearning(makeSettings());
     vi.mocked(readUserInboxAgentSettings).mockClear();
