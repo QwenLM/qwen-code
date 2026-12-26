@@ -12,6 +12,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { DirectoryBackupStorage } from '@qwen-code/serve/backup/directory.js';
 import { BackupService } from '@qwen-code/serve/backup/engine.js';
+import { rebuildAutoMemoryIndexAtRoot } from '@qwen-code/qwen-code-core/memory/indexer.js';
+import { isManagedExecutionTranscriptSync } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import { backupCommand } from './backup.js';
 
 const repository = '1'.repeat(32);
@@ -185,6 +187,13 @@ it('rejects mixed, unknown and mislabeled sources before publishing files', asyn
     [ordinary, { ...memory, source: 'unknown' }],
     [{ ...memory, source: 'global' }],
     [{ ...ordinary, source: 'sessions' }],
+    [
+      {
+        source: 'project-memory',
+        path: 'imported-project-memory/not-hex/imported/a/0.md',
+        data: randomBytes(8),
+      },
+    ],
   ]) {
     const { snapshotId } = await service.create(files);
     await expect(
@@ -263,4 +272,116 @@ it('uses the global runtime setting and verifies all objects before creating out
     run('restore', snapshotId, '--from', target, '--to', to),
   ).rejects.toThrow('verify snapshot');
   await expect(fs.stat(to)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('round trips indexed nested and imported memories and excludes Managed transcripts', async () => {
+  const projectRel = 'projects/demo/memory';
+  const identity = 'e'.repeat(64);
+  const importedRel = `imported-project-memory/${identity}`;
+  const topicPaths = [
+    'memories/imported/batch/0.md',
+    `${projectRel}/project/subtopic/note.md`,
+    `${importedRel}/imported/batch/0.md`,
+  ];
+  for (const rel of topicPaths) {
+    await fs.mkdir(path.dirname(path.join(runtime, rel)), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(runtime, rel),
+      `---\ntype: project\nname: ${rel}\ndescription: test\n---\ncontent ${rel}\n`,
+    );
+  }
+  for (const [dir, scope] of [
+    ['memories', 'user'],
+    [projectRel, 'project'],
+    [importedRel, 'project'],
+  ] as const) {
+    await rebuildAutoMemoryIndexAtRoot(path.join(runtime, dir), scope);
+    await fs.mkdir(path.join(runtime, dir, 'archive'), { recursive: true });
+    await fs.writeFile(path.join(runtime, dir, 'archive', 'old.md'), 'archive');
+  }
+
+  const managedId = 'f'.repeat(32);
+  const ordinaryId = 'a'.repeat(31) + 'b';
+  const record = (id: string, subtype?: string) =>
+    JSON.stringify({
+      sessionId: id,
+      uuid: 'uuid-' + id.slice(0, 4),
+      parentUuid: null,
+      timestamp: '2026-12-26T00:00:00Z',
+      cwd: '/demo',
+      version: '1',
+      type: subtype ? 'system' : 'user',
+      ...(subtype
+        ? { subtype, systemPayload: { engine: 'managed', version: 1 } }
+        : {}),
+    }) + '\n';
+  const managedRel = `projects/demo/chats/${managedId}.jsonl`;
+  const archivedManagedRel = `projects/demo/chats/archive/${managedId.slice(0, 31)}c.jsonl`;
+  const ordinaryRel = `projects/demo/chats/${ordinaryId}.jsonl`;
+  for (const rel of [managedRel, archivedManagedRel, ordinaryRel]) {
+    await fs.mkdir(path.dirname(path.join(runtime, rel)), {
+      recursive: true,
+    });
+  }
+  await fs.writeFile(
+    path.join(runtime, managedRel),
+    record(managedId, 'session_execution_engine') +
+      record(managedId, 'managed_session_header_v1'),
+  );
+  await fs.writeFile(
+    path.join(runtime, archivedManagedRel),
+    record(managedId.slice(0, 31) + 'c', 'session_execution_engine'),
+  );
+  await fs.writeFile(path.join(runtime, ordinaryRel), record(ordinaryId));
+
+  await run('init', '--to', target);
+  const created = await run('create', '--to', target, '--include-sessions');
+  expect(created.excluded).toEqual(['Managed']);
+  expect(created.sources).toEqual(expect.arrayContaining(['sessions']));
+
+  await fs.rm(home, { recursive: true });
+  await fs.rm(runtime, { recursive: true });
+  const to = path.join(root, 'restored');
+  const restored = await run(
+    'restore',
+    created.snapshotId,
+    '--from',
+    target,
+    '--to',
+    to,
+  );
+  expect(restored.excluded).toEqual(['Managed']);
+  expect(await fs.readFile(path.join(to, ordinaryRel), 'utf8')).toBe(
+    record(ordinaryId),
+  );
+  await expect(fs.stat(path.join(to, managedRel))).rejects.toMatchObject({
+    code: 'ENOENT',
+  });
+  await expect(
+    fs.stat(path.join(to, archivedManagedRel)),
+  ).rejects.toMatchObject({ code: 'ENOENT' });
+
+  for (const rel of topicPaths) {
+    expect(await fs.readFile(path.join(to, rel), 'utf8')).toContain(
+      `content ${rel}`,
+    );
+  }
+  for (const dir of ['memories', projectRel, importedRel]) {
+    await expect(
+      fs.stat(path.join(to, dir, 'archive', 'old.md')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    const index = await fs.readFile(path.join(to, dir, 'MEMORY.md'), 'utf8');
+    for (const match of index.matchAll(/\]\(([^)\s]+\.md)\)/g)) {
+      expect(
+        (
+          await fs.stat(path.join(to, dir, decodeURIComponent(match[1])))
+        ).isFile(),
+      ).toBe(true);
+    }
+  }
+  expect(isManagedExecutionTranscriptSync(path.join(to, ordinaryRel))).toBe(
+    false,
+  );
 });

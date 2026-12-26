@@ -13,6 +13,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  readFile,
   realpath,
   rename,
   rm,
@@ -20,6 +21,7 @@ import {
   truncate,
   writeFile,
 } from 'node:fs/promises';
+import { rebuildAutoMemoryIndexAtRoot } from '@qwen-code/qwen-code-core/memory/indexer.js';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -89,7 +91,7 @@ it('copies only global context and standard runtime memory topics byte for byte'
       'memories/.secret.md',
       'memories/user/credentials.json',
       'memories/archive/old.md',
-      `${project}/cache/secret.md`,
+      `${project}/archive/secret.md`,
       `${project}/meta.json`,
     ])
       await put(root, path);
@@ -572,4 +574,118 @@ it('keeps the healthy snapshot through source loss, recreation and reopen', asyn
   await put(qwenHome, 'QWEN.md', 'c'.repeat(120));
   const second = await run();
   expect(await service.list()).toEqual(expect.arrayContaining([first, second]));
+});
+
+it('collects every indexer-linked memory body including imports and imported project roots', async () => {
+  const projectRel = 'projects/-work-923873c3d1a2b7df/memory';
+  const identity = 'b'.repeat(64);
+  const importedRel = `imported-project-memory/${identity}`;
+  const roots = [
+    { dir: 'memories', scope: 'user' as const },
+    { dir: projectRel, scope: 'project' as const },
+    { dir: importedRel, scope: 'project' as const },
+  ];
+  const topics = [
+    'memories/imported/batch-1/0.md',
+    'memories/custom/nested/topic.md',
+    `${projectRel}/project/subtopic/note.md`,
+    `${importedRel}/imported/batch-2/0.md`,
+  ];
+  const bodies = new Map<string, string>();
+  for (const rel of topics) {
+    const text = `---\ntype: project\nname: ${rel}\ndescription: fixture\n---\nbody of ${rel}\n`;
+    bodies.set(rel, text);
+    await put(runtimeRoot, rel, text);
+  }
+  const indexes = new Map<string, string>();
+  for (const { dir, scope } of roots) {
+    indexes.set(
+      `${dir}/MEMORY.md`,
+      await rebuildAutoMemoryIndexAtRoot(join(runtimeRoot, dir), scope),
+    );
+    await put(runtimeRoot, `${dir}/archive/ignored.md`, 'archived');
+    await put(runtimeRoot, `${dir}/.hidden/secret.md`, 'hidden');
+    await put(runtimeRoot, `${dir}/meta.json`, '{}');
+  }
+  await put(qwenHome, 'QWEN.md', 'global');
+
+  const files = await collect();
+  const byPath = new Map(
+    files.map((f) => [f.path, Buffer.from(f.data).toString('utf8')]),
+  );
+  expect(files.map((f) => f.path).sort()).toEqual(
+    ['QWEN.md', ...topics, ...indexes.keys()].sort(),
+  );
+  expect(byPath.get('memories/imported/batch-1/0.md')).toBe(
+    bodies.get('memories/imported/batch-1/0.md'),
+  );
+  for (const [indexPath, content] of indexes) {
+    expect(byPath.get(indexPath)).toBe(content);
+    const baseDir = indexPath.slice(0, indexPath.lastIndexOf('/'));
+    const links = [...content.matchAll(/\]\(([^)\s]+\.md)\)/g)].map(
+      (match) => `${baseDir}/${decodeURIComponent(match[1])}`,
+    );
+    expect(links.length).toBeGreaterThan(0);
+    for (const target of links) {
+      expect(byPath.has(target)).toBe(true);
+    }
+  }
+});
+
+it('excludes Managed transcripts from active and archive chats while keeping ordinary sessions', async () => {
+  const fixture = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../core/src/managed-runtime/contracts/managed-session-store-v1.fixtures.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as { genesisTransaction: { records: Array<Record<string, unknown>> } };
+  const activeManagedId = fixture.genesisTransaction.records[0][
+    'sessionId'
+  ] as string;
+  const archivedManagedId = 'c'.repeat(32);
+  const archivedManaged = fixture.genesisTransaction.records.map((record) =>
+    JSON.stringify({ ...record, sessionId: archivedManagedId }),
+  );
+  const managedPaths = [
+    `projects/demo/chats/${activeManagedId}.jsonl`,
+    `projects/demo/chats/archive/${archivedManagedId}.jsonl`,
+  ];
+  await put(
+    runtimeRoot,
+    managedPaths[0],
+    fixture.genesisTransaction.records
+      .map((record) => JSON.stringify(record))
+      .join('\n') + '\n',
+  );
+  await put(runtimeRoot, managedPaths[1], archivedManaged.join('\n') + '\n');
+
+  const ordinaryId = 'd'.repeat(32);
+  const markerLine = `${JSON.stringify({
+    sessionId: ordinaryId,
+    uuid: 'u1',
+    parentUuid: null,
+    sessionMarker: 'subtype="managed_session_header_v1"',
+    timestamp: '2026-01-01T00:00:00.000Z',
+    cwd: '/work',
+    version: '1',
+    type: 'user',
+    message: {
+      role: 'user',
+      parts: [{ text: 'literal "subtype":"managed_session_header_v1"' }],
+    },
+  })}\n`;
+  const ordinaryPath = `projects/demo/chats/${ordinaryId}.jsonl`;
+  await put(runtimeRoot, ordinaryPath, markerLine);
+  await put(runtimeRoot, 'memories/ok.md', 'memory');
+
+  const files = await withSessions();
+  expect(files.map((f) => f.path).sort()).toEqual(
+    ['memories/ok.md', ordinaryPath].sort(),
+  );
+  expect(files.find((f) => f.path === ordinaryPath)?.data.toString()).toBe(
+    markerLine,
+  );
 });

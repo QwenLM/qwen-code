@@ -14,7 +14,9 @@
 
 ## 采集与发布
 
-`streamBackupFiles` 读取全局 `QWEN.md`、用户和项目 Markdown 记忆；仅显式启用时采集可能敏感的会话及归档。记忆根和会话根分别默认使用运行时根。跳过链接及无关文件，拒绝空数据、路径冲突和检测到的来源变化。会话按原始范围扫描两遍，校验完整 UTF-8 JSONL 记录与会话身份，忽略未完成尾部，拒绝超过 8 MiB 的完整记录并核对前缀摘要。这不是跨文件事务快照。
+`streamBackupFiles` 读取全局 `QWEN.md`、记忆根（`memories/`、`projects/<key>/memory/` 以及 `runtimeRoot/imported-project-memory/<64位十六进制标识>/`）和仅显式请求时的会话及归档日志。记忆目录按核心索引器的规则递归扫描：采集非隐藏子目录和非隐藏 `.md` 文件（包括 `MEMORY.md` 与嵌套 `imported/` 主题），按不区分大小写规则跳过顶层 `archive/`，并跳过符号链接和非 Markdown 状态文件。恢复的 `project-memory` 路径仅限 `projects/<key>/memory/...` 与 `imported-project-memory/<64位十六进制>/...`。记忆根和会话根分别默认使用运行时根。拒绝空数据、路径冲突和检测到的来源变化。
+
+会话因可能包含敏感数据而须显式启用。会话文件在交付给引擎前，第一遍扫描按核心 `isManagedFirstRecord` 规则检查完整记录并跳过 Managed 日志，使 `excluded: ["Managed"]` 在开启 `--include-sessions` 时依然成立；对应的运行时资源目录绝不采集。普通会话按原始范围扫描两遍，校验完整 UTF-8 JSONL 记录与会话身份，忽略未完成尾部，拒绝超过 8 MiB 的完整记录并核对前缀摘要。这不是跨文件事务快照。
 
 使用 `createStream` 和 `restoreStream`，不走 256 MiB 内存路径。完整消费两层迭代器并回读核对暂存文件后才发布。Linux 下用隔离的 `/usr/bin/python3` 调用 `renameat2` 禁止覆盖。不支持时降级为非原子的独占创建和复制：发出警告，复制中断时在暂存区保留 `INCOMPLETE` 标记，须换新目录重试。手工清理前检查残留。请使用可信父目录，身份检查不能消除文件系统竞态。
 

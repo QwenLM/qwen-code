@@ -14,18 +14,12 @@ import {
   realpath,
 } from 'node:fs/promises';
 import { isAbsolute, join, parse, resolve } from 'node:path';
+import { isManagedFirstRecord } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
 import type { BackupFile, BackupStreamFile } from './engine.js';
 import { isSessionBackupPath, sessionValidator } from './session-snapshot.js';
 
 export { isSessionBackupPath };
 
-const topicDirs = new Set([
-  'user',
-  'feedback',
-  'project',
-  'reference',
-  'pinned',
-]);
 const statOptions = { bigint: true } as const;
 
 async function optionalStat(path: string) {
@@ -179,11 +173,38 @@ async function* scan(
       if (first) {
         size = 0;
         let offset = 0;
+        let pending = Buffer.alloc(0);
+        let managed = false;
         for await (const chunk of readChunks(file, length)) {
           first.update(chunk);
           const newline = chunk.lastIndexOf(10);
           if (newline >= 0) size = offset + newline + 1;
           offset += chunk.length;
+          for (let start = 0; start < chunk.length; ) {
+            const end = chunk.indexOf(10, start);
+            const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+            const line = pending.length ? Buffer.concat([pending, part]) : part;
+            if (end < 0) {
+              pending = line.length <= 8 * 1024 * 1024 ? line : Buffer.alloc(0);
+              break;
+            }
+            pending = Buffer.alloc(0);
+            try {
+              if (isManagedFirstRecord(JSON.parse(line.toString('utf8'))))
+                managed = true;
+            } catch {
+              // Complete invalid records are rejected by the second pass.
+            }
+            if (managed) break;
+            start = end + 1;
+          }
+          if (managed) break;
+        }
+        if (managed) {
+          names.delete(key);
+          remaining += stat.size;
+          manifestBudget += Buffer.byteLength(JSON.stringify(path)) + 256;
+          return;
         }
         stable = await file.stat(statOptions);
         checkIdentity(opened, stable);
@@ -244,7 +265,8 @@ async function* scan(
   async function* visit(
     root: string,
     path: string,
-    kind: 'memory' | 'topics' | 'chats' | 'archive',
+    kind: 'memory' | 'chats' | 'archive',
+    relative = '',
   ): AsyncGenerator<BackupStreamFile> {
     const directory = join(root, path);
     const before = await lstat(directory, statOptions);
@@ -256,6 +278,7 @@ async function* scan(
     }
     for await (const entry of await opendir(directory)) {
       const child = `${path}/${entry.name}`;
+      const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
       if (kind === 'chats' || kind === 'archive') {
         if (
           kind === 'chats' &&
@@ -268,10 +291,10 @@ async function* scan(
         }
       } else if (
         entry.isDirectory() &&
-        kind === 'memory' &&
-        topicDirs.has(entry.name)
+        !entry.name.startsWith('.') &&
+        !(relative === '' && entry.name.toLowerCase() === 'archive')
       ) {
-        yield* visit(root, child, 'topics');
+        yield* visit(root, child, kind, childRelative);
       } else if (
         entry.isFile() &&
         !entry.name.startsWith('.') &&
@@ -280,7 +303,9 @@ async function* scan(
         yield* add(
           root,
           child,
-          path.startsWith('projects/') ? 'project-memory' : 'user-memory',
+          path.startsWith('memories/') || path === 'memories'
+            ? 'user-memory'
+            : 'project-memory',
         );
       }
     }
@@ -307,6 +332,24 @@ async function* scan(
         await register(root, `${project}/memory`, 'memory');
       if (includeSessions === true && root === sessionRoot) {
         await register(root, `${project}/chats`, 'chats');
+      }
+    }
+  }
+
+  const imported = join(runtimeRoot, 'imported-project-memory');
+  const importedStat = await optionalStat(imported);
+  if (importedStat?.isDirectory()) {
+    if ((await realpath(imported)) !== imported) {
+      throw new Error('Backup directory changed');
+    }
+    directories.set(imported, importedStat);
+    for await (const entry of await opendir(imported)) {
+      if (entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name)) {
+        await register(
+          runtimeRoot,
+          `imported-project-memory/${entry.name}`,
+          'memory',
+        );
       }
     }
   }

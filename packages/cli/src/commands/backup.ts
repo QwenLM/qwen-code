@@ -90,6 +90,7 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
   await outsideRoots(file, roots);
   const handle = await open(file, 'wx', 0o600);
   try {
+    await handle.chmod(0o600);
     const stat = await handle.stat();
     if (
       !stat.isFile() ||
@@ -236,7 +237,8 @@ async function run(options: Options) {
                 (source === 'sessions' && isSessionBackupPath(path)) ||
                 (source === 'user-memory' && path.startsWith('memories/')) ||
                 (source === 'project-memory' &&
-                  /^projects\/[^/]+\/memory\//.test(path))
+                  (/^projects\/[^/]+\/memory\//.test(path) ||
+                    /^imported-project-memory\/[0-9a-f]{64}\//.test(path)))
               )
             )
               throw new Error();
@@ -263,8 +265,8 @@ async function run(options: Options) {
         error ? reject(error) : resolve(),
       ),
     );
-  } catch {
-    throw new Error(`Backup failed to ${step}.`);
+  } catch (cause) {
+    throw new Error(`Backup failed to ${step}.`, { cause });
   }
 }
 
