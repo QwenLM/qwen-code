@@ -125,6 +125,13 @@ function codexRequestParts(text: string, codexOffset?: number) {
 }
 
 /** Whether the text addresses Codex and carries a non-empty request. */
+export function codexOtherRecipientTokens(
+  text: string,
+  codexOffset?: number,
+): string[] {
+  return codexRequestParts(text, codexOffset).otherRecipients;
+}
+
 export function hasCodexRequestBody(
   text: string,
   codexOffset?: number,
@@ -618,14 +625,41 @@ export function useAgentChatEntry({
       void (async () => {
         let releaseDetachedSession: (() => void) | undefined;
         try {
-          // No roster (collaboration off here, or the daemon unreachable)
-          // means no agent can be addressed: send it as an ordinary message.
-          const [agents, squads] = await Promise.all([
-            listAgents().catch((): WorkspaceAgentSummaryView[] => []),
-            listSquads(),
-          ]);
+          const otherRecipients = chip
+            ? codexOtherRecipientTokens(text, codexOffset)
+            : [];
+          let agents: WorkspaceAgentSummaryView[] = [];
+          let squads: SessionSquadView[] = [];
+          let rosterFailed = false;
+          if (!chip) {
+            // No roster (collaboration off here, or the daemon unreachable)
+            // means no agent can be addressed: send it as an ordinary message.
+            [agents, squads] = await Promise.all([
+              listAgents().catch((): WorkspaceAgentSummaryView[] => []),
+              listSquads(),
+            ]);
+          } else if (otherRecipients.length > 0 && api) {
+            // Resolve Codex co-recipients against a fresh roster: a cached
+            // snapshot can predate a new agent, and a failed read must not
+            // look like an empty roster that silently drops the other name.
+            try {
+              const [agentResult, squadResult] = await Promise.all([
+                api.listAgents(),
+                api.listSquads
+                  ? api.listSquads()
+                  : Promise.resolve({ squads: [] as SessionSquadView[] }),
+              ]);
+              agents = agentResult.agents;
+              squads = squadResult.squads;
+            } catch {
+              rosterFailed = true;
+            }
+          }
           if (activeApi.current !== api || submission.current !== submissionId)
             return;
+          if (rosterFailed) {
+            throw new Error(t('collab.mention.rosterUnavailable'));
+          }
           if (
             chip &&
             !hasCodexRequestBody(

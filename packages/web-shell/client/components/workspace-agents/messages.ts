@@ -214,6 +214,8 @@ export const COLLAB_MESSAGES_EN: Record<string, CollabMessage> = {
   'collab.mention.newAgent': 'New agent…',
   'collab.mention.noAttachments':
     'Attachments cannot be sent to an agent yet. Send text to start.',
+  'collab.mention.rosterUnavailable':
+    'Could not load the agent roster. Try again.',
   'collab.agentStatus.idle': 'Idle',
   'collab.agentStatus.working': 'Working',
   'collab.agentStatus.offline': 'Runtime offline',
@@ -476,6 +478,8 @@ export const COLLAB_MESSAGES_JA: Record<string, CollabMessage> = {
   'collab.mention.newAgent': '新しいエージェント…',
   'collab.mention.noAttachments':
     '添付ファイルはまだエージェントに送信できません。テキストを送信して開始してください。',
+  'collab.mention.rosterUnavailable':
+    'エージェント一覧を読み込めませんでした。もう一度お試しください。',
   'collab.agentStatus.idle': 'アイドル',
   'collab.agentStatus.working': '作業中',
   'collab.agentStatus.offline': 'ランタイム オフライン',
@@ -721,6 +725,7 @@ export const COLLAB_MESSAGES_ZH: Record<string, CollabMessage> = {
   'collab.mention.provider': 'Agent',
   'collab.mention.newAgent': '新建 Agent…',
   'collab.mention.noAttachments': '暂时不能把附件发给 Agent，请先用文字发起。',
+  'collab.mention.rosterUnavailable': '无法加载 Agent 列表，请重试。',
   'collab.agentStatus.idle': '空闲',
   'collab.agentStatus.working': '正在工作',
   'collab.agentStatus.offline': 'Runtime 离线',
@@ -978,6 +983,8 @@ export const COLLAB_MESSAGES_RU: Record<string, CollabMessage> = {
   'collab.mention.newAgent': 'Новый агент…',
   'collab.mention.noAttachments':
     'Вложения пока нельзя отправить агенту. Начните с текста.',
+  'collab.mention.rosterUnavailable':
+    'Не удалось загрузить список агентов. Повторите попытку.',
   'collab.agentStatus.idle': 'Ожидание',
   'collab.agentStatus.working': 'Работает',
   'collab.agentStatus.offline': 'Runtime не в сети',
@@ -1226,6 +1233,8 @@ export const COLLAB_MESSAGES_AR: Record<string, CollabMessage> = {
   'collab.mention.newAgent': 'وكيل جديد…',
   'collab.mention.noAttachments':
     'لا يمكن إرسال مرفقات إلى وكيل بعد. أرسل نصاً للبدء.',
+  'collab.mention.rosterUnavailable':
+    'تعذر تحميل قائمة الوكلاء. حاول مرة أخرى.',
   'collab.agentStatus.idle': 'خامل',
   'collab.agentStatus.working': 'يعمل',
   'collab.agentStatus.offline': 'بيئة التشغيل غير متصلة',

@@ -215,6 +215,51 @@ describe('built-in Codex', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it('fails closed when a Codex co-recipient roster fetch fails', async () => {
+    const mentionCodex = vi.fn().mockResolvedValue({ runs: [] });
+    const onSubmit = vi.fn();
+    const onError = vi.fn();
+    createThreadsHttpApi.mockReturnValue({
+      listAgents: vi.fn().mockRejectedValue(new Error('roster down')),
+    });
+    mount({
+      enabled: true,
+      api: {
+        ...sessionApi(),
+        codexAvailable: async () => ({ available: true }),
+        mentionCodex,
+      },
+      sessionId: 'chat',
+      ensureSession: async () => 'chat',
+      onSubmit,
+      onError,
+    });
+    const [item] = await latestEntry.providers[0]!.search({
+      query: 'codex',
+      signal: new AbortController().signal,
+    });
+    const tag = item!.composerTag!;
+    act(() => {
+      latestEntry.submit('@alice @codex hi', undefined, undefined, undefined, {
+        codexTags: [tag],
+      });
+    });
+    await settle();
+    expect(onError).toHaveBeenLastCalledWith(
+      'collab.mention.rosterUnavailable',
+    );
+    expect(mentionCodex).not.toHaveBeenCalled();
+    expect(onSubmit).not.toHaveBeenCalled();
+    act(() => {
+      latestEntry.submit('@codex hi', undefined, undefined, undefined, {
+        codexTags: [tag],
+      });
+    });
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it('keeps unavailable, stale or mixed selections out of both prompt paths', async () => {
     const onSubmit = vi.fn(),
       onError = vi.fn(),

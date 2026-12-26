@@ -1953,6 +1953,7 @@ it('does not start a mentioned agent after stopAll during its record write', asy
     }
     return append(sessionId, request);
   });
+  expect(await orchestrator.stopAll(SESSION, 'all')).toEqual([]);
   const mention = orchestrator.mention(SESSION, {
     text: '@alice do it',
     clientMessageId: 'm-stop',
@@ -1973,6 +1974,40 @@ it('does not start a mentioned agent after stopAll during its record write', asy
   });
   expect(retried.runs).toHaveLength(1);
   await vi.waitFor(() => expect(turns).toHaveLength(1));
+});
+
+it('does not start a mentioned agent when stopAll lands during the ready wait', async () => {
+  const { orchestrator, turns } = harness({
+    ...crewOptions,
+    collaborationEnabled: () => true,
+    readAgents: async () => [lead, alice],
+  });
+  let releaseReady: (() => void) | undefined;
+  let readyCall = 0;
+  const ready = vi.spyOn(orchestrator, 'ready').mockImplementation(async () => {
+    readyCall += 1;
+    if (readyCall === 1) {
+      await new Promise<void>((resolve) => {
+        releaseReady = resolve;
+      });
+    }
+  });
+  try {
+    const mention = orchestrator.mention(SESSION, {
+      text: '@alice do it',
+      clientMessageId: 'm-stop-ready',
+    });
+    await vi.waitFor(() => expect(releaseReady).toBeDefined());
+    await orchestrator.stopAll(SESSION, 'all');
+    releaseReady!();
+    await expect(mention).rejects.toMatchObject({
+      status: 503,
+      code: 'mention_stopped',
+    });
+    expect(turns).toHaveLength(0);
+  } finally {
+    ready.mockRestore();
+  }
 });
 
 it('does not start a mentioned agent when collaboration turns off during its record write', async () => {
