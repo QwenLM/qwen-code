@@ -136,6 +136,8 @@ class ManagedLocalDbDiagnosticsTest {
                     assertThat(execute.totalTime(TimeUnit.NANOSECONDS)).isPositive();
                     assertThat(commit.count()).isOne();
                     assertThat(commit.totalTime(TimeUnit.NANOSECONDS)).isPositive();
+                    assertThat(execute.takeSnapshot().percentileValues()).isEmpty();
+                    assertThat(acquire.takeSnapshot().percentileValues()).isEmpty();
                     assertThat(commit.takeSnapshot().percentileValues()).singleElement().satisfies(value -> {
                         assertThat(value.percentile()).isEqualTo(0.95);
                         assertThat(value.value()).isPositive();
@@ -144,7 +146,10 @@ class ManagedLocalDbDiagnosticsTest {
                             .isEqualTo((double) Files.size(canonicalDirectory().resolve("database/managed.mv.db")));
                     assertThat(registry.getMeters().stream().map(meter -> meter.getId())
                             .filter(id -> id.getName().startsWith("managed.local.db.")))
-                            .hasSize(4).allSatisfy(id -> assertThat(id.getTags()).isEmpty());
+                            .hasSize(4).allSatisfy(id -> {
+                                assertThat(id.getTags()).isEmpty();
+                                assertThat(id.getDescription()).isNotBlank();
+                            });
                 }
             } finally {
                 registry.close();

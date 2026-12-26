@@ -7,6 +7,7 @@ import com.alibaba.druid.pool.DruidPooledConnection;
 import com.alibaba.druid.proxy.jdbc.ConnectionProxy;
 import com.alibaba.druid.proxy.jdbc.ResultSetProxy;
 import com.alibaba.druid.proxy.jdbc.StatementProxy;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 
@@ -29,10 +30,23 @@ final class ManagedLocalDbDiagnostics extends FilterEventAdapter {
     }
 
     void bindTo(MeterRegistry registry) {
-        execute = registry.timer("managed.local.db.execute");
-        acquire = registry.timer("managed.local.db.acquire");
-        commit = Timer.builder("managed.local.db.commit").publishPercentiles(0.95).register(registry);
-        registry.gauge("managed.local.db.file.bytes", file, ManagedLocalDbDiagnostics::fileSize);
+        execute = Timer.builder("managed.local.db.execute")
+                .description("Local H2 JDBC execute/query/update/batch duration;"
+                        + " one per batch, excluding result consumption")
+                .register(registry);
+        acquire = Timer.builder("managed.local.db.acquire")
+                .description("Local H2 pool checkout duration including wait, validation"
+                        + " and connection creation")
+                .register(registry);
+        commit = Timer.builder("managed.local.db.commit")
+                .description("Local H2 explicit commit duration excluding rollbacks;"
+                        + " p95 is a process-local sliding percentile")
+                .publishPercentiles(0.95)
+                .register(registry);
+        Gauge.builder("managed.local.db.file.bytes", file, ManagedLocalDbDiagnostics::fileSize)
+                .description("Local H2 MVStore main file size; NaN when missing,"
+                        + " symlinked or unreadable")
+                .register(registry);
     }
 
     private static double fileSize(Path path) {
