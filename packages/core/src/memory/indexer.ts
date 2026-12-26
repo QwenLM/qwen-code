@@ -522,6 +522,11 @@ export function buildManagedAutoMemoryIndex(
   ).content;
 }
 
+// One trailing mark: the ASCII marks and the CJK and full-width marks that end
+// a sentence the same way.
+const TRAILING_DESCRIPTION_MARK_RE =
+  /[.,;:!?)\]}'"`。，、；：！？）］｝」』】…．｡”’》〉]/;
+
 /**
  * Normalize a description for dedup grouping: lowercase, collapse whitespace,
  * strip trailing punctuation — the ASCII marks and the CJK and full-width marks
@@ -529,12 +534,14 @@ export function buildManagedAutoMemoryIndex(
  * so two genuinely different facts are never silently merged.
  */
 function normalizeDescription(description: string): string {
-  return description
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[.,;:!?)\]}'"`。，、；：！？）］｝」』】]+$/g, '')
-    .trim();
+  const text = description.toLowerCase().replace(/\s+/g, ' ').trim();
+  // Walked backwards rather than matched as an end-anchored class run: that
+  // shape backtracks quadratically when a long run fails to reach the end.
+  let end = text.length;
+  while (end > 0 && TRAILING_DESCRIPTION_MARK_RE.test(text.charAt(end - 1))) {
+    end--;
+  }
+  return text.slice(0, end).trim();
 }
 
 interface TeamIndexGroup {
