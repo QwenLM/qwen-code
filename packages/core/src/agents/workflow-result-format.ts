@@ -8,10 +8,122 @@ import { types } from 'node:util';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 import { stripDisplayControlChars } from '../utils/terminalSafe.js';
 
-function renderError(error: Error): string {
-  const name = typeof error.name === 'string' ? error.name : 'Error';
-  const message = String(error.message ?? '');
-  return `${name}: ${message}`;
+const MAX_ERROR_NESTING_DEPTH = 2;
+const MAX_NESTED_ERRORS = 5;
+
+interface ErrorShape {
+  name: string;
+  message: string;
+}
+
+function readErrorShape(value: unknown): ErrorShape | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  try {
+    if (!('message' in value)) return undefined;
+    const rawMessage = (value as { message?: unknown }).message;
+    const rawName = (value as { name?: unknown }).name;
+    return {
+      name: typeof rawName === 'string' ? rawName : 'Error',
+      message: rawMessage == null ? '' : String(rawMessage),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function safeString(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '[unprintable]';
+  }
+}
+
+function nestedErrorDetails(
+  error: object,
+  depth: number,
+  path: Set<object>,
+): string {
+  const parts: string[] = [];
+  try {
+    const errors = (error as { errors?: unknown }).errors;
+    if (Array.isArray(errors) && errors.length > 0) {
+      const shown: string[] = [];
+      const count = Math.min(errors.length, MAX_NESTED_ERRORS);
+      for (let index = 0; index < count; index++) {
+        shown.push(renderNestedValue(errors[index], depth + 1, path));
+      }
+      if (errors.length > MAX_NESTED_ERRORS) {
+        shown.push(`+${errors.length - MAX_NESTED_ERRORS} more`);
+      }
+      parts.push(`errors: ${shown.join('; ')}`);
+    }
+  } catch {
+    // An exotic workflow value may have throwing property access.
+  }
+  try {
+    if ('cause' in error) {
+      const cause = (error as { cause?: unknown }).cause;
+      if (cause !== undefined) {
+        parts.push(`cause: ${renderNestedValue(cause, depth + 1, path)}`);
+      }
+    }
+  } catch {
+    // Ignore unreadable cause chains.
+  }
+  return parts.join('; ');
+}
+
+function renderNestedValue(
+  value: unknown,
+  depth: number,
+  path: Set<object>,
+): string {
+  if (value !== null && typeof value === 'object') {
+    const shape = readErrorShape(value);
+    if (shape) return renderErrorNode(shape, value, depth, path);
+  }
+  return safeString(value);
+}
+
+function renderErrorNode(
+  shape: ErrorShape,
+  error: object,
+  depth: number,
+  path: Set<object>,
+): string {
+  if (path.has(error)) return '[circular error]';
+  path.add(error);
+  try {
+    const details =
+      depth < MAX_ERROR_NESTING_DEPTH
+        ? nestedErrorDetails(error, depth, path)
+        : '';
+    return `${shape.name}: ${shape.message}${details ? ` (${details})` : ''}`;
+  } finally {
+    path.delete(error);
+  }
+}
+
+function renderError(error: unknown): string {
+  if (error !== null && typeof error === 'object') {
+    const shape = readErrorShape(error);
+    if (shape) return renderErrorNode(shape, error, 0, new Set());
+  }
+  return safeString(error);
+}
+
+export function formatWorkflowErrorMessage(error: unknown): string {
+  if (error !== null && typeof error === 'object') {
+    const shape = readErrorShape(error);
+    if (shape) {
+      const path = new Set<object>([error]);
+      const details = nestedErrorDetails(error, 0, path);
+      if (!details) return shape.message;
+      return shape.message ? `${shape.message} (${details})` : details;
+    }
+  }
+  return safeString(error);
 }
 
 export function workflowResultReplacer(_key: string, value: unknown): unknown {
