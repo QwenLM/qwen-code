@@ -395,4 +395,48 @@ src/*.tmp
       expect(parser.isIgnored('second.txt')).toBe(true);
     });
   });
+
+  // Every expectation below was read off `git check-ignore` in a real
+  // repository: git skips a UTF-8 BOM at the start of an ignore file. The
+  // `ignore` library does the same, but only at the very start of a pattern,
+  // and the nested-file rewrite places the BOM after the directory prefix,
+  // where nothing removes it.
+  describe('nested .gitignore starting with a UTF-8 BOM', () => {
+    beforeEach(async () => {
+      await setupGitRepo();
+    });
+
+    it('applies the first rule', async () => {
+      await createTestFile('a/.gitignore', '\uFEFFb.txt\n');
+
+      expect(parser.isIgnored(path.join('a', 'b.txt'))).toBe(true);
+      expect(parser.isIgnored(path.join('a', 'c', 'b.txt'))).toBe(true);
+      // Still scoped to the ignore file's own directory.
+      expect(parser.isIgnored('b.txt')).toBe(false);
+    });
+
+    it('applies a negated first rule over an inherited rule', async () => {
+      await createTestFile('.gitignore', '*.txt\n');
+      await createTestFile('a/.gitignore', '\uFEFF!keep.txt\n');
+
+      expect(parser.isIgnored(path.join('a', 'keep.txt'))).toBe(false);
+      expect(parser.isIgnored(path.join('a', 'other.txt'))).toBe(true);
+      expect(parser.isIgnored('keep.txt')).toBe(true);
+    });
+
+    it('applies a directory-only first rule', async () => {
+      await createTestFile('a/.gitignore', '\uFEFFbuild/\n');
+
+      expect(parser.isIgnored(path.join('a', 'build', 'x.js'))).toBe(true);
+      expect(parser.isIgnored(path.join('a', 'c', 'build', 'x.js'))).toBe(true);
+      expect(parser.isIgnored(path.join('build', 'x.js'))).toBe(false);
+    });
+
+    it('keeps an anchored first rule anchored', async () => {
+      await createTestFile('a/.gitignore', '\uFEFF/dist\n');
+
+      expect(parser.isIgnored(path.join('a', 'dist', 'x.js'))).toBe(true);
+      expect(parser.isIgnored(path.join('a', 'c', 'dist', 'x.js'))).toBe(false);
+    });
+  });
 });

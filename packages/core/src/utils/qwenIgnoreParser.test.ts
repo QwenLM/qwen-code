@@ -68,6 +68,15 @@ describe('QwenIgnoreParser', () => {
       );
     });
 
+    it('skips a BOM before a leading comment in .qwenignore', async () => {
+      await createTestFile('.qwenignore', '\uFEFF# Build output\nbuild/\n');
+
+      const parser = new QwenIgnoreParser(projectRoot);
+      expect(parser.getPatterns()).toEqual(['build/']);
+      expect(parser.isIgnored('# Build output')).toBe(false);
+      expect(parser.isIgnored('build/output.js')).toBe(true);
+    });
+
     it('should still evaluate files whose names start with two dots', async () => {
       await createTestFile('.qwenignore', '..secret.log');
 
