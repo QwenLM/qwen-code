@@ -168,23 +168,24 @@ class SessionListPlacementTest {
             try (var connection = raw.getConnection()) {
                 h2 = "H2".equals(connection.getMetaData().getDatabaseProductName());
             }
+            for (int i = 0; i < (h2 ? 100 : 2); i++) {
+                var scope = new RuntimeScope("tenant", "history-" + i, "1", config.getWorkspaceCwd(),
+                        WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST, "session");
+                bindings.findOrCreate(new RuntimeProvisionRequest(scope, ready));
+            }
+            var newest = jdbc.queryForObject("SELECT MAX(binding_id) FROM ma_runtime_binding WHERE isolation_key = ?",
+                    String.class, ready);
+            jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'READY' WHERE isolation_key = ?", ready);
+            jdbc.update("UPDATE ma_runtime_binding SET is_drain_requested = 1 WHERE binding_id = ?", newest);
+            ledger.reset();
+            assertThat(controller.list(actor, request).data().getFirst().capabilities().terminal()).isFalse();
+            assertThat(ledger.count("from ma_runtime_binding", "isolation_key in")).isOne();
             if (h2) {
-                for (int i = 0; i < 100; i++) {
-                    var scope = new RuntimeScope("tenant", "history-" + i, "1", config.getWorkspaceCwd(),
-                            WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST, "session");
-                    bindings.findOrCreate(new RuntimeProvisionRequest(scope, ready));
-                }
-                var newest = jdbc.queryForObject("SELECT MAX(binding_id) FROM ma_runtime_binding WHERE isolation_key = ?",
-                        String.class, ready);
-                jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'READY' WHERE isolation_key = ?", ready);
-                jdbc.update("UPDATE ma_runtime_binding SET is_drain_requested = 1 WHERE binding_id = ?", newest);
-                ledger.reset();
-                assertThat(controller.list(actor, request).data().getFirst().capabilities().terminal()).isFalse();
                 assertThat(ledger.rows("from ma_runtime_binding", "isolation_key in", "order by binding_id limit 100"))
                         .isEqualTo(101);
-                jdbc.update("UPDATE ma_runtime_binding SET is_drain_requested = 0 WHERE binding_id = ?", newest);
-                assertThat(controller.list(actor, request).data().getFirst().capabilities().terminal()).isTrue();
             }
+            jdbc.update("UPDATE ma_runtime_binding SET is_drain_requested = 0 WHERE binding_id = ?", newest);
+            assertThat(controller.list(actor, request).data().getFirst().capabilities().terminal()).isTrue();
             jdbc.update("UPDATE ma_workspace_access SET role = 'READER' WHERE actor_id = ?", "actor");
             ledger.reset();
             var reader = controller.list(actor, request);
