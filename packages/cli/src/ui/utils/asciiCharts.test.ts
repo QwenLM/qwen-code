@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { buildHeatmapData, buildBrailleLineChart } from './asciiCharts.js';
 
@@ -54,6 +55,43 @@ describe('buildHeatmapData', () => {
     const todayCells = allCells.filter((c) => c.isToday);
     expect(todayCells).toHaveLength(1);
     expect(todayCells[0]!.intensity).toBeGreaterThan(0);
+  });
+
+  it('includes the last local day across a midnight DST jump', () => {
+    // A child process isolates TZ and works in both Vitest pools. Unlike forks,
+    // worker threads can't change their timezone by assigning process.env.TZ.
+    const output = execFileSync(
+      process.execPath,
+      ['--import', 'tsx', '--input-type=module', '-'],
+      {
+        cwd: new URL('.', import.meta.url),
+        env: { ...process.env, TZ: 'America/Santiago' },
+        encoding: 'utf8',
+        input: `
+          import { mock } from 'node:test';
+          import { buildHeatmapData } from './asciiCharts.ts';
+          mock.timers.enable({ apis: ['Date'], now: new Date(2024, 8, 10, 12) });
+          const today = buildHeatmapData(
+            { '2024-09-08': 5, '2024-09-10': 5 }, 8,
+          );
+          mock.timers.setTime(new Date(2024, 9, 10, 12).getTime());
+          const previous = buildHeatmapData({ '2024-09-30': 5 }, 8, 1);
+          console.log(JSON.stringify([
+            new Date(2024, 8, 8).getHours(),
+            today.rows[6].cells.at(-2),
+            today.rows[1].cells.at(-1),
+            previous.rows[0].cells.at(-1),
+          ]));
+        `,
+      },
+    );
+
+    expect(JSON.parse(output)).toMatchObject([
+      1,
+      { isToday: false, intensity: 1 },
+      { isToday: true, intensity: 1 },
+      { isToday: false, intensity: 1 },
+    ]);
   });
 
   it('startDate and endDate are valid date strings', () => {
