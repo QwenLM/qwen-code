@@ -173,6 +173,7 @@ export interface ManagedFleetSnapshot {
 }
 
 export interface FetchManagedFleetOptions {
+  readonly pendingOnly?: boolean;
   readonly clientId?: string;
   readonly currentSessionId?: string;
   readonly seededWorkspaces?: readonly ManagedAgentWorkspace[];
@@ -882,6 +883,7 @@ export async function fetchManagedFleetSnapshot(
     seededWorkspaces,
     localWorkspaces = [],
     localSessions = [],
+    pendingOnly,
     readLocalWorkspaceGit,
     maxEnrichedSessions = MAX_ENRICHED_MANAGED_SESSIONS,
     concurrency = MANAGED_FLEET_CONCURRENCY,
@@ -1000,7 +1002,7 @@ export async function fetchManagedFleetSnapshot(
   });
   const enrichedIds = new Set(
     rankedForEnrichment
-      .slice(0, Math.max(0, maxEnrichedSessions))
+      .slice(0, pendingOnly ? 0 : Math.max(0, maxEnrichedSessions))
       .map((session) => session.sessionId),
   );
   const unenrichedSessionIds = new Set(
@@ -1043,7 +1045,11 @@ export async function fetchManagedFleetSnapshot(
     ManagedSessionWorktreeOptions
   >();
 
-  if (provider.sessionWorktrees && referencedWorkspaceIds.length > 0) {
+  if (
+    !pendingOnly &&
+    provider.sessionWorktrees &&
+    referencedWorkspaceIds.length > 0
+  ) {
     const worktreesApi = provider.sessionWorktrees;
     let worktreeWarned = false;
     await runBounded(
@@ -1106,7 +1112,7 @@ export async function fetchManagedFleetSnapshot(
   // and invoked ONLY for uniquely candidate-matched local workspaces (zero GitHub API).
   const localGitByCwd = new Map<string, DaemonWorkspaceGitStatus>();
   let localGitWarned = false;
-  if (readLocalWorkspaceGit && localWorkspaces.length > 0) {
+  if (!pendingOnly && readLocalWorkspaceGit && localWorkspaces.length > 0) {
     const candidateCwds = new Set<string>();
     for (const workspaceId of referencedWorkspaceIds) {
       const workspace = workspacesMap.get(workspaceId);
@@ -1149,7 +1155,14 @@ export async function fetchManagedFleetSnapshot(
     components['schemas']['ManagedDiagnosticActivityPage']
   >();
 
-  let actionsWarned = false;
+  let actionsWarned = Boolean(
+    pendingOnly &&
+      activeSessions.some(
+        (session) =>
+          session.lifecycleStatus !== 'closed' &&
+          (!provider.actions || session.capabilities.actions !== true),
+      ),
+  );
   let tasksWarned = false;
   let activityWarned = false;
 

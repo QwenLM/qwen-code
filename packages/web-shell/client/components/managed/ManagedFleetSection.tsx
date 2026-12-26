@@ -300,6 +300,7 @@ export const ManagedFleetSectionHeader = React.forwardRef<
 });
 
 export interface ManagedFleetPendingQueueProps {
+  readonly noMatches?: React.ReactElement;
   readonly items: readonly ManagedFleetPendingItem[];
   readonly searchQuery: string;
   readonly statusFilter: SessionOverviewFilter;
@@ -310,7 +311,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
   HTMLElement,
   ManagedFleetPendingQueueProps
 >(function ManagedFleetPendingQueue(
-  { items, searchQuery, statusFilter, onOpenSession },
+  { items, searchQuery, statusFilter, onOpenSession, noMatches },
   ref,
 ) {
   const { t } = useI18n();
@@ -333,7 +334,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       )
     : items;
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0) return noMatches ?? null;
 
   return (
     <section
