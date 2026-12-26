@@ -4028,7 +4028,8 @@ export interface components {
                 /** @enum {string} */
                 arch: "x64" | "arm64" | "any";
             };
-            components: ("skills" | "commands" | "agents" | "context" | "mcp" | "hooks" | "settings")[];
+            /** @description What the package contains. Managed Sessions do not run the workflows of a package. The other components are activated when the Runtime supports them. */
+            components: ("skills" | "commands" | "agents" | "context" | "mcp" | "hooks" | "settings" | "workflows")[];
             /** @enum {string} */
             sourceType?: "git" | "github-release" | "npm" | "directory" | "archive" | "archive-url" | "link" | "snapshot";
             /** @description Exact source commit, resolved npm version, or imported content revision. Supplied together with sourceType. */
@@ -4128,7 +4129,7 @@ export interface components {
             extensions: components["schemas"]["ManagedExtensionPackagePin"][];
             requestedExtensions: components["schemas"]["ManagedExtensionPackagePin"][];
             degradedComponents?: {
-                [key: string]: ("agents" | "mcp" | "hooks")[];
+                [key: string]: ("agents" | "mcp" | "hooks" | "workflows")[];
             };
             operation?: components["schemas"]["ManagedExtensionApplyOperation"];
             selfService?: {
