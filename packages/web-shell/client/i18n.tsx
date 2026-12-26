@@ -56,6 +56,7 @@ import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messag
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
+import { SCHEDULED_TASK_WEBHOOK_MESSAGES_EN } from './components/dialogs/scheduled-task-webhook-messages.js';
 import { LIVE_COMMAND_MESSAGES } from './components/messages/live-command-messages.js';
 import { TASK_OBSERVABILITY_MESSAGES_EN } from './components/tasks/task-observability-messages.js';
 import { NEW_SESSION_POLICY_MESSAGES_EN } from './components/new-session-policy-messages.js';
@@ -5127,6 +5128,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sources.attachmentsLoadFailed': (v) =>
     `Failed to load uploaded files: ${v?.error ?? 'Unknown error'}`,
   'sources.openOriginal': 'Open original',
+  'sources.openSession': 'Open session',
+  'sources.displayOnly': 'Display only',
+  'sources.details': 'Source details',
   'sources.unavailable':
     'This reference is no longer available in this workspace.',
   'environment.attachments': 'Attachments',
@@ -6322,6 +6326,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,
+  ...SCHEDULED_TASK_WEBHOOK_MESSAGES_EN,
   ...LIVE_COMMAND_MESSAGES.en,
   ...TASK_OBSERVABILITY_MESSAGES_EN,
   ...NEW_SESSION_POLICY_MESSAGES_EN,

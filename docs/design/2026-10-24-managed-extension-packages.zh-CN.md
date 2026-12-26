@@ -16,7 +16,8 @@ Managed Session 已能加载发布的静态 Skills、MCP pins 和 Hook catalog�
 
 首期支持静态 Skills 与资产、commands、声明式 agents、context、MCP、Hooks 和版本化 settings。
 在有损转换前拒绝动态 Skill 权限、Hooks、模型覆盖、路径激活，agent 私有 MCP/Hook，
-executor、LSP、channels 和 workflows。不构建依赖。
+executor、LSP 和 channels。接受 workflows，但不运行
+（见[扩展 workflow](2026-12-25-managed-extension-workflows.zh-CN.md)）。不构建依赖。
 执行目标为本地 Linux、SSH Linux，以及显式开启的原生 macOS 开发者进程组监管。
 这不表示兼容普通 CLI 的所有语义。
 
@@ -62,6 +63,14 @@ Workspace OPERATOR 授权仍为必要条件。Runtime 执行还需选择平台�
 在首次提交前，精确初始命令也可通过正常 successor 校验，以第 2 版恢复之前内容。
 子 Session 只接受原 bootstrap 操作的继续或显式恢复，operator 不能替换其包选择。
 冷启动管理加载保持被动，让失败初始化可修复，同时继续阻止推理。
+
+首次 Turn 与 bootstrap 可以按任意顺序到达，也可以来自不同副本。
+精确的初始 `apply` 处于 `committed`、尚未 `active` 时，没有任何 Turn 的 Session 会准入首个 Turn，
+不再返回 `session_config_recovery_required`；准入阶段不做等待。
+第二个 Turn、`recovery_required`、恢复之前内容、后续重新配置，以及与 receipt 不一致的命令仍被拒绝。
+安装未落定时，Turn 不能被标记为已提交给 Harness，因此激活期间丢失 owner 后，原操作仍可对账。
+Session 从未绑定 Harness 且另一副本仍在打开它时，派发会用几秒钟轮询等待该次打开，
+期间响应取消和租约丢失，之后才消耗普通重试次数。
 
 SSH 子执行要求新创建时持久化的 public-child 合同及已开启的 extension 执行 profile，
 修改部署不会提升旧 Session。父子保留各自 Runtime owner 和凭据；包 agent 启动在锁内核验

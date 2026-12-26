@@ -263,7 +263,7 @@ async function mountFleetSession(
   return { sessionId: scenario.sessionId };
 }
 
-test('unifies active sub-session fleet into the bottom composer chips with popover actions and no top banner @smoke', async ({
+test('unifies active sub-session fleet into the bottom composer chips with popover actions and no top banner', async ({
   page,
 }, testInfo) => {
   const evidenceOut = process.env['SUB_SESSION_FLEET_EVIDENCE_DIR'];
@@ -339,7 +339,7 @@ test('keeps a docked environment panel open when opening a fleet sub-session row
   await expect(panel).toContainText('Sub-sessions');
 });
 
-test('keeps mobile top area clear and expands sub-session fleet popover cleanly on 390px viewport @smoke', async ({
+test('keeps mobile top area clear and expands sub-session fleet popover cleanly on 390px viewport', async ({
   page,
 }, testInfo) => {
   const evidenceOut = process.env['SUB_SESSION_FLEET_EVIDENCE_DIR'];

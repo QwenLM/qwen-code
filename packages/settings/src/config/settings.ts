@@ -988,7 +988,7 @@ export class LoadedSettings {
       value: unknown;
     }>,
     onScopeCommitted?: (scope: SettingScope) => void,
-    assertCanCommit?: () => void,
+    assertCanCommit?: (scope?: SettingScope) => void,
   ): void {
     const dirtyScopes = new Set<SettingScope>();
     const prunedWrites = new Set<string>();
@@ -1037,16 +1037,26 @@ export class LoadedSettings {
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {
-        assertCanCommit?.();
-        const replacePath = writes.some(
-          (write) => write.scope === scope && write.key === 'model.preferences',
-        )
-          ? ['model', 'preferences']
-          : undefined;
+        assertCanCommit?.(scope);
+        // These keys are whole maps/arrays whose entries can change or be
+        // removed by a model rename (model preferences, per-model concurrency
+        // caps, per-model pricing, prompt-hook definitions); replace the
+        // subtree instead of deep-merging so stale entries do not linger.
+        const wholeRecordKeys = new Set([
+          'model.preferences',
+          'agents.maxParallelAgentsByModel',
+          'modelPricing',
+          'hooks',
+        ]);
+        const replacePaths = writes
+          .filter(
+            (write) => write.scope === scope && wholeRecordKeys.has(write.key),
+          )
+          .map((write) => write.key.split('.'));
         saveSettings(
           this.forScope(scope),
           updatesByScope.get(scope) ?? {},
-          replacePath,
+          replacePaths.length > 0 ? replacePaths : undefined,
           {
             throwOnWriteFailure: true,
           },
@@ -2083,7 +2093,7 @@ export function saveSettings(
     string,
     unknown
   >,
-  replacePath: readonly string[] = [],
+  replacePath: readonly string[] | ReadonlyArray<readonly string[]> = [],
   opts: { throwOnWriteFailure?: boolean } = {},
 ): void {
   try {

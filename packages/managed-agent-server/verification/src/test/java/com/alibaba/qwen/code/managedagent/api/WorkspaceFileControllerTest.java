@@ -11,6 +11,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.io.InputStream;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -18,6 +19,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -38,6 +40,70 @@ class WorkspaceFileControllerTest {
         mvc = MockMvcBuilders.standaloneSetup(new WorkspaceFileController(files, uploads))
                 .setControllerAdvice(new ApiExceptionHandler())
                 .setCustomArgumentResolvers(new TenantContextArgumentResolver()).build();
+    }
+
+    @Test
+    void routesTheScopedCursorAndOnlyAdvertisesPresentCapabilities() throws Exception {
+        var locator = new WorkspaceFileStore.Locator("session", null, null);
+        var entry = new WorkspaceFileStore.Entry("a.txt", "a.txt", "file");
+        String revision = "a".repeat(64);
+        String cursor = "1." + "b".repeat(64);
+        when(files.query("tenant", "actor", locator, ".", "", revision, cursor))
+                .thenReturn(new WorkspaceFileStore.QueryResult(revision, ".", List.of(entry), true, null, "next", 262144));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/query")
+                .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                .contentType(MediaType.APPLICATION_JSON).content("""
+                        {"sessionId":"session","directory":".","cursor":"%s","expectedScopeRevision":"%s"}
+                        """.formatted(cursor, revision)))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.nextCursor").value("next")).andExpect(jsonPath("$.maxEditBytes").value(262144))
+                .andExpect(jsonPath("$.maxUploadBytes").doesNotHaveJsonPath());
+        when(files.query("tenant", "actor", locator, ".", "", null, null))
+                .thenReturn(new WorkspaceFileStore.QueryResult(revision, ".", List.of(entry), false, null));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/query")
+                .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                .contentType(MediaType.APPLICATION_JSON).content("{\"sessionId\":\"session\",\"directory\":\".\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.nextCursor").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.maxEditBytes").doesNotHaveJsonPath());
+    }
+
+    @Test
+    void rejectsUnscopedSearchAndOversizedCursors() throws Exception {
+        for (String fields : List.of("\"cursor\":\"page\"", "\"cursor\":\"page\",\"query\":\"a\",\"expectedScopeRevision\":\"r\"",
+                "\"cursor\":\"" + "a".repeat(2049) + "\",\"expectedScopeRevision\":\"r\"")) {
+            mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/query")
+                    .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"sessionId\":\"session\",\"directory\":\".\"," + fields + "}"))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(files);
+    }
+
+    @Test
+    void onlyAnExplicitBooleanTrueSelectsTheEditor() throws Exception {
+        var locator = new WorkspaceFileStore.Locator("session", null, null);
+        String revision = "a".repeat(64);
+        String body = "{\"sessionId\":\"session\",\"path\":\"a.txt\",\"expectedScopeRevision\":\"" + revision + "\"";
+        when(files.readEditor("tenant", "actor", locator, "a.txt", revision)).thenReturn(new WorkspaceFileStore.FileResult(
+                revision, "a.txt", "a.txt", "text/plain", "", 0, DigestUtils.sha256Hex("")));
+        mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/read")
+                .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                .contentType(MediaType.APPLICATION_JSON).content(body + ",\"editor\":true}"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.text").value("")).andExpect(jsonPath("$.byteLength").value(0));
+        for (String field : List.of("", ",\"editor\":false")) {
+            mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/read")
+                    .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                    .contentType(MediaType.APPLICATION_JSON).content(body + field + "}"))
+                    .andExpect(status().isOk());
+        }
+        verify(files, times(2)).read("tenant", "actor", locator, "a.txt", revision);
+        for (String field : List.of("1", "\"true\"")) {
+            mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/read")
+                    .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
+                    .contentType(MediaType.APPLICATION_JSON).content(body + ",\"editor\":" + field + "}"))
+                    .andExpect(status().isBadRequest());
+        }
     }
 
     @Test
@@ -67,7 +133,7 @@ class WorkspaceFileControllerTest {
                 .requestAttr(TenantContextFilter.ATTRIBUTE, new TenantContext("tenant", "actor"))
                 .contentType(MediaType.APPLICATION_JSON).content("{\"sessionId\":\"session\",\"directory\":\".\"}"))
                 .andExpect(status().isOk());
-        verify(files).query("tenant", "actor", new WorkspaceFileStore.Locator("session", null, null), ".", "", null);
+        verify(files).query("tenant", "actor", new WorkspaceFileStore.Locator("session", null, null), ".", "", null, null);
         for (String locator : new String[] {"", "\"workspaceId\":\"workspace\",", "\"sessionId\":\"session\",\"cwdRelative\":\".\",",
                 "\"sessionId\":\"session\",\"workspaceId\":\"workspace\",\"cwdRelative\":\".\","}) {
             mvc.perform(post("/api/agent/web-shell/v1/workspaces/files/read")
