@@ -210,13 +210,16 @@ export function commitSessionReasoningPersistence(options: {
   const persist = meta?.[PERSIST_REASONING_SELECTION_META_KEY] === true;
   let persistedScope: PersistedReasoningScope | undefined;
   let settingsKey: ReasoningSelectionPersistedKey | undefined;
+  let persisted = false;
   if (persist) {
     const saved = session.persistReasoningSelection(selected);
     persistedScope = saved?.scope;
     settingsKey = saved?.settingsKey;
+    persisted = saved?.persisted !== false;
   }
-  session.setSessionReasoningSelection(persist ? undefined : selected);
-  let persisted = persist;
+  session.setSessionReasoningSelection(
+    persist && persisted ? undefined : selected,
+  );
   if (
     !persisted &&
     meta?.[PERSIST_MODEL_REASONING_PREFERENCE_META_KEY] === true

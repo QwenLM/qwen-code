@@ -87,6 +87,7 @@ let lastSessionMock:
       getRewindDaemonPromptId: ReturnType<typeof vi.fn>;
       clearActiveTodoPlanRevision: ReturnType<typeof vi.fn>;
       getDefaultReasoningConfig: ReturnType<typeof vi.fn>;
+      getSettings: ReturnType<typeof vi.fn>;
       getRecoveryStatusForClient: ReturnType<typeof vi.fn>;
       reloadReasoningSelection: ReturnType<typeof vi.fn>;
       persistReasoningSelection: ReturnType<typeof vi.fn>;

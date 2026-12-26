@@ -8,6 +8,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { ModelsConfig } from './modelsConfig.js';
 import type { ModelsConfigOptions } from './modelsConfig.js';
 import { AuthType } from '../core/contentGenerator.js';
+import { DEFAULT_QWEN_MODEL } from '../config/models.js';
 import {
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_MODEL,
@@ -1598,6 +1599,63 @@ describe('ModelsConfig', () => {
 
     expect(modelsConfig.getModel()).toBe('raw-model-b');
     expect(modelsConfig.getGenerationConfig().reasoning).toBeUndefined();
+  });
+
+  it.each([
+    ['disabled', false],
+    ['budget', { budget_tokens: 5000 }],
+  ] as const)(
+    'preserves raw model reasoning %s when setting the same unregistered model id',
+    async (_name, reasoning) => {
+      const modelsConfig = new ModelsConfig({
+        initialAuthType: AuthType.USE_OPENAI,
+        generationConfig: {
+          model: 'custom-raw-model',
+          apiKey: 'manual-key',
+          baseUrl: API_URL,
+          reasoning,
+        },
+        generationConfigSources: testSources(),
+      });
+
+      await modelsConfig.setModel('custom-raw-model');
+
+      expect(modelsConfig.getModel()).toBe('custom-raw-model');
+      expect(modelsConfig.getGenerationConfig().reasoning).toEqual(reasoning);
+    },
+  );
+
+  it('clears raw model reasoning when setting a different unregistered model id', async () => {
+    const modelsConfig = new ModelsConfig({
+      initialAuthType: AuthType.USE_OPENAI,
+      generationConfig: {
+        model: 'custom-raw-model',
+        apiKey: 'manual-key',
+        baseUrl: API_URL,
+        reasoning: { budget_tokens: 5000 },
+      },
+      generationConfigSources: testSources(),
+    });
+
+    await modelsConfig.setModel('other-raw-model');
+
+    expect(modelsConfig.getModel()).toBe('other-raw-model');
+    expect(modelsConfig.getGenerationConfig().reasoning).toBeUndefined();
+  });
+
+  it('preserves reasoning when setting the same hot-updated OAuth model id', async () => {
+    const modelsConfig = new ModelsConfig({
+      initialAuthType: AuthType.QWEN_OAUTH,
+      generationConfig: {
+        model: DEFAULT_QWEN_MODEL,
+        reasoning: false,
+      },
+    });
+
+    await modelsConfig.setModel(DEFAULT_QWEN_MODEL);
+
+    expect(modelsConfig.getModel()).toBe(DEFAULT_QWEN_MODEL);
+    expect(modelsConfig.getGenerationConfig().reasoning).toBe(false);
   });
 
   it('should use explicit provider baseUrl when syncing after provider install', () => {

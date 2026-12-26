@@ -29,6 +29,23 @@ import {
   switchModelSpy,
 } from './__tests__/session-test-fixture.js';
 
+const { persistSubscriptionModelMock } = vi.hoisted(() => ({
+  persistSubscriptionModelMock: vi.fn(),
+}));
+vi.mock(
+  '../../config/subscription-model-persistence.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('../../config/subscription-model-persistence.js')
+      >();
+    return {
+      ...actual,
+      persistSubscriptionModel: persistSubscriptionModelMock,
+    };
+  },
+);
+
 describe('Session per-model reasoning switch and isolation', () => {
   setupSessionTests();
 
@@ -261,6 +278,7 @@ describe('Session per-model reasoning switch and isolation', () => {
     'ssh',
     'untrusted',
     'sandbox',
+    'managed',
   ] as const)(
     'does not persist per-model reasoning preference for %s sessions',
     (isolation) => {
@@ -307,6 +325,10 @@ describe('Session per-model reasoning switch and isolation', () => {
           filesystem: 'workspace-write',
           network: 'closed',
         });
+      } else if (isolation === 'managed') {
+        vi.mocked(mockConfig.getSessionExecutionEngine).mockReturnValue(
+          'managed',
+        );
       }
       setTestSession(
         new Session('test-session-id', mockConfig, mockClient, mockSettings),
@@ -315,6 +337,68 @@ describe('Session per-model reasoning switch and isolation', () => {
       expect(session.persistModelReasoningPreference('high')).toEqual({
         persisted: false,
       });
+      expect(mockSettings.setValue).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    AGENT_HOST_SESSION_SOURCE_TYPE,
+    'ssh',
+    'untrusted',
+    'sandbox',
+    'managed',
+  ] as const)(
+    'ignores legacy strict and seed reasoning persistence for %s sessions',
+    (isolation) => {
+      session.dispose();
+      const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      Object.assign(mockSettings, {
+        isTrusted: isolation !== 'untrusted',
+        user: {
+          path: path.join(os.tmpdir(), `qwen-legacy-user-${suffix}.json`),
+          settings: {},
+          originalSettings: {},
+        },
+        workspace: {
+          path: path.join(os.tmpdir(), `qwen-legacy-workspace-${suffix}.json`),
+          settings: {},
+          originalSettings: {},
+        },
+        forScope: vi.fn((scope: SettingScope) =>
+          scope === SettingScope.Workspace
+            ? mockSettings.workspace
+            : mockSettings.user,
+        ),
+      });
+      if (isolation === AGENT_HOST_SESSION_SOURCE_TYPE) {
+        vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
+          AGENT_HOST_SESSION_SOURCE_TYPE,
+        );
+      } else if (isolation === 'ssh') {
+        Object.assign(mockConfig, {
+          getExecutionEnvironment: vi.fn(() => ({ kind: 'ssh' })),
+        });
+      } else if (isolation === 'sandbox') {
+        vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+          workspace: '/project',
+          installation: '/usr/lib/qwen',
+          state: '/tmp/qwen-state',
+          filesystem: 'workspace-write',
+          network: 'closed',
+        });
+      } else if (isolation === 'managed') {
+        vi.mocked(mockConfig.getSessionExecutionEngine).mockReturnValue(
+          'managed',
+        );
+      }
+      setTestSession(
+        new Session('test-session-id', mockConfig, mockClient, mockSettings),
+      );
+
+      expect(session.persistReasoningSelection('high')).toEqual({
+        persisted: false,
+      });
+      expect(session.seedReasoningDefault('high')).toBeUndefined();
       expect(mockSettings.setValue).not.toHaveBeenCalled();
     },
   );
@@ -349,6 +433,67 @@ describe('Session per-model reasoning switch and isolation', () => {
       'Reasoning selection cannot be persisted for this session',
     );
     expect(mockSettings.setValue).not.toHaveBeenCalled();
+  });
+
+  it('restores the previous model reasoning selection when a model switch save fails', async () => {
+    setTestModel('qwen3.8-max');
+    setTestAuthType(AuthType.USE_OPENAI);
+    const live: Partial<ContentGeneratorConfig> & { model: string } = {
+      model: 'qwen3.8-max',
+    };
+    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue(
+      live as ReturnType<Config['getContentGeneratorConfig']>,
+    );
+    Object.assign(mockConfig, {
+      usesWorkspaceModelPreferences: vi.fn(() => true),
+      hasWorkspaceModelReasoningPreference: vi.fn(() => false),
+      getModelPreferenceKey: vi.fn(() => 'openai/qwen3.8-max'),
+      setWorkspaceModelPreferences: vi.fn(),
+      getCurrentModelRegistryBaseUrl: vi.fn(() => undefined),
+      getResolvedModelConfig: vi.fn(() => ({
+        generationConfig: {},
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            efforts: ['low', 'medium', 'high', 'xhigh'],
+            defaultEffort: 'xhigh',
+            disableField: 'reasoning_effort',
+          },
+        },
+      })),
+    });
+    Object.assign(mockSettings, {
+      isTrusted: true,
+      merged: { model: { preferences: {} } },
+      reloadScopesFromDiskAtomically: vi.fn(() => true),
+      forScope: vi.fn((scope: SettingScope) =>
+        scope === SettingScope.Workspace
+          ? mockSettings.workspace
+          : mockSettings.user,
+      ),
+    });
+    session.setSessionReasoningSelection('high');
+    switchModelSpy.mockImplementation(
+      async (authType: AuthType, modelId: string) => {
+        setTestAuthType(authType);
+        setTestModel(modelId);
+        live.model = modelId;
+        live.reasoning = undefined;
+      },
+    );
+    persistSubscriptionModelMock.mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+
+    await expect(
+      session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `gpt-5.4(${AuthType.USE_OPENAI})`,
+      }),
+    ).rejects.toThrow('disk full');
+
+    expect(live.model).toBe('qwen3.8-max');
+    expect(live.reasoning).toEqual({ effort: 'high' });
   });
 
   it('writes enabled:true without deleting reasoning for a toggle-only model default', () => {

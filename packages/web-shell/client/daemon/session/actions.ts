@@ -105,6 +105,7 @@ import {
   beginSessionConfigMutation,
   beginSessionConfigRead,
   getSessionConfigSync,
+  invalidateSessionConfigReads,
   observeSessionConfig,
   queueSessionConfigRefresh,
   type SessionConfigSyncMap,
@@ -2601,6 +2602,7 @@ export function createDaemonSessionActions({
       const session = sessionRef.current;
       const before = getConnection();
       const readOnly = options?.reloadProviders === false;
+      const observeConfig = options?.observeConfig !== false;
       const priorModelMutation = modelMutationGeneration;
       const context = before.sessionContext;
       const client = session?.client ?? getClient?.();
@@ -2641,10 +2643,29 @@ export function createDaemonSessionActions({
       };
       await beforeRefresh?.({ workspaceCwd, sessionId: session?.sessionId });
       if (!isCurrent()) return;
+      let readConfigSync: SessionConfigSync | undefined;
+      let readConfigGeneration: number | undefined;
+      let readConfigSequence: number | undefined;
+      let readConfigEpoch: number | undefined;
       if (readOnly && session) {
-        // Invalidate older reconnect snapshots without starting a config write.
-        observeSessionConfig(sessionConfigGeneration, session);
+        readConfigSync = getSessionConfigSync(sessionConfigGeneration, session);
+        if (observeConfig) {
+          // Invalidate older reconnect snapshots without starting a config write.
+          observeSessionConfig(sessionConfigGeneration, session);
+        } else {
+          invalidateSessionConfigReads(sessionConfigGeneration, session);
+        }
+        readConfigGeneration = readConfigSync.generation;
+        readConfigSequence = readConfigSync.readSequence;
+        readConfigEpoch = readConfigSync.readEpoch;
       }
+      const canApplyConfigRead = () =>
+        !readOnly ||
+        !readConfigSync ||
+        (readConfigSync.generation === readConfigGeneration &&
+          readConfigSync.readSequence === readConfigSequence &&
+          readConfigSync.readEpoch === readConfigEpoch &&
+          readConfigSync.pendingWrites === 0);
       const workspace = client.workspaceByCwd(workspaceCwd);
       let modelCatalogWarning: string | undefined;
       if (!readOnly) {
@@ -2668,9 +2689,9 @@ export function createDaemonSessionActions({
       }
       if (session) {
         const status = await session.context();
-        if (!isCurrent()) return;
+        if (!isCurrent() || !canApplyConfigRead()) return;
         const providers = await workspace.workspaceProviders();
-        if (!isCurrent()) return;
+        if (!isCurrent() || !canApplyConfigRead()) return;
         if (!providers.initialized) {
           throw new Error(
             providers.errors?.[0]?.error ??
@@ -2697,7 +2718,7 @@ export function createDaemonSessionActions({
             ? refreshed?.currentModel
             : undefined;
         setConnection((current) =>
-          isCurrent(current)
+          isCurrent(current) && canApplyConfigRead()
             ? {
                 ...current,
                 providers,
@@ -2735,7 +2756,11 @@ export function createDaemonSessionActions({
                           : undefined),
                       reasoning:
                         current.currentModel === currentModel
-                          ? current.reasoning
+                          ? readOnly
+                            ? (mapReasoningControls(
+                                status.state.configOptions,
+                              ) ?? current.reasoning)
+                            : current.reasoning
                           : undefined,
                     }
                   : {}),

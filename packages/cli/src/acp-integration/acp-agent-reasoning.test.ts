@@ -171,6 +171,354 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('lets a tier re-enable a generic model whose thinking was turned off by its saved preference', async () => {
+    const sessionId = 'generic-saved-off-reasoning-session';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const route = 'openai/custom-chat#route';
+    const generation: {
+      reasoning?: false | { effort?: string };
+    } = { reasoning: false };
+    const settings = makeSessionSettings({
+      mcpServers: {},
+      model: {
+        preferences: { [route]: { reasoning: { enabled: false } } },
+      },
+    });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    innerConfig.getModel = vi.fn().mockReturnValue('custom-chat');
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig, {
+      getContentGeneratorConfigSources: vi.fn(() => ({
+        reasoning: { kind: 'settings', settingsPath: 'model.preferences' },
+      })),
+      getModelPreferenceKey: vi.fn(() => route),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() =>
+      generation.reasoning ? generation.reasoning.effort : undefined,
+    );
+    innerConfig.setReasoningEffort = vi.fn((effort: string | undefined) => {
+      if (generation.reasoning === false) return;
+      generation.reasoning = effort ? { effort } : undefined;
+    });
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getSettings.mockReturnValue(settings);
+
+      const selected = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'low',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+
+      expect(generation.reasoning).toEqual({ effort: 'low' });
+      expect(
+        selected.configOptions.find((item) => item.id === 'reasoning_effort')
+          ?.currentValue,
+      ).toBe('low');
+      expect(
+        lastSessionMock!.persistModelReasoningPreference,
+      ).toHaveBeenCalledWith('low');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('keeps rejecting a tier when system policy cuts reasoning off', async () => {
+    const sessionId = 'generic-policy-off-reasoning-session';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const route = 'openai/custom-chat#route';
+    const generation: {
+      reasoning?: false | { effort?: string };
+    } = { reasoning: false };
+    const settings = Object.assign(makeSessionSettings({ mcpServers: {} }), {
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+    });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    innerConfig.getModel = vi.fn().mockReturnValue('custom-chat');
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig, {
+      getContentGeneratorConfigSources: vi.fn(() => ({
+        reasoning: { kind: 'settings', settingsPath: 'model.preferences' },
+      })),
+      getModelPreferenceKey: vi.fn(() => route),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() =>
+      generation.reasoning ? generation.reasoning.effort : undefined,
+    );
+    innerConfig.setReasoningEffort = vi.fn();
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getSettings.mockReturnValue(settings);
+
+      await expect(
+        agent.setSessionConfigOption({
+          sessionId,
+          configId: 'reasoning_effort',
+          value: 'low',
+          _meta: { 'qwenCode/persistModelReasoningPreference': true },
+        }),
+      ).rejects.toThrow(
+        'Reasoning effort cannot be applied while thinking is disabled',
+      );
+      expect(generation.reasoning).toBe(false);
+      expect(innerConfig.setReasoningEffort).not.toHaveBeenCalled();
+      expect(
+        lastSessionMock!.persistModelReasoningPreference,
+      ).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('enables a toggle-only model whose configured default disables thinking', async () => {
+    const sessionId = 'qwen37-toggle-disabled-default-session';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const generation: {
+      reasoning?: false | { effort?: string };
+    } = { reasoning: false };
+    const rebuildable: {
+      reasoning?: false | { effort?: string };
+    } = { reasoning: false };
+    innerConfig.getModel = vi.fn().mockReturnValue('qwen3.7-plus');
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig.getModelsConfig(), {
+      getGenerationConfig: vi.fn(() => rebuildable),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() =>
+      generation.reasoning ? generation.reasoning.effort : undefined,
+    );
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getDefaultReasoningConfig.mockReturnValue(false);
+
+      const disabled = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'none',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+      expect(generation.reasoning).toBe(false);
+      expect(
+        disabled.configOptions.find((item) => item.id === 'reasoning_effort')
+          ?.currentValue,
+      ).toBe('none');
+
+      const enabled = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'default',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+
+      expect(generation.reasoning).toEqual({});
+      expect(rebuildable.reasoning).toEqual({});
+      expect(
+        enabled.configOptions.find((item) => item.id === 'reasoning_effort')
+          ?.currentValue,
+      ).toBe('default');
+      expect(
+        lastSessionMock!.persistModelReasoningPreference,
+      ).toHaveBeenLastCalledWith('default');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('re-enables a generic model after selecting none in the same session', async () => {
+    const sessionId = 'generic-same-session-off-reasoning-session';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const generation: {
+      reasoning?: false | { effort?: string };
+    } = {};
+    const sources: Record<string, unknown> = {};
+    const settings = makeSessionSettings({ mcpServers: {} });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    innerConfig.getModel = vi.fn().mockReturnValue('custom-chat');
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig, {
+      getContentGeneratorConfigSources: vi.fn(() => sources),
+      getModelPreferenceKey: vi.fn(() => 'openai/custom-chat#route'),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() =>
+      generation.reasoning ? generation.reasoning.effort : undefined,
+    );
+    innerConfig.setReasoningEffort = vi.fn((effort?: string) => {
+      generation.reasoning = effort ? { effort } : undefined;
+    });
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getSettings.mockReturnValue(settings);
+
+      await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'none',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      });
+      expect(generation.reasoning).toBe(false);
+      expect(sources['reasoning']).toEqual({
+        kind: 'programmatic',
+        detail: 'reasoning selection',
+      });
+
+      const enabled = (await agent.setSessionConfigOption({
+        sessionId,
+        configId: 'reasoning_effort',
+        value: 'low',
+        _meta: { 'qwenCode/persistModelReasoningPreference': true },
+      })) as SetSessionConfigOptionResponse;
+
+      expect(generation.reasoning).toEqual({ effort: 'low' });
+      expect(
+        enabled.configOptions.find((item) => item.id === 'reasoning_effort')
+          ?.currentValue,
+      ).toBe('low');
+      expect(
+        lastSessionMock!.persistModelReasoningPreference,
+      ).toHaveBeenLastCalledWith('low');
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('rejects enabling a configured model when system policy disables reasoning', async () => {
+    const sessionId = 'configured-policy-off-reasoning-session';
+    const innerConfig = await setupSessionMocks(sessionId);
+    const route = 'openai/qwen3.8-max#policy';
+    const generation: {
+      model: string;
+      reasoning?: false | { effort?: string };
+    } = { model: 'qwen3.8-max', reasoning: false };
+    const settings = Object.assign(makeSessionSettings({ mcpServers: {} }), {
+      system: {
+        settings: {
+          model: {
+            preferences: { [route]: { reasoning: { enabled: false } } },
+          },
+        },
+      },
+    });
+    vi.mocked(loadSettings).mockReturnValue(settings);
+    innerConfig.getModel = vi.fn(() => generation.model);
+    innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+    Object.assign(innerConfig, {
+      getModelPreferenceKey: vi.fn(() => route),
+      getContentGeneratorConfigSources: vi.fn(() => ({
+        reasoning: { kind: 'settings', settingsPath: 'model.preferences' },
+      })),
+    });
+    innerConfig.getReasoningEffort = vi.fn(() => undefined);
+
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      lastSessionMock!.getSettings.mockReturnValue(settings);
+
+      await expect(
+        agent.setSessionConfigOption({
+          sessionId,
+          configId: 'reasoning_effort',
+          value: 'low',
+          _meta: { 'qwenCode/persistModelReasoningPreference': true },
+        }),
+      ).rejects.toThrow(
+        'Reasoning effort cannot be applied while thinking is disabled',
+      );
+      expect(generation.reasoning).toBe(false);
+      expect(
+        lastSessionMock!.persistModelReasoningPreference,
+      ).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it.each([
+    [
+      'persist and persistModelPreference',
+      {
+        'qwenCode/persistReasoningSelection': true,
+        'qwenCode/persistModelReasoningPreference': true,
+      },
+    ],
+    [
+      'seed and persistModelPreference',
+      {
+        'qwenCode/seedReasoningDefault': true,
+        'qwenCode/persistModelReasoningPreference': true,
+      },
+    ],
+    [
+      'seed with explicit persist=false',
+      {
+        'qwenCode/seedReasoningDefault': true,
+        'qwenCode/persistReasoningSelection': false,
+      },
+    ],
+    [
+      'non-boolean persist flag',
+      { 'qwenCode/persistModelReasoningPreference': 'yes' },
+    ],
+  ])(
+    'rejects conflicting reasoning persistence meta: %s',
+    async (_name, meta) => {
+      const sessionId = 'conflicting-reasoning-meta-session';
+      const innerConfig = await setupSessionMocks(sessionId);
+      innerConfig.getModel = vi.fn().mockReturnValue('qwen3.8-max');
+      const generation = {
+        model: 'qwen3.8-max',
+        reasoning: { effort: 'high' },
+      };
+      innerConfig.getContentGeneratorConfig = vi.fn(() => generation);
+      innerConfig.getReasoningEffort = vi.fn(() => 'high');
+
+      const { agent, agentPromise } = await bootAcpAgent();
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+        await expect(
+          agent.setSessionConfigOption({
+            sessionId,
+            configId: 'reasoning_effort',
+            value: 'high',
+            _meta: meta,
+          }),
+        ).rejects.toThrow(
+          'Reasoning persistence flags must be mutually exclusive booleans',
+        );
+        expect(
+          lastSessionMock!.persistModelReasoningPreference,
+        ).not.toHaveBeenCalled();
+        expect(
+          lastSessionMock!.persistReasoningSelection,
+        ).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it.each([
     ['claude-opus-4-6', 'none'],
     ['qwen3.8-max', 'medium'],

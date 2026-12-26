@@ -38,10 +38,7 @@ import {
   type ResolvedReasoning,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
 import { getBuiltinKimiK3Reasoning } from '@qwen-code/qwen-code-core/core/kimi-reasoning.js';
-import {
-  getBuiltinDeepSeekReasoning,
-  getDeepSeekReasoningState,
-} from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
+import { getDeepSeekReasoningState } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import {
   isQwen4NativeEffortModel,
@@ -729,10 +726,44 @@ export function restoreFixedReasoningSelection(
   return true;
 }
 
+export function isSystemReasoningPolicyDisabled(
+  config: Config,
+  settings: LoadedSettings | undefined,
+): boolean {
+  const modelKey = config.getModelPreferenceKey?.({ includeInactive: true });
+  return (
+    modelKey !== undefined &&
+    settings?.system?.settings?.model?.preferences?.[modelKey]?.reasoning
+      ?.enabled === false
+  );
+}
+
+export function isReasoningOffBySavedPreference(
+  config: Config,
+  settings: LoadedSettings | undefined,
+  defaultReasoning: ContentGeneratorConfig['reasoning'],
+): boolean {
+  if (defaultReasoning === false) return false;
+  if (isSystemReasoningPolicyDisabled(config, settings)) return false;
+  const source = config.getContentGeneratorConfigSources?.()?.['reasoning'];
+  if (
+    source?.kind === 'programmatic' &&
+    source.detail === 'reasoning selection'
+  ) {
+    return true;
+  }
+  return (
+    source?.kind === 'settings' &&
+    (source.settingsPath === 'model.preferences' ||
+      source.settingsPath === 'model.reasoningEffort')
+  );
+}
+
 export function applyReasoningSelection(
   config: Config,
   selection: ReasoningSelection,
   defaultReasoning?: ContentGeneratorConfig['reasoning'],
+  options?: { toggleOnly?: boolean },
 ): void {
   const apply = (
     generation: Partial<ContentGeneratorConfig> | undefined,
@@ -743,6 +774,10 @@ export function applyReasoningSelection(
       return;
     }
     if (selection === REASONING_EFFORT_DEFAULT) {
+      if (options?.toggleOnly && defaultReasoning === false) {
+        generation.reasoning = {};
+        return;
+      }
       if (defaultReasoning !== undefined) {
         generation.reasoning = defaultReasoning
           ? { ...defaultReasoning }
@@ -769,23 +804,18 @@ export function applyReasoningSelection(
   const modelsConfig = config.getModelsConfig?.();
   const rebuildable = modelsConfig?.getGenerationConfig?.();
   if (rebuildable !== live) apply(rebuildable);
-  if (
-    live &&
-    getBuiltinDeepSeekReasoning({ ...live, model: getRequestModel(live) })
-  ) {
-    for (const sources of [
-      config.getContentGeneratorConfigSources?.(),
-      modelsConfig?.getGenerationConfigSources?.(),
-    ]) {
-      if (!sources) continue;
-      if (selection === REASONING_EFFORT_NONE) {
-        sources['reasoning'] = {
-          kind: 'programmatic',
-          detail: 'reasoning selection',
-        };
-      } else {
-        delete sources['reasoning'];
-      }
+  for (const sources of [
+    config.getContentGeneratorConfigSources?.(),
+    modelsConfig?.getGenerationConfigSources?.(),
+  ]) {
+    if (!sources) continue;
+    if (selection === REASONING_EFFORT_NONE) {
+      sources['reasoning'] = {
+        kind: 'programmatic',
+        detail: 'reasoning selection',
+      };
+    } else {
+      delete sources['reasoning'];
     }
   }
 }

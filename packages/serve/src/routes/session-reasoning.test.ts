@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
@@ -34,16 +35,22 @@ function createRuntime(options?: {
   trusted?: boolean;
   sshWorkspace?: boolean;
   publishWorkspaceEvent?: ReturnType<typeof vi.fn>;
+  invokeWorkspaceCommand?: ReturnType<typeof vi.fn>;
+  generationGuard?: { assertOpen: () => void };
 }) {
   const publishWorkspaceEvent = options?.publishWorkspaceEvent ?? vi.fn();
+  const invokeWorkspaceCommand =
+    options?.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
   const runtime = {
+    workspaceCwd: '/workspace',
     trusted: options?.trusted ?? true,
+    generationGuard: options?.generationGuard,
     routeFileSystemFactory: {
       sshWorkspace: options?.sshWorkspace ? { host: 'remote' } : undefined,
     },
-    bridge: { publishWorkspaceEvent },
+    bridge: { publishWorkspaceEvent, invokeWorkspaceCommand },
   } as unknown as WorkspaceRuntime;
-  return { runtime, publishWorkspaceEvent };
+  return { runtime, publishWorkspaceEvent, invokeWorkspaceCommand };
 }
 
 describe('session-reasoning route helpers', () => {
@@ -166,16 +173,16 @@ describe('session-reasoning route helpers', () => {
     }
   });
 
-  it('defaults missing scope to user and propagating the persisted settings key', () => {
+  it('defaults missing scope to user and propagating the persisted settings key', async () => {
     const missing = createRuntime({ trusted: true });
-    publishPersistedReasoningEvent(missing.runtime, {}, undefined);
+    await publishPersistedReasoningEvent(missing.runtime, {}, undefined);
     expect(missing.publishWorkspaceEvent).toHaveBeenCalledWith({
       type: 'settings_changed',
       data: { key: 'model.preferences', value: undefined, scope: 'user' },
     });
 
     const legacy = createRuntime({ trusted: true });
-    publishPersistedReasoningEvent(
+    await publishPersistedReasoningEvent(
       legacy.runtime,
       {
         [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace',
@@ -194,9 +201,9 @@ describe('session-reasoning route helpers', () => {
     });
   });
 
-  it('publishes settings_changed only for trusted local workspaces and tolerates broadcast failure', () => {
+  it('publishes settings_changed only for trusted local workspaces and tolerates broadcast failure', async () => {
     const trusted = createRuntime({ trusted: true });
-    publishPersistedReasoningEvent(
+    await publishPersistedReasoningEvent(
       trusted.runtime,
       { [REASONING_SELECTION_PERSISTED_SCOPE_META_KEY]: 'workspace' },
       'client-1',
@@ -208,11 +215,15 @@ describe('session-reasoning route helpers', () => {
     });
 
     const untrusted = createRuntime({ trusted: false });
-    publishPersistedReasoningEvent(untrusted.runtime, undefined, undefined);
+    await publishPersistedReasoningEvent(
+      untrusted.runtime,
+      undefined,
+      undefined,
+    );
     expect(untrusted.publishWorkspaceEvent).not.toHaveBeenCalled();
 
     const ssh = createRuntime({ trusted: true, sshWorkspace: true });
-    publishPersistedReasoningEvent(ssh.runtime, undefined, undefined);
+    await publishPersistedReasoningEvent(ssh.runtime, undefined, undefined);
     expect(ssh.publishWorkspaceEvent).not.toHaveBeenCalled();
 
     const throwing = createRuntime({
@@ -221,8 +232,43 @@ describe('session-reasoning route helpers', () => {
         throw new Error('bridge closed');
       }),
     });
-    expect(() =>
+    await expect(
       publishPersistedReasoningEvent(throwing.runtime, undefined, undefined),
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
+  });
+
+  it('reloads model preferences before broadcasting to sibling shards', async () => {
+    const { runtime, invokeWorkspaceCommand, publishWorkspaceEvent } =
+      createRuntime({
+        trusted: true,
+      });
+
+    await publishPersistedReasoningEvent(runtime, {}, undefined);
+
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/workspace', modelPreferencesOnly: true },
+    );
+    expect(invokeWorkspaceCommand.mock.invocationCallOrder[0]).toBeLessThan(
+      publishWorkspaceEvent.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('skips reload and broadcast when the runtime generation is closed', async () => {
+    const generationGuard = {
+      assertOpen: vi.fn(() => {
+        throw new Error('runtime generation closed');
+      }),
+    };
+    const { runtime, invokeWorkspaceCommand, publishWorkspaceEvent } =
+      createRuntime({ trusted: true, generationGuard });
+
+    await expect(
+      publishPersistedReasoningEvent(runtime, {}, undefined),
+    ).resolves.toBeUndefined();
+
+    expect(generationGuard.assertOpen).toHaveBeenCalled();
+    expect(invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 });

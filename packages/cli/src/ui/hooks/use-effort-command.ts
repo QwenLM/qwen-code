@@ -40,7 +40,7 @@ export const useEffortCommand = (
           // User cancelled the dialog — leave the current effort unchanged.
           return;
         }
-        const { policyLocked } = applyModelReasoningEffort(
+        const { policyLocked, applied } = applyModelReasoningEffort(
           config,
           loadedSettings,
           effort,
@@ -54,7 +54,7 @@ export const useEffortCommand = (
           const feedbackItem: HistoryItemWithoutId & Record<string, unknown> = {
             type: MessageType.INFO,
             text: policyLocked
-              ? formatEffortPolicyLockedMessage(effort)
+              ? formatEffortPolicyLockedMessage(effort, applied)
               : formatEffortChangeMessage(config, effort),
           };
           addItem(feedbackItem, Date.now());

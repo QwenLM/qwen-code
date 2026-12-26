@@ -12728,6 +12728,7 @@ export class Session implements SessionContext {
       }
     } catch (error) {
       if (previousAuthType && previousModelId) {
+        let rollbackSucceeded = false;
         try {
           await this.config.switchModel(
             previousAuthType,
@@ -12736,11 +12737,17 @@ export class Session implements SessionContext {
               ? { baseUrl: previousBaseUrl }
               : undefined,
           );
+          rollbackSucceeded = true;
         } catch (rollbackError) {
           debugLogger.warn(
             'Model configuration save failed and model rollback failed',
             rollbackError,
           );
+        }
+        if (rollbackSucceeded) {
+          this.reconcileReasoningSelection(previousModelId, {
+            persist: false,
+          });
         }
       }
       throw error;
@@ -12762,7 +12769,7 @@ export class Session implements SessionContext {
       this.sessionReasoningSelection = undefined;
     }
     this.reconcileReasoningSelection(effectiveModelId, {
-      persist: persistDefault,
+      persist: persistDefault && this.canBestEffortPersistReasoning(),
     });
     const nextRuntimeModelId =
       this.config.getActiveRuntimeModelSnapshot?.()?.id ?? effectiveModelId;
@@ -12907,7 +12914,7 @@ export class Session implements SessionContext {
     this.settings.reloadScopeFromDisk(SettingScope.User);
     this.settings.reloadScopeFromDisk(SettingScope.Workspace);
     this.reconcileReasoningSelection(this.config.getModel(), {
-      persist: !this.requiresManagedConversationBinding,
+      persist: this.canBestEffortPersistReasoning(),
     });
   }
 
@@ -12945,11 +12952,16 @@ export class Session implements SessionContext {
   }
 
   private canBestEffortPersistReasoning(): boolean {
-    return !(
-      this.requiresManagedConversationBinding ||
-      this.config.getSessionSourceType?.() === AGENT_HOST_SESSION_SOURCE_TYPE ||
-      this.config.getExecutionEnvironment?.() ||
-      this.config.getShellExecutionSandbox?.()
+    return (
+      this.settings.isTrusted !== false &&
+      !(
+        this.requiresManagedConversationBinding ||
+        this.config.getSessionSourceType?.() ===
+          AGENT_HOST_SESSION_SOURCE_TYPE ||
+        this.config.getExecutionEnvironment?.() ||
+        this.config.getShellExecutionSandbox?.() ||
+        this.config.getSessionExecutionEngine?.() === 'managed'
+      )
     );
   }
 
@@ -12970,10 +12982,7 @@ export class Session implements SessionContext {
   persistModelReasoningPreference(
     selection: ReasoningSelection,
   ): PersistReasoningPreferenceResult {
-    if (
-      !this.canBestEffortPersistReasoning() ||
-      this.settings.isTrusted === false
-    ) {
+    if (!this.canBestEffortPersistReasoning()) {
       return { persisted: false };
     }
     return persistModelReasoningPreference({
@@ -12994,6 +13003,9 @@ export class Session implements SessionContext {
         undefined,
         'Reasoning selection cannot be persisted for this session',
       );
+    }
+    if (!this.canBestEffortPersistReasoning()) {
+      return { persisted: false };
     }
     return persistModelReasoningPreference({
       config: this.config,
@@ -13104,6 +13116,7 @@ export class Session implements SessionContext {
       this.config,
       effectiveSelection,
       this.getDefaultReasoningConfig(),
+      { toggleOnly: modelReasoning?.toggleOnly === true },
     );
   }
 

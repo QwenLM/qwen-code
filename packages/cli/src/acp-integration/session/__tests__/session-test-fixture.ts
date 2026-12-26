@@ -1452,6 +1452,7 @@ export function setupSessionTests() {
       getOutputStyle: vi.fn(),
       getProjectMemoryOwner: vi.fn(),
       getSdkMode: vi.fn(),
+      getSessionExecutionEngine: vi.fn(),
       getShellExecutionSandbox: vi.fn(),
       getSkillManager: vi.fn(),
       getSkipNextSpeakerCheck: vi.fn(),

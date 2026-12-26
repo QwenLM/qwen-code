@@ -7094,6 +7094,14 @@ export class Config {
     sources['reasoning'] = defaults.reasoningSource;
     const sessionEffort = this.modelPreferenceSessionEffort;
     if (sessionEffort?.key === defaults.key) {
+      if (sessionEffort.effort !== undefined && config.reasoning === false) {
+        config.reasoning = { effort: sessionEffort.effort };
+        sources['reasoning'] = {
+          kind: 'programmatic',
+          detail: 'session reasoning effort',
+        };
+        return;
+      }
       setGeneratorReasoningEffort(config, sessionEffort.effort);
       return;
     }

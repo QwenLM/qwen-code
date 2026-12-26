@@ -5,6 +5,7 @@
  */
 
 import type { Response } from 'express';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import {
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
@@ -76,11 +77,11 @@ export function parseReasoningPersistenceMetaKey(
   return undefined;
 }
 
-export function publishPersistedReasoningEvent(
+export async function publishPersistedReasoningEvent(
   runtime: WorkspaceRuntime,
   meta: Record<string, unknown> | null | undefined,
   clientId: string | undefined,
-): void {
+): Promise<void> {
   if (!canPersistReasoning(runtime)) return;
   const rawScope = meta?.[REASONING_SELECTION_PERSISTED_SCOPE_META_KEY];
   const scope = rawScope === 'workspace' ? 'workspace' : 'user';
@@ -90,6 +91,19 @@ export function publishPersistedReasoningEvent(
       ? 'model.reasoningEffort'
       : 'model.preferences';
   try {
+    runtime.generationGuard?.assertOpen();
+    await runtime.bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      {
+        cwd: runtime.workspaceCwd,
+        modelPreferencesOnly: true,
+      },
+    );
+  } catch {
+    // Best-effort reload; the preference is already persisted on disk.
+  }
+  try {
+    runtime.generationGuard?.assertOpen();
     runtime.bridge.publishWorkspaceEvent({
       type: 'settings_changed',
       data: { key, value: undefined, scope },

@@ -670,6 +670,7 @@ export class ModelsConfig {
       this.currentAuthType === AuthType.QWEN_OAUTH &&
       newModel === DEFAULT_QWEN_MODEL
     ) {
+      const routeChanged = this._generationConfig.model !== newModel;
       this.strictModelProviderSelection = false;
       this.currentRegistryBaseUrl = undefined;
       this._generationConfig.model = newModel;
@@ -677,7 +678,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
-      this.clearRawModelReasoning();
+      if (routeChanged) this.clearRawModelReasoning();
       // Refresh model-derived defaults (modalities, context window) for the new
       // model — otherwise the previous model's modalities linger and the vision
       // bridge gate misreads whether the current model accepts images.
@@ -716,6 +717,7 @@ export class ModelsConfig {
 
     // Raw model override: update generation config in-place
     const rollbackSnapshot = this.createStateSnapshotForRollback();
+    const routeChanged = this._generationConfig.model !== newModel;
     try {
       this.strictModelProviderSelection = false;
       this.currentRegistryBaseUrl = undefined;
@@ -724,7 +726,7 @@ export class ModelsConfig {
         kind: 'programmatic',
         detail: metadata?.reason || 'setModel',
       };
-      this.clearRawModelReasoning();
+      if (routeChanged) this.clearRawModelReasoning();
       this.applyRawModelDerivedDefaults(newModel);
 
       if (this.onModelChange && this.currentAuthType) {

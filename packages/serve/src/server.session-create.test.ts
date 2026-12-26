@@ -166,9 +166,32 @@ describe('createServeApp', () => {
       const res = await request(app)
         .post('/session')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
-        .send({ cwd: WS_BOUND, persistReasoningPreference: true });
+        .send({
+          cwd: WS_BOUND,
+          startupConfig: {
+            modelServiceId: 'gpt-5.4(openai)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        });
       expect(res.status).toBe(200);
       expect(bridge.calls[0]?.persistReasoningPreference).toBe(true);
+
+      const noReasoningBridge = fakeBridge();
+      const noReasoningApp = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge: noReasoningBridge, primaryWorkspaceTrusted: true },
+      );
+      const noReasoningRes = await request(noReasoningApp)
+        .post('/session')
+        .set('Host', `127.0.0.1:${baseOpts.port}`)
+        .send({ cwd: WS_BOUND, persistReasoningPreference: true });
+      expect(noReasoningRes.status).toBe(200);
+      expect(noReasoningBridge.calls[0]).toBeDefined();
+      expect(
+        'persistReasoningPreference' in (noReasoningBridge.calls[0] ?? {}),
+      ).toBe(false);
 
       const plainBridge = fakeBridge();
       const plainApp = createServeApp(
@@ -208,7 +231,14 @@ describe('createServeApp', () => {
       const untrustedRes = await request(untrustedApp)
         .post('/session')
         .set('Host', `127.0.0.1:${baseOpts.port}`)
-        .send({ cwd: WS_BOUND, persistReasoningPreference: true });
+        .send({
+          cwd: WS_BOUND,
+          startupConfig: {
+            modelServiceId: 'gpt-5.4(openai)',
+            reasoningEffort: 'high',
+          },
+          persistReasoningPreference: true,
+        });
       expect(untrustedRes.status).toBe(200);
       expect(untrustedBridge.calls[0]).toBeDefined();
       expect(

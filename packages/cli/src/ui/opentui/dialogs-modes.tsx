@@ -656,7 +656,7 @@ export function OpenTuiEffortDialog(props: {
     maxItemsToShow: tierWindow.maxItemsToShow,
     onSelect: (effort) => {
       try {
-        const { policyLocked } = applyModelReasoningEffort(
+        const { policyLocked, applied } = applyModelReasoningEffort(
           config,
           settings,
           effort,
@@ -666,7 +666,7 @@ export function OpenTuiEffortDialog(props: {
         if (config) {
           notify?.(
             policyLocked
-              ? formatEffortPolicyLockedMessage(effort)
+              ? formatEffortPolicyLockedMessage(effort, applied)
               : formatEffortChangeMessage(config, effort),
           );
         }

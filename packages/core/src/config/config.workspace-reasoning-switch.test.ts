@@ -407,4 +407,49 @@ describe('Config workspace reasoning preference on model switch', () => {
     expect(config.getContentGeneratorConfig().model).toBe('raw-model');
     expect(config.getReasoningEffort()).toBe('high');
   });
+
+  it('keeps a session reasoning effort when preferences reapply over a default-off baseline', async () => {
+    const baseUrl = 'https://workspace.example.com/v1';
+    const config = new Config({
+      sessionId: 'session-effort-default-off',
+      targetDir: process.cwd(),
+      cwd: process.cwd(),
+      debugMode: false,
+      model: 'model-a',
+      authType: AuthType.USE_OPENAI,
+      modelPreferences: {},
+      initialModelRegistryBaseUrl: baseUrl,
+      modelProvidersConfig: {
+        [AuthType.USE_OPENAI]: [
+          route('model-a', baseUrl, 'API_KEY_A', {
+            generationConfig: { reasoning: false },
+          }),
+        ],
+      },
+    });
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_config, authType, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          authType,
+          model: generationConfig?.model ?? 'model-a',
+          apiKey: 'test-key',
+          baseUrl,
+          reasoning: false,
+        } as ContentGeneratorConfig,
+        sources: { ...sources },
+      }),
+    );
+
+    await config.refreshAuth(AuthType.USE_OPENAI);
+    expect(config.getContentGeneratorConfig().reasoning).toBe(false);
+
+    config.getContentGeneratorConfig().reasoning = { effort: 'high' };
+    config.setReasoningEffort('high');
+    expect(config.getReasoningEffort()).toBe('high');
+
+    config.setModelPreferences({}, 'contextWindow');
+
+    expect(config.getReasoningEffort()).toBe('high');
+  });
 });

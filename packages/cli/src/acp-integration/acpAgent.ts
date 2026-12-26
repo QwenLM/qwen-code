@@ -479,6 +479,8 @@ import {
   getGptReasoningOverrideState,
   getModelConfiguration,
   hasTieredManifestReasoning,
+  isReasoningOffBySavedPreference,
+  isSystemReasoningPolicyDisabled,
   isReasoningSelectionSupported,
   PERSIST_MODEL_REASONING_PREFERENCE_META_KEY,
   PERSIST_REASONING_SELECTION_META_KEY,
@@ -7768,6 +7770,40 @@ class QwenAgent implements Agent {
           break;
         }
         case 'reasoning_effort': {
+          const reasoningPersistenceMeta = params._meta as
+            | Record<string, unknown>
+            | undefined;
+          const persistSelectionMeta =
+            reasoningPersistenceMeta?.[PERSIST_REASONING_SELECTION_META_KEY];
+          const seedDefaultMeta =
+            reasoningPersistenceMeta?.[SEED_REASONING_DEFAULT_META_KEY];
+          const persistModelPreferenceMeta =
+            reasoningPersistenceMeta?.[
+              PERSIST_MODEL_REASONING_PREFERENCE_META_KEY
+            ];
+          const truePersistenceFlags = [
+            persistSelectionMeta === true,
+            seedDefaultMeta === true,
+            persistModelPreferenceMeta === true,
+          ].filter(Boolean).length;
+          if (
+            (persistSelectionMeta !== undefined &&
+              typeof persistSelectionMeta !== 'boolean') ||
+            (seedDefaultMeta !== undefined &&
+              typeof seedDefaultMeta !== 'boolean') ||
+            (persistModelPreferenceMeta !== undefined &&
+              typeof persistModelPreferenceMeta !== 'boolean') ||
+            truePersistenceFlags > 1 ||
+            (seedDefaultMeta === true && persistSelectionMeta !== undefined) ||
+            (persistModelPreferenceMeta === true &&
+              (persistSelectionMeta !== undefined ||
+                seedDefaultMeta !== undefined))
+          ) {
+            throw RequestError.invalidParams(
+              undefined,
+              'Reasoning persistence flags must be mutually exclusive booleans',
+            );
+          }
           const config = session.getConfig();
           const generation = config.getContentGeneratorConfig();
           const defaultReasoning = session.getDefaultReasoningConfig();
@@ -7785,10 +7821,18 @@ class QwenAgent implements Agent {
           const tierSelected =
             selected !== REASONING_EFFORT_NONE &&
             selected !== REASONING_EFFORT_DEFAULT;
+          const reasoningSettings = session.getSettings?.();
           if (
-            !modelReasoning &&
-            tierSelected &&
-            generation.reasoning === false
+            selected !== REASONING_EFFORT_NONE &&
+            generation.reasoning === false &&
+            (isSystemReasoningPolicyDisabled(config, reasoningSettings) ||
+              (!modelReasoning &&
+                tierSelected &&
+                !isReasoningOffBySavedPreference(
+                  config,
+                  reasoningSettings,
+                  defaultReasoning,
+                )))
           ) {
             throw RequestError.invalidParams(
               undefined,
@@ -7821,6 +7865,7 @@ class QwenAgent implements Agent {
               config,
               fixed && tierSelected ? REASONING_EFFORT_DEFAULT : selected,
               defaultReasoning,
+              { toggleOnly: modelReasoning?.toggleOnly === true },
             );
             if (!modelReasoning && selected !== REASONING_EFFORT_NONE) {
               config.setReasoningEffort?.(
@@ -7835,12 +7880,23 @@ class QwenAgent implements Agent {
               config,
               defaultReasoning,
             );
-            const confirmedValue = configOptions.find(
+            const confirmedOption = configOptions.find(
               (candidate) => candidate.id === 'reasoning_effort',
-            )?.currentValue;
+            );
+            const confirmedValue = confirmedOption?.currentValue;
+            const confirmedReasoningMeta =
+              confirmedOption?._meta?.[META_KEYS.reasoning];
+            const canEnableReasoning = !(
+              confirmedReasoningMeta &&
+              typeof confirmedReasoningMeta === 'object' &&
+              'canEnable' in confirmedReasoningMeta &&
+              confirmedReasoningMeta.canEnable === false
+            );
             const confirmed =
               selected === REASONING_EFFORT_DEFAULT
-                ? confirmedValue !== undefined
+                ? modelReasoning?.toggleOnly === true && canEnableReasoning
+                  ? confirmedValue === REASONING_EFFORT_DEFAULT
+                  : confirmedValue !== undefined
                 : confirmedValue === selected;
             if (
               !confirmed ||

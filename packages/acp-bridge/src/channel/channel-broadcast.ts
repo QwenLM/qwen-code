@@ -234,7 +234,11 @@ export async function fanOutWorkspaceCommandToShards<
 
   const isSettingsReload =
     method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-    params?.['generatedUiOnly'] !== true;
+    params?.['generatedUiOnly'] !== true &&
+    params?.['modelPreferencesOnly'] !== true;
+  const isModelPreferencesReload =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+    params?.['modelPreferencesOnly'] === true;
   if (
     isPermissions ||
     isDirectories ||
@@ -257,6 +261,26 @@ export async function fanOutWorkspaceCommandToShards<
               : 'workspaceHooksReload',
       primaryResult,
     );
+  }
+  if (isModelPreferencesReload) {
+    const failed = siblings.filter(
+      (_, index) => settled[index]?.status === 'rejected',
+    );
+    if (failed.length > 0) {
+      siblings.forEach((sibling, index) => {
+        const outcome = settled[index];
+        if (outcome?.status !== 'rejected') return;
+        ctx.onWarning(
+          `qwen serve: modelPreferences fan-out failed on ACP shard ${sibling.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+        );
+      });
+      throw new WorkspaceChangePartiallyAppliedError(
+        0,
+        'settings',
+        failed.map((sibling) => sibling.id),
+        primaryResult,
+      );
+    }
   }
 
   settled.forEach((outcome, idx) => {
@@ -384,7 +408,8 @@ export function createShardBroadcastContext<
       );
       return await withTimeout(
         method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-          params['generatedUiOnly'] !== true
+          params['generatedUiOnly'] !== true &&
+          params['modelPreferencesOnly'] !== true
           ? deps.trackReload(target, pending)
           : pending,
         timeoutMs,

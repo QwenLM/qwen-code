@@ -2602,6 +2602,7 @@ export function registerSessionRoutes(
       sendBridgeError(res, error, { route: 'POST /session' });
       return;
     }
+    const callerReasoningEffort = startupConfig?.reasoningEffort;
     const persistReasoningPreference = parseOptionalPersistReasoningPreference(
       body,
       runtime,
@@ -3177,7 +3178,7 @@ export function registerSessionRoutes(
         workspaceCwd,
         modelServiceId,
         ...(startupConfig ? { startupConfig } : {}),
-        ...(persistReasoningPreference
+        ...(persistReasoningPreference && callerReasoningEffort !== undefined
           ? { persistReasoningPreference: true }
           : {}),
         ...(clientId !== undefined ? { clientId } : {}),
@@ -10168,7 +10169,12 @@ export function registerSessionRoutes(
           configId === 'workflow_mode' ||
           response._meta?.[REASONING_SELECTION_PERSISTED_META_KEY] === true;
         if (configId === 'reasoning_effort' && persisted) {
-          publishPersistedReasoningEvent(runtime, response._meta, clientId);
+          await publishPersistedReasoningEvent(
+            runtime,
+            response._meta,
+            clientId,
+          );
+          assertOpen?.();
         }
         res.status(200).json({
           configOptions: runtime.trusted

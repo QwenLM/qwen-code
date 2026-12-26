@@ -1020,7 +1020,7 @@ describe('Session', () => {
         { effort: 'low', budget_tokens: 42000 },
         'low',
       ],
-      ['max', 'qwen3.7-plus', { defaultReasoning: false }, false, undefined],
+      ['max', 'qwen3.7-plus', { defaultReasoning: false }, {}, undefined],
       ['max', 'qwen3.7-plus', {}, undefined, undefined],
       ['none', 'qwen-plus', {}, undefined, undefined],
       [
@@ -1033,7 +1033,10 @@ describe('Session', () => {
     ] as const)(
       'reconciles reasoning %s for %s with %j',
       async (selection, modelId, options, expected, stored) => {
-        const state = installReasoningPreference(selection, options);
+        const state = installReasoningPreference(selection, {
+          ...options,
+          trusted: true,
+        });
         await session.setModel({
           sessionId: 'test-session-id',
           modelId: `${modelId}(${AuthType.USE_OPENAI})`,
@@ -1061,6 +1064,25 @@ describe('Session', () => {
       },
     );
 
+    it('does not clear shared legacy preferences for untrusted sessions', async () => {
+      const state = installReasoningPreference('max', { trusted: false });
+      await session.setModel({
+        sessionId: 'test-session-id',
+        modelId: `qwen3.8-max(${AuthType.USE_OPENAI})`,
+      });
+      session.reloadReasoningSelection();
+
+      expect(state.user.settings.model.reasoningEffort).toBe('max');
+      expect(state.workspace.settings.model.reasoningEffort).toBe('max');
+      expect(mockSettings.setValue).not.toHaveBeenCalledWith(
+        expect.anything(),
+        'model.reasoningEffort',
+        undefined,
+        expect.anything(),
+        expect.anything(),
+      );
+    });
+
     it.each(['low', 'none'] as const)(
       'reconciles persisted %s across official and MaaS routes of the same DeepSeek model',
       async (selection) => {
@@ -1074,7 +1096,9 @@ describe('Session', () => {
           registryBaseUrl: baseUrl,
         }));
         vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue(models);
-        const state = installReasoningPreference(selection);
+        const state = installReasoningPreference(selection, {
+          trusted: true,
+        });
         Object.assign(state.live, {
           authType: AuthType.USE_OPENAI,
           baseUrl: official,
@@ -1117,7 +1141,9 @@ describe('Session', () => {
     it.each(['low', 'max'] as const)(
       'reconciles persisted %s against the final DeepSeek model on reload',
       (selection) => {
-        const state = installReasoningPreference(selection);
+        const state = installReasoningPreference(selection, {
+          trusted: true,
+        });
         setTestModel('deepseek-v4.1-flash-1017');
         Object.assign(state.live, {
           model: currentModel,
@@ -1370,7 +1396,7 @@ describe('Session', () => {
     );
 
     it('keeps a model switch live when incompatible preference cleanup fails', async () => {
-      const state = installReasoningPreference('max');
+      const state = installReasoningPreference('max', { trusted: true });
       const setValue = vi.mocked(mockSettings.setValue);
       const write = setValue.getMockImplementation();
       setValue.mockImplementation((scope, key, value, ...rest) => {
@@ -1388,6 +1414,13 @@ describe('Session', () => {
       ).resolves.toBeDefined();
 
       expect(state.live.reasoning).toBeUndefined();
+      expect(setValue).toHaveBeenCalledWith(
+        expect.anything(),
+        'model.reasoningEffort',
+        undefined,
+        undefined,
+        { throwOnWriteFailure: true },
+      );
       expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
         modelId: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,

@@ -4272,7 +4272,12 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
-        if (params?.['generatedUiOnly'] === true) return undefined;
+        if (
+          params?.['generatedUiOnly'] === true ||
+          params?.['modelPreferencesOnly'] === true
+        ) {
+          return undefined;
+        }
         return {
           kind: 'settings',
           tightening: true,
@@ -5273,14 +5278,19 @@ export function createSessionControlPlane(
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
       opts.previewDesktopProject,
-      (sessionId, scope, settingsKey, originatorClientId) =>
-        publishReasoningSelectionPersisted(
-          byId.get(sessionId),
-          scope,
-          settingsKey,
-          originatorClientId,
-          broadcastWorkspaceEvent,
-        ),
+      (sessionId, scope, settingsKey, originatorClientId) => {
+        const entry = byId.get(sessionId);
+        const owner = entry ? channelInfoForEntry(entry) : undefined;
+        void refreshSiblingShardModelPreferences(owner).then(() => {
+          publishReasoningSelectionPersisted(
+            byId.get(sessionId),
+            scope,
+            settingsKey,
+            originatorClientId,
+            broadcastWorkspaceEvent,
+          );
+        });
+      },
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -6305,14 +6315,17 @@ export function createSessionControlPlane(
             persistReasoningPreference === true
               ? {
                   persistReasoningPreference: true,
-                  onReasoningPersisted: (scope, key) =>
-                    publishReasoningSelectionPersisted(
-                      byId.get(entry.sessionId),
-                      scope ?? 'user',
-                      key ?? 'model.preferences',
-                      clientId,
-                      broadcastWorkspaceEvent,
-                    ),
+                  onReasoningPersisted: (scope, key) => {
+                    void refreshSiblingShardModelPreferences(ci).then(() => {
+                      publishReasoningSelectionPersisted(
+                        byId.get(entry.sessionId),
+                        scope ?? 'user',
+                        key ?? 'model.preferences',
+                        clientId,
+                        broadcastWorkspaceEvent,
+                      );
+                    });
+                  },
                 }
               : undefined,
           );
@@ -6799,6 +6812,39 @@ export function createSessionControlPlane(
       retire: (info) =>
         harness.killChannelWithLog(info.harness, 'change not acknowledged'),
     });
+
+  function refreshSiblingShardModelPreferences(
+    origin: ChannelInfo | undefined,
+  ): Promise<void> {
+    if (!shardingEnabled) return Promise.resolve();
+    const targets = liveChannelInfos().filter(
+      (info) => info !== origin && !info.harness.isDying,
+    );
+    if (targets.length === 0) return Promise.resolve();
+    const ctx = shardBroadcastContext();
+    return Promise.allSettled(
+      targets.map((info) =>
+        ctx.withWorkspaceControl(info.harness, () =>
+          ctx.invokeChannel(
+            info,
+            SERVE_CONTROL_EXT_METHODS.workspaceReload,
+            { cwd: boundWorkspace, modelPreferencesOnly: true },
+            initTimeoutMs,
+          ),
+        ),
+      ),
+    )
+      .then((outcomes) => {
+        outcomes.forEach((outcome, index) => {
+          if (outcome.status === 'rejected') {
+            ctx.onWarning(
+              `qwen serve: reasoning model preference reload failed on ACP shard ${targets[index]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+            );
+          }
+        });
+      })
+      .catch(() => undefined);
+  }
 
   const liveChannelInfo = (): ChannelInfo | undefined => {
     const current = currentChannelInfo();
@@ -14991,7 +15037,8 @@ export function createSessionControlPlane(
           );
           const response = await withTimeout(
             method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-              params?.['generatedUiOnly'] !== true
+              params?.['generatedUiOnly'] !== true &&
+              params?.['modelPreferencesOnly'] !== true
               ? trackApprovalModeReload(info, pending)
               : pending,
             timeout,

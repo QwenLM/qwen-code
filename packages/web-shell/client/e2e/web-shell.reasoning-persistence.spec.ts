@@ -109,8 +109,8 @@ test('remembers Welcome-selected effort across sessions when the daemon confirms
     },
     persistReasoningPreference: true,
   });
-  expect(daemon.configOptionRequests()).toHaveLength(0);
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(daemon.configOptionRequests()).toHaveLength(0);
   await daemon.sendEvent(
     turnCompleteEvent('welcome-effort-persisted', { id: 1 }),
   );

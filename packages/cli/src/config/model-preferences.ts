@@ -20,8 +20,12 @@ import {
   planModelReasoningPreferenceWrites,
 } from '@qwen-code/settings/config/reasoning-preferences.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
+import { applyReasoningSelection } from '../acp-integration/model-configuration.js';
 
-export type SaveModelPreferenceResult = { policyLocked: boolean };
+export type SaveModelPreferenceResult = {
+  policyLocked: boolean;
+  applied: boolean;
+};
 
 export function saveModelPreference(
   config: Config,
@@ -31,8 +35,22 @@ export function saveModelPreference(
 ): SaveModelPreferenceResult {
   if ('effort' in patch) {
     if (isReasoningSelectionPolicyLocked(settings, modelKey, patch.effort)) {
-      applyReasoningEffort(config, patch.effort);
-      return { policyLocked: true };
+      const systemReasoning =
+        settings.system?.settings?.model?.preferences?.[modelKey]?.reasoning;
+      if (systemReasoning?.enabled === false) {
+        const applied = applyReasoningEffort(config, patch.effort);
+        return { policyLocked: true, applied };
+      }
+      applyReasoningSelection(
+        config,
+        patch.effort,
+        getDefaultReasoningConfig(config, settings),
+      );
+      config.setReasoningEffort?.(patch.effort);
+      return {
+        policyLocked: true,
+        applied: config.getReasoningEffort() === patch.effort,
+      };
     }
     const { writes } = planModelReasoningPreferenceWrites(
       settings,
@@ -45,7 +63,10 @@ export function saveModelPreference(
       settings.merged.model?.preferences ?? {},
       'reasoning',
     );
-    return { policyLocked: false };
+    return {
+      policyLocked: false,
+      applied: config.getReasoningEffort() === patch.effort,
+    };
   }
 
   const existingScope = getWritableScopes(settings).find((scope) => {
@@ -66,7 +87,7 @@ export function saveModelPreference(
     settings.merged.model?.preferences ?? {},
     'contextWindow',
   );
-  return { policyLocked: false };
+  return { policyLocked: false, applied: true };
 }
 
 export function applyModelReasoningEffort(
@@ -75,12 +96,13 @@ export function applyModelReasoningEffort(
   effort: ReasoningEffort,
   persist = true,
 ): SaveModelPreferenceResult {
+  let applied = false;
   if (config) {
     const modelKey = persist ? config.getModelPreferenceKey() : undefined;
     if (modelKey) {
       return saveModelPreference(config, settings, modelKey, { effort });
     }
-    applyReasoningEffort(config, effort);
+    applied = applyReasoningEffort(config, effort);
   }
   if (persist) {
     settings.setValue(
@@ -89,5 +111,5 @@ export function applyModelReasoningEffort(
       effort,
     );
   }
-  return { policyLocked: false };
+  return { policyLocked: false, applied };
 }

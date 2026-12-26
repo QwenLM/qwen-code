@@ -54,9 +54,22 @@ function createTempSettings(options?: {
 
 function createMockConfig(options?: {
   resolvedReasoning?: ContentGeneratorConfig['reasoning'];
+  thinkingDisabled?: boolean;
 }) {
   const setModelPreferences = vi.fn();
-  const setReasoningEffort = vi.fn();
+  const generation: {
+    reasoning?: false | { effort?: string };
+  } = {
+    reasoning: options?.thinkingDisabled ? false : undefined,
+  };
+  const sources: Record<string, unknown> = {};
+  const setReasoningEffort = vi.fn((effort: string | undefined) => {
+    if (generation.reasoning === false) return;
+    generation.reasoning = effort ? { effort } : undefined;
+  });
+  const getReasoningEffort = vi.fn(() =>
+    generation.reasoning ? generation.reasoning.effort : undefined,
+  );
   const config = {
     getModelPreferenceKey: vi.fn(() => MODEL_KEY),
     getAuthType: vi.fn(() => 'openai'),
@@ -68,11 +81,17 @@ function createMockConfig(options?: {
         : { generationConfig: { reasoning: options.resolvedReasoning } },
     ),
     getCurrentModelRegistryBaseUrl: vi.fn(() => undefined),
+    getContentGeneratorConfig: vi.fn(() => generation),
+    getContentGeneratorConfigSources: vi.fn(() => sources),
+    getModelsConfig: vi.fn(() => ({
+      getGenerationConfig: vi.fn(() => generation),
+      getGenerationConfigSources: vi.fn(() => sources),
+    })),
     setModelPreferences,
     setReasoningEffort,
-    getReasoningEffort: vi.fn(),
+    getReasoningEffort,
   } as unknown as Config;
-  return { config, setModelPreferences, setReasoningEffort };
+  return { config, setModelPreferences, setReasoningEffort, generation };
 }
 
 afterEach(() => {
@@ -98,13 +117,14 @@ describe('saveModelPreference', () => {
       },
     });
     const { config, setModelPreferences, setReasoningEffort } =
-      createMockConfig();
+      createMockConfig({ thinkingDisabled: true });
     const setValueSpy = vi.spyOn(settings, 'setValue');
 
     expect(
       saveModelPreference(config, settings, MODEL_KEY, { effort: 'high' }),
     ).toEqual({
       policyLocked: true,
+      applied: false,
     });
 
     expect(setReasoningEffort).toHaveBeenCalledWith('high');
@@ -133,19 +153,47 @@ describe('saveModelPreference', () => {
         },
       },
     });
-    const { config, setModelPreferences, setReasoningEffort } =
-      createMockConfig();
+    const { config, setModelPreferences } = createMockConfig();
     const setValueSpy = vi.spyOn(settings, 'setValue');
 
     expect(
       saveModelPreference(config, settings, MODEL_KEY, { effort: 'medium' }),
-    ).toEqual({ policyLocked: true });
+    ).toEqual({ policyLocked: true, applied: true });
 
-    expect(setReasoningEffort).toHaveBeenCalledWith('medium');
+    expect(config.getReasoningEffort()).toBe('medium');
     expect(setValueSpy).not.toHaveBeenCalled();
     expect(readUser().model.preferences[MODEL_KEY].reasoning).toEqual({
       effort: 'low',
     });
+    expect(setModelPreferences).not.toHaveBeenCalled();
+  });
+
+  it('applies a policy-locked effort live when the user had saved thinking off', () => {
+    const { settings } = createTempSettings({
+      user: {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { enabled: false, effort: 'low' } },
+          },
+        },
+      },
+      system: {
+        model: {
+          preferences: {
+            [MODEL_KEY]: { reasoning: { effort: 'high' } },
+          },
+        },
+      },
+    });
+    const { config, setModelPreferences } = createMockConfig({
+      thinkingDisabled: true,
+    });
+
+    expect(
+      saveModelPreference(config, settings, MODEL_KEY, { effort: 'high' }),
+    ).toEqual({ policyLocked: true, applied: true });
+
+    expect(config.getReasoningEffort()).toBe('high');
     expect(setModelPreferences).not.toHaveBeenCalled();
   });
 

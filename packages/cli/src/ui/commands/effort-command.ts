@@ -136,7 +136,7 @@ export const effortCommand: SlashCommand = {
         content: t('Settings service not available.'),
       };
     } else {
-      const { policyLocked } = applyModelReasoningEffort(
+      const { policyLocked, applied } = applyModelReasoningEffort(
         config,
         settings,
         tier,
@@ -146,7 +146,7 @@ export const effortCommand: SlashCommand = {
         return {
           type: 'message',
           messageType: 'info',
-          content: formatEffortPolicyLockedMessage(tier),
+          content: formatEffortPolicyLockedMessage(tier, applied),
         };
       }
     }
