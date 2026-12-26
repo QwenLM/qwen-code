@@ -7857,7 +7857,7 @@ class QwenAgent implements Agent {
             if (persist) {
               session.persistReasoningSelection(selected);
             }
-            session.setSessionReasoningSelection(
+            await session.setSessionReasoningSelection(
               persist ? undefined : selected,
             );
             const persisted =
@@ -19114,6 +19114,11 @@ class QwenAgent implements Agent {
         getModelPreferencesReloadRevision: () =>
           this.modelPreferencesReloadRevision,
       });
+      const effort =
+        config.getSessionRestoreRuntime?.()?.recording?.sessionModel
+          ?.reasoningEffort;
+      if (effort !== undefined)
+        session.restoreSessionReasoningSelection(effort);
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
       if (options.deferWorkspaceActivation !== true) {

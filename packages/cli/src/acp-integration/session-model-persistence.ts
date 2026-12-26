@@ -55,6 +55,7 @@ export async function recordDaemonSessionModel(
 
 export async function recordDaemonSessionModelFromConfig(
   config: Config,
+  reasoningEffort?: SessionModelRecordPayload['reasoningEffort'],
 ): Promise<void> {
   const modelId = config.getModel()?.trim();
   const authType = config.getAuthType();
@@ -72,6 +73,7 @@ export async function recordDaemonSessionModelFromConfig(
       ? { baseUrl: registryBaseUrl }
       : {}),
     ...(snapshot ? { isRuntime: true } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
   });
 }
 

@@ -16,7 +16,7 @@ An existing user or workspace effort, a shared reasoning configuration, or a rea
 
 The session endpoint accepts `persistIfUnset: true` for workspace chat clients and reports `persisted: true` when it actually writes the initial setting. Callers omit `persist` when sending this flag. Explicit writes with `persist: true` can still create, replace, or clear the shared setting. A client using `persistIfUnset` with an older daemon still updates the live session because that daemon ignores the field. Deploy matching Web Shell and daemon versions to enable parity in embedded clients. The terminal CLI retains its per-model preference behavior.
 
-The live override uses the daemon's existing session state. After a daemon restart, a reopened session follows the saved default. This change can ship independently of the model settings panel.
+Workspace daemon sessions store an explicit tier or `none` in the latest `session_model` record as `reasoningEffort`. Changing only the tier updates that record. Resetting to `default` removes the override. Cold load and resume reconcile the selection against the restored model before publishing its controls. Older records without a selection follow existing defaults. As with model recording, unavailable recording leaves changes live only. This does not change shared settings or new-session policy.
 
 ## Validation
 
