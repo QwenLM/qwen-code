@@ -257,6 +257,7 @@ export function settingsPanel(
     archivedSessions: ReactNode;
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
+    codexDiagnostics: ReactNode;
     workspaceSettingsWritable: boolean;
     embedded: boolean;
   }> = {},
@@ -285,6 +286,7 @@ export function settingsPanel(
         archivedSessions={overrides.archivedSessions}
         workspaceDirectoriesSection={overrides.workspaceDirectoriesSection}
         desktopConversationsSection={overrides.desktopConversationsSection}
+        codexDiagnostics={overrides.codexDiagnostics}
         workspaceSettingsWritable={overrides.workspaceSettingsWritable}
       />
     </I18nProvider>

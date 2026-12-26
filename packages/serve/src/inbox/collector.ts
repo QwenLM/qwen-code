@@ -90,6 +90,28 @@ function restore(file: string): { events: InboxEvents; restored: boolean } {
   return { events: new InboxEvents(), restored: false };
 }
 
+function restoreSidecar(file: string): {
+  loaded: boolean;
+  value?: unknown;
+  raw?: string;
+} {
+  try {
+    const stat = lstatSync(file);
+    if (
+      stat.isFile() &&
+      stat.size <= 256 * 1024 &&
+      (!process.getuid ||
+        (stat.uid === process.getuid() && !(stat.mode & 0o077)))
+    ) {
+      const raw = readFileSync(file, 'utf8');
+      return { loaded: true, value: JSON.parse(raw), raw };
+    }
+  } catch {
+    // Missing or damaged sidecars do not prevent daemon startup.
+  }
+  return { loaded: false };
+}
+
 export function startInbox(
   registry: WorkspaceRegistry,
   base: string,
@@ -101,7 +123,13 @@ export function startInbox(
     .update(JSON.stringify([registry.primary.workspaceCwd, port]))
     .digest('hex');
   const file = join(base, 'serve', 'inbox', `${scope}.json`);
+  const resolvedFile = `${file}.resolved-pr.json`;
   const { events, restored } = restore(file);
+  const sidecar = restoreSidecar(resolvedFile);
+  events.restoreResolvedPrAttention(sidecar.value);
+  let savedResolvedJson: string | undefined = sidecar.loaded
+    ? sidecar.raw
+    : undefined;
   const observedSidecars = new WeakMap<WorkspaceRuntime, Set<string>>();
   const owners = new WeakMap<WorkspaceRuntime, object>();
   function owner(runtime: WorkspaceRuntime) {
@@ -145,6 +173,29 @@ export function startInbox(
     notify(checkTrust);
   }
   function flush(): boolean {
+    // Persist resolution tombstones before removing their rows so a crash in
+    // between cannot lose the resolution; restore skips ids still in rows.
+    const resolvedJson = events.serializeResolvedPrAttention();
+    if (
+      resolvedJson !== savedResolvedJson &&
+      (resolvedJson !== '[]' || savedResolvedJson !== undefined)
+    ) {
+      const tmp = `${resolvedFile}.${randomUUID()}`;
+      try {
+        mkdirSync(dirname(resolvedFile), { recursive: true, mode: 0o700 });
+        writeFileSync(tmp, resolvedJson, { flag: 'wx', mode: 0o600 });
+        renameSync(tmp, resolvedFile);
+        savedResolvedJson = resolvedJson;
+      } catch {
+        warn();
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // The temporary file may not have been created.
+        }
+        return false;
+      }
+    }
     if (saved === events.revision) return true;
     const revision = events.revision;
     const tmp = `${file}.${randomUUID()}`;
@@ -319,6 +370,15 @@ export function startInbox(
     fingerprint: (id: string) => events.fingerprintOf(id),
     refs: () => events.refs(),
     closedIds: () => events.closedIds(),
+    resolvedPrAttention: () => events.resolvedPrAttention(),
+    forgetResolvedPrAttention: (ids: readonly string[]) =>
+      events.forgetResolvedPrAttention(ids),
+    hasEventRow: (id: string) => events.hasRow(id),
+    livePrAttention: () =>
+      events.livePrAttention().filter((p) => {
+        const runtime = registry.getByWorkspaceId(p.workspaceId);
+        return !stopped && !!runtime && runtime.trusted;
+      }),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,

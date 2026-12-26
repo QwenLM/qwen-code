@@ -1319,6 +1319,27 @@ describe('built-in Generated UI admission', () => {
     },
   );
 
+  it('keeps HTML exports static even with an enabled owner', () => {
+    vi.stubGlobal('__QWEN_HTML_EXPORT__', true);
+    try {
+      const { container, rerender } = renderApp(display);
+      rerender(
+        <McpAppGeneratedUiContext.Provider
+          value={{ sessionId: 'owner', status: { version: 1, enabled: true } }}
+        >
+          <McpAppSessionContext.Provider value="owner">
+            <McpApp display={display} />
+          </McpAppSessionContext.Provider>
+        </McpAppGeneratedUiContext.Provider>,
+      );
+      expect(container.textContent).toContain('Saved calculation summary');
+      expect(container.querySelector('iframe')).toBeNull();
+      expect(appBridgeMocks.constructed).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('mounts only with its owner and tears down before falling back on detach', async () => {
     const { container, rerender } = renderApp(display);
     const render = (sessionId: string) => (

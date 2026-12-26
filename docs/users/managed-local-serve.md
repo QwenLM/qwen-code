@@ -72,8 +72,9 @@ Java produces an installation/configuration error before downloading the JAR; Qw
 The bundled edition always uses its own Java and does not fall back to the
 machine's Java if its payload is damaged.
 
-The optional complete `qwen-code-managed-local-<platform>-<arch>.tar.gz` also
-works: extract it and run `./qwen-code/bin/qwen serve --managed --open`.
+The optional complete `qwen-code-managed-local-<target>.tar.gz` archive
+(native macOS/Linux) also works: extract it and run
+`./qwen-code/bin/qwen serve --managed --open`.
 
 The front-door daemon binds to `127.0.0.1:4170` by default. Use `--port 0` for
 an available port, or select a fixed port. Keep the terminal open; Ctrl+C shuts
@@ -162,6 +163,9 @@ both tracks side by side, pass `--managed-only` together with `--managed`:
 qwen serve --managed --managed-only --open
 ```
 
+- **Path selection**: `--workspace` rejects leading or trailing whitespace and paths where collapsing `..` across a symlink would select a different directory. Spaces inside a quoted path such as `--workspace "/projects/my repo"` are fine.
+- **In-place updates**: Before stopping the running service, the launcher rechecks all explicit directories. If a directory has moved, restore it and retry the update or start manually with the new path.
+- **Reuse**: Repeating the same canonical path with `--workspace` reuses its CLI registration in the same local catalog. An independently created Web Shell workspace can have its own ID for the same directory.
 - **When to use it**: Recommended when you want a single-track Managed-only
   WebShell with lower memory footprint, no legacy `WorkspaceRegistry`, no legacy
   ACP bridge, and no `~/.qwen/projects` JSONL scanning.
@@ -176,19 +180,20 @@ qwen serve --managed --managed-only --open
   - Keeps `qwen daemon` discovery and health/status probe compatibility
     (`/health`, `/daemon/status`, and `managedLocal.managedOnly: true` in the
     discovery record).
-- **Supported flags**: `--managed`, `--managed-only`, `--managed-data-dir`,
+- **Existing projects**: `qwen serve --managed --managed-only --workspace /repo/a --workspace /repo/b` registers or reuses each existing absolute directory alongside the default Workspace. Repeating a path is safe. Do not nest directories or specify a symlink. Admission failure stops startup; earlier registrations may persist. Omitting `--workspace` does not import the launch directory. No session history is migrated. Channels without `cwd` still use the default Workspace. This option combination is for foreground `serve`, not `qwen daemon start/restart`.
+- **Supported flags**: `--managed`, `--managed-only`, `--workspace`, `--managed-data-dir`,
   `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`,
   `--managed-db-password`, `--managed-db-password-file`, `--channel`, `--port`,
   `--hostname`, `--tls-cert`, `--tls-key`,
   `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
   `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
   `--no-token-qr`. Passing `--managed-only` without `--managed` fails
-  immediately, and legacy Local Daemon flags (`--workspace`,
-  `--conversations-dir`, `--openai-logging-dir`, `--max-sessions`,
+  immediately, and legacy Local Daemon flags (`--conversations-dir`,
+  `--openai-logging-dir`, `--max-sessions`,
   `--event-ring-*`, `--memory-budget-mb`, `--rate-limit*`, etc.) are rejected
   fail-closed because no legacy Local Daemon is started.
 
-This one command starts both the ordinary daemon and Managed Agent. The same
+In contrast, `qwen serve --managed` starts both the ordinary daemon and Managed Agent. The same
 WebShell lists ordinary and Managed workspaces and sessions together under Workspaces, with a Managed label on Managed workspaces and no execution-mode tabs. New session follows the selected workspace or conversation. Local sessions use
 the configured `--workspace` directories (or launch directory when omitted), while Managed sessions use their
 application-created Workspaces or explicitly imported local projects. Both use
@@ -234,6 +239,33 @@ approval for model actions is not terminal authorization.
 After a restart, continuing an existing Session may wait for its previous SQL
 writer lease to expire (60 seconds by default). Keep the original data directory
 and retry after that interval; restarting processes does not clear ownership.
+
+### Updating from Web Shell
+
+Both dual-track (`qwen serve --managed`) and pure (`qwen serve --managed --managed-only`)
+local instances support Web Shell one-click updates (and manual check/prepare
+from the Daemon Status or Local Service Status dialog) on supported managed npm
+and standard standalone CLI installations:
+
+- Clicking **Update** in the Web Shell sidebar gracefully shuts down the front
+  door, managed channels, Hosted Harness, and Java control plane, releases the
+  data-directory lock, and replaces the launcher process in place via `execve`
+  (preserving the PID, bound port, bearer token, the opt-in `--save-token`
+  sidecar, and MySQL credentials while stripping one-shot flags such as
+  `--open` and `--reset-local-storage`).
+- When the new version starts, it resolves/downloads the matching server JAR via
+  `managed-runtime-manifest.json` (falling back to a compatible cached runtime
+  if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
+  migrations before Web Shell reloads automatically.
+- Colocated complete bundles (`qwen-code-managed-local-<target>.tar.gz`, native
+  macOS/Linux, with a bundled JRE in `managed-runtime/`), explicit
+  `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides, and installed runtimes that rely
+  on a bundled JRE still report update availability in Web Shell, but show
+  manual instructions instead of overwriting the installation automatically
+  (install Java 21 or preinstall the matching runtime before updating so the
+  service does not fail to start without a system Java 21).
+- External `--managed-web-config` gateways never expose local self-update
+  endpoints or controls.
 
 ### Background lifecycle with `qwen daemon`
 
@@ -341,7 +373,7 @@ through the existing idempotent Workspace API. To use an existing local project,
 open **Workspace → Choose existing directory**, browse or enter its absolute
 path, then add the folder. The service grants OWNER access and keeps existing files in place. New tasks start in the selected project. New imports are shared external directories: independent local installations can import the same project without transferring its parent or replacing an existing global storage marker. The parent remains the shared navigation and worktree-layout boundary within each installation. You can also create an empty Workspace.
 
-The launch directory (or any `--workspace` directories passed on the command
+In dual-track mode, the launch directory (or any `--workspace` directories passed on the command
 line) remains available to Local sessions only and is not imported into Managed
 storage automatically unless `--channel` binds a channel to that directory;
 otherwise select local projects for Managed explicitly in the UI.
@@ -563,8 +595,9 @@ dependencies. Runtime assets must exist for the exact CLI release before the
 first-use download succeeds. This PR's local validation does not publish those
 assets or bypass the production release environment.
 
-See the bilingual [design](../design/2026-10-20-managed-local-serve.md) and the
-[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md)
+See the bilingual [design](../design/2026-10-20-managed-local-serve.md), the
+[pure Managed local mode design](../design/2026-12-18-managed-local-managed-only.md),
+and the [Web Shell one-click update design](../design/2026-12-22-managed-local-web-update.md)
 for ownership boundaries and validation criteria, and the
 [Java server reference](../../packages/managed-agent-server/README.md) for
 operator-oriented MySQL deployments.

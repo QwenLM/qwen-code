@@ -28,7 +28,7 @@ import { useInteractionBlocker } from '../../interactionBlockContext';
 import { handleShadowDialogTab } from '../table-analysis/shadow-dialog-tab';
 import {
   TableSelectionAction,
-  useTableSelectionScope,
+  useTableSelectionReset,
 } from '../table-selection/TableSelectionAction';
 import { selectionMessages } from '../table-selection/messages';
 import {
@@ -1335,7 +1335,6 @@ export function EnhancedMarkdownTable({
   toolbarExtra,
 }: EnhancedMarkdownTableProps) {
   const { t } = useI18n();
-  const scope = useTableSelectionScope();
   const table = useMemo(
     () =>
       parseTable(children, (columnIndex) =>
@@ -1353,9 +1352,7 @@ export function EnhancedMarkdownTable({
     return <>{fallback ?? <table>{children}</table>}</>;
   }
 
-  return (
-    <EnhancedTable key={scope} table={table} toolbarExtra={toolbarExtra} />
-  );
+  return <EnhancedTable table={table} toolbarExtra={toolbarExtra} />;
 }
 
 interface TableOverflowTooltipData {
@@ -2062,7 +2059,6 @@ export function EnhancedTable({
 }) {
   const { language, isRtl, t } = useI18n();
   const registerInteractionBlocker = useInteractionBlocker();
-  const scope = useTableSelectionScope();
   const focusComposer = useRef<(() => void) | undefined>(undefined);
   const portalRoot = useWebShellPortalRoot();
   const appTheme = useTheme();
@@ -2424,6 +2420,20 @@ export function EnhancedTable({
     stopAutoScroll,
   ]);
 
+  const scope = useTableSelectionReset(() => {
+    stopDragging();
+    setSelection(null);
+    setActiveColumn(null);
+    setResizingColumn(null);
+    setOpenFilterMenu(null);
+    setColumnContextMenu(null);
+    cellDialogFocusReturnRef.current = null;
+    setCellDialog(null);
+    resetCopiedCellDialog();
+    resetCopiedVisible();
+    setFullscreen(false);
+  });
+
   const attachTouchDragMoveListener = useCallback(() => {
     if (touchDragCleanupRef.current) return;
     const onTouchStart = (event: TouchEvent) => {
@@ -2648,7 +2658,12 @@ export function EnhancedTable({
         (node) =>
           node instanceof Element && node.hasAttribute('data-copy-menu'),
       );
-      if (shell && !path.includes(shell) && !isCopyMenuClick) {
+      if (
+        shell &&
+        !path.includes(shell) &&
+        !isCopyMenuClick &&
+        !shell.querySelector('[data-web-shell-analysis-active]')
+      ) {
         stopDragging();
         setSelection(null);
       }
@@ -3861,7 +3876,11 @@ export function EnhancedTable({
       } ${isDragging ? styles.dragging : ''} ${fullscreen ? styles.fullscreenTable : ''}`}
     >
       <TooltipProvider delayDuration={300}>
-        <div className={styles.toolbar} data-selection-copy-ignore>
+        <div
+          key={`toolbar:${scope ?? ''}`}
+          className={styles.toolbar}
+          data-selection-copy-ignore
+        >
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -4563,7 +4582,7 @@ export function EnhancedTable({
           isLandscapeRotated
         }
         suppressedPointerRef={fullscreenClickPointerRef}
-        resetKey={`${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
+        resetKey={`${scope ?? ''}:${longTextExpanded ? 1 : 0}:${density}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}:${searchQuery}`}
       />
       {freezeFirstColumn && frozenColumnShadowLeft !== null && (
         <div
