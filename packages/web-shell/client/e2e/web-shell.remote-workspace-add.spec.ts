@@ -470,6 +470,105 @@ test('the default source browses local folders without reloading the shell', asy
   );
 });
 
+test.describe('phone folder browser', () => {
+  test.use({ hasTouch: true, viewport: { width: 393, height: 852 } });
+
+  test('keeps the path and actions in view while choosing a folder', async ({
+    page,
+  }, testInfo) => {
+    const folders = Array.from({ length: 8 }, (_, i) => `project-${i}`);
+    const scenario = hostScenario(LOCAL_CWD, {
+      '/srv/': folders,
+      '/srv/project-0/': ['child'],
+    });
+    scenario.capabilities.features = [
+      ...workspaceFeatures,
+      'native_directory_picker',
+      'git_workspace_clone',
+    ];
+    const local = await installHost(page, scenario, testInfo);
+    await gotoSourceShell(page);
+    await page.getByRole('button', { name: 'Toggle menu' }).tap();
+    await page
+      .getByRole('button', { name: 'Add workspace', exact: true })
+      .tap();
+    const dialog = addWorkspaceDialog(page);
+    const path = dialog.getByRole('combobox', { name: 'Directory path' });
+    const add = dialog.getByRole('button', { name: 'Add this folder' });
+    const cancel = dialog.getByRole('button', { name: 'Cancel' });
+    const options = dialog.getByRole('option');
+    await expect(options).toHaveCount(folders.length);
+
+    // Check geometry before a tap can scroll the dialog to its target.
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+    await expect(
+      dialog.getByRole('button', { name: /Browse/ }),
+    ).toBeInViewport();
+    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(path).toBeInViewport({ ratio: 1 });
+    const list = dialog.getByRole('listbox');
+    await expect(list).toBeInViewport({ ratio: 1 });
+    const box = (await list.boundingBox())!;
+    expect((await path.boundingBox())!.width).toBeCloseTo(box.width, 0);
+    // Chromium can round a scrollable list's intersection by half a pixel.
+    const expectRowInList = async (option: Locator) => {
+      const row = (await option.boundingBox())!;
+      expect(row.x).toBeGreaterThanOrEqual(box.x);
+      expect(row.x + row.width).toBeLessThanOrEqual(box.x + box.width);
+      expect(row.y).toBeGreaterThanOrEqual(box.y);
+      expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height);
+    };
+    await expectRowInList(options.nth(2));
+    // Scrolling under a stationary mouse must not change keyboard selection.
+    await options.nth(1).hover();
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await path.press('ArrowUp');
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await path.press('ArrowUp');
+    await expect(options.last()).toHaveAttribute('aria-selected', 'true');
+    await expectRowInList(options.last());
+    await path.press('ArrowDown');
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await expectRowInList(options.first());
+
+    await page.route(
+      '**/workspaces',
+      (route) =>
+        route.fulfill({
+          status: 400,
+          json: { error: 'Cannot add this folder' },
+        }),
+      { times: 1 },
+    );
+    await add.tap();
+    await expect(dialog.getByRole('alert')).toBeInViewport({ ratio: 1 });
+    await expect(add).toBeInViewport({ ratio: 1 });
+
+    await options.first().tap();
+    await expect(path).toHaveValue('/srv/project-0/');
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await expect(options).toHaveCount(1);
+    await expect(options).toHaveText('child/');
+    await expect(options).toBeInViewport({ ratio: 1 });
+    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+    await options.tap();
+    await expect(path).toHaveValue('/srv/project-0/child/');
+    const status = dialog.getByRole('status');
+    await expect(status).toHaveText('No subfolders in this directory.');
+    expect((await status.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    await expect(add).toBeInViewport({ ratio: 1 });
+    await add.tap();
+    const added = await waitForRequest(
+      local,
+      (request) => request.method === 'POST' && request.path === '/workspaces',
+    );
+    expect(requestBody(added)['cwd']).toBe('/srv/project-0/child/');
+  });
+});
+
 test('with no connected computer the folder browser opens directly', async ({
   page,
 }, testInfo) => {

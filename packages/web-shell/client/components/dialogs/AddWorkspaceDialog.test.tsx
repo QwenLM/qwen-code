@@ -999,6 +999,7 @@ describe('AddWorkspaceDialog', () => {
       type(`  ${url}  `);
       await settle();
       expect(onSuggest).not.toHaveBeenCalled();
+      expect(document.querySelector('[role="status"]')).toBeNull();
       expect(
         document.querySelector('button[aria-label="Parent folder"]'),
       ).toBeNull();
@@ -1167,6 +1168,11 @@ describe('AddWorkspaceDialog', () => {
 
       type('/other/');
       expect(listbox()).toBeNull();
+      const status = () => document.querySelector('[role="status"]');
+      expect(status()?.textContent).toBe('Loading...');
+      await settle();
+      expect(status()).toBeNull();
+      expect(listbox()).not.toBeNull();
     });
 
     it('reports a failed remote directory lookup', async () => {
