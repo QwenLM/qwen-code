@@ -6,7 +6,7 @@
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import {
   baseOpts,
   createServeApp,
@@ -15,15 +15,20 @@ import {
 } from './__tests__/server-test-fixture.js';
 import { DeviceFlowRegistry } from './auth/device-flow.js';
 import * as model from './inbox/conversation-model.js';
+import * as daemonAgent from './inbox/daemon-agent.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 
-it('reads live user grants for Inbox discovery and skips HTTP for management defaults', async ({
-  onTestFinished,
-}) => {
+const baseUrl = 'http://gateway.example:8080/team/v1';
+const grant = { inboxHttpModelBaseUrls: [baseUrl] };
+const http = expect.objectContaining({
+  id: expect.stringMatching(/^inbox-http:/),
+  label: expect.stringContaining('HTTP · openai · gateway.example:8080'),
+});
+const secure = expect.objectContaining({ id: 'secure(openai)' });
+
+async function startInbox(userServe: Partial<typeof grant>) {
   const home = process.env['QWEN_HOME']!;
   const workspace = join(home, 'project');
-  const baseUrl = 'http://gateway.example:8080/team/v1';
-  const grant = { inboxHttpModelBaseUrls: [baseUrl] };
   const modelProviders = {
     openai: [
       { id: 'gateway', baseUrl, envKey: 'TEST_KEY' },
@@ -40,7 +45,9 @@ it('reads live user grants for Inbox discovery and skips HTTP for management def
       join(home, 'settings.json'),
       JSON.stringify({ modelProviders, serve }),
     );
-  await writeUser({});
+  await writeUser(userServe);
+  const start = vi.spyOn(daemonAgent, 'startDaemonInboxAgent');
+  onTestFinished(() => start.mockRestore());
   const deviceFlowRegistry = new DeviceFlowRegistry({
     events: { publish: () => {} },
     resolveProvider: () => undefined,
@@ -65,16 +72,23 @@ it('reads live user grants for Inbox discovery and skips HTTP for management def
   const discover = async (): Promise<Array<{ id: string; label: string }>> =>
     (await request(app).get('/daemon/inbox/agent').set(headers).expect(200))
       .body.models;
-  const secure = await discover();
-  expect(secure).toEqual([expect.objectContaining({ id: 'secure(openai)' })]);
+  const initial = await discover();
+  // The first GET already uses live config. Check the startup snapshot separately.
+  const boot = start.mock.calls[0]?.[1].boot;
+  expect(boot?.routes.map(({ id }) => id)).toEqual(initial.map(({ id }) => id));
+  return { app, headers, initial, discover, writeUser };
+}
+
+it('seeds the Inbox boot snapshot with HTTP routes granted by the user', async () => {
+  const { initial } = await startInbox(grant);
+  expect(initial).toEqual([http, secure]);
+});
+
+it('ignores workspace grants at boot, tracks live user grants and skips HTTP defaults', async () => {
+  const { app, headers, initial, discover, writeUser } = await startInbox({});
+  expect(initial).toEqual([secure]);
   await writeUser(grant);
-  expect(await discover()).toEqual([
-    expect.objectContaining({
-      id: expect.stringMatching(/^inbox-http:/),
-      label: expect.stringContaining('HTTP · openai · gateway.example:8080'),
-    }),
-    ...secure,
-  ]);
+  expect(await discover()).toEqual([http, secure]);
   const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
     JSON.stringify({
       kind: 'answer',
@@ -92,5 +106,5 @@ it('reads live user grants for Inbox discovery and skips HTTP for management def
     'secure(openai)',
   ]);
   await writeUser({});
-  expect(await discover()).toEqual(secure);
+  expect(await discover()).toEqual([secure]);
 });
