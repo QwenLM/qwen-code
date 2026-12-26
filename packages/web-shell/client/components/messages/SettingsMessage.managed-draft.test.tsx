@@ -460,6 +460,31 @@ describe('SettingsMessage managed model default draft guard', () => {
     expect(cancel2).toHaveBeenCalledOnce();
   });
 
+  it('consumes the echoed initialCategory after a manual Model switch without prompting', async () => {
+    const onNavigationChange = vi.fn();
+    const { container, rerender } = await renderManagedSettings({
+      initialCategory: 'General',
+      onNavigationChange,
+    });
+    setSearchValue(container, 'serve.newSessionModel');
+    await flush();
+    await chooseModel(container, 'Beta');
+    expect(indicator(container)).not.toBeNull();
+
+    clickCategory(container, 'Model');
+    expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Model' });
+    expect(alertDialog()).toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+
+    await rerender({
+      initialCategory: 'Model',
+      onNavigationChange,
+    });
+    expect(alertDialog()).toBeNull();
+    expect(indicator(container)).not.toBeNull();
+    expect(modelSelect(container)?.textContent).toContain('Beta');
+  });
+
   it('clears the close guard when SettingsMessage unmounts', async () => {
     const registerCloseGuard =
       vi.fn<

@@ -460,6 +460,13 @@ export function SettingsMessage({
       initialCategory !== appliedInitialCategoryRef.current &&
       categories.some((category) => category.id === initialCategory)
     ) {
+      if (initialCategory === activeCategory) {
+        // Echo of a manual category click (already applied locally) or a deep
+        // link to the current category: there is nothing to switch or discard.
+        appliedInitialCategoryRef.current = initialCategory;
+        promptedInitialCategoryRef.current = undefined;
+        return;
+      }
       if (promptedInitialCategoryRef.current === initialCategory) return;
       const apply = () => {
         promptedInitialCategoryRef.current = undefined;

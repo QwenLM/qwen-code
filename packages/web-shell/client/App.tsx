@@ -11936,15 +11936,6 @@ export function App({
   const activePanelRef = useRef(activePanel);
   const { registerCloseGuard, guardLeave, runOrBlock, runPanelChange } =
     useSettingsLeaveGuard(activePanel);
-  const lastSettingsRouteRef = useRef<WebShellSettingsRouteOptions | undefined>(
-    undefined,
-  );
-  if (navigation?.route.page === 'settings') {
-    lastSettingsRouteRef.current = {
-      category: navigation.route.category,
-      scope: navigation.route.scope,
-    };
-  }
   const [agentsNav, setAgentsNav] = useState<{
     view: 'agents' | 'squads' | 'runtime' | 'new-agent';
     request: number;
@@ -12097,6 +12088,7 @@ export function App({
     settingsInitialCategory,
     settingsInitialScope,
     settingsFocusRequest,
+    lastSettingsRouteRef,
     syncFromSettingsRoute,
     handleSettingsNavigationChange,
     handleOpenLocalControlSettings,
@@ -12497,6 +12489,7 @@ export function App({
   }, [
     runPanelChange,
     navigation,
+    lastSettingsRouteRef,
     syncFromSettingsRoute,
     projectFeaturesAvailable,
     settingsAvailable,
@@ -19599,23 +19592,26 @@ export function App({
           item.hostOrigin === workspace.hostOrigin,
       );
       if (!target?.trusted) return;
-      if (target.hostOrigin && target.hostOrigin !== focusedHostOrigin) {
-        if (!daemonTarget) return;
-        setManagedHome(false);
-        handleSelectHostedWorkspace(target.hostOrigin, target.cwd);
-      } else if (connectionRef.current.sessionId) {
-        void createNewSession({ kind: 'workspace', cwd: target.cwd });
-      } else {
-        setManagedHome(false);
-        void switchWorkspace(target.cwd);
-        returnToChat();
-      }
+      guardLeave(() => {
+        if (target.hostOrigin && target.hostOrigin !== focusedHostOrigin) {
+          if (!daemonTarget) return;
+          setManagedHome(false);
+          handleSelectHostedWorkspace(target.hostOrigin, target.cwd);
+        } else if (connectionRef.current.sessionId) {
+          void createNewSession({ kind: 'workspace', cwd: target.cwd });
+        } else {
+          setManagedHome(false);
+          void switchWorkspace(target.cwd);
+          returnToChat();
+        }
+      });
     },
     [
       composerWorkspaces,
       createNewSession,
       daemonTarget,
       focusedHostOrigin,
+      guardLeave,
       handleSelectHostedWorkspace,
       returnToChat,
       switchWorkspace,
@@ -19623,13 +19619,15 @@ export function App({
   );
   const handleSelectManagedWorkspace = useCallback(
     (workspaceId: string) => {
-      setManagedWorkspaceId(workspaceId);
-      setManagedSessionId(undefined);
-      setManagedHome(true);
-      closeMobileDrawer();
-      returnToChat();
+      guardLeave(() => {
+        setManagedWorkspaceId(workspaceId);
+        setManagedSessionId(undefined);
+        setManagedHome(true);
+        closeMobileDrawer();
+        returnToChat();
+      });
     },
-    [closeMobileDrawer, returnToChat],
+    [closeMobileDrawer, guardLeave, returnToChat],
   );
   const managedImport = useAppManagedWorkspaceImport({
     managedAgentProvider,
@@ -20189,7 +20187,7 @@ export function App({
   }, [createNewSession, onSessionIdChange]);
 
   const loadSidebarSession = useCallback(
-    async (
+    (
       sessionId: string,
       workspaceCwd?: string,
       sessionContext?: DaemonProductSessionContext,
@@ -20197,112 +20195,118 @@ export function App({
       restoredSession?: DaemonSessionClient,
       historyMode?: 'replace',
     ) => {
-      // Suppress the generation bump for the jump's own load so a rejection
-      // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
-      // catch block and still clears pending state and surfaces the error.
-      if (artifactLibraryJumpDispatchingRef.current !== sessionId) {
-        artifactLibraryJumpGenRef.current += 1;
-      }
-      if (
-        pendingJumpArtifactOpenRef.current &&
-        pendingJumpArtifactOpenRef.current.sessionId !== sessionId
-      ) {
-        setPendingJumpArtifactOpen(undefined);
-      }
-      setManagedHome(false);
-      pendingManualTitleRef.current = undefined;
-      splitClassificationGenerationRef.current += 1;
-      const invocation = ++sessionOpenInvocationRef.current;
-      const previousPendingContext = pendingSessionContextRef.current;
-      const targetContext =
-        sessionContext ??
-        (workspaceCwd
-          ? isKnownLiveWorkspaceCwd(workspaceCwd)
-            ? ({ kind: 'live' } as const)
-            : ({ kind: 'workspace', cwd: workspaceCwd } as const)
-          : undefined);
-      const navigationWorkspaceCwd =
-        targetContext?.kind === 'workspace' ? targetContext.cwd : workspaceCwd;
-      const selectedWorkspace = workspacesRef.current.find(
-        (entry) => entry.cwd === workspaceCwd,
-      );
-      const boundRun = pendingBoundRunRef.current;
-      const targetMatchesBoundRun =
-        boundRun !== null &&
-        boundRun.sessionId === sessionId &&
-        (navigationWorkspaceCwd === undefined ||
-          boundRun.workspaceCwd === undefined ||
-          getLogicalSessionKey(sessionId, navigationWorkspaceCwd) ===
-            getLogicalSessionKey(boundRun.sessionId, boundRun.workspaceCwd));
-      if (boundRun && !targetMatchesBoundRun) {
-        boundRun.cancelledBeforeAdmission = true;
-        if (!boundRun.dispatchStarted) {
-          boundRun.reject(
-            createScheduledTaskCancellation('Bound run target was replaced'),
-          );
+      const load = async () => {
+        // Suppress the generation bump for the jump's own load so a rejection
+        // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
+        // catch block and still clears pending state and surfaces the error.
+        if (artifactLibraryJumpDispatchingRef.current !== sessionId) {
+          artifactLibraryJumpGenRef.current += 1;
         }
-      }
-      navigationRef.current?.beginSessionNavigation(
-        sessionId,
-        selectedWorkspace && !selectedWorkspace.primary
-          ? selectedWorkspace.id
-          : undefined,
-        targetContext,
-        historyMode,
-      );
-      const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
-      if (targetContext?.kind !== 'workspace') {
-        selectedWorkspaceCwdRef.current = undefined;
-        setSelectedWorkspaceCwd(undefined);
-      }
-      setPendingSessionContext(targetContext);
-      composerFocusRequestRef.current += 1;
-      setSidebarSwitchingSessionId(sessionId);
-      closeMobileDrawer();
-      // Loading another session should reveal its chat, not stay on the
-      // Settings/Status panel (no-op when the panel is closed).
-      closePanel();
-      // Explicit navigation cancels any pending shrink-fold split restore.
-      splitFoldedByShrinkRef.current = false;
-      try {
-        await sessionActions.loadSession(sessionId, {
-          workspaceCwd:
-            targetContext?.kind === 'workspace'
-              ? targetContext.cwd
-              : targetContext
-                ? undefined
-                : workspaceCwd,
-          sessionContext: targetContext,
-          artifactCountHint,
-          ...(restoredSession ? { restoredSession } : {}),
-        });
         if (
-          sessionOpenInvocationRef.current === invocation &&
-          pendingSessionContextRef.current === targetContext
+          pendingJumpArtifactOpenRef.current &&
+          pendingJumpArtifactOpenRef.current.sessionId !== sessionId
         ) {
-          composerSourceVersionRef.current += 1;
-          setPendingSessionContext(undefined);
+          setPendingJumpArtifactOpen(undefined);
         }
-      } catch (error) {
-        if (
-          sessionOpenInvocationRef.current === invocation &&
-          pendingSessionContextRef.current === targetContext
-        ) {
-          setSidebarSwitchingSessionId(null);
-          navigationRef.current?.cancelSessionNavigation();
-          setPendingSessionContext(previousPendingContext);
-          if (targetContext?.kind !== 'workspace') {
-            selectedWorkspaceCwdRef.current = previousSelectedWorkspaceCwd;
-            setSelectedWorkspaceCwd(previousSelectedWorkspaceCwd);
+        setManagedHome(false);
+        pendingManualTitleRef.current = undefined;
+        splitClassificationGenerationRef.current += 1;
+        const invocation = ++sessionOpenInvocationRef.current;
+        const previousPendingContext = pendingSessionContextRef.current;
+        const targetContext =
+          sessionContext ??
+          (workspaceCwd
+            ? isKnownLiveWorkspaceCwd(workspaceCwd)
+              ? ({ kind: 'live' } as const)
+              : ({ kind: 'workspace', cwd: workspaceCwd } as const)
+            : undefined);
+        const navigationWorkspaceCwd =
+          targetContext?.kind === 'workspace'
+            ? targetContext.cwd
+            : workspaceCwd;
+        const selectedWorkspace = workspacesRef.current.find(
+          (entry) => entry.cwd === workspaceCwd,
+        );
+        const boundRun = pendingBoundRunRef.current;
+        const targetMatchesBoundRun =
+          boundRun !== null &&
+          boundRun.sessionId === sessionId &&
+          (navigationWorkspaceCwd === undefined ||
+            boundRun.workspaceCwd === undefined ||
+            getLogicalSessionKey(sessionId, navigationWorkspaceCwd) ===
+              getLogicalSessionKey(boundRun.sessionId, boundRun.workspaceCwd));
+        if (boundRun && !targetMatchesBoundRun) {
+          boundRun.cancelledBeforeAdmission = true;
+          if (!boundRun.dispatchStarted) {
+            boundRun.reject(
+              createScheduledTaskCancellation('Bound run target was replaced'),
+            );
           }
         }
-        throw error;
-      }
+        navigationRef.current?.beginSessionNavigation(
+          sessionId,
+          selectedWorkspace && !selectedWorkspace.primary
+            ? selectedWorkspace.id
+            : undefined,
+          targetContext,
+          historyMode,
+        );
+        const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
+        if (targetContext?.kind !== 'workspace') {
+          selectedWorkspaceCwdRef.current = undefined;
+          setSelectedWorkspaceCwd(undefined);
+        }
+        setPendingSessionContext(targetContext);
+        composerFocusRequestRef.current += 1;
+        setSidebarSwitchingSessionId(sessionId);
+        closeMobileDrawer();
+        // Loading another session should reveal its chat, not stay on the
+        // Settings/Status panel (no-op when the panel is closed).
+        closePanel();
+        // Explicit navigation cancels any pending shrink-fold split restore.
+        splitFoldedByShrinkRef.current = false;
+        try {
+          await sessionActions.loadSession(sessionId, {
+            workspaceCwd:
+              targetContext?.kind === 'workspace'
+                ? targetContext.cwd
+                : targetContext
+                  ? undefined
+                  : workspaceCwd,
+            sessionContext: targetContext,
+            artifactCountHint,
+            ...(restoredSession ? { restoredSession } : {}),
+          });
+          if (
+            sessionOpenInvocationRef.current === invocation &&
+            pendingSessionContextRef.current === targetContext
+          ) {
+            composerSourceVersionRef.current += 1;
+            setPendingSessionContext(undefined);
+          }
+        } catch (error) {
+          if (
+            sessionOpenInvocationRef.current === invocation &&
+            pendingSessionContextRef.current === targetContext
+          ) {
+            setSidebarSwitchingSessionId(null);
+            navigationRef.current?.cancelSessionNavigation();
+            setPendingSessionContext(previousPendingContext);
+            if (targetContext?.kind !== 'workspace') {
+              selectedWorkspaceCwdRef.current = previousSelectedWorkspaceCwd;
+              setSelectedWorkspaceCwd(previousSelectedWorkspaceCwd);
+            }
+          }
+          throw error;
+        }
+      };
+      return runOrBlock<Promise<void>>(load, Promise.resolve());
     },
     [
       closeMobileDrawer,
       closePanel,
       isKnownLiveWorkspaceCwd,
+      runOrBlock,
       sessionActions,
       setPendingJumpArtifactOpen,
       setPendingSessionContext,
@@ -20310,72 +20314,78 @@ export function App({
   );
 
   const selectCurrentSidebarSession = useCallback(() => {
-    setManagedHome(false);
-    closeMobileDrawer();
-    splitFoldedByShrinkRef.current = false;
-    returnToChat();
-  }, [closeMobileDrawer, returnToChat]);
+    guardLeave(() => {
+      setManagedHome(false);
+      closeMobileDrawer();
+      splitFoldedByShrinkRef.current = false;
+      returnToChat();
+    });
+  }, [closeMobileDrawer, guardLeave, returnToChat]);
 
   const handleSidebarBranchSession = useCallback(
     async (sessionId: string, workspaceCwd: string) => {
-      const current = connectionRef.current;
-      if (
-        workspaceContextActive &&
-        current.sessionId === sessionId &&
-        current.workspaceCwd === workspaceCwd
-      ) {
-        selectCurrentSidebarSession();
-        await branchCurrentSession({});
-        return;
-      }
-      if (overloadPausedRef.current && !managedModeRef.current) {
-        pushToast(
-          'warning',
-          overloadDetailRef.current ?? t('sidebar.overloadPaused'),
-        );
-        return;
-      }
-      const client = workspace.client;
-      const owner = sessionOwnerGuard.capture();
-      const invocation = sessionOpenInvocationRef.current;
-      const historyRevision = navigationRef.current?.historyRevision;
-      try {
-        await branchSavedSession(
-          client,
-          sessionId,
-          workspaceCwd,
-          async (branch) => {
-            sessionCatalogController.invalidateWorkspace(workspaceCwd);
-            if (
-              !appMountedRef.current ||
-              !owner.isCurrent() ||
-              connectionRef.current.sessionId !== current.sessionId ||
-              client !== workspaceClientRef.current ||
-              invocation !== sessionOpenInvocationRef.current ||
-              historyRevision !== navigationRef.current?.historyRevision
-            )
-              return;
-            if (branch.sourceWarnings?.length) {
-              pushToast('warning', branch.sourceWarnings.join(' '));
-            }
-            showChat();
-            try {
-              await loadSidebarSession(branch.sessionId, workspaceCwd);
-            } catch (error) {
-              if (!isAbortError(error))
-                pushToast('error', t('branch.openFailed'));
-            }
-          },
-        );
-      } catch (error) {
-        sessionCatalogController.invalidateWorkspace(workspaceCwd);
-        throw error;
-      }
+      const run = async () => {
+        const current = connectionRef.current;
+        if (
+          workspaceContextActive &&
+          current.sessionId === sessionId &&
+          current.workspaceCwd === workspaceCwd
+        ) {
+          selectCurrentSidebarSession();
+          await branchCurrentSession({});
+          return;
+        }
+        if (overloadPausedRef.current && !managedModeRef.current) {
+          pushToast(
+            'warning',
+            overloadDetailRef.current ?? t('sidebar.overloadPaused'),
+          );
+          return;
+        }
+        const client = workspace.client;
+        const owner = sessionOwnerGuard.capture();
+        const invocation = sessionOpenInvocationRef.current;
+        const historyRevision = navigationRef.current?.historyRevision;
+        try {
+          await branchSavedSession(
+            client,
+            sessionId,
+            workspaceCwd,
+            async (branch) => {
+              sessionCatalogController.invalidateWorkspace(workspaceCwd);
+              if (
+                !appMountedRef.current ||
+                !owner.isCurrent() ||
+                connectionRef.current.sessionId !== current.sessionId ||
+                client !== workspaceClientRef.current ||
+                invocation !== sessionOpenInvocationRef.current ||
+                historyRevision !== navigationRef.current?.historyRevision
+              )
+                return;
+              if (branch.sourceWarnings?.length) {
+                pushToast('warning', branch.sourceWarnings.join(' '));
+              }
+              showChat();
+              try {
+                await loadSidebarSession(branch.sessionId, workspaceCwd);
+              } catch (error) {
+                if (!isAbortError(error))
+                  pushToast('error', t('branch.openFailed'));
+              }
+            },
+          );
+        } catch (error) {
+          sessionCatalogController.invalidateWorkspace(workspaceCwd);
+          throw error;
+        }
+      };
+      await runOrBlock(run, undefined);
     },
     [
       branchCurrentSession,
       loadSidebarSession,
       pushToast,
+      runOrBlock,
       selectCurrentSidebarSession,
       sessionCatalogController,
       sessionOwnerGuard,
@@ -20463,22 +20473,24 @@ export function App({
   const handleOpenHostSession = useCallback(
     (origin: string, sessionId: string, workspaceCwd?: string) => {
       if (!daemonTarget) return;
-      if (origin === focusedHostOrigin) {
-        showChat();
-        void loadSidebarSession(sessionId, workspaceCwd);
-        return;
-      }
-      const displayName = peekKnownSessionDisplayName(
-        getHostClient(origin),
-        sessionId,
-        workspaceCwd,
-      );
-      daemonTarget.focusHostWithHandoff(
-        { origin },
-        { kind: 'open', origin, sessionId, workspaceCwd, displayName },
-      );
+      guardLeave(() => {
+        if (origin === focusedHostOrigin) {
+          showChat();
+          void loadSidebarSession(sessionId, workspaceCwd);
+          return;
+        }
+        const displayName = peekKnownSessionDisplayName(
+          getHostClient(origin),
+          sessionId,
+          workspaceCwd,
+        );
+        daemonTarget.focusHostWithHandoff(
+          { origin },
+          { kind: 'open', origin, sessionId, workspaceCwd, displayName },
+        );
+      });
     },
-    [daemonTarget, focusedHostOrigin, loadSidebarSession, showChat],
+    [daemonTarget, focusedHostOrigin, guardLeave, loadSidebarSession, showChat],
   );
 
   // Drain the intent carried across a focused-host switch (#13727): fires
@@ -20723,57 +20735,60 @@ export function App({
       restoredSession?: DaemonSessionClient,
       options?: { historyMode?: 'replace' },
     ) => {
-      setManagedHome(false);
-      splitClassificationGenerationRef.current += 1;
-      // Explicit navigation cancels any pending shrink-fold split restore.
-      if (mainView === 'split' || splitFoldedByShrinkRef.current) {
-        notifyControlledSplitClose();
-        clearSplitSessions();
-      }
-      splitFoldedByShrinkRef.current = false;
-      showChat();
-      const current = connectionRef.current;
-      if (
-        explicitContext &&
-        !restoredSession &&
-        !pendingSessionContextRef.current &&
-        current.status === 'connected' &&
-        !current.loadingTranscript &&
-        !current.missingSession &&
-        !current.standaloneSession?.creationRecovery &&
-        current.sessionId === sessionId &&
-        current.sessionContext?.kind === explicitContext.kind &&
-        (explicitContext.kind !== 'workspace' ||
-          current.workspaceCwd === explicitContext.cwd)
-      ) {
-        if (mainView === 'split')
-          focusComposerAfterSplitCloseRef.current = true;
-        closePanel();
-        closeMobileDrawer();
-        resumeChatBottomFollow('auto');
-        return;
-      }
-      const currentContext =
-        pendingSessionContextRef.current ??
-        connectionRef.current.sessionContext;
-      const inheritedContext =
-        workspaceCwd === undefined && currentContext?.kind !== 'workspace'
-          ? currentContext
-          : undefined;
-      void loadSidebarSession(
-        sessionId,
-        workspaceCwd,
-        explicitContext ?? inheritedContext,
-        undefined,
-        restoredSession,
-        options?.historyMode,
-      ).catch((error: unknown) => {
-        reportError(error, 'Failed to open session');
+      guardLeave(() => {
+        setManagedHome(false);
+        splitClassificationGenerationRef.current += 1;
+        // Explicit navigation cancels any pending shrink-fold split restore.
+        if (mainView === 'split' || splitFoldedByShrinkRef.current) {
+          notifyControlledSplitClose();
+          clearSplitSessions();
+        }
+        splitFoldedByShrinkRef.current = false;
+        showChat();
+        const current = connectionRef.current;
+        if (
+          explicitContext &&
+          !restoredSession &&
+          !pendingSessionContextRef.current &&
+          current.status === 'connected' &&
+          !current.loadingTranscript &&
+          !current.missingSession &&
+          !current.standaloneSession?.creationRecovery &&
+          current.sessionId === sessionId &&
+          current.sessionContext?.kind === explicitContext.kind &&
+          (explicitContext.kind !== 'workspace' ||
+            current.workspaceCwd === explicitContext.cwd)
+        ) {
+          if (mainView === 'split')
+            focusComposerAfterSplitCloseRef.current = true;
+          closePanel();
+          closeMobileDrawer();
+          resumeChatBottomFollow('auto');
+          return;
+        }
+        const currentContext =
+          pendingSessionContextRef.current ??
+          connectionRef.current.sessionContext;
+        const inheritedContext =
+          workspaceCwd === undefined && currentContext?.kind !== 'workspace'
+            ? currentContext
+            : undefined;
+        void loadSidebarSession(
+          sessionId,
+          workspaceCwd,
+          explicitContext ?? inheritedContext,
+          undefined,
+          restoredSession,
+          options?.historyMode,
+        ).catch((error: unknown) => {
+          reportError(error, 'Failed to open session');
+        });
       });
     },
     [
       closeMobileDrawer,
       closePanel,
+      guardLeave,
       loadSidebarSession,
       mainView,
       notifyControlledSplitClose,
@@ -20804,15 +20819,17 @@ export function App({
   });
   const handleOpenManagedSessionFromOverview = useCallback(
     (sessionId: string, workspaceId?: string) => {
-      if (sessionId !== managedSessionId || workspaceId !== undefined) {
-        setManagedWorkspaceId(workspaceId);
-      }
-      setManagedSessionId(sessionId);
-      setManagedHome(true);
-      closeMobileDrawer();
-      returnToChat();
+      guardLeave(() => {
+        if (sessionId !== managedSessionId || workspaceId !== undefined) {
+          setManagedWorkspaceId(workspaceId);
+        }
+        setManagedSessionId(sessionId);
+        setManagedHome(true);
+        closeMobileDrawer();
+        returnToChat();
+      });
     },
-    [closeMobileDrawer, managedSessionId, returnToChat],
+    [closeMobileDrawer, guardLeave, managedSessionId, returnToChat],
   );
   const handleOpenSessionFromSplit = useCallback(
     (sessionId: string, workspaceCwd?: string) => {
@@ -29465,15 +29482,17 @@ export function App({
                     // restoresColumn call is clamped by design for taps that
                     // stay in split view, so the exit-split entry points
                     // must restore the user's column themselves.
-                    closeMobileDrawer();
-                    setSidebarSection('home');
-                    splitFoldedByShrinkRef.current = false;
-                    returnToChat();
-                    if (splitFoldedSidebarRef.current) {
-                      handleSidebarCollapsedChange(false, {
-                        exitFoldBand: true,
-                      });
-                    }
+                    guardLeave(() => {
+                      closeMobileDrawer();
+                      setSidebarSection('home');
+                      splitFoldedByShrinkRef.current = false;
+                      returnToChat();
+                      if (splitFoldedSidebarRef.current) {
+                        handleSidebarCollapsedChange(false, {
+                          exitFoldBand: true,
+                        });
+                      }
+                    });
                   }}
                   onCollapsedChange={handleSidebarCollapsedChange}
                   onOpenSettings={() => {
@@ -29542,9 +29561,11 @@ export function App({
                   onOpenManagedSessions={
                     managedAgentProvider
                       ? () => {
-                          closeMobileDrawer();
-                          setManagedHome(true);
-                          returnToChat();
+                          guardLeave(() => {
+                            closeMobileDrawer();
+                            setManagedHome(true);
+                            returnToChat();
+                          });
                         }
                       : undefined
                   }
@@ -30942,10 +30963,12 @@ export function App({
                       onWorkspaceCreationOpenChange={setManagedWorkspaceCreationOpen}
                       onWorkspaceCreated={(workspaceId) => {
                         if (!managedWorkspaceCreationOpenRef.current) return;
-                        setManagedWorkspaceId(workspaceId);
-                        setManagedSessionId(undefined);
-                        setManagedHome(true);
-                        returnToChat();
+                        guardLeave(() => {
+                          setManagedWorkspaceId(workspaceId);
+                          setManagedSessionId(undefined);
+                          setManagedHome(true);
+                          returnToChat();
+                        });
                       }}
                       onOpenLocalWorkspace={
                         !lockedWorkspaceCwd &&
@@ -30964,17 +30987,19 @@ export function App({
                       onRightPanelOpen={onRightPanelOpen}
                       onOpenSession={handleOpenManagedSessionFromOverview}
                       onSelectSession={(id, workspaceId) => {
-                        if (
-                          id !== managedSessionId ||
-                          workspaceId !== undefined
-                        ) {
-                          setManagedWorkspaceId(workspaceId);
-                        }
-                        setManagedSessionId(id);
-                        if (managedModeRef.current) {
-                          closeMobileDrawer();
-                          returnToChat();
-                        }
+                        guardLeave(() => {
+                          if (
+                            id !== managedSessionId ||
+                            workspaceId !== undefined
+                          ) {
+                            setManagedWorkspaceId(workspaceId);
+                          }
+                          setManagedSessionId(id);
+                          if (managedModeRef.current) {
+                            closeMobileDrawer();
+                            returnToChat();
+                          }
+                        });
                       }}
                       managedAgentProvider={managedAgentProvider}
                       enableDeploymentUpgrade={enableDeploymentUpgrade}
