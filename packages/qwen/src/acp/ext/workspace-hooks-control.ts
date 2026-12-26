@@ -5,12 +5,20 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type { Config } from '@qwen-code/core';
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
+import stripJsonComments from 'strip-json-comments';
 
 export const HOOK_APPROVALS_FILENAME = 'hookApprovals.json';
 
@@ -45,13 +53,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseHookApprovals(raw: string): Record<string, HookApprovalRecord> {
-  const parsed: unknown = JSON.parse(raw);
+function parseRawHookApprovalsObject(raw: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(stripJsonComments(raw));
   if (!isRecord(parsed)) {
     throw new Error('hookApprovals.json must be a JSON object.');
   }
+  return parsed;
+}
+
+function extractValidHookApprovals(
+  rawObject: Record<string, unknown>,
+): Record<string, HookApprovalRecord> {
   const result: Record<string, HookApprovalRecord> = {};
-  for (const [key, value] of Object.entries(parsed)) {
+  for (const [key, value] of Object.entries(rawObject)) {
     if (
       isRecord(value) &&
       typeof value['hash'] === 'string' &&
@@ -67,15 +81,17 @@ export async function readHookApprovals(
   filePath = getHookApprovalsPath(),
 ): Promise<Record<string, HookApprovalRecord>> {
   try {
-    return parseHookApprovals(await readFile(filePath, 'utf8'));
+    return extractValidHookApprovals(
+      parseRawHookApprovalsObject(await readFile(filePath, 'utf8')),
+    );
   } catch {
     return {};
   }
 }
 
-async function readHookApprovalsForWrite(
+async function readRawHookApprovalsForWrite(
   filePath: string,
-): Promise<Record<string, HookApprovalRecord>> {
+): Promise<Record<string, unknown>> {
   let raw: string;
   try {
     raw = await readFile(filePath, 'utf8');
@@ -85,7 +101,7 @@ async function readHookApprovalsForWrite(
     }
     throw error;
   }
-  return parseHookApprovals(raw);
+  return parseRawHookApprovalsObject(raw);
 }
 
 export async function persistHookApproval(
@@ -95,15 +111,16 @@ export async function persistHookApproval(
   filePath = getHookApprovalsPath(),
 ): Promise<void> {
   const normalizedRoot = normalizeProjectRoot(projectRoot);
-  const existing = await readHookApprovalsForWrite(filePath);
+  const existingRaw = await readRawHookApprovalsForWrite(filePath);
+  const existingValid = extractValidHookApprovals(existingRaw);
   if (
-    existing[normalizedRoot]?.hash === hash &&
-    existing[normalizedRoot]?.status === status
+    existingValid[normalizedRoot]?.hash === hash &&
+    existingValid[normalizedRoot]?.status === status
   ) {
     return;
   }
-  const next: Record<string, HookApprovalRecord> = {
-    ...existing,
+  const next: Record<string, unknown> = {
+    ...existingRaw,
     [normalizedRoot]: { hash, status },
   };
   await mkdir(path.dirname(filePath), { recursive: true });
@@ -113,6 +130,7 @@ export async function persistHookApproval(
       encoding: 'utf8',
       mode: 0o600,
     });
+    await chmod(tempPath, 0o600);
     await rename(tempPath, filePath);
   } catch (error) {
     await unlink(tempPath).catch(() => {});

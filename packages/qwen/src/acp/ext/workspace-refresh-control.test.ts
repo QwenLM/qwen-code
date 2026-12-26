@@ -18,6 +18,7 @@ import {
 } from './workspace-hooks-control.js';
 import {
   handleWorkspaceModelProvidersReload,
+  SUBSCRIPTION_MODELS_CACHED,
   SUBSCRIPTION_MODELS_UNAVAILABLE,
 } from './workspace-model-providers-reload.js';
 import {
@@ -253,7 +254,7 @@ describe('workspace hooks approve and reload', () => {
     ).rejects.toMatchObject({ code: -32602 });
   });
 
-  it('refuses to overwrite corrupt hookApprovals.json and skips no-op rewrites', async () => {
+  it('refuses to overwrite corrupt hookApprovals.json, strips comments, preserves unknown entries, and skips no-op rewrites', async () => {
     const approvalsPath = await createTempApprovalsPath();
     await writeFile(approvalsPath, '{invalid json', 'utf8');
     await expect(
@@ -261,12 +262,16 @@ describe('workspace hooks approve and reload', () => {
     ).rejects.toThrow();
     expect(await readFile(approvalsPath, 'utf8')).toBe('{invalid json');
 
-    await rm(approvalsPath);
-    await persistHookApproval('/work/other', 'approved', 'h0', approvalsPath);
+    await writeFile(
+      approvalsPath,
+      `{\n  // hand-edited comment\n  "${normalizeProjectRoot('/work/other')}": { "hash": "h0", "status": "approved" },\n  "futureMeta": { "v": 2 }\n}\n`,
+      'utf8',
+    );
     await persistHookApproval('/work/repo', 'approved', 'h1', approvalsPath);
     await persistHookApproval('/work/repo', 'approved', 'h1', approvalsPath);
     expect(JSON.parse(await readFile(approvalsPath, 'utf8'))).toEqual({
       [normalizeProjectRoot('/work/other')]: { hash: 'h0', status: 'approved' },
+      futureMeta: { v: 2 },
       [normalizeProjectRoot('/work/repo')]: { hash: 'h1', status: 'approved' },
     });
   });
@@ -398,7 +403,7 @@ describe('workspace hooks approve and reload', () => {
 });
 
 describe('handleWorkspaceModelProvidersReload', () => {
-  it('reloads model config across live sessions, emits model updates, and reports catalog warnings', async () => {
+  it('reloads model config across live sessions, emits model updates, and reports subscription catalog warnings only when signed in', async () => {
     let model1 = 'openai/gpt-4o';
     const listModels1 = vi.fn(async () => []);
     const config1 = {
@@ -443,6 +448,10 @@ describe('handleWorkspaceModelProvidersReload', () => {
         {
           getActiveSessionIds: () => ['s1', 's2', 's3'],
           getSessionConfig: (id) => map.get(id),
+          isSubscriptionSignedIn: () => true,
+          refreshSubscriptionCatalog: async () => {
+            throw new Error('network down');
+          },
           emitModelUpdate,
         },
       ),
@@ -457,6 +466,41 @@ describe('handleWorkspaceModelProvidersReload', () => {
     expect(emitModelUpdate).toHaveBeenCalledExactlyOnceWith('s1', {
       currentModelId: 'anthropic/claude-sonnet',
     });
+
+    // Cached subscription catalog returns SUBSCRIPTION_MODELS_CACHED.
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        { refreshModels: true },
+        {
+          getActiveSessionIds: () => ['s2'],
+          getSessionConfig: (id) => map.get(id),
+          isSubscriptionSignedIn: () => true,
+          refreshSubscriptionCatalog: async () => ({ cached: true }),
+        },
+      ),
+    ).resolves.toEqual({
+      configsRefreshed: 1,
+      configsFailed: 0,
+      modelCatalogWarning: SUBSCRIPTION_MODELS_CACHED,
+    });
+
+    // Unsigned-in users never receive a Qwen Subscription warning.
+    listModels2.mockClear();
+    await expect(
+      handleWorkspaceModelProvidersReload(
+        { refreshModels: true },
+        {
+          getActiveSessionIds: () => ['s2'],
+          getSessionConfig: (id) => map.get(id),
+          isSubscriptionSignedIn: () => false,
+          refreshSubscriptionCatalog: vi.fn(),
+        },
+      ),
+    ).resolves.toEqual({
+      configsRefreshed: 1,
+      configsFailed: 0,
+    });
+    expect(listModels2).not.toHaveBeenCalled();
   });
 
   it('cancels turns, stops tasks, reloads, and notifies only subscription sessions on subscriptionSignedOut', async () => {

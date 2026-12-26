@@ -121,6 +121,9 @@ export async function handleWorkspaceSkillsRefresh(
     targetSessionIds = [...host.getActiveSessionIds()];
   }
 
+  // ThreadManager.reloadSkills always reloads both project/user settings and
+  // disk skill content as a superset; reason === 'settings' zeroes the config
+  // counters below to preserve the daemon/bridge wire contract.
   const settled = await Promise.allSettled(
     targetSessionIds.map((sessionId) => host.reloadSkills(sessionId)),
   );
