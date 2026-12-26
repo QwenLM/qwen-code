@@ -51,6 +51,7 @@ import {
   createInboxExperienceStore,
   type InboxExperienceEntry,
 } from './experience-store.js';
+import { createInboxKnowledgePreferenceStore } from './knowledge-preference-store.js';
 import { createInboxManageAgent } from './manage-agent.js';
 import {
   createInboxPolicyProposalService,
@@ -89,6 +90,9 @@ export interface DaemonInboxLearningDeps {
 }
 
 export interface DaemonInboxLearningHandle {
+  readPreferences?: ReturnType<
+    typeof createInboxKnowledgePreferenceStore
+  >['listForWorkspace'];
   readActiveExperience(workspaceId: string): InboxExperienceEntry[];
   recordDecision(
     beforeCase: InboxCase,
@@ -270,6 +274,10 @@ export function createDaemonInboxLearning(
     );
   };
 
+  const knowledgeStore = createInboxKnowledgePreferenceStore({
+    file: `${auditFilePath}.knowledge.json`,
+    canAccess: (id) => readLearning().enabled && isAuthorized(id),
+  });
   let episodeStore: ReturnType<typeof createInboxEpisodeStore>;
   let experienceStore: ReturnType<typeof createInboxExperienceStore>;
   let proposalService: ReturnType<typeof createInboxPolicyProposalService>;
@@ -349,6 +357,7 @@ export function createDaemonInboxLearning(
       rollback: withReconcile(proposalService.rollback),
     };
     const manageAgent = createInboxManageAgent({
+      knowledgeStore,
       isWorkspaceVisible: isAuthorized,
       settingsService: settingsForMutations,
       caseStore: deps.caseStore,
@@ -405,7 +414,7 @@ export function createDaemonInboxLearning(
     registerInboxAgentManageRoutes(app, {
       ...gates,
       service: {
-        manage: manageAgent.manage,
+        ...manageAgent,
         apply: withReconcile(manageAgent.apply),
       },
     });
@@ -460,6 +469,7 @@ export function createDaemonInboxLearning(
     );
 
   return {
+    readPreferences: knowledgeStore.listForWorkspace,
     readActiveExperience: (workspaceId) =>
       safe(
         () =>

@@ -134,6 +134,7 @@ public final class LocalProcessRuntimeProvisioner
     // by terminateAll.
     private final ReentrantLock lifecycle = new ReentrantLock();
     private volatile boolean terminated;
+    private volatile boolean applyDefaultNodeHeapLimit;
     private final Thread exitHook;
     private volatile LocalWarmWorkerPool warmPool;
 
@@ -294,6 +295,11 @@ public final class LocalProcessRuntimeProvisioner
         this.managedExtensionCacheDirectory = directory;
         this.managedExtensionCgroupRoot = cgroupRoot;
         transport.withManagedExtensionCacheDirectory(directory, cgroupRoot);
+        return this;
+    }
+
+    public LocalProcessRuntimeProvisioner withDefaultNodeHeapLimit(boolean enabled) {
+        this.applyDefaultNodeHeapLimit = enabled;
         return this;
     }
 
@@ -1013,7 +1019,40 @@ public final class LocalProcessRuntimeProvisioner
         ProcessBuilder builder = new ProcessBuilder(command).directory(workingDirectory.toFile())
                 .redirectError(ProcessBuilder.Redirect.DISCARD);
         removeControlPlaneEnvironment(builder.environment());
+        builder.command(buildWorkerCommand(command, builder.environment(),
+                applyDefaultNodeHeapLimit));
         return builder;
+    }
+
+    static final String WORKER_MAX_OLD_SPACE_SIZE_FLAG = "--max-old-space-size=512";
+
+    static List<String> buildWorkerCommand(List<String> baseCommand, Map<String, String> environment,
+            boolean applyDefaultHeapLimit) {
+        if (baseCommand.size() < 2) {
+            return baseCommand;
+        }
+        boolean addDefaultHeapLimit = applyDefaultHeapLimit
+                && !hasExplicitOldSpaceLimit(baseCommand, environment);
+        if (!addDefaultHeapLimit) {
+            return baseCommand;
+        }
+        List<String> resolved = new ArrayList<>(baseCommand.size() + 1);
+        resolved.add(baseCommand.get(0));
+        resolved.add(WORKER_MAX_OLD_SPACE_SIZE_FLAG);
+        resolved.addAll(baseCommand.subList(1, baseCommand.size()));
+        return resolved;
+    }
+
+    private static boolean hasExplicitOldSpaceLimit(List<String> baseCommand, Map<String, String> environment) {
+        for (String arg : baseCommand) {
+            if (arg.contains("--max-old-space-size") || arg.contains("--max_old_space_size")) {
+                return true;
+            }
+        }
+        String existing = environment == null ? null : environment.get("NODE_OPTIONS");
+        return existing != null
+                && (existing.contains("--max-old-space-size")
+                        || existing.contains("--max_old_space_size"));
     }
 
     static void removeControlPlaneEnvironment(Map<String, String> environment) {
