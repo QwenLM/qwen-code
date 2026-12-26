@@ -117,7 +117,10 @@ import { SidebarSessionSurface } from './SidebarSessionSurface';
 import { useSidebarActionQueue } from './use-sidebar-action-queue';
 import { type WebShellTheme } from '../../themeContext';
 import { useI18n } from '../../i18n';
-import { runNavigationWithGuard } from '../../unsaved-navigation-guard';
+import {
+  runNavigationWithGuard,
+  runNavigationWithGuardAsync,
+} from '../../unsaved-navigation-guard';
 import { useWebShellNavigation } from '../../navigation';
 import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
 import {
@@ -1185,26 +1188,11 @@ export function WebShellSidebar({
   const handleLoadStandaloneSession = useMemo(
     () =>
       onLoadStandaloneSession
-        ? (sessionId: string, displayName?: string) => {
-            let resolveLoad!: () => void;
-            let rejectLoad!: (reason?: unknown) => void;
-            const completion = new Promise<void>((resolve, reject) => {
-              resolveLoad = resolve;
-              rejectLoad = reject;
-            });
-            runNavigationWithGuard(() => {
+        ? (sessionId: string, displayName?: string) =>
+            runNavigationWithGuardAsync(() => {
               setHomePreviewOpen(false);
-              let loadResult: Promise<void> | void;
-              try {
-                loadResult = onLoadStandaloneSession(sessionId, displayName);
-              } catch (error) {
-                rejectLoad(error);
-                return;
-              }
-              Promise.resolve(loadResult).then(resolveLoad, rejectLoad);
-            });
-            return completion;
-          }
+              return onLoadStandaloneSession(sessionId, displayName);
+            })
         : undefined,
     [onLoadStandaloneSession],
   );

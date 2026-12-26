@@ -27,6 +27,28 @@ export function runNavigationWithGuard(proceed: () => void): boolean {
   return true;
 }
 
+export function runNavigationWithGuardAsync<T>(
+  proceed: () => T | Promise<T>,
+): Promise<T> {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const completion = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  runNavigationWithGuard(() => {
+    let result: T | Promise<T>;
+    try {
+      result = proceed();
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    Promise.resolve(result).then(resolve, reject);
+  });
+  return completion;
+}
+
 export function continueGuardedNavigation(proceed: () => void): void {
   bypassDepth += 1;
   try {
