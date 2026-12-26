@@ -454,6 +454,9 @@ jobs:
             fi
           fi
           # Pin both sides: a later push can change the live PR file list.
+          # 3-dot compare returns merge_base(base, head)..head even when the PR
+          # is behind main (trial-merge brings latest base into downstream jobs),
+          # so validate merge_base_commit.sha rather than requiring base == merge_base.
           workspace=''
           run_ci_meta_tests=true
           affected_workspaces=''
@@ -465,7 +468,7 @@ jobs:
           scope_classifier=trusted-ci-classifier/.github/scripts/ci/pr-test-scope.mjs
           if [[ "$profile" == full && "$GITHUB_EVENT_NAME" == pull_request && -f "$classifier" ]]; then
             compare_json="$(mktemp "${RUNNER_TEMP:-/tmp}/pr-compare-files.XXXXXX")"
-            if gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else [] end' > "$compare_json"; then
+            if gh api "repos/$GITHUB_REPOSITORY/compare/$SCOPE_BASE...$SCOPE_HEAD" --jq 'if (.merge_base_commit | type == "object" and (.sha | type == "string" and test("^[0-9a-f]{40}$"))) and (.files | type == "array") then .files else [] end' > "$compare_json"; then
               if ! workspace="$(node "$classifier" < "$compare_json")"; then
                 echo "::warning::Could not prove workspace isolation. Keeping full CI."
                 workspace=''
@@ -1582,9 +1585,10 @@ jobs:
             node scripts/ci/select-affected-tests.mjs --base "${BASE_TIP_SHA}" --head HEAD --workspaces "${AFFECTED_WORKSPACES}" --timings > "${out_file}"
           else
             # Defense-in-depth: select-affected-tests.mjs already fails closed
-            # on `[]`, and rejecting non-ancestor compares here fails explicitly
-            # before invoking the selector.
-            gh api "repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else error("compare base is not an ancestor of the PR head; refusing an empty selection") end' |
+            # on `[]`; validate merge_base_commit.sha and non-empty files (so
+            # behind-base PRs still scope via 3-dot merge_base..head while
+            # empty/malformed responses fail explicitly before invoking it).
+            gh api "repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}" --jq 'if (.merge_base_commit | type == "object" and (.sha | type == "string" and test("^[0-9a-f]{40}$"))) and (.files | type == "array") and ((.files | length) > 0) then .files else error("compare response missing valid merge-base or non-empty files; refusing an empty selection") end' |
               node scripts/ci/select-affected-tests.mjs --workspaces "${AFFECTED_WORKSPACES}" --timings > "${out_file}"
           fi
           node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (!d || typeof d.workspaces !== "object") process.exit(1);' -- "${out_file}"

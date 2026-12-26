@@ -498,14 +498,119 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
   assert.ok(ci.includes("- name: 'Record workspace test cache'"));
   assert.ok(ci.includes("- name: 'Save workspace test cache'"));
   assert.ok(ci.includes("- name: 'Select affected unit tests'"));
-  // Defense-in-depth: select-affected-tests.mjs already fails closed on `[]`
-  // (`empty changed file list`), and the jq `error(...)` guard rejects
-  // non-ancestor compares explicitly before invoking the selector. Keep this
-  // check block-scoped so classify_pr's own `else [] end` stays untouched.
+  // Both compare jq guards must allow behind-base PRs (diverged 3-dot compare
+  // where base_commit.sha != merge_base_commit.sha) by validating
+  // merge_base_commit.sha as a 40-hex SHA instead of requiring
+  // base_commit.sha == merge_base_commit.sha. In Select affected unit tests,
+  // defense-in-depth rejects empty/malformed compare responses via error(...)
+  // before invoking select-affected-tests.mjs (which also fails closed on []).
+  const classifyIdx = ci.indexOf(
+    "- name: 'Classify CI profile from trusted base'",
+  );
+  const classifyBlock = ci.slice(
+    classifyIdx,
+    ci.indexOf('  test_build:', classifyIdx + 1),
+  );
+  const classifyJqMatch =
+    /compare\/\$SCOPE_BASE\.\.\.\$SCOPE_HEAD" --jq '([^']+)'/.exec(
+      classifyBlock,
+    );
+  assert.ok(classifyJqMatch, 'classify_pr compare --jq expression missing');
+  const classifyJq = classifyJqMatch[1];
+  assert.ok(!classifyJq.includes('base_commit.sha == .merge_base_commit.sha'));
+  assert.ok(classifyJq.includes('else [] end'));
+
   const selectIdx = ci.indexOf("- name: 'Select affected unit tests'");
   const selectBlock = ci.slice(selectIdx, ci.indexOf('- name:', selectIdx + 1));
-  assert.ok(selectBlock.includes('else error('));
-  assert.ok(!selectBlock.includes('else [] end'));
+  const selectJqMatch =
+    /compare\/\$\{SCOPE_BASE\}\.\.\.\$\{SCOPE_HEAD\}" --jq '([^']+)'/.exec(
+      selectBlock,
+    );
+  assert.ok(
+    selectJqMatch,
+    'Select affected unit tests compare --jq expression missing',
+  );
+  const selectJq = selectJqMatch[1];
+  assert.ok(!selectJq.includes('base_commit.sha == .merge_base_commit.sha'));
+  assert.ok(selectJq.includes('else error('));
+  assert.ok(!selectJq.includes('else [] end'));
+
+  // Exercise both live jq filters when jq is installed on the host.
+  const jqCheck = spawnSync('jq', ['--version'], { encoding: 'utf8' });
+  if (jqCheck.status === 0) {
+    const runJq = (expr, payload) =>
+      spawnSync('jq', ['-c', expr], {
+        input: JSON.stringify(payload),
+        encoding: 'utf8',
+      });
+    const shaA = 'a'.repeat(40);
+    const shaB = 'b'.repeat(40);
+    const files = [{ status: 'modified', filename: 'packages/cli/src/a.ts' }];
+
+    // Up-to-date (ahead) and behind-base (diverged) PRs both preserve .files.
+    for (const payload of [
+      {
+        status: 'ahead',
+        base_commit: { sha: shaA },
+        merge_base_commit: { sha: shaA },
+        files,
+      },
+      {
+        status: 'diverged',
+        base_commit: { sha: shaA },
+        merge_base_commit: { sha: shaB },
+        files,
+      },
+    ]) {
+      const c = runJq(classifyJq, payload);
+      assert.equal(c.status, 0, c.stderr);
+      assert.deepEqual(JSON.parse(c.stdout), files);
+
+      const s = runJq(selectJq, payload);
+      assert.equal(s.status, 0, s.stderr);
+      assert.deepEqual(JSON.parse(s.stdout), files);
+    }
+
+    // Invalid merge-base, empty files, or malformed payloads fail closed.
+    for (const bad of [
+      {
+        base_commit: { sha: shaA },
+        merge_base_commit: { sha: 'not-a-sha' },
+        files,
+      },
+      {
+        base_commit: { sha: shaA },
+        merge_base_commit: null,
+        files,
+      },
+      {
+        base_commit: { sha: shaA },
+        merge_base_commit: 'oops',
+        files,
+      },
+      {
+        base_commit: { sha: shaA },
+        merge_base_commit: { sha: shaB },
+        files: [],
+      },
+      {
+        base_commit: { sha: shaA },
+        merge_base_commit: { sha: shaB },
+        files: null,
+      },
+    ]) {
+      const c = runJq(classifyJq, bad);
+      assert.equal(c.status, 0, c.stderr);
+      assert.deepEqual(JSON.parse(c.stdout), []);
+
+      const s = runJq(selectJq, bad);
+      assert.notEqual(
+        s.status,
+        0,
+        `selectJq should fail closed on ${JSON.stringify(bad)}`,
+      );
+    }
+  }
   // Restore & save workspace test cache must use a workspace-relative path
   // (so actions/cache v4 hashes identically across runner slots) and a v2
   // cross-arch key (omitting runner.arch so ARM64 main warms X64 PRs).
