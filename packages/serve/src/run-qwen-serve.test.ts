@@ -8580,7 +8580,7 @@ describe('runQwenServe deployment profiles', () => {
       expect(turnConfig.getProxy()).toBeUndefined();
       const folders = vi.spyOn(trustedFoldersRuntime, 'loadTrustedFolders');
       folders.mockReturnValue({
-        isPathTrusted: (candidate) => candidate === workspaceA,
+        isPathTrusted: (candidate: string) => candidate === workspaceA,
       } as never);
       expect(lazyTrust(turnConfig, workspaceA)).toBe(true);
       expect(lazyTrust(turnConfig, workspaceB)).toBe(false);
