@@ -3217,10 +3217,9 @@ export function registerHostedSessionOpenRoutes({
         unsettled &&
         body?.['cancellationTakeover'] !== true
       ) {
-        committedModelOutput = await findHostedCommittedModelOutput(
-          managed,
-          unsettled,
-        );
+        committedModelOutput = session.hooks?.hasPendingOperations
+          ? undefined
+          : await findHostedCommittedModelOutput(managed, unsettled);
         if (!committedModelOutput) {
           const candidate = await findHostedModelRequest(
             managed,

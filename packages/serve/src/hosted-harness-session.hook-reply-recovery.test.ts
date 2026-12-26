@@ -497,8 +497,9 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
       { prompt_id: PROMPT_ID },
       input.signal,
     );
-    await reply(input, 0, 'old text');
+    const attempt = await reply(input, 0, 'old text');
     await vi.waitFor(ends, { timeout: settleTimeoutMs() });
+    return attempt;
   };
 
   it('asks again when an earlier Hook ended during the reply', async () => {
@@ -551,6 +552,41 @@ describe('a reply that was cut off in a Session with Hooks or MCP servers', () =
     expect(state.model).toHaveBeenCalledTimes(2);
     expect(await visibleText()).toEqual([]);
     expect(await committedAssistantParts()).toEqual([{ text: 'hello back' }]);
+  });
+
+  it('does not settle a committed reply while a Hook outcome is unknown', async () => {
+    asynchronous = HookEventName.UserPromptSubmit;
+    const { blocked, load } = await loseHarness(
+      HOOKS,
+      async (input, reached) => {
+        const attempt = await replyBesideHook(input, () => {
+          answers[HookEventName.UserPromptSubmit] = {
+            state: 'outcome_unknown',
+          };
+          expect(input.hooks!.hasPendingOperations).toBe(true);
+        });
+        await input.completeFinalOutput!(
+          attempt,
+          [],
+          [{ text: 'already committed' }],
+          'test-model',
+        );
+        reached();
+        await never();
+      },
+    );
+
+    expect(await blocked()).toBe(true);
+    expect(state.model).toHaveBeenCalledOnce();
+    expect(await outcome()).toBeUndefined();
+
+    delete answers[HookEventName.UserPromptSubmit];
+    await load('drive');
+    await completes();
+    expect(state.model).toHaveBeenCalledOnce();
+    expect(await committedAssistantParts()).toEqual([
+      { text: 'already committed' },
+    ]);
   });
 
   it('retracts partial text and runs Stop once for the replacement reply in the real model loop', async () => {

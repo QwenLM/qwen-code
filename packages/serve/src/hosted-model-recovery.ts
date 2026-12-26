@@ -336,8 +336,10 @@ async function readHostedModelRequest(
   )
     throw new Error('Saved model source differs from original attempt.');
   // Any committed output after this request belongs to a different recovery path.
-  // A Hook created after it may have seen the reply; only the operation that
-  // creates a Hook record has the ID of that record.
+  // A Hook created after it may have seen the reply; hosted-hook-session.ts
+  // commit() passes the bare record id as commandId (copied to
+  // payload.operationId) on creation and `${id}:${previous.revision + 1}` on
+  // later revisions, so only the creating event resolves via extensionRecord().
   if (!allowCommittedOutput) {
     const after = events.filter(
       (event) => event.sequence > saved.throughSequence,
