@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { containsEnvReference } from '../config/workspace-env-references.js';
 import {
   getHookOriginalStringArray,
   getHookOriginalText,
@@ -25,6 +26,30 @@ afterEach(() => {
 });
 
 describe('exec hook environment expansion', () => {
+  it('keeps escaped exec text cacheable in raw and merged hooks only', () => {
+    const hook = {
+      type: 'command',
+      command: '/opt/$$HOME/tool',
+      args: ['$$HOME'],
+    };
+    const raw = { hooks: { Stop: [{ hooks: [hook] }] } };
+    const merged = resolveEnvVarsInObjectWithHooks(raw);
+    expect(containsEnvReference(raw.hooks, undefined, 'hooks')).toBe(false);
+    expect(containsEnvReference(merged.hooks, undefined, 'resolvedHooks')).toBe(
+      false,
+    );
+    expect(containsEnvReference({ tools: hook }, undefined, 'settings')).toBe(
+      true,
+    );
+    expect(
+      containsEnvReference(
+        { ...hook, args: ['$$HOME/$BIN'] },
+        undefined,
+        'hooks',
+      ),
+    ).toBe(true);
+  });
+
   it('escapes variable references in executable paths and arguments in one pass', () => {
     const command = 'C:\\Users\\me\\$$HOME\\tool.exe';
     const args = [

@@ -105,7 +105,11 @@ function nonHookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
 
 function hookSettingsHaveEnvReferences(settings: LoadedSettings): boolean {
   return settingsObjectsForEnvScan(settings).some((obj) =>
-    containsEnvReference(obj['hooks']),
+    containsEnvReference(
+      obj['hooks'],
+      undefined,
+      obj === settings.merged ? 'resolvedHooks' : 'hooks',
+    ),
   );
 }
 

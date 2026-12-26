@@ -536,6 +536,36 @@ describe('Hosted Harness per-turn performance invariants', () => {
     expect(seedSpy).not.toHaveBeenCalled();
   });
 
+  it('invalidates hosted settings for shell references but not escaped exec paths', async () => {
+    await writeFile(
+      path.join(root, 'config', 'settings.json'),
+      JSON.stringify({
+        $version: 4,
+        hooks: {
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command: '/opt/$$DEMO_PATH/tool',
+                  args: ['$$DEMO_PATH'],
+                },
+                { type: 'command', command: 'echo $$SHELL_VALUE' },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    vi.stubEnv('DEMO_PATH', 'one');
+    vi.stubEnv('SHELL_VALUE', 'one');
+    const first = loadHostedSettings(root);
+    vi.stubEnv('DEMO_PATH', 'two');
+    expect(loadHostedSettings(root)).toBe(first);
+    vi.stubEnv('SHELL_VALUE', 'two');
+    expect(loadHostedSettings(root)).not.toBe(first);
+  });
+
   it('caches loadHostedSettings across intra-turn and inter-turn calls and invalidates on disk, env, and QWEN_HOME changes', async () => {
     const settingsPath = path.join(root, 'config', 'settings.json');
     const parseSpy = vi.spyOn(JSON, 'parse');

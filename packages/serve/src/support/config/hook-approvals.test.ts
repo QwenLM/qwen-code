@@ -148,11 +148,11 @@ describe('hook-approvals (hash-bound approval store)', () => {
           ),
         )
         .digest('hex');
-    const execHooks = (type: string, args: unknown) => ({
+    const execHooks = (type: string, args: unknown, command = 'node') => ({
       PreToolUse: [
         {
           matcher: 'run_shell_command',
-          hooks: [{ type, command: 'node', args }],
+          hooks: [{ type, command, args }],
         },
       ],
     });
@@ -163,19 +163,24 @@ describe('hook-approvals (hash-bound approval store)', () => {
     const invalid = subject(execHooks('command', 'guard.js'));
     expect(hashProjectHooks(invalid)).toBe(earlierHash(invalid));
     const file = path.join(dir, HOOK_APPROVALS_FILENAME);
-    const escaped = subject(execHooks('command', ['$$HOME']));
-    const oldExecHash = earlierHash(escaped, true);
-    for (const status of ['approved', 'rejected']) {
-      fs.writeFileSync(
-        file,
-        JSON.stringify({
-          [normalizeProjectRoot(projectRoot)]: { hash: oldExecHash, status },
-        }),
-      );
-      expect(loadHookApprovals().getState(escaped)).toBe(
-        status === 'approved' ? 'pending' : 'rejected',
-      );
-      resetHookApprovalsForTesting();
+    for (const escaped of [
+      subject(execHooks('command', ['$$HOME'])),
+      subject(execHooks('command', [], '/opt/$$HOME/tool')),
+    ]) {
+      const oldExecHash = earlierHash(escaped, true);
+      expect(hashProjectHooks(escaped)).not.toBe(oldExecHash);
+      for (const status of ['approved', 'rejected']) {
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            [normalizeProjectRoot(projectRoot)]: { hash: oldExecHash, status },
+          }),
+        );
+        expect(loadHookApprovals().getState(escaped)).toBe(
+          status === 'approved' ? 'pending' : 'rejected',
+        );
+        resetHookApprovalsForTesting();
+      }
     }
     for (const type of ['command', '${HOOK_TYPE}']) {
       const approval = {
@@ -751,6 +756,8 @@ describe('summarizeProjectHooks', () => {
     });
     expect(rows).toHaveLength(4);
     expect(rows[0]).toContain(command);
+    expect(rows[0]).toContain('$$ becomes a literal $');
+    expect(rows[3]).not.toContain('literal $');
     expect(rows[0]).not.toContain('resolves');
     expect(rows[1]).not.toContain('resolves');
     expect(rows[2]).toContain('resolves');

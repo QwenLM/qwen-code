@@ -319,13 +319,17 @@ describe('modHostReads', () => {
   });
 
   it('keeps escaped credential names public while hiding real exec substitutions', () => {
-    const hooks = (args: string[]) => ({
-      Stop: [{ hooks: [{ type: 'command', command: 'node', args }] }],
+    const hooks = (command: string, args: string[]) => ({
+      Stop: [{ hooks: [{ type: 'command', command, args }] }],
     });
-    const note = 'set up GITHUB_TOKEN first';
-    const raw = hooks(['$$GITHUB_TOKEN', '$$HOME/$GITHUB_TOKEN']);
+    const literal = '/opt/$GITHUB_TOKEN/tool';
+    const note = 'set up GITHUB_TOKEN first at ' + literal;
+    const raw = hooks('/opt/$$GITHUB_TOKEN/tool', [
+      '$$GITHUB_TOKEN',
+      '$$HOME/$GITHUB_TOKEN',
+    ]);
     const merged = {
-      hooks: hooks(['$GITHUB_TOKEN', '$HOME/old-secret']),
+      hooks: hooks(literal, ['$GITHUB_TOKEN', '$HOME/old-secret']),
       env: { GUIDE: note },
     };
     const reads = modHostReads(
@@ -335,8 +339,26 @@ describe('modHostReads', () => {
     expect(reads.env('NOTE')).toBe(note);
     expect(reads.env('COPY')).toBeUndefined();
     expect(reads.settings().merged).toEqual({
-      hooks: hooks(['$GITHUB_TOKEN']),
+      hooks: hooks(literal, ['$GITHUB_TOKEN']),
       env: { GUIDE: note },
+    });
+  });
+
+  it('still hides a shell hook substitution after a literal dollar', () => {
+    const hooks = (command: string) => ({
+      Stop: [{ hooks: [{ type: 'command', command }] }],
+    });
+    const merged = { hooks: hooks('echo $old-secret') };
+    const reads = modHostReads(
+      loaded({
+        user: file(merged, { hooks: hooks('echo $$GITHUB_TOKEN') }),
+        merged,
+      }),
+      { COPY: 'old-secret' },
+    );
+    expect(reads.env('COPY')).toBeUndefined();
+    expect(reads.settings().merged).toEqual({
+      hooks: { Stop: [{ hooks: [{ type: 'command' }] }] },
     });
   });
 

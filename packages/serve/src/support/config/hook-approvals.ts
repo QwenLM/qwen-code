@@ -386,6 +386,8 @@ function describeHook(
         args,
       });
       head = displayText(invocation);
+      if (args && invocation.includes('$$'))
+        details.push('$$ becomes a literal $');
       // The approval hash binds the project env, but the row shows the
       // unresolved text; say so when a variable decides what actually runs.
       const envText = args

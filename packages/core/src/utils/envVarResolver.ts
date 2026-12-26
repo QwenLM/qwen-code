@@ -22,6 +22,12 @@ export interface ResolveEnvVarsOptions {
   readonly preserveQoderPluginRoot?: boolean;
 }
 
+// Keep dependency scans and expansion on the same token boundaries.
+export function envReferencePattern(execHook: boolean): RegExp {
+  // Only exec hooks own dollar escaping. Shell commands may use $$ for the PID.
+  return execHook ? /\$\$|\$(?:(\w+)|{([^}]+)})/g : /\$(?:(\w+)|{([^}]+)})/g;
+}
+
 /**
  * Resolves environment variables in a string.
  * Replaces $VAR_NAME and ${VAR_NAME} with their corresponding environment variable values.
@@ -55,10 +61,7 @@ export function resolveEnvVarsInString(
   options: ResolveEnvVarsOptions = {},
   execHook = false,
 ): string {
-  // Only exec hooks own dollar escaping. Shell commands may use $$ for the PID.
-  const envVarRegex = execHook
-    ? /\$\$|\$(?:(\w+)|{([^}]+)})/g
-    : /\$(?:(\w+)|{([^}]+)})/g;
+  const envVarRegex = envReferencePattern(execHook);
   return value.replace(envVarRegex, (match, varName1, varName2) => {
     if (match === '$$') return '$';
     const varName = varName1 || varName2;
