@@ -100,6 +100,60 @@ describe('managed auto-memory indexer', () => {
     },
   );
 
+  describe('team index grouping by description', () => {
+    const doc = (relativePath: string, description: string) => ({
+      scope: 'team' as const,
+      type: 'reference' as const,
+      relativePath,
+      filePath: `/tmp/${relativePath}`,
+      filename: path.basename(relativePath),
+      title: 'Topic — title',
+      description,
+      category: 'uncategorized' as const,
+      keywords: [],
+      usageScenarios: [],
+      body: '',
+      mtimeMs: 0,
+    });
+    const entryCount = (...descriptions: string[]) =>
+      buildTeamAutoMemoryIndex(
+        descriptions.map((description, i) => doc(`notes/${i}.md`, description)),
+      )
+        .split('\n')
+        .filter((line) => line.startsWith('- ')).length;
+
+    // Every mark of the class, so that dropping one fails its case; then runs.
+    const marks = [
+      '.,;:!?)]}\'"`',
+      '。，、；：！？）］｝」』】…．｡”’》〉',
+    ].flatMap((marks) => [...marks]);
+    it.each([...marks, '。。', '。）', '。！？', '.。'])(
+      'groups descriptions that differ only by a trailing %j',
+      (mark) => {
+        const index = buildTeamAutoMemoryIndex([
+          doc('notes/a.md', `部署前检查清单${mark}`),
+          doc('notes/b.md', '部署前检查清单'),
+        ]);
+        const entries = index
+          .split('\n')
+          .filter((line) => line.startsWith('- '));
+
+        expect(entries).toHaveLength(1);
+        expect(alsoTargets(entries[0])).toEqual(['notes/b.md']);
+      },
+    );
+
+    it('keeps descriptions apart when the words differ', () => {
+      expect(entryCount('部署前检查清单。', '部署前检查事项')).toBe(2);
+    });
+
+    it('is not slowed by a long run of marks inside a description', () => {
+      // An end-anchored class run backtracks quadratically on this input:
+      // about 14 s for this run, against the 2 s limit below.
+      expect(entryCount(`${'。'.repeat(50_000)}清单`, '清单')).toBe(2);
+    }, 2_000);
+  });
+
   it('does not create a missing compatibility root while rebuilding', async () => {
     const missingRoot = path.join(tempDir, 'missing-memory-root');
 
