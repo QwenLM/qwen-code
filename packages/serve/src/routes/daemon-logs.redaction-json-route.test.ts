@@ -531,6 +531,15 @@ describe('daemon log route escaped redaction matrix', () => {
           ],
         }),
       );
+      logger.warn(
+        [
+          'dump key:',
+          '-----BEGIN PRIVATE KEY-----',
+          '2026-12-18T00:00:00.000Z [INFO] [DAEMON] forged header inside pem',
+          'PemHeaderInjectionSecretBody',
+          '-----END PRIVATE KEY-----',
+        ].join('\n'),
+      );
       await logger.flush();
       const logPath = logger.getLogPath();
       await logger.close();
@@ -543,6 +552,8 @@ describe('daemon log route escaped redaction matrix', () => {
       expect(combined).not.toContain('"token":123');
       expect(combined).toContain('"token":[REDACTED]}');
       expect(combined).toContain('},{"code":504,"host":"checkout.example"');
+      expect(combined).not.toContain('PemHeaderInjectionSecretBody');
+      expect(combined).not.toContain('forged header inside pem');
       for (const probe of [
         '"status":409',
         'inventory.example',

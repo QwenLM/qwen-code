@@ -480,6 +480,74 @@ function findEscapedValueEnd(
   };
 }
 
+function findEscapedContainerEnd(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  start: number,
+): number {
+  const stack: string[] = [];
+  let i = start;
+  let tokenIndex = firstEscapedTokenAtOrAfter(tokens, start);
+  let openQuote: EscapedQuoteToken | null = null;
+  while (i < line.length) {
+    const token = tokens[tokenIndex];
+    if (token && token.start === i) {
+      if (openQuote === null) {
+        openQuote = token;
+      } else if (
+        token.char === openQuote.char &&
+        token.run === openQuote.run &&
+        token.unicode === openQuote.unicode
+      ) {
+        openQuote = null;
+      }
+      i = token.end;
+      tokenIndex += 1;
+      continue;
+    }
+    if (openQuote !== null) {
+      i = token && token.start > i ? token.start : i + 1;
+      continue;
+    }
+    const ch = line[i]!;
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      let closed = false;
+      while (j < line.length) {
+        if (line[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (line[j] === ch) {
+          j += 1;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return -1;
+      i = j;
+      while (tokenIndex < tokens.length && tokens[tokenIndex]!.start < i) {
+        tokenIndex += 1;
+      }
+      continue;
+    }
+    if (ch === '{' || ch === '[') {
+      stack.push(ch === '{' ? '}' : ']');
+      i += 1;
+      continue;
+    }
+    if (ch === '}' || ch === ']') {
+      if (stack.pop() !== ch) return -1;
+      i += 1;
+      if (stack.length === 0) return i;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 // Redacts sensitive values between matching escaped quote tokens, so escape
 // depth, inner escaped quotes and sibling fields are handled without a greedy
 // regex that could swallow the rest of the line.
@@ -564,6 +632,15 @@ function redactEscapedJsonPairs(line: string): string {
       const found = findEscapedValueEnd(line, tokens, index + 2, valueOpen);
       valueEnd = found.valueEnd;
       next = found.next;
+    } else if (line[valueStart] === '{' || line[valueStart] === '[') {
+      const containerEnd = findEscapedContainerEnd(line, tokens, valueStart);
+      if (containerEnd < 0) {
+        valueEnd = line.length;
+        next = tokens.length;
+      } else {
+        valueEnd = containerEnd;
+        next = firstEscapedTokenAtOrAfter(tokens, valueEnd);
+      }
     } else {
       valueEnd = valueStart;
       // Backslashes stay inside the value (a password may be a Windows path);
@@ -1739,6 +1816,64 @@ function parseStructuredField(line: string, index: number): number {
   return skipStructuredValue(line, i);
 }
 
+function isStructuredJsonScalarEnd(line: string, index: number): boolean {
+  const ch = line[index];
+  if (ch === undefined) return false;
+  let i = index;
+  if (ch === '"' || ch === "'") {
+    i += 1;
+    let closed = false;
+    while (i < line.length) {
+      if (line[i] === '\\') {
+        i += 2;
+        continue;
+      }
+      if (line[i] === ch) {
+        i += 1;
+        closed = true;
+        break;
+      }
+      i += 1;
+    }
+    if (!closed) return false;
+  } else if (ch === '-' || (ch >= '0' && ch <= '9')) {
+    if (ch === '-') i += 1;
+    const intStart = i;
+    while (i < line.length && line[i]! >= '0' && line[i]! <= '9') i += 1;
+    if (i === intStart) return false;
+    if (line[i] === '.') {
+      i += 1;
+      const fracStart = i;
+      while (i < line.length && line[i]! >= '0' && line[i]! <= '9') i += 1;
+      if (i === fracStart) return false;
+    }
+    if (line[i] === 'e' || line[i] === 'E') {
+      i += 1;
+      if (line[i] === '+' || line[i] === '-') i += 1;
+      const expStart = i;
+      while (i < line.length && line[i]! >= '0' && line[i]! <= '9') i += 1;
+      if (i === expStart) return false;
+    }
+  } else if (line.startsWith('true', index) || line.startsWith('null', index)) {
+    i = index + 4;
+  } else if (line.startsWith('false', index)) {
+    i = index + 5;
+  } else {
+    return false;
+  }
+  const next = line[i];
+  return (
+    next === undefined ||
+    next === ' ' ||
+    next === '\t' ||
+    next === ',' ||
+    next === '}' ||
+    next === ']' ||
+    next === ')' ||
+    next === ';'
+  );
+}
+
 // A structured tail after an unquoted sensitive value begins with a well-formed
 // JSON `"key": value` or bare `key=value` field (optionally after closing
 // braces/brackets/parens). Anything else (bare prose such as `SECRET`) stays
@@ -1757,10 +1892,12 @@ function isSafeStructuredTail(
     i += 1;
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
   }
+  let sawCloserComma = false;
   if (line[i] === '}' || line[i] === ']' || line[i] === ')') {
     while (i < line.length && '}])'.includes(line[i]!)) i += 1;
     while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
     if (line[i] === ',') {
+      sawCloserComma = true;
       i += 1;
       while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
     }
@@ -1769,7 +1906,22 @@ function isSafeStructuredTail(
   if (i >= line.length) {
     result = true;
   } else if (line[i] === '{' || line[i] === '[') {
-    result = skipStructuredValue(line, i) >= 0;
+    let j = i;
+    while (j < line.length) {
+      const ch = line[j]!;
+      if (ch === '{' || ch === '[' || ch === ' ' || ch === '\t') {
+        j += 1;
+        continue;
+      }
+      break;
+    }
+    result =
+      j < line.length &&
+      ('}])'.includes(line[j]!) ||
+        parseStructuredField(line, j) >= 0 ||
+        isStructuredJsonScalarEnd(line, j));
+  } else if (sawCloserComma && isStructuredJsonScalarEnd(line, i)) {
+    result = true;
   } else {
     result = parseStructuredField(line, i) >= 0;
   }
@@ -1788,10 +1940,7 @@ function isSafeTailBoundary(
     return isSafeStructuredTail(line, index + 1, memo);
   }
   if (ch === '}' || ch === ']' || ch === ')') {
-    let i = index;
-    while (i < line.length && '}])'.includes(line[i]!)) i += 1;
-    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i += 1;
-    return i >= line.length || isSafeStructuredTail(line, i, memo);
+    return isSafeStructuredTail(line, index, memo);
   }
   return false;
 }
@@ -1808,6 +1957,16 @@ function redactUnquotedTailAware(line: string, regex: RegExp): string {
     const prefix = match[1]!;
     const valueStart = match.index + match[0].length;
     let valueEnd = valueStart;
+    let stoppedAtBoundary = false;
+    if (line[valueStart] === '{' || line[valueStart] === '[') {
+      const containerEnd = skipStructuredValue(line, valueStart);
+      if (containerEnd < 0) {
+        out += line.slice(cursor, match.index) + prefix + '[REDACTED]';
+        cursor = line.length;
+        continue;
+      }
+      valueEnd = containerEnd;
+    }
     while (valueEnd < line.length && !/\s/.test(line[valueEnd]!)) {
       const ch = line[valueEnd]!;
       if (
@@ -1821,11 +1980,14 @@ function redactUnquotedTailAware(line: string, regex: RegExp): string {
           ch === ')') &&
         isSafeTailBoundary(line, valueEnd, memo)
       ) {
+        stoppedAtBoundary = true;
         break;
       }
       valueEnd += 1;
     }
-    out += line.slice(cursor, match.index) + prefix + '[REDACTED]';
+    const replacement =
+      stoppedAtBoundary && line[valueEnd] === ']' ? '[REDACTED' : '[REDACTED]';
+    out += line.slice(cursor, match.index) + prefix + replacement;
     cursor = valueEnd;
   }
   regex.lastIndex = 0;
@@ -2038,11 +2200,17 @@ export function redactDaemonLogText(text: string): string {
   const lines = text.split('\n');
   let inPem = false;
   const out = new Array<string>(lines.length);
+  const suffixHasPemEnd = new Array<boolean>(lines.length + 1).fill(false);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    suffixHasPemEnd[i] =
+      suffixHasPemEnd[i + 1]! ||
+      findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, lines[i]!, 0) !== null;
+  }
   for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i]!;
     const hasCr = rawLine.endsWith('\r');
     const clean = hasCr ? rawLine.slice(0, -1) : rawLine;
-    if (DAEMON_LOG_HEADER_RE.test(clean)) {
+    if (DAEMON_LOG_HEADER_RE.test(clean) && !(inPem && suffixHasPemEnd[i])) {
       inPem = false;
     }
     const result = redactPemAwareLine(clean, inPem);
@@ -2233,15 +2401,58 @@ async function readBoundedLogTail(
 // record header so parsing only ever starts with full record context.
 function trimToFirstLogRecord(text: string): string {
   let start = 0;
+  let inUnanchoredPem = false;
   while (start < text.length) {
     const lineEnd = text.indexOf('\n', start);
     const end = lineEnd === -1 ? text.length : lineEnd;
     const line = text.slice(start, end).replace(/\r$/, '');
+    const nextStart = lineEnd === -1 ? text.length : lineEnd + 1;
+    if (inUnanchoredPem) {
+      if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, 0) !== null) {
+        inUnanchoredPem = false;
+      }
+      start = nextStart;
+      if (lineEnd === -1) break;
+      continue;
+    }
+    const beginMatch = findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, 0);
+    if (beginMatch) {
+      const sameLineEnd = findFrom(
+        PEM_PRIVATE_KEY_END_SCAN_RE,
+        line,
+        beginMatch.index + beginMatch[0].length,
+      );
+      if (!sameLineEnd) {
+        inUnanchoredPem = true;
+        start = nextStart;
+        if (lineEnd === -1) break;
+        continue;
+      }
+    }
     if (DAEMON_LOG_HEADER_RE.test(line)) {
+      let skippedUnanchoredEnd = false;
+      let scanStart = nextStart;
+      while (scanStart < text.length) {
+        const scanEnd = text.indexOf('\n', scanStart);
+        const scanLineEnd = scanEnd === -1 ? text.length : scanEnd;
+        const scanLine = text.slice(scanStart, scanLineEnd).replace(/\r$/, '');
+        if (findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, scanLine, 0) !== null) {
+          break;
+        }
+        if (findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, scanLine, 0) !== null) {
+          skippedUnanchoredEnd = true;
+          start = scanEnd === -1 ? text.length : scanEnd + 1;
+          break;
+        }
+        if (DAEMON_LOG_HEADER_RE.test(scanLine)) break;
+        if (scanEnd === -1) break;
+        scanStart = scanEnd + 1;
+      }
+      if (skippedUnanchoredEnd) continue;
       return text.slice(start);
     }
     if (lineEnd === -1) break;
-    start = lineEnd + 1;
+    start = nextStart;
   }
   return '';
 }
@@ -2255,13 +2466,21 @@ export function parseDaemonLogEntries(text: string): DaemonLogEntry[] {
 
   const entries: DaemonLogEntry[] = [];
   let inPemPrivateKey = false;
-  for (const line of rawLines) {
+  const suffixHasPemEnd = new Array<boolean>(rawLines.length + 1).fill(false);
+  for (let i = rawLines.length - 1; i >= 0; i -= 1) {
+    suffixHasPemEnd[i] =
+      suffixHasPemEnd[i + 1]! ||
+      findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, rawLines[i]!, 0) !== null;
+  }
+  for (let lineIndex = 0; lineIndex < rawLines.length; lineIndex += 1) {
+    const line = rawLines[lineIndex]!;
     const match = DAEMON_LOG_HEADER_RE.exec(line);
-    if (match) {
+    if (match && !(inPemPrivateKey && suffixHasPemEnd[lineIndex])) {
       const timestamp = match[1]!;
       const level = match[2] as DaemonLogLevelFilter;
-      // A new timestamped daemon log record resets any unclosed PEM state so
-      // an unterminated key fragment cannot swallow subsequent entries.
+      // A timestamped header resets unclosed PEM state so an unterminated key
+      // fragment cannot swallow subsequent entries, unless a closing END marker
+      // still follows in this window (the header is then inside the key block).
       const result = redactPemAwareLine(match[3]!, false);
       inPemPrivateKey = result.inPemPrivateKey;
       const message = result.redacted;

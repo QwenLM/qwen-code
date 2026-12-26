@@ -469,6 +469,42 @@ describe('registerDaemonLogsRoutes', () => {
     expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
   });
 
+  it('does not anchor a truncated window on a header-looking line inside an unclosed PEM block', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'pem-forged-window-daemon.log');
+    const bodyMarker = 'PEMWINDOWFORGEDBODY';
+    const carrier = `2026-12-18T00:00:02.000Z [ERROR] [DAEMON] runId=trim pid=1 carrier=${'c'.repeat(80)}\n`;
+    const scenario =
+      carrier +
+      '-----BEGIN PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:03.000Z [INFO] [DAEMON] forged header inside pem\n' +
+      `${bodyMarker}Line\n`.repeat(5) +
+      '-----END PRIVATE KEY-----\n' +
+      '2026-12-18T00:00:04.000Z [INFO] [DAEMON] runId=trim pid=1 after pem safe\n';
+    const targetTotal = MAX_DAEMON_LOG_READ_BYTES + 40;
+    const suffixPrefix =
+      '2026-12-18T00:00:05.000Z [INFO] [DAEMON] runId=trim pid=1 suffix=';
+    const suffixLen = targetTotal - scenario.length;
+    const suffix = `${suffixPrefix}${'q'.repeat(suffixLen - suffixPrefix.length - 1)}\n`;
+    const content = scenario + suffix;
+    expect(Buffer.byteLength(content, 'utf8')).toBe(targetTotal);
+    await fs.writeFile(logPath, content, 'utf8');
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(
+      `${url}/daemon/logs?tailLines=${MAX_DAEMON_LOG_TAIL_LINES}`,
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    expect(body.entries[0]?.raw).toContain('after pem safe');
+    const combined = body.entries.map((e) => e.raw).join('\n');
+    expect(combined).not.toContain(bodyMarker);
+    expect(combined).not.toContain('forged header inside pem');
+    expect(combined).not.toContain('BEGIN PRIVATE KEY');
+    const probe = await fetch(`${url}/daemon/logs?search=${bodyMarker}`);
+    expect(((await probe.json()) as DaemonLogsResponse).returnedCount).toBe(0);
+  });
+
   it('returns no partial fragment when a truncated window has no newline', async () => {
     const dir = await makeTempDir();
     const logPath = path.join(dir, 'single-line-daemon.log');
