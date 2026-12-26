@@ -562,6 +562,20 @@ describe('tokenize', () => {
     expect(tokenize('please +cron, tasks!')).toEqual(['+cron', 'tasks']);
     expect(tokenize('C++ C# search')).toEqual(['c++', 'c#', 'search']);
   });
+
+  it.each([
+    ['查询天气', ['查询天气', '查询', '询天', '天气']],
+    ['天气', ['天气']],
+    ['天气，北京', ['天气，北京', '天气', '北京']],
+    ['サーバーの', ['サーバーの', 'サー', 'ーバ', 'バー', 'ーの']],
+    ['날씨를', ['날씨를', '날씨', '씨를']],
+    ['𠮷野家', ['𠮷野家', '𠮷野', '野家']],
+    ['用GitHub创建issue', ['用github创建issue', 'github', '创建', 'issue']],
+    ['+天气预报', ['+天气预报', '天气', '气预', '预报']],
+    ['查询+github', ['查询+github', '查询', 'github']],
+  ])('adds character pairs for text without spaces: %s', (query, terms) => {
+    expect(tokenize(query)).toEqual(terms);
+  });
 });
 
 describe('scoreTool', () => {
@@ -1952,6 +1966,31 @@ describe('ToolSearchTool', () => {
 
     expect(content).toContain('"name":"slack_send"');
     expect(content).not.toContain('"name":"email_send"');
+  });
+
+  it.each([
+    ['a Chinese sentence', '帮我查询明天的天气'],
+    ['Chinese and English in one term', '用weather查询'],
+    ['a part of its Chinese searchHint', '看看气象'],
+    ['a required term next to Chinese text', '+weather 查询火车票'],
+  ])('keyword search ranks a tool first by %s', async (_title, query) => {
+    defer('query_trains', '查询火车票');
+    defer('weather_report', '查询天气预报', '气象服务');
+
+    const { content } = await search(config, query, { max_results: 1 });
+
+    expect(content).toContain('"name":"weather_report"');
+  });
+
+  it('ranks an exact Chinese searchHint above a partial one', async () => {
+    defer('weather_alert', '', '天气');
+    defer('weather_lookup', '', '查询天气');
+
+    const { content } = await search(config, '+weather 查询天气', {
+      max_results: 1,
+    });
+
+    expect(content).toContain('"name":"weather_lookup"');
   });
 
   it('select: tolerates JSON-quoted tool names (model often pastes them back verbatim)', async () => {

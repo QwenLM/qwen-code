@@ -112,6 +112,10 @@ const TOOL_SEARCH_STOP_WORDS = new Set([
   'you',
 ]);
 
+// The group makes split() keep the runs.
+const CJK_RUN =
+  /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]+)/u;
+
 const ACTION_TERM_ALIASES = new Map<string, string[]>([
   ['cancel', ['cancel', 'delete', 'remove', 'stop', 'clear']],
   ['clear', ['clear', 'delete', 'remove', 'cancel', 'stop']],
@@ -625,7 +629,27 @@ export function tokenize(query: string): string[] {
     .toLowerCase()
     .split(/\s+/g)
     .map(normalizeSearchTerm)
-    .filter((t): t is string => t !== null);
+    .filter((t): t is string => t !== null)
+    .flatMap((term) => [term, ...splitCjk(term)]);
+}
+
+/**
+ * Chinese and Japanese put no spaces between words, and Korean glues particles
+ * to them, so every pair of characters stands in for a word: `查询天气` adds
+ * `查询`, `询天` and `天气`. The whole term stays for `+term` and exact matches.
+ */
+function splitCjk(term: string): string[] {
+  const text = term.replace(/^\+/, '');
+  return text
+    .split(CJK_RUN)
+    .flatMap((part) => {
+      if (!CJK_RUN.test(part)) {
+        return normalizeSearchTerm(part.replace(/^\+/, '')) ?? [];
+      }
+      const chars = Array.from(part);
+      return chars.slice(1).map((char, i) => chars[i] + char);
+    })
+    .filter((part) => part !== text);
 }
 
 function normalizeSearchTerm(raw: string): string | null {
@@ -667,8 +691,7 @@ export function scoreTool(tool: AnyDeclarativeTool, terms: string[]): number {
   const isMcp = tool instanceof DiscoveredMCPTool;
   const nameLower = tool.name.toLowerCase();
   const descLower = (tool.description ?? '').toLowerCase();
-  const hintLower = (tool.searchHint ?? '').toLowerCase();
-  const hintParts = hintLower ? hintLower.split(/\s+/g).filter(Boolean) : [];
+  const hintParts = tokenize(tool.searchHint ?? '');
 
   let total = 0;
   for (const term of terms) {
