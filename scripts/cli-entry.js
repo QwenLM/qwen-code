@@ -458,10 +458,13 @@ if (isInProcessFastPath()) {
   // A fresh Node image (the spawned or relaunched CLI) reaches the cache only
   // through NODE_COMPILE_CACHE; enabling it here also resolves the default
   // directory and honours NODE_DISABLE_COMPILE_CACHE. Like the serve fast
-  // path, the value then reaches tool subprocesses too.
+  // path, the value then reaches tool subprocesses too — except for the
+  // managed-runtime-worker, whose workspace shells must stay clean (the worker
+  // enables the cache itself without publishing it).
   const { default: module } = await import('node:module');
   const compileCache = module.enableCompileCache?.();
   const compileCacheEnv =
+    cliArgs[0] !== 'managed-runtime-worker' &&
     !process.env['NODE_COMPILE_CACHE'] &&
     compileCache?.status === module.constants?.compileCacheStatus?.ENABLED &&
     compileCache?.directory

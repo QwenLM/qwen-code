@@ -503,6 +503,20 @@ describe('scripts/cli-entry.js production entry', () => {
     }
   });
 
+  it('keeps the compile cache out of a spawned managed-runtime-worker env', async () => {
+    const inherited = process.env.NODE_COMPILE_CACHE;
+    delete process.env.NODE_COMPILE_CACHE;
+    process.argv = ['node', 'scripts/cli-entry.js', 'managed-runtime-worker'];
+    try {
+      await import('../cli-entry.js?worker-compile-cache');
+      const spawnEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+      expect('NODE_COMPILE_CACHE' in spawnEnv).toBe(false);
+    } finally {
+      if (inherited === undefined) delete process.env.NODE_COMPILE_CACHE;
+      else process.env.NODE_COMPILE_CACHE = inherited;
+    }
+  });
+
   it('keeps an inherited compile cache and a disabled one', async () => {
     const inherited = process.env.NODE_COMPILE_CACHE;
     process.env.NODE_COMPILE_CACHE = '/custom/cache';
@@ -571,6 +585,20 @@ describe('scripts/cli-entry.js production entry', () => {
       expect(typeof globalThis.gc).toBe('function');
       // Supervised relaunches and tool subprocesses inherit it from here.
       expect(process.env.NODE_COMPILE_CACHE).toBe('/tmp/node-compile-cache');
+    });
+
+    it('keeps the compile cache out of the managed-runtime-worker process env', async () => {
+      delete process.env.NODE_COMPILE_CACHE;
+      process.argv = ['node', 'scripts/cli-entry.js', 'managed-runtime-worker'];
+      await import('../cli-entry.js?worker-in-process-env');
+
+      expect(spawnSyncMock).not.toHaveBeenCalled();
+      expect(process.argv.slice(1)).toEqual([
+        cliPath,
+        'managed-runtime-worker',
+      ]);
+      expect(enableCompileCacheMock).toHaveBeenCalled();
+      expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
     });
 
     it.each([
