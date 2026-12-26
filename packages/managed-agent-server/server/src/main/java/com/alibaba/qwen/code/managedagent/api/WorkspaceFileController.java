@@ -5,7 +5,11 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileStore;
 import com.alibaba.qwen.code.managedagent.persistence.WorkspaceFileUploadStore;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -32,7 +36,14 @@ public class WorkspaceFileController {
 
     public record QueryRequest(String sessionId, String workspaceId, String cwdRelative,
             @NotBlank @Size(max = 1024) String directory, @Size(max = 256) String query,
-            @Size(max = 64) String expectedScopeRevision) {
+            @Size(max = 64) String expectedScopeRevision, @Size(min = 1, max = 2048) String cursor) {
+        public QueryRequest {
+            if (cursor != null && (expectedScopeRevision == null || expectedScopeRevision.isBlank()
+                    || query != null && !query.isEmpty())) {
+                throw new IllegalArgumentException("Workspace file cursor requires a scoped directory listing");
+            }
+        }
+
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown Workspace file query field");
@@ -40,10 +51,18 @@ public class WorkspaceFileController {
     }
 
     public record ReadRequest(String sessionId, String workspaceId, String cwdRelative,
-            @NotBlank @Size(max = 1024) String path, @NotBlank @Size(max = 64) String expectedScopeRevision) {
+            @NotBlank @Size(max = 1024) String path, @NotBlank @Size(max = 64) String expectedScopeRevision,
+            @JsonDeserialize(using = EditorFlag.class) Boolean editor) {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException("Unknown Workspace file read field");
+        }
+    }
+
+    public static final class EditorFlag extends JsonDeserializer<Boolean> {
+        @Override
+        public Boolean deserialize(JsonParser parser, DeserializationContext context) throws IOException {
+            return parser.getBooleanValue();
         }
     }
 
@@ -59,15 +78,17 @@ public class WorkspaceFileController {
             @Valid @RequestBody QueryRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.query(tenant.tenantId(),
                 tenant.requireActorId(), new WorkspaceFileStore.Locator(request.sessionId(), request.workspaceId(), request.cwdRelative()), request.directory(),
-                request.query() == null ? "" : request.query(), request.expectedScopeRevision()));
+                request.query() == null ? "" : request.query(), request.expectedScopeRevision(), request.cursor()));
     }
 
     @PostMapping("/api/agent/web-shell/v1/workspaces/files/read")
     public ResponseEntity<WorkspaceFileStore.FileResult> read(TenantContext tenant,
             @Valid @RequestBody ReadRequest request) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(files.read(tenant.tenantId(),
-                tenant.requireActorId(), new WorkspaceFileStore.Locator(request.sessionId(), request.workspaceId(), request.cwdRelative()),
-                request.path(), request.expectedScopeRevision()));
+        String actor = tenant.requireActorId();
+        var locator = new WorkspaceFileStore.Locator(request.sessionId(), request.workspaceId(), request.cwdRelative());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Boolean.TRUE.equals(request.editor())
+                ? files.readEditor(tenant.tenantId(), actor, locator, request.path(), request.expectedScopeRevision())
+                : files.read(tenant.tenantId(), actor, locator, request.path(), request.expectedScopeRevision()));
     }
 
     @PostMapping(value = "/api/agent/web-shell/v1/workspaces/files/upload", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)

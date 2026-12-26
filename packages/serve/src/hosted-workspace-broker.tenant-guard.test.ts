@@ -8,6 +8,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
+  BROKER_CLAIM_WAIT_MS,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
@@ -162,7 +163,7 @@ it.each([
   },
 );
 
-it('bounds tenant_guard_contended retries to one request budget and preserves the refusal in executeV3', async () => {
+it('bounds tenant_guard_contended retries to the claim wait and preserves the refusal in executeV3', async () => {
   vi.useFakeTimers({ now: 1_790_000_000_000 });
   const timeoutArgs: number[] = [];
   const realAbortSignalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -209,7 +210,7 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
     new AbortController().signal,
   );
   const settled = execution.catch((error: unknown) => error);
-  await vi.advanceTimersByTimeAsync(31_000);
+  await vi.advanceTimersByTimeAsync(BROKER_CLAIM_WAIT_MS + 1_000);
   const error = await settled;
 
   expect(error).toBeInstanceOf(HostedWorkspaceBrokerRejection);
@@ -217,11 +218,12 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
     status: 503,
     code: 'tenant_guard_contended',
   });
-  expect(starts).toBeGreaterThan(3);
-  expect(starts).toBeLessThanOrEqual(120);
+  expect(starts).toBeGreaterThan(120);
+  expect(starts).toBeLessThanOrEqual(BROKER_CLAIM_WAIT_MS / 250);
   expect(statusReads).toBe(0);
+  // One attempt never gets more than a request's own 30 s.
   expect(timeoutArgs[0]).toBe(30_000);
-  expect(timeoutArgs[1]).toBe(29_750);
+  expect(timeoutArgs.at(-1)).toBeLessThan(6_000);
 });
 
 it('bounds tenant_guard_contended retries to one request budget and preserves the refusal in execute', async () => {
@@ -278,7 +280,7 @@ it('bounds tenant_guard_contended retries to one request budget and preserves th
 it('throws the refusal when a late retry wake-up lands past the request budget', async () => {
   const start = 1_790_000_000_000;
   vi.useFakeTimers({ now: start });
-  const deadline = start + 30_000;
+  const deadline = start + BROKER_CLAIM_WAIT_MS;
   let starts = 0;
   let statusReads = 0;
   let lateWakeUps = 0;
@@ -350,7 +352,7 @@ it('preserves the refusal when the remaining budget cannot cover one contention 
           // The tenant guard answers with only ~300ms of the request budget
           // left -- less than the guard's own bounded acquire window, so a
           // second request could only be a timeout, not a settled answer.
-          vi.advanceTimersByTime(29_700);
+          vi.advanceTimersByTime(BROKER_CLAIM_WAIT_MS - 300);
           return Response.json(
             {
               error: 'Tenant guard is contended; retry.',

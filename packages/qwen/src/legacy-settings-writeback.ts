@@ -16,11 +16,11 @@ import {
 } from '@qwen-code/resource';
 import {
   addNewKeys,
-  createModelLookup,
   hasOwn,
   isAccountType,
   isRecord,
   movedSettingsFor,
+  providerHasModel,
   restoreModelName,
   restorePreferences,
   storeModelName,
@@ -33,7 +33,6 @@ import {
   addProviders,
   dropRepeatedProviders,
   resolveProviderEnvApiKeysInMemory,
-  viewProviders,
   type ProviderIds,
 } from './legacy-providers.js';
 import {
@@ -41,6 +40,7 @@ import {
   storeProviders,
   type ProviderWrite,
 } from './legacy-providers-writeback.js';
+import { createViewLookup } from './legacy-settings-migration.js';
 
 type Path = readonly string[];
 
@@ -81,6 +81,8 @@ export interface WriteBackContext {
   readonly user?: SettingsRoot;
   /** The ids that the user file's providers keep while the process runs. */
   readonly providerIds: ProviderIds;
+  /** Whether OPENAI_* variables in `env` declare a provider. */
+  readonly envAuth?: boolean;
   /** Where a source looks up the keys of the user file's providers. */
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
@@ -100,6 +102,16 @@ function keepChangedProviders(
   return Object.keys(own).length > 0 || isRecord(disk['providers'])
     ? own
     : undefined;
+}
+
+/** Whether `name`, a `provider/model`, is one of `providers`. */
+function declaresModel(providers: SettingsRoot, name: string): boolean {
+  return Object.entries(providers).some(
+    ([id, provider]) =>
+      name.startsWith(`${id}/`) &&
+      isRecord(provider) &&
+      providerHasModel(provider, name.slice(id.length + 1)),
+  );
 }
 
 /** Follows endpoints that changed, which are part of 0.28's keys. */
@@ -140,23 +152,21 @@ function rewrite(
   mutate: (view: SettingsRoot) => boolean,
   touched: readonly Path[],
 ): { result: SettingsRoot; providers?: ProviderWrite } | undefined {
-  const { scope, user, providerIds, env = process.env } = context;
+  const { scope, providerIds, env = process.env } = context;
   const isUser = scope === 'user';
-  const userView = user && {
-    ...user,
-    providers: viewProviders(user, providerIds),
-  };
   // The view must match what a source reads, because the kernel compares both.
   const before = structuredClone(disk);
   addProviders(before, isUser ? providerIds : undefined);
-  const oldLookup = createModelLookup(before, userView);
+  const providersOf = ({ providers }: SettingsRoot) =>
+    isRecord(providers) ? providers : {};
+  const oldLookup = createViewLookup(disk, context, providersOf(before));
   addNewKeys(before, scope, oldLookup);
   if (isUser) resolveProviderEnvApiKeysInMemory(before, env);
   let result = structuredClone(before);
   if (!mutate(result)) return undefined;
 
-  const oldProviders = isRecord(before['providers']) ? before['providers'] : {};
-  const newProviders = isRecord(result['providers']) ? result['providers'] : {};
+  const oldProviders = providersOf(before);
+  const newProviders = providersOf(result);
   let providers: ProviderWrite | undefined;
   if (isUser) {
     // Without `modelProviders`, the only 0.28 provider follows `model.name`.
@@ -196,9 +206,11 @@ function rewrite(
     else delete result['providers'];
   }
   if (isUser) dropRepeatedProviders(result);
-  const lookup = createModelLookup(
-    { ...result, providers: newProviders },
-    userView,
+  // The model of an environment provider is the one the file names.
+  const lookup = createViewLookup(
+    { ...result, model: disk['model'] },
+    context,
+    newProviders,
   );
 
   for (const setting of movedSettingsFor(scope)) {
@@ -206,9 +218,11 @@ function rewrite(
     const previous = getCommentJsonProperty(before, next);
     let value = getCommentJsonProperty(result, next);
     if (isRecord(value) && Object.keys(value).length === 0) value = undefined;
+    // Still under its 0.28 key, whatever a provider edit did to the lookup.
     if (
       isDeepStrictEqual(value, previous) &&
-      getCommentJsonProperty(disk, next) === undefined
+      getCommentJsonProperty(disk, next) === undefined &&
+      isDeepStrictEqual(value, setting.read(result, oldLookup))
     ) {
       removeNewKey(result, next, disk);
       continue;
@@ -217,7 +231,7 @@ function rewrite(
     if (
       value !== undefined &&
       isDeepStrictEqual(value, previous) &&
-      setting.present(disk) &&
+      setting.present(result) &&
       !isDeepStrictEqual(value, legacy) &&
       !touched.some((path) => overlaps(path, next))
     ) {
@@ -263,10 +277,13 @@ function rewrite(
       storeModelName(result, name, current);
     } else {
       setCommentJsonProperty(result, ['model', 'name'], diskName);
-      // A bare id names another model once the auth type changed.
+      // A bare id names another model once the auth type changed. But a
+      // provider edit that only drops the model leaves the name to 0.28.
+      const restored = (from: ModelLookup) =>
+        restoreModelName(result['model'], { ...from, selectedType });
       if (
-        hasRoute(name) &&
-        restoreModelName(result['model'], current) !== name
+        restored(lookup) !== name &&
+        (restored(oldLookup) !== name || declaresModel(newProviders, name))
       ) {
         setCommentJsonProperty(result, ['model', 'name'], name);
         deleteCommentJsonProperty(result, ['model', 'baseUrl']);

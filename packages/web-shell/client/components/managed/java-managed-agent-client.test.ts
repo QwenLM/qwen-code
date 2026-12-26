@@ -70,6 +70,32 @@ describe('JavaManagedAgentClient', () => {
     });
   });
 
+  it('sends the original file and scope versions only in a conditional save body', async () => {
+    const request = {
+      sessionId: '019cd4d8-f394-7808-aca2-70d1846d272e',
+      path: 'notes.txt',
+      expectedScopeRevision: 'a'.repeat(64),
+      expectedSha256: 'b'.repeat(64),
+      uploadId: '058a3a0a-3968-47fb-97b4-2cc60a32b2d1',
+      text: '\ufeff中文\r\n',
+    };
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({}));
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example/gateway',
+      fetch: fetchImpl,
+    });
+    const signal = new AbortController().signal;
+    await client.saveWorkspaceFile(request, signal);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(
+      'https://product.example/gateway/api/agent/web-shell/v1/workspaces/files/save',
+    );
+    expect(init?.method).toBe('POST');
+    expect(init?.signal).toBe(signal);
+    expect(JSON.parse(String(init?.body))).toEqual(request);
+  });
+
   it('queries workspace artifacts through the authenticated WebShell POST', async () => {
     const page = { data: [], nextCursor: null, hasMore: false };
     const fetchImpl = vi

@@ -12,7 +12,7 @@
 
 - 有对应 0.28 键的设置只以该键存储，新键只存在于内存中。
 - 0.28 无法表达的值（例如权限模式 `dont_ask`）写在新键下，读取时新键优先，0.28 键保持不变。当值重新可以表达时，写入 0.28 键并删除新键。
-- 删除新键时同时删除 0.28 键，除非其中保存的是内核从未展示过的值，例如预设状态栏。
+- 删除新键时同时删除 0.28 键，即使两者的值不同：重置不能让 `yolo` 这类被隐藏的值重新生效。只有内核无法表示的 0.28 值会保留，例如预设状态栏。
 - 新的 API key 存放在用户文件的 `env` 块中。0.28 条目用 `envKey` 引用它；整体保留在 `providers` 下的 provider 在 `apiKey` 中以 `${VAR}` 引用它。从变量解析得到的 key 会写回为该引用。
 - 文件中两个键同时存在且值相同时，在启动时（用户文件）或下次写入时删除新键；值不同时，保留新键，直到该设置被写入。
 - 项目文件和本地文件遵循相同规则，但有两个例外。权限模式、HTTP hook URL 和跨会话入站消息只从用户文件迁移，因此在另外两个文件中保留新键。如果写在 0.28 键下，新 CLI 将读不回自己的设置。写在这两个文件中的 `providers` 和路由也保留在新键下：这些文件可能会被提交，因此不在其中移动 key，其中的 key 也不从环境变量解析。
@@ -37,7 +37,13 @@
 | `providers`                                | `modelProviders` 与 `providerProtocol`    | 仅限用户文件。见 [Provider](#provider)                                                             |
 | `providers.<id>.routing`                   | `fastModel`、`compactionModel`            | `utility`、`session_title`、`summary` 三者相同时对应 `fastModel`；`compact` 对应 `compactionModel` |
 
-模型名按已声明的 provider 匹配，绝不按第一个斜杠拆分，因为 `openai/gpt-4o` 这类 id 本身含有斜杠。多个 provider 声明同一 id 时，先按 `selectedType`、再按 `model.baseUrl` 选择；`model.baseUrl` 为空表示未配置端点的条目。`modelProviders` 中未声明的模型在磁盘上保留内核名称。选择 Qwen 账号的模型时，`selectedType` 会恢复为 `qwen-subscription`。选中账号期间，当前模型若属于其他 provider，也保留内核名称，因为 0.28 会把不带前缀的 id 当作该账号的模型。
+模型名按已声明的 provider 匹配，绝不按第一个斜杠拆分，因为 `openai/gpt-4o` 这类 id 本身含有斜杠。多个 provider 声明同一 id 时，先按 `selectedType`、再按 `model.baseUrl` 选择；`model.baseUrl` 为空表示未配置端点的条目。`modelProviders` 中未声明的模型在磁盘上保留内核名称。
+
+账号是特殊情况：
+
+- Qwen 账号的模型在内核中是 `qwen-subscription/<id>`，在 0.28 中是裸 id 加 `selectedType: qwen-subscription`。选择这类模型时会设置该类型。
+- 选中该账号期间，当前模型若属于其他 provider，则保留内核名称，因为 0.28 会把裸 id 当作该账号的模型。
+- 选中 Qoder 账号期间，`selectedType` 不会改变，模型名保持内核形式。内核只在该类型下提供账号的模型，而 0.28 在该类型下本来就无法启动。
 
 ## Provider
 
@@ -81,7 +87,6 @@ provider 管理器会比较读取时与事务内 provider 的哈希，因此两�
 
 ## 限制
 
-- 登录 Qoder 会把 `security.auth.selectedType` 设为 `qoder-oauth`，0.28 会将其视为无效的认证方式，直到选择其他模型。新 CLI 写入的其他值在 0.28 中均有效。
 - 0.28 以协议、id 和端点识别模型，并使用第一个条目。如果两个 provider 三者都相同，0.28 使用第一个的 key，从第二个中选择的模型保留内核名称。
 - 这种内核名称包含 provider 的编号。如果删除了同一 bucket 中靠前的 provider，重启后其余 provider 会重新编号，已保存的名称可能找不到 provider 或指向另一个，直到重新选择模型。
 - 如果 0.28 修改了运行中的新 CLI 已加载的变量值，新 CLI 重启后才会使用新值。
@@ -91,6 +96,8 @@ provider 管理器会比较读取时与事务内 provider 的哈希，因此两�
 - 0.28 不读取 `.qwen/settings.local.json`，因此看不到保存在其中的设置，包括 `/output-style`。
 - 内核的状态栏 agent 以文本方式编辑 `settings.json`。如果没有不同的 0.28 值，其 `statusLine` 会在下次写入时移到 0.28 键。
 - 当两个键的值已经不同时，文件无法说明哪一侧更新，因此保留新键。
+- `selectedType` 为 Qoder 账号时 0.28 无法启动，该值由内核在登录时写入。新 CLI 写入的其他值在 0.28 中均有效。
+- 0.28 的 `fast` Explore 模型在内核中没有对应项。它保留在文件中，内核使用默认值。
 
 ## 验收标准
 

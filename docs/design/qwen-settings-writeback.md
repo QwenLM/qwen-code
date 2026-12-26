@@ -20,8 +20,9 @@ key always wins, so later 0.28 edits were ignored.
 - A value 0.28 cannot express, such as permission mode `dont_ask`, is stored
   under the new key, which wins on read. The 0.28 key is left alone. Once the
   value is expressible again, the 0.28 key is written and the new key removed.
-- Deleting a new key deletes the 0.28 key too, unless it holds a value the
-  kernel never showed, such as a preset status line.
+- Deleting a new key deletes the 0.28 key too, even when the two differ: a reset
+  must not bring back a hidden value such as `yolo`. Only a 0.28 value the
+  kernel cannot represent, such as a preset status line, stays.
 - A new API key is stored in the `env` block of the user file. 0.28 entries refer
   to it by `envKey`; a provider that stays whole under `providers` refers to it as
   `${VAR}` in `apiKey`. A key that was resolved from a variable goes back to that
@@ -61,10 +62,17 @@ A model name is matched against the declared providers, never split at its first
 slash, because ids such as `openai/gpt-4o` contain one. `selectedType`, then
 `model.baseUrl`, choose between providers that declare the same id. An empty
 `model.baseUrl` means the entry without an endpoint. A model that
-`modelProviders` does not declare keeps its kernel name on disk. Choosing a model
-of the Qwen account sets `selectedType` back to `qwen-subscription`. While an
-account is selected, a current model of another provider also keeps its kernel
-name, because 0.28 would read a bare id as a model of that account.
+`modelProviders` does not declare keeps its kernel name on disk.
+
+Accounts are a special case:
+
+- A model of the Qwen account is `qwen-subscription/<id>` in the kernel and a bare
+  id with `selectedType: qwen-subscription` in 0.28. Choosing one sets the type.
+- While that account is selected, a current model of another provider keeps its
+  kernel name, because 0.28 would read a bare id as a model of the account.
+- While a Qoder account is selected, `selectedType` never changes and names stay
+  in the kernel's form. The kernel only offers the account's models under that
+  type, and 0.28 does not start with it anyway.
 
 ## Providers
 
@@ -141,9 +149,6 @@ Startup copies nothing. It only drops new keys that repeat their 0.28 key.
 
 ## Limits
 
-- Signing in to Qoder sets `security.auth.selectedType` to `qoder-oauth`, which
-  0.28 rejects as an invalid auth method until another model is chosen. Every
-  other value the new CLI writes is valid in 0.28.
 - 0.28 identifies a model by protocol, id and endpoint and uses the first entry.
   If two providers share all three, it uses the key of the first, and a model
   chosen from the second keeps its kernel name.
@@ -165,6 +170,10 @@ Startup copies nothing. It only drops new keys that repeat their 0.28 key.
   moves to the 0.28 key at the next write if there is no different 0.28 value.
 - When a pair already differs, the file does not say which side is newer, so the
   new key is kept.
+- 0.28 fails to start while `selectedType` is a Qoder account, which the kernel
+  writes on sign-in. Every other value the new CLI writes is valid in 0.28.
+- 0.28's `fast` Explore model has no kernel counterpart. It stays in the file and
+  the kernel uses its default.
 
 ## Acceptance criteria
 

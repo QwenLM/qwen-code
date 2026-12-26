@@ -189,6 +189,7 @@ const state = vi.hoisted(() => ({
   writerRenewalPauses: 0,
   writerRenewalResumes: 0,
   writerLocalStops: 0,
+  writerLocalStopHold: undefined as Promise<void> | undefined,
   /** A fenced writer's resume reports that it does not renew again. */
   writerRenewalFenced: false,
   writerRenewalError: undefined as (() => unknown) | undefined,
@@ -469,6 +470,7 @@ vi.mock(
         stopLocal: async () => {
           locallyStopped = true;
           state.writerLocalStops += 1;
+          await state.writerLocalStopHold;
         },
         stopWriterRenewal: () => {
           state.writerRenewalStops += 1;
@@ -683,6 +685,7 @@ beforeEach(({ task }) => {
   state.writerRenewalPauses = 0;
   state.writerRenewalResumes = 0;
   state.writerLocalStops = 0;
+  state.writerLocalStopHold = undefined;
   state.writerRenewalFenced = false;
   state.writerRenewalError = undefined;
   state.writerRenewalResume = undefined;

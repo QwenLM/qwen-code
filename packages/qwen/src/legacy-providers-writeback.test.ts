@@ -773,6 +773,110 @@ describe('write-back of providers', () => {
     });
   });
 
+  it('keeps the wireApi of an entry whose bucket has the other default', () => {
+    const entry = (id: string, wireApi?: string) => ({
+      id,
+      baseUrl: URL_A,
+      envKey: 'K',
+      ...(wireApi ? { wireApi } : {}),
+    });
+    const session = open({
+      modelProviders: { gw: [entry('chat', 'chat-completions'), entry('r')] },
+      providerProtocol: { gw: 'openai-responses' },
+    });
+    expect(session.providers()).toMatchObject({
+      'gw-openai': { protocol: 'openai' },
+      gw: { protocol: 'openai-responses' },
+    });
+    for (const id of ['gw-openai', 'gw']) {
+      const provider = session.providers()[id];
+      session.set(id, {
+        ...provider,
+        models: [...provider.models, { model: `${id}-new` }],
+      });
+    }
+    expect(session.disk()).toEqual({
+      modelProviders: {
+        gw: [
+          entry('chat', 'chat-completions'),
+          entry('r'),
+          entry('gw-openai-new', 'chat-completions'),
+          entry('gw-new'),
+        ],
+      },
+      providerProtocol: { gw: 'openai-responses' },
+    });
+  });
+
+  it('edits a provider that security.auth fills in', () => {
+    const file = {
+      modelProviders: { gw: [{ id: 'm' }] },
+      providerProtocol: { gw: 'openai' },
+      security: {
+        auth: { selectedType: 'openai', baseUrl: URL_A, apiKey: 'sk-auth' },
+      },
+    };
+    const session = open(file);
+    const { gw } = session.providers();
+    expect(gw).toMatchObject({ baseUrl: URL_A, apiKey: 'sk-auth' });
+    session.set('gw', { ...gw, models: [...gw.models, { model: 'n' }] });
+    expect(session.disk()).toEqual({
+      ...file,
+      modelProviders: { gw: [{ id: 'm' }, { id: 'n', baseUrl: URL_A }] },
+    });
+    expect(session.start().providers()['gw'].models).toHaveLength(2);
+    // Another key must not replace the one that other entries may share.
+    session.set('gw', { ...session.providers()['gw'], apiKey: 'sk-new' });
+    expect(session.disk()['security']).toEqual(file.security);
+    expect(session.start().providers()['gw'].apiKey).toBe('sk-new');
+  });
+
+  it.each([
+    ['qoder-oauth', 'auto', 'auto'],
+    ['qwen-subscription', 'q', 'qwen-subscription/q'],
+  ])('leaves a %s sign-in alone', (selectedType, name, kernelName) => {
+    const session = open({
+      modelProviders: { openai: [{ id: 'm', baseUrl: URL_A, envKey: 'K' }] },
+      security: { auth: { selectedType } },
+      model: { name },
+    });
+    const { openai } = session.providers();
+    session.set('openai', { ...openai, baseUrl: URL_B });
+    session.set('mine', {
+      baseUrl: URL_A,
+      apiKey: 'sk-new',
+      models: [{ model: 'n' }],
+    });
+    expect(session.disk()).toMatchObject({
+      security: { auth: { selectedType } },
+      model: { name },
+    });
+    for (const { settings } of [session, session.start()]) {
+      expect(settings.merged.model?.name).toBe(kernelName);
+    }
+  });
+
+  it('does not store the provider of the environment', () => {
+    const env = {
+      OPENAI_API_KEY: 'sk-env',
+      OPENAI_BASE_URL: URL_B,
+      OPENAI_MODEL: 'env-model',
+    };
+    const session = open(
+      { model: { name: 'env-model' } },
+      { envAuth: true, env },
+    );
+    expect(session.settings.merged.model?.name).toBe('openai/env-model');
+    session.set('mine', {
+      baseUrl: URL_A,
+      apiKey: 'sk-new',
+      models: [{ model: 'n' }],
+    });
+    expect(session.disk()['model']).toEqual({ name: 'env-model' });
+    expect(Object.keys(session.disk()['modelProviders'])).toEqual(['mine']);
+    expect(session.text()).not.toContain('sk-env');
+  });
+
   it('keeps the provider of security.auth when another one is added', () => {
     const session = open({
       security: {

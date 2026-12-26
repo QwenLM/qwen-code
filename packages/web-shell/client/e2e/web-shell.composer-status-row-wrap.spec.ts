@@ -271,7 +271,7 @@ async function openBackgroundTurnSession(
   return { daemon, scenario, emitAndSettle };
 }
 
-test('keeps long peer background turn and shell chips on one line across desktop widths and collapses cleanly in narrow containers @smoke', async ({
+test('keeps long peer background turn and shell chips on one line across desktop widths and collapses cleanly in narrow containers', async ({
   page,
 }, testInfo) => {
   const { emitAndSettle } = await openBackgroundTurnSession(page, testInfo, {
@@ -341,7 +341,7 @@ test('keeps long peer background turn and shell chips on one line across desktop
   expectWithinComposer(narrowContainer.controlOverhang);
 });
 
-test('keeps short background label snug beside metadata and anchors RTL chips inline-end @smoke', async ({
+test('keeps short background label snug beside metadata and anchors RTL chips inline-end', async ({
   page,
 }, testInfo) => {
   const { emitAndSettle } = await openBackgroundTurnSession(page, testInfo, {
@@ -383,7 +383,7 @@ test('keeps short background label snug beside metadata and anchors RTL chips in
   expectWithinComposer(rtl.controlOverhang);
 });
 
-test('keeps streaming status and 3 shells on one row at 390px mobile and wraps cleanly with extra chips or at 220px @smoke', async ({
+test('keeps streaming status and 3 shells on one row at 390px mobile and wraps cleanly with extra chips or at 220px', async ({
   page,
 }, testInfo) => {
   const { scenario, emitAndSettle } = await openBackgroundTurnSession(

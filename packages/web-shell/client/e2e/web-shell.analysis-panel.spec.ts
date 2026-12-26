@@ -169,7 +169,7 @@ for (const mobile of [false, true]) {
       isMobile: mobile,
     });
     for (const file of [false, true]) {
-      test(`@smoke move ${file ? 'preview' : 'Markdown'} chart without submitting or fetching`, async ({
+      test(`move ${file ? 'preview' : 'Markdown'} chart without submitting or fetching`, async ({
         page,
         baseURL,
       }) => {

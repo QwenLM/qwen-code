@@ -99,6 +99,15 @@ export function declaresChatModels(modelProviders: unknown): boolean {
   );
 }
 
+// The kernel offers the models of a Qoder account only while it is selected.
+function isQoderAccount(selectedType: unknown): boolean {
+  return isNonEmptyString(selectedType) && selectedType.startsWith('qoder-');
+}
+
+const SUBSCRIPTION_PREFIX = `${AuthType.QWEN_SUBSCRIPTION}/`;
+/** The fixed endpoint of the Qwen subscription, the same on both sides. */
+const SUBSCRIPTION_BASE_URL = 'https://api.qwen.ai/compatible-mode/v1';
+
 function record(value: unknown): SettingsRoot {
   return isRecord(value) ? value : {};
 }
@@ -107,29 +116,46 @@ function get(root: SettingsRoot, path: readonly string[]): unknown {
   return getCommentJsonProperty(root, path);
 }
 
-/** The wire protocol and endpoint 0.28 gives an entry of `modelProviders`. */
+/**
+ * The wire protocol and endpoint 0.28 gives an entry of `modelProviders`.
+ * `usesAuth` tells whether `security.auth` fills in what the entry leaves out.
+ */
 export function resolveLegacyEntryRoute(
   settings: SettingsRoot,
   bucketId: string,
   entry: { readonly baseUrl?: unknown; readonly wireApi?: unknown },
-): { protocol: Protocol; baseUrl: string } | undefined {
+): { protocol: Protocol; baseUrl: string; usesAuth: boolean } | undefined {
   const bucketProtocol =
     normalizeProtocol(record(settings['providerProtocol'])[bucketId]) ??
     normalizeProtocol(bucketId);
   if (!bucketProtocol) return undefined;
-  const protocol =
-    bucketProtocol === 'openai' &&
-    isNonEmptyString(entry.wireApi) &&
-    entry.wireApi.trim().toLowerCase() === 'responses'
-      ? 'openai-responses'
-      : bucketProtocol;
-  const authBaseUrl = get(settings, ['security', 'auth', 'baseUrl']);
+  const wireApi = isNonEmptyString(entry.wireApi)
+    ? entry.wireApi.trim().toLowerCase()
+    : undefined;
+  let protocol = bucketProtocol;
+  if (isOpenAIFamily(bucketProtocol)) {
+    if (wireApi === 'responses') protocol = 'openai-responses';
+    else if (wireApi === 'chat-completions') protocol = 'openai';
+  }
+  const auth = record(record(settings['security'])['auth']);
+  const authType = isNonEmptyString(auth['selectedType'])
+    ? normalizeProtocol(auth['selectedType'])
+    : 'openai';
+  const usesAuth =
+    authType === protocol ||
+    (authType !== undefined &&
+      isOpenAIFamily(authType) &&
+      isOpenAIFamily(protocol));
   const baseUrl = isNonEmptyString(entry.baseUrl)
     ? entry.baseUrl.trim()
-    : bucketId === 'openai' && isNonEmptyString(authBaseUrl)
-      ? authBaseUrl.trim()
+    : usesAuth && isNonEmptyString(auth['baseUrl'])
+      ? auth['baseUrl'].trim()
       : DEFAULT_BASE_URL_BY_PROTOCOL[protocol];
-  return { protocol, baseUrl };
+  return { protocol, baseUrl, usesAuth };
+}
+
+function isOpenAIFamily(protocol: Protocol): boolean {
+  return protocol === 'openai' || protocol === 'openai-responses';
 }
 
 /** A kernel model that 0.28 can name too. */
@@ -150,29 +176,21 @@ export interface ModelLookup {
   readonly selectedType: unknown;
 }
 
-function modelRoute(
-  providerId: string,
-  id: string,
-  authType: Protocol,
-  baseUrl: string,
-  endpoint = baseUrl,
-): ModelRoute {
-  // Same as getModelPreferenceKey() in packages/core; only `openai` fills in a
-  // default endpoint there.
-  const route =
-    endpoint ||
-    (authType === 'openai' ? DEFAULT_BASE_URL_BY_PROTOCOL.openai : '');
-  const suffix = route
-    ? `#${createHash('sha256').update(route).digest('hex')}`
-    : '';
-  return {
-    key: `${providerId}/${id}`,
-    id,
-    authType,
-    baseUrl,
-    preferenceKey: `${authType}/${encodeURIComponent(id)}${suffix}`,
-  };
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
 }
+
+// Same as getModelPreferenceKey() in packages/core.
+function legacyPreferenceKey(
+  authType: string,
+  id: string,
+  endpoint: string,
+): string {
+  const suffix = endpoint ? `#${sha256(endpoint)}` : '';
+  return `${authType}/${encodeURIComponent(id)}${suffix}`;
+}
+
+const SUBSCRIPTION_KEY_SUFFIX = `#${sha256(SUBSCRIPTION_BASE_URL)}`;
 
 /**
  * How the two sides name the declared models. `settings` must already carry
@@ -190,20 +208,28 @@ export function createModelLookup(
     ...record(record(user['security'])['auth']),
     ...record(record(settings['security'])['auth']),
   };
-  const modelProviders = settings['modelProviders'] ?? user['modelProviders'];
+  // 0.28 merges both files bucket by bucket.
+  const modelProviders = {
+    ...record(user['modelProviders']),
+    ...record(settings['modelProviders']),
+  };
   const legacy: SettingsRoot = {
     security: { auth },
-    providerProtocol: settings['providerProtocol'] ?? user['providerProtocol'],
+    providerProtocol: {
+      ...record(user['providerProtocol']),
+      ...record(settings['providerProtocol']),
+    },
   };
   const matching = (protocol: Protocol, baseUrl: string) =>
     Object.entries(providers).filter(
       (entry): entry is [string, SettingsRoot] =>
+        entry[0] !== AuthType.QWEN_SUBSCRIPTION &&
         isRecord(entry[1]) &&
         providerProtocol(entry[1]) === protocol &&
         entry[1]['baseUrl'] === baseUrl,
     );
   const routes: ModelRoute[] = [];
-  if (isRecord(modelProviders) && declaresChatModels(modelProviders)) {
+  if (declaresChatModels(modelProviders)) {
     for (const [bucketId, entries] of Object.entries(modelProviders)) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {
@@ -222,7 +248,20 @@ export function createModelLookup(
           route.baseUrl,
         )) {
           if (providerHasModel(provider, id)) {
-            routes.push(modelRoute(providerId, id, route.protocol, baseUrl));
+            // Only the registry's `openai` entries have a default endpoint.
+            const endpoint =
+              baseUrl ||
+              (route.protocol === 'openai' ||
+              route.baseUrl !== DEFAULT_BASE_URL_BY_PROTOCOL[route.protocol]
+                ? route.baseUrl
+                : '');
+            routes.push({
+              key: `${providerId}/${id}`,
+              id,
+              authType: route.protocol,
+              baseUrl,
+              preferenceKey: legacyPreferenceKey(route.protocol, id, endpoint),
+            });
           }
         }
       }
@@ -245,7 +284,13 @@ export function createModelLookup(
         : [];
       for (const id of new Set([provider['model'], ...models])) {
         if (isNonEmptyString(id)) {
-          routes.push(modelRoute(providerId, id, protocol, '', authBaseUrl));
+          routes.push({
+            key: `${providerId}/${id}`,
+            id,
+            authType: protocol,
+            baseUrl: '',
+            preferenceKey: legacyPreferenceKey(protocol, id, authBaseUrl),
+          });
         }
       }
     }
@@ -268,12 +313,9 @@ export function restoreModelName(
   if (!isRecord(model) || !isNonEmptyString(model['name'])) return undefined;
   const name = model['name'].trim();
   const { selectedType } = lookup;
-  // An account model, such as one of the Qwen subscription.
-  if (isAccountType(selectedType)) {
-    return name;
-  }
   const providers = Object.entries(lookup.providers).filter(
-    (entry): entry is [string, SettingsRoot] => isRecord(entry[1]),
+    (entry): entry is [string, SettingsRoot] =>
+      entry[0] !== AuthType.QWEN_SUBSCRIPTION && isRecord(entry[1]),
   );
   // 0.28 always writes baseUrl next to the name, if only as an empty string.
   if (
@@ -286,6 +328,13 @@ export function restoreModelName(
   ) {
     return name;
   }
+  if (selectedType === AuthType.QWEN_SUBSCRIPTION) {
+    return name.startsWith(SUBSCRIPTION_PREFIX)
+      ? name
+      : `${SUBSCRIPTION_PREFIX}${name}`;
+  }
+  // A bare model of another account.
+  if (isAccountType(selectedType)) return name;
   const declaring = providers.filter(([, provider]) =>
     providerHasModel(provider, name),
   );
@@ -316,9 +365,14 @@ export function storeModelName(
   name: string,
   lookup: ModelLookup,
 ): void {
+  const { selectedType } = lookup;
+  // 0.28 does not start with this type, and dropping it would hide the
+  // account's models in the kernel.
+  const keepsAccount = isQoderAccount(selectedType);
   const route = lookup.routes.find(({ key }) => key === name);
   if (
     route &&
+    !keepsAccount &&
     restoreModelName(
       { name: route.id, baseUrl: route.baseUrl },
       { ...lookup, selectedType: route.authType },
@@ -326,7 +380,7 @@ export function storeModelName(
   ) {
     setCommentJsonProperty(root, ['model', 'name'], route.id);
     setCommentJsonProperty(root, ['model', 'baseUrl'], route.baseUrl);
-    if (lookup.selectedType !== route.authType) {
+    if (selectedType !== route.authType) {
       setCommentJsonProperty(
         root,
         ['security', 'auth', 'selectedType'],
@@ -335,16 +389,19 @@ export function storeModelName(
     }
     return;
   }
-  setCommentJsonProperty(root, ['model', 'name'], name);
-  deleteCommentJsonProperty(root, ['model', 'baseUrl']);
-  // A model with a route may have replaced the account's type before.
-  if (name.startsWith(`${AuthType.QWEN_SUBSCRIPTION}/`)) {
+  if (name.startsWith(SUBSCRIPTION_PREFIX) && !keepsAccount) {
+    const id = name.slice(SUBSCRIPTION_PREFIX.length);
+    setCommentJsonProperty(root, ['model', 'name'], id);
+    setCommentJsonProperty(root, ['model', 'baseUrl'], SUBSCRIPTION_BASE_URL);
     setCommentJsonProperty(
       root,
       ['security', 'auth', 'selectedType'],
       AuthType.QWEN_SUBSCRIPTION,
     );
+    return;
   }
+  setCommentJsonProperty(root, ['model', 'name'], name);
+  deleteCommentJsonProperty(root, ['model', 'baseUrl']);
 }
 
 function without(value: SettingsRoot, ...keys: string[]): SettingsRoot {
@@ -391,6 +448,41 @@ function toLegacyPreference(entry: SettingsRoot, old: unknown): SettingsRoot {
   });
 }
 
+/** The kernel's key for a key of 0.28's `model.preferences`. */
+function kernelPreferenceKey(
+  key: string,
+  { routes }: ModelLookup,
+): string | undefined {
+  if (
+    key.startsWith(SUBSCRIPTION_PREFIX) &&
+    key.endsWith(SUBSCRIPTION_KEY_SUFFIX)
+  ) {
+    try {
+      return decodeURIComponent(key.slice(0, -SUBSCRIPTION_KEY_SUFFIX.length));
+    } catch {
+      return undefined;
+    }
+  }
+  // Providers that differ only in their credentials share one 0.28 key, which
+  // goes to the first.
+  return routes.find(({ preferenceKey }) => preferenceKey === key)?.key;
+}
+
+/** The 0.28 key for a kernel key, if 0.28 can name the model. */
+function legacyKeyOf(key: string, lookup: ModelLookup): string | undefined {
+  const legacyKey = key.startsWith(SUBSCRIPTION_PREFIX)
+    ? legacyPreferenceKey(
+        AuthType.QWEN_SUBSCRIPTION,
+        key.slice(SUBSCRIPTION_PREFIX.length),
+        SUBSCRIPTION_BASE_URL,
+      )
+    : lookup.routes.find((route) => route.key === key)?.preferenceKey;
+  return legacyKey !== undefined &&
+    kernelPreferenceKey(legacyKey, lookup) === key
+    ? legacyKey
+    : undefined;
+}
+
 /** `model.preferences` under the kernel's keys; its own entries win. */
 export function restorePreferences(
   preferences: unknown,
@@ -405,9 +497,10 @@ export function restorePreferences(
   };
   const kernel: Array<[string, unknown]> = [];
   for (const [key, entry] of Object.entries(preferences)) {
-    const route = lookup.routes.find((r) => r.preferenceKey === key);
-    if (route && isRecord(entry)) add(route.key, fromLegacyPreference(entry));
-    else kernel.push([key, entry]);
+    const kernelKey = kernelPreferenceKey(key, lookup);
+    if (kernelKey !== undefined && isRecord(entry)) {
+      add(kernelKey, fromLegacyPreference(entry));
+    } else kernel.push([key, entry]);
   }
   for (const [key, entry] of kernel) add(key, entry);
   return view;
@@ -423,15 +516,7 @@ export function storePreferences(
   const result = { ...disk };
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const entry = after[key];
-    const { preferenceKey } =
-      lookup.routes.find((route) => route.key === key) ?? {};
-    // Providers that differ only in their credentials share one 0.28 key.
-    const legacyKey =
-      preferenceKey !== undefined &&
-      lookup.routes.find((route) => route.preferenceKey === preferenceKey)
-        ?.key === key
-        ? preferenceKey
-        : undefined;
+    const legacyKey = legacyKeyOf(key, lookup);
     if (legacyKey === undefined || (entry !== undefined && !isRecord(entry))) {
       // Unchanged, and perhaps still under the 0.28 key of a deleted model.
       if (isDeepStrictEqual(before[key], entry)) continue;
@@ -548,25 +633,36 @@ function normalizeUiLanguage(
   }
 }
 
-/** `authType:model` and bare ids of 0.28 as the kernel names the model. */
+const LEGACY_AUTH_TYPES: readonly string[] = [
+  'openai',
+  'openai-responses',
+  'anthropic',
+  'gemini',
+  'vertex-ai',
+  'qwen-oauth',
+  AuthType.QWEN_SUBSCRIPTION,
+];
+
+/** A 0.28 selector (`authType:model` or a bare id) as the kernel's name. */
 function normalizeLegacyModelSelector(
   raw: string,
   { providers, routes }: ModelLookup,
-): string {
-  const trimmed = raw.trim();
-  const colonIndex = trimmed.indexOf(':');
-  if (colonIndex <= 0 || colonIndex === trimmed.length - 1) {
-    return trimmed;
-  }
-  const prefix = trimmed.slice(0, colonIndex).trim();
-  const modelId = trimmed.slice(colonIndex + 1).trim();
-  if (!prefix || !modelId) {
-    return trimmed;
-  }
+): string | undefined {
+  // The 0.28 picker may append the endpoint after a NUL.
+  const selector = raw.split('\0', 1)[0]!.trim();
+  // The kernel has no `fast` alias.
+  if (!selector || selector === 'fast') return undefined;
+  const colonIndex = selector.indexOf(':');
+  const prefix = selector.slice(0, Math.max(colonIndex, 0)).trim();
+  const modelId = selector.slice(colonIndex + 1).trim();
+  if (!prefix || !modelId) return selector;
   const provider = hasOwn(providers, prefix) ? providers[prefix] : undefined;
   if (isRecord(provider) && providerHasModel(provider, modelId)) {
     return `${prefix}/${modelId}`;
   }
+  // Ids such as `gpt-4o:online` contain a colon themselves.
+  if (!LEGACY_AUTH_TYPES.includes(prefix)) return selector;
+  if (prefix === AuthType.QWEN_SUBSCRIPTION) return `${prefix}/${modelId}`;
   const route = routes.find((r) => r.authType === prefix && r.id === modelId);
   return route?.key ?? modelId;
 }
@@ -655,15 +751,20 @@ export const MOVED_SETTINGS: readonly MovedSetting[] = [
   }),
   crossSessionInbound,
   moved('agents.builtin.exploreModel', 'agents.overrides.Explore.modelConfig', {
-    decode: (value, lookup) =>
-      isNonEmptyString(value)
-        ? { model: normalizeLegacyModelSelector(value, lookup) }
-        : undefined,
+    decode: (value, lookup) => {
+      const model = isNonEmptyString(value)
+        ? normalizeLegacyModelSelector(value, lookup)
+        : undefined;
+      return model === undefined ? undefined : { model };
+    },
     encode: (value, _current, { routes }) => {
       const model = record(value)['model'];
       if (!isNonEmptyString(model)) return undefined;
       const route = routes.find(({ key }) => key === model);
       if (route) return `${route.authType}:${route.id}`;
+      if (model.startsWith(SUBSCRIPTION_PREFIX)) {
+        return model.replace('/', ':');
+      }
       return model.includes('/') ? undefined : model;
     },
   }),
@@ -732,6 +833,18 @@ export function dropRepeatedNewKeys(
       isDeepStrictEqual(value, toPlainJsonValue(setting.read(root, lookup)))
     ) {
       changed = deleteCommentJsonProperty(root, setting.next) || changed;
+    }
+  }
+  const path = ['model', 'preferences'];
+  const preferences = get(root, path);
+  for (const key of Object.keys(record(preferences))) {
+    const legacyKey = legacyKeyOf(key, lookup);
+    if (legacyKey === undefined || legacyKey === key) continue;
+    const [entry, old] = [key, legacyKey].map((k) =>
+      toPlainJsonValue(record(preferences)[k]),
+    );
+    if (isRecord(old) && isDeepStrictEqual(entry, fromLegacyPreference(old))) {
+      changed = deleteCommentJsonProperty(root, [...path, key]) || changed;
     }
   }
   return changed;

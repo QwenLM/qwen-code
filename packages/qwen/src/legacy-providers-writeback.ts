@@ -512,9 +512,11 @@ class ProviderStore implements ProviderWrite {
       bucketId,
       {},
     )?.protocol;
+    // `wireApi` chooses between the two OpenAI protocols.
     const fits =
       oldProtocol === protocol ||
-      (oldProtocol === 'openai' && base === 'openai');
+      (base === 'openai' &&
+        (oldProtocol === 'openai' || oldProtocol === 'openai-responses'));
     // Entries that stay would change their protocol along.
     if (!fits && entries.length > indices.length) return undefined;
 
@@ -528,9 +530,14 @@ class ProviderStore implements ProviderWrite {
       setCommentJsonProperty(this.root, ['providerProtocol', bucketId], base);
     }
     const wire =
-      protocol === 'openai-responses' && oldProtocol !== protocol
-        ? { wireApi: 'responses' }
-        : {};
+      protocol === (fits ? oldProtocol : base)
+        ? {}
+        : {
+            wireApi:
+              protocol === 'openai-responses'
+                ? 'responses'
+                : 'chat-completions',
+          };
 
     const edits = this.editsFor(bucketId);
     const seen = new Set<unknown>();

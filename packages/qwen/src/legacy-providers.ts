@@ -182,10 +182,10 @@ function groupBucket(
     if (!entry || entry.notChat) continue;
     const route = resolveLegacyEntryRoute(root, bucketId, entry);
     if (!route) continue;
-    const { protocol, baseUrl } = route;
+    const { protocol, baseUrl, usesAuth } = route;
     const apiKey = entry.envKey
       ? `\${${entry.envKey}}`
-      : bucketId === 'openai' && authApiKey
+      : usesAuth && authApiKey
         ? authApiKey
         : DEFAULT_API_KEY_ENV_BY_PROTOCOL[protocol];
     const key = providerRoute(bucketId, protocol, baseUrl, apiKey);

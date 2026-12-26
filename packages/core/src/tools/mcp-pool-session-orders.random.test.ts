@@ -24,7 +24,7 @@ import {
   remove,
   resourcesOf,
   runningProcesses,
-  settle,
+  settlePool,
   stdio,
   tick,
   toolsOf,
@@ -161,7 +161,7 @@ describe('any order of requests', () => {
       else for (let gap = random(13); gap > 0; gap--) await Promise.resolve();
     }
     await Promise.all(running);
-    await settle();
+    await settlePool(pool);
 
     const problems: string[] = [];
     const check = (ok: boolean, problem: string) => {
@@ -241,7 +241,7 @@ describe('any order of requests', () => {
     for (const session of live) {
       await session.manager.discoverAllMcpToolsIncremental(session.config);
     }
-    await settle();
+    await settlePool(pool);
     for (const session of live) {
       const want = wantOf(session);
       check(
@@ -251,7 +251,7 @@ describe('any order of requests', () => {
     }
 
     for (const session of live) await close(session);
-    await settle();
+    await settlePool(pool);
     check(
       fake.live.size === 0,
       'a connection is open after every session ended',

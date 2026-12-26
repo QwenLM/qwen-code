@@ -409,42 +409,38 @@ export class QwenSettingsService extends SettingsService {
     }
   }
 
-  private envFor(
-    scope: LegacyMigrationScope,
-    path: string,
-  ): Readonly<Record<string, string | undefined>> | undefined {
+  /** What reads and writes of a file depend on, besides the file itself. */
+  private contextFor(scope: LegacyMigrationScope): WriteBackContext {
     const { envAuth, env } = this.options;
-    return scope === 'user' && envAuth
-      ? { ...readUserEnvFile(path), ...(env ?? process.env) }
-      : undefined;
+    const userPath = super.peekUserSettingsSource()?.path;
+    return {
+      scope,
+      user: this.userSettingsFor(scope),
+      providerIds: this.providerIds,
+      envAuth,
+      ...(envAuth
+        ? {
+            env: {
+              ...(userPath ? readUserEnvFile(userPath) : {}),
+              ...(env ?? process.env),
+            },
+          }
+        : {}),
+    };
   }
 
   /** What the kernel reads for the text of a settings file. */
   private adaptText(
     text: string | undefined,
     scope: LegacyMigrationScope,
-    path: string,
   ): string | undefined {
-    const { cliModel, envAuth } = this.options;
+    const { cliModel } = this.options;
     const adapted = adaptLegacySettingsText(text, {
-      ...this.contextFor(scope, path),
-      envAuth: scope === 'user' && envAuth,
+      ...this.contextFor(scope),
     });
     return scope === 'user' && cliModel
       ? addCliModelToSettingsText(adapted, cliModel)
       : adapted;
-  }
-
-  private contextFor(
-    scope: LegacyMigrationScope,
-    path: string,
-  ): WriteBackContext {
-    return {
-      scope,
-      user: this.userSettingsFor(scope),
-      providerIds: this.providerIds,
-      env: this.envFor(scope, path),
-    };
   }
 
   /** Sends edits of the projection to the 0.28 keys and reads them back. */
@@ -461,7 +457,6 @@ export class QwenSettingsService extends SettingsService {
           this.adaptText(
             JSON.stringify(original),
             isProject ? 'project' : 'user',
-            settings.user.path,
           )!,
         ),
         isProject,
@@ -474,10 +469,7 @@ export class QwenSettingsService extends SettingsService {
         layer === 'project' ? internals._projectFile : settings.forScope(scope);
       // Without a file the edit only changes the values in memory.
       if (file.readOnly || !file.path) return mutateScope(scope, mutation);
-      const writeBack = writeBackEdit(
-        mutation,
-        this.contextFor(layer, file.path),
-      );
+      const writeBack = writeBackEdit(mutation, this.contextFor(layer));
       const saved = mutateScope(scope, writeBack.edit);
       if (!saved || !writeBack.needsFile()) return saved;
       let writeId: string | undefined;
@@ -516,17 +508,14 @@ export class QwenSettingsService extends SettingsService {
     const proxy = new Proxy(source, {
       get(target, prop) {
         if (prop === 'read') {
-          return () => adaptText(target.read(), scope, target.path);
+          return () => adaptText(target.read(), scope);
         }
         if (prop === 'mutate') {
           return (
             mutation: SettingsFileMutation,
             options?: SettingsMutationOptions,
           ) => {
-            const writeBack = writeBackMutation(
-              mutation,
-              contextFor(scope, target.path),
-            );
+            const writeBack = writeBackMutation(mutation, contextFor(scope));
             const result = target.mutate(writeBack.mutation, options);
             writeBack.commit();
             return result;

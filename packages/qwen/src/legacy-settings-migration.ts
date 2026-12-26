@@ -21,6 +21,7 @@ import {
   isNonEmptyString,
   isRecord,
   type LegacyMigrationScope,
+  type ModelLookup,
   type SettingsRoot,
 } from './legacy-settings-keys.js';
 
@@ -86,12 +87,65 @@ function addEnvOpenAIProvider(
  * Earlier versions copied them there, and they would hide later 0.28 edits.
  */
 export function dropRepeatedSettings(root: SettingsRoot): boolean {
-  const lookup = createModelLookup({
-    ...root,
-    providers: viewProviders(root),
-  });
-  const settings = dropRepeatedNewKeys(root, lookup);
+  const settings = dropRepeatedNewKeys(root, createViewLookup(root, {}));
   return dropRepeatedProviders(root) || settings;
+}
+
+type EnvAuthOptions = Pick<LegacyMigrationOptions, 'env' | 'envAuth'>;
+
+/** 0.28 treats OPENAI_BASE_URL like security.auth.baseUrl. */
+function withEnvEndpoint(settings: SettingsRoot): SettingsRoot {
+  const openai = (settings['providers'] as SettingsRoot)['openai'];
+  const security = isRecord(settings['security']) ? settings['security'] : {};
+  const auth = isRecord(security['auth']) ? security['auth'] : {};
+  return {
+    ...settings,
+    modelProviders: undefined,
+    security: {
+      ...security,
+      auth: { ...auth, baseUrl: (openai as SettingsRoot)['baseUrl'] },
+    },
+  };
+}
+
+function withEnvProvider(
+  view: SettingsRoot,
+  { envAuth, env }: EnvAuthOptions,
+): SettingsRoot {
+  if (!envAuth) return view;
+  const copy = structuredClone(view);
+  return addEnvOpenAIProvider(copy, env ?? process.env)
+    ? withEnvEndpoint(copy)
+    : view;
+}
+
+const viewUser = (user: SettingsRoot, options: LegacyMigrationOptions) =>
+  withEnvProvider(
+    { ...user, providers: viewProviders(user, options.providerIds) },
+    options,
+  );
+
+/**
+ * {@link createModelLookup} for a file whose `providers` are given, or else
+ * derived from its content. Providers from the environment only serve to match
+ * names and never leave the lookup.
+ */
+export function createViewLookup(
+  settings: SettingsRoot,
+  {
+    user,
+    providerIds,
+    ...envAuth
+  }: Pick<LegacyMigrationOptions, 'user' | 'providerIds'> & EnvAuthOptions,
+  providers: SettingsRoot = viewProviders(
+    settings,
+    user ? undefined : providerIds,
+  ),
+): ModelLookup {
+  return createModelLookup(
+    withEnvProvider({ ...settings, providers }, user ? {} : envAuth),
+    user && viewUser(user, { providerIds, ...envAuth }),
+  );
 }
 
 /**
@@ -115,19 +169,17 @@ export function applyLegacySettingsMigration(
   // 1. Providers and model routing, then OPENAI_* environment auth (opt-in),
   // whose provider gets routing too.
   let changed = addProviders(target, ids);
-  if (isUser && options.envAuth && addEnvOpenAIProvider(target, env)) {
+  const usesEnvAuth =
+    isUser && options.envAuth === true && addEnvOpenAIProvider(target, env);
+  if (usesEnvAuth) {
     addProviders(target, ids);
     changed = true;
   }
 
   // 2. Settings that 0.28 keeps under other keys or in another form
-  const { user } = options;
   const lookup = createModelLookup(
-    target,
-    user && {
-      ...user,
-      providers: viewProviders(user, options.providerIds),
-    },
+    usesEnvAuth ? withEnvEndpoint(target) : target,
+    options.user && viewUser(options.user, options),
   );
   if (addNewKeys(target, scope, lookup)) changed = true;
 

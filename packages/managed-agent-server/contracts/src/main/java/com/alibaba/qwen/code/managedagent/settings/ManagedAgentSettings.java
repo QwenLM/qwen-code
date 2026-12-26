@@ -291,6 +291,9 @@ public interface ManagedAgentSettings {
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();
+        public default boolean isLocalGithubAuthEnabled() {
+            return false;
+        }
         public interface WorkspaceMount {
             public String tenantId();
             public String storageId();
