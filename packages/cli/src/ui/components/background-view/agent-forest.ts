@@ -156,6 +156,36 @@ export function ancestorChain<T extends AgentForestNode>(
   }
 }
 
+interface UsageNode extends AgentForestNode {
+  agentId: string;
+  stats?: { outputTokens: number; toolUses: number };
+}
+
+/** Sum the current connected snapshot, including children beyond the roster cap. */
+export function registeredSubtreeUsage(
+  rootId: string,
+  agents: readonly UsageNode[],
+) {
+  const byId = new Map(agents.map((agent) => [agent.agentId, agent]));
+  let size = 0;
+  let reporting = 0;
+  let outputTokens = 0;
+  let toolUses = 0;
+  for (const node of byId.values()) {
+    if (node.agentId !== rootId) {
+      const { chain } = ancestorChain(node, (id) => byId.get(id));
+      if (!chain.some((ancestor) => ancestor.agentId === rootId)) continue;
+    }
+    size++;
+    if (node.stats) {
+      reporting++;
+      outputTokens += node.stats.outputTokens;
+      toolUses += node.stats.toolUses;
+    }
+  }
+  return { size, reporting, outputTokens, toolUses };
+}
+
 /**
  * Computes {@link AgentTreeInfo} for every agent entry in the visible set.
  * Depth is the length of the parent chain that is actually present.
