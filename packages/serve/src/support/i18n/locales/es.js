@@ -427,6 +427,7 @@ export default {
   'toolDisplayName.ConvertImage': 'Convertir imagen',
   'toolDisplayName.TranscribeAudio': 'Transcribir audio',
   'toolDisplayName.RecallMediaMemory': 'Recuperar memoria multimedia',
+  'toolDisplayName.GetContextRemaining': 'Consultar contexto restante',
   '[fixed-only: runs via media policies, not the model]':
     '[solo fijo: se ejecuta mediante políticas de medios, no el modelo]',
   '↑ to manage attachments': '↑ para gestionar adjuntos',

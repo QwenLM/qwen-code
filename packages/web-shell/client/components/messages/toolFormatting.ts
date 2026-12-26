@@ -53,6 +53,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   wait_sub_sessions: 'WaitSubSessions',
   task_stop: 'TaskStop',
   list_agents: 'ListAgents',
+  get_context_remaining: 'GetContextRemaining',
   send_message: 'SendMessage',
   structured_output: 'StructuredOutput',
   monitor: 'Monitor',
