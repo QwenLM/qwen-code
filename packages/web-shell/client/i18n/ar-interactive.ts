@@ -2943,6 +2943,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `سيتم حذف ${arPlural(v?.['count'], '0 جلسات', 'الجلسة المحددة', 'الجلستين المحددتين', `${v?.['count']} جلسات محددة`, `${v?.['count']} جلسة محددة`, `${v?.['count']} جلسة محددة`)} وسجل المحادثة نهائياً. لا يمكن التراجع عن هذا الإجراء.`,
   'sidebar.bulkDeleteIncludesCurrent':
     'يشمل المحادثة الحالية، وسيتم إغلاقها بعد الحذف.',
+  'sidebar.deleteUnavailable': 'لا يمكن الحذف',
+  'sidebar.deleteSkipped': 'سيتم التخطي',
+  'sidebar.deleteNotDirect': 'غير محددة للحذف المباشر',
+  'sidebar.deleteCascadeNote':
+    'قد تُحذف الجلسات الفرعية في هذه المجموعة مع الجلسة الأصلية إذا كانت خاملة عند التأكيد.',
   'sidebar.bulkDeleteSkippedNote': (v) =>
     `سيتم تخطي ${arPlural(v?.['count'], '0 جلسات', 'جلسة واحدة قيد التشغيل أو لا يمكن حذفها', 'جلستين قيد التشغيل أو لا يمكن حذفهما', `${v?.['count']} جلسات قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`, `${v?.['count']} جلسة قيد التشغيل أو لا يمكن حذفها`)}.`,
   'sidebar.unpin': 'إلغاء التثبيت',

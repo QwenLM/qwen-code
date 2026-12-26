@@ -55,6 +55,33 @@ const { WebShellSidebar } = await import('./WebShellSidebar');
 const { snapshotBulkDelete } = await import('./BulkDeleteReview');
 installSidebarDomShims();
 
+async function renderTree(
+  root: ReturnType<typeof createRoot>,
+  rows: ReturnType<typeof session>[],
+) {
+  mocks.active.data = mocks.active.sessions = rows;
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <WebShellSidebar
+          collapsed={false}
+          onCollapsedChange={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onOpenDaemonStatus={vi.fn()}
+          onOpenScheduledTasks={vi.fn()}
+          onOpenGoals={vi.fn()}
+          onOpenSessions={vi.fn()}
+          onOpenSplitView={vi.fn()}
+          onNewSession={() => false}
+          onLoadSession={mocks.loadSession}
+          onError={vi.fn()}
+        />
+      </I18nProvider>,
+    ),
+  );
+  await flushSidebar();
+}
+
 it('falls back only for the workspace missing from the catalog', () => {
   const primary = session('same');
   const other = session('same', { workspaceCwd: '/tmp/other' });
@@ -71,6 +98,68 @@ it('falls back only for the workspace missing from the catalog', () => {
   expect(preview.skipped).toEqual([busy]);
 });
 
+it('does not promise to skip a selected child when cascade is enabled', async () => {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const parent = session('parent', {
+    worktree: { path: '/tmp/tree', branch: 'feat/a' },
+  });
+  const child = session('child', {
+    parentSessionId: 'parent',
+    worktree: { path: '/tmp/old', branch: 'feat/a', worktreeRemoved: true },
+  });
+  const clickLabel = (name: string) =>
+    act(() =>
+      click(container.querySelector<HTMLElement>(`[aria-label="${name}"]`)!),
+    );
+  try {
+    await renderTree(root, [parent, child]);
+    clickLabel('Select sessions');
+    act(() =>
+      click(
+        container.querySelector<HTMLElement>(
+          '[data-web-shell-session-tree-count]',
+        )!,
+      ),
+    );
+    clickLabel('Select Session parent');
+    clickLabel('Select Session child');
+    await renderTree(root, [parent, { ...child, hasActivePrompt: true }]);
+    act(() =>
+      click(
+        [...container.querySelectorAll('button')].find(
+          (b) => b.textContent === 'Delete',
+        )!,
+      ),
+    );
+    await flushSidebar();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(
+      dialog.querySelector('ul[aria-label="Skipped"]')?.textContent,
+    ).toContain('Session child');
+    await renderTree(root, [parent, child]);
+    act(() =>
+      click(
+        dialog.querySelector<HTMLElement>(
+          '[data-testid="delete-include-children-checkbox"]',
+        )!,
+      ),
+    );
+    expect.soft(dialog.querySelector('ul[aria-label="Skipped"]')).toBeNull();
+    expect.soft(dialog.textContent).toContain('may still be deleted');
+    expect
+      .soft(dialog.querySelector('ul[aria-label="Delete"]')?.textContent)
+      .toContain('Worktree');
+    expect(dialog.querySelector('ul:last-of-type')?.textContent).not.toContain(
+      'Worktree',
+    );
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+  }
+});
+
 it.each([true, false])(
   'reviews the latest approval state (collapsed: %s)',
   async (collapsed) => {
@@ -78,33 +167,8 @@ it.each([true, false])(
     const root = createRoot(container);
     remove.mockClear();
     const child = session('child', { parentSessionId: 'parent' });
-    async function render(row: typeof child) {
-      mocks.active.data = mocks.active.sessions = [
-        session('current'),
-        session('parent'),
-        row,
-      ];
-      act(() =>
-        root.render(
-          <I18nProvider language="en">
-            <WebShellSidebar
-              collapsed={false}
-              onCollapsedChange={vi.fn()}
-              onOpenSettings={vi.fn()}
-              onOpenDaemonStatus={vi.fn()}
-              onOpenScheduledTasks={vi.fn()}
-              onOpenGoals={vi.fn()}
-              onOpenSessions={vi.fn()}
-              onOpenSplitView={vi.fn()}
-              onNewSession={() => false}
-              onLoadSession={mocks.loadSession}
-              onError={vi.fn()}
-            />
-          </I18nProvider>,
-        ),
-      );
-      await flushSidebar();
-    }
+    const render = (row: typeof child) =>
+      renderTree(root, [session('current'), session('parent'), row]);
     const select = (name: string) =>
       container.querySelector<HTMLButtonElement>(
         `[aria-label="Select ${name}"]`,

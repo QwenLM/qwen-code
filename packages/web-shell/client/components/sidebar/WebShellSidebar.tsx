@@ -9803,6 +9803,7 @@ export function WebShellSidebar({
               )}
               <BulkDeleteReview
                 candidate={bulkDeleteCandidate}
+                includeChildren={deleteChildren.bulk.includeChildren}
                 identity={getIdentityForSession}
                 label={getSessionLabel}
                 isCurrent={isCurrentSession}

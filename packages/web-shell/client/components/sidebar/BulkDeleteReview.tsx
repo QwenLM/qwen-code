@@ -2,6 +2,7 @@ import type { DaemonSessionSummary as Session } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { SelectionContext } from './SelectableSessionRow';
+import { hasLiveManagedWorktree } from './session-delete-worktree-hint';
 import styles from './WebShellSidebar.module.css';
 
 export type BulkDeleteCandidate = {
@@ -26,12 +27,14 @@ export function snapshotBulkDelete(
 
 export function BulkDeleteReview({
   candidate: { sessions, skipped },
+  includeChildren,
   identity,
   label,
   isCurrent,
   workspace,
 }: {
   candidate: BulkDeleteCandidate;
+  includeChildren: boolean;
   identity: (session: Session) => string;
   label: (session: Session) => string;
   isCurrent: (session: Session) => boolean;
@@ -39,7 +42,9 @@ export function BulkDeleteReview({
 }) {
   const { t } = useI18n();
   const group = (entries: readonly Session[], blocked: boolean) => {
-    const title = t(blocked ? 'sidebar.deleteSkipped' : 'sidebar.delete');
+    const title = blocked
+      ? t(includeChildren ? 'sidebar.deleteNotDirect' : 'sidebar.deleteSkipped')
+      : t('sidebar.delete');
     return (
       <>
         <strong>
@@ -49,12 +54,16 @@ export function BulkDeleteReview({
           {entries.map((session) => (
             <li key={identity(session)}>
               <span className={styles.selectionLabel}>
-                <span>{label(session)}</span>
+                <span>
+                  {label(session)}
+                  {hasLiveManagedWorktree(session) &&
+                    ` · ${t('gitMode.worktree')}`}
+                </span>
                 <SelectionContext
                   session={session}
                   current={isCurrent(session)}
                   workspace={workspace(session)}
-                  blocked={blocked}
+                  blocked={blocked && !includeChildren}
                 />
               </span>
               {session.prs?.length ? (
@@ -75,7 +84,9 @@ export function BulkDeleteReview({
     <>
       {skipped.length > 0 && (
         <p className={styles.confirmDescription}>
-          {t('sidebar.bulkDeleteSkippedNote', { count: skipped.length })}
+          {includeChildren
+            ? t('sidebar.deleteCascadeNote')
+            : t('sidebar.bulkDeleteSkippedNote', { count: skipped.length })}
         </p>
       )}
       <div
