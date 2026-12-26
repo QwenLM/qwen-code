@@ -511,6 +511,12 @@ describe('scripts/cli-entry.js production entry', () => {
       await import('../cli-entry.js?worker-compile-cache');
       const spawnEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
       expect('NODE_COMPILE_CACHE' in spawnEnv).toBe(false);
+
+      vi.resetModules();
+      process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
+      await import('../cli-entry.js?worker-inherited-compile-cache');
+      const inheritedEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+      expect('NODE_COMPILE_CACHE' in inheritedEnv).toBe(false);
     } finally {
       if (inherited === undefined) delete process.env.NODE_COMPILE_CACHE;
       else process.env.NODE_COMPILE_CACHE = inherited;
@@ -598,6 +604,11 @@ describe('scripts/cli-entry.js production entry', () => {
         'managed-runtime-worker',
       ]);
       expect(enableCompileCacheMock).toHaveBeenCalled();
+      expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
+
+      vi.resetModules();
+      process.env.NODE_COMPILE_CACHE = '/tmp/inherited-cache';
+      await import('../cli-entry.js?worker-inherited-process-env');
       expect('NODE_COMPILE_CACHE' in process.env).toBe(false);
     });
 

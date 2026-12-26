@@ -703,8 +703,10 @@ export async function runCliEntry(
     // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
     // launches pay for compiling every loaded chunk on each start without it.
     // Only `serve`/`default` publish the directory to env for ACP/tool
-    // children; worker launches keep `process.env` clean for workspace shells.
+    // children; worker launches keep `process.env` clean for workspace shells,
+    // including an inherited NODE_COMPILE_CACHE from the launching host.
     await enableEntryCompileCache(!isRuntimeWorker);
+    if (isRuntimeWorker) delete process.env['NODE_COMPILE_CACHE'];
   }
 
   if (route === 'serve') {

@@ -470,6 +470,9 @@ if (isInProcessFastPath()) {
     compileCache?.directory
       ? { NODE_COMPILE_CACHE: compileCache.directory }
       : {};
+  if (cliArgs[0] === 'managed-runtime-worker') {
+    delete process.env['NODE_COMPILE_CACHE'];
+  }
 
   // Bun cannot expose gc at runtime (no v8.setFlagsFromString), so it keeps
   // the child with --expose-gc in argv, as Windows does.

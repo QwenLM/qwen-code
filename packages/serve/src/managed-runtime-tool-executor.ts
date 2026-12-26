@@ -1977,6 +1977,7 @@ export class ManagedToolExecutor {
             request.measure,
             prepared.publisher ?? this.capturePublisher,
             true,
+            prepared.sink.identity,
           );
         }
         const entry: JournalEntry = {
@@ -2269,10 +2270,22 @@ export class ManagedToolExecutor {
               },
       });
     }
-    if (entry.state !== 'prepared') {
+    if (
+      entry.state !== 'prepared' ||
+      this.closing ||
+      tools.isActive?.() === false
+    ) {
       await process.terminate(0).catch(() => undefined);
       publisher.discardWorkerRun?.(capture.executionCallId);
-      return v3View(entry);
+      if (entry.state !== 'prepared') return v3View(entry);
+      return settle({
+        executionStatus: 'not_started',
+        responseParts: [],
+        capture: null,
+        error: {
+          message: 'Managed Runtime worker is no longer active.',
+        },
+      });
     }
     sink.setStarted(process.child.pid ?? 0);
     if (paused) applyPause(true);
@@ -2590,10 +2603,22 @@ export class ManagedToolExecutor {
               },
       });
     }
-    if (entry.state !== 'prepared') {
+    if (
+      entry.state !== 'prepared' ||
+      this.closing ||
+      tools.isActive?.() === false
+    ) {
       await watchHandle.terminate().catch(() => undefined);
       publisher?.discardWorkerRun?.(capture.executionCallId);
-      return v3View(entry);
+      if (entry.state !== 'prepared') return v3View(entry);
+      return settle({
+        executionStatus: 'not_started',
+        responseParts: [],
+        capture: null,
+        error: {
+          message: 'Managed Runtime worker is no longer active.',
+        },
+      });
     }
     const watchProcess = watchHandle.process;
     if (watchProcess === undefined) {
@@ -3192,6 +3217,7 @@ export class ManagedToolExecutor {
     measure?: true,
     capturePublisher?: ManagedShellCapturePublisher,
     releaseCapture = false,
+    captureIdentity?: ManagedShellCaptureSink['identity'],
   ): Promise<ManagedToolV3View> {
     const existing = this.entries.get(reference.callId);
     if (existing) {
@@ -3218,6 +3244,7 @@ export class ManagedToolExecutor {
       inputJson,
       v3Capture: capture,
       capturePublisher,
+      ...(captureIdentity !== undefined ? { captureIdentity } : {}),
       state: 'prepared',
       lastSequence: 0,
       controller: new AbortController(),

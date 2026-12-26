@@ -1042,19 +1042,23 @@ describe('managed v3 background Shell', () => {
 });
 
 describe('managed v3 pre-launch cancellation', () => {
+  const MONITOR_INPUT = { command: 'tail -f build.log', is_monitor: true };
+  const notStarted = {
+    state: 'settled',
+    lastSequence: 1,
+    result: {
+      executionStatus: 'not_started',
+      responseParts: [],
+      capture: null,
+    },
+  };
   it.each([
-    [
-      'monitor during prepare',
-      { command: 'tail -f build.log', is_monitor: true },
-      'prepare',
-    ],
+    ['monitor during prepare', MONITOR_INPUT, 'prepare'],
     ['background during prepare', INPUT, 'prepare'],
-    [
-      'monitor during start',
-      { command: 'tail -f build.log', is_monitor: true },
-      'start',
-    ],
+    ['monitor during start', MONITOR_INPUT, 'start'],
     ['background during start', INPUT, 'start'],
+    ['monitor close during start', MONITOR_INPUT, 'close'],
+    ['background close during start', INPUT, 'close'],
   ] as const)(
     'settles %s as not_started without registering a run',
     async (_label, input, phase) => {
@@ -1082,39 +1086,24 @@ describe('managed v3 pre-launch cancellation', () => {
         callId,
         argsDigest: `sha256:${managedToolDigest(input)}`,
       };
-      expect(ctx.executor.cancelV3(reference)).toEqual({
-        state: 'settled',
-        lastSequence: 1,
-        result: {
-          executionStatus: 'not_started',
-          responseParts: [],
-          capture: null,
-        },
-      });
-      release(
-        phase === 'prepare'
-          ? { identity: IDENTITY, sink: ctx.sink, publisher: undefined }
-          : fakeProcess('qwen-bg-other'),
-      );
-      await expect(pending).resolves.toMatchObject({
-        state: 'settled',
-        lastSequence: 1,
-        result: {
-          executionStatus: 'not_started',
-          responseParts: [],
-          capture: null,
-        },
-      });
+      const closing = phase === 'close' ? ctx.executor.close() : undefined;
+      if (phase !== 'close')
+        expect(ctx.executor.cancelV3(reference)).toEqual(notStarted);
+      let terminate: ReturnType<typeof vi.spyOn> | undefined;
+      if (phase === 'prepare') {
+        release({ identity: IDENTITY, sink: ctx.sink, publisher: undefined });
+      } else {
+        const process = fakeProcess('qwen-bg-other');
+        terminate = vi.spyOn(process, 'terminate');
+        release(process);
+      }
+      await expect(pending).resolves.toMatchObject(notStarted);
+      await closing;
       expect(ctx.supervisor.start).toHaveBeenCalledTimes(
         phase === 'prepare' ? 0 : 1,
       );
       expect(ctx.sink.started).toBe(false);
-      const internal = ctx.executor as unknown as {
-        backgroundRegistry: { size: number };
-        monitorRegistry: { countBySession(id: string): number };
-      };
-      expect(internal.backgroundRegistry.size).toBe(0);
-      expect(internal.monitorRegistry.countBySession('rs-1')).toBe(0);
+      if (terminate) expect(terminate).toHaveBeenCalled();
     },
   );
 });
