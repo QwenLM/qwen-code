@@ -27101,10 +27101,6 @@ export function App({
     editorRef,
     effectiveComposerCollapsed ? expandMobileComposerIfCollapsed : undefined,
   );
-  const conflictPreflightFetcher = useMemo(
-    () => createWorkspaceConflictPreflightFetcher(workspaceClientRef),
-    [],
-  );
   const { leadingTail, intents, prBar, prDetails, hasStatusActions } =
     useStatusTail({
       language: selectedLanguage,
@@ -27135,7 +27131,8 @@ export function App({
               submit: createPrSubmit(lastSubmitDeferredRef, editorRef),
               submitBlocked: composerSubmitBlocked,
               clear: clearFollowup,
-              preflightConflict: conflictPreflightFetcher,
+              preflightConflict:
+                createWorkspaceConflictPreflightFetcher(workspaceClientRef),
               precompress: buildPrSuggestionPrecompressInput({
                 clientRef: workspaceClientRef,
                 sessionId: connection.sessionId,
