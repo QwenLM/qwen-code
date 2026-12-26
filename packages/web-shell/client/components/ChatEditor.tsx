@@ -3908,7 +3908,8 @@ export const ChatEditor = memo(
             isMobile,
             showAddMenuAction: Boolean(showAddMenuAction),
             mobileVoiceActive,
-            liveVoiceSupported:
+            liveVoiceSupported: voiceBridge.liveVoiceSupported,
+            liveInlineAllowed:
               voiceBridge.liveVoiceSupported &&
               (!showPrimaryButton || voiceBridge.liveVoiceActive),
           });
@@ -4927,7 +4928,7 @@ export const ChatEditor = memo(
               }
               disabled={
                 continueAction
-                  ? disabled || core.submitBlocked
+                  ? disabled
                   : submitLoading ||
                     (stopAffordance
                       ? !onCancel

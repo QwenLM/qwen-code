@@ -251,6 +251,7 @@ export function measureMobileLiveToolbarBudget({
   showAddMenuAction,
   mobileVoiceActive,
   liveVoiceSupported,
+  liveInlineAllowed,
 }: {
   toolbarWidth: number;
   leadingWidth: number;
@@ -263,6 +264,7 @@ export function measureMobileLiveToolbarBudget({
   showAddMenuAction: boolean;
   mobileVoiceActive: boolean;
   liveVoiceSupported: boolean;
+  liveInlineAllowed: boolean;
 }): {
   labelBudget: number;
   mobileLiveTriggerFits: boolean;
@@ -326,7 +328,7 @@ export function measureMobileLiveToolbarBudget({
     isMobile &&
     showAddMenuAction &&
     !mobileVoiceActive &&
-    liveVoiceSupported &&
+    liveInlineAllowed &&
     availableWidth >= liveSlotWidth;
   // When the inactive trigger does not fit on narrow screens (e.g. 375px), an
   // active Live call still force-mounts the trigger; deduct its live width from

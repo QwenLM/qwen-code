@@ -42,7 +42,10 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
-const composerCoreState = vi.hoisted(() => ({ hasContent: false }));
+const composerCoreState = vi.hoisted(() => ({
+  hasContent: false,
+  submitBlocked: false,
+}));
 const voiceButtonState = vi.hoisted(() => ({
   onActiveChange: undefined as ((active: boolean) => void) | undefined,
 }));
@@ -86,7 +89,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
       hasAttachments: false,
       hasContent: composerCoreState.hasContent,
       canSubmit: composerCoreState.hasContent,
-      submitBlocked: false,
+      submitBlocked: composerCoreState.submitBlocked,
       submitPreparing: false,
       pendingImageBatchCount: 0,
       imageDragActive: false,
@@ -212,6 +215,7 @@ afterEach(() => {
   portalRoot?.remove();
   portalRoot = null;
   composerCoreState.hasContent = false;
+  composerCoreState.submitBlocked = false;
   liveVoiceState.supported = true;
   liveVoiceState.active = false;
 });
@@ -431,6 +435,24 @@ describe('ChatEditor mobile Live inline trigger (S2)', () => {
     },
   );
 
+  it('keeps Continue enabled while draft submission is blocked', () => {
+    const h = setupHarness(400);
+    composerCoreState.submitBlocked = true;
+    try {
+      h.renderProps({
+        continueAction: { label: 'Continue', pending: false, onClick: vi.fn() },
+      });
+      const play = h.container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-composer-continue]',
+      );
+      expect(play).not.toBeNull();
+      expect(play?.disabled).toBe(false);
+      expect(play?.getAttribute('aria-disabled')).toBeNull();
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('shows the inline Live trigger on controls-row views and hides it during active voice dictation', () => {
     const h = setupHarness(309);
     try {
@@ -600,6 +622,7 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         showAddMenuAction: true,
         mobileVoiceActive: false,
         liveVoiceSupported: true,
+        liveInlineAllowed: true,
       });
       expect(wrappedLiveEnabled).toEqual({
         labelBudget: 38,
@@ -625,6 +648,7 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         showAddMenuAction: true,
         mobileVoiceActive: false,
         liveVoiceSupported: true,
+        liveInlineAllowed: true,
       });
       // effectiveRightWidth = 124 - (32 + 4) = 88 -> availableWidth = 92
       // (enabling the floor on desktop would measure unwrapped children >= 142
@@ -651,9 +675,32 @@ describe('measureMobileLiveToolbarBudget unwrapped-width floor', () => {
         showAddMenuAction: true,
         mobileVoiceActive: false,
         liveVoiceSupported: false,
+        liveInlineAllowed: false,
       });
       expect(liveDisabled).toEqual({
         labelBudget: 92,
+        mobileLiveTriggerFits: false,
+      });
+
+      // When a primary action hides the inline Live slot, keep the child-width
+      // floor for Live-capable mobile toolbars without reserving a Live slot.
+      rectMap.set(toolbarRight, 136);
+      const primaryActionVisible = measureMobileLiveToolbarBudget({
+        toolbarWidth: 320,
+        leadingWidth: 132,
+        currentExpansionWidth: 0,
+        gap: 8,
+        toolbarRight,
+        rightGap: 4,
+        toggle: null,
+        isMobile: true,
+        showAddMenuAction: true,
+        mobileVoiceActive: false,
+        liveVoiceSupported: true,
+        liveInlineAllowed: false,
+      });
+      expect(primaryActionVisible).toEqual({
+        labelBudget: 38,
         mobileLiveTriggerFits: false,
       });
     } finally {

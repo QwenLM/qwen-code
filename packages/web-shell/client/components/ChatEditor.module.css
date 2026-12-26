@@ -3190,6 +3190,13 @@
   color: var(--destructive);
 }
 
+.editorShell
+  .toolbarRight
+  button[data-web-shell-live-inline-trigger][data-active='false']:hover {
+  background-color: var(--muted);
+  color: var(--foreground);
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .toolbarRight [data-web-shell-live-inline-trigger][data-active='false'] > svg,
   .sendBtn:not(.sendBtnRunning) > svg {
