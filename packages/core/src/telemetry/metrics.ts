@@ -231,6 +231,13 @@ const HISTOGRAM_DEFINITIONS = {
     description: 'Raw and injected textual tool-result characters per call.',
     unit: '{character}',
     valueType: ValueType.INT,
+    advice: {
+      // Include the default per-tool cap, batch budget, and MCP producer cap.
+      explicitBucketBoundaries: [
+        0, 100, 1_000, 4_000, 10_000, 25_000, 50_000, 100_000, 200_000, 500_000,
+        1_000_000,
+      ] as number[],
+    },
     assign: (h: Histogram) => (toolResultCharsHistogram = h),
     attributes: {} as {
       function_name: string;
@@ -243,6 +250,12 @@ const HISTOGRAM_DEFINITIONS = {
     description: 'Estimated raw and injected tool-result tokens per call.',
     unit: '{token}',
     valueType: ValueType.INT,
+    advice: {
+      explicitBucketBoundaries: [
+        0, 32, 256, 1_024, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072,
+        262_144,
+      ] as number[],
+    },
     assign: (h: Histogram) => (toolResultTokensHistogram = h),
     attributes: {} as {
       function_name: string;
