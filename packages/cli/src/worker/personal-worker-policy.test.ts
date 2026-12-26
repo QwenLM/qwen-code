@@ -17,6 +17,7 @@ import {
   loadPersonalWorkerConfig,
   normalizeServerUrl,
   removePersonalWorkerRoots,
+  resolvePhysicalConfigPath,
   savePersonalWorkerConfig,
   verifyContainedDirectory,
   type PersonalWorkerConfig,
@@ -596,6 +597,25 @@ describe('personal-worker-policy', () => {
         expect(reloaded?.allowedRoots).toContain(await fs.realpath(d));
       }
       expect((await fs.lstat(aliasCfg)).isSymbolicLink()).toBe(true);
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves component order in physical config fallback for non-existent parent directories', async () => {
+    const base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-pw-order-')),
+    );
+    try {
+      expect(resolvePhysicalConfigPath(`${base}/newdir/worker.json`)).toBe(
+        path.join(base, 'newdir', 'worker.json'),
+      );
+      expect(resolvePhysicalConfigPath(`${base}/a/b/worker.json`)).toBe(
+        path.join(base, 'a', 'b', 'worker.json'),
+      );
+      expect(resolvePhysicalConfigPath(`${base}/worker.json`)).toBe(
+        path.join(base, 'worker.json'),
+      );
     } finally {
       await fs.rm(base, { recursive: true, force: true });
     }

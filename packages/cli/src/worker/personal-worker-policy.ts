@@ -183,17 +183,13 @@ export function resolvePhysicalConfigPath(rawPath: string): string {
     const parts: string[] = [];
     let cur = uncollapsed;
     for (;;) {
-      const idx = cur.lastIndexOf('/');
+      const idx = Math.max(cur.lastIndexOf('/'), cur.lastIndexOf('\\'));
       if (idx < 0) break;
       const base = cur.slice(idx + 1);
       cur = idx === 0 ? '/' : cur.slice(0, idx);
       try {
         const realDir = realpathSync.native(cur);
-        return path.join(
-          realDir,
-          ...[...parts].reverse(),
-          ...(base ? [base] : []),
-        );
+        return path.join(realDir, ...(base ? [base] : []), ...parts.reverse());
       } catch {
         if (base) parts.push(base);
         if (cur === '/') break;
