@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getServeHost } from './host.js';
+import { writeStderrLine } from './support/utils/stdioHelpers.js';
 
 /**
  * Locate the built Web Shell assets directory (the one containing
@@ -15,6 +18,20 @@ import { fileURLToPath } from 'node:url';
  * present so serve can degrade to API-only instead of crashing.
  */
 export function resolveWebShellDir(): string | undefined {
+  const host = getServeHost();
+  if (host.unpackWebShell) {
+    try {
+      return host.unpackWebShell(
+        path.join(Storage.getGlobalQwenDir(), 'cache'),
+      );
+    } catch (error) {
+      writeStderrLine(
+        `qwen serve: cannot unpack Web Shell: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
   const selfDir = path.dirname(fileURLToPath(import.meta.url));
   const hasShell = (dir: string): boolean =>
     existsSync(path.join(dir, 'index.html')) &&

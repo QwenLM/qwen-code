@@ -256,6 +256,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   session_worktree_branch_v1: [],
   session_worktree_handoff_v1: [],
   session_move_v1: [],
+  session_move_worktree_v1: [],
   workspace_session_bundle_export_v1: [],
   workspace_session_bundle_export_files_v1: [],
   workspace_session_import_v1: [],
