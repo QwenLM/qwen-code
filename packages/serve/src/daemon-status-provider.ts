@@ -19,7 +19,6 @@
 
 import { promises as fs } from 'node:fs';
 import { resolve } from 'node:path';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { canUseRipgrep } from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
@@ -33,9 +32,10 @@ import {
   getGitVersion,
   getNpmVersion,
 } from './support/utils/version-probes.js';
+import type { DaemonLogger } from './daemon-logger.js';
 import { buildEnvStatusFromEnv, snapshotProcessEnv } from './env-snapshot.js';
 
-const debugLogger = createDebugLogger('DAEMON_PREFLIGHT');
+type PreflightLogger = Pick<DaemonLogger, 'error'>;
 const REQUIRED_NODE_MAJOR = 22;
 
 /**
@@ -48,6 +48,7 @@ const REQUIRED_NODE_MAJOR = 22;
 export function createDaemonStatusProvider(
   options: {
     env?: Readonly<Record<string, string | undefined>>;
+    daemonLog?: PreflightLogger;
   } = {},
 ): DaemonStatusProvider {
   const readEnv = () => options.env ?? snapshotProcessEnv();
@@ -66,7 +67,11 @@ export function createDaemonStatusProvider(
     async getDaemonPreflightCells(
       boundWorkspace: string,
     ): Promise<ServePreflightCell[]> {
-      return buildDaemonPreflightCells(boundWorkspace, readEnv());
+      return buildDaemonPreflightCells(
+        boundWorkspace,
+        readEnv(),
+        options.daemonLog,
+      );
     },
   };
 }
@@ -87,6 +92,7 @@ export function createDaemonStatusProvider(
 async function buildDaemonPreflightCells(
   boundWorkspace: string,
   env: Readonly<Record<string, string | undefined>>,
+  daemonLog?: PreflightLogger,
 ): Promise<ServePreflightCell[]> {
   // Each builder returns (or eventually returns) one cell. We run them via
   // `Promise.allSettled` after wrapping every call in `Promise.resolve().then`
@@ -233,20 +239,24 @@ async function buildDaemonPreflightCells(
     {
       kind: 'ripgrep',
       run: () =>
-        safeCheck('ripgrep', async () => {
-          // Mirror runtime behavior: `Config.useBuiltinRipgrep` defaults to
-          // `true`, so `canUseRipgrep(true)` prefers PATH `rg` and still
-          // reports the bundled binary when no system `rg` is installed.
-          // Passing `false` here would tell users "ripgrep missing" while
-          // the runtime can still use the bundled one — a misleading warning.
-          const ok = await canUseRipgrep(true);
-          return ok
-            ? { status: 'ok' as const }
-            : {
-                status: 'warning' as const,
-                hint: 'Install ripgrep for faster grep tool execution.',
-              };
-        }),
+        safeCheck(
+          'ripgrep',
+          async () => {
+            // Mirror runtime behavior: `Config.useBuiltinRipgrep` defaults to
+            // `true`, so `canUseRipgrep(true)` prefers PATH `rg` and still
+            // reports the bundled binary when no system `rg` is installed.
+            // Passing `false` here would tell users "ripgrep missing" while
+            // the runtime can still use the bundled one — a misleading warning.
+            const ok = await canUseRipgrep(true);
+            return ok
+              ? { status: 'ok' as const }
+              : {
+                  status: 'warning' as const,
+                  hint: 'Install ripgrep for faster grep tool execution.',
+                };
+          },
+          daemonLog,
+        ),
     },
     {
       kind: 'git',
@@ -297,6 +307,7 @@ async function safeCheck(
     detail?: Record<string, unknown>;
     hint?: string;
   }>,
+  daemonLog?: PreflightLogger,
 ): Promise<ServePreflightCell> {
   try {
     const r = await body();
@@ -317,17 +328,23 @@ async function safeCheck(
     // is `() => safeCheck(...)`, because `safeCheck` always resolves
     // (its own try/catch swallows). So this is the only place to tag.
     const errorKind = mapDomainErrorToErrorKind(err);
-    // A failed rg probe can include the full command and multi-line stderr.
-    // Keep those diagnostics in the daemon log, not in the preflight response.
-    if (kind === 'ripgrep')
-      debugLogger.debug('Ripgrep availability check failed', err);
+    // Preflight runs outside a CLI session. Keep multi-line probe diagnostics
+    // in the daemon log and return a short, actionable message to clients.
+    if (kind === 'ripgrep') {
+      daemonLog?.error(
+        'Ripgrep availability check failed',
+        err instanceof Error ? err : new Error(String(err)),
+      );
+    }
     return {
       kind,
       status: 'error',
       ...(kind === 'ripgrep'
         ? {
             error: 'Ripgrep could not run.',
-            hint: 'Install a working rg on PATH. See the daemon debug log for details.',
+            hint: daemonLog
+              ? 'Install a working rg on PATH. See the daemon log for details.'
+              : 'Install a working rg on PATH.',
           }
         : { error: err instanceof Error ? err.message : String(err) }),
       locality: 'daemon',

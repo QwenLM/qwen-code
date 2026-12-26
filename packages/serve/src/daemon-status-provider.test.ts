@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import * as ripgrep from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import type { DaemonLogger } from './daemon-logger.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createDaemonWorkspaceService } from './workspace-service/index.js';
 import type {
@@ -42,11 +43,14 @@ const CTX: WorkspaceRequestContext = {
  */
 function makeWorkspaceServiceWithProvider(
   opts: {
+    daemonLog?: Pick<DaemonLogger, 'error'>;
     isChannelLive?: () => boolean;
     queryWorkspaceStatus?: DaemonWorkspaceServiceDeps['queryWorkspaceStatus'];
   } = {},
 ) {
-  const statusProvider = createDaemonStatusProvider();
+  const statusProvider = createDaemonStatusProvider({
+    daemonLog: opts.daemonLog,
+  });
   const noopQueryWorkspaceStatus: DaemonWorkspaceServiceDeps['queryWorkspaceStatus'] =
     async (_method, idle) => idle();
 
@@ -173,33 +177,44 @@ describe('DaemonWorkspaceService — daemon-host status provider integration', (
     expect(queryCount).toBe(0);
   });
 
-  it('keeps ripgrep probe stderr out of preflight while preserving the error kind', async () => {
-    const error = Object.assign(
-      new Error('Command failed: /private/bin/rg\nprobe stderr'),
-      { code: 'EACCES' },
-    );
-    const probe = vi
-      .spyOn(ripgrep, 'canUseRipgrep')
-      .mockRejectedValueOnce(error);
-    try {
-      const status =
-        await makeWorkspaceServiceWithProvider().getWorkspacePreflightStatus(
-          CTX,
-        );
-      expect(probe).toHaveBeenCalledWith(true);
-      expect(status.cells.find((cell) => cell.kind === 'ripgrep')).toEqual({
-        kind: 'ripgrep',
-        status: 'error',
-        errorKind: 'missing_file',
-        locality: 'daemon',
-        error: 'Ripgrep could not run.',
-        hint: 'Install a working rg on PATH. See the daemon debug log for details.',
-      });
-      expect(JSON.stringify(status)).not.toContain('probe stderr');
-    } finally {
-      probe.mockRestore();
-    }
-  });
+  it.each([true, false])(
+    'keeps ripgrep diagnostics out of preflight and logs them when available (logger: %s)',
+    async (hasLog) => {
+      const daemonLog = { error: vi.fn() };
+      const error = Object.assign(
+        new Error('Command failed: /private/bin/rg\nprobe stderr'),
+        { code: 'EACCES' },
+      );
+      const probe = vi
+        .spyOn(ripgrep, 'canUseRipgrep')
+        .mockRejectedValueOnce(error);
+      try {
+        const status = await makeWorkspaceServiceWithProvider(
+          hasLog ? { daemonLog } : {},
+        ).getWorkspacePreflightStatus(CTX);
+        expect(probe).toHaveBeenCalledWith(true);
+        if (hasLog) {
+          expect(daemonLog.error).toHaveBeenCalledExactlyOnceWith(
+            'Ripgrep availability check failed',
+            error,
+          );
+        }
+        expect(status.cells.find((cell) => cell.kind === 'ripgrep')).toEqual({
+          kind: 'ripgrep',
+          status: 'error',
+          errorKind: 'missing_file',
+          locality: 'daemon',
+          error: 'Ripgrep could not run.',
+          hint: hasLog
+            ? 'Install a working rg on PATH. See the daemon log for details.'
+            : 'Install a working rg on PATH.',
+        });
+        expect(JSON.stringify(status)).not.toContain('probe stderr');
+      } finally {
+        probe.mockRestore();
+      }
+    },
+  );
 
   it('returns daemon preflight cells with not_started ACP cells when idle', async () => {
     const service = makeWorkspaceServiceWithProvider({
