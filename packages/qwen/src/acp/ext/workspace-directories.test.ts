@@ -107,6 +107,32 @@ describe('qwen/control/workspace/directories', () => {
     });
   });
 
+  it('rejects workspaces whose .qwen config dir resolves to the global config dir', async () => {
+    const { project, qwenHome, extra } = await makeSandbox();
+    vi.stubEnv('QWEN_HOME', path.join(project, '.qwen'));
+    await expect(
+      handleWorkspaceDirectories(
+        { action: 'add', path: extra },
+        makeHost(project).host,
+      ),
+    ).rejects.toMatchObject({
+      code: -32004,
+      data: { errorKind: 'directory_management_unsupported' },
+    });
+
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    await symlink(qwenHome, path.join(project, '.qwen'));
+    await expect(
+      handleWorkspaceDirectories(
+        { action: 'add', path: extra },
+        makeHost(project).host,
+      ),
+    ).rejects.toMatchObject({
+      code: -32004,
+      data: { errorKind: 'directory_management_unsupported' },
+    });
+  });
+
   it('rejects adding missing directories, non-directories, and the primary directory', async () => {
     const { project } = await makeSandbox();
     const { host } = makeHost(project);
@@ -145,13 +171,15 @@ describe('qwen/control/workspace/directories', () => {
     });
   });
 
-  it('adds, deduplicates, and removes extra directories in a cold workspace while persisting 0.28 keys', async () => {
-    const { project, extra } = await makeSandbox();
+  it('adds, deduplicates, and removes extra directories in a cold workspace while migrating shadow permissions.additionalDirectories', async () => {
+    const { root, project, extra } = await makeSandbox();
+    const legacyExtra = path.join(root, 'legacy-extra');
+    await mkdir(legacyExtra, { recursive: true });
     const settingsPath = path.join(project, '.qwen', 'settings.json');
     await mkdir(path.dirname(settingsPath), { recursive: true });
     await writeFile(
       settingsPath,
-      JSON.stringify({ permissions: { additionalDirectories: ['/stale'] } }),
+      JSON.stringify({ permissions: { additionalDirectories: [legacyExtra] } }),
     );
     const { host, addDirectories, removeDirectories } = makeHost(project);
 
@@ -161,7 +189,7 @@ describe('qwen/control/workspace/directories', () => {
     );
     expect(added).toEqual({
       primaryDirectory: project,
-      directories: [extra],
+      directories: [legacyExtra, extra],
       changed: true,
       warnings: [],
     });
@@ -171,7 +199,7 @@ describe('qwen/control/workspace/directories', () => {
       await readFile(settingsPath, 'utf8'),
     ) as Record<string, unknown>;
     expect(persistedAfterAdd['context']).toEqual({
-      includeDirectories: [extra],
+      includeDirectories: [legacyExtra, extra],
     });
     expect(persistedAfterAdd['permissions']).toBeUndefined();
 
@@ -181,7 +209,7 @@ describe('qwen/control/workspace/directories', () => {
     );
     expect(duplicate).toEqual({
       primaryDirectory: project,
-      directories: [extra],
+      directories: [legacyExtra, extra],
       changed: false,
       warnings: [],
     });
@@ -192,7 +220,7 @@ describe('qwen/control/workspace/directories', () => {
     );
     expect(removed).toEqual({
       primaryDirectory: project,
-      directories: [],
+      directories: [legacyExtra],
       changed: true,
       warnings: [],
     });
@@ -202,7 +230,121 @@ describe('qwen/control/workspace/directories', () => {
       await readFile(settingsPath, 'utf8'),
     ) as Record<string, unknown>;
     expect(persistedAfterRemove['context']).toEqual({
-      includeDirectories: [],
+      includeDirectories: [legacyExtra],
+    });
+  });
+
+  it('preserves permissions.additionalDirectories alongside context.includeDirectories and supports removing kernel-only entries', async () => {
+    const { root, project, extra } = await makeSandbox();
+    const sub = path.join(project, 'sub');
+    const addedDir = path.join(root, 'added-dir');
+    await Promise.all([
+      mkdir(sub, { recursive: true }),
+      mkdir(addedDir, { recursive: true }),
+    ]);
+    const settingsPath = path.join(project, '.qwen', 'settings.json');
+    await mkdir(path.dirname(settingsPath), { recursive: true });
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        permissions: { additionalDirectories: [extra] },
+        context: { includeDirectories: ['./sub'] },
+      }),
+    );
+    const { host } = makeHost(project);
+
+    const added = await handleWorkspaceDirectories(
+      { action: 'add', path: addedDir },
+      host,
+    );
+    expect(added).toEqual({
+      primaryDirectory: project,
+      directories: [sub, extra, addedDir],
+      changed: true,
+      warnings: [],
+    });
+    const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(saved['context']).toEqual({
+      includeDirectories: ['./sub', extra, addedDir],
+    });
+    expect(saved['permissions']).toBeUndefined();
+
+    // Removing a kernel-only entry removes it and clears the shadow key.
+    await writeFile(
+      settingsPath,
+      JSON.stringify({ permissions: { additionalDirectories: [extra] } }),
+    );
+    const removed = await handleWorkspaceDirectories(
+      { action: 'remove', path: extra },
+      host,
+    );
+    expect(removed).toEqual({
+      primaryDirectory: project,
+      directories: [],
+      changed: true,
+      warnings: [],
+    });
+    const savedAfterRemove = JSON.parse(
+      await readFile(settingsPath, 'utf8'),
+    ) as Record<string, unknown>;
+    expect(savedAfterRemove['context']).toEqual({ includeDirectories: [] });
+    expect(savedAfterRemove['permissions']).toBeUndefined();
+  });
+
+  it('matches and removes entries using ${VAR:-DEFAULT} and workspace .env placeholders', async () => {
+    const { root, project } = await makeSandbox();
+    const store = path.join(root, 'store');
+    await mkdir(store, { recursive: true });
+    const settingsPath = path.join(project, '.qwen', 'settings.json');
+    await mkdir(path.dirname(settingsPath), { recursive: true });
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        context: {
+          includeDirectories: [`\${DATA_DIR:-${root}}/store`],
+        },
+      }),
+    );
+    const { host } = makeHost(project);
+
+    const removed = await handleWorkspaceDirectories(
+      { action: 'remove', path: store },
+      host,
+    );
+    expect(removed).toEqual({
+      primaryDirectory: project,
+      directories: [],
+      changed: true,
+      warnings: [],
+    });
+    const saved = JSON.parse(await readFile(settingsPath, 'utf8')) as {
+      context: { includeDirectories: string[] };
+    };
+    expect(saved.context.includeDirectories).toEqual([]);
+
+    // Workspace .qwen/.env variables also expand when matching.
+    await writeFile(
+      path.join(project, '.qwen', '.env'),
+      `CUSTOM_DATA_ROOT=${root}\n`,
+    );
+    await writeFile(
+      settingsPath,
+      JSON.stringify({
+        context: { includeDirectories: ['${CUSTOM_DATA_ROOT}/store'] },
+      }),
+    );
+    const removedFromDotEnv = await handleWorkspaceDirectories(
+      { action: 'remove', path: store },
+      host,
+    );
+    expect(removedFromDotEnv).toEqual({
+      primaryDirectory: project,
+      directories: [],
+      changed: true,
+      warnings: [],
     });
   });
 
@@ -287,6 +429,46 @@ describe('qwen/control/workspace/directories', () => {
     expect(removed.warnings).toEqual([
       `Cannot remove the working directory: ${extra}`,
     ]);
+  });
+
+  it('degrades throwing per-session directory mutations into warnings and still notifies remaining sessions', async () => {
+    const { project, extra } = await makeSandbox();
+    const addDirectories = vi.fn(async (sid: string) => {
+      if (sid === 's2') throw new Error('EACCES');
+      return { failed: [], warnings: [] };
+    });
+    const removeDirectories = vi.fn(async (sid: string) => {
+      if (sid === 's2') throw new Error('EPERM');
+      return { failed: [], warnings: [] };
+    });
+    const { host } = makeHost(project, {
+      getActiveSessionIds: () => ['s1', 's2', 's3'],
+      addDirectories,
+      removeDirectories,
+    });
+
+    const added = await handleWorkspaceDirectories(
+      { action: 'add', path: extra },
+      host,
+    );
+    expect(added.changed).toBe(true);
+    expect(added.warnings).toEqual(['EACCES']);
+    expect(addDirectories).toHaveBeenCalledTimes(3);
+    expect(addDirectories).toHaveBeenCalledWith('s1', [extra]);
+    expect(addDirectories).toHaveBeenCalledWith('s3', [extra]);
+    const saved = JSON.parse(
+      await readFile(path.join(project, '.qwen', 'settings.json'), 'utf8'),
+    ) as { context: { includeDirectories: string[] } };
+    expect(saved.context.includeDirectories).toEqual([extra]);
+
+    const removed = await handleWorkspaceDirectories(
+      { action: 'remove', path: extra },
+      host,
+    );
+    expect(removed.changed).toBe(true);
+    expect(removed.warnings).toEqual(['EPERM']);
+    expect(removeDirectories).toHaveBeenCalledTimes(3);
+    expect(removeDirectories).toHaveBeenCalledWith('s3', [extra]);
   });
 
   it('throws settings_reload_failed when workspace settings.json is malformed', async () => {

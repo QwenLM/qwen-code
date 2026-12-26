@@ -190,6 +190,53 @@ describe('qwen/control/session/language', () => {
     });
   });
 
+  it('does not fan out reply language to sibling sessions when a workspace outputLanguage override is active', async () => {
+    const setSessionLanguage = vi.fn(async () => ({ language: null }));
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+      { sessionId: 'other-session', ok: true },
+    ]);
+    const { handlers } = makeHost({
+      setSessionLanguage,
+      setLanguageForAllSessions,
+      readWorkspaceOutputLanguage: () => 'Japanese',
+    });
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'auto',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'en',
+      outputLanguage: 'auto',
+      refreshed: true,
+    });
+    expect(setSessionLanguage).toHaveBeenCalledWith(SESSION_ID, null);
+    expect(setLanguageForAllSessions).not.toHaveBeenCalled();
+  });
+
+  it('keeps refreshed=true when the requested session succeeded even if a sibling session failed during fan-out', async () => {
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+      { sessionId: 'other-session', ok: false, error: 'retiring' },
+    ]);
+    const { handlers } = makeHost({ setLanguageForAllSessions });
+
+    const result = await handlers.sessionLanguage({
+      sessionId: SESSION_ID,
+      language: 'zh',
+      syncOutputLanguage: true,
+    });
+
+    expect(result).toEqual({
+      language: 'zh',
+      outputLanguage: 'Chinese',
+      refreshed: true,
+    });
+  });
+
   it('persists 0.28 keys to user settings.json and clears shadowing harness keys', async () => {
     const root = await makeTempDir('qwen-lang-home-');
     const qwenHome = path.join(root, '.qwen');
@@ -374,5 +421,113 @@ describe('qwen/control/user/language', () => {
       }),
     ).rejects.toMatchObject({ code: -32603 });
     expect(setLanguageForAllSessions).not.toHaveBeenCalled();
+  });
+
+  it('reads outputLanguage from .qwen/settings.local.json and expands environment placeholders in trusted workspaces', async () => {
+    const root = await makeTempDir('qwen-lang-local-env-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: 'French' } }),
+    );
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.local.json'),
+      JSON.stringify({ general: { outputLanguage: 'Japanese' } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const { handlers } = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+
+    await handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('Japanese');
+
+    // Placeholder expansion with ${MY_LANG} and ${FALLBACK_LANG:-German}
+    vi.stubEnv('MY_LANG', 'Chinese');
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.local.json'),
+      JSON.stringify({ general: { outputLanguage: '${MY_LANG}' } }),
+    );
+    await handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('Chinese');
+
+    // Untrusted workspace must ignore both project and local layers.
+    const untrusted = makeHost({
+      getPrimaryDirectory: () => workspace,
+      isTrusted: () => false,
+      setLanguageForAllSessions,
+    });
+    await untrusted.handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith(null);
+  });
+
+  it('honors flagSettings (--settings) and system settings overrides when reading outputLanguage', async () => {
+    const root = await makeTempDir('qwen-lang-flag-sys-');
+    const qwenHome = path.join(root, '.qwen');
+    const workspace = path.join(root, 'project');
+    const systemSettingsPath = path.join(root, 'system-settings.json');
+    await mkdir(qwenHome, { recursive: true });
+    await mkdir(path.join(workspace, '.qwen'), { recursive: true });
+    await writeFile(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ general: { outputLanguage: 'French' } }),
+    );
+    await writeFile(
+      systemSettingsPath,
+      JSON.stringify({ general: { outputLanguage: '${SYS_LANG:-Korean}' } }),
+    );
+    vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_CODE_SYSTEM_SETTINGS_PATH', systemSettingsPath);
+
+    const setLanguageForAllSessions = vi.fn(() => [
+      { sessionId: SESSION_ID, ok: true },
+    ]);
+    const sysHost = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+    });
+    await sysHost.handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('Korean');
+
+    const flagHost = makeHost({
+      getPrimaryDirectory: () => workspace,
+      setLanguageForAllSessions,
+      flagSettings: { language: 'Spanish' },
+    });
+    await flagHost.handlers.userLanguage({
+      language: 'en',
+      syncOutputLanguage: true,
+      scope: 'workspace',
+      outputOnly: true,
+    });
+    expect(setLanguageForAllSessions).toHaveBeenLastCalledWith('Spanish');
   });
 });

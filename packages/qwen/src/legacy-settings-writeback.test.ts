@@ -1129,4 +1129,26 @@ describe('values that exist only in memory', () => {
     session.settings.setValue('user', 'ui.language', 'en');
     expect(session.disk()).toEqual({ general: { language: 'en' } });
   });
+
+  it('concatenates context.includeDirectories across user and project layers in order', () => {
+    const session = open({
+      user: { context: { includeDirectories: ['/u'] } },
+      project: { context: { includeDirectories: ['/w'] } },
+    });
+    expect(
+      at(session.settings.merged, 'permissions.additionalDirectories'),
+    ).toEqual(['/u', '/w']);
+    session.settings.setValue('project', 'permissions.additionalDirectories', [
+      '/w2',
+    ]);
+    expect(
+      at(session.settings.merged, 'permissions.additionalDirectories'),
+    ).toEqual(['/u', '/w2']);
+    expect(at(session.disk('user'), 'context.includeDirectories')).toEqual([
+      '/u',
+    ]);
+    expect(at(session.disk('project'), 'context.includeDirectories')).toEqual([
+      '/w2',
+    ]);
+  });
 });

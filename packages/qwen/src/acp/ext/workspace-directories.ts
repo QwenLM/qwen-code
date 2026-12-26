@@ -17,12 +17,14 @@ import {
   deleteCommentJsonProperty,
   getCommentJsonProperty,
   mutateSettingsFile,
+  resolveEnvVarsInObject,
   setCommentJsonProperty,
 } from '@qwen-code/resource';
 import {
   getGlobalQwenDirLite,
   SETTINGS_DIRECTORY_NAME,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
+import { parse as parseEnvFile } from 'dotenv';
 import { isLegacyFolderTrusted } from '../../legacy-folder-trust.js';
 import { isRecord } from '../../legacy-settings-keys.js';
 import { stripJsonc } from '../../legacy-settings-migration.js';
@@ -47,6 +49,7 @@ export interface WorkspaceDirectoriesHost {
     directories: readonly string[],
   ): Promise<SessionDirectoryMutationResult>;
   isTrusted?(workspaceDir: string): boolean;
+  env?: Readonly<NodeJS.ProcessEnv>;
 }
 
 function expandHomeDir(entry: string): string {
@@ -57,14 +60,43 @@ function expandHomeDir(entry: string): string {
   return entry;
 }
 
-function expandEnvVars(entry: string): string {
-  return entry.replace(
-    /\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/g,
-    (match, bare: string | undefined, braced: string | undefined) => {
-      const value = process.env[bare ?? braced ?? ''];
-      return value !== undefined ? value : match;
-    },
+function readEnvFile(configDir: string): Record<string, string> {
+  const envPath = path.join(configDir, '.env');
+  if (!existsSync(envPath)) return {};
+  try {
+    return parseEnvFile(readFileSync(envPath, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function buildWorkspaceEnv(
+  primaryDirectory: string,
+  hostEnv?: Readonly<NodeJS.ProcessEnv>,
+): Record<string, string> {
+  const effectiveEnv: NodeJS.ProcessEnv = hostEnv
+    ? { ...process.env, ...hostEnv }
+    : process.env;
+  const workspaceConfigDir = path.join(
+    primaryDirectory,
+    SETTINGS_DIRECTORY_NAME,
   );
+  const workspaceEnvPath = path.join(workspaceConfigDir, '.env');
+  const dotEnv = existsSync(workspaceEnvPath)
+    ? readEnvFile(workspaceConfigDir)
+    : readEnvFile(getGlobalQwenDirLite(effectiveEnv));
+  const customEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(dotEnv)) {
+    if (process.env[key] === undefined) {
+      customEnv[key] = value;
+    }
+  }
+  if (hostEnv) {
+    for (const [key, value] of Object.entries(hostEnv)) {
+      if (value !== undefined) customEnv[key] = value;
+    }
+  }
+  return customEnv;
 }
 
 async function resolveDirectoryEntry(
@@ -91,6 +123,7 @@ async function resolveDirectoryEntry(
 
 async function isWorkspaceSettingsActive(
   primaryDirectory: string,
+  env: Readonly<NodeJS.ProcessEnv>,
 ): Promise<boolean> {
   const homeDir = os.homedir();
   if (homeDir) {
@@ -104,7 +137,7 @@ async function isWorkspaceSettingsActive(
     primaryDirectory,
     SETTINGS_DIRECTORY_NAME,
   );
-  const globalConfigDir = getGlobalQwenDirLite();
+  const globalConfigDir = getGlobalQwenDirLite(env);
   const [canonicalWsConfig, canonicalGlobalConfig] = await Promise.all([
     resolveDirectoryEntry(primaryDirectory, workspaceConfigDir),
     resolveDirectoryEntry(globalConfigDir, globalConfigDir),
@@ -112,8 +145,19 @@ async function isWorkspaceSettingsActive(
   return canonicalWsConfig !== canonicalGlobalConfig;
 }
 
-function readWorkspaceIncludeDirectories(filePath: string): string[] {
-  if (!existsSync(filePath)) return [];
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+}
+
+function readWorkspaceDirectorySettings(filePath: string): {
+  includeDirectories: string[];
+  additionalDirectories: string[];
+} {
+  if (!existsSync(filePath)) {
+    return { includeDirectories: [], additionalDirectories: [] };
+  }
   const parsed: unknown = JSON.parse(
     stripJsonc(readFileSync(filePath, 'utf8')),
   );
@@ -121,11 +165,15 @@ function readWorkspaceIncludeDirectories(filePath: string): string[] {
     throw new Error('Workspace settings file is not a JSON object');
   }
   const context = parsed['context'];
-  if (!isRecord(context)) return [];
-  const configured = context['includeDirectories'];
-  return Array.isArray(configured)
-    ? configured.filter((entry): entry is string => typeof entry === 'string')
-    : [];
+  const permissions = parsed['permissions'];
+  return {
+    includeDirectories: isRecord(context)
+      ? readStringArray(context['includeDirectories'])
+      : [],
+    additionalDirectories: isRecord(permissions)
+      ? readStringArray(permissions['additionalDirectories'])
+      : [],
+  };
 }
 
 function persistWorkspaceIncludeDirectories(
@@ -189,7 +237,11 @@ export async function handleWorkspaceDirectories(
     });
   }
 
-  if (!(await isWorkspaceSettingsActive(primaryDirectory))) {
+  const effectiveEnv: NodeJS.ProcessEnv = host.env
+    ? { ...process.env, ...host.env }
+    : process.env;
+
+  if (!(await isWorkspaceSettingsActive(primaryDirectory, effectiveEnv))) {
     throw new RequestError(
       -32004,
       'A workspace rooted at the home directory cannot manage extra directories',
@@ -202,9 +254,12 @@ export async function handleWorkspaceDirectories(
     SETTINGS_DIRECTORY_NAME,
     'settings.json',
   );
-  let existing: string[];
+  let configured: {
+    includeDirectories: string[];
+    additionalDirectories: string[];
+  };
   try {
-    existing = readWorkspaceIncludeDirectories(workspaceSettingsPath);
+    configured = readWorkspaceDirectorySettings(workspaceSettingsPath);
   } catch {
     throw new RequestError(-32603, 'Failed to reload workspace settings', {
       errorKind: 'settings_reload_failed',
@@ -248,15 +303,28 @@ export async function handleWorkspaceDirectories(
     );
   }
 
-  const entries = await Promise.all(
-    existing.map(async (entry) => {
-      const resolved = expandEnvVars(entry);
-      return {
-        entry,
-        canonical: await resolveDirectoryEntry(primaryDirectory, resolved),
-      };
-    }),
+  const customEnv = buildWorkspaceEnv(primaryDirectory, host.env);
+  const resolveConfiguredEntry = async (entry: string) => {
+    const resolved = resolveEnvVarsInObject(entry, { customEnv });
+    return {
+      entry,
+      canonical: await resolveDirectoryEntry(primaryDirectory, resolved),
+    };
+  };
+  const includeEntries = await Promise.all(
+    configured.includeDirectories.map(resolveConfiguredEntry),
   );
+  const additionalEntries = await Promise.all(
+    configured.additionalDirectories.map(resolveConfiguredEntry),
+  );
+  const entries = [...includeEntries];
+  const seenCanonical = new Set(entries.map(({ canonical }) => canonical));
+  for (const shadowEntry of additionalEntries) {
+    if (!seenCanonical.has(shadowEntry.canonical)) {
+      seenCanonical.add(shadowEntry.canonical);
+      entries.push(shadowEntry);
+    }
+  }
 
   const normalizedRawPath = path.resolve(
     primaryDirectory,
@@ -264,7 +332,7 @@ export async function handleWorkspaceDirectories(
   );
   const nextEntries =
     action === 'add'
-      ? entries.some(({ canonical }) => canonical === canonicalPath)
+      ? seenCanonical.has(canonicalPath)
         ? entries
         : [
             ...entries,
@@ -281,9 +349,7 @@ export async function handleWorkspaceDirectories(
         );
 
   const next = nextEntries.map(({ entry }) => entry);
-  const listChanged =
-    next.length !== existing.length ||
-    next.some((entry, index) => entry !== existing[index]);
+  const listChanged = nextEntries.length !== entries.length;
 
   if (listChanged) {
     persistWorkspaceIncludeDirectories(workspaceSettingsPath, next);

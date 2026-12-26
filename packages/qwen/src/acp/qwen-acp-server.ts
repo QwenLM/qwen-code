@@ -97,6 +97,7 @@ export interface QwenAcpServerOptions {
   readonly midTurn?: DaemonMidTurnPlugin;
   readonly updateMeta?: UpdateMetaTracker;
   readonly primaryDirectory?: string;
+  readonly flagSettings?: Readonly<Record<string, unknown>>;
 }
 
 export class QwenAcpServer extends AcpServer {
@@ -190,6 +191,7 @@ export class QwenAcpServer extends AcpServer {
         ),
       setLanguageForAllSessions: (language) =>
         this.manager.setLanguageForAllSessions(language),
+      flagSettings: this.options.flagSettings,
     });
     this.extHandlers = new Map<string, ExtHandler>([
       [SERVE_STATUS_EXT_METHODS.channelPing, handleChannelPing],

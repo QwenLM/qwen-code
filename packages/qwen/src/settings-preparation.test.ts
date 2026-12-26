@@ -56,6 +56,13 @@ describe('QwenSettingsService', () => {
     ) as SettingsSchemaType;
 
     expect(schema.privacy.properties.usageStatisticsEnabled.default).toBe(true);
+    expect(
+      (
+        schema.permissions.properties.additionalDirectories as {
+          mergeStrategy?: string;
+        }
+      ).mergeStrategy,
+    ).toBe('concat');
   });
 
   it('adapts user and project settings in memory and leaves the files alone', () => {
