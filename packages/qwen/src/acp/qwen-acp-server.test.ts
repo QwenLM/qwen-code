@@ -7,9 +7,27 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { NewSessionRequest } from '@agentclientprotocol/sdk';
+import type {
+  NewSessionRequest,
+  PromptRequest,
+  PromptResponse,
+} from '@agentclientprotocol/sdk';
+import {
+  INVOCATION_CONTEXT_META_KEY,
+  PROMPT_CANCEL_REASON_META_KEY,
+} from '@qwen-code/acp-protocol/child/meta-keys.js';
+import {
+  CHILD_NOTIFICATIONS,
+  PROMPT_CANCEL_METHOD,
+  SERVE_CONTROL_EXT_METHODS,
+} from '@qwen-code/acp-protocol/child/methods.js';
 import { AcpServer, type AcpServerParams } from '@qwen-code/cli/acp';
-import { getSessionTranscriptPath, Storage } from '@qwen-code/core';
+import {
+  CoreEvent,
+  coreEvents,
+  getSessionTranscriptPath,
+  Storage,
+} from '@qwen-code/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QwenAcpServer, type QwenAcpServerOptions } from './qwen-acp-server.js';
 
@@ -20,26 +38,46 @@ const CAPABILITY = 'qwen-code/private-parent-capability';
 const LIVENESS = 'qwen.daemon.channelLiveness';
 const GUARD_READY = 'qwen-code/external-tool-guard-ready';
 
+const createdServers: QwenAcpServer[] = [];
+
 function setup(options: Partial<QwenAcpServerOptions> = {}) {
   const live = new Set<string>();
   const persistSessionCheckpoint = vi.fn(async () => {});
+  const extNotification = vi.fn(async () => {});
+  const sessionUpdate = vi.fn(async () => {});
+  const observers: Array<(event: Record<string, unknown>) => void> = [];
   const manager = {
     provideHost: vi.fn(),
-    subscribe: vi.fn(),
+    subscribe: vi.fn((fn: (event: Record<string, unknown>) => void) => {
+      observers.push(fn);
+      return () => {};
+    }),
     isLive: (id: string) => live.has(id),
     requireSession: () => ({ persistSessionCheckpoint }),
     close: vi.fn(async (id: string) => void live.delete(id)),
+    shutdown: vi.fn(async () => {}),
   };
   const server = new QwenAcpServer(
     {
       argv: {},
-      connection: {},
+      connection: { extNotification, sessionUpdate },
       manager,
       managerReady: Promise.resolve(),
     } as unknown as AcpServerParams,
     { parentCapability: undefined, toolGuardInstalled: false, ...options },
   );
-  return { server, live, manager, persistSessionCheckpoint };
+  createdServers.push(server);
+  return {
+    server,
+    live,
+    manager,
+    persistSessionCheckpoint,
+    extNotification,
+    sessionUpdate,
+    emitManagerEvent: (event: Record<string, unknown>) => {
+      for (const observer of observers) observer(event);
+    },
+  };
 }
 
 const init = (_meta?: Record<string, unknown>) => ({
@@ -70,7 +108,10 @@ function stubCreation() {
     });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+  while (createdServers.length > 0) await createdServers.pop()?.dispose();
+  vi.restoreAllMocks();
+});
 
 describe('send now', () => {
   const SEND_NOW = 'craft/midTurnSendNow';
@@ -337,6 +378,410 @@ describe('session close', () => {
   ])('rejects %j', async (params) => {
     await expect(setup().server.extMethod(CLOSE, params)).rejects.toMatchObject(
       { code: -32602 },
+    );
+  });
+});
+
+describe('promptId mapping, turn status, and cancelPendingPrompt', () => {
+  it('maps daemon invocation promptId to params.messageId and records turn_status', async () => {
+    const { server, live } = setup();
+    live.add(ID);
+    const seen: PromptRequest[] = [];
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(
+      async (params): Promise<PromptResponse> => {
+        seen.push(params);
+        (
+          server as unknown as {
+            onThreadEvent(id: string, ev: Record<string, unknown>): void;
+          }
+        ).onThreadEvent(ID, {
+          kind: 'threadMessage',
+          message: {
+            type: 'stream_event',
+            event: {
+              type: 'content_block_delta',
+              delta: { type: 'text_delta', text: 'PONG' },
+            },
+          },
+        });
+        return { stopReason: 'end_turn', userMessageId: params.messageId };
+      },
+    );
+
+    const response = await server.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: 'PING' }],
+      _meta: {
+        [INVOCATION_CONTEXT_META_KEY]: {
+          version: 1,
+          sessionId: ID,
+          promptId: 'prompt-123',
+          originatorClientId: 'client-a',
+        },
+      },
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.messageId).toBe('prompt-123');
+    expect(response.userMessageId).toBe('prompt-123');
+
+    const status = await server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionTurnStatus,
+      { sessionId: ID, promptId: 'prompt-123' },
+    );
+    expect(status).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      turnResult: {
+        promptId: 'prompt-123',
+        state: 'completed',
+        stopReason: 'end_turn',
+        promptText: 'PING',
+        resultText: 'PONG',
+        originatorClientId: 'client-a',
+      },
+    });
+  });
+
+  it('cancels an active prompt via craft/cancelPendingPrompt and waits for settlement', async () => {
+    const { server, live } = setup();
+    live.add(ID);
+    let resolvePrompt!: (response: PromptResponse) => void;
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(
+      () =>
+        new Promise<PromptResponse>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    const cancelSpy = vi
+      .spyOn(AcpServer.prototype, 'cancel')
+      .mockImplementation(async () => {
+        resolvePrompt({
+          stopReason: 'cancelled',
+          userMessageId: 'prompt-cancel',
+        });
+      });
+
+    const turn = server.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: 'Long task' }],
+      _meta: {
+        [INVOCATION_CONTEXT_META_KEY]: {
+          version: 1,
+          sessionId: ID,
+          promptId: 'prompt-cancel',
+        },
+      },
+    });
+
+    const cancelRes = await server.extMethod(PROMPT_CANCEL_METHOD, {
+      sessionId: ID,
+      _meta: { [PROMPT_CANCEL_REASON_META_KEY]: 'user' },
+    });
+    expect(cancelSpy).toHaveBeenCalledWith({ sessionId: ID });
+    expect(cancelRes).toEqual({ cancelled: true });
+    expect((await turn).stopReason).toBe('cancelled');
+
+    const status = await server.extMethod(
+      SERVE_CONTROL_EXT_METHODS.sessionTurnStatus,
+      { sessionId: ID, promptId: 'prompt-cancel' },
+    );
+    expect(status).toMatchObject({
+      v: 1,
+      sessionId: ID,
+      turnResult: {
+        promptId: 'prompt-cancel',
+        state: 'cancelled',
+        cancelReason: 'user',
+      },
+    });
+  });
+
+  it('isolates resultText per executing prompt when two prompts overlap and captures direct result text', async () => {
+    const { server, live } = setup();
+    live.add(ID);
+    const resolvers: Array<(res: PromptResponse) => void> = [];
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(
+      () =>
+        new Promise<PromptResponse>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const emit = (sessionId: string, event: Record<string, unknown>) =>
+      (
+        server as unknown as {
+          onThreadEvent(id: string, ev: Record<string, unknown>): void;
+        }
+      ).onThreadEvent(sessionId, event);
+
+    const p1 = server.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: 'First' }],
+      _meta: {
+        [INVOCATION_CONTEXT_META_KEY]: {
+          version: 1,
+          sessionId: ID,
+          promptId: 'p-1',
+        },
+      },
+    });
+    const p2 = server.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: '/rename Demo' }],
+      _meta: {
+        [INVOCATION_CONTEXT_META_KEY]: {
+          version: 1,
+          sessionId: ID,
+          promptId: 'p-2',
+        },
+      },
+    });
+
+    // Even if thread events arrive with uppercase sessionId, they target p-1 only.
+    emit(ID.toUpperCase(), {
+      kind: 'commandLifecycle',
+      commandUuid: 'p-1',
+      state: 'started',
+    });
+    emit(ID.toUpperCase(), {
+      kind: 'threadMessage',
+      message: {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          delta: { type: 'text_delta', text: 'Answer One' },
+        },
+      },
+    });
+    resolvers[0]!({ stopReason: 'end_turn', userMessageId: 'p-1' });
+    await p1;
+
+    // Second prompt produces non-streamed direct result (num_turns === 0).
+    emit(ID, {
+      kind: 'commandLifecycle',
+      commandUuid: 'p-2',
+      state: 'started',
+    });
+    emit(ID, {
+      kind: 'threadMessage',
+      message: {
+        type: 'result',
+        subtype: 'success',
+        num_turns: 0,
+        result: 'Renamed to Demo',
+      },
+    });
+    resolvers[1]!({ stopReason: 'end_turn', userMessageId: 'p-2' });
+    await p2;
+
+    expect(
+      await server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTurnStatus, {
+        sessionId: ID,
+        promptId: 'p-1',
+      }),
+    ).toMatchObject({
+      turnResult: { promptId: 'p-1', resultText: 'Answer One' },
+    });
+    expect(
+      await server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTurnStatus, {
+        sessionId: ID,
+        promptId: 'p-2',
+      }),
+    ).toMatchObject({
+      turnResult: { promptId: 'p-2', resultText: 'Renamed to Demo' },
+    });
+  });
+
+  it('preserves titleSource across overlapping session/title requests', async () => {
+    const { server, live, extNotification, manager } = setup({
+      parentCapability: 'secret',
+    });
+    live.add(ID);
+    vi.spyOn(
+      server as unknown as { getCallContext(id: string): unknown },
+      'getCallContext',
+    ).mockReturnValue({ signal: new AbortController().signal });
+    (
+      manager as unknown as { requireSession: ReturnType<typeof vi.fn> }
+    ).requireSession = vi.fn(() => ({
+      requireConfig: () => ({
+        topicState: { getTopic: () => undefined },
+        getSessionArtifactProjectRoot: () => '/work',
+      }),
+    }));
+
+    let resolveFirstPersist!: () => void;
+    const firstPersistDone = new Promise<void>((resolve) => {
+      resolveFirstPersist = resolve;
+    });
+    let resolveSecondSet!: () => void;
+    const secondSetReady = new Promise<void>((resolve) => {
+      resolveSecondSet = resolve;
+    });
+    let setCalls = 0;
+    (
+      manager as unknown as {
+        setSessionTitle: ReturnType<typeof vi.fn>;
+        renameSession: ReturnType<typeof vi.fn>;
+      }
+    ).setSessionTitle = vi.fn(
+      async (_ctx, sessionId: string, title: string) => {
+        setCalls += 1;
+        if (setCalls === 2) await secondSetReady;
+        coreEvents.emit(CoreEvent.SessionTitleChanged, { sessionId, title });
+      },
+    );
+    let persistCalls = 0;
+    (
+      manager as unknown as {
+        renameSession: ReturnType<typeof vi.fn>;
+      }
+    ).renameSession = vi.fn(async () => {
+      persistCalls += 1;
+      if (persistCalls === 1) await firstPersistDone;
+    });
+
+    const first = server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+      sessionId: ID,
+      displayName: 'Manual Title',
+      titleSource: 'manual',
+    });
+    const second = server.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+      sessionId: ID,
+      displayName: 'Auto Title',
+      titleSource: 'auto',
+    });
+    resolveFirstPersist();
+    await first;
+    resolveSecondSet();
+    await second;
+
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.titleUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        title: 'Auto Title',
+        titleSource: 'auto',
+      },
+    );
+  });
+});
+
+describe('W1 child notifications', () => {
+  it('emits last-user-prompt, model-update, and title-update notifications', () => {
+    const { server, live, extNotification, sessionUpdate } = setup({
+      parentCapability: 'secret',
+    });
+    live.add(ID);
+    const emit = (event: Record<string, unknown>) =>
+      (
+        server as unknown as {
+          onThreadEvent(id: string, ev: Record<string, unknown>): void;
+        }
+      ).onThreadEvent(ID, event);
+
+    // Non-synthetic user prompt emits strict ISO-8601 timestamp; synthetic does not.
+    emit({
+      kind: 'messageReplay',
+      commandUuid: 'u-1',
+      message: { isSynthetic: true },
+    });
+    expect(extNotification).not.toHaveBeenCalled();
+    emit({ kind: 'messageReplay', commandUuid: 'u-2', message: {} });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.lastUserPrompt,
+      expect.objectContaining({
+        v: 1,
+        sessionId: ID,
+        timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/),
+      }),
+    );
+
+    // First model notice seeds baseline without firing; change emits model-update.
+    extNotification.mockClear();
+    emit({
+      kind: 'notice',
+      notice: { kind: 'availableModelsChanged', currentModel: 'model-a' },
+    });
+    expect(extNotification).not.toHaveBeenCalled();
+    emit({
+      kind: 'notice',
+      notice: { kind: 'availableModelsChanged', currentModel: 'model-b' },
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.modelUpdate,
+      { v: 1, sessionId: ID, currentModelId: 'model-b' },
+    );
+
+    // Kernel-originated title changes (topic tool, plan auto-naming, resume
+    // hydration) default to titleSource: 'auto' so they never overwrite manual
+    // renames in BridgeClient.
+    extNotification.mockClear();
+    sessionUpdate.mockClear();
+    coreEvents.emit(CoreEvent.SessionTitleChanged, {
+      sessionId: ID,
+      title: 'Auto Topic Title',
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.titleUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        title: 'Auto Topic Title',
+        titleSource: 'auto',
+      },
+    );
+    expect(sessionUpdate).toHaveBeenCalledWith({
+      sessionId: ID,
+      update: {
+        sessionUpdate: 'session_info_update',
+        title: 'Auto Topic Title',
+      },
+    });
+  });
+
+  it('labels explicit /rename prompts as manual while keeping subsequent kernel titles auto', async () => {
+    const { server, live, extNotification } = setup({
+      parentCapability: 'secret',
+    });
+    live.add(ID);
+    vi.spyOn(AcpServer.prototype, 'prompt').mockImplementation(async () => {
+      coreEvents.emit(CoreEvent.SessionTitleChanged, {
+        sessionId: ID,
+        title: 'Explicit User Title',
+      });
+      return { stopReason: 'end_turn', userMessageId: 'u-rename' };
+    });
+
+    await server.prompt({
+      sessionId: ID,
+      prompt: [{ type: 'text', text: '/rename Explicit User Title' }],
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.titleUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        title: 'Explicit User Title',
+        titleSource: 'manual',
+      },
+    );
+
+    // After /rename finishes, kernel-originated titles revert to 'auto'.
+    extNotification.mockClear();
+    coreEvents.emit(CoreEvent.SessionTitleChanged, {
+      sessionId: ID,
+      title: 'Background Topic Title',
+    });
+    expect(extNotification).toHaveBeenCalledWith(
+      CHILD_NOTIFICATIONS.titleUpdate,
+      {
+        v: 1,
+        sessionId: ID,
+        title: 'Background Topic Title',
+        titleSource: 'auto',
+      },
     );
   });
 });
