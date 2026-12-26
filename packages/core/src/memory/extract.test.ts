@@ -1246,5 +1246,28 @@ describe('auto-memory extraction', () => {
 
       expect(result.cursor.processedOffset).toBe(1);
     });
+
+    it.each([true, false, undefined])(
+      'propagates extractorEngaged from the agent execution result (%s)',
+      async (agentEngaged) => {
+        vi.mocked(runAutoMemoryExtractionByAgent).mockResolvedValueOnce({
+          touchedTopics: [],
+          touchedProjectScope: false,
+          touchedUserScope: false,
+          hasToolActivity: true,
+          extractorEngaged: agentEngaged,
+          systemMessage: undefined,
+        });
+
+        const result = await runAutoMemoryExtract({
+          projectRoot,
+          sessionId: 'session-1',
+          config: mockConfig,
+          history: [{ role: 'user', parts: [{ text: 'hello' }] }],
+        });
+
+        expect(result.extractorEngaged).toBe(agentEngaged === true);
+      },
+    );
   });
 });

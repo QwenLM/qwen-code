@@ -169,7 +169,7 @@ test('opening a goal from the card header loads its session @smoke', async ({
   expect(stripGoalsColor).not.toBe(untintedFg);
 });
 
-test('a stopped goal shows its lifecycle tone and budget progress @smoke', async ({
+test('a stopped goal shows its lifecycle tone and budget progress', async ({
   page,
   baseURL,
 }) => {
@@ -281,7 +281,7 @@ test('a stopped goal shows its lifecycle tone and budget progress @smoke', async
   expect(pillColor).not.toBe(untintedFg);
 });
 
-test('a paused goal strip paints the attention tone @smoke', async ({
+test('a paused goal strip paints the attention tone', async ({
   page,
   baseURL,
 }) => {
@@ -322,7 +322,7 @@ test('a paused goal strip paints the attention tone @smoke', async ({
   expect(stripColor).not.toBe(untintedFg);
 });
 
-test('the create form targets the picked workspace @smoke', async ({
+test('the create form targets the picked workspace', async ({
   page,
   baseURL,
 }) => {
@@ -373,7 +373,7 @@ test('the create form targets the picked workspace @smoke', async ({
   ).not.toContain('ship the secondary goal');
 });
 
-test('pausing a secondary goal uses its own session route @smoke', async ({
+test('pausing a secondary goal uses its own session route', async ({
   page,
   baseURL,
 }) => {
@@ -408,7 +408,7 @@ test('pausing a secondary goal uses its own session route @smoke', async ({
   ).toBeVisible();
 });
 
-test('one workspace failing keeps the others listed @smoke', async ({
+test('one workspace failing keeps the others listed', async ({
   page,
   baseURL,
 }) => {
@@ -434,7 +434,7 @@ test('one workspace failing keeps the others listed @smoke', async ({
   await expect(page.getByText('secondary listing exploded')).toBeVisible();
 });
 
-test('an untrusted secondary is neither listed nor requested @smoke', async ({
+test('an untrusted secondary is neither listed nor requested', async ({
   page,
   baseURL,
 }) => {
@@ -460,7 +460,7 @@ test('an untrusted secondary is neither listed nor requested @smoke', async ({
   expect(status).toBe(403);
 });
 
-test('an advertised workspace with no goals lists empty, not an error @smoke', async ({
+test('an advertised workspace with no goals lists empty, not an error', async ({
   page,
   baseURL,
 }) => {
@@ -476,7 +476,7 @@ test('an advertised workspace with no goals lists empty, not an error @smoke', a
   await expect(page.getByTestId('goals-skipped')).toHaveCount(0);
 });
 
-test('a single workspace keeps the plain primary-only view @smoke', async ({
+test('a single workspace keeps the plain primary-only view', async ({
   page,
   baseURL,
 }) => {
@@ -500,7 +500,7 @@ test('a single workspace keeps the plain primary-only view @smoke', async ({
   ).toHaveLength(0);
 });
 
-test('both surfaces agree on the primary goal even if the map carries a primary key @smoke', async ({
+test('both surfaces agree on the primary goal even if the map carries a primary key', async ({
   page,
   baseURL,
 }) => {
@@ -535,7 +535,7 @@ test('both surfaces agree on the primary goal even if the map carries a primary 
   await expect(primaryCard.getByText('Paused', { exact: true })).toBeVisible();
 });
 
-test('a retry after a failed creation targets the newly picked workspace @smoke', async ({
+test('a retry after a failed creation targets the newly picked workspace', async ({
   page,
   baseURL,
 }) => {
@@ -617,7 +617,7 @@ test('a retry after a failed creation targets the newly picked workspace @smoke'
   ).not.toContain('stranded retry goal');
 });
 
-test('a stale picker selection reconciles to the default workspace @smoke', async ({
+test('a stale picker selection reconciles to the default workspace', async ({
   page,
   baseURL,
 }) => {

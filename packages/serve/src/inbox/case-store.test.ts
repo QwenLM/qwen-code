@@ -42,7 +42,10 @@ beforeEach(() => {
   visible = true;
   store = open();
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(dir, { recursive: true, force: true });
+});
 const signal = {
   workspaceId: 'w',
   source: { repository: 'GitHub.com/Org/Repo', pr: 7 },
@@ -85,6 +88,25 @@ function dispatch(action: InboxDecision['action'] = 'resume_session') {
   expect(fresh).toBe(true);
   return { ...p, key };
 }
+it('orders recent cases by latest update for bounded context scans', () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_767_225_600_000);
+  const older = store.ingest({ ...signal, workspaceId: 'w2' }).case;
+  vi.setSystemTime(1_767_225_602_000);
+  const newest = store.ingest({ ...signal, workspaceId: 'w' }).case;
+  vi.setSystemTime(1_767_225_601_000);
+  const middle = store.ingest({
+    ...signal,
+    event: { id: 'ci-8', version: '1' },
+    source: { repository: 'github.com/org/repo', pr: 8 },
+  }).case;
+  const ids = (options = {}) =>
+    store.list({ order: 'recent', ...options }).items.map((c) => c.id);
+  expect(ids()).toEqual([newest.id, middle.id, older.id]);
+  expect(ids({ workspaceId: 'w' })).toEqual([newest.id, middle.id]);
+  const page = store.list({ order: 'recent', limit: 1 });
+  expect(ids({ cursor: page.nextCursor, limit: 1 })).toEqual([middle.id]);
+});
 it('rekeys open case refs and seen versions without bumping the case revision', () => {
   const c = store.ingest(signal).case;
   expect(c.eventRefs).toEqual([signal.event]);
@@ -205,6 +227,44 @@ it('allows cancelling a held case that has no decision', () => {
     store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
   ).toBe('cancelled');
 });
+it('allows retrying a verified dispatch failure through the decision route', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    analysis.revision,
+    {
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+      targetSessionId: 's',
+      settingsRevision: 1,
+      reason: 'fix',
+      expectedOutcome: 'green',
+    },
+    ['p'],
+    'automatic',
+  );
+  const { key } = store.reserve(
+    c.id,
+    proposed.revision,
+    proposed.decision!.id,
+    's',
+  );
+  const failed = store.recordFailure(c.id, key, {
+    id: 'failed-result',
+    sessionId: 's',
+    terminal: 'error',
+  });
+  expect(failed.state).toBe('awaiting_user');
+  expect(store.journal(c.id).intents.at(-1)?.failure).toBeDefined();
+  const retried = store.decide(c.id, {
+    revision: failed.revision,
+    choice: 'retry',
+  });
+  expect(retried.state).toBe('pending');
+  expect(retried.decision).toBeUndefined();
+});
+
 it('rejects cancel and retry with a foreign decision id including when no decision exists', () => {
   const p = propose();
   expect(() =>
@@ -665,4 +725,29 @@ it('names the blocked session and case on reserve -> cancel -> turn ingest and u
   expect(String(err)).toContain(c.id);
   expect(store.notDelivered(c.id, key).state).toBe('cancelled');
   expect(store.ingest(turn).accepted).toBe(true);
+});
+it('snapshots the proposal dispatch context into the reserved intent', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const proposed = store.propose(
+    c.id,
+    analysis.revision,
+    {
+      action: 'dispatch_playbook',
+      playbookId: 'diagnose_pr_readonly',
+      targetSessionId: 's',
+      settingsRevision: 1,
+      reason: 'diagnose',
+      expectedOutcome: 'reported',
+    },
+    ['policy-d1'],
+    'automatic',
+    { head: 'a'.repeat(40), threads: [], signals: ['failingCi'] },
+  );
+  store.reserve(c.id, proposed.revision, proposed.decision!.id, 's');
+  expect(store.journal(c.id).intents.at(-1)).toMatchObject({
+    signals: ['failingCi'],
+    policyIds: ['policy-d1'],
+    title: 'PR',
+  });
 });

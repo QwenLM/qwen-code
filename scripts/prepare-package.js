@@ -50,8 +50,20 @@ const TEST_FILE_RE = /\.(test|spec)\.(d\.)?[mc]?[jt]s(\.map)?$/;
 // Web Shell precompressed .gz companions retained by host-runtime builds plus
 // continued renderer, Web Shell, and bundled asset growth pushed the 2026-12-23
 // Desktop checks run to 170,436,704 bytes; a worktree build of d8bf86d8b36e
-// measures 170,486,395 bytes. 164 MiB leaves 1,480,069 bytes to the cap.
-const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 164 * 1024 * 1024;
+// measures 170,486,395 bytes. 164 MiB left 1,480,069 bytes to the cap.
+// Shipped Web Shell workspace file browsing/previews and PR panel asset growth
+// pushed the 2026-12-25 nightly release run 51848154511 at e514f8ac2219 to
+// 172,159,631 bytes (and tui-parity run 51835588887 at 3e4f082a8fc7 to
+// 172,159,479 bytes). 168 MiB leaves 4,001,137 bytes to the cap.
+const DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES = 168 * 1024 * 1024;
+// Host-runtime builds (`--host-runtime`, npmDistribution: false) retain all
+// cross-platform binaries in dist/vendor (~26 MiB) that npm distribution splits
+// into per-platform optional packages. On 2026-12-25, bc78b8c5a67c reached
+// 172,082,182 bytes in managed-runtime packaging, exceeding the then-164 MiB
+// npm cap. Track host-runtime separately at 180 MiB (188,743,680 bytes) so the
+// npm tarball budget stays strict at 168 MiB while giving host-runtime builds
+// ~15.9 MiB of headroom.
+const DEFAULT_MAX_HOST_RUNTIME_UNPACKED_BYTES = 180 * 1024 * 1024;
 const PACKAGE_TEXT_FILE_RE =
   /\.(?:[cm]?[jt]sx?|json|md|html|css|txt|ya?ml|sh|svg|map)$/i;
 const PACKAGE_SCAN_FORBIDDEN_LITERALS = [
@@ -471,11 +483,16 @@ export function preparePackage({
   rootDir = defaultRootDir,
   requireNativeAudioCapture = process.env
     .QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD === '1',
-  maxPackageUnpackedBytes = DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES,
+  maxPackageUnpackedBytes,
   opentuiModulesDir,
   npmDistribution = true,
 } = {}) {
   const distDir = path.join(rootDir, 'dist');
+  const resolvedMaxPackageUnpackedBytes =
+    maxPackageUnpackedBytes ??
+    (npmDistribution
+      ? DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES
+      : DEFAULT_MAX_HOST_RUNTIME_UNPACKED_BYTES);
 
   verifyBundleArtifacts(rootDir, distDir);
   if (npmDistribution) {
@@ -492,7 +509,7 @@ export function preparePackage({
   });
   writeDistPackageJson(rootDir, distDir, npmDistribution);
   assertNoSensitivePackageScanLiterals(distDir);
-  assertPreparedPackageSize(distDir, maxPackageUnpackedBytes);
+  assertPreparedPackageSize(distDir, resolvedMaxPackageUnpackedBytes);
   printPackageStructure(distDir);
 }
 
@@ -1318,10 +1335,11 @@ function assertPreparedPackageSize(distDir, maxUnpackedBytes) {
   );
 }
 
-// Host-runtime builds (used by the desktop app) keep cross-platform vendor
-// binaries inside dist/vendor, leaving less headroom under the 164 MiB cap.
-// Drop .br companions and keep .gz + raw files so every client (localhost and
-// plain-HTTP LAN) still receives precompressed assets while freeing ~7.4 MiB.
+// Host-runtime builds (used by the desktop app and managed runtime) keep
+// cross-platform vendor binaries inside dist/vendor, leaving less headroom
+// under the 180 MiB host-runtime cap. Drop .br companions and keep .gz + raw
+// files so every client (localhost and plain-HTTP LAN) still receives
+// precompressed assets while freeing ~7.4 MiB.
 function pruneHostRuntimeWebShellBrotli(distDir) {
   const webShellDir = path.join(distDir, 'web-shell');
   if (!fs.existsSync(webShellDir)) return;
