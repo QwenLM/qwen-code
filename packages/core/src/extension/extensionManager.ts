@@ -95,6 +95,9 @@ import {
 } from './i18n.js';
 import {
   getEnvContents,
+  ExtensionSettingsReadError,
+  getScopedEnvContents,
+  ExtensionSettingScope,
   clearWorkspaceExtensionSettings,
   maybePromptForSettings,
   prepareWorkspaceExtensionSettings,
@@ -2622,7 +2625,7 @@ export class ExtensionManager {
     loadedManifest: LoadedExtensionManifest;
     preLoadStamps?: Map<string, string> | null;
   }> {
-    const { workspaceDir } = context;
+    const { workspaceDir = this.workspaceDir } = context;
     const loadedManifest = this.loadExtensionManifest({
       extensionDir: effectiveExtensionPath,
       workspaceDir,
@@ -2806,6 +2809,65 @@ export class ExtensionManager {
           debugLogger.warn(
             `Could not read runtime settings for extension "${extension.name}".`,
           );
+        }
+      }
+
+      if (
+        !options.versionSlot &&
+        loadedManifest.format === 'qwen' &&
+        loadedManifest.config.mcpServers &&
+        config.settings?.length
+      ) {
+        const pathOptions = this.getExtensionSettingsPathOptions(
+          extension,
+          context.workspaceDir,
+          options.workspaceManifest,
+        );
+        try {
+          const values = this.isCurrentTrustedWorkspace(
+            pathOptions.workspaceDir ?? this.workspaceDir,
+          )
+            ? await getEnvContents(config, extension.id, pathOptions)
+            : await getScopedEnvContents(
+                config,
+                extension.id,
+                ExtensionSettingScope.USER,
+                pathOptions,
+              );
+          this.runtimeExtensionMcpServers.set(
+            extension,
+            Object.fromEntries(
+              Object.entries(loadedManifest.config.mcpServers).map(
+                ([name, original]) => [
+                  name,
+                  {
+                    ...config.mcpServers?.[name],
+                    ...(original.headers === undefined
+                      ? {}
+                      : {
+                          headers: resolveEnvVarsInObject(
+                            original.headers,
+                            values,
+                          ),
+                        }),
+                    ...(original.env === undefined
+                      ? {}
+                      : { env: resolveEnvVarsInObject(original.env, values) }),
+                  },
+                ],
+              ),
+            ),
+          );
+        } catch (error) {
+          const code =
+            error instanceof ExtensionSettingsReadError
+              ? error.code
+              : 'unexpected';
+          const warning = `Unable to read settings for extension "${config.name}". Its MCP servers are disabled (settings:${code}). Check credential storage availability, then restart or reload the extension. If settings are confirmed missing or corrupt, back them up before uninstalling and reinstalling.`;
+          process.stderr.write(`[warn] ${warning}\n`);
+          debugLogger.warn(warning);
+          extension.config = { ...config, mcpServers: undefined };
+          extension.mcpServers = undefined;
         }
       }
 
