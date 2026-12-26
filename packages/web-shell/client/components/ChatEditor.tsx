@@ -163,7 +163,6 @@ import {
 } from './model-picker-alias';
 import { channelKeyIf } from '../utils/model-channel';
 import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
-import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
@@ -229,7 +228,7 @@ import {
 } from './ui/popover';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Button } from './ui/button';
-import { guardModelItems, useModelScope } from './ModelScope';
+import { useChatEditorModelControls } from './chat-editor-model-controls';
 import type { ModelSelection, ModelScopeState } from './ModelScope';
 import { Switch } from './ui/switch';
 import {
@@ -2860,39 +2859,24 @@ export const ChatEditor = memo(
     useEffect(() => {
       if (modelDropdownOpen) void onRefreshModelHealthRef.current?.();
     }, [modelDropdownOpen]);
-    const rowBlocked = Boolean(modelScope?.busy && !modelScope.pending);
-    const shortcutItems = useModelShortcuts(
-      onSelectModel ? modelShortcutsKey : undefined,
-      availableModels,
-      unavailableModels,
-      modelRoutes,
-    );
-    const modelItems = guardModelItems(shortcutItems, rowBlocked, currentModel);
-    const scope = useModelScope(
-      modelScope,
-      onSelectModel,
-      modelItems,
-      modelControlsDisabled,
-    );
-    const choices = useComposerEffort({
-      scope: pickerContext,
-      currentModel,
-      reasoning,
-      disabled: modelControlsDisabled,
-      onModel: scope.selectModel,
-      onEffort: onSelectReasoningEffort,
-      open: modelDropdownOpen,
-      close: () => {
-        closePickers();
-        if (!mobileModelSheet) core.focus();
-      },
-    });
-    const modelBusy = choices.busy || scope.scopeBusy;
-    useEffect(() => {
-      if (modelControlsDisabled && !modelBusy && !mobileModelSheet) {
-        closePickers();
-      }
-    }, [modelControlsDisabled, modelBusy, mobileModelSheet, closePickers]);
+    const { rowBlocked, modelItems, scope, choices, modelBusy } =
+      useChatEditorModelControls({
+        modelScope,
+        onSelectModel,
+        modelShortcutsKey,
+        availableModels,
+        unavailableModels,
+        modelRoutes,
+        currentModel,
+        modelControlsDisabled,
+        reasoning,
+        pickerContext,
+        onSelectReasoningEffort,
+        modelDropdownOpen,
+        mobileModelSheet,
+        closePickers,
+        focus: core.focus,
+      });
     const [internalActiveContextMenu, setInternalActiveContextMenu] = useState<
       'workspace' | 'git' | 'branch' | null
     >(null);

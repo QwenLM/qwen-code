@@ -62,7 +62,7 @@ import {
   type SessionTitleSuggestionDeps,
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
-import { ModelTurnBoundary } from './model-turn-boundary.js';
+import * as boundary from './model-turn-boundary.js';
 import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
 import { requestChild } from '../channel/request-child.js';
@@ -569,14 +569,6 @@ function isDefinitiveAcpRequestError(error: unknown): boolean {
   );
 }
 
-function getCanonicalModelId(response: unknown, fallback: string): string {
-  if (!isRecord(response) || !isRecord(response['_meta'])) return fallback;
-  const modelSwitch = response['_meta'][META_KEYS.modelSwitch];
-  if (!isRecord(modelSwitch)) return fallback;
-  const modelId = modelSwitch['modelId'];
-  return typeof modelId === 'string' ? modelId : fallback;
-}
-
 function isBulkReplayUpdate(value: unknown): value is SessionUpdate {
   if (!isRecord(value)) return false;
   const updateType = value['sessionUpdate'];
@@ -1016,7 +1008,7 @@ interface SessionEntry {
    * swallowed at the tail like `promptQueue`.
    */
   modelChangeQueue: Promise<void>;
-  modelBoundary: ModelTurnBoundary;
+  modelBoundary: boundary.ModelTurnBoundary;
   /**
    * True while the bridge is driving a model roundtrip
    * (`setSessionModel` / `applyModelServiceId`) for this session. The
@@ -6485,7 +6477,7 @@ export function createSessionControlPlane(
             type: 'settings_changed',
             data: {
               key: 'model.name',
-              value: getCanonicalModelId(result, modelId),
+              value: boundary.getCanonicalModelId(result, modelId),
             },
             ...(originatorClientId ? { originatorClientId } : {}),
           });
@@ -7683,7 +7675,7 @@ export function createSessionControlPlane(
       settledMidTurnMessageIds: [],
       promotedMidTurnMessageIds: [],
       modelChangeQueue: Promise.resolve(),
-      modelBoundary: new ModelTurnBoundary(),
+      modelBoundary: new boundary.ModelTurnBoundary(),
       approvalModeQueue: Promise.resolve(),
       modelPublishGeneration: 0,
       approvalModePublishGeneration: 0,
@@ -12435,23 +12427,13 @@ export function createSessionControlPlane(
                   }
                   return copy;
                 })();
-                await entry.modelBoundary.waitForApplying();
-                // Waiting for a pending model switch can yield; cancellation,
-                // deadline expiry, or session close may have landed meanwhile
-                // and must still refuse this dispatch.
-                assertLivePromptEntry(sessionId, entry);
-                if (isClosingOrAuthorizingClose(entry)) {
-                  throw new SessionNotFoundError(sessionId);
-                }
-                if (pendingAbort.signal.aborted) {
-                  if (
-                    pendingAbort.signal.reason instanceof
-                    PromptDeadlineExceededError
-                  ) {
-                    throw pendingAbort.signal.reason;
-                  }
-                  throw new DOMException('Prompt aborted', 'AbortError');
-                }
+                await entry.modelBoundary.waitForApplyingAndRecheck(
+                  sessionId,
+                  isClosingOrAuthorizingClose(entry),
+                  pendingAbort.signal,
+                  assertLivePromptEntry,
+                  entry,
+                );
                 // Resolving attachments can yield; a quarantine that began
                 // meanwhile still refuses the prompt before it is sent.
                 assertChannelAdmitsPrompts(entry);
@@ -15273,8 +15255,7 @@ export function createSessionControlPlane(
       if (byId.get(sessionId) !== entry) {
         throw new SessionNotFoundError(sessionId);
       }
-      const modelBoundary = entry.modelBoundary.snapshot();
-      return { ...status, state: { ...status.state, modelBoundary } };
+      return entry.modelBoundary.withSnapshot(status);
     },
 
     async getConfirmedSessionContextStatus(sessionId) {
@@ -15945,51 +15926,17 @@ export function createSessionControlPlane(
         entry,
         context?.clientId,
       );
-      const guardedSwitch = modelSwitch.hasModelSwitchGuard(req);
-      const boundaryRequested = ModelTurnBoundary.requested(req);
-      const cancelValue = req._meta?.['cancelPendingModel'];
-      const cancelling =
-        typeof cancelValue === 'string' && cancelValue.length > 0;
-      if (boundaryRequested && guardedSwitch) {
-        throw RequestError.invalidParams(
-          undefined,
-          'modelAtTurnBoundary and cancelPendingModel cannot be combined with a model switch guard',
-        );
-      }
-      if (
-        boundaryRequested &&
-        !cancelling &&
-        (typeof req.modelId !== 'string' || req.modelId.length === 0)
-      ) {
-        throw RequestError.invalidParams(
-          undefined,
-          '`modelId` is required and must be a non-empty string',
-        );
-      }
-      if (
-        boundaryRequested &&
-        cancelling &&
-        typeof req.modelId === 'string' &&
-        req.modelId.length > 0
-      ) {
-        throw RequestError.invalidParams(
-          undefined,
-          '`cancelPendingModel` requires an empty `modelId`',
-        );
-      }
+      const { boundaryRequested, guardedSwitch } =
+        boundary.classifyModelSwitchRequest(req);
       if (boundaryRequested) {
-        return entry.modelBoundary.run(
+        return boundary.runModelSwitchBoundary(
           entry,
           req,
           originatorClientId,
           context,
-          () => {
-            assertLivePromptEntry(sessionId, entry);
-            if (entry.closing) throw new SessionNotFoundError(sessionId);
-            assertChannelAdmitsPrompts(entry);
-          },
-          (change, source) =>
-            bridgeApi.setSessionModel(sessionId, change, source),
+          assertLivePromptEntry,
+          assertChannelAdmitsPrompts,
+          bridgeApi.setSessionModel,
         );
       }
       const persistDefault =
@@ -16077,7 +16024,7 @@ export function createSessionControlPlane(
               type: 'settings_changed',
               data: {
                 key: 'model.name',
-                value: getCanonicalModelId(result, req.modelId),
+                value: boundary.getCanonicalModelId(result, req.modelId),
               },
               ...(originatorClientId ? { originatorClientId } : {}),
             });
@@ -16096,16 +16043,7 @@ export function createSessionControlPlane(
           }
         }
       };
-      // An explicit immediate switch supersedes a queued turn-boundary
-      // intent now, before the turn boundary can drain the stale intent
-      // ahead of this request in the model FIFO. A guarded switch restores
-      // the intent when the guard refuses before applying.
-      const supersededPending = guardedSwitch
-        ? entry.modelBoundary.takePending(entry)
-        : undefined;
-      if (!guardedSwitch) {
-        entry.modelBoundary.clearPending(entry);
-      }
+      const held = entry.modelBoundary.prepareSwitch(entry, guardedSwitch);
       const work = modelSwitch.queueModelChange(entry, normalized, apply, {
         beginSideRequest,
         transportClosed,
@@ -16136,9 +16074,7 @@ export function createSessionControlPlane(
         // 5xx, which doesn't reach passive viewers. `publish()` never
         // throws (see `publishModelSwitched`), so no wrapper.
         if (modelSwitch.isModelSwitchGuardRefusal(err)) {
-          if (supersededPending) {
-            entry.modelBoundary.restorePending(entry, supersededPending);
-          }
+          entry.modelBoundary.settleSwitch(entry, held, true);
         } else {
           entry.events.publish({
             type: 'model_switch_failed',
@@ -16152,7 +16088,7 @@ export function createSessionControlPlane(
         }
         throw err;
       }
-      entry.modelBoundary.commitPending(supersededPending);
+      entry.modelBoundary.settleSwitch(entry, held, false);
       return response;
     },
 

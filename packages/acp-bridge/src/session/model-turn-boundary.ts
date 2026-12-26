@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  SetSessionModelRequest,
-  SetSessionModelResponse,
+import {
+  RequestError,
+  type SetSessionModelRequest,
+  type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
+import {
+  PromptDeadlineExceededError,
+  SessionNotFoundError,
+} from '../bridgeErrors.js';
 import type { EventBus } from '../eventBus.js';
+import { META_KEYS } from '@qwen-code/acp-protocol/child/meta-keys.js';
+import { hasModelSwitchGuard } from './model-switch-guard.js';
 
 export interface ModelTurnBoundaryOwner {
   sessionId: string;
@@ -185,6 +192,48 @@ export class ModelTurnBoundary {
     }
   }
 
+  prepareSwitch(
+    owner: ModelTurnBoundaryOwner,
+    guarded: boolean,
+  ): ModelTurnBoundaryPending | undefined {
+    if (!guarded) {
+      this.clearPending(owner);
+      return undefined;
+    }
+    return this.takePending(owner);
+  }
+
+  settleSwitch(
+    owner: ModelTurnBoundaryOwner,
+    pending: ModelTurnBoundaryPending | undefined,
+    refused: boolean,
+  ) {
+    if (refused) {
+      this.restorePending(owner, pending);
+    } else {
+      this.commitPending(pending);
+    }
+  }
+
+  async waitForApplyingAndRecheck<T extends ModelTurnBoundaryOwner>(
+    sessionId: string,
+    closing: boolean,
+    signal: AbortSignal,
+    assertLive: (sessionId: string, entry: T) => void,
+    owner: T,
+  ) {
+    await this.waitForApplying();
+    assertLive(sessionId, owner);
+    throwIfPromptBoundaryRefused(sessionId, closing, signal);
+  }
+
+  withSnapshot<T extends { state: Record<string, unknown> }>(status: T) {
+    return {
+      ...status,
+      state: { ...status.state, modelBoundary: this.snapshot() },
+    };
+  }
+
   private start(apply: Apply) {
     const work = apply();
     // The model FIFO serializes all writes, but a fast-failing newer apply
@@ -199,4 +248,107 @@ export class ModelTurnBoundary {
     });
     return work;
   }
+}
+
+export function runModelSwitchBoundary<
+  TEntry extends ModelTurnBoundaryOwner & {
+    modelBoundary: ModelTurnBoundary;
+    closing?: boolean;
+  },
+  TSource,
+>(
+  entry: TEntry,
+  req: SetSessionModelRequest,
+  originatorClientId: string | undefined,
+  source: TSource | undefined,
+  assertLive: (sessionId: string, entry: TEntry) => void,
+  assertAdmits: (entry: TEntry) => void,
+  dispatch: (
+    sessionId: string,
+    change: SetSessionModelRequest,
+    source: TSource | undefined,
+  ) => Promise<SetSessionModelResponse>,
+) {
+  return entry.modelBoundary.run(
+    entry,
+    req,
+    originatorClientId,
+    source,
+    () => {
+      assertLive(entry.sessionId, entry);
+      if (entry.closing) throw new SessionNotFoundError(entry.sessionId);
+      assertAdmits(entry);
+    },
+    (change, src) => dispatch(entry.sessionId, change, src),
+  );
+}
+
+export function classifyModelSwitchRequest(req: SetSessionModelRequest) {
+  const guardedSwitch = hasModelSwitchGuard(req);
+  const boundaryRequested = ModelTurnBoundary.requested(req);
+  const cancelValue = req._meta?.['cancelPendingModel'];
+  const cancelling = typeof cancelValue === 'string' && cancelValue.length > 0;
+  if (boundaryRequested && guardedSwitch) {
+    throw RequestError.invalidParams(
+      undefined,
+      'modelAtTurnBoundary and cancelPendingModel cannot be combined with a model switch guard',
+    );
+  }
+  if (
+    boundaryRequested &&
+    !cancelling &&
+    (typeof req.modelId !== 'string' || req.modelId.length === 0)
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      '`modelId` is required and must be a non-empty string',
+    );
+  }
+  if (
+    boundaryRequested &&
+    cancelling &&
+    typeof req.modelId === 'string' &&
+    req.modelId.length > 0
+  ) {
+    throw RequestError.invalidParams(
+      undefined,
+      '`cancelPendingModel` requires an empty `modelId`',
+    );
+  }
+  return { boundaryRequested, guardedSwitch };
+}
+
+export function throwIfPromptBoundaryRefused(
+  sessionId: string,
+  closing: boolean,
+  signal: AbortSignal,
+) {
+  if (closing) throw new SessionNotFoundError(sessionId);
+  if (signal.aborted) {
+    if (signal.reason instanceof PromptDeadlineExceededError) {
+      throw signal.reason;
+    }
+    throw new DOMException('Prompt aborted', 'AbortError');
+  }
+}
+
+export function getCanonicalModelId(
+  response: unknown,
+  fallback: string,
+): string {
+  if (
+    typeof response !== 'object' ||
+    response === null ||
+    !('_meta' in response) ||
+    typeof response._meta !== 'object' ||
+    response._meta === null
+  ) {
+    return fallback;
+  }
+  const modelSwitch = (response._meta as Record<string, unknown>)[
+    META_KEYS.modelSwitch
+  ];
+  if (typeof modelSwitch !== 'object' || modelSwitch === null) return fallback;
+  const modelId = (modelSwitch as Record<string, unknown>)['modelId'];
+  return typeof modelId === 'string' ? modelId : fallback;
 }
