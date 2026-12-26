@@ -3410,6 +3410,33 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.moveToWorkspace': 'Move to workspace…',
   'sidebar.moveToWorkspaceHint':
     "The conversation continues in the chosen workspace and runs its tools there. It leaves this workspace's groups.",
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sidebar.moveToWorkspaceWorktreeHint':
+          'Worktree sessions move their branch and local changes when both workspaces share the same Git repository; across different repositories, only the conversation moves and any dirty source worktree is kept intact.',
+        'sidebar.moveToWorkspaceSearchPlaceholder': 'Filter workspaces…',
+        'sidebar.moveToWorkspaceNoMatches': 'No matching workspaces',
+        'sidebar.moveToWorkspaceBulkTitle': (v) =>
+          v?.count === 1
+            ? 'Move 1 session to workspace…'
+            : `Move ${v?.count ?? 0} sessions to workspace…`,
+        'sidebar.moveToWorkspaceBulkSkippedNote': (v) =>
+          v?.count === 1
+            ? '1 selected session is running or cannot be moved and will be skipped.'
+            : `${v?.count ?? 0} selected sessions are running or cannot be moved and will be skipped.`,
+        'sidebar.moveToWorkspaceBulkPartialFailed': (v) =>
+          `Moved ${v?.moved ?? 0} session(s); ${v?.failed ?? 0} could not be moved.`,
+        'sidebar.moveToWorkspacePreservedWorktree': (v) =>
+          `Source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.moveToWorkspaceMigratedPreservedWorktree': (v) =>
+          `Moved branch and local changes into the new worktree; source worktree was kept at ${v?.path ?? ''}.`,
+        'sidebar.bulkMove': 'Move',
+        'sessionsOverview.bulkMoveHint': (v) =>
+          v?.count === 1
+            ? 'Move 1 selected session to another workspace'
+            : `Move ${v?.count ?? 0} selected sessions to another workspace`,
+      } satisfies Messages)),
   'sidebar.moveToWorkspaceFailed': 'Could not move the session',
   'sidebar.moveRunningDisabled':
     'Wait for the session to finish before moving it',
