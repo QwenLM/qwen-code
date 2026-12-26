@@ -518,13 +518,11 @@ describe('autofix-ci probe funnel', () => {
     });
   });
   it('clears a cached green baseline when branch history shows its rerun failed', async () => {
-    const cached = 'a'.repeat(24);
+    const base = 'a'.repeat(24);
     const tip = 'b'.repeat(24);
-    const green = ciRun({ id: 1, headSha: cached });
-    const failed = {
-      ...ciRun({ id: 2, headSha: cached, conclusion: 'failure' }),
-      runAttempt: 2,
-    };
+    const green = ciRun({ id: 1, headSha: base });
+    const failed = ciRun({ id: 2, headSha: base, conclusion: 'failure' });
+    failed.runAttempt = 2;
     const tipRuns = Array.from({ length: 39 }, (_, i) =>
       ciRun({ id: 10 + i, headSha: tip, conclusion: 'failure' }),
     );
@@ -534,28 +532,24 @@ describe('autofix-ci probe funnel', () => {
       jobs: [ciJob({ id: 5000 })],
       log: 'unit\tFAIL src/math.test.ts > adds',
     };
-    const tipListing = async ({ headSha }: { headSha: string }) =>
-      headSha === tip
-        ? { runs: tipRuns, complete: true }
-        : { runs: [], complete: false };
-    await probe(makeProvider({ tipSha: cached, runs: [green] }));
-    expect(await probe(makeProvider(failing))).toMatchObject({
-      action: 'fix',
-      lastGreenSha: null,
+    const listing =
+      (runs: CiWorkflowRun[], complete: boolean) =>
+      async ({ headSha }: { headSha: string }) =>
+        headSha === tip
+          ? { runs: tipRuns, complete: true }
+          : { runs, complete };
+    const withListing = (runs: CiWorkflowRun[], complete: boolean) => ({
+      ...makeProvider(failing),
+      listTipRuns: listing(runs, complete),
     });
-    await probe(makeProvider({ tipSha: cached, runs: [green] }));
-    expect(
-      await probe({ ...makeProvider(failing), listTipRuns: tipListing }),
-    ).toMatchObject({ action: 'fix', lastGreenSha: cached });
-    expect(
-      await probe({
-        ...makeProvider(failing),
-        listTipRuns: async ({ headSha }) =>
-          headSha === tip
-            ? { runs: tipRuns, complete: true }
-            : { runs: [failed], complete: true },
-      }),
-    ).toMatchObject({ action: 'fix', lastGreenSha: null });
+    await probe(makeProvider({ tipSha: base, runs: [green] }));
+    const missing = await probe(makeProvider(failing));
+    expect(missing).toMatchObject({ action: 'fix', lastGreenSha: null });
+    await probe(makeProvider({ tipSha: base, runs: [green] }));
+    const kept = await probe(withListing([], false));
+    expect(kept).toMatchObject({ action: 'fix', lastGreenSha: base });
+    const dropped = await probe(withListing([failed], true));
+    expect(dropped).toMatchObject({ action: 'fix', lastGreenSha: null });
   });
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
     await expect(ciLog(999, makeProvider({ runs: [] }))).rejects.toMatchObject({

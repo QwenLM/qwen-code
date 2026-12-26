@@ -133,17 +133,18 @@ export function optionTextEffectiveSkip(
     if (prop) {
       const key = (prop[1] ?? prop[2])!;
       const value = prop[3]!;
-      const staticTruthy = optionValueStaticTruthiness(value, resolve);
       let truthy: boolean;
       let valueAdded = segAdded;
-      if (staticTruthy.known) {
-        truthy = staticTruthy.truthy;
-        valueAdded = segAdded || staticTruthy.added;
-      } else if (key === 'skipIf' || key === 'runIf') {
-        truthy =
-          /\S/.test(value) && !/^(?:false|null|undefined)$/.test(value.trim());
+      if (key === 'skipIf' || key === 'runIf') {
+        truthy = /\S/.test(value);
       } else {
-        truthy = JS_SKIP_OPTION_RE.test(trimmed);
+        const staticTruthy = optionValueStaticTruthiness(value, resolve);
+        if (staticTruthy.known) {
+          truthy = staticTruthy.truthy;
+          valueAdded = segAdded || staticTruthy.added;
+        } else {
+          truthy = JS_SKIP_OPTION_RE.test(trimmed);
+        }
       }
       skip = truthy;
       added = truthy ? valueAdded : false;
