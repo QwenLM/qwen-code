@@ -1273,6 +1273,12 @@ describe('workspace GitHub PR viewed files routes', () => {
           vi.fn().mockResolvedValue(viewedFilesResult('PR_A', url('a'))),
         ),
       ).toMatchObject(changed);
+      const viewedB = vi
+        .fn()
+        .mockResolvedValue(viewedFilesResult('PR_B', url('b')));
+      expect(
+        await read(vi.fn().mockResolvedValue(resolvedA), viewedB),
+      ).toMatchObject(changed);
       fetchFiles.mockResolvedValueOnce(singleFileFilesResult(url('b')));
       expect(await read(startOnA().mockResolvedValue(error))).toMatchObject(
         changed,
@@ -1288,8 +1294,20 @@ describe('workspace GitHub PR viewed files routes', () => {
           expect(response.body.code).toBe('github_pr_files_failed');
         else expect(response).toMatchObject(changed);
       }
+      fetchFiles.mockClear();
+      const unavailable = vi
+        .fn()
+        .mockResolvedValue({ ...error, reason: 'cli_unavailable' });
+      expect((await read(unavailable)).body.code).toBe(
+        'github_cli_unavailable',
+      );
+      const transient = vi
+        .fn()
+        .mockResolvedValueOnce(error)
+        .mockResolvedValue(resolvedA);
+      expect(await read(transient)).toMatchObject(unconfirmed);
+      expect(fetchFiles).not.toHaveBeenCalled();
       for (const resolve of [
-        vi.fn().mockResolvedValue(error),
         startOnA().mockRejectedValue(new Error('offline')),
         startOnA().mockResolvedValueOnce(resolvedA).mockResolvedValue(error),
       ]) {

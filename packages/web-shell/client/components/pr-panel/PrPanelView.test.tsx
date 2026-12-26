@@ -40,6 +40,32 @@ const REPO_CHANGED_ERROR = {
     retryable: true,
   },
 };
+const discussionWithThread = () =>
+  vi.fn().mockResolvedValue(
+    makeSampleDiscussionResponse({
+      reviewThreads: [
+        {
+          id: 'rt-1',
+          isResolved: false,
+          isOutdated: false,
+          viewerCanReply: true,
+          viewerCanResolve: true,
+          viewerCanUnresolve: false,
+          path: 'src/a.ts',
+          line: 12,
+          diffSide: 'RIGHT',
+          comments: [
+            {
+              id: 'rtc-1',
+              author: 'reviewer',
+              createdAt: '2026-12-24T00:00:00Z',
+              body: 'Original review comment',
+            },
+          ],
+        },
+      ],
+    }),
+  );
 const discussionB = () =>
   makeSampleDiscussionResponse({ url: TARGET_B, body: 'Other PR body.' });
 const decisionB = () =>
@@ -462,38 +488,10 @@ describe('PrPanelView', () => {
   });
   it('delivers a reply result to the remounted panel after a layout switch', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
-    const fetchDiscussion = vi.fn().mockResolvedValue(
-      makeSampleDiscussionResponse({
-        reviewThreads: [
-          {
-            id: 'rt-1',
-            isResolved: false,
-            isOutdated: false,
-            viewerCanReply: true,
-            viewerCanResolve: true,
-            viewerCanUnresolve: false,
-            path: 'src/a.ts',
-            line: 12,
-            diffSide: 'RIGHT',
-            comments: [
-              {
-                id: 'rtc-1',
-                author: 'reviewer',
-                createdAt: '2026-12-24T00:00:00Z',
-                body: 'Original review comment',
-              },
-            ],
-          },
-        ],
-      }),
-    );
-    let resolveReply!: (value: PrReviewThreadReplyResult) => void;
-    const replyToReviewThread = vi.fn(
-      () =>
-        new Promise<PrReviewThreadReplyResult>((resolve) => {
-          resolveReply = resolve;
-        }),
-    );
+    const fetchDiscussion = discussionWithThread();
+    const { promise, resolve: resolveReply } =
+      Promise.withResolvers<PrReviewThreadReplyResult>();
+    const replyToReviewThread = vi.fn(() => promise);
     const draftStore = createPrPanelDraftStore();
     const props = {
       discussionSupported: true,
@@ -548,13 +546,9 @@ describe('PrPanelView', () => {
     const fetchDiscussion = vi
       .fn()
       .mockResolvedValue(makeSampleDiscussionResponse());
-    let resolveComment!: (value: PrCreateCommentResult) => void;
-    const createComment = vi.fn(
-      () =>
-        new Promise<PrCreateCommentResult>((resolve) => {
-          resolveComment = resolve;
-        }),
-    );
+    const { promise, resolve: resolveComment } =
+      Promise.withResolvers<PrCreateCommentResult>();
+    const createComment = vi.fn(() => promise);
     const draftStore = createPrPanelDraftStore();
     const props = {
       discussionSupported: true,
@@ -593,38 +587,10 @@ describe('PrPanelView', () => {
   });
   it('delivers reply failure feedback to the remounted panel after a layout switch', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
-    const fetchDiscussion = vi.fn().mockResolvedValue(
-      makeSampleDiscussionResponse({
-        reviewThreads: [
-          {
-            id: 'rt-1',
-            isResolved: false,
-            isOutdated: false,
-            viewerCanReply: true,
-            viewerCanResolve: true,
-            viewerCanUnresolve: false,
-            path: 'src/a.ts',
-            line: 12,
-            diffSide: 'RIGHT',
-            comments: [
-              {
-                id: 'rtc-1',
-                author: 'reviewer',
-                createdAt: '2026-12-24T00:00:00Z',
-                body: 'Original review comment',
-              },
-            ],
-          },
-        ],
-      }),
-    );
-    let rejectReply!: (err: Error) => void;
-    const replyToReviewThread = vi.fn(
-      () =>
-        new Promise<PrReviewThreadReplyResult>((_resolve, reject) => {
-          rejectReply = reject;
-        }),
-    );
+    const fetchDiscussion = discussionWithThread();
+    const { promise, reject: rejectReply } =
+      Promise.withResolvers<PrReviewThreadReplyResult>();
+    const replyToReviewThread = vi.fn(() => promise);
     const draftStore = createPrPanelDraftStore();
     const props = {
       discussionSupported: true,
@@ -661,38 +627,10 @@ describe('PrPanelView', () => {
   });
   it('delivers thread resolution pending state and result to the remounted panel', async () => {
     workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
-    const fetchDiscussion = vi.fn().mockResolvedValue(
-      makeSampleDiscussionResponse({
-        reviewThreads: [
-          {
-            id: 'rt-1',
-            isResolved: false,
-            isOutdated: false,
-            viewerCanReply: true,
-            viewerCanResolve: true,
-            viewerCanUnresolve: false,
-            path: 'src/a.ts',
-            line: 12,
-            diffSide: 'RIGHT',
-            comments: [
-              {
-                id: 'rtc-1',
-                author: 'reviewer',
-                createdAt: '2026-12-24T00:00:00Z',
-                body: 'Original review comment',
-              },
-            ],
-          },
-        ],
-      }),
-    );
-    let resolveThread!: (value: PrReviewThreadResolutionResult) => void;
-    const setReviewThreadResolution = vi.fn(
-      () =>
-        new Promise<PrReviewThreadResolutionResult>((resolve) => {
-          resolveThread = resolve;
-        }),
-    );
+    const fetchDiscussion = discussionWithThread();
+    const { promise, resolve: resolveThread } =
+      Promise.withResolvers<PrReviewThreadResolutionResult>();
+    const setReviewThreadResolution = vi.fn(() => promise);
     const draftStore = createPrPanelDraftStore();
     const props = {
       discussionSupported: true,
@@ -752,22 +690,12 @@ describe('PrPanelView', () => {
     const fetchDiscussion = vi
       .fn()
       .mockImplementation(async () => discussionResponse());
-    let resolveReaction!: (value: PrReactionMutationResult) => void;
-    let rejectReaction!: (err: Error) => void;
+    const first = Promise.withResolvers<PrReactionMutationResult>();
+    const second = Promise.withResolvers<PrReactionMutationResult>();
     const toggleReaction = vi
       .fn()
-      .mockImplementationOnce(
-        () =>
-          new Promise<PrReactionMutationResult>((resolve) => {
-            resolveReaction = resolve;
-          }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise<PrReactionMutationResult>((_resolve, reject) => {
-            rejectReaction = reject;
-          }),
-      );
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
     const draftStore = createPrPanelDraftStore();
     const props = {
       discussionSupported: true,
@@ -788,7 +716,7 @@ describe('PrPanelView', () => {
     )!;
     expect(pendingPill.disabled).toBe(true);
     await act(async () => {
-      resolveReaction({
+      first.resolve({
         v: 1,
         workspaceCwd: '/repo',
         prNumber: 108,
@@ -814,7 +742,7 @@ describe('PrPanelView', () => {
     mount(props);
     await flush();
     await act(async () => {
-      rejectReaction(new Error('Reaction timeout'));
+      second.reject(new Error('Reaction timeout'));
       await Promise.resolve();
     });
     await flush();
@@ -1291,6 +1219,38 @@ describe('PrPanelView', () => {
     expect(container.textContent).toContain('Updated PR description v3.');
     expect(byId('pr-discussion-comment-IC_DELETED_ON_GH')).toBeNull();
   });
+  it('pins implicit actions to the displayed decision without pinning subsequent refreshes', async () => {
+    const base = { v: 1, workspaceCwd: '/repo', prNumber: 108 };
+    const draft = makeSampleDecisionResponse(
+      {},
+      { url: TARGET_B, state: 'draft', isDraft: true },
+    );
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce({ added: [], removed: ['enhancement'] })
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce({
+        ...base,
+        action: 'ready',
+        state: 'open',
+        isDraft: false,
+      })
+      .mockResolvedValueOnce(decisionB());
+    mount({ repo: undefined });
+    await flush();
+    await act(async () =>
+      byId('pr-panel-labels')!.querySelector('button')!.click(),
+    );
+    await flush();
+    await clickId('pr-panel-mark-ready-btn');
+    expect(workspaceJsonRequest.mock.calls.map(([, path]) => path)).toEqual([
+      '/github/prs/108/decision',
+      '/github/prs/108/labels?repo=github.com%2Forg%2Frepo',
+      '/github/prs/108/decision?refresh=1',
+      '/github/prs/108/state?repo=github.com%2Forg%2Fother',
+      '/github/prs/108/decision?refresh=1',
+    ]);
+  });
   it('respects permissions, shows Mark ready on draft PRs, confirms Close PR, and handles triage/legacy/repo selectors', async () => {
     const remount = (props?: Partial<PrPanelViewProps>) => {
       act(() => root.unmount());
@@ -1413,14 +1373,33 @@ describe('PrPanelView', () => {
       'OtherOrg/other-repo',
     );
     workspaceMockState.features = [];
-    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+    workspaceGitHubPullRequestFiles
+      .mockRejectedValueOnce(REPO_CHANGED_ERROR)
+      .mockResolvedValue(makeSampleFilesPayload());
     remount({ initialTitle: 'Legacy Daemon PR' });
     await flush();
     expect(byId('pr-panel-decision-unsupported')).not.toBeNull();
     await clickId('pr-panel-tab-changes');
+    await clickId('pr-panel-files-retry');
     expect(
       container.querySelectorAll('[data-testid="pr-panel-file-row"]'),
     ).toHaveLength(3);
+  });
+  it('pins discussion-only comments to the displayed URL on legacy daemons', async () => {
+    workspaceMockState.features = [];
+    const createComment = vi
+      .fn()
+      .mockResolvedValue(commentResult('IC_NEW_B', 'For B'));
+    mount({
+      repo: undefined,
+      discussionSupported: true,
+      fetchDiscussion: vi.fn().mockResolvedValue(discussionB()),
+      createComment,
+    });
+    await flush();
+    setDraft('For B');
+    await clickId('pr-discussion-composer-submit');
+    expect(createComment).toHaveBeenCalledWith('For B', 'github.com/org/other');
   });
   it('opens Review dialog, reruns failed CI, falls back to decision excerpts, and retries Changes errors', async () => {
     workspaceJsonRequest

@@ -629,7 +629,7 @@ export function PrPanelView({
     () => parseGitHubPrUrl(effectivePrUrl),
     [effectivePrUrl],
   );
-  const commentRepo =
+  const actionRepo =
     repo || (target?.number === prNumber ? target.repoSlug : undefined);
   const discussionIdentityKey = useMemo(() => {
     const repoKey = (target?.repoSlug ?? repo ?? '').toLowerCase();
@@ -793,8 +793,6 @@ export function PrPanelView({
     };
   }, []);
 
-  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
-
   const loadDecision = useCallback(
     async (refresh: boolean) => {
       if (!decisionSupported) {
@@ -815,7 +813,7 @@ export function PrPanelView({
           clientRef.current,
           workspaceCwd,
           prNumber,
-          { ...selector, refresh, signal: controller.signal },
+          { ...(repo ? { repo } : {}), refresh, signal: controller.signal },
         );
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
         const fetchedTarget = normalizeGitHubPrUrl(data.decision.url);
@@ -880,7 +878,7 @@ export function PrPanelView({
       decisionSupported,
       workspaceCwd,
       prNumber,
-      selector,
+      repo,
       clearPendingViewedMutations,
       handleRepositoryChanged,
       resumeFilesAfterTargetConfirmed,
@@ -1573,12 +1571,12 @@ export function PrPanelView({
   const handleCreateComment = useCallback(
     async (body: string) => {
       if (!createComment) return;
-      if (!canSubmitCommentRef.current || !commentRepo) {
+      if (!canSubmitCommentRef.current || !actionRepo) {
         throw new Error(t('prPanel.discussion.composer.failed'));
       }
       const resetSeq = discussionResetSeqRef.current;
       const prKey = activePrKeyRef.current;
-      const result = await createComment(body, commentRepo);
+      const result = await createComment(body, actionRepo);
       // Acknowledge the original draft without appending to a reset timeline.
       if (discussionResetSeqRef.current !== resetSeq) return;
       const postedAtSeq = allocateDiscussionActionSeq();
@@ -1614,7 +1612,7 @@ export function PrPanelView({
     },
     [
       createComment,
-      commentRepo,
+      actionRepo,
       deliverCommentSuccess,
       discussionResetSeqRef,
       loadDiscussion,
@@ -1842,7 +1840,7 @@ export function PrPanelView({
   }, []);
 
   const canSubmitComment =
-    Boolean(commentRepo) &&
+    Boolean(actionRepo) &&
     decisionError === null &&
     (!decisionSupported ||
       (decision !== undefined &&
@@ -1886,6 +1884,11 @@ export function PrPanelView({
     [discussionSupported, loadDecision, loadDiscussion],
   );
 
+  // Reads follow the checkout. Actions belong to the PR the user is viewing.
+  const selector = useMemo(
+    () => (actionRepo ? { repo: actionRepo } : {}),
+    [actionRepo],
+  );
   const mergeHandlers = useMemo<SessionPrMergeHandlers>(
     () => ({
       getMergeInfo: () =>
@@ -2125,7 +2128,8 @@ export function PrPanelView({
     knownFilesHeadMismatch || headMismatchLatchedRef.current;
 
   const perms = computeActionFlags(
-    decisionError === null &&
+    actionRepo &&
+      decisionError === null &&
       !decisionLoading &&
       !refreshing &&
       decision !== undefined &&
