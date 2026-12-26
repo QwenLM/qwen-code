@@ -20,6 +20,7 @@ import {
   ACP_STANDBY_READY_MARKER,
   isProtectedStandbyEnvKey,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
+  type StandbyExtensionPin,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
 import {
   getGlobalQwenDirLite,
@@ -36,6 +37,8 @@ export interface AcpStandbyBindResult {
   readonly conversationsRuntime: boolean;
   readonly externalToolGuard?: typeof EXTERNAL_TOOL_GUARD_REQUIRED_VALUE;
   readonly externalToolGuardProvider?: typeof EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE;
+  readonly compiledIndexPath?: string;
+  readonly extensionPins?: readonly StandbyExtensionPin[];
 }
 
 export interface AcpStandbyHandoffDeps {
@@ -73,6 +76,7 @@ async function defaultPreloadModules(): Promise<void> {
   await Promise.all([
     import('../core/initializer.js'),
     import('./acpAgent.js'),
+    import('@qwen-code/qwen-code-core/extension/compiled-extension-catalog.js'),
     import('@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js').then(
       (mod) => mod.preloadRuntimeFetchModule(),
     ),
@@ -415,6 +419,52 @@ function readStandbyBindLine(
   });
 }
 
+function parseStandbyCompiledIndexPath(raw: unknown): string | undefined {
+  if (
+    typeof raw !== 'string' ||
+    raw.trim().length === 0 ||
+    raw.includes('\0') ||
+    !path.isAbsolute(raw)
+  ) {
+    return undefined;
+  }
+  return raw;
+}
+
+const EXTENSION_PIN_NAME_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const EXTENSION_PIN_VERSION_RE = /^[A-Za-z0-9_.:/-]{1,128}$/;
+const EXTENSION_PIN_SHA256_RE = /^[a-f0-9]{64}$/;
+const PROTO_PIN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseStandbyExtensionPins(
+  raw: unknown,
+): readonly StandbyExtensionPin[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 64) {
+    return undefined;
+  }
+  const pins: StandbyExtensionPin[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+      return undefined;
+    }
+    const rec = item as Record<string, unknown>;
+    const { name, version, sha256 } = rec;
+    if (
+      typeof name !== 'string' ||
+      !EXTENSION_PIN_NAME_RE.test(name) ||
+      PROTO_PIN_NAMES.has(name.toLowerCase()) ||
+      typeof version !== 'string' ||
+      !EXTENSION_PIN_VERSION_RE.test(version) ||
+      typeof sha256 !== 'string' ||
+      !EXTENSION_PIN_SHA256_RE.test(sha256)
+    ) {
+      return undefined;
+    }
+    pins.push({ name, version, sha256 });
+  }
+  return Object.freeze(pins);
+}
+
 function writeLine(stream: Writable, payload: Record<string, unknown>): void {
   stream.write(`${JSON.stringify(payload)}\n`);
 }
@@ -598,6 +648,10 @@ export async function maybeAwaitAcpStandbyBind(
       : undefined;
   const standbyOnlyLightweightBootstrap =
     record['standbyOnlyLightweightBootstrap'] === true;
+  const compiledIndexPath = parseStandbyCompiledIndexPath(
+    record['compiledIndexPath'],
+  );
+  const extensionPins = parseStandbyExtensionPins(record['extensionPins']);
 
   return {
     ...(standbyOnlyLightweightBootstrap
@@ -609,5 +663,7 @@ export async function maybeAwaitAcpStandbyBind(
     conversationsRuntime,
     ...(externalToolGuard ? { externalToolGuard } : {}),
     ...(externalToolGuardProvider ? { externalToolGuardProvider } : {}),
+    ...(compiledIndexPath !== undefined ? { compiledIndexPath } : {}),
+    ...(extensionPins !== undefined ? { extensionPins } : {}),
   };
 }

@@ -53,6 +53,7 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
   SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
   SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+  SERVE_CONTROL_EXT_METHODS.compiledIndexReload,
 ]);
 
 /**
@@ -240,7 +241,8 @@ export async function fanOutWorkspaceCommandToShards<
     isDirectories ||
     isSettingsReload ||
     method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove ||
-    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload
+    method === SERVE_CONTROL_EXT_METHODS.workspaceHooksReload ||
+    method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
   ) {
     await throwIfUnacknowledged(
       ctx,
@@ -254,7 +256,9 @@ export async function fanOutWorkspaceCommandToShards<
             ? 'settings'
             : method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
               ? 'projectHooksApprove'
-              : 'workspaceHooksReload',
+              : method === SERVE_CONTROL_EXT_METHODS.compiledIndexReload
+                ? 'compiledIndexReload'
+                : 'workspaceHooksReload',
       primaryResult,
     );
   }

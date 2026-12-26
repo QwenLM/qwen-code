@@ -1478,6 +1478,12 @@ export async function main() {
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
           settingsWatcher,
+          ...(standbyBind?.compiledIndexPath
+            ? { compiledIndexPath: standbyBind.compiledIndexPath }
+            : {}),
+          ...(standbyBind?.extensionPins
+            ? { extensionPins: standbyBind.extensionPins }
+            : {}),
           ...(lightweightStandbyBootstrap
             ? {
                 standbyOnlyLightweightBootstrap: true,

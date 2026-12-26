@@ -426,7 +426,7 @@ function readSkillBodySync(filePath: string): string {
   }
 }
 
-function attachLazySkillBody(
+export function attachLazySkillBody(
   skill: SkillConfig,
   filePath: string,
   onLoadError?: SkillBodyLoadErrorHandler,
