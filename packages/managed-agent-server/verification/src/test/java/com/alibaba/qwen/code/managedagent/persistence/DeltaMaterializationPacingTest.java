@@ -42,13 +42,13 @@ class DeltaMaterializationPacingTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:delta-pacing-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         clock = new MutableClock(10_000L);

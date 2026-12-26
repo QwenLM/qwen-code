@@ -15,8 +15,14 @@ import type {
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
-import type { ACPToolCall, TodoItem } from '../../adapters/types';
+import type { ACPToolCall, Message, TodoItem } from '../../adapters/types';
 import type { WebShellRightPanelItem } from '../../customization';
+import {
+  TableComposerProvider,
+  MarkdownSourceContext,
+  type TableComposer,
+} from '../table-selection/TableSelectionAction';
+import { matchesTableOwner } from '../table-selection/spreadsheet';
 import {
   useConnection,
   useWorkspace,
@@ -35,13 +41,11 @@ import { basicSetup, EditorView } from 'codemirror';
 import { DownloadIcon } from 'lucide-react';
 import {
   ArchiveIcon,
-  ArchiveRestoreIcon,
   ChevronRightIcon,
   CircleHelpIcon,
   CirclePlusIcon,
   Code2Icon,
   EyeIcon,
-  FileDiffIcon,
   GaugeIcon,
   GlobeIcon,
   FolderIcon as FilesIcon,
@@ -56,12 +60,15 @@ import {
   NetworkIcon,
 } from 'lucide-react';
 import { Button } from '../ui/button';
+import { SessionSourceNavigation } from '../sources/session-source-navigation';
+import { sourceLocation } from '../sources/sourceEntries';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { RootErrorFallback } from '../RootErrorFallback';
 import {
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -80,7 +87,13 @@ import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
+import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
 import { isSafeHref, Markdown } from '../messages/Markdown';
+import {
+  MarkdownSelectionMenu,
+  PreviewInsertScope,
+} from './MarkdownSelectionPrompt';
 import { BtwMessage } from '../messages/BtwMessage';
 import { explainDisplayLabel } from '../../utils/composerTasks';
 import {
@@ -100,10 +113,17 @@ import {
   type BuilderState,
   type Frequency,
 } from '../dialogs/scheduledTasksSchedule';
+import {
+  MediaArtifactPreview,
+  canPreviewVideo,
+  fileName,
+} from './MediaArtifactPreview';
+import { LocalFileActions } from './LocalFileActions';
 import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
   fileExtensionLabel,
   formatArtifactSize,
@@ -115,13 +135,15 @@ import {
   isAutomationSnapshotArtifact,
   isCodeReviewArtifact,
   isDownloadOnlyWorkspaceArtifact,
+  isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
   normalizeArtifactMimeType,
-  normalizePath,
   readWorkspaceFileAsBlob,
   loadArtifactPreviewBody,
   wrapArtifactPreview,
@@ -137,6 +159,7 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
+import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -149,6 +172,7 @@ import {
   WorkspaceFileDownloadFrame,
 } from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
+import DelimitedTablePreview from './DelimitedTablePreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
@@ -160,25 +184,36 @@ import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../../unavailableModels';
-import { SessionWorkflowInspector } from '../workflow/SessionWorkflowInspector';
+import {
+  SessionWorkflowInspector,
+  type SessionWorkflowGoalContext,
+} from '../workflow/SessionWorkflowInspector';
+import { TeamPanelTabHost, TeamPanelTabIcon } from '../team/TeamPanelTabHost';
+import type { TeamPanelTabData } from '../team/team-tab-persistence';
 import type { SessionWorkflowProjection } from '../workflow/session-workflow-model';
 import { TerminalPanel } from '../terminal/TerminalPanel';
 import { DaemonConnectionBanner } from '../DaemonConnectionBanner';
 import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
-import { TokenUsagePanel } from './TokenUsagePanel';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
-import { ChangeOverviewPanel } from './ChangeOverviewPanel';
-import { TrajectoryPanel } from './TrajectoryPanel';
+import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
+import { fileChangeOwnerSessionId } from './workspace-file-changes';
+import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
+import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
 import type { ContextUsageControls } from '../../hooks/useContextUsageControls';
-import { ContextUsagePanel } from './ContextUsagePanel';
 import {
   useArtifactWorkspaceTarget,
   resolveArtifactWorkspaceOwner,
   type ArtifactWorkspaceActions,
 } from './useArtifactWorkspaceTarget';
+import {
+  daemonFilesPreviewInsertProps,
+  resolveDaemonFilesPreviewScope,
+  resolveDaemonFilesTabScope,
+  type DaemonFileScope,
+} from './daemon-workspace-files';
 import {
   MonitorTaskDetail,
   ShellTaskDetail,
@@ -265,6 +300,10 @@ export type ArtifactPanelTab =
       sourceTurnId?: string;
       sourceSessionId?: string;
       sourceToolCallIds?: readonly string[];
+      initialScope?: 'turn' | 'uncommitted';
+      scopeRequestId?: number;
+      needsTurnHistory?: boolean;
+      allowTurnFallback?: boolean;
     }
   | {
       id: string;
@@ -342,6 +381,7 @@ export type ArtifactPanelTab =
       sourceSessionId: string;
       sourceTurnId?: string;
       sourceToolCallIds?: readonly string[];
+      initialScope?: 'turn' | 'uncommitted';
       artifactId?: string;
       selectedPath?: string;
       toolCallId?: string;
@@ -385,6 +425,11 @@ export type ArtifactPanelTab =
       sessionId: string;
       workspaceCwd: string;
       remote?: RemoteSessionTarget;
+      /**
+       * Sent a reply to this view's session, as the daemon recorded, so a
+       * view locked to one workspace still shows it when it runs in another.
+       */
+      repliedHere?: boolean;
     }
   | {
       id: string;
@@ -428,20 +473,14 @@ export type ArtifactPanelTab =
       title: string;
       sessionId?: string;
     }
-  | {
-      id: string;
-      kind: 'change_overview';
-      title: string;
-      workspaceCwd: string;
-      workspaceId?: string;
-      sessionId?: string;
-    }
+  | PrPanelTabData
   | {
       id: string;
       kind: 'workflow';
       title: string;
       sessionId?: string;
     }
+  | TeamPanelTabData
   | {
       id: 'turn_calls';
       kind: 'turn_calls';
@@ -457,7 +496,7 @@ export type ArtifactPanelTab =
 type WorkspaceScopedArtifactPanelTab = Extract<
   ArtifactPanelTab,
   {
-    kind: 'review' | 'file' | 'artifact' | 'scheduled_task' | 'change_overview';
+    kind: 'review' | 'file' | 'artifact' | 'scheduled_task' | 'pr';
   }
 >;
 
@@ -469,7 +508,7 @@ function isWorkspaceScopedTab(
     tab.kind === 'file' ||
     tab.kind === 'artifact' ||
     tab.kind === 'scheduled_task' ||
-    tab.kind === 'change_overview'
+    tab.kind === 'pr'
   );
 }
 
@@ -510,6 +549,9 @@ interface ArtifactPanelProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  currentSessionId?: string;
+  fileScope?: DaemonFileScope;
+  currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
   error?: string | null;
@@ -525,6 +567,7 @@ interface ArtifactPanelProps {
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
     workspaceId?: string,
+    filesTabId?: string,
   ) => void;
   /** Open a context-panel memory file in a read-only preview. */
   onOpenMemoryFile?: (
@@ -551,15 +594,21 @@ interface ArtifactPanelProps {
    * than for any trajectory tab at all.
    */
   trajectoryTabId?: string;
+  trajectoryNavigation?: TrajectoryNavigation;
   onOpenFiles?: () => void;
   onReferenceFile?: (path: string) => void;
+  tableComposer?: TableComposer;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
+  onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskArchiveLoadFailed?: boolean;
+  sideTaskArchiveRetrying?: boolean;
+  onRetrySideTaskArchive?: () => void;
   /** Disables New side task controls while daemon load admission is paused. */
   overloadPaused?: boolean;
   onCreateSideTask?: () => void;
@@ -626,7 +675,14 @@ interface ArtifactPanelProps {
     onOpenSubagent: (tool: ACPToolCall) => void;
     onOpenArtifact?: (artifactId: string) => void;
     canvasMode?: boolean;
+    goalContext?: SessionWorkflowGoalContext;
   };
+  teamPanelMessages?: readonly Message[];
+  onOpenTeamMemberSession?: (target: {
+    sessionId: string;
+    workspaceCwd: string;
+    label: string;
+  }) => void;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   liveSessionScheduledTasks?: ReadonlyMap<
     string,
@@ -665,6 +721,7 @@ interface ArtifactPanelProps {
 
 function WorkspaceFilesPane({
   tab,
+  fileScope,
   workspaceCwd,
   onOpenFilePreview,
   onReferenceFile,
@@ -674,7 +731,7 @@ function WorkspaceFilesPane({
   tab: Extract<ArtifactPanelTab, { kind: 'files' }>;
 } & Pick<
   ArtifactPanelProps,
-  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile'
+  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile' | 'fileScope'
 >) {
   const { t, language } = useI18n();
   const daemonTarget = useDaemonTargetOptional();
@@ -683,7 +740,8 @@ function WorkspaceFilesPane({
     [],
   );
   const PierreFilePreview = useMemo(() => lazy(loadPierreFilePreview), []);
-  const target = useArtifactWorkspaceTarget(tab.workspaceCwd);
+  const { capabilities } = useWorkspace();
+  const target = useArtifactWorkspaceTarget(tab.workspaceCwd, fileScope);
   const actions =
     target?.workspaceId === tab.workspaceId ? target?.actions : undefined;
   if (!actions) {
@@ -736,11 +794,18 @@ function WorkspaceFilesPane({
         }
       >
         <WorkspaceFileBrowser
-          key={`${tab.workspaceCwd}:${tab.workspaceId ?? ''}`}
-          workspaceCwd={tab.workspaceCwd}
+          key={fileScope?.query ?? tab.id}
+          workspaceCwd={fileScope?.cwd ?? tab.workspaceCwd}
           actions={actions}
+          edit={target?.edit}
+          maxUploadBytes={capabilities?.limits?.maxWorkspaceFileUploadBytes}
           onOpenPreview={(path) =>
-            onOpenFilePreview(path, tab.workspaceCwd, tab.workspaceId)
+            onOpenFilePreview(
+              path,
+              tab.workspaceCwd,
+              tab.workspaceId,
+              fileScope?.id,
+            )
           }
           onReferenceFile={
             tab.workspaceCwd === workspaceCwd ? onReferenceFile : undefined
@@ -749,6 +814,7 @@ function WorkspaceFilesPane({
             <WorkspaceFilePreview
               key={`${path}:${source}:${version}`}
               workspacePath={path}
+              artifactVersion={String(version)}
               workspaceActions={actions}
               previewKind={source ? 'source' : undefined}
               sourceRenderer={(content) => (
@@ -785,6 +851,9 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  currentSessionId,
+  fileScope,
+  currentModel,
   loading,
   restoring = false,
   error,
@@ -800,15 +869,21 @@ export function ArtifactPanel({
   onOpenTerminal,
   onOpenTrajectory,
   trajectoryTabId,
+  trajectoryNavigation,
   onOpenFiles,
   onReferenceFile,
+  tableComposer,
   onOpenWebPreview,
   onWebPreviewChange,
+  onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskArchiveLoadFailed = false,
+  sideTaskArchiveRetrying = false,
+  onRetrySideTaskArchive,
   overloadPaused = false,
   onCreateSideTask,
   onOpenSideTask,
@@ -835,6 +910,8 @@ export function ArtifactPanel({
   unavailableModels,
   mountUnavailableModelTooltip,
   workflow,
+  teamPanelMessages,
+  onOpenTeamMemberSession,
   onImageIngestionNotice,
   liveSessionScheduledTasks,
   liveSessionScheduledTasksOwnerSessionId,
@@ -919,9 +996,29 @@ export function ArtifactPanel({
         ),
       ));
   const attachmentPreview = previewAttachmentId === activeTab?.id;
-  const showReviewMenuItem =
-    items.includes('review') &&
-    !tabs.some((tab) => getArtifactPanelTabKind(tab) === 'review');
+  const hasTurnChangesItem = items.includes('review');
+  const showTurnChanges =
+    hasTurnChangesItem ||
+    (activeTab?.kind === 'review' && activeTab.allowTurnFallback === true);
+  const hasGitChangesItem =
+    items.includes('changeOverview') &&
+    changeOverviewAvailable &&
+    Boolean(onOpenChangeOverview);
+  const hasChangesEntry = hasTurnChangesItem || hasGitChangesItem;
+  const showChangesMenuItem =
+    hasChangesEntry && !tabs.some((tab) => tab.id === 'review');
+  const openChangesHandler = hasGitChangesItem
+    ? onOpenChangeOverview
+    : onOpenLatestReview;
+  const changesEntryDisabled = hasGitChangesItem
+    ? false
+    : !latestReviewAvailable || !onOpenLatestReview;
+  const changesEmptyHint =
+    hasTurnChangesItem && hasGitChangesItem
+      ? t('changes.unifiedDescription')
+      : hasGitChangesItem
+        ? t('changeOverview.description')
+        : t('turnOutputs.reviewLatest');
   const showSideTaskMenuItems =
     items.includes('sideTask') &&
     sideTaskAvailable &&
@@ -942,14 +1039,10 @@ export function ArtifactPanel({
     !tabs.some(
       (tab) =>
         tab.kind === 'files' &&
+        (!fileScope || tab.id === fileScope.id) &&
         tab.workspaceCwd === workspaceCwd &&
         tab.workspaceId === filesOwner?.id,
     );
-  const showChangeOverviewMenuItem =
-    items.includes('changeOverview') &&
-    changeOverviewAvailable &&
-    Boolean(onOpenChangeOverview) &&
-    !tabs.some((tab) => tab.id === 'change_overview');
   const activeWorkspaceIdentity =
     activeTab && isWorkspaceScopedTab(activeTab)
       ? {
@@ -957,8 +1050,10 @@ export function ArtifactPanel({
           workspaceId: activeTab.workspaceId,
         }
       : undefined;
+  const activePreview = resolveDaemonFilesPreviewScope(activeTab, fileScope);
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
+    activePreview.targetScope,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -968,10 +1063,39 @@ export function ArtifactPanel({
       activeWorkspaceIdentity?.workspaceId === undefined)
       ? activeWorkspaceTarget?.actions
       : undefined;
+  const probeWorkspaceGitRoot = useMemo(() => {
+    if (!activeWorkspaceActions) return undefined;
+    return async () => {
+      try {
+        const stat = await activeWorkspaceActions.stat('.git');
+        return stat.type === 'file' || stat.type === 'directory';
+      } catch {
+        return false;
+      }
+    };
+  }, [activeWorkspaceActions]);
   const activeTabArtifact =
     activeTab?.kind === 'artifact'
       ? artifacts.find((item) => item.id === activeTab.artifactId)
       : undefined;
+
+  const localFilePath =
+    activeTab?.kind === 'file' &&
+    !activeTab.previewOnly &&
+    !activeTab.previewData &&
+    !activeTab.attachmentId &&
+    activeTab.previewContent === undefined
+      ? activeTab.workspacePath
+      : activeTabArtifact &&
+          !canPreviewVideo(activeTabArtifact) &&
+          canPreviewWorkspaceArtifact(activeTabArtifact) &&
+          !isArtifactContentReadBlocked(
+            activeTabArtifact as WebShellSessionArtifact,
+          ) &&
+          (activeTabArtifact.status === 'available' ||
+            activeTabArtifact.status === 'changed')
+        ? activeTabArtifact.workspacePath
+        : undefined;
 
   const renderTabIcon = (tab: ArtifactPanelTab): ReactNode => {
     const kind = getArtifactPanelTabKind(tab);
@@ -981,6 +1105,8 @@ export function ArtifactPanel({
       <FilesIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'workflow' ? (
       <NetworkIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'team' ? (
+      <TeamPanelTabIcon className={styles.tabIconSvg} />
     ) : tab.kind === 'file' ? (
       <FileTypeIcon
         name={tab.workspacePath}
@@ -1018,15 +1144,20 @@ export function ArtifactPanel({
       <WrenchIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'trajectory' ? (
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
-    ) : tab.kind === 'change_overview' ? (
-      <FileDiffIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'pr' ? (
+      <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
   };
   const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => ({
     id: tab.id,
-    title: tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title,
+    title:
+      tab.kind === 'turn_calls'
+        ? t('turnCalls.title')
+        : tab.kind === 'review' && !tab.title
+          ? t('turnOutputs.review')
+          : tab.title,
     icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
     iconClassName:
       getArtifactPanelTabKind(tab) === 'artifact'
@@ -1044,35 +1175,18 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showReviewMenuItem
+    ...(showChangesMenuItem
       ? [
           {
             key: 'review',
             icon: <TabReviewIcon />,
             label: t('turnOutputs.review'),
-            disabled: !latestReviewAvailable || !onOpenLatestReview,
-            onSelect: onOpenLatestReview,
+            disabled: changesEntryDisabled,
+            onSelect: openChangesHandler,
           },
         ]
       : []),
-    ...(showChangeOverviewMenuItem
-      ? [
-          {
-            key: 'changeOverview',
-            icon: (
-              <FileDiffIcon
-                className={styles.sideTaskNewIcon}
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-            ),
-            label: t('changeOverview.title'),
-            onSelect: onOpenChangeOverview,
-          },
-        ]
-      : []),
-    ...((showReviewMenuItem || showChangeOverviewMenuItem) &&
-    showSideTaskMenuItems
+    ...(showChangesMenuItem && showSideTaskMenuItems
       ? [{ key: 'sep-review-side-task', separator: true as const }]
       : []),
     ...(showSideTaskMenuItems
@@ -1092,7 +1206,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showTerminalMenuItem && (showReviewMenuItem || showSideTaskMenuItems)
+    ...(showTerminalMenuItem && (showChangesMenuItem || showSideTaskMenuItems)
       ? [{ key: 'sep-terminal', separator: true as const }]
       : []),
     ...(showTerminalMenuItem
@@ -1151,32 +1265,24 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(items.includes('review')
+    ...(hasChangesEntry
       ? [
           {
             key: 'review',
             icon: <TabReviewIcon />,
             title: t('turnOutputs.review'),
-            hint: t('turnOutputs.reviewLatest'),
-            disabled: !latestReviewAvailable || !onOpenLatestReview,
-            onSelect: onOpenLatestReview,
-          },
-        ]
-      : []),
-    ...(showChangeOverviewMenuItem
-      ? [
-          {
-            key: 'changeOverview',
-            icon: <FileDiffIcon strokeWidth={1.6} />,
-            title: t('changeOverview.title'),
-            hint: t('changeOverview.description'),
-            onSelect: onOpenChangeOverview,
+            hint: changesEmptyHint,
+            disabled: changesEntryDisabled,
+            onSelect: openChangesHandler,
           },
         ]
       : []),
     ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
       ? [
-          sideTasks.length === 0 && archivedSideTasks.length === 0
+          sideTasks.length === 0 &&
+          archivedSideTasks.length === 0 &&
+          !sideTaskArchiveLoadFailed &&
+          !sideTaskArchiveRetrying
             ? {
                 key: 'sideTask',
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
@@ -1299,42 +1405,16 @@ export function ArtifactPanel({
                           </span>
                         </DropdownMenuItem>
                       )}
-                      {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-                        <>
-                          {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                          <DropdownMenuSub>
-                            <DropdownMenuSubTrigger>
-                              <ArchiveRestoreIcon />
-                              <span className={styles.sideTaskListTitle}>
-                                {t('sidebar.archivedTitle')} (
-                                {archivedSideTasks.length})
-                              </span>
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent
-                              className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-                              onMouseEnter={openSideTaskMenu}
-                              onMouseLeave={scheduleSideTaskMenuClose}
-                            >
-                              {archivedSideTasks.map((sideTask) => (
-                                <DropdownMenuItem
-                                  key={sideTask.sessionId}
-                                  onSelect={() => {
-                                    void onUnarchiveSideTasks([sideTask]);
-                                  }}
-                                >
-                                  <ArchiveRestoreIcon />
-                                  <span className={styles.sideTaskListTitle}>
-                                    {sideTask.title}
-                                  </span>
-                                  <span className={styles.sideTaskListTime}>
-                                    {t('sidebar.unarchive')}
-                                  </span>
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                        </>
-                      )}
+                      <SideTaskArchiveMenuItems
+                        archivedSideTasks={archivedSideTasks}
+                        hasActiveSideTasks={sideTasks.length > 0}
+                        loadFailed={sideTaskArchiveLoadFailed}
+                        retrying={sideTaskArchiveRetrying}
+                        onRetry={onRetrySideTaskArchive}
+                        onUnarchiveSideTasks={onUnarchiveSideTasks}
+                        onMouseEnter={openSideTaskMenu}
+                        onMouseLeave={scheduleSideTaskMenuClose}
+                      />
                       {sideTasks.length > 0 && <DropdownMenuSeparator />}
                       <DropdownMenuItem
                         disabled={sideTasksLoading || overloadPaused}
@@ -1394,7 +1474,13 @@ export function ArtifactPanel({
       : []),
   ];
 
-  return (
+  const panelComposer =
+    !restoring &&
+    matchesTableOwner(activeTab, filesOwner, currentSessionId) &&
+    (activeTab?.kind === 'files' || activeWorkspaceActions)
+      ? tableComposer
+      : undefined;
+  const panel = (
     <RightPanelShell
       tabs={tabDescriptors}
       activeTabId={activeTabId}
@@ -1445,436 +1531,523 @@ export function ArtifactPanel({
       onToggleFullscreen={onToggleFullscreen}
       onClose={onClose}
     >
-      {tabs
-        .filter((tab) => tab.kind === 'web_preview')
-        .map((tab) => (
-          <div
-            key={tab.id}
-            className="h-full"
-            hidden={tab.id !== activeTab?.id}
-          >
-            <WebPreviewPanel
-              state={tab}
-              onChange={(state) => onWebPreviewChange?.(tab.id, state)}
-            />
-          </div>
-        ))}
-      {tabs
-        .filter((tab) => tab.kind === 'files')
-        .map((tab) => (
-          <div
-            key={tab.id}
-            className="h-full"
-            hidden={tab.id !== activeTab?.id}
-          >
-            <WorkspaceFilesPane
-              onClose={() => onCloseTab(tab.id)}
-              tab={tab}
-              workspaceCwd={workspaceCwd}
-              onOpenFilePreview={onOpenFilePreview}
-              onReferenceFile={onReferenceFile}
-            />
-          </div>
-        ))}
-      {tabs
-        .filter((tab) => tab.kind === 'terminal')
-        .map((tab) => (
-          <div
-            key={tab.id}
-            className={`${styles.terminalPane} ${
-              tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
-            }`.trim()}
-            aria-hidden={tab.id === activeTab?.id ? undefined : true}
-          >
-            <TerminalPanel
-              terminalId={tab.id}
-              cwd={tab.workspaceCwd ?? workspaceCwd}
-              active={tab.id === activeTab?.id}
-              enabled={tab.initialized !== false}
-            />
-          </div>
-        ))}
-      {canPreviewAttachment && (
-        <button
-          type="button"
-          className={styles.attachmentPreviewButton}
-          onClick={() =>
-            setPreviewAttachmentId(
-              attachmentPreview ? undefined : activeTab?.id,
-            )
-          }
-          aria-label={t(
-            attachmentPreview
-              ? 'attachment.showSource'
-              : 'attachment.showPreview',
-          )}
-          aria-pressed={attachmentPreview}
-        >
-          {attachmentPreview ? (
-            <Code2Icon aria-hidden />
-          ) : (
-            <EyeIcon aria-hidden />
-          )}
-          {t(
-            attachmentPreview
-              ? 'attachment.showSource'
-              : 'attachment.showPreview',
-          )}
-        </button>
-      )}
-      {activeTab &&
-      activeTab.kind !== 'terminal' &&
-      activeTab.kind !== 'web_preview' &&
-      activeTab.kind !== 'files' ? (
-        activeTab.kind === 'pending' ? (
-          <div
-            className={styles.empty}
-            role={activeTab.loadError ? 'alert' : 'status'}
-          >
-            {activeTab.loadError ?? t('common.loading')}
-          </div>
-        ) : activeTab.kind === 'workflow' ? (
-          activeTab.sessionId ? (
-            <AgentWorkflow
-              tasks={agentTasks}
-              loading={agentTraceLoading}
-              error={agentTraceError}
-              onOpenAgent={onOpenWorkflowAgent}
-            />
-          ) : workflow ? (
-            <SessionWorkflowInspector {...workflow} />
-          ) : (
-            <div className={styles.empty}>{t('workflow.empty.title')}</div>
-          )
-        ) : isWorkspaceScopedTab(activeTab) &&
-          (activeTab.kind !== 'scheduled_task' || activeTab.task.durable) &&
-          (activeTab.kind !== 'file' || !activeTab.previewOnly) &&
-          (activeTab.kind !== 'review' ||
-            !(activeTab.changes ?? reviewChanges).some(
-              (change) => change.diffs.length > 0,
-            )) &&
-          (activeTab.kind !== 'artifact' ||
-            activeTabArtifact?.metadata?.['artifactType'] !==
-              'web_preview_snapshot') &&
-          !activeWorkspaceActions ? (
-          <div className={styles.empty} role="alert">
-            {t('workspace.notFoundDescription')}
-          </div>
-        ) : activeTab.kind === 'review' ? (
-          <ReviewChanges
-            changes={activeTab.changes ?? reviewChanges}
-            selectedPath={activeTab.selectedPath ?? selectedReviewPath}
-            workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
-            onOpenFilePreview={
-              activeWorkspaceActions
-                ? (change) =>
-                    onOpenFilePreview(
-                      change,
-                      activeTab.workspaceCwd ?? workspaceCwd,
-                      activeTab.workspaceId,
-                    )
-                : undefined
-            }
-            onDownloadFile={
-              activeWorkspaceActions
-                ? (change, isCancelled) =>
-                    downloadWorkspaceFile(
-                      activeWorkspaceActions,
-                      change.path,
-                      getReviewDownloadMimeType(change.path),
-                      isCancelled,
-                    )
-                : undefined
-            }
-            onDownloadError={(downloadError) => {
-              const message = t('common.downloadFailed', {
-                message: extractErrorDetail(downloadError),
-              });
-              if (onError) {
-                onError(new Error(message, { cause: downloadError }), message);
-              } else {
-                console.error(message, downloadError);
-              }
-            }}
+      <PreviewInsertScope
+        {...daemonFilesPreviewInsertProps(
+          activeTab,
+          activePreview.matching,
+          workspaceCwd,
+        )}
+        onInsertContext={onInsertPreviewContext}
+      >
+        {tabs
+          .filter((tab) => tab.kind === 'web_preview')
+          .map((tab) => (
+            <div
+              key={tab.id}
+              className="h-full"
+              hidden={tab.id !== activeTab?.id}
+            >
+              <WebPreviewPanel
+                state={tab}
+                onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+                onInsertContext={onInsertPreviewContext}
+              />
+            </div>
+          ))}
+        {tabs
+          .filter((tab) => tab.kind === 'files')
+          .map((tab) => {
+            const boundScope = resolveDaemonFilesTabScope(fileScope, tab);
+            return (
+              <div
+                key={tab.id}
+                className="h-full"
+                hidden={tab.id !== activeTab?.id}
+              >
+                <PreviewInsertScope
+                  tab={
+                    boundScope ? { ...tab, workspaceCwd: boundScope.cwd } : tab
+                  }
+                  workspaceCwd={boundScope ? boundScope.cwd : workspaceCwd}
+                  onInsertContext={onInsertPreviewContext}
+                >
+                  <TableComposerProvider
+                    value={panelComposer}
+                    blocked={tab !== activeTab}
+                  >
+                    <WorkspaceFilesPane
+                      fileScope={boundScope}
+                      onClose={() => onCloseTab(tab.id)}
+                      tab={tab}
+                      workspaceCwd={workspaceCwd}
+                      onOpenFilePreview={onOpenFilePreview}
+                      onReferenceFile={onReferenceFile}
+                    />
+                  </TableComposerProvider>
+                </PreviewInsertScope>
+              </div>
+            );
+          })}
+        {tabs
+          .filter((tab) => tab.kind === 'terminal')
+          .map((tab) => (
+            <div
+              key={tab.id}
+              className={`${styles.terminalPane} ${
+                tab.id === activeTab?.id ? '' : styles.terminalPaneHidden
+              }`.trim()}
+              aria-hidden={tab.id === activeTab?.id ? undefined : true}
+            >
+              <TerminalPanel
+                terminalId={tab.id}
+                cwd={tab.workspaceCwd ?? workspaceCwd}
+                active={tab.id === activeTab?.id}
+                enabled={tab.initialized !== false}
+              />
+            </div>
+          ))}
+        {localFilePath && activeWorkspaceActions?.localFileAction && (
+          <LocalFileActions
+            key={activeTab?.id}
+            path={localFilePath}
+            sizeBytes={activeTabArtifact?.sizeBytes}
+            actions={activeWorkspaceActions}
           />
-        ) : activeTab.kind === 'file' ? (
-          activeTab.attachmentId &&
-          !activeTab.previewData &&
-          activeTab.previewContent === undefined ? (
+        )}
+        {canPreviewAttachment && (
+          <button
+            type="button"
+            className={styles.attachmentPreviewButton}
+            onClick={() =>
+              setPreviewAttachmentId(
+                attachmentPreview ? undefined : activeTab?.id,
+              )
+            }
+            aria-label={t(
+              attachmentPreview
+                ? 'attachment.showSource'
+                : 'attachment.showPreview',
+            )}
+            aria-pressed={attachmentPreview}
+          >
+            {attachmentPreview ? (
+              <Code2Icon aria-hidden />
+            ) : (
+              <EyeIcon aria-hidden />
+            )}
+            {t(
+              attachmentPreview
+                ? 'attachment.showSource'
+                : 'attachment.showPreview',
+            )}
+          </button>
+        )}
+        {activeTab &&
+        activeTab.kind !== 'terminal' &&
+        activeTab.kind !== 'web_preview' &&
+        activeTab.kind !== 'files' ? (
+          activeTab.kind === 'pending' ? (
             <div
               className={styles.empty}
               role={activeTab.loadError ? 'alert' : 'status'}
             >
               {activeTab.loadError ?? t('common.loading')}
             </div>
-          ) : activeTab.sourcePreview &&
-            activeTab.previewData &&
-            !isDocxFile(
-              activeTab.workspacePath,
-              activeTab.previewMimeType || activeTab.previewData.type,
-            ) &&
-            !isExcelFile(
-              activeTab.workspacePath,
-              activeTab.previewMimeType || activeTab.previewData.type,
-            ) &&
-            !isPdfArtifact({
-              workspacePath: activeTab.workspacePath,
-              mimeType: activeTab.previewMimeType || activeTab.previewData.type,
-            }) &&
-            !normalizeTextMediaType(
-              activeTab.previewMimeType || activeTab.previewData.type,
-              activeTab.workspacePath,
-            ) ? (
-            <SourceBlobPreview
-              data={activeTab.previewData}
-              title={activeTab.title}
-              image={
-                Boolean(getImageMimeTypeFromPath(activeTab.workspacePath)) &&
-                activeTab.previewData.type.startsWith('image/')
+          ) : activeTab.kind === 'workflow' ? (
+            activeTab.sessionId ? (
+              <AgentWorkflow
+                tasks={agentTasks}
+                loading={agentTraceLoading}
+                error={agentTraceError}
+                onOpenAgent={onOpenWorkflowAgent}
+              />
+            ) : workflow ? (
+              <SessionWorkflowInspector {...workflow} />
+            ) : (
+              <div className={styles.empty}>{t('workflow.empty.title')}</div>
+            )
+          ) : activeTab.kind === 'team' ? (
+            <TeamPanelTabHost
+              tab={activeTab}
+              workspaceCwd={workspaceCwd}
+              messages={teamPanelMessages ?? []}
+              onOpenMemberSession={onOpenTeamMemberSession}
+              onOpenMemberSubagent={onOpenNestedSubagent}
+            />
+          ) : isWorkspaceScopedTab(activeTab) &&
+            (activeTab.kind !== 'scheduled_task' || activeTab.task.durable) &&
+            (activeTab.kind !== 'file' || !activeTab.previewOnly) &&
+            (activeTab.kind !== 'review' ||
+              !showTurnChanges ||
+              !(activeTab.changes ?? reviewChanges).some(
+                (change) => change.diffs.length > 0,
+              )) &&
+            (activeTab.kind !== 'artifact' ||
+              activeTabArtifact?.metadata?.['artifactType'] !==
+                'web_preview_snapshot') &&
+            !activeWorkspaceActions ? (
+            <div className={styles.empty} role="alert">
+              {t('workspace.notFoundDescription')}
+            </div>
+          ) : activeTab.kind === 'review' ? (
+            <UnifiedChangesPanel
+              key={`${activeTab.id}\0${activeTab.workspaceCwd ?? ''}\0${activeTab.sourceSessionId ? fileChangeOwnerSessionId(activeTab.sourceSessionId) : (currentSessionId ?? '')}`}
+              workspaceCwd={activeTab.workspaceCwd}
+              sessionId={
+                activeTab.sourceSessionId
+                  ? fileChangeOwnerSessionId(activeTab.sourceSessionId)
+                  : currentSessionId
+              }
+              gitOverviewEnabled={
+                items.includes('changeOverview') &&
+                Boolean(activeWorkspaceActions) &&
+                Boolean(activeTab.workspaceCwd)
+              }
+              turnChangesCount={
+                showTurnChanges
+                  ? (activeTab.changes ?? reviewChanges).length
+                  : 0
+              }
+              initialScope={activeTab.initialScope}
+              scopeRequestId={activeTab.scopeRequestId}
+              onOpenFilePreviewPath={
+                activeWorkspaceActions
+                  ? (path) =>
+                      onOpenFilePreview(
+                        path,
+                        activeTab.workspaceCwd ?? workspaceCwd,
+                        activeTab.workspaceId,
+                      )
+                  : undefined
+              }
+              probeWorkspaceGitRoot={probeWorkspaceGitRoot}
+              renderTurnChanges={() =>
+                showTurnChanges ? (
+                  <ReviewChanges
+                    changes={activeTab.changes ?? reviewChanges}
+                    selectedPath={activeTab.selectedPath ?? selectedReviewPath}
+                    workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
+                    onOpenFilePreview={
+                      activeWorkspaceActions
+                        ? (change) =>
+                            onOpenFilePreview(
+                              change,
+                              activeTab.workspaceCwd ?? workspaceCwd,
+                              activeTab.workspaceId,
+                            )
+                        : undefined
+                    }
+                    onDownloadFile={
+                      activeWorkspaceActions
+                        ? (change, isCancelled) =>
+                            downloadWorkspaceFile(
+                              activeWorkspaceActions,
+                              change.path,
+                              getReviewDownloadMimeType(change.path),
+                              isCancelled,
+                            )
+                        : undefined
+                    }
+                    onDownloadError={(downloadError) => {
+                      const message = t('common.downloadFailed', {
+                        message: extractErrorDetail(downloadError),
+                      });
+                      if (onError) {
+                        onError(
+                          new Error(message, { cause: downloadError }),
+                          message,
+                        );
+                      } else {
+                        console.error(message, downloadError);
+                      }
+                    }}
+                  />
+                ) : null
               }
             />
-          ) : (
-            <WorkspaceFilePreview
+          ) : activeTab.kind === 'file' ? (
+            activeTab.attachmentId &&
+            !activeTab.previewData &&
+            activeTab.previewContent === undefined ? (
+              <div
+                className={styles.empty}
+                role={activeTab.loadError ? 'alert' : 'status'}
+              >
+                {activeTab.loadError ?? t('common.loading')}
+              </div>
+            ) : activeTab.sourcePreview &&
+              activeTab.previewData &&
+              !isDocxFile(
+                activeTab.workspacePath,
+                activeTab.previewMimeType || activeTab.previewData.type,
+              ) &&
+              !isExcelFile(
+                activeTab.workspacePath,
+                activeTab.previewMimeType || activeTab.previewData.type,
+              ) &&
+              !isPdfArtifact({
+                workspacePath: activeTab.workspacePath,
+                mimeType:
+                  activeTab.previewMimeType || activeTab.previewData.type,
+              }) &&
+              !normalizeTextMediaType(
+                activeTab.previewMimeType || activeTab.previewData.type,
+                activeTab.workspacePath,
+              ) ? (
+              <SourceBlobPreview
+                data={activeTab.previewData}
+                title={activeTab.title}
+                image={
+                  Boolean(getImageMimeTypeFromPath(activeTab.workspacePath)) &&
+                  activeTab.previewData.type.startsWith('image/')
+                }
+              />
+            ) : (
+              <WorkspaceFilePreview
+                key={activeTab.id}
+                workspacePath={activeTab.workspacePath}
+                artifactVersion={String(activeTab.previewVersion ?? 0)}
+                workspaceActions={activeWorkspaceActions!}
+                previewContent={activeTab.previewContent}
+                previewData={activeTab.previewData}
+                previewMimeType={activeTab.previewMimeType}
+                previewOnly={activeTab.previewOnly}
+                showDownloadBar={
+                  Boolean(activeWorkspaceActions) &&
+                  !activeTab.previewOnly &&
+                  !activeTab.previewData
+                }
+                previewKind={
+                  sourceHtmlPreview ||
+                  (activeTab.previewOnly &&
+                    !attachmentPreview &&
+                    !isDelimitedTableFile(
+                      activeTab.workspacePath,
+                      activeTab.previewMimeType || activeTab.previewData?.type,
+                    ))
+                    ? 'source'
+                    : undefined
+                }
+              />
+            )
+          ) : activeTab.kind === 'source' ? (
+            <SourceDetail key={activeTab.id} tab={activeTab} />
+          ) : activeTab.kind === 'artifact' ? (
+            <ArtifactDetailTab
               key={activeTab.id}
-              workspacePath={activeTab.workspacePath}
-              artifactVersion={String(activeTab.previewVersion ?? 0)}
+              artifacts={artifacts}
+              artifactId={activeTab.artifactId}
+              sourceSessionId={activeTab.sourceSessionId}
               workspaceActions={activeWorkspaceActions!}
               previewContent={activeTab.previewContent}
-              previewData={activeTab.previewData}
-              previewMimeType={activeTab.previewMimeType}
-              previewOnly={activeTab.previewOnly}
-              showDownloadBar={
-                Boolean(activeWorkspaceActions) &&
-                !activeTab.previewOnly &&
-                !activeTab.previewData
+              loading={loading}
+              error={error}
+            />
+          ) : activeTab.kind === 'subagent' ? (
+            deferSubagentMount ? null : (
+              <SubagentDetail
+                sessionId={activeTab.sessionId}
+                rootToolCallId={activeTab.rootToolCallId}
+                initialRootTool={activeTab.rootTool}
+                workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
+                onRightPanelOpen={onNestedRightPanelOpen}
+                onArtifactsChange={onNestedArtifactsChange}
+                onOpenSubagent={onOpenNestedSubagent}
+                onError={onError}
+              />
+            )
+          ) : activeTab.kind === 'monitor' ? (
+            <MonitorTaskDetail
+              key={activeTab.id}
+              task={activeTab.task}
+              actions={activeTab.sessionActions}
+            />
+          ) : activeTab.kind === 'shell' ? (
+            <ShellTaskDetail
+              key={activeTab.id}
+              task={activeTab.task}
+              actions={activeTab.sessionActions}
+            />
+          ) : activeTab.kind === 'session' ? (
+            <SessionPanel
+              key={activeTab.id}
+              tabId={activeTab.id}
+              sessionId={activeTab.sessionId}
+              workspaceCwd={activeTab.workspaceCwd}
+              title={activeTab.title}
+              remote={activeTab.remote}
+              onRightPanelOpen={onNestedRightPanelOpen}
+              onArtifactsChange={onNestedArtifactsChange}
+              onError={onError}
+              onImageIngestionNotice={onImageIngestionNotice}
+            />
+          ) : activeTab.kind === 'side_task' ? (
+            <SideTaskPanel
+              key={activeTab.id}
+              tabId={activeTab.id}
+              sessionId={activeTab.sessionId}
+              parentSessionId={activeTab.parentSessionId}
+              workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
+              title={activeTab.title}
+              shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}
+              initialPrompt={activeTab.initialPrompt}
+              createSession={
+                onCreateSideTaskSession ?? rejectMissingSideTaskCreate
               }
-              previewKind={
-                sourceHtmlPreview ||
-                (activeTab.previewOnly && !attachmentPreview)
-                  ? 'source'
+              onCreated={onSideTaskCreated ?? ignoreSideTaskCreated}
+              onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
+              onInitialPromptRefused={onSideTaskInitialPromptRefused}
+              onRightPanelOpen={onNestedRightPanelOpen}
+              onArtifactsChange={onNestedArtifactsChange}
+              onError={onError}
+              sessionWorkflowEnabled={sessionWorkflowEnabled}
+              modelManagement={modelManagement}
+              unavailableModels={unavailableModels}
+              mountUnavailableModelTooltip={mountUnavailableModelTooltip}
+              onImageIngestionNotice={onImageIngestionNotice}
+            />
+          ) : activeTab.kind === 'image' ? (
+            activeTab.src ? (
+              <div className={styles.imagePreviewWrap}>
+                <img
+                  src={activeTab.src}
+                  alt={activeTab.alt ?? activeTab.title}
+                  className={styles.imagePreview}
+                />
+                <a
+                  className={styles.imageDownloadButton}
+                  href={activeTab.src}
+                  download={imageDownloadName(activeTab.src)}
+                  aria-label={t('common.download')}
+                  title={t('common.download')}
+                >
+                  <DownloadIcon size={16} strokeWidth={1.8} />
+                </a>
+              </div>
+            ) : (
+              <div
+                className={styles.empty}
+                role={activeTab.loadError ? 'alert' : 'status'}
+              >
+                {activeTab.loadError ?? t('common.loading')}
+              </div>
+            )
+          ) : activeTab.kind === 'context_usage' ||
+            activeTab.kind === 'token_usage' ||
+            activeTab.kind === 'trajectory' ? (
+            <SessionAnalyticsTabPanel
+              tab={activeTab}
+              controls={
+                activeTab.kind === 'context_usage'
+                  ? contextUsageControls?.[activeTab.sessionId]
+                  : undefined
+              }
+              onOpenMemoryFile={onOpenMemoryFile}
+              navigation={trajectoryNavigation}
+              currentModel={
+                activeTab.sessionId && activeTab.sessionId === currentSessionId
+                  ? currentModel
                   : undefined
               }
             />
-          )
-        ) : activeTab.kind === 'source' ? (
-          <SourceDetail key={activeTab.id} tab={activeTab} />
-        ) : activeTab.kind === 'artifact' ? (
-          <ArtifactDetailTab
-            key={activeTab.id}
-            artifacts={artifacts}
-            artifactId={activeTab.artifactId}
-            sourceSessionId={activeTab.sourceSessionId}
-            workspaceActions={activeWorkspaceActions!}
-            previewContent={activeTab.previewContent}
-            loading={loading}
-            error={error}
-          />
-        ) : activeTab.kind === 'subagent' ? (
-          deferSubagentMount ? null : (
-            <SubagentDetail
+          ) : activeTab.kind === 'artifacts' ? (
+            <ArtifactsListPanel
+              key={activeTab.id}
               sessionId={activeTab.sessionId}
-              rootToolCallId={activeTab.rootToolCallId}
-              initialRootTool={activeTab.rootTool}
-              workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
-              onRightPanelOpen={onNestedRightPanelOpen}
-              onArtifactsChange={onNestedArtifactsChange}
-              onOpenSubagent={onOpenNestedSubagent}
-              onError={onError}
+              artifacts={sessionArtifacts ?? artifacts}
+              loading={loading}
+              onOpenArtifact={onOpenArtifact}
             />
-          )
-        ) : activeTab.kind === 'monitor' ? (
-          <MonitorTaskDetail
-            key={activeTab.id}
-            task={activeTab.task}
-            actions={activeTab.sessionActions}
-          />
-        ) : activeTab.kind === 'shell' ? (
-          <ShellTaskDetail
-            key={activeTab.id}
-            task={activeTab.task}
-            actions={activeTab.sessionActions}
-          />
-        ) : activeTab.kind === 'session' ? (
-          <SessionPanel
-            key={activeTab.id}
-            tabId={activeTab.id}
-            sessionId={activeTab.sessionId}
-            workspaceCwd={activeTab.workspaceCwd}
-            title={activeTab.title}
-            remote={activeTab.remote}
-            onRightPanelOpen={onNestedRightPanelOpen}
-            onArtifactsChange={onNestedArtifactsChange}
-            onError={onError}
-            onImageIngestionNotice={onImageIngestionNotice}
-          />
-        ) : activeTab.kind === 'side_task' ? (
-          <SideTaskPanel
-            key={activeTab.id}
-            tabId={activeTab.id}
-            sessionId={activeTab.sessionId}
-            parentSessionId={activeTab.parentSessionId}
-            workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
-            title={activeTab.title}
-            shouldNameFromFirstPrompt={activeTab.nameFromFirstPrompt}
-            initialPrompt={activeTab.initialPrompt}
-            createSession={
-              onCreateSideTaskSession ?? rejectMissingSideTaskCreate
-            }
-            onCreated={onSideTaskCreated ?? ignoreSideTaskCreated}
-            onTitleChange={onSideTaskTitleChange ?? ignoreSideTaskTitleChange}
-            onInitialPromptRefused={onSideTaskInitialPromptRefused}
-            onRightPanelOpen={onNestedRightPanelOpen}
-            onArtifactsChange={onNestedArtifactsChange}
-            onError={onError}
-            sessionWorkflowEnabled={sessionWorkflowEnabled}
-            modelManagement={modelManagement}
-            unavailableModels={unavailableModels}
-            mountUnavailableModelTooltip={mountUnavailableModelTooltip}
-            onImageIngestionNotice={onImageIngestionNotice}
-          />
-        ) : activeTab.kind === 'image' ? (
-          activeTab.src ? (
-            <div className={styles.imagePreviewWrap}>
-              <img
-                src={activeTab.src}
-                alt={activeTab.alt ?? activeTab.title}
-                className={styles.imagePreview}
-              />
-              <a
-                className={styles.imageDownloadButton}
-                href={activeTab.src}
-                download={imageDownloadName(activeTab.src)}
-                aria-label={t('common.download')}
-                title={t('common.download')}
-              >
-                <DownloadIcon size={16} strokeWidth={1.8} />
-              </a>
-            </div>
+          ) : activeTab.kind === 'pr' ? (
+            <PrPanelTabHost key={activeTab.id} tab={activeTab} />
+          ) : activeTab.kind === 'turn_calls' ? (
+            <TurnCallsPanel
+              key={`${activeTab.sessionId}:${workspaceCwd}`}
+              turnId={activeTab.turnId}
+              ownerSessionId={activeTab.sessionId}
+              recordId={activeTab.recordId}
+              promptId={activeTab.promptId}
+              promptLabel={activeTab.promptLabel}
+              onSelectPrompt={onSelectTurnCallsPrompt}
+              workspaceCwd={workspaceCwd}
+              onOpenFile={onNestedRightPanelOpen}
+              onOpenAgent={onOpenNestedSubagent}
+            />
           ) : (
-            <div
-              className={styles.empty}
-              role={activeTab.loadError ? 'alert' : 'status'}
-            >
-              {activeTab.loadError ?? t('common.loading')}
-            </div>
-          )
-        ) : activeTab.kind === 'context_usage' ? (
-          <ContextUsagePanel
-            key={activeTab.id}
-            controls={contextUsageControls?.[activeTab.sessionId]}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
-            onOpenMemoryFile={onOpenMemoryFile}
-          />
-        ) : activeTab.kind === 'trajectory' ? (
-          <TrajectoryPanel
-            key={activeTab.id}
-            loadPage={activeTab.loadPage}
-            historyGapRevision={activeTab.historyGapRevision}
-          />
-        ) : activeTab.kind === 'token_usage' ? (
-          <TokenUsagePanel
-            key={activeTab.id}
-            sessionActions={activeTab.sessionActions}
-            sessionId={activeTab.sessionId}
-          />
-        ) : activeTab.kind === 'artifacts' ? (
-          <ArtifactsListPanel
-            key={activeTab.id}
-            sessionId={activeTab.sessionId}
-            artifacts={sessionArtifacts ?? artifacts}
-            loading={loading}
-            onOpenArtifact={onOpenArtifact}
-          />
-        ) : activeTab.kind === 'change_overview' ? (
-          <ChangeOverviewPanel
-            key={activeTab.id}
-            workspaceCwd={activeTab.workspaceCwd}
-            sessionId={activeTab.sessionId}
-          />
-        ) : activeTab.kind === 'turn_calls' ? (
-          <TurnCallsPanel
-            key={`${activeTab.sessionId}:${workspaceCwd}`}
-            turnId={activeTab.turnId}
-            ownerSessionId={activeTab.sessionId}
-            recordId={activeTab.recordId}
-            promptId={activeTab.promptId}
-            promptLabel={activeTab.promptLabel}
-            onSelectPrompt={onSelectTurnCallsPrompt}
-            workspaceCwd={workspaceCwd}
-            onOpenFile={onNestedRightPanelOpen}
-            onOpenAgent={onOpenNestedSubagent}
-          />
-        ) : (
-          <ScheduledTaskDetail
-            key={activeTab.id}
-            task={activeTab.task}
-            actions={activeWorkspaceActions}
-            liveSessionTask={
-              liveSnapshotBelongsToActiveTask
-                ? liveSessionScheduledTasks?.get(
+            <ScheduledTaskDetail
+              key={activeTab.id}
+              task={activeTab.task}
+              actions={activeWorkspaceActions}
+              liveSessionTask={
+                liveSnapshotBelongsToActiveTask
+                  ? liveSessionScheduledTasks?.get(
+                      scheduledTaskRuntimeKey({
+                        scope: 'session',
+                        source:
+                          activeTab.task.cron === '@wakeup' ? 'wakeup' : 'cron',
+                        id: activeTab.task.id,
+                      }),
+                    )
+                  : undefined
+              }
+              hasLiveSessionSnapshot={
+                hasLiveSessionScheduledSnapshot &&
+                liveSnapshotBelongsToActiveTask
+              }
+              hasLiveDurableScheduledSnapshot={
+                hasLiveDurableScheduledSnapshot &&
+                liveSnapshotBelongsToActiveTask &&
+                (liveDurableScheduledTasksWorkspaceId === undefined ||
+                  (activeTab.task.workspaceId ?? null) ===
+                    liveDurableScheduledTasksWorkspaceId)
+              }
+              liveDurableTask={
+                activeTab.task.durable && liveSnapshotBelongsToActiveTask
+                  ? liveDurableScheduledTasks?.find(
+                      (entry) =>
+                        entry.id === activeTab.task.id &&
+                        entry.workspaceId === activeTab.task.workspaceId &&
+                        entry.task.sessionId === activeTab.sourceSessionId,
+                    )?.task
+                  : undefined
+              }
+              confirmedDurableDeletion={
+                activeTab.task.durable &&
+                liveSnapshotBelongsToActiveTask &&
+                confirmedDeletedDurableTaskKeys?.has(
+                  JSON.stringify([
+                    activeTab.task.workspaceId ?? null,
+                    activeTab.task.id,
+                  ]),
+                )
+              }
+              confirmedSessionCancellation={
+                !activeTab.task.durable &&
+                liveSnapshotBelongsToActiveTask &&
+                Boolean(
+                  confirmedCancelledSessionTaskIds?.has(
                     scheduledTaskRuntimeKey({
                       scope: 'session',
                       source:
                         activeTab.task.cron === '@wakeup' ? 'wakeup' : 'cron',
                       id: activeTab.task.id,
                     }),
-                  )
-                : undefined
-            }
-            hasLiveSessionSnapshot={
-              hasLiveSessionScheduledSnapshot && liveSnapshotBelongsToActiveTask
-            }
-            hasLiveDurableScheduledSnapshot={
-              hasLiveDurableScheduledSnapshot &&
-              liveSnapshotBelongsToActiveTask &&
-              (liveDurableScheduledTasksWorkspaceId === undefined ||
-                (activeTab.task.workspaceId ?? null) ===
-                  liveDurableScheduledTasksWorkspaceId)
-            }
-            liveDurableTask={
-              activeTab.task.durable && liveSnapshotBelongsToActiveTask
-                ? liveDurableScheduledTasks?.find(
-                    (entry) =>
-                      entry.id === activeTab.task.id &&
-                      entry.workspaceId === activeTab.task.workspaceId &&
-                      entry.task.sessionId === activeTab.sourceSessionId,
-                  )?.task
-                : undefined
-            }
-            confirmedDurableDeletion={
-              activeTab.task.durable &&
-              liveSnapshotBelongsToActiveTask &&
-              confirmedDeletedDurableTaskKeys?.has(
-                JSON.stringify([
-                  activeTab.task.workspaceId ?? null,
-                  activeTab.task.id,
-                ]),
-              )
-            }
-            confirmedSessionCancellation={
-              !activeTab.task.durable &&
-              liveSnapshotBelongsToActiveTask &&
-              Boolean(
-                confirmedCancelledSessionTaskIds?.has(
-                  scheduledTaskRuntimeKey({
-                    scope: 'session',
-                    source:
-                      activeTab.task.cron === '@wakeup' ? 'wakeup' : 'cron',
-                    id: activeTab.task.id,
-                  }),
-                ),
-              )
-            }
-            sourceSessionId={activeTab.sourceSessionId}
-            onCancelSessionTask={onCancelSessionScheduledTask}
-            onSessionTaskStopped={onSessionScheduledTaskStopped}
-            onDurableTaskDeleted={onDurableScheduledTaskDeleted}
-            onMutated={onScheduledTasksMutated}
-          />
-        )
-      ) : null}
+                  ),
+                )
+              }
+              sourceSessionId={activeTab.sourceSessionId}
+              onCancelSessionTask={onCancelSessionScheduledTask}
+              onSessionTaskStopped={onSessionScheduledTaskStopped}
+              onDurableTaskDeleted={onDurableScheduledTaskDeleted}
+              onMutated={onScheduledTasksMutated}
+            />
+          )
+        ) : null}
+      </PreviewInsertScope>
     </RightPanelShell>
+  );
+  return (
+    <TableComposerProvider value={panelComposer}>{panel}</TableComposerProvider>
   );
 }
 
@@ -3860,22 +4033,19 @@ function sortTree(node: FileTreeNode) {
   for (const child of node.children) sortTree(child);
 }
 
-function fileName(value: string) {
-  const parts = normalizePath(value).split('/').filter(Boolean);
-  return parts.at(-1) ?? value;
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
   workspaceActions,
   previewContent,
+  onInsertContext,
   onSnapshotSessionNotFound,
 }: {
   artifact: DaemonSessionArtifact;
   sourceSessionId?: string;
   workspaceActions: ArtifactWorkspaceActions;
   previewContent?: string;
+  onInsertContext?: (text: string) => void;
   onSnapshotSessionNotFound?: () => void;
 }) {
   const { t } = useI18n();
@@ -3916,10 +4086,39 @@ export function ArtifactDetail({
   }
 
   if (canPreviewWorkspaceFile && artifact.workspacePath) {
+    if (canPreviewVideo(artifact)) {
+      const version = getArtifactFreshnessKey(artifact);
+      return (
+        <MediaArtifactPreview
+          key={JSON.stringify([
+            sourceSessionId,
+            artifact.id,
+            version,
+            artifact.workspacePath,
+          ])}
+          workspacePath={artifact.workspacePath}
+          artifactVersion={version}
+          workspaceActions={workspaceActions}
+          mimeType={
+            /\.mov$/i.test(artifact.workspacePath)
+              ? 'video/quicktime'
+              : 'video/mp4'
+          }
+          videoArtifact={artifact}
+          fallback={
+            <DownloadableWorkspaceArtifact
+              artifact={artifact}
+              workspaceActions={workspaceActions}
+            />
+          }
+        />
+      );
+    }
     if (
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
         isExcelFile(artifact.workspacePath, artifact.mimeType) ||
+        isDelimitedTableFile(artifact.workspacePath, artifact.mimeType) ||
         isPdfArtifact(artifact)) &&
         artifact.status !== 'available' &&
         artifact.status !== 'changed')
@@ -3932,30 +4131,35 @@ export function ArtifactDetail({
       );
     }
     return (
-      <WorkspaceFilePreview
-        workspacePath={artifact.workspacePath}
-        artifactVersion={getArtifactFreshnessKey(artifact)}
-        workspaceActions={workspaceActions}
-        previewContent={previewContent}
-        previewSizeBytes={artifact.sizeBytes}
-        previewMimeType={
-          isPdfArtifact(artifact) ? 'application/pdf' : artifact.mimeType
-        }
-        imageMimeType={imageMimeType}
-        showDownloadBar={
-          Boolean(workspaceActions) &&
-          (artifact.status === 'available' || artifact.status === 'changed')
-        }
-        previewKind={
-          isHtmlArtifact(artifact)
-            ? 'html'
-            : isMarkdownArtifact(artifact)
-              ? 'markdown'
-              : imageMimeType
-                ? 'image'
-                : 'source'
-        }
-      />
+      <PreviewInsertScope onInsertContext={onInsertContext}>
+        <WorkspaceFilePreview
+          workspacePath={artifact.workspacePath}
+          artifactVersion={getArtifactFreshnessKey(artifact)}
+          workspaceActions={workspaceActions}
+          previewContent={previewContent}
+          previewSizeBytes={artifact.sizeBytes}
+          previewMimeType={
+            isPdfArtifact(artifact) ? 'application/pdf' : artifact.mimeType
+          }
+          imageMimeType={imageMimeType}
+          showDownloadBar={
+            Boolean(workspaceActions) &&
+            (artifact.status === 'available' || artifact.status === 'changed')
+          }
+          previewKind={
+            isHtmlArtifact(artifact)
+              ? 'html'
+              : isMarkdownArtifact(artifact)
+                ? 'markdown'
+                : imageMimeType
+                  ? 'image'
+                  : delimitedPreviewKind(
+                      artifact.workspacePath,
+                      artifact.mimeType,
+                    )
+          }
+        />
+      </PreviewInsertScope>
     );
   }
 
@@ -4011,15 +4215,12 @@ export function ArtifactDetail({
               value={artifact.toolCallId}
             />
           )}
-          {getDeliverableDetailFields(artifact as WebShellSessionArtifact).map(
-            (field) => (
-              <Field
-                key={field.label}
-                label={field.label}
-                value={field.value}
-              />
-            ),
-          )}
+          {getDeliverableDetailFields(
+            artifact as WebShellSessionArtifact,
+            t,
+          ).map((field) => (
+            <Field key={field.key} label={field.label} value={field.value} />
+          ))}
         </div>
       </div>
 
@@ -4129,27 +4330,6 @@ function CodeReviewWorkspaceRequired() {
   );
 }
 
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
-  );
-}
-
 function DownloadableWorkspaceArtifact({
   artifact,
   workspaceActions,
@@ -4232,6 +4412,7 @@ function SourceDetail({
   const workspaceActions = target?.actions;
   const openExternal = useExternalLinkOpener();
   const [attempt, setAttempt] = useState(0);
+  const resolveSession = useContext(SessionSourceNavigation);
   const [data, setData] = useState<Blob>();
   const [error, setError] = useState<string>();
   const [downloadUrl, setDownloadUrl] = useState<string>();
@@ -4241,6 +4422,8 @@ function SourceDetail({
     tab.owner.isCurrent() &&
     connection.sessionId === tab.sourceSessionId &&
     connection.capabilities?.features.includes('session_sources') &&
+    (locator.type !== 'session' ||
+      connection.capabilities.features.includes('session_source_sessions')) &&
     target?.workspaceId === tab.workspaceId &&
     (Boolean(target) ||
       (tab.workspaceCwd === undefined && locator.type !== 'workspace_file')) &&
@@ -4300,6 +4483,26 @@ function SourceDetail({
       cancelled = true;
     };
   }, [attempt, valid, locator, owner, tab.sessionActions]);
+  if (valid && locator.type === 'session') {
+    const open = resolveSession(locator);
+    return (
+      <div className="flex flex-col items-start gap-3 break-all p-4">
+        <h3>{source.title}</h3>
+        <p className="text-sm text-muted-foreground">
+          {sourceLocation({ type: 'source', source })}
+        </p>
+        {open ? (
+          <Button type="button" onClick={open}>
+            {t('sources.openSession')}
+          </Button>
+        ) : (
+          <span className="text-muted-foreground">
+            {t('sources.displayOnly')}
+          </span>
+        )}
+      </div>
+    );
+  }
   if (valid && locator.type === 'url')
     return (
       <div className="flex flex-col gap-3 p-4">
@@ -4476,7 +4679,7 @@ function SourceBlobPreview({
 function WorkspaceFilePreview({
   workspacePath,
   artifactVersion,
-  workspaceActions,
+  workspaceActions: actions,
   previewContent,
   previewSizeBytes,
   previewData,
@@ -4499,12 +4702,35 @@ function WorkspaceFilePreview({
   previewData?: Blob;
   previewMimeType?: string;
   imageMimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
   showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const workspaceActions = useMemo<ArtifactWorkspaceActions>(
+    () => ({
+      ...actions,
+      async stat(path) {
+        try {
+          return await actions.stat(path);
+        } catch (error) {
+          if (error instanceof Error && /\bENOENT\b/.test(error.message)) {
+            throw new Error(
+              tRef.current('rightPanel.savedContentUnavailable'),
+              {
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        }
+      },
+    }),
+    [actions],
+  );
   if (isDocxFile(workspacePath, previewMimeType || previewData?.type)) {
     return (
       <DocxPreview
@@ -4559,6 +4785,7 @@ function WorkspaceFilePreview({
           }
         >
           <SpreadsheetPreview
+            key={JSON.stringify([workspacePath, artifactVersion])}
             workspacePath={workspacePath}
             workspaceActions={workspaceActions}
             data={previewData}
@@ -4601,10 +4828,10 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : 'source');
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
-      <ImageArtifactPreview
+      <MediaArtifactPreview
         workspacePath={workspacePath}
         artifactVersion={artifactVersion}
         workspaceActions={workspaceActions}
@@ -4629,8 +4856,24 @@ function WorkspaceFilePreview({
       />
     ) : resolvedPreviewKind === 'markdown' ? (
       <MarkdownArtifactPreview
+        key={JSON.stringify([workspacePath, artifactVersion])}
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
+      />
+    ) : resolvedPreviewKind === 'delimited' ? (
+      <DelimitedTablePreview
+        key={JSON.stringify([workspacePath, artifactVersion])}
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+        mimeType={previewMimeType}
+        renderSource={(rawContent) => (
+          <FileArtifactPreview
+            {...commonProps}
+            previewContent={rawContent}
+            previewOnly
+            sourceRenderer={sourceRenderer}
+          />
+        )}
       />
     ) : (
       <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
@@ -4661,7 +4904,7 @@ function AttachmentBlobPreview({
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
   mimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -4691,6 +4934,7 @@ function AttachmentBlobPreview({
       workspacePath={workspacePath}
       workspaceActions={workspaceActions}
       data={data}
+      mimeType={resolvedMimeType}
       previewKind={previewKind}
       onLoadError={onLoadError}
     />
@@ -4701,13 +4945,15 @@ function TextAttachmentPreview({
   workspacePath,
   workspaceActions,
   data,
+  mimeType,
   previewKind,
   onLoadError,
 }: {
   workspacePath: string;
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  mimeType?: string;
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4738,6 +4984,7 @@ function TextAttachmentPreview({
       workspaceActions={workspaceActions}
       previewContent={content}
       previewSizeBytes={data.size}
+      previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
     />
@@ -4931,83 +5178,6 @@ function UnsupportedAttachmentPreview({
       <div className={styles.unsupportedAttachmentMeta}>
         {mimeType} · {formatArtifactSize(size)}
       </div>
-    </div>
-  );
-}
-
-function ImageArtifactPreview({
-  workspacePath,
-  artifactVersion,
-  workspaceActions,
-  mimeType,
-  onLoadError,
-}: {
-  workspacePath: string;
-  artifactVersion?: string;
-  workspaceActions: ArtifactWorkspaceActions;
-  mimeType: string;
-  onLoadError?: (error: string) => void;
-}) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const { t } = useI18n();
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | undefined;
-    setSrc(null);
-    setError(null);
-    readWorkspaceFileAsBlob(
-      (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
-      workspacePath,
-      mimeType,
-      {
-        statFile: (filePath) => workspaceActions.stat(filePath),
-        isCancelled: () => cancelled,
-      },
-    )
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setSrc(objectUrl);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const message = err instanceof Error ? err.message : String(err);
-        setError(message);
-        onLoadError?.(message);
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [artifactVersion, mimeType, onLoadError, workspaceActions, workspacePath]);
-
-  return (
-    <div className={styles.imagePreviewWrap}>
-      {src ? (
-        <>
-          <img
-            className={styles.imagePreview}
-            src={src}
-            alt={fileName(workspacePath)}
-          />
-          <a
-            className={styles.imageDownloadButton}
-            href={src}
-            download={fileName(workspacePath)}
-            aria-label={t('artifact.downloadFile', {
-              name: fileName(workspacePath),
-            })}
-            title={t('common.download')}
-          >
-            <DownloadIcon size={16} strokeWidth={1.8} />
-          </a>
-        </>
-      ) : !error ? (
-        <div className={styles.empty}>{t('artifact.loadingImage')}</div>
-      ) : null}
-      {error && <div className={styles.previewError}>{error}</div>}
     </div>
   );
 }
@@ -5367,9 +5537,17 @@ function MarkdownArtifactPreview({
           workspaceActions={workspaceActions}
         >
           {() => (
-            <div className={styles.markdownPreviewWrap}>
-              <Markdown content={content} />
-            </div>
+            <MarkdownSelectionMenu
+              className={styles.markdownPreviewWrap}
+              content={content}
+              workspacePath={workspacePath}
+            >
+              <MarkdownSourceContext.Provider
+                value={{ path: workspacePath, version: artifactVersion }}
+              >
+                <Markdown content={content} />
+              </MarkdownSourceContext.Provider>
+            </MarkdownSelectionMenu>
           )}
         </LargeDocumentPreview>
       )}

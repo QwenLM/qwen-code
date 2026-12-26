@@ -37,8 +37,11 @@ import {
   resolveSessionSearchTextCacheDir,
   SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
+import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
 
 export interface SessionContentSearchOptions {
+  /** Check the actual source file before a hit counts towards maxResults. */
+  includeSession?: (sessionId: string, fileName: string) => Promise<boolean>;
   /**
    * Hard cap on session files considered. When omitted, the raw-scan budget
    * stays at 200 (the legacy default) while cached sessions are all considered,
@@ -648,6 +651,7 @@ interface SessionSearchTextCache {
 }
 
 interface SearchSessionsWithRustOptions {
+  includeSession?: SessionContentSearchOptions['includeSession'];
   chatsDir: string;
   lowerQuery: string;
   maxFiles: number;
@@ -714,23 +718,40 @@ async function runSearchSessionsAttempt(
     args.push('--threads', String(Math.min(32, threads)));
   }
 
-  let child: ReturnType<SessionSearchSpawn>;
-  try {
-    child = spawnImpl(binary, args, {
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (
-      code === 'ENOENT' ||
-      code === 'EACCES' ||
-      code === 'ENOEXEC' ||
-      code === 'EPERM'
-    ) {
-      retireSearchBinary(binary, code);
+  const workerChild =
+    !background && spawnImpl === spawn
+      ? await tryOpenWorkerBackedChild({
+          binaryPath: binary,
+          op: options.textCache ? 'search-sessions-text' : 'search-sessions',
+          args: args.slice(1),
+          stdin: lowerQuery,
+          timeoutMs: searchTotalTimeoutMs,
+          hasStderr: false,
+          signal,
+        })
+      : undefined;
+
+  let child: ReturnType<SessionSearchSpawn> | NonNullable<typeof workerChild>;
+  if (workerChild) {
+    child = workerChild;
+  } else {
+    try {
+      child = spawnImpl(binary, args, {
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'ENOENT' ||
+        code === 'EACCES' ||
+        code === 'ENOEXEC' ||
+        code === 'EPERM'
+      ) {
+        retireSearchBinary(binary, code);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
     }
-    recordSessionScannerOutcome(binary, 'healthy');
-    return undefined;
   }
 
   if (background) {
@@ -922,7 +943,11 @@ async function runSearchSessionsAttempt(
           belongsToProject,
           signal,
         );
-        if (hit) {
+        if (
+          hit &&
+          (!options.includeSession ||
+            (await options.includeSession(hit.sessionId, event.name)))
+        ) {
           hits.push(hit);
           onHit?.(hit);
           if (hits.length >= maxResults) {
@@ -957,7 +982,11 @@ async function runSearchSessionsAttempt(
               belongsToProject,
               signal,
             );
-      if (confirmed) {
+      if (
+        confirmed &&
+        (!options.includeSession ||
+          (await options.includeSession(confirmed.sessionId, event.name)))
+      ) {
         hits.push(confirmed);
         onHit?.(confirmed);
         if (hits.length >= maxResults) {
@@ -1429,6 +1458,7 @@ export async function searchSessionContentInDir(options: {
     // progress/hit callbacks, so the projection-cache path keeps the same
     // streaming contract as the raw path.
     const nativeOptions = {
+      includeSession: searchOptions.includeSession,
       chatsDir,
       lowerQuery,
       maxResults,
@@ -1559,7 +1589,11 @@ export async function searchSessionContentInDir(options: {
       belongsToProject,
       signal,
     );
-    if (hit) {
+    if (
+      hit &&
+      (!searchOptions.includeSession ||
+        (await searchOptions.includeSession(hit.sessionId, file.name)))
+    ) {
       hits.push(hit);
       onHit?.(hit);
     }

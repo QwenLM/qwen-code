@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const gitOpt = vi.fn<(...args: string[]) => string | null>();
-vi.mock('./git.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/review/lib/git.js', () => ({
   gitOpt: (...args: string[]) => gitOpt(...args),
   // Two consumers, told apart by the command: `hash-object --stdin` for a
   // symlink's link text, `check-attr` for the rendering attributes. Without

@@ -268,6 +268,19 @@ describe('buildPermissionCheckContext', () => {
       specifier: 'asys-mcp',
     });
   });
+
+  it('normalizes trailing DNS root dots on URL hostnames', () => {
+    expect(
+      buildPermissionCheckContext(
+        'web_fetch',
+        { url: 'https://Sub.Example.COM./secret' },
+        '/project',
+      ),
+    ).toMatchObject({
+      toolName: 'web_fetch',
+      domain: 'sub.example.com',
+    });
+  });
 });
 
 describe('persistPermissionOutcome', () => {

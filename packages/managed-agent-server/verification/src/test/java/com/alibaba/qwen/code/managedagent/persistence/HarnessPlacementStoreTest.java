@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Candidate;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandBacklog;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.HarnessContract;
@@ -74,13 +75,13 @@ public class HarnessPlacementStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:placement-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         var source = source();
-        ManagedSchema.initialize(source);
         jdbc = new ReleaseFaultJdbc(source);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         placements = new JdbcHarnessPlacementStore(jdbc);
@@ -201,7 +202,7 @@ public class HarnessPlacementStoreTest {
     @Test
     void holderLivenessFollowsTheClaimReservationThenTheWriterLease() {
         assertThat(placements.holder(TENANT, "absent")).isEqualTo(new Holder(null, false, false));
-        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), "pod-b", "boot-b"));
+        var claim = claimWithDemand(SESSION, unplaced(), "pod-b", "boot-b");
         assertThat(placements.holder(TENANT, SESSION))
                 .isEqualTo(new Holder(claim.placement(), true, true));
         assertThat(livePullHeld()).containsExactly(new SessionKey(TENANT, SESSION));
@@ -223,7 +224,7 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.holder(TENANT, SESSION).live()).isFalse();
         assertThat(livePullHeld()).isEmpty();
 
-        var successor = tx.execute(status -> placements.claim(TENANT, SESSION, claim.placement(), "pod-c", "boot-c"));
+        var successor = claimWithDemand(SESSION, claim.placement(), "pod-c", "boot-c");
         assertThat(placements.holder(TENANT, SESSION)).isEqualTo(new Holder(successor.placement(), true, true));
         assertThat(livePullHeld()).containsExactly(new SessionKey(TENANT, SESSION));
     }
@@ -262,21 +263,21 @@ public class HarnessPlacementStoreTest {
                     + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, extra);
         }
         var activeA = place("pod-a", "boot-a");
-        var closedWithLease = tx.execute(status -> placements.claim(TENANT, sessionB,
-                new Placement(TENANT, sessionB, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a")).placement();
+        var closedWithLease = claimWithDemand(sessionB,
+                new Placement(TENANT, sessionB, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a").placement();
         String sessionBToken = credentials.issue(TENANT, WORKSPACE, sessionB,
                 closedWithLease.instanceId(), closedWithLease.bootId(), closedWithLease.epoch());
         tx.executeWithoutResult(status -> store.acquireWriter(TENANT, sessionB, sessionBToken,
                 new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
         jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", TENANT, sessionB);
 
-        tx.execute(status -> placements.claim(TENANT, sessionC,
-                new Placement(TENANT, sessionC, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        claimWithDemand(sessionC,
+                new Placement(TENANT, sessionC, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a");
         jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
                 + " WHERE tenant_id = ? AND session_id = ?", TENANT, sessionC);
 
-        tx.execute(status -> placements.claim(TENANT, sessionD,
-                new Placement(TENANT, sessionD, null, null, null, 0, "UNASSIGNED"), "pod-b", "boot-b"));
+        claimWithDemand(sessionD,
+                new Placement(TENANT, sessionD, null, null, null, 0, "UNASSIGNED"), "pod-b", "boot-b");
 
         List<SessionKey> query = List.of(
                 new SessionKey(TENANT, SESSION),
@@ -317,12 +318,12 @@ public class HarnessPlacementStoreTest {
         jdbc.update(bindWorkspace, "ws-unplaced", ref, ref, ref, TENANT, unplaced);
 
         place("pod-a", "boot-a");
-        tx.execute(status -> placements.claim(TENANT, released,
-                new Placement(TENANT, released, "ws-b", null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        claimWithDemand(released,
+                new Placement(TENANT, released, "ws-b", null, null, 0, "UNASSIGNED"), "pod-a", "boot-a");
         jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED'"
                 + " WHERE tenant_id = ? AND session_id = ?", TENANT, released);
-        tx.execute(status -> placements.claim(TENANT, noWorkspace,
-                new Placement(TENANT, noWorkspace, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a"));
+        claimWithDemand(noWorkspace,
+                new Placement(TENANT, noWorkspace, null, null, null, 0, "UNASSIGNED"), "pod-a", "boot-a");
 
         assertThat(placements.findPlacedWorkspaces(null)).isEmpty();
         assertThat(placements.findPlacedWorkspaces(List.of())).isEmpty();
@@ -363,11 +364,11 @@ public class HarnessPlacementStoreTest {
         String token = token(first);
         var grant = tx.execute(status -> store.acquireWriter(TENANT, SESSION, token,
                 new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L)));
-        assertThatThrownBy(() -> tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b")))
+        assertThatThrownBy(() -> claimWithDemand(SESSION, first, "pod-b", "boot-b"))
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_owner_still_live");
         jdbc.update("UPDATE ma_session_head SET writer_lease_until = 1 WHERE tenant_id = ? AND session_id = ?"
                 + " AND head_kind = 'MANAGED_SESSION'", TENANT, SESSION);
-        var next = tx.execute(status -> placements.claim(TENANT, SESSION, first, "pod-b", "boot-b")).placement();
+        var next = claimWithDemand(SESSION, first, "pod-b", "boot-b").placement();
         assertThat(next.epoch()).isEqualTo(2);
         assertThatThrownBy(() -> tx.execute(status -> store.acquireWriter(TENANT, SESSION, token,
                 new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-a", 60_000L))))
@@ -433,7 +434,7 @@ public class HarnessPlacementStoreTest {
             assertThatThrownBy(() -> tx.executeWithoutResult(status -> stale.run())).isInstanceOf(ManagedAgentException.class)
                     .extracting("code").isEqualTo("harness_placement_released");
         }
-        var next = tx.execute(status -> placements.claim(TENANT, SESSION, placements.get(TENANT, SESSION), "pod-b", "boot-b")).placement();
+        var next = claimWithDemand(SESSION, placements.get(TENANT, SESSION), "pod-b", "boot-b").placement();
         assertThat(next.epoch()).isEqualTo(2);
         var afterTakeover = tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token, release));
         assertThat(afterTakeover).isEqualTo(receipt);
@@ -484,7 +485,7 @@ public class HarnessPlacementStoreTest {
                 .containsEntry("wake_seal_parked_prompt_id", "prompt-1")
                 .containsEntry("wake_seal_parked_approval_revision", 7L)
                 .containsEntry("gmt_modified", sealedModified);
-        var missed = tx.execute(status -> placements.claim(TENANT, SESSION, placements.get(TENANT, SESSION), "pod-a", "boot-a")).placement();
+        var missed = claimWithDemand(SESSION, placements.get(TENANT, SESSION), "pod-a", "boot-a").placement();
         assertThat(missed.epoch()).isEqualTo(owner.epoch() + 1);
         jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
@@ -501,7 +502,7 @@ public class HarnessPlacementStoreTest {
         assertThat(grant.writerGeneration()).isEqualTo(2);
         assertThat(tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token(owner), request))
                 .equals(release)).isTrue();
-        assertThatThrownBy(() -> tx.execute(status -> placements.claim(TENANT, SESSION, successor, "pod-c", "boot-c")))
+        assertThatThrownBy(() -> claimWithDemand(SESSION, successor, "pod-c", "boot-c"))
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_owner_still_live");
         assertThat(placements.get(TENANT, SESSION)).isEqualTo(successor);
     }
@@ -692,7 +693,7 @@ public class HarnessPlacementStoreTest {
                 .containsEntry("harness_claim_requested_at", null)
                 .containsEntry("harness_claim_reserved_until", null);
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
-        assertThatThrownBy(() -> tx.execute(status -> placements.claim(TENANT, SESSION, claim.placement(), "pod-c", "boot-c")))
+        assertThatThrownBy(() -> claimWithDemand(SESSION, claim.placement(), "pod-c", "boot-c"))
                 .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_owner_still_live");
     }
 
@@ -895,6 +896,56 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.findClaimCandidates(10)).hasSize(1);
     }
 
+    // #21906: otherwise the claim takes one of its poller's slots for the rest of its reservation.
+    @ParameterizedTest
+    @CsvSource({"fail,true", "cancel,true", "fail,false", "cancel,false"})
+    void aTurnThatEndedBeforeItsSubmissionKeepsNoClaim(String end, boolean reservedFirst) {
+        var agents = com.alibaba.qwen.code.managedagent.VerificationFixtures.managedAgentStore(jdbc, new ObjectMapper(),
+                Clock.systemUTC(), events -> {}, mock(JdbcManagedWorkspaceRegistry.class), new ManagedAgentProperties(),
+                new SdkHarnessRules());
+        String session = tx.execute(status -> agents.insertSessionCommand(TENANT, "CREATE_SESSION", "create", "digest",
+                "qwen-code", "1", null, List.of(), null)).sessionId();
+        String turn = tx.execute(status -> agents.insertTurnCommand(TENANT, "SUBMIT", "submit", "digest", session,
+                List.of(Map.of("type", "text", "text", "hi")), "payload")).turnId();
+        tx.execute(status -> agents.claimTurn(TENANT, session, turn, "owner", Duration.ofSeconds(30)).orElseThrow());
+        tx.execute(status -> placements.recordDemand(TENANT, session));
+        var candidate = placements.findClaimCandidates(10).getFirst().placement();
+        if (reservedFirst) {
+            tx.execute(status -> placements.claim(TENANT, session, candidate, "pod-b", "boot-b"));
+            assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).hasSize(1);
+        }
+
+        tx.executeWithoutResult(status -> {
+            if ("cancel".equals(end)) {
+                agents.cancelBeforeAdmission(TENANT, session, turn, "owner");
+            } else {
+                agents.failTurn(TENANT, session, turn, "owner", "code", "message");
+            }
+        });
+        if (!reservedFirst) {
+            // The poller read its candidates before the Turn ended.
+            assertThatThrownBy(() -> tx.execute(status ->
+                    placements.claim(TENANT, session, candidate, "pod-b", "boot-b")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_placement_not_admitted");
+            assertThat(placements.get(TENANT, session)).isNull();
+
+            // Its next work can be claimed.
+            tx.execute(status -> placements.recordDemand(TENANT, session));
+            assertThat(tx.execute(status -> placements.claim(TENANT, session, candidate, "pod-b", "boot-b"))
+                    .placement().epoch()).isEqualTo(candidate.epoch() + 1);
+            return;
+        }
+
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        // The Session's next work can still use the claim.
+        assertThat(placements.holder(TENANT, session).live()).isTrue();
+
+        // A lifecycle operation that uses the claim keeps it reserved.
+        jdbc.update("UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).hasSize(1);
+    }
+
     @Test
     void demandBacklogCountsUnreservedDemandAndAgesItsOldestInDatabaseTime() {
         assertThat(placements.demandBacklog()).isEqualTo(new DemandBacklog(0, 0));
@@ -975,6 +1026,17 @@ public class HarnessPlacementStoreTest {
                 .containsExactly("older");
         jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = 'older'", TENANT);
         assertThat(placements.findClaimCandidates(10)).containsExactly(new Candidate(released, true));
+    }
+
+    @Test
+    void aBacklogCannotKeepAnotherTenantOutOfTheClaimCandidates() {
+        for (int demand = 1; demand <= 5; demand++) {
+            String tenant = demand <= 4 ? "busy" : "small";
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, harness_claim_requested_at,"
+                    + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 1, 1)", tenant, tenant + demand, demand);
+        }
+        assertThat(placements.findClaimCandidates(3)).extracting(c -> c.placement().sessionId())
+                .containsExactly("busy1", "small5", "busy2");
     }
 
     @Test
@@ -1290,7 +1352,12 @@ public class HarnessPlacementStoreTest {
     }
 
     private Placement place(String instance, String boot) {
-        return tx.execute(status -> placements.claim(TENANT, SESSION, unplaced(), instance, boot).placement());
+        return claimWithDemand(SESSION, unplaced(), instance, boot).placement();
+    }
+
+    private Claim claimWithDemand(String session, Placement expected, String instance, String boot) {
+        tx.execute(status -> placements.recordDemand(TENANT, session));
+        return tx.execute(status -> placements.claim(TENANT, session, expected, instance, boot));
     }
 
     private Placement released() {

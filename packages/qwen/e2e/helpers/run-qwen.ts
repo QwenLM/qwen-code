@@ -20,9 +20,21 @@ import {
 } from './fake-model.js';
 import { createSandbox, type Sandbox } from './sandbox.js';
 
-export const CLI = fileURLToPath(
-  new URL('../../dist/main.js', import.meta.url),
-);
+/** A single-file executable to test instead of `dist/main.js`. */
+export const EXECUTABLE = process.env['QWEN_E2E_EXECUTABLE'];
+// process.execPath rather than `node`: version-manager shims on PATH
+// (Volta, nvm) read HOME and break once it points into the sandbox.
+const [command, ...leadingArgs] = EXECUTABLE
+  ? [path.resolve(EXECUTABLE)]
+  : [
+      process.execPath,
+      fileURLToPath(new URL('../../dist/main.js', import.meta.url)),
+    ];
+/** What to spawn for `qwen ...args`. */
+export const qwen = (...args: string[]) => ({
+  command: command!,
+  args: [...leadingArgs, ...args],
+});
 export const FAKE_MODEL = 'fake-model';
 const FAKE_API_KEY = 'sk-e2e';
 const RUN_TIMEOUT_MS = 60_000;
@@ -40,6 +52,8 @@ export interface RunOptions {
   model?: Step[];
   /** Merged into the sandbox's user settings. */
   settings?: Record<string, unknown>;
+  /** Run with the user settings that the sandbox already has. */
+  keepSettings?: boolean;
   /** Reuse a sandbox across runs; otherwise a fresh one is removed when the test ends. */
   sandbox?: Sandbox;
 }
@@ -82,23 +96,15 @@ export async function runQwen(options: RunOptions): Promise<Observation> {
     };
     let settings: Record<string, unknown> = {};
     if (auth === 'settings') {
-      settings = {
-        providers: {
-          fake: {
-            type: 'openai-compatible',
-            baseUrl: fake.baseUrl,
-            apiKey: FAKE_API_KEY,
-            model: FAKE_MODEL,
-          },
-        },
-        model: { name: `fake/${FAKE_MODEL}` },
-      };
+      settings = fakeProviderSettings(fake.baseUrl);
     } else if (auth === 'openai-env') {
       env['OPENAI_API_KEY'] = FAKE_API_KEY;
       env['OPENAI_BASE_URL'] = fake.baseUrl;
       env['OPENAI_MODEL'] = FAKE_MODEL;
     }
-    await sandbox.writeUserSettings(merge(settings, options.settings ?? {}));
+    if (!options.keepSettings) {
+      await sandbox.writeUserSettings(merge(settings, options.settings ?? {}));
+    }
 
     const result = await spawnCli(
       options.args,
@@ -119,6 +125,21 @@ export async function runQwen(options: RunOptions): Promise<Observation> {
   }
 }
 
+/** User settings that send every model request to the fake model. */
+export function fakeProviderSettings(baseUrl: string): Record<string, unknown> {
+  return {
+    providers: {
+      fake: {
+        type: 'openai-compatible',
+        baseUrl,
+        apiKey: FAKE_API_KEY,
+        model: FAKE_MODEL,
+      },
+    },
+    model: { name: `fake/${FAKE_MODEL}` },
+  };
+}
+
 function spawnCli(
   args: string[],
   env: Record<string, string>,
@@ -126,11 +147,10 @@ function spawnCli(
   stdin: string,
 ): Promise<Pick<Observation, 'exitCode' | 'timedOut' | 'stdout' | 'stderr'>> {
   return new Promise((resolve, reject) => {
-    // process.execPath rather than `node`: version-manager shims on PATH
-    // (Volta, nvm) read HOME and break once it points into the sandbox.
     // Detached puts the CLI in its own process group so its descendants can
     // be reaped with it.
-    const child = spawn(process.execPath, [CLI, ...args], {
+    const cli = qwen(...args);
+    const child = spawn(cli.command, cli.args, {
       cwd,
       env,
       detached: true,
@@ -157,7 +177,7 @@ function spawnCli(
   });
 }
 
-function killGroup(pid: number | undefined): void {
+export function killGroup(pid: number | undefined): void {
   if (pid === undefined) return;
   try {
     process.kill(-pid, 'SIGKILL');

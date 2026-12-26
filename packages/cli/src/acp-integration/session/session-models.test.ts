@@ -31,7 +31,8 @@ import type {
   ContentGeneratorConfig,
   ProviderModelConfig,
 } from '@qwen-code/qwen-code-core';
-import { AuthType, ModelsConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 
 import { SettingScope } from '../../config/settings.js';
 
@@ -87,8 +88,8 @@ describe('Session', () => {
       );
     });
 
-    it.each(['default', 'session-only', 'managed'] as const)(
-      'persists selected subscription configuration for %s without changing unrelated defaults',
+    it.each(['default', 'session-only', 'managed', 'sandboxed'] as const)(
+      'respects subscription model persistence rules for %s switches',
       async (mode) => {
         const model = {
           id: 'qwen-selected',
@@ -104,6 +105,15 @@ describe('Session', () => {
           authType: AuthType.QWEN_SUBSCRIPTION,
           model: model.id,
         } as ReturnType<Config['getContentGeneratorConfig']>);
+        if (mode === 'sandboxed') {
+          vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+            workspace: '/project',
+            installation: '/usr/lib/qwen',
+            state: '/tmp/qwen-state',
+            filesystem: 'workspace-write',
+            network: 'closed',
+          });
+        }
         if (mode === 'managed') {
           session.dispose();
           vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
@@ -123,8 +133,13 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
           },
-          { persistDefault: mode === 'default' },
+          { persistDefault: mode === 'default' || mode === 'sandboxed' },
         );
+        if (mode === 'sandboxed') {
+          expect(mockConfig.switchModel).toHaveBeenCalled();
+          expect(mockSettings.setValue).not.toHaveBeenCalled();
+          return;
+        }
         expect(mockSettings.setValue).toHaveBeenCalledWith(
           SettingScope.User,
           'modelProviders.qwen-subscription',
@@ -906,8 +921,7 @@ describe('Session', () => {
       },
     );
 
-    it('reconciles a GPT preference against explicit configured capabilities', async () => {
-      const state = installReasoningPreference('max', { trusted: true });
+    function installTieredCapabilities() {
       Object.assign(mockConfig, {
         getResolvedModelConfig: vi.fn(() => ({
           generationConfig: {},
@@ -921,6 +935,11 @@ describe('Session', () => {
           },
         })),
       });
+    }
+
+    it('reconciles a GPT preference against explicit configured capabilities', async () => {
+      const state = installReasoningPreference('max', { trusted: true });
+      installTieredCapabilities();
       await session.setModel({
         sessionId: 'test-session-id',
         modelId: `gpt-5.6-sol(${AuthType.USE_OPENAI})`,
@@ -1108,6 +1127,29 @@ describe('Session', () => {
           selection === 'max' ? 'max' : undefined,
         );
         expect(state.live.extra_body).toEqual({ model: 'deepseek-v4-pro' });
+      },
+    );
+
+    it.each([{ effort: 'low' }, { enabled: false }])(
+      'keeps a session tier out of a fixed route %j and restores it on return',
+      async (reasoning) => {
+        const state = installReasoningPreference('low');
+        session.setSessionReasoningSelection('high');
+        Object.assign(state.live, {
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://gateway.example/v1',
+          extra_body: { reasoning },
+        });
+        installTieredCapabilities();
+        const sessionId = 'test-session-id';
+        await session.setModel({ sessionId, modelId: 'qwen3-27b(openai)' });
+        expect(state.live.reasoning).toBeUndefined();
+        expect(state.rebuildable.reasoning).toBeUndefined();
+        expect(state.live.extra_body).toEqual({ reasoning });
+        delete state.live.extra_body;
+        await session.setModel({ sessionId, modelId: 'qwen3-32b(openai)' });
+        expect(state.live.reasoning).toEqual({ effort: 'high' });
+        expect(state.user.settings.model.reasoningEffort).toBe('low');
       },
     );
 

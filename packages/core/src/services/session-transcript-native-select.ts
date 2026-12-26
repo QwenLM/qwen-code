@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import type * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { createRootAgentToolOwnerResolver } from '../agents/agent-transcript.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import {
@@ -17,7 +18,23 @@ import {
   validateTranscriptRecord,
 } from '../utils/transcript-records.js';
 import { readSessionTitleInfoFromFileSync } from '../utils/sessionStorageUtils.js';
+import {
+  readSessionAttributionSidecarAsync,
+  sessionAttributionSidecarPath,
+} from './session-attribution-sidecar.js';
+import {
+  collectReplayUiTelemetryEvents,
+  filterActiveTelemetrySidecarRecords,
+  mergeTelemetryRecordsIntoMessages,
+  readSessionTelemetrySidecarRecords,
+  selectPageTelemetrySidecarRecords,
+  sessionTelemetrySidecarPath,
+} from './session-telemetry-sidecar.js';
 import { addDaemonRequestAttribute } from '../telemetry/daemon-tracing.js';
+import {
+  RestoredPageBudgetTracker,
+  restoredPageByteBudget,
+} from './transcript-page-restored-budget.js';
 import type { UiEvent } from '../telemetry/uiTelemetry.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
@@ -57,19 +74,30 @@ import { ResumeTokenCountsAccumulator } from './session-resume-token-counts.js';
 import { restoreSessionSources } from './session-sources.js';
 import { getLatestSessionPromptTurn } from './session-turn-state.js';
 import {
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustTranscriptIndexDisabled,
   resolveSessionScanner,
 } from './session-scanner.js';
-import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
+import { tryRunNativeSelectViaWorker } from './session-scanner-worker-ops.js';
+import {
+  openRegularTranscriptFile,
+  openRegularTranscriptFileWithStat,
+} from './session-transcript-prefix-hash.js';
 import {
   readSegmentRecords,
   type CachedPhysicalLine,
 } from './session-transcript-side-records.js';
 import { navigationKindForRecord } from './session-transcript-turn-projection.js';
-import type {
-  PersistedTranscriptFileIdentity as SessionTranscriptFileIdentity,
-  PersistedTranscriptIndex as TranscriptIndex,
+import {
+  getPersistedTranscriptIndexCacheMinBytes,
+  isPersistedTranscriptIndexCacheDisabled,
+  persistedTranscriptIndexCachePath,
+  publishPersistedCacheFile,
+  readAuthenticatedPersistedCacheBody,
+  serializePersistedCacheEnvelope,
+  type PersistedTranscriptFileIdentity as SessionTranscriptFileIdentity,
+  type PersistedTranscriptIndex as TranscriptIndex,
 } from './session-transcript-index-cache.js';
 import type {
   SelectiveSessionRestoreOptions,
@@ -262,7 +290,7 @@ export type NativeTranscriptSelectSpawn = typeof spawn;
 export interface NativeTranscriptSelectModeEvent {
   readonly op: 'restore' | 'page';
   readonly filePath: string;
-  readonly mode: 'rust' | 'fallback';
+  readonly mode: 'rust' | 'fallback' | 'cache';
   readonly reason?: string;
   readonly stdoutBytes?: number;
 }
@@ -272,6 +300,15 @@ let modeHookForTest:
   | ((event: NativeTranscriptSelectModeEvent) => void)
   | undefined;
 const failedBinaryPaths = new Set<string>();
+// `no_binary` is the expected permanent state on targets outside the native
+// platform matrix and for a retired helper; `unsupported_subcommand` is the
+// one-time retirement event, logged where the helper is retired. Neither is a
+// per-request fault, so they are excluded from the fallback warn to keep it a
+// usable signal.
+const PERMANENT_FALLBACK_REASONS = new Set([
+  'no_binary',
+  'unsupported_subcommand',
+]);
 
 export function setNativeTranscriptSelectSpawnForTest(
   fn: NativeTranscriptSelectSpawn | undefined,
@@ -472,6 +509,127 @@ function isValidSegmentEntryTuple(value: unknown): value is SegmentEntryTuple {
   );
 }
 
+// The helper's stdout is a trust boundary: bounds are checked here, before any
+// Buffer.allocUnsafe, and an empty segment list is rejected rather than letting
+// a selected UUID silently vanish from the projection. Every UUID the builders
+// dereference must have an entry in the map that builder actually reads. The
+// restore builder's map is runtimeSelected ∪ extraSegments (it preads
+// firstRecordUuid/goalUuids and reads runtimeSelected/artifactUuids/sourcesUuid
+// through it); role pointers and replay records are dispatched only from
+// runtimeSelected; goal-state records are collected only from the goalUuids
+// pre-read. The page builder reads solely from `segments`. The guard is
+// deliberately stricter than the builder read set — hardening, not an exact
+// mirror — so a malformed or incomplete payload falls back to the legacy reader
+// instead of throwing, allocating, or silently dropping records.
+// validateSelectPageOk validates only `segments`, so the walker re-checks every
+// tuple's shape itself: a page payload may carry extraSegments/runtimeSelected
+// that validation never inspected.
+function segmentsWithinBounds(
+  raw: object,
+  snapshotSize: number,
+  maxLineBytes: number,
+  atRecordId?: string,
+): boolean {
+  const fields = raw as Record<string, unknown>;
+  const entryUuids = new Set<string>();
+  const runtimeUuids = new Set<string>();
+  const pageSegmentUuids = new Set<string>();
+  for (const key of ['runtimeSelected', 'extraSegments', 'segments']) {
+    const list = fields[key];
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (!Array.isArray(entry) || entry.length < 2) return false;
+      const uuid = entry[0];
+      if (typeof uuid === 'string') {
+        // The restore builder never reads `segments`; keep it out of the
+        // restore union so a goal UUID carried only there is rejected.
+        if (key === 'segments') {
+          pageSegmentUuids.add(uuid);
+        } else {
+          entryUuids.add(uuid);
+          if (key === 'runtimeSelected') runtimeUuids.add(uuid);
+        }
+      }
+      const segments = entry[entry.length - 1];
+      if (!Array.isArray(segments) || segments.length === 0) return false;
+      const seenTuples = new Set<string>();
+      for (const segment of segments) {
+        if (!isValidSegmentTuple(segment)) return false;
+        const [offset, length] = segment;
+        // Duplicate tuples would drive one pread per copy of the same bytes.
+        const tupleKey = `${offset}:${length}`;
+        if (seenTuples.has(tupleKey)) return false;
+        seenTuples.add(tupleKey);
+        if (length === 0) return false;
+        if (length > maxLineBytes) return false;
+        if (offset > snapshotSize || length > snapshotSize - offset) {
+          return false;
+        }
+      }
+    }
+  }
+  const inSet =
+    (set: Set<string>) =>
+    (uuid: unknown): boolean =>
+      uuid === null || (typeof uuid === 'string' && set.has(uuid));
+  const hasEntry = inSet(entryUuids);
+  const hasRuntimeEntry = inSet(runtimeUuids);
+  const listEvery = (
+    list: unknown,
+    pred: (uuid: unknown) => boolean,
+  ): boolean => Array.isArray(list) && list.every(pred);
+  if (Array.isArray(fields['pageUuids'])) {
+    const pageUuids = fields['pageUuids'];
+    // A repeated UUID would be read and emitted twice; legacy never does that.
+    if (new Set(pageUuids).size !== pageUuids.length) return false;
+    const hasPageEntry = inSet(pageSegmentUuids);
+    if (!listEvery(pageUuids, hasPageEntry)) return false;
+    if (!hasPageEntry(fields['goalStateBeforeUuid'])) return false;
+    // The page builder dereferences the request anchor through the same map.
+    if (atRecordId !== undefined && !pageSegmentUuids.has(atRecordId)) {
+      return false;
+    }
+  }
+  if (Array.isArray(fields['runtimeSelected'])) {
+    const roles = isObjectRecord(fields['roles']) ? fields['roles'] : {};
+    // Dispatched only when read through runtimeSelected.
+    if (
+      ![
+        roles['tokenUuid'],
+        roles['attributionUuid'],
+        roles['parentSessionUuid'],
+        roles['sessionSourceUuid'],
+        roles['lastAssistantUuid'],
+      ].every(hasRuntimeEntry)
+    ) {
+      return false;
+    }
+    // Pread, or read through the restore union map via remainingUuids.
+    if (![fields['firstRecordUuid'], roles['sourcesUuid']].every(hasEntry)) {
+      return false;
+    }
+    for (const key of ['goalUuids', 'artifactUuids']) {
+      if (!listEvery(roles[key], hasEntry)) return false;
+    }
+    // Goal-state records come only from the goalUuids pre-read, so replay-goal
+    // references must be a subset of goalUuids, not merely present in the union.
+    const goalSet = inSet(
+      new Set<string>(
+        Array.isArray(roles['goalUuids'])
+          ? (roles['goalUuids'] as string[])
+          : [],
+      ),
+    );
+    if (!listEvery(roles['replayGoalUuids'], goalSet)) return false;
+    const replay = roles['replay'];
+    if (isObjectRecord(replay)) {
+      if (!listEvery(replay['uuids'], hasRuntimeEntry)) return false;
+      if (!goalSet(replay['goalStateBeforeUuid'])) return false;
+    }
+  }
+  return true;
+}
+
 function isValidRuntimeSelectedTuple(
   value: unknown,
 ): value is RuntimeSelectedTuple {
@@ -653,9 +811,20 @@ async function runNativeSelectCommand<TOk extends { status: 'ok' }>(
   try {
     const response = await spawnSelector<TOk>(args, signal);
     signal?.throwIfAborted();
+    if (
+      response.kind === 'fallback' &&
+      !PERMANENT_FALLBACK_REASONS.has(response.reason)
+    ) {
+      debugLogger.warn(
+        `native transcript select fell back to the legacy reader (${args[0]}): ${response.reason}`,
+      );
+    }
     return response;
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    debugLogger.warn(
+      `native transcript select fell back to the legacy reader (${args[0]}): ${error}`,
+    );
     return { kind: 'fallback', reason: 'spawn_error' } as const;
   } finally {
     release();
@@ -677,6 +846,17 @@ async function spawnSelector<TOk>(
   const binaryPath = resolveSessionScanner();
   if (!binaryPath || failedBinaryPaths.has(binaryPath)) {
     return { kind: 'fallback', reason: 'no_binary' };
+  }
+  if (spawnImpl === spawn) {
+    const w = await tryRunNativeSelectViaWorker<RawSelectResponse<TOk>>({
+      binaryPath,
+      args,
+      maxOutputBytes: MAX_NATIVE_SELECT_STDOUT_BYTES,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      onUnsupportedBinary: (b) => failedBinaryPaths.add(b),
+      signal,
+    });
+    if (w) return w;
   }
 
   return new Promise((resolve, reject) => {
@@ -778,6 +958,12 @@ async function spawnSelector<TOk>(
       }
       if (code === 2) {
         // Usage error indicates a binary that does not recognize this subcommand.
+        // Log the retirement here; the failedBinaryPaths short-circuit above
+        // means this branch is reached once per binary, and later calls resolve
+        // to the permanent `no_binary` state the per-request warn skips.
+        debugLogger.warn(
+          `native transcript select retired the session-scan helper (${args[0]}): unsupported subcommand`,
+        );
         failedBinaryPaths.add(binaryPath);
         finish({ kind: 'fallback', reason: 'unsupported_subcommand' });
         return;
@@ -921,7 +1107,9 @@ async function forEachSelectedRecordBatched(params: {
     length: number,
   ) => void | Promise<void>;
   readonly signal?: AbortSignal;
-  readonly onRecord: (record: ChatRecord) => void | Promise<void>;
+  readonly onRecord: (
+    record: ChatRecord,
+  ) => boolean | void | Promise<boolean | void>;
 }): Promise<void> {
   const {
     handle,
@@ -960,7 +1148,7 @@ async function forEachSelectedRecordBatched(params: {
       const preloaded = preloadedRecords?.get(uuid);
       if (preloaded) {
         preloadedRecords?.delete(uuid);
-        await onRecord(preloaded);
+        if ((await onRecord(preloaded)) === false) return;
         continue;
       }
       const segments = segmentsByUuid.get(uuid);
@@ -975,7 +1163,7 @@ async function forEachSelectedRecordBatched(params: {
         createSnapshotUnavailableError,
         onSelectedLineRead,
       );
-      if (record) await onRecord(record);
+      if (record && (await onRecord(record)) === false) return;
       const totalBytes = segments.reduce((sum, [, len]) => sum + len, 0);
       await maybeYield(totalBytes);
     }
@@ -1030,7 +1218,7 @@ async function forEachSelectedRecordBatched(params: {
     }
     const batchRecords = await Promise.all(batchPromises);
     for (const record of batchRecords) {
-      if (record) await onRecord(record);
+      if (record && (await onRecord(record)) === false) return;
     }
     await maybeYield(batchBytes);
   }
@@ -1050,6 +1238,7 @@ function buildBranchPointsObject(
 }
 
 export interface NativeRestoreSelectDeps {
+  readonly runtimeBaseDir?: string;
   readonly sessionId: string;
   readonly filePath: string;
   readonly fileIdentity: SessionTranscriptFileIdentity;
@@ -1227,7 +1416,10 @@ export async function tryReadRestoreProjectionWithRustSelect(
       raw.measuredBytes,
     );
   }
-  if (!validateSelectRestoreOk(raw)) {
+  if (
+    !validateSelectRestoreOk(raw) ||
+    !segmentsWithinBounds(raw, snapshotSize, maxLineBytes)
+  ) {
     modeHookForTest?.({
       op: 'restore',
       filePath,
@@ -1327,7 +1519,9 @@ export async function tryReadRestoreProjectionWithRustSelect(
 
   const dispatchRecord = (record: ChatRecord): void => {
     const mask = roleMaskByUuid.get(record.uuid) ?? 0;
-    if ((mask & ROLE_MODEL) !== 0) apiHistory.add(record);
+    if ((mask & ROLE_MODEL) !== 0 || record.uuid === sessionSourceUuid) {
+      apiHistory.add(record);
+    }
     if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
     if ((mask & ROLE_UI_TELEMETRY) !== 0) {
       const uiEvent = (
@@ -1506,11 +1700,55 @@ export async function tryReadRestoreProjectionWithRustSelect(
   const customTitle = persistedTitle.title;
   const titleSource = persistedTitle.source;
 
+  const deletedTelemetry: TelemetryDeletionIds = {};
+  for (const field of TELEMETRY_DELETION_FIELDS) {
+    const ids = raw.deletedTelemetry[field];
+    if (ids && ids.length > 0) deletedTelemetry[field] = [...ids];
+  }
+  const sidecarTelemetryRecords = filterActiveTelemetrySidecarRecords(
+    await readSessionTelemetrySidecarRecords(
+      sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+    ),
+    {
+      sessionId,
+      activeUuids: new Set([
+        ...runtimeSelectedUuids,
+        ...segmentsByUuid.keys(),
+        ...(replaySelection?.uuids ?? []),
+        raw.leafUuid,
+        raw.firstRecordUuid,
+      ]),
+      deletedTelemetry,
+      resolveRootAgentToolOwner: createRootAgentToolOwnerResolver(
+        path.resolve(path.dirname(filePath), '..'),
+        sessionId,
+      ),
+    },
+  );
+  uiTelemetryEvents.push(
+    ...collectReplayUiTelemetryEvents(sidecarTelemetryRecords),
+  );
   const replayRecords = replaySelection
     ? replaySelection.uuids
         .map((uuid) => replayRecordsByUuid.get(uuid))
         .filter((record): record is ChatRecord => record !== undefined)
     : [];
+  const replayAnchorRecordId = replayRecords[0]?.uuid;
+  if (replayRecords.length > 0 && sidecarTelemetryRecords.length > 0) {
+    const replayUuids = new Set(replayRecords.map((record) => record.uuid));
+    const replaySidecar = sidecarTelemetryRecords.filter((record) =>
+      record.parentUuid === null
+        ? replayUuids.has(raw.firstRecordUuid)
+        : replayUuids.has(record.parentUuid),
+    );
+    if (replaySidecar.length > 0) {
+      replayRecords.splice(
+        0,
+        replayRecords.length,
+        ...mergeTelemetryRecordsIntoMessages(replayRecords, replaySidecar),
+      );
+    }
+  }
   const replayGoalRecords = replaySelection
     ? goalRecords.filter((record) => replayGoalSet.has(record.uuid))
     : [];
@@ -1533,8 +1771,8 @@ export async function tryReadRestoreProjectionWithRustSelect(
       records: replayRecords,
       gaps: [...raw.gaps],
       hasMore: replaySelection.hasMore,
-      ...(replaySelection.hasMore && replayRecords[0]
-        ? { anchorRecordId: replayRecords[0].uuid }
+      ...(replaySelection.hasMore && replayAnchorRecordId
+        ? { anchorRecordId: replayAnchorRecordId }
         : {}),
       ...(replayBranchPoints
         ? { branchPointsByAssistantUuid: replayBranchPoints }
@@ -1561,11 +1799,6 @@ export async function tryReadRestoreProjectionWithRustSelect(
   const restoredFileHistory = fileHistory.finish();
   const artifactSnapshot = artifacts.finish();
   const completedToolCallIds = apiHistory.getCompletedToolCallIds();
-  const deletedTelemetry: TelemetryDeletionIds = {};
-  for (const field of TELEMETRY_DELETION_FIELDS) {
-    const ids = raw.deletedTelemetry[field];
-    if (ids && ids.length > 0) deletedTelemetry[field] = [...ids];
-  }
 
   const executionSnapshot = {
     filePath,
@@ -1601,6 +1834,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
     ...(raw.gaps.length > 0 ? { historyGaps: [...raw.gaps] } : {}),
     recording: {
       lastCompletedUuid: raw.leafUuid,
+      ...apiHistory.getSummaryTurnState(),
       turnParentUuids: [...raw.turnState.turnParentUuids],
       turnPromptIds: raw.turnState.turnPromptIds.map((v) => v ?? undefined),
       turnDaemonPromptIds: raw.turnState.turnDaemonPromptIds.map(
@@ -1658,6 +1892,22 @@ export async function tryReadRestoreProjectionWithRustSelect(
     throw createSnapshotUnavailableError(sessionId);
   }
 
+  // Mirror the legacy precedence: a sidecar snapshot outranks any JSONL one,
+  // and the selector only ever sees the JSONL.
+  const sidecarAttribution = await readSessionAttributionSidecarAsync(
+    sessionAttributionSidecarPath(path.dirname(filePath), sessionId),
+  );
+  if (sidecarAttribution) {
+    runtime.attributionSnapshot = sidecarAttribution.snapshot;
+  }
+
+  await writeRecentPageSelection(deps, raw, segmentsByUuid).catch(
+    (error: unknown) => {
+      debugLogger.debug(`Recent page cache write skipped: ${String(error)}`);
+    },
+  );
+  readOptions.signal?.throwIfAborted();
+
   return {
     kind: 'ok',
     projection: {
@@ -1673,6 +1923,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
 }
 
 export interface NativePageSelectDeps {
+  readonly runtimeBaseDir?: string;
   readonly sessionId: string;
   readonly filePath: string;
   readonly fileIdentity: SessionTranscriptFileIdentity;
@@ -1726,6 +1977,144 @@ function verifyAtRecordIsNavigationTurn(
     if (navigationKindForRecord(projected) !== undefined) return true;
   }
   return false;
+}
+
+const MAX_RECENT_PAGE_CACHE_BYTES = 256 * 1024;
+
+async function writeRecentPageSelection(
+  deps: NativeRestoreSelectDeps,
+  raw: RawSelectRestoreOk,
+  segmentsByUuid: ReadonlyMap<string, readonly SegmentTuple[]>,
+): Promise<void> {
+  const {
+    runtimeBaseDir,
+    sessionId,
+    filePath,
+    fileIdentity,
+    snapshotSize,
+    lastUpdated,
+    options,
+    replayLimit,
+    replayMaxBytes,
+    expandedPageBytes,
+    maxLineBytes,
+  } = deps;
+  const replaySelection = raw.roles.replay;
+  if (
+    !runtimeBaseDir ||
+    options.replay.kind !== 'recent' ||
+    options.replay.hideInheritedHistory ||
+    !replaySelection ||
+    isPersistedTranscriptIndexCacheDisabled() ||
+    snapshotSize < getPersistedTranscriptIndexCacheMinBytes()
+  ) {
+    return;
+  }
+
+  // Restore runs in the ACP child, while Serve reads the same tail page
+  // in the daemon. Share only the selection, never the decoded records.
+  const selected = new Set(replaySelection.uuids);
+  if (replaySelection.goalStateBeforeUuid !== null) {
+    selected.add(replaySelection.goalStateBeforeUuid);
+  }
+  const segments: SegmentEntryTuple[] = [];
+  for (const uuid of selected) {
+    const offsets = segmentsByUuid.get(uuid);
+    if (!offsets) return;
+    segments.push([uuid, offsets]);
+  }
+  const page: RawSelectPageOk = {
+    version: 1,
+    status: 'ok',
+    leafUuid: raw.leafUuid,
+    startTime: raw.startTime,
+    gaps: raw.gaps,
+    replayCount: raw.stats.replayCount,
+    pageStartPosition: raw.stats.replayCount,
+    nextPosition: replaySelection.nextPosition,
+    hasMore: replaySelection.hasMore,
+    pageUuids: replaySelection.uuids,
+    goalStateBeforeUuid: replaySelection.goalStateBeforeUuid,
+    branchPoints: replaySelection.branchPoints,
+    segments,
+  };
+  const body = JSON.stringify({
+    sessionId,
+    limit: replayLimit,
+    maxBytes: replayMaxBytes,
+    expandedPageBytes,
+    maxLineBytes,
+    page,
+  });
+  const bytes = Buffer.byteLength(body);
+  if (bytes <= MAX_RECENT_PAGE_CACHE_BYTES) {
+    await publishPersistedCacheFile({
+      runtimeBaseDir,
+      targetPath: persistedTranscriptIndexCachePath(
+        runtimeBaseDir,
+        filePath,
+        '.page',
+      ),
+      filePath,
+      fileIdentity,
+      snapshotSize,
+      lastUpdated,
+      serialized: serializePersistedCacheEnvelope(deps, body, bytes),
+    });
+  }
+}
+
+async function readRecentPageSelection(deps: NativePageSelectDeps) {
+  const { runtimeBaseDir, filePath, snapshotSize, signal } = deps;
+  if (
+    !runtimeBaseDir ||
+    deps.direction !== 'backward' ||
+    deps.cursor !== undefined ||
+    deps.frozenLeafUuid !== undefined ||
+    deps.beforeRecordId !== undefined ||
+    deps.atRecordId !== undefined ||
+    snapshotSize < getPersistedTranscriptIndexCacheMinBytes() ||
+    isPersistedTranscriptIndexCacheDisabled()
+  ) {
+    return undefined;
+  }
+  const cached = await readAuthenticatedPersistedCacheBody({
+    runtimeBaseDir,
+    cachePath: persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+      '.page',
+    ),
+    filePath,
+    fileIdentity: deps.fileIdentity,
+    snapshotSize,
+    lastUpdated: deps.lastUpdated,
+    minPrefixSize: snapshotSize,
+    maxBodyBytes: MAX_RECENT_PAGE_CACHE_BYTES,
+    signal,
+  });
+  if (cached.kind !== 'body' || !cached.isExact) {
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(cached.bodyText);
+  } catch {
+    return undefined;
+  }
+  if (
+    !isObjectRecord(body) ||
+    body['sessionId'] !== deps.sessionId ||
+    body['limit'] !== deps.limit ||
+    body['maxBytes'] !== deps.maxBytes ||
+    body['expandedPageBytes'] !== deps.expandedPageBytes ||
+    body['maxLineBytes'] !== deps.maxLineBytes ||
+    !validateSelectPageOk(body['page']) ||
+    !segmentsWithinBounds(body['page'], snapshotSize, deps.maxLineBytes)
+  ) {
+    return undefined;
+  }
+  return { kind: 'ok' as const, parsed: body['page'], stdoutBytes: 0 };
 }
 
 export async function tryReadPageWithRustSelect(
@@ -1795,11 +2184,11 @@ export async function tryReadPageWithRustSelect(
     args.push('--expected-leaf-uuid', frozenLeafUuid);
   }
 
-  const cmdResult = await runNativeSelectCommand<RawSelectPageOk>(
-    deps,
-    args,
-    signal,
-  );
+  const cached = await readRecentPageSelection(deps);
+  signal?.throwIfAborted();
+  const cmdResult =
+    cached ??
+    (await runNativeSelectCommand<RawSelectPageOk>(deps, args, signal));
   if (cmdResult.kind === 'fallback') {
     modeHookForTest?.({
       op: 'page',
@@ -1866,7 +2255,16 @@ export async function tryReadPageWithRustSelect(
     });
     throw createInvalidTurnAnchorError();
   }
-  if (!validateSelectPageOk(raw)) {
+  if (
+    !validateSelectPageOk(raw) ||
+    (!cached &&
+      !segmentsWithinBounds(
+        raw,
+        snapshotSize,
+        maxLineBytes,
+        cursor ? undefined : atRecordId,
+      ))
+  ) {
     modeHookForTest?.({
       op: 'page',
       filePath,
@@ -1880,7 +2278,7 @@ export async function tryReadPageWithRustSelect(
   modeHookForTest?.({
     op: 'page',
     filePath,
-    mode: 'rust',
+    mode: cached ? 'cache' : 'rust',
     stdoutBytes: cmdResult.stdoutBytes,
   });
 
@@ -1889,15 +2287,26 @@ export async function tryReadPageWithRustSelect(
     segmentsByUuid.set(uuid, segs);
   }
 
-  const handle = await openRegularTranscriptFile(filePath, signal);
-  if (!handle) {
+  const opened = await openRegularTranscriptFileWithStat(filePath, { signal });
+  if (!opened) {
     throw createSnapshotUnavailableError(sessionId);
   }
+  const { handle, stats } = opened;
   const expectedSessionId = path.basename(filePath, '.jsonl');
   const records: ChatRecord[] = [];
   let backwardGoalState: GoalStateRecordPayloadV2 | undefined;
   let preloadedAtRecord: Map<string, ChatRecord> | undefined;
   try {
+    if (
+      cached &&
+      (stats.dev !== fileIdentity.dev ||
+        stats.ino !== fileIdentity.ino ||
+        stats.size < snapshotSize ||
+        (stats.size === snapshotSize &&
+          new Date(stats.mtimeMs).toISOString() !== lastUpdated))
+    ) {
+      throw createSnapshotUnavailableError(sessionId);
+    }
     if (!cursor && atRecordId !== undefined) {
       const atSegs = segmentsByUuid.get(atRecordId);
       if (!atSegs || atSegs.length === 0) {
@@ -1941,20 +2350,40 @@ export async function tryReadPageWithRustSelect(
       ]);
     }
 
+    const budgetTracker = new RestoredPageBudgetTracker(
+      restoredPageByteBudget(maxBytes, expandedPageBytes),
+      atRecordId,
+    );
+    const readUuids =
+      direction === 'backward' ? [...raw.pageUuids].reverse() : raw.pageUuids;
     await forEachSelectedRecordBatched({
       handle,
       filePath,
       expectedSessionId,
-      uuids: raw.pageUuids,
+      uuids: readUuids,
       segmentsByUuid,
       preloadedRecords: preloadedAtRecord,
       createSnapshotUnavailableError,
       onSelectedLineRead,
       signal,
       onRecord: (record) => {
+        if (!budgetTracker.accept(record)) return false;
         records.push(record);
+        return undefined;
       },
     });
+    budgetTracker.finish();
+    if (budgetTracker.wasTrimmed) {
+      modeHookForTest?.({
+        op: 'page',
+        filePath,
+        mode: 'fallback',
+        reason: 'restored_page_budget',
+        stdoutBytes: cmdResult.stdoutBytes,
+      });
+      return { kind: 'fallback' };
+    }
+    if (direction === 'backward') records.reverse();
 
     if (raw.goalStateBeforeUuid !== null) {
       const goalSegs = segmentsByUuid.get(raw.goalStateBeforeUuid);
@@ -1979,6 +2408,30 @@ export async function tryReadPageWithRustSelect(
     }
   } finally {
     await handle.close().catch(() => {});
+  }
+
+  if (records.length > 0) {
+    const sidecarTelemetry = await readSessionTelemetrySidecarRecords(
+      sessionTelemetrySidecarPath(path.dirname(filePath), sessionId),
+    );
+    const pageTelemetry = selectPageTelemetrySidecarRecords(
+      sidecarTelemetry,
+      records,
+      sessionId,
+    );
+    if (pageTelemetry.length > 0) {
+      // Rust select-page does not carry deletion tombstones or root-agent
+      // ownership metadata; fall back to the indexed JS path so deleted or
+      // abandoned-branch sidecar telemetry cannot be resurrected.
+      modeHookForTest?.({
+        op: 'page',
+        filePath,
+        mode: 'fallback',
+        reason: 'telemetry_sidecar_page_filter',
+        stdoutBytes: cmdResult.stdoutBytes,
+      });
+      return { kind: 'fallback' };
+    }
   }
 
   const resolvedStartTime = raw.startTime ?? lastUpdated;

@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonTranscriptBlock,
+  DaemonToolTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { transcriptBlocksToDaemonMessages } from '../../adapters/transcriptToMessages';
+import { useAsyncUserQuestionTail } from './AsyncUserQuestions';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const base = { id: 'item', clientReceivedAt: 1, createdAt: 1, updatedAt: 1 };
+const question: DaemonToolTranscriptBlock = {
+  ...base,
+  id: 'ask',
+  kind: 'tool',
+  toolName: 'ask_user_question_async',
+  toolCallId: 'question-1',
+  status: 'completed',
+  title: 'Ask',
+  preview: { kind: 'generic' },
+  rawInput: {
+    questions: [
+      {
+        header: 'Range',
+        question: 'Which month?',
+        options: [
+          { label: 'May', description: 'Last month' },
+          { label: 'June', description: 'This month' },
+        ],
+      },
+    ],
+  },
+};
+const text =
+  '<ask_user_reply>{"toolUseId":"question-1","answers":[{"questionIndex":0,"answer":"June"}]}</ask_user_reply>';
+const enqueuePrompt = vi.fn(() => true);
+
+function Tail({
+  blocks,
+  queued,
+}: {
+  blocks: DaemonTranscriptBlock[];
+  queued: boolean;
+}) {
+  return useAsyncUserQuestionTail({
+    sessionId: 'session',
+    blocks,
+    queuedPrompts: queued ? [{ id: 1, text }] : [],
+    enqueuePrompt,
+    onError: vi.fn(),
+    tail: null,
+  });
+}
+
+let root: Root;
+let container: HTMLDivElement;
+beforeEach(() => {
+  enqueuePrompt.mockClear();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+function render(blocks: DaemonTranscriptBlock[], queued = false) {
+  act(() =>
+    root.render(
+      <I18nProvider language="en">
+        <Tail blocks={blocks} queued={queued} />
+      </I18nProvider>,
+    ),
+  );
+  return container.querySelector('[data-web-shell-ask-panel]');
+}
+
+it('keeps keyboard selection during streaming and submits once', async () => {
+  const panel = render([question, question])!;
+  expect(container.querySelectorAll('[data-web-shell-ask-panel]')).toHaveLength(
+    1,
+  );
+  expect(panel.contains(document.activeElement)).toBe(false);
+  const options = panel.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  act(() => {
+    options[0].focus();
+    options[0].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+    );
+  });
+  expect(document.activeElement).toBe(options[1]);
+  render([question, { ...base, kind: 'assistant', text: 'Working' }]);
+  const submit = [...panel.querySelectorAll('button')].find(
+    (btn) => btn.textContent === 'Submit',
+  )!;
+  await act(async () => {
+    options[1].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    submit.click();
+  });
+  expect(enqueuePrompt).toHaveBeenCalledExactlyOnceWith(text);
+});
+
+it('hides queued, live and replayed answers and reopens a removed answer', () => {
+  expect(render([question], true)).toBeNull();
+  expect(render([question])).not.toBeNull();
+  const source = 'mid_turn_message_injected';
+  const data = { items: [{ content: [{ type: 'text', text }] }] };
+  const status = { ...base, kind: 'status' as const, source, text };
+  expect(render([question, status])).toBeNull();
+  expect(render([question, { ...status, text: '', data }])).toBeNull();
+  expect(
+    render([question, { ...base, kind: 'user', meta: { source }, text }]),
+  ).toBeNull();
+});
+
+it('only restores completed foreground questions in the latest turn', () => {
+  expect(
+    render([
+      question,
+      { ...base, kind: 'user', text: 'New request' },
+      { ...question, status: 'failed' },
+      { ...question, toolName: 'ask_user_question' },
+      { ...question, parentToolCallId: 'agent' },
+      { ...question, rawInput: { questions: [null] } },
+    ]),
+  ).toBeNull();
+  expect(render([question, { ...base, kind: 'prompt_cancelled' }])).toBeNull();
+});
+
+it('unwraps an idle reply once, preserving a later paste of the same text', () => {
+  const reply = { ...base, kind: 'user' as const, text };
+  const messages = transcriptBlocksToDaemonMessages([
+    question,
+    reply,
+    { ...reply, id: 'paste' },
+  ]);
+  expect(messages.slice(-2)).toMatchObject([
+    { role: 'user', content: 'June' },
+    { role: 'user', content: text },
+  ]);
+});

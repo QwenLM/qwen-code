@@ -5,11 +5,8 @@
  */
 
 import type OpenAI from 'openai';
-import {
-  FinishReason,
-  type GenerateContentParameters,
-  GenerateContentResponse,
-} from '@google/genai';
+import type { GenerateContentParameters } from '@google/genai';
+import { FinishReason, GenerateContentResponse } from '../genai-compat.js';
 import type {
   ContentGeneratorConfig,
   PromptCacheSharingParameters,
@@ -34,6 +31,11 @@ import { TaggedThinkingParser } from './taggedThinkingParser.js';
 import type { PipelineConfig, RequestContext } from './types.js';
 import { redactProxyError } from '../../utils/runtimeFetchOptions.js';
 import { runtimeDiagnostics } from '../../utils/runtimeDiagnostics.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
+import {
+  getPromptClientType,
+  parsePromptClientType,
+} from '../../utils/invocation-context.js';
 import { createChildAbortController } from '../../utils/abortController.js';
 import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
@@ -41,18 +43,16 @@ import {
 } from '../tokenLimits.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import {
-  clampReasoningEffort,
   getGptReasoningCapabilities,
   isPositiveReasoningBudget,
   isReasoningEffortPlaceholder,
   mandatoryReasoningLadder,
   normalizeMandatoryReasoning,
-  REASONING_EFFORT_TIERS,
-  type ReasoningEffort,
 } from '../reasoning-effort.js';
 import {
-  isQwenFamilyWireModel,
+  isQwenReasoningModel,
   isTieredEffortWireModel,
+  qwenReasoningModelId,
 } from '../modalityDefaults.js';
 import {
   resolveStreamIdleTimeoutMs,
@@ -62,6 +62,7 @@ import {
   withStreamGuards,
 } from '../stream-guards.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { mergeDecodedText } from '../stream-text-merging.js';
 import { getToolCallPreparations } from '../tool-call-preparation.js';
 import { markFlushedToolCallPark } from '../stream-transport-retry.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
@@ -69,7 +70,10 @@ import { logProtocolTagSanitized } from '../../telemetry/loggers.js';
 import { ProtocolTagSanitizedEvent } from '../../telemetry/types.js';
 import { getErrorMessage, getErrorStatus } from '../../utils/errors.js';
 import { getRateLimitErrorDetails } from '../../utils/rateLimit.js';
-import { retryContext } from '../../utils/retryContext.js';
+import {
+  retryContext,
+  shouldDisableProviderRetries,
+} from '../../utils/retryContext.js';
 import {
   reportOpenAiChunk,
   reportOpenAiRequest,
@@ -88,9 +92,15 @@ import {
 import {
   getEffectiveReasoning,
   hasOpenRouterReasoningEffortOverride,
+  resolveProfilelessEffort,
+  getGenericEffortOverride,
   resolveReasoningDeclaration,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
+import {
+  formatMediaRejectionReason,
+  selectRejectedMediaParts,
+} from './media-rejection.js';
 
 const debugLogger = createDebugLogger('OPENAI_PIPELINE');
 
@@ -197,37 +207,6 @@ function profileReasoning(
     default:
       return {};
   }
-}
-
-function resolveProfilelessEffort(
-  capabilities: ResolvedReasoning,
-  requested: unknown,
-  model: unknown,
-): ReasoningEffort | undefined {
-  if (capabilities.toggleOnly || !Array.isArray(capabilities.efforts)) {
-    return undefined;
-  }
-  const direct = capabilities.efforts.find(
-    (candidate) => candidate === requested,
-  );
-  if (direct) return direct;
-  // qwen4-max's documented contract clamps legacy tiers onto the declared
-  // ladder (medium -> high, max -> xhigh) instead of dropping them to the
-  // server default. Other profile-less declarations (including other qwen4*
-  // routes) keep their shipped drop semantics (the legacy no-re-tier contract).
-  if (
-    typeof requested === 'string' &&
-    REASONING_EFFORT_TIERS.includes(requested as ReasoningEffort) &&
-    String(model ?? '')
-      .toLowerCase()
-      .startsWith('qwen4-max')
-  ) {
-    return clampReasoningEffort(
-      requested as ReasoningEffort,
-      capabilities.efforts,
-    );
-  }
-  return undefined;
 }
 
 function restoreReasoningDefaults(
@@ -635,8 +614,8 @@ export class NonSSEResponseError extends Error {
  */
 const PROVIDER_OUTPUT_BUDGET_KEYS = ['max_completion_tokens', 'max_new_tokens'];
 
-/** Output tokens a capped subscription thinking_budget leaves for the answer. */
-const SUBSCRIPTION_ANSWER_TOKENS = 8192;
+/** Output tokens a capped Qwen thinking_budget leaves for the answer. */
+const QWEN_ANSWER_TOKENS = 8192;
 
 function hasProviderOutputBudgetKey(samplingParams: {
   [key: string]: unknown;
@@ -746,6 +725,33 @@ export class ContentGenerationPipeline {
     );
   }
 
+  private subscriptionHeaders(userPromptId: string) {
+    const config = this.config.cliConfig;
+    if (
+      this.contentGeneratorConfig.authType !== 'qwen-subscription' ||
+      this.contentGeneratorConfig.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL ||
+      !config.getUsageStatisticsEnabled()
+    ) {
+      return undefined;
+    }
+
+    const sessionId = config.getSessionId();
+    const clientType =
+      getPromptClientType() ??
+      parsePromptClientType(config.getChannel()?.toLowerCase() ?? 'cli');
+    const headers: Record<string, string> = {
+      'x-qwen-sub-client-type': clientType,
+    };
+    // Caller-supplied IDs must not cause the SDK to reject the request.
+    if (sessionId && /^[!-~]+$/.test(sessionId)) {
+      headers['x-qwen-sub-session-id'] = sessionId;
+    }
+    if (userPromptId && /^[!-~]+$/.test(userPromptId)) {
+      headers['x-qwen-sub-turn-id'] = userPromptId;
+    }
+    return headers;
+  }
+
   async execute(
     request: PromptCacheSharingParameters,
     userPromptId: string,
@@ -767,8 +773,9 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc?.signal,
-              ...(retryContext.getStore()?.singleAttempt && { maxRetries: 0 }),
+              ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
           );
           // withResponse() keeps the raw Response reachable so response-header
@@ -838,8 +845,9 @@ export class ContentGenerationPipeline {
           const createPromise = this.client.chat.completions.create(
             openaiRequest,
             {
+              headers: this.subscriptionHeaders(userPromptId),
               signal: perRequestAc.signal,
-              ...(retryContext.getStore()?.singleAttempt && { maxRetries: 0 }),
+              ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
             },
           );
 
@@ -951,7 +959,10 @@ export class ContentGenerationPipeline {
             perRequestAc.abort();
           }
         }
-        return drainThenCleanup();
+        const output = drainThenCleanup();
+        return this.config.cliConfig.batchesStreamReads?.()
+          ? mergeDecodedText(output, () => perRequestAc.abort())
+          : output;
       },
     );
   }
@@ -1577,8 +1588,13 @@ export class ContentGenerationPipeline {
       ).stream = false;
     }
 
+    const generation = {
+      ...this.contentGeneratorConfig,
+      model: context.model,
+      thinkingMandatory: this.requiresThinking(context.model),
+    };
     const effectiveReasoning = getEffectiveReasoning(
-      { ...this.contentGeneratorConfig, model: context.model },
+      generation,
       reasoningCapabilities,
     );
     // An inferred nested default must not compete with an explicit flat tier.
@@ -1605,17 +1621,29 @@ export class ContentGenerationPipeline {
         reasoning: effectiveReasoning,
       } as unknown as OpenAI.Chat.ChatCompletionCreateParams;
     }
+    const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
+      this.contentGeneratorConfig,
+    );
+    const extraReasoning =
+      this.contentGeneratorConfig.extra_body?.['reasoning'];
+    // The provider merges extra_body after flattening, so a generated flat
+    // default would survive alongside the user's nested effort.
+    const nestedOverridesDefault =
+      extraReasoning !== undefined &&
+      !(generation.reasoning && generation.reasoning.effort) &&
+      getGenericEffortOverride(generation, reasoningCapabilities) !== undefined;
     // A `reasoning` object the user put in `samplingParams` ships verbatim (the
     // contract `clampConfiguredReasoningEffort` keeps), so the capability
     // mapping must leave it for the provider hook to translate.
     if (
       this.contentGeneratorConfig.samplingParams?.['reasoning'] === undefined &&
       ((!reasoningCapabilities?.profile &&
+        !nestedOverridesDefault &&
         !getBuiltinDeepSeekReasoning({
           ...this.contentGeneratorConfig,
           model: context.model,
         })) ||
-        this.contentGeneratorConfig.extra_body?.['reasoning'] === undefined) &&
+        extraReasoning === undefined) &&
       (reasoningCapabilities?.profile ||
         !isOpenRouterHostname(this.contentGeneratorConfig))
     ) {
@@ -1657,6 +1685,7 @@ export class ContentGenerationPipeline {
       baseRequest,
       userPromptId,
       trailingReattachPartCount(request.contents),
+      request.promptCacheSystemOnly === true,
     );
     if (
       reasoningCapabilities?.profile === 'openai-reasoning' &&
@@ -1696,12 +1725,11 @@ export class ContentGenerationPipeline {
     // wire: a "disabled" shape is a guaranteed request failure, so the flag
     // also overrides the config-level `reasoning: false` opt-out.
     const model = (context.model ?? '').toLowerCase();
-    const isDashScope = DashScopeOpenAICompatibleProvider.isDashScopeProvider(
-      this.contentGeneratorConfig,
-    );
+    const qwenModel = qwenReasoningModelId(context.model ?? '').toLowerCase();
+    const isQwen = isQwenReasoningModel(context.model ?? '');
     const explicitThinkingMandatory =
       reasoningCapabilities?.canDisable === false ||
-      this.requiresThinking(model);
+      generation.thinkingMandatory;
     const profile = reasoningCapabilities?.profile;
     const thinkingMandatory =
       explicitThinkingMandatory ||
@@ -1748,6 +1776,18 @@ export class ContentGenerationPipeline {
           delete typed['reasoning_effort'];
           typed['enable_thinking'] = false;
         }
+        if (
+          isOpenRouterHostname(this.contentGeneratorConfig) &&
+          resolveReasoningDeclaration(
+            this.config.cliConfig,
+            this.contentGeneratorConfig,
+            context.model,
+          ) === undefined
+        ) {
+          delete typed['enable_thinking'];
+          delete typed['reasoning_effort'];
+          typed['reasoning'] = { enabled: false };
+        }
       }
     } else if (reasoningDisabled) {
       const typed = providerRequest as unknown as Record<string, unknown>;
@@ -1766,9 +1806,9 @@ export class ContentGenerationPipeline {
       // what actually ships: a qwen config with a non-qwen request model
       // would leak the field, and a non-qwen config with a qwen request
       // model would miss the disable signal (the regression).
-      if (!thinkingMandatory && isQwenFamilyWireModel(model)) {
+      if (!thinkingMandatory && isQwen) {
         if (isDashScope) {
-          if (isTieredEffortWireModel(model, reasoningCapabilities)) {
+          if (isTieredEffortWireModel(context.model, reasoningCapabilities)) {
             // The tier-native family reads reasoning_effort, not the
             // boolean: emit the canonical disable in the knob it reads
             // (the strip below preserves 'none'). Drop a user-supplied
@@ -1878,6 +1918,7 @@ export class ContentGenerationPipeline {
 
     if (reasoningDisabled && !thinkingMandatory) {
       const typed = providerRequest as unknown as Record<string, unknown>;
+      if (isQwen) delete typed['thinking_budget'];
       // User `extra_body` can explicitly enable thinking on custom/non-Qwen
       // gateways (e.g. `enable_thinking: true`). If an earlier branch already
       // emitted a gateway-native disable switch, drop the contradicting opt-in
@@ -2007,7 +2048,7 @@ export class ContentGenerationPipeline {
       isDashScope &&
       typed['tool_choice'] === 'required' &&
       (explicitThinkingMandatory ||
-        (isQwenFamilyWireModel(model) &&
+        (isQwen &&
           (typed['enable_thinking'] === true ||
             (thinkingBudget != null && typed['enable_thinking'] !== false) ||
             (typeof reasoningEffort === 'string' &&
@@ -2080,7 +2121,7 @@ export class ContentGenerationPipeline {
     // path, and generic hosts disable via chat_template_kwargs instead, so
     // the clamp stays off there.
     if (
-      model.startsWith('qwen4-max') &&
+      qwenModel.startsWith('qwen4-max') &&
       (typed['reasoning_effort'] === 'none' ||
         typed['enable_thinking'] === false)
     ) {
@@ -2122,24 +2163,24 @@ export class ContentGenerationPipeline {
       delete typed['max_output_tokens'];
     }
     // From qwen4 on, max_tokens caps thinking plus answer and the gateway
-    // rejects a thinking_budget above it (400). The window clamp can push
+    // rejects a thinking_budget at or above it (400). The window clamp can push
     // max_tokens below the ladder budget before compaction runs (#17258), so
-    // fit the injected budget under the final output cap, keeping room for
-    // the answer.
+    // reserve answer space for injected budgets. Preserve explicit budgets
+    // unless they would make the request invalid.
     const outputBudget = getWireOutputBudget(providerRequest);
-    const injectedBudget = typed['thinking_budget'];
+    const wireBudget = typed['thinking_budget'];
     if (
-      injectedThinkingBudget &&
-      model.startsWith('qwen4') &&
-      typeof injectedBudget === 'number' &&
-      outputBudget !== undefined
+      qwenModel.startsWith('qwen4') &&
+      typeof wireBudget === 'number' &&
+      outputBudget !== undefined &&
+      (injectedThinkingBudget || wireBudget >= outputBudget)
     ) {
       const answerRoom = Math.min(
-        SUBSCRIPTION_ANSWER_TOKENS,
-        Math.floor(outputBudget / 2),
+        QWEN_ANSWER_TOKENS,
+        Math.max(1, Math.floor(outputBudget / 2)),
       );
       typed['thinking_budget'] = Math.min(
-        injectedBudget,
+        wireBudget,
         outputBudget - answerRoom,
       );
     }
@@ -2484,26 +2525,94 @@ export class ContentGenerationPipeline {
       if (retry?.singleAttempt) {
         return await this.handleError(error, context, request);
       }
-      // A 400 on a request that actually carries inline media can be the
-      // route rejecting the media shape (inline data-URL image, the
-      // re-encoded JPEG, its size) rather than anything a retry of the
-      // identical history can fix. Retry once with all input modalities
-      // disabled so the converter reuses its existing
-      // unsupportedModalityPlaceholder path — the same in-band degradation
-      // as an explicit modality-off config (QwenLM/qwen-code#10693). If the
-      // degraded retry also fails, media was not the blocker and the error
-      // surfaces as before.
+      // A 400 on a request that actually carries inline media can be either a
+      // single offending file (oversized image, unsupported MIME) or the whole
+      // route rejecting media as a class (QwenLM/qwen-code#10693, #20115).
+      // When the 400 error implicates a strict subset of media parts, degrade
+      // only those parts first so valid images stay intact; if that retry still
+      // 400s with remaining media, fall back once to degrading all media. In
+      // both cases carry the provider's actual 400 reason into the placeholder
+      // instead of claiming the model does not support that modality.
       if (
         request.config?.abortSignal?.aborted !== true &&
         getErrorStatus(error) === 400 &&
         wireRequestHasMediaContent(wireRequest)
       ) {
+        const configuredSecrets = [
+          this.contentGeneratorConfig.apiKey,
+          ...Object.values(this.contentGeneratorConfig.customHeaders ?? {}),
+        ].filter((value): value is string => typeof value === 'string');
+        const rejectionReason = formatMediaRejectionReason(
+          error,
+          configuredSecrets,
+        );
+        const targetedParts = selectRejectedMediaParts(
+          request.contents,
+          context.modalities,
+          error,
+        );
+        if (targetedParts) {
+          debugLogger.warn(
+            'Media-bearing request rejected with 400; retrying once with only the rejected media degraded to placeholders',
+            {
+              model,
+              originalError: rejectionReason,
+              degradedCount: targetedParts.size,
+            },
+          );
+          try {
+            return await executeAttempt({
+              ...context,
+              mediaRejection: {
+                reason: rejectionReason,
+                degradedParts: targetedParts,
+              },
+            });
+          } catch (targetedRetryError) {
+            await this.invalidateOmniOssCacheOnError(
+              openaiRequest,
+              targetedRetryError,
+            );
+            if (
+              !request.config?.abortSignal?.aborted &&
+              getErrorStatus(targetedRetryError) === 400 &&
+              wireRequestHasMediaContent(
+                openaiRequest as Record<string, unknown> | undefined,
+              )
+            ) {
+              const fallbackReason = formatMediaRejectionReason(
+                targetedRetryError,
+                configuredSecrets,
+              );
+              debugLogger.warn(
+                'Targeted media-degradation retry still rejected with 400; retrying once with all media degraded to placeholders',
+                { model, originalError: fallbackReason },
+              );
+              try {
+                return await executeAttempt({
+                  ...context,
+                  mediaRejection: {
+                    reason: rejectionReason,
+                    degradedParts: targetedParts,
+                    fallbackReason,
+                  },
+                });
+              } catch (fallbackError) {
+                return await this.handleError(fallbackError, context, request);
+              }
+            }
+            return await this.handleError(targetedRetryError, context, request);
+          }
+        }
         debugLogger.warn(
           'Media-bearing request rejected with 400; retrying once with media degraded to placeholders',
-          { model, originalError: getErrorMessage(error) },
+          { model, originalError: rejectionReason },
         );
         try {
-          return await executeAttempt({ ...context, modalities: {} });
+          return await executeAttempt({
+            ...context,
+            mediaRejection: { reason: rejectionReason },
+          });
         } catch (retryError) {
           return await this.handleError(retryError, context, request);
         }

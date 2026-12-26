@@ -66,13 +66,13 @@ class ManagedTurnCommandOperationTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:turn-command-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() {
         dataSource = dataSource();
-        ManagedSchema.initialize(dataSource);
         jdbc = new ManagedSchemaJdbcTemplate(dataSource);
         clock = new Clock() {
             @Override
@@ -303,6 +303,18 @@ class ManagedTurnCommandOperationTest {
                 admitted.turnId(), OWNER, "blocked")).isFalse();
         assertThat(operation(admitted.operationId()))
                 .usingRecursiveComparison().isEqualTo(operation);
+    }
+
+    @Test
+    void findsATurnsSubmitAndCancelCommands() {
+        Admission admitted = submit("submit-1", "digest-1");
+        Admission cancel = cancel("cancel-1", "cancel-digest-1", admitted);
+
+        assertThat(store.findTurnCommandOperation(TENANT, sessionId, admitted.operationId()))
+                .map(OperationRecord::kind).contains(OperationKind.SUBMIT_INPUT);
+        assertThat(store.findTurnCommandOperation(TENANT, sessionId, cancel.operationId()))
+                .map(OperationRecord::kind).contains(OperationKind.CANCEL);
+        assertThat(store.findTurnCommandOperation(TENANT, "other-session", admitted.operationId())).isEmpty();
     }
 
     @Test

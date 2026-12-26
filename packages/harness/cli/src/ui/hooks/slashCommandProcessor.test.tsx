@@ -7,7 +7,6 @@
 
 import { SettingsContext } from '../contexts/SettingsContext.js';
 import { I18nTestProvider as UiI18nProvider } from '../../test-utils/I18nTestProvider.js';
-
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { renderHook } from '../../test-utils/render.js';
@@ -272,7 +271,6 @@ describe('useSlashCommandProcessor', () => {
               quit: mockSetQuittingMessages,
               setDebugMessage: vi.fn(),
               toggleCorgiMode: vi.fn(),
-              toggleDebugProfiler: vi.fn(),
               dispatchExtensionStateUpdate: vi.fn(),
               addConfirmUpdateExtensionRequest: vi.fn(),
               toggleShortcutsHelp: vi.fn(),
@@ -371,6 +369,41 @@ describe('useSlashCommandProcessor', () => {
         expect.anything(),
       );
     });
+
+    it.each([
+      ['apps/web:deploy', true],
+      ['apps/web:42', true],
+      ['web admin:deploy', true],
+      ['apps/web:deploy', false],
+      ['apps/web admin:deploy', false],
+      ['apps/研发:deploy', true],
+    ] as const)(
+      'dispatches /%s with catalog ready = %s',
+      async (name, ready) => {
+        if (!ready) closeCommandsGate();
+        const action = vi.fn();
+        mockSkillLoadCommands.mockResolvedValue([
+          createTestCommand({ name, action }, CommandKind.SKILL),
+        ]);
+        const result = await setupProcessorHook({ waitForCommands: ready });
+        let dispatch: Promise<unknown>;
+        await act(async () => {
+          dispatch = result.current.handleSlashCommand(`/${name} staging`);
+          if (!ready) openCommandsGate();
+        });
+        await act(async () => {
+          await dispatch;
+        });
+        expect(action).toHaveBeenCalledOnce();
+        expect(action.mock.calls[0][1]).toBe('staging');
+        if (name.includes(' ')) {
+          expect(mockAddItem).toHaveBeenCalledWith(
+            expect.objectContaining({ slashCommandName: name }),
+            expect.any(Number),
+          );
+        }
+      },
+    );
 
     it('still runs the command when the loader effect is re-armed mid-wait', async () => {
       // Opening the `commands` gate also emits a skill change, which reloads
@@ -1829,7 +1862,14 @@ describe('useSlashCommandProcessor', () => {
       });
     });
 
-    it('correlates one resolved attempt with one terminal event', async () => {
+    it('keeps the initiating session on both events when the command switches sessions', async () => {
+      const sessionId = vi
+        .spyOn(mockConfig, 'getSessionId')
+        .mockReturnValue('before');
+      loggingTestCommands[0]!.action = async () => {
+        sessionId.mockReturnValue('after');
+        return { type: 'message', messageType: 'info', content: 'done' };
+      };
       const result = await setupProcessorHook({
         builtinCommands: loggingTestCommands,
       });
@@ -1838,6 +1878,7 @@ describe('useSlashCommandProcessor', () => {
       await act(async () => {
         await result.current.handleSlashCommand('/logtest');
       });
+
     });
 
     it('records a declined confirmation as one cancelled terminal event', async () => {

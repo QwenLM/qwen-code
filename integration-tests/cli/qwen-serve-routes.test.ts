@@ -47,12 +47,12 @@ import {
   Storage,
   type ChatRecord,
 } from '@qwen-code/qwen-code-core';
-import { isNativeDirectoryPickerAvailable } from '../../packages/cli/src/serve/native-directory-picker.js';
+import { isNativeDirectoryPickerAvailable } from '@qwen-code/serve/native-directory-picker.js';
 import {
   isLocalPathOpenAvailable,
   isLocalTerminalAvailable,
-} from '../../packages/cli/src/serve/local-path-open.js';
-import { isGitAvailable } from '../../packages/cli/src/serve/git-availability.js';
+} from '@qwen-code/serve/local-path-open.js';
+import { isGitAvailable } from '@qwen-code/serve/git-availability.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Match the rest of the integration suite: prefer the bundled CLI
@@ -359,7 +359,7 @@ describe('qwen serve — capabilities envelope', () => {
     expect(caps.mode).toBe('http-bridge');
     // Order must match `SERVE_CAPABILITY_REGISTRY` in
     // `packages/sdk-typescript/src/daemon/capabilities.ts` and the unit-level
-    // baseline features in `packages/cli/src/serve/server.test.ts`.
+    // baseline features in `packages/serve/src/server.test.ts`.
     //
     // Conditional tags absent under this suite's spawn flags (no
     // `--require-auth` / `--allow-origin` / deadline env vars /
@@ -385,7 +385,7 @@ describe('qwen serve — capabilities envelope', () => {
     // cannot see, so the tag appears only once the runtime app serves the
     // envelope.
     // `channel_reload` also appears once the runtime channel manager mounts.
-    // `turn_skill_file_snapshot`, `turn_skill_session_effects_check`,
+    // `turn_extension_lease_only`,
     // `turn_extension_store_lease`, and `session_retire_if_idle` skew the same
     // way: each depends on the mounted runtime's trusted local bridge, which
     // the bootstrap envelope cannot inspect.
@@ -395,14 +395,14 @@ describe('qwen serve — capabilities envelope', () => {
           feature !== 'scheduled_task_session_reuse' &&
           feature !== 'workspace_runtime_stop' &&
           feature !== 'channel_reload' &&
-          feature !== 'turn_skill_file_snapshot' &&
-          feature !== 'turn_skill_session_effects_check' &&
+          feature !== 'turn_extension_lease_only' &&
           feature !== 'turn_extension_store_lease' &&
           feature !== 'session_retire_if_idle',
       ),
     ).toEqual([
       'health',
       'daemon_status',
+      'daemon_status_lightweight',
       'daemon_update',
       'capabilities',
       'session_create',
@@ -415,7 +415,9 @@ describe('qwen serve — capabilities envelope', () => {
       'session_list',
       'session_last_user_prompt_sort',
       'session_recency_sort',
+      'session_parent_activity_sort',
       'session_created_at_sort',
+      'session_archived_at_sort',
       'session_catalog_batch',
       'session_info',
       'session_source_metadata',
@@ -432,6 +434,8 @@ describe('qwen serve — capabilities envelope', () => {
       'session_mid_turn_message_mutation',
       'session_mid_turn_message_query',
       'session_mid_turn_send_now',
+      'session_mid_turn_reorder',
+      'session_async_user_questions',
       'session_cancel',
       'session_events',
       'session_events_multiplex',
@@ -441,6 +445,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_artifact_library',
       'workspace_artifact_library_stream',
       'session_sources',
+      'session_source_sessions',
       'generated_ui_state',
       'slow_client_warning',
       'typed_event_schema',
@@ -487,6 +492,7 @@ describe('qwen serve — capabilities envelope', () => {
       'session_archive',
       'session_archive_idle_guard',
       'session_delete_idle_guard',
+      'session_delete_include_children',
       'session_storage_conflict_repair',
       'session_metadata',
       'session_organization',
@@ -505,6 +511,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_file_read_cursor',
       'workspace_file_write',
       'workspace_file_upload',
+      'session_transcript_compact',
       'workspace_file_delete',
       'workspace_directory_create',
       'workspace_directory_delete',
@@ -530,8 +537,16 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_init',
       'workspace_github_setup',
       'workspace_github_prs',
+      'workspace_github_prs_refresh',
       'workspace_github_pr_files',
       'workspace_github_pr_resolve',
+      'workspace_github_pr_decision',
+      'workspace_github_pr_actions',
+      'workspace_github_pr_discussion',
+      'workspace_github_pr_discussion_actions',
+      'workspace_github_pr_file_diff',
+      'workspace_github_pr_viewed_files',
+      'workspace_github_pr_review_guide',
       'workspace_git_log_exclude_refs',
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
@@ -539,6 +554,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
+      'session_recap_cached',
       'session_title_suggestion',
       'session_mod_rows',
       'session_generation',
@@ -578,7 +594,9 @@ describe('qwen serve — capabilities envelope', () => {
       ...(nativeDirectoryPickerAtBoot ? ['native_directory_picker'] : []),
       'workspace_runtime',
       'workspace_directories',
-      ...(localPathOpenAtBoot ? ['workspace_local_open'] : []),
+      ...(localPathOpenAtBoot
+        ? ['workspace_local_open', 'workspace_local_file_open']
+        : []),
       ...(localTerminalOpenAtBoot ? ['workspace_local_terminal'] : []),
       'workspace_qualified_rest_core',
       'extension_management_v2',
@@ -587,14 +605,23 @@ describe('qwen serve — capabilities envelope', () => {
       'extension_git_credentials',
       'extension_local_path_install',
       'local_extension_atomic_update_v1',
+      'versioned_workspace_extensions',
       'workspace_persisted_transcript',
       'workspace_session_export',
+      'workspace_session_bundle_export_v1',
+      'workspace_session_bundle_export_files_v1',
+      'workspace_session_import_v1',
+      'workspace_session_import_files_v1',
       'workspace_archived_session_export',
       'workspace_session_live_state',
       'workspace_session_live_state_batch',
       'restart_recovery',
+      'restart_recovery_dismiss',
       'workspace_session_metadata',
       'session_pr_refresh',
+      'session_pr_actions',
+      'session_pr_merge',
+      'session_pr_unbind',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',
@@ -604,6 +631,9 @@ describe('qwen serve — capabilities envelope', () => {
       'voice_transcribe',
       'web_terminal',
       'session_search_stream',
+      'session_automatic_memory_opt_out',
+      'session_external_records',
+      'scheduled_task_webhooks',
     ]);
   });
 
@@ -1907,15 +1937,21 @@ describe('qwen serve — archive coordinator over real HTTP', () => {
     expect(existsSync(archivedPath)).toBe(false);
   });
 
+  // Serve defers the first sweep by 30s. A focused test can reach this
+  // prerequisite immediately after boot, before any other route ran.
+  async function waitForInitialRetentionSweep() {
+    await expect
+      .poll(() => daemonStderr, { timeout: 45_000 })
+      .toMatch(
+        /retention candidates|worktree retention (?:preserved state|paused)/,
+      );
+  }
+
   it('warns and unlinks a dangling sidecar symlink on real HTTP delete', async () => {
     // Wait for the boot-time retention sweep to finish before planting the
     // dangling symlink so the preserve warning below can only come from
     // POST /sessions/delete, not from the background startup sweep.
-    await expect
-      .poll(() => daemonStderr, { timeout: 10_000 })
-      .toMatch(
-        /retention candidates|worktree retention (?:preserved state|paused)/,
-      );
+    await waitForInitialRetentionSweep();
 
     const sessionId = randomUUID();
     const activePath = writePersistedTranscript(sessionId, [
@@ -1942,11 +1978,7 @@ describe('qwen serve — archive coordinator over real HTTP', () => {
   });
 
   it('logs worktree sidecar unlink failures to daemon stderr on real HTTP delete', async () => {
-    await expect
-      .poll(() => daemonStderr, { timeout: 10_000 })
-      .toMatch(
-        /retention candidates|worktree retention (?:preserved state|paused)/,
-      );
+    await waitForInitialRetentionSweep();
 
     const sessionId = randomUUID();
     const activePath = writePersistedTranscript(sessionId, [

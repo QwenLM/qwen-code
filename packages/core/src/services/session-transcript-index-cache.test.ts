@@ -914,13 +914,14 @@ describe('session-transcript-index-cache', () => {
     expect(bodyDecodes).toBe(0);
   });
 
-  it('keeps notification replay task IDs when hydrating a persisted index', () => {
+  it('keeps notification replay task IDs and navigation times when hydrating an index', () => {
     const filePath = path.join(tmpDir, 'session.jsonl');
     const index = makeSampleIndex(filePath);
     index.byUuid.set('u1', {
       ...index.byUuid.get('u1')!,
       subtype: 'notification',
       backgroundNotificationReplayTaskId: 'pending-task',
+      navigationTimestamp: '2026-12-07T00:00:00.000Z',
     });
     index.physicalRecords[0]!.subtype = 'notification';
 
@@ -928,9 +929,10 @@ describe('session-transcript-index-cache', () => {
       serializePersistedTranscriptIndex(index),
       filePath,
     );
-    expect(
-      hydrated?.index.byUuid.get('u1')?.backgroundNotificationReplayTaskId,
-    ).toBe('pending-task');
+    expect(hydrated?.index.byUuid.get('u1')).toMatchObject({
+      backgroundNotificationReplayTaskId: 'pending-task',
+      navigationTimestamp: '2026-12-07T00:00:00.000Z',
+    });
   });
 
   it('prunes oldest cache files when maxFiles is exceeded and cleans stale temp, lock, and legacy files', async () => {

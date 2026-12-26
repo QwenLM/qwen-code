@@ -19,7 +19,7 @@ import {
 } from './InputPrompt.js';
 import { useTextBuffer, type TextBuffer } from './shared/text-buffer.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2121,32 +2121,61 @@ describe('InputPrompt', () => {
       unmount();
     });
 
-    it('drops a clipboard read that resolves after the prompt was submitted', async () => {
-      vi.mocked(clipboardUtils.clipboardHasImage).mockResolvedValue(false);
-      let resolveRead: (value: string | null) => void = () => {};
-      vi.mocked(clipboardUtils.readClipboardText).mockImplementation(
-        () =>
-          new Promise<string | null>((resolve) => {
-            resolveRead = resolve;
-          }),
-      );
-      mockBuffer.text = 'typed prompt';
-      mockBuffer.lines = ['typed prompt'];
-      mockBuffer.cursor = [0, 'typed prompt'.length];
-
+    async function startPendingClipboardPaste() {
+      const addItem = vi.fn();
+      mockedUseUIState.mockReturnValue({
+        ...mockedUseUIState(),
+        historyManager: { addItem },
+      } as unknown as ReturnType<typeof useUIState>);
+      const read = Promise.withResolvers<string | null>();
+      const readText = vi.mocked(clipboardUtils.readClipboardText);
+      readText.mockReturnValue(read.promise);
+      mockBuffer.setText('typed prompt');
       const { stdin, unmount } = renderWithProviders(
         <InputPrompt {...props} />,
       );
       await wait();
-
       stdin.write(isWindows ? '\x1Bv' : '\x16');
-      await wait();
-      stdin.write('\r');
-      await wait();
-      resolveRead('late clipboard text');
-      await wait();
+      await waitFor(() => expect(readText).toHaveBeenCalledOnce());
+      const [onTooLarge] = readText.mock.calls[0];
+      expect(onTooLarge).toBeTypeOf('function');
+      return { stdin, unmount, read, onTooLarge, addItem };
+    }
 
-      expect(props.onSubmit).toHaveBeenCalled();
+    it('reports an oversized clipboard paste without replacing the draft', async () => {
+      const { read, onTooLarge, addItem, unmount } =
+        await startPendingClipboardPaste();
+      onTooLarge?.('Clipboard text is too large');
+      read.resolve(null);
+      await wait();
+      expect(addItem).toHaveBeenCalledOnce();
+      expect(addItem).toHaveBeenCalledWith(
+        { type: 'error', text: 'Clipboard text is too large' },
+        expect.any(Number),
+      );
+      expect(mockBuffer.text).toBe('typed prompt');
+      expect(mockBuffer.insert).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('drops an oversized clipboard warning after the prompt was submitted', async () => {
+      const { stdin, read, onTooLarge, addItem, unmount } =
+        await startPendingClipboardPaste();
+      stdin.write('\r');
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalled());
+      onTooLarge?.('Clipboard text is too large');
+      read.resolve(null);
+      await wait();
+      expect(addItem).not.toHaveBeenCalled();
+      unmount();
+    });
+
+    it('drops a clipboard read that resolves after the prompt was submitted', async () => {
+      const { stdin, read, unmount } = await startPendingClipboardPaste();
+      stdin.write('\r');
+      await waitFor(() => expect(props.onSubmit).toHaveBeenCalled());
+      read.resolve('late clipboard text');
+      await wait();
       expect(mockBuffer.insert).not.toHaveBeenCalledWith(
         'late clipboard text',
         expect.anything(),

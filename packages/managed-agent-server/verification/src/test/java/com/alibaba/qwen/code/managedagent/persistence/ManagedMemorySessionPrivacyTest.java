@@ -52,13 +52,13 @@ public class ManagedMemorySessionPrivacyTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:memory-privacy-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
         workspaces = new JdbcManagedWorkspaceRegistry(jdbc);
@@ -113,6 +113,10 @@ public class ManagedMemorySessionPrivacyTest {
         notFound(() -> service.renameSession(tenant, "other", "rename", session, "renamed"));
         notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
                 .authorizeUserMessageActor(tenant, "other", session));
+        notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
+                .authorizeUserMessageRead(tenant, "other", session));
+        assertThat(new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
+                .authorizeUserMessageRead(tenant, "owner", session).sessionId()).isEqualTo(session);
         notFound(() -> transaction.execute(status -> store.changeSessionModel(
                 tenant, "other", session, "model", "digest", "model", 0, true)));
         notFound(() -> transaction.execute(status -> store.changeSessionApproval(

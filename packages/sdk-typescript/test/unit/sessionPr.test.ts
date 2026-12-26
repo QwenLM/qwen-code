@@ -7,7 +7,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_SESSION_PR_APPROVED_BY,
+  MAX_SESSION_PR_CHANGES_REQUESTED_BY,
   MAX_SESSION_PR_FAILING_CHECKS,
+  MAX_SESSION_PR_UNRESOLVED_THREAD_AUTHORS,
   isDaemonSessionPrInfo,
 } from '../../src/daemon/session-pr.js';
 
@@ -160,7 +162,7 @@ describe('isDaemonSessionPrInfo', () => {
           unresolvedReviewThreadsTruncated: true,
         },
       }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       isDaemonSessionPrInfo({
         ...valid,
@@ -333,6 +335,110 @@ describe('isDaemonSessionPrInfo', () => {
     }
   });
 
+  it('validates changesRequestedBy and unresolvedReviewThreadAuthors bounds', () => {
+    expect(MAX_SESSION_PR_CHANGES_REQUESTED_BY).toBe(5);
+    expect(MAX_SESSION_PR_UNRESOLVED_THREAD_AUTHORS).toBe(5);
+    const activity = {
+      observedAt: '2026-12-21T02:41:50Z',
+      reviewDecision: 'changes_requested' as const,
+      changesRequestedBy: ['qwen-code-review-bot', 'alice'],
+      changesRequestedByTotal: 6,
+      unresolvedReviewThreads: 13,
+      unresolvedReviewThreadAuthors: [
+        { author: 'qwen-code-review-bot', count: 11 },
+        { author: 'alice', count: 2 },
+      ],
+      unresolvedReviewThreadAuthorsTotal: 6,
+    };
+    expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, changesRequestedBy: [] },
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          changesRequestedBy: Array.from(
+            { length: MAX_SESSION_PR_CHANGES_REQUESTED_BY + 1 },
+            (_, i) => `reviewer-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, changesRequestedBy: ['bad\nuser'] },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, changesRequestedByTotal: 0 },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, unresolvedReviewThreadAuthors: [] },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          unresolvedReviewThreadAuthors: Array.from(
+            { length: MAX_SESSION_PR_UNRESOLVED_THREAD_AUTHORS + 1 },
+            (_, i) => ({ author: `author-${i + 1}`, count: 1 }),
+          ),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          observedAt: activity.observedAt,
+          unresolvedReviewThreadAuthors: [{ author: 'alice', count: 1 }],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          unresolvedReviewThreadAuthors: [{ author: 'alice', count: 0 }],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          unresolvedReviewThreadAuthors: [
+            { author: 'alice', count: 1, extra: 'nope' } as unknown as {
+              author: string;
+              count: number;
+            },
+          ],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, unresolvedReviewThreadAuthorsTotal: 0 },
+      }),
+    ).toBe(false);
+  });
+
   it('rejects malformed numbers and urls', () => {
     expect(isDaemonSessionPrInfo({ ...valid, number: 0 })).toBe(false);
     expect(isDaemonSessionPrInfo({ ...valid, number: 1.5 })).toBe(false);
@@ -340,5 +446,36 @@ describe('isDaemonSessionPrInfo', () => {
       isDaemonSessionPrInfo({ ...valid, url: 'javascript:alert(1)' }),
     ).toBe(false);
     expect(isDaemonSessionPrInfo(null)).toBe(false);
+  });
+
+  it('accepts absent and well-formed branch refs', () => {
+    expect(isDaemonSessionPrInfo(valid)).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        headRefName: 'feat/a',
+        baseRefName: 'main',
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({ ...valid, headRefName: 'x'.repeat(255) }),
+    ).toBe(true);
+  });
+
+  it('rejects empty, overlong, non-string and control-character refs', () => {
+    for (const key of ['headRefName', 'baseRefName'] as const) {
+      for (const bad of [
+        '',
+        'x'.repeat(256),
+        'feat/a\n',
+        'feat\u0000a',
+        'feat\u007fa',
+        7,
+        null,
+        {},
+      ]) {
+        expect(isDaemonSessionPrInfo({ ...valid, [key]: bad })).toBe(false);
+      }
+    }
   });
 });

@@ -1,12 +1,21 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 
 const port = Number(process.env['PLAYWRIGHT_PORT'] ?? 5174);
 const baseURL =
   process.env['PLAYWRIGHT_BASE_URL'] ?? `http://127.0.0.1:${port}`;
+const previewDistEntry = fileURLToPath(
+  new URL('./dist/index.html', import.meta.url),
+);
+const usePreview =
+  process.env['WEB_SHELL_E2E_USE_PREVIEW'] === '1' &&
+  existsSync(previewDistEntry);
 
 export default defineConfig({
   tsconfig: './tsconfig.json',
   testDir: './client/e2e',
+  globalSetup: './client/e2e/utils/global-setup.ts',
   // The visuals suite (screenshot/video capture) runs under its own
   // playwright.visuals.config.ts; keep it out of the smoke/e2e runs.
   testIgnore: '**/visuals/**',
@@ -25,22 +34,33 @@ export default defineConfig({
     ['html', { outputFolder: 'client/e2e/playwright-report', open: 'never' }],
   ],
   webServer: {
-    command: `npm run dev -- --host 127.0.0.1 --port ${port}`,
+    command: usePreview
+      ? `npm run preview -- --host 127.0.0.1 --port ${port} --strictPort`
+      : `npm run dev -- --host 127.0.0.1 --port ${port}`,
     url: baseURL,
     reuseExistingServer: !process.env['CI'],
     timeout: 120_000,
   },
   use: {
     baseURL,
+    // Production preview builds register `sw.js` (`import.meta.env.PROD`),
+    // which caches `/assets/*` and can bypass Playwright `page.route` hooks.
+    ...(usePreview ? { serviceWorkers: 'block' as const } : {}),
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    video: 'on-first-retry',
   },
   projects: [
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
       testIgnore: ['**/visuals/**', '**/*.mobile.spec.ts'],
+    },
+    {
+      name: 'webkit',
+      grep: /@smoke/,
+      use: { ...devices['Desktop Safari'] },
+      testMatch: '**/managed-tool-content.shadow.spec.ts',
     },
     {
       name: 'mobile-webkit',

@@ -16,6 +16,21 @@ export type WebShellArtifactContentStatus =
 
 export type WebShellArtifactRole = 'deliverable' | 'reference';
 
+export type WebShellLinkedSourceState = 'current' | 'changed' | 'missing';
+
+export interface WebShellLinkedSourceArtifact {
+  /** Registered workspace source artifact, when still present in the session list. */
+  artifact?: WebShellSessionArtifact;
+  /** Canonical workspace path recorded at publish time. */
+  workspacePath: string;
+  /** Store-verified identity and source bytes at publish time. */
+  sourceArtifactId: string;
+  sourceRevision: number;
+  sourceSha256: string;
+  /** Relationship between the current workspace source and the published revision. */
+  state: WebShellLinkedSourceState;
+}
+
 /**
  * Forward-compatible structural superset of `DaemonSessionArtifact` carrying
  * optional turn-attribution, content-availability, and role metadata aligned
@@ -31,6 +46,11 @@ export interface WebShellSessionArtifact extends DaemonSessionArtifact {
   contentStatus?: WebShellArtifactContentStatus;
   canReadContent?: boolean;
   role?: WebShellArtifactRole;
+  /**
+   * Client-side turn-output projection pairing a saved `web_preview_snapshot`
+   * with its explicitly linked workspace source file on a single card.
+   */
+  linkedSource?: WebShellLinkedSourceArtifact;
 }
 
 export interface WebShellArtifactsListParams {
@@ -56,7 +76,7 @@ export interface WebShellArtifactsProvider {
   ): Promise<WebShellArtifactsListResult>;
   readArtifactContent?(
     artifact: WebShellSessionArtifact,
-    options?: { sessionId?: string; signal?: AbortSignal },
+    options?: { sessionId?: string; signal?: AbortSignal; maxBytes?: number },
   ): Promise<Blob>;
   subscribe?(sessionId: string, onChange: () => void): () => void;
 }
@@ -133,21 +153,48 @@ export function isArtifactContentReadBlocked(
   return false;
 }
 
+export interface DeliverableDetailField {
+  key: 'turn' | 'revision' | 'content';
+  label: string;
+  value: string;
+}
+
 export function getDeliverableDetailFields(
   artifact: WebShellSessionArtifact,
-): ReadonlyArray<{ label: string; value: string }> {
-  const fields: Array<{ label: string; value: string }> = [];
+  t?: (key: string) => string,
+): ReadonlyArray<DeliverableDetailField> {
+  const translate = (key: string, fallback: string): string => {
+    if (!t) return fallback;
+    const localized = t(key);
+    return localized === key ? fallback : localized;
+  };
+  const fields: DeliverableDetailField[] = [];
   if (typeof artifact.turnId === 'string' && artifact.turnId) {
-    fields.push({ label: 'Turn', value: artifact.turnId });
+    fields.push({
+      key: 'turn',
+      label: translate('artifact.field.turn', 'Turn'),
+      value: artifact.turnId,
+    });
   }
   if (typeof artifact.revision === 'number') {
-    fields.push({ label: 'Revision', value: `v${artifact.revision}` });
+    fields.push({
+      key: 'revision',
+      label: translate('artifact.field.revision', 'Revision'),
+      value: `v${artifact.revision}`,
+    });
   }
-  if (
-    artifact.contentStatus === 'oversized' ||
-    artifact.contentStatus === 'unavailable'
-  ) {
-    fields.push({ label: 'Content', value: artifact.contentStatus });
+  if (artifact.contentStatus === 'oversized') {
+    fields.push({
+      key: 'content',
+      label: translate('artifact.field.content', 'Content'),
+      value: translate('turnOutputs.artifactOversized', 'Oversized'),
+    });
+  } else if (artifact.contentStatus === 'unavailable') {
+    fields.push({
+      key: 'content',
+      label: translate('artifact.field.content', 'Content'),
+      value: translate('turnOutputs.artifactContentUnavailable', 'Unavailable'),
+    });
   }
   return fields;
 }

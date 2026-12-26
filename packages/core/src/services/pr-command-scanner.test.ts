@@ -344,6 +344,52 @@ describe('extractPrCommandPromptsStreaming', () => {
       }
     }
   });
+
+  it.skipIf(process.platform === 'win32' || !fs.constants.O_NOFOLLOW)(
+    'refuses same-inode symlink swaps via O_NOFOLLOW (ELOOP) independently of lstat and dev/ino checks',
+    async () => {
+      const swapPath = path.join(tmpDir, 'nofollow-swap.jsonl');
+      const movedTarget = path.join(tmpDir, 'nofollow-target.jsonl');
+      fs.writeFileSync(
+        swapPath,
+        `${JSON.stringify({
+          type: 'user',
+          message: { parts: [{ text: '/review 802' }] },
+        })}\n`,
+        'utf8',
+      );
+      const originalStat = fs.lstatSync(swapPath);
+
+      // Swap the lstat-cleared path to a symlink pointing at the exact same
+      // inode right before realOpen so the post-open dev/ino guard cannot
+      // catch it and only O_NOFOLLOW (ELOOP) rejects the open.
+      const realOpen = fs.promises.open;
+      let openErrorCode: string | undefined;
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementationOnce(async (p, flags) => {
+          fs.renameSync(swapPath, movedTarget);
+          fs.symlinkSync(movedTarget, swapPath);
+          try {
+            return await realOpen(p, flags);
+          } catch (err) {
+            openErrorCode = (err as NodeJS.ErrnoException).code;
+            throw err;
+          }
+        });
+      try {
+        expect(await extractPrCommandPromptsStreaming(swapPath)).toEqual([]);
+        expect(openSpy).toHaveBeenCalledTimes(1);
+        expect(fs.lstatSync(swapPath).isSymbolicLink()).toBe(true);
+        const swappedTargetStat = fs.statSync(swapPath);
+        expect(swappedTargetStat.dev).toBe(originalStat.dev);
+        expect(swappedTargetStat.ino).toBe(originalStat.ino);
+        expect(openErrorCode).toBe('ELOOP');
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describeWithBinary('scanPrCommandsWithRust parity with streaming JS', () => {
@@ -806,6 +852,32 @@ describe('scanPrCommandsWithRust resilience (binary-independent)', () => {
       status: 'ok',
       prompts: ['/review 42'],
     });
+    expect(fake.kill).not.toHaveBeenCalled();
+  });
+
+  it('flushes an unterminated trailing done frame at stdout end', async () => {
+    // The helper's last record can arrive without a trailing newline (partial
+    // write, pipe closed early). Only the call site's stream.finish() turns that
+    // text into a line; without it sawDone stays false and a valid scan of N
+    // files resolves null, sending the caller back to the streaming JS path.
+    const fake = makeFakeChild();
+    setPrCommandScannerSpawnForTesting(
+      vi.fn(() => fake.child) as unknown as PrCommandScannerSpawn,
+    );
+
+    const p = scanPrCommandsWithRust(['/tmp/a.jsonl']);
+    fake.stdout.write('{"version":1,"type":"header"}\n');
+    fake.stdout.write('{"type":"file","idx":0,"status":"skip"}\n');
+    fake.stdout.write('{"type":"done"}');
+    const ended = new Promise<void>((resolve) =>
+      fake.stdout.once('end', () => resolve()),
+    );
+    fake.stdout.end();
+    await ended;
+    fake.child.emit('close', 0, null);
+
+    const res = await p;
+    expect(res?.get('/tmp/a.jsonl')).toEqual({ status: 'skip' });
     expect(fake.kill).not.toHaveBeenCalled();
   });
 

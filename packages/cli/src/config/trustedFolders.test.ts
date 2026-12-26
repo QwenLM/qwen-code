@@ -70,9 +70,6 @@ vi.mock('@qwen-code/settings/utils/jsonc-editor.js', async (importOriginal) => {
 vi.mock('@qwen-code/qwen-code-core/utils/atomicFileWrite.js', () => ({
   atomicWriteFileSync: vi.fn(),
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
-  writeStderrLine: vi.fn(),
-}));
 
 describe('Trusted Folders Loading', () => {
   let mockFsExistsSync: Mocked<typeof fs.existsSync>;

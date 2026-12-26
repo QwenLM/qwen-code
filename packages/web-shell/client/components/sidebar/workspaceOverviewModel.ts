@@ -15,6 +15,7 @@ import type {
   WorkspaceExtensionProjection,
 } from '@qwen-code/sdk/daemon';
 import type { useI18n } from '../../i18n';
+import { isDiagnosticMcpServerRow } from '../../hooks/mcp-status-row-filter';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -33,9 +34,8 @@ export const WORKSPACE_OVERVIEW_ITEMS = [
 
 export type WorkspaceOverviewItem = (typeof WORKSPACE_OVERVIEW_ITEMS)[number];
 
-/** Hooks are opt-in: most workspaces have none and the chip would only add noise. */
 export const DEFAULT_WORKSPACE_OVERVIEW_ITEMS: readonly WorkspaceOverviewItem[] =
-  ['mcp', 'skills', 'extensions', 'channels', 'context'];
+  ['mcp', 'skills', 'extensions', 'channels', 'context', 'hooks'];
 
 /** Management pages exposed inside the workspace `⋮` menu. */
 export type WorkspaceMenuManagementTarget =
@@ -100,10 +100,17 @@ export interface WorkspaceMcpSummary {
 export function summarizeMcp(
   status: DaemonWorkspaceMcpStatus,
 ): WorkspaceMcpSummary {
+  // Bundled built-in servers and runtime-only pool diagnostic rows are
+  // managed outside user MCP settings; exclude them so starting or reclaiming
+  // their pooled process never changes the "configured" count shown here or
+  // on the MCP management page.
+  const managedServers = status.servers.filter(
+    (server) => !isDiagnosticMcpServerRow(server),
+  );
   let connected = 0;
   let failed = 0;
   let disabled = 0;
-  for (const server of status.servers) {
+  for (const server of managedServers) {
     if (server.disabled) {
       disabled += 1;
       continue;
@@ -114,7 +121,7 @@ export function summarizeMcp(
   return {
     initialized: status.initialized,
     discoveryState: status.discoveryState,
-    configured: status.servers.length,
+    configured: managedServers.length,
     connected,
     failed,
     disabled,
@@ -201,18 +208,30 @@ export interface WorkspaceHooksSummary {
   disabled: boolean;
   /** Hooks the trust gate withholds (reason 'untrusted'); older daemons omit the reason. */
   untrusted: number;
+  /** Hooks whose static health is broken; older daemons omit the field. */
+  broken: number;
 }
 
 export function summarizeHooks(
   status: DaemonWorkspaceHooksStatus,
 ): WorkspaceHooksSummary {
+  const pendingApproval =
+    status.pendingApproval === true
+      ? (status.pendingApprovalHooks?.length ?? 0)
+      : 0;
   return {
-    initialized: status.initialized,
-    count: status.hooks.length,
+    initialized: status.initialized || pendingApproval > 0,
+    count: Math.max(status.hooks.length, pendingApproval),
     disabled: status.disabled,
-    untrusted: status.hooks.filter(
-      (hook) => !hook.enabled && hook.disabledReason === 'untrusted',
-    ).length,
+    untrusted: Math.max(
+      pendingApproval,
+      status.hooks.filter(
+        (hook) => !hook.enabled && hook.disabledReason === 'untrusted',
+      ).length,
+    ),
+    broken:
+      status.brokenCount ??
+      status.hooks.filter((hook) => hook.health?.status === 'broken').length,
   };
 }
 
@@ -288,8 +307,11 @@ export function overviewFacetHasIssue(
     }
     case 'channels':
       return (snapshot?.channels?.failed ?? 0) > 0;
-    case 'hooks':
-      return (snapshot?.hooks?.untrusted ?? 0) > 0;
+    case 'hooks': {
+      const hooks = snapshot?.hooks;
+      if (!hooks || hooks.disabled) return false;
+      return hooks.untrusted > 0 || hooks.broken > 0;
+    }
     default:
       return false;
   }
@@ -422,6 +444,12 @@ export function overviewDetail(
       if (hooks.disabled) {
         return t('sidebar.overview.hooksDisabled', { count: hooks.count });
       }
+      if (hooks.broken > 0) {
+        return t('sidebar.overview.hooksBroken', {
+          count: hooks.count,
+          broken: hooks.broken,
+        });
+      }
       return hooks.untrusted > 0
         ? t('sidebar.overview.hooksUntrusted', {
             count: hooks.count,
@@ -432,4 +460,23 @@ export function overviewDetail(
     default:
       return '';
   }
+}
+
+/**
+ * Which management entries a workspace row offers. Kept beside the target type
+ * rather than in the menu component so consumers can import it without pulling
+ * in the component module (which tests mock).
+ */
+export function resolveWorkspaceManagementTargets(
+  primary: boolean,
+  options: { splitSkillsEnabled: boolean; channelManagementEnabled: boolean },
+): WorkspaceMenuManagementTarget[] {
+  if (primary) return ['mcp', 'skills', 'extensions', 'channels', 'settings'];
+  return [
+    'mcp',
+    ...(options.splitSkillsEnabled ? (['skills'] as const) : []),
+    'extensions',
+    ...(options.channelManagementEnabled ? (['channels'] as const) : []),
+    'settings',
+  ];
 }

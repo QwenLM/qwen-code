@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Config, HookSystem } from '@qwen-code/qwen-code-core';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { HookSystem } from '@qwen-code/qwen-code-core/hooks/hookSystem.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
   loadSettings,

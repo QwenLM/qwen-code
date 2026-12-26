@@ -175,6 +175,7 @@ describe('SkillManager', () => {
     // Route each fixture's YAML to a result by its content.
     mockParseYaml.mockImplementation((yamlString: string) => {
       if (yamlString.includes('hooks:')) return yaml.parse(yamlString);
+      if (/^mcp:/m.test(yamlString)) return yaml.parse(yamlString);
       const testSkill = { name: 'test-skill', description: 'A test skill' };
       if (yamlString.includes('allowedTools:')) {
         return { ...testSkill, allowedTools: ['read_file', 'write_file'] };
@@ -257,6 +258,29 @@ describe('SkillManager', () => {
     parse(fm(`${TEST_FM}\n${extra}`, body));
 
   describe('parseSkillContent', () => {
+    it('parses the mcp frontmatter field: string, list, shorthand, malformed (#17317)', () => {
+      // One pin per accepted shape so a parser regression that silently
+      // drops the field (M01) cannot survive the suite.
+      expect(parseWith('mcp: github').mcpServers).toEqual(['github']);
+      expect(parseWith('mcp:\n  - github\n  - notion').mcpServers).toEqual([
+        'github',
+        'notion',
+      ]);
+      // Comma shorthand and padding normalize instead of inventing a
+      // server name no configuration can match (#17323 F4).
+      expect(parseWith('mcp: " github, notion "').mcpServers).toEqual([
+        'github',
+        'notion',
+      ]);
+      // A malformed value never breaks loading.
+      expect(parseWith('mcp:\n  size: 42').mcpServers).toBeUndefined();
+      expect(parse(validMarkdown).mcpServers).toBeUndefined();
+      // Trailing/empty segments drop rather than inventing a name
+      // (round-8 deferral oracle).
+      expect(parseWith('mcp: "jira, "').mcpServers).toEqual(['jira']);
+      expect(parseWith('mcp: " ,, "').mcpServers).toBeUndefined();
+    });
+
     it('should parse valid markdown content', () => {
       const config = parse(validMarkdown);
 
@@ -1873,6 +1897,29 @@ describe('SkillManager', () => {
           if: 'Bash(git *)',
         }),
       ]);
+    });
+
+    it('keeps once: true on command and HTTP hooks', () => {
+      const config = parseHooks(
+        'name: setup-skill\ndescription: Skill with one-shot hooks',
+        `  PreToolUse:
+    - matcher: "Bash"
+      hooks:
+        - type: command
+          command: setup.sh
+          once: true
+        - type: http
+          url: 'https://example.com/hook'
+          once: true
+        - type: command
+          command: check.sh
+          once: "yes"`,
+      );
+
+      const hooks = config.hooks?.PreToolUse?.[0]?.hooks;
+      expect(hooks?.[0]).toMatchObject({ command: 'setup.sh', once: true });
+      expect(hooks?.[1]).toMatchObject({ once: true });
+      expect(hooks?.[2]).not.toHaveProperty('once');
     });
 
     it('does not enable blocking for a skill hook declared async', () => {

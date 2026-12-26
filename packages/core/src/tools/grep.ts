@@ -383,7 +383,10 @@ class GrepToolInvocation extends BaseToolInvocation<
             noMatchMsg + (omittedFilesNote ? `\n---\n${omittedFilesNote}` : ''),
           returnDisplay: `${omittedFileCount > 0 ? 'No permitted matches found' : 'No matches found'}${omittedFilesNote ? ` ${omittedFilesNote}` : ''}`,
           ...(codeMode && {
-            codeModeData: { matches: [], truncated: searchIncomplete },
+            codeModeData: {
+              matches: [],
+              truncated: searchIncomplete || omittedFileCount > 0,
+            },
           }),
         };
       }
@@ -504,7 +507,10 @@ class GrepToolInvocation extends BaseToolInvocation<
           codeModeData: {
             matches,
             truncated:
-              searchIncomplete || truncatedByLineLimit || truncatedByCharLimit,
+              searchIncomplete ||
+              truncatedByLineLimit ||
+              truncatedByCharLimit ||
+              omittedFileCount > 0,
           },
         }),
         // This render is already bounded, so the scheduler must not measure

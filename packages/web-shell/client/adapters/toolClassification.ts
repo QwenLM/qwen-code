@@ -1,4 +1,14 @@
+import { CREATE_PROJECT_TOOL_NAME } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { ACPToolCall, PermissionRequest } from './types.js';
+
+export function requiresExplicitToolApproval(
+  request: PermissionRequest,
+): boolean {
+  return (
+    request.toolName === CREATE_PROJECT_TOOL_NAME ||
+    isNamedSubSessionApproval(request)
+  );
+}
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

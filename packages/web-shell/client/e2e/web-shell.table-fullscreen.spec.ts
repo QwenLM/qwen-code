@@ -129,7 +129,7 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
-  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width @smoke', async ({
+  test('auto-fits text symbols against rendered glyphs rather than a fixed narrow width', async ({
     page,
   }, testInfo) => {
     const symbols = ['✓', '⚠', '☺', '⛹'];
@@ -198,7 +198,10 @@ test.describe('enhanced table fullscreen', () => {
     page,
   }, testInfo) => {
     await openFixture(page, testInfo);
-    await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
+    await page
+      .locator('tbody td[data-column-index="3"] [data-overflow-tooltip="cell"]')
+      .first()
+      .hover();
     await expect(
       page.locator('[data-overflow-tooltip-content]'),
     ).toBeInViewport();
@@ -217,11 +220,12 @@ test.describe('enhanced table fullscreen', () => {
     },
     {
       action: 'row details',
-      target: '[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      target:
+        '[data-row-index="2"][data-column-index="0"] [data-overflow-tooltip="cell"]',
       control: /details for row 2$/,
     },
   ]) {
-    test(`keeps ${action} clickable while a nearby tooltip is open @smoke`, async ({
+    test(`keeps ${action} clickable while a nearby tooltip is open`, async ({
       page,
     }, testInfo) => {
       await openFixture(page, testInfo, {
@@ -240,15 +244,16 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('selects or opens a data cell covered by a tooltip @smoke', async ({
+  test('selects or opens a data cell covered by a tooltip', async ({
     page,
   }, testInfo) => {
+    await page.clock.install();
     await openFixture(page, testInfo, {
       width: 1000,
       markdown: tooltipFixture,
     });
     const target = page.locator(
-      'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      'td[data-row-index="2"][data-column-index="0"] [data-overflow-tooltip="cell"]',
     );
     const covered = page.locator(
       'td[data-row-index="1"][data-column-index="0"]',
@@ -276,12 +281,15 @@ test.describe('enhanced table fullscreen', () => {
     await clickAtCenter(page, covered);
     await expect(covered).toHaveClass(/selectedCell/);
     await expect(tooltip).toHaveCount(0);
+    // The revealed cell must not open its own tooltip under a stationary pointer.
+    await page.clock.runFor(500);
+    await expect(tooltip).toHaveCount(0);
 
     await openCoveringTooltip();
     const box = (await covered.boundingBox())!;
     await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
     await expect(
-      page.getByRole('dialog', { name: 'Current field value', exact: true }),
+      page.getByRole('dialog', { name: /^Current field value/ }),
     ).toContainText('Team 2 Additional project ownership');
   });
 
@@ -373,6 +381,120 @@ test.describe('enhanced table fullscreen', () => {
     await expect
       .poll(() => chat.evaluate((element) => element.scrollTop))
       .toBe(chatTop);
+  });
+
+  test('closes table dialogs when browser history leaves the chat @smoke', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    await openFixture(page, testInfo, { theme: 'light' });
+    const table = page.locator('[data-selection-copy-table]').first();
+    const rail = page.locator('[data-web-shell-navigation-rail]');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await page.goBack();
+    await expect(table).toBeVisible();
+
+    await page
+      .getByRole('button', { name: 'Sort by Name', exact: true })
+      .click();
+    await page
+      .getByRole('button', { name: 'Sort by Name, ascending', exact: true })
+      .click();
+    await page
+      .getByRole('button', { name: 'Filter Category', exact: true })
+      .click();
+    const filter = page.getByRole('dialog', { name: 'Category', exact: true });
+    await filter.getByRole('checkbox', { name: /Beta/ }).uncheck();
+    await filter.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await page
+      .getByRole('button', { name: 'Custom columns', exact: true })
+      .click();
+    await page
+      .getByRole('checkbox', { name: 'Reference', exact: true })
+      .first()
+      .uncheck();
+    await page.keyboard.press('Escape');
+    const resize = page.getByRole('separator', {
+      name: 'Resize Name',
+      exact: true,
+    });
+    await resize.focus();
+    await page.keyboard.press('ArrowRight');
+    const columnWidth = await resize.getAttribute('aria-valuenow');
+    const firstCell = table.locator(
+      'td[data-row-index="0"][data-column-index="0"]',
+    );
+    const assertLayout = async () => {
+      await expect(firstCell).toHaveText('Item 79');
+      await expect(page.locator('td[data-column-index="0"]')).toHaveCount(40);
+      await expect(
+        page.getByRole('columnheader', { name: /^Reference/ }),
+      ).toHaveCount(0);
+      await expect(resize).toHaveAttribute('aria-valuenow', columnWidth!);
+    };
+    await assertLayout();
+
+    const menus = [
+      ['Table density', '[data-density-menu]'],
+      ['Copy', '[data-copy-menu]'],
+      ['Custom columns', '[data-slot="popover-content"]'],
+    ] as const;
+    for (const [button, menu] of menus) {
+      await table.getByRole('button', { name: button, exact: true }).click();
+      await expect(page.locator(menu)).toBeVisible();
+      await page.goForward();
+      await expect(page.getByTestId('goals-page')).toBeVisible();
+      await expect(page.locator(menu)).toHaveCount(0);
+      await page.goBack();
+      await expect(table).toBeVisible();
+      await assertLayout();
+    }
+
+    await table
+      .getByRole('button', { name: 'Fullscreen', exact: true })
+      .hover();
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await assertLayout();
+
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    await expect(
+      page.getByRole('dialog', { name: 'Fullscreen' }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+    ).not.toBe('none');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await table
+      .locator('td[data-row-index="0"][data-column-index="0"]')
+      .dblclick();
+    await expect(
+      page.getByRole('dialog', { name: /^Current field value/ }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(
+      await page.evaluate(() => getComputedStyle(document.body).pointerEvents),
+    ).not.toBe('none');
+    await rail.getByRole('button', { name: 'Goals', exact: true }).click();
+    await expect(page.getByTestId('goals-page')).toBeVisible();
+
+    await page.goBack();
+    await expect(table).toBeVisible();
+    await assertLayout();
   });
 
   test('preserves sorting, filters, column settings, density, details and selection', async ({
@@ -497,8 +619,7 @@ test.describe('enhanced table fullscreen', () => {
       .locator('td[data-row-index="0"][data-column-index="3"]')
       .dblclick();
     const cell = page.getByRole('dialog', {
-      name: 'Current field value',
-      exact: true,
+      name: /^Current field value/,
     });
     await expect(cell).toBeVisible();
     await expect(cell).toContainText('A detailed description for item 1');
@@ -553,7 +674,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(copyTable).toBeInViewport({ ratio: 1 });
   });
 
-  test('@smoke keeps English numeric selection actions visible in a narrow window', async ({
+  test('keeps English numeric selection actions visible in a narrow window', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, { width: 570, theme: 'light' });
@@ -570,6 +691,9 @@ test.describe('enhanced table fullscreen', () => {
       await test.step(`check the toolbar at ${width} px`, async () => {
         await page.setViewportSize({ width, height: 844 });
         await toolbar.scrollIntoViewIfNeeded();
+        await expect(
+          toolbar.getByRole('button', { name: 'Add to chat', exact: true }),
+        ).toBeInViewport({ ratio: 1 });
         await expect(
           toolbar.getByText('Selected 1', { exact: true }),
         ).toBeInViewport({ ratio: 1 });
@@ -594,7 +718,7 @@ test.describe('enhanced table fullscreen', () => {
     }
   });
 
-  test('@smoke keeps the English toolbar actions in view without a selection', async ({
+  test('keeps the English toolbar actions in view without a selection', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, { width: 1010, theme: 'light' });
@@ -609,7 +733,7 @@ test.describe('enhanced table fullscreen', () => {
     ).toBe(0);
   });
 
-  test('@smoke compacts the mid-width toolbar only while cells are selected', async ({
+  test('compacts the mid-width toolbar only while cells are selected', async ({
     page,
   }, testInfo) => {
     // The desktop chrome leaves the toolbar container ~500px narrower than
@@ -636,7 +760,7 @@ test.describe('enhanced table fullscreen', () => {
     await expect(copyLabel).toBeVisible();
   });
 
-  test('@smoke keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
+  test('keeps every toolbar action in view after selecting a numeric cell at desktop width', async ({
     page,
   }, testInfo) => {
     const longScore = '1234567890.123456';
@@ -650,8 +774,13 @@ test.describe('enhanced table fullscreen', () => {
       name: 'Numeric selection statistics',
     });
     const expectActionsInView = async () => {
-      await expect(table.getByText('Numeric 1', { exact: true })).toBeVisible();
+      const numeric = table.getByText('Numeric 1', { exact: true });
+      await expect(numeric).toBeVisible();
+      expect(
+        await numeric.evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
       for (const name of [
+        'Add to chat',
         'Copy text',
         'Table density',
         'Custom columns',
@@ -686,6 +815,86 @@ test.describe('enhanced table fullscreen', () => {
         exact: true,
       }),
     ).toBeVisible();
+  });
+
+  test('adds a chart point from a fullscreen shadow portal without sending', async ({
+    page,
+  }, testInfo) => {
+    test.skip(process.env.TABLE_FULLSCREEN_BUILT === '1', 'No test harnesses.');
+    const { daemon } = await openFixture(page, testInfo, {
+      shadow: true,
+      markdown:
+        '## Fullscreen table acceptance\n\n| Team | Units | Note |\n|---|---:|---|\n| East | 5 | first |\n| East | 0 | second |',
+    });
+    const editor = page
+      .locator('[data-web-shell-composer-editor] .cm-content')
+      .first();
+    await editor.focus();
+    await page.keyboard.insertText('Check this');
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const viewer = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await viewer.locator('[tabindex="0"][aria-description]').focus();
+    for (const key of [
+      'Enter',
+      'Shift+ArrowDown',
+      'Shift+ArrowRight',
+      'Shift+ArrowRight',
+    ])
+      await page.keyboard.press(key);
+    const launch = viewer.getByRole('button', { name: 'Chart', exact: true });
+    await launch.click();
+    const chart = page.getByRole('dialog', { name: 'Chart', exact: true });
+    expect(
+      await chart.evaluate((node) => node.getRootNode() instanceof ShadowRoot),
+    ).toBe(true);
+    await expect(chart.locator('[data-web-shell-analysis-open]')).toHaveCount(
+      0,
+    );
+    await chart.getByRole('region').focus();
+    await page.keyboard.press('Tab');
+    await expect(
+      chart.locator('[data-web-shell-chart-point="0"]'),
+    ).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const zero = chart.locator('[data-web-shell-chart-point="1"]');
+    await expect(zero).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(chart.getByRole('button', { name: 'Close' })).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(zero).toBeFocused();
+    await expect(chart.locator('details')).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(zero).toHaveAttribute('aria-pressed', 'true');
+    const colors = () =>
+      zero.evaluate((el) => [
+        getComputedStyle(el).backgroundColor,
+        getComputedStyle(el).color,
+      ]);
+    await page.mouse.move(1, 1);
+    const selectedColors = await colors();
+    await zero.hover();
+    expect(await colors()).toEqual(selectedColors);
+    await chart.locator('summary').click();
+    await expect(chart.locator('dd')).toHaveText(['East', '0', 'second']);
+    await expect(page.locator('[data-web-shell-composer-tag]')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(launch).toBeFocused();
+    await launch.click();
+    await chart.locator('svg [data-source-row="2"] circle').click();
+    await chart.getByRole('button', { name: 'Add point to draft' }).click();
+    await expect(
+      page.locator('[data-web-shell-table-chart-dialog]'),
+    ).toHaveCount(0);
+    await expect(viewer).toHaveCount(0);
+    await expect(editor).toBeFocused();
+    await expect(editor).toHaveText('Check this');
+    await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+      'A2, B2',
+    );
+    expect(daemon.promptRequests()).toHaveLength(0);
   });
 
   test('keeps narrow-screen controls and Shadow DOM portals usable', async ({
@@ -764,8 +973,7 @@ test.describe('enhanced table fullscreen', () => {
       .locator('td[data-row-index="0"][data-column-index="0"]')
       .dblclick();
     const cell = page.getByRole('dialog', {
-      name: 'Current field value',
-      exact: true,
+      name: /^Current field value/,
     });
     await expect(cell).toBeVisible();
     const cellCloseButtons = cell.getByRole('button', {
@@ -1252,7 +1460,7 @@ test.describe('enhanced table fullscreen', () => {
     });
   }
 
-  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane @smoke', async ({
+  test('keeps later columns reachable when a wide frozen header outgrows a narrow pane', async ({
     page,
   }, testInfo) => {
     await openFixture(page, testInfo, {

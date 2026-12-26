@@ -117,3 +117,56 @@ export function writeWorkspaceCollapsedGroupIds(
     isWorkspaceCollapsedSectionId(workspaceId, id),
   );
 }
+
+/**
+ * Working folds start collapsed by default (the whole purpose of the feature
+ * is to keep autonomously running sessions out of the way), so storage records
+ * the set of scope ids the user explicitly expanded.
+ */
+export const EXPANDED_WORKING_SECTIONS_STORAGE_KEY =
+  'qwen.web-shell.sidebar.expanded-working-sections';
+
+export function readExpandedWorkingSectionIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(
+      EXPANDED_WORKING_SECTIONS_STORAGE_KEY,
+    );
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(
+      parsed.filter(
+        (item): item is string =>
+          typeof item === 'string' && item.trim().length > 0,
+      ),
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function writeExpandedWorkingSectionIds(ids: ReadonlySet<string>): void {
+  try {
+    window.localStorage.setItem(
+      EXPANDED_WORKING_SECTIONS_STORAGE_KEY,
+      JSON.stringify(Array.from(ids).sort()),
+    );
+  } catch {
+    // localStorage can be unavailable in private or embedded contexts.
+  }
+}
+
+export function readWorkingSectionExpanded(scopeId: string): boolean {
+  return readExpandedWorkingSectionIds().has(scopeId);
+}
+
+export function writeWorkingSectionExpanded(
+  scopeId: string,
+  expanded: boolean,
+): void {
+  const stored = readExpandedWorkingSectionIds();
+  if (expanded) stored.add(scopeId);
+  else stored.delete(scopeId);
+  writeExpandedWorkingSectionIds(stored);
+}

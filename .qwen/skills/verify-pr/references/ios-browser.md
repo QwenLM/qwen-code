@@ -39,9 +39,9 @@ _Not covered_ and set the verdict to `inconclusive`, never `merge-ready`.
 - **Non-loopback container bind requires a disposable bearer token.** Inside
   the container, `qwen serve` must bind `--hostname 0.0.0.0 --port <port>`
   to accept forwarded traffic from Docker. `runQwenServe` enforces a bearer
-  token on every non-loopback bind (`packages/cli/src/serve/run-qwen-serve.ts`).
+  token on every non-loopback bind (`packages/serve/src/run-qwen-serve.ts`).
   A non-loopback bind installs no Host allowlist (`buildPrimaryHostGate` in
-  `packages/cli/src/serve/auth.ts` passes every Host header through, so the
+  `packages/serve/src/auth.ts` passes every Host header through, so the
   bearer token is the sole gate and the forwarded `127.0.0.1:<port>` Host
   reaches the app). Pass a disposable `QWEN_SERVER_TOKEN` (or `--token`) and
   `--no-open`:
@@ -86,7 +86,7 @@ npm run test:e2e --workspace=packages/web-shell -- --project=mobile-webkit
 If `QWEN_VERIFY_WEBKIT` is unset in the CI `verify` container on a PR
 touching `packages/web-shell/`, the lane's best-effort WebKit install failed
 — do not install WebKit inside the CI lane container yourself, and put
-WebKit under _Not covered_. (Diffs touching only `packages/cli/src/serve/`
+WebKit under _Not covered_. (Diffs touching only `packages/serve/src/`
 are intentionally outside the `packages/web-shell/` WebKit path gate.)
 
 In a **local** Docker container (`SKILL.md` starts the container with
@@ -191,7 +191,7 @@ xcrun simctl delete "$UDID" || true
   registration unless `import.meta.env.PROD` is true. `vite dev` does not
   register the Service Worker; serve the built `packages/web-shell/dist`
   through `qwen serve` (which locates `index.html` + `assets/` via
-  `packages/cli/src/serve/web-shell-resolver.ts`).
+  `packages/serve/src/web-shell-resolver.ts`).
 - **Verify the software keyboard actually opens.** Simulator's "Connect
   Hardware Keyboard" setting suppresses the on-screen keyboard. Before
   claiming virtual keyboard overlay, `visualViewport` shrink, or `< 16px`
@@ -223,12 +223,15 @@ Match probes to the areas the PR actually modifies:
   `packages/web-shell/client/styles/globals.css` (the unlayered
   `@supports (-webkit-touch-callout: none)` +
   `@media (hover: none) and (pointer: coarse)` block applying
-  `font-size: 16px` under `[data-web-shell-root]` /
-  `[data-web-shell-portal-root]`, since dialogs can portal outside the app
-  root and embedded shells do not load `standalone.css`) and
-  `ChatEditor.module.css` (`.mobileTextarea`) enforce `16px` on editable
-  controls to prevent iOS Safari page zoom. Verify
-  `window.visualViewport.scale` remains `1` after tapping inputs.
+  `font-size: max(16px, var(--web-shell-text-base, 14px))` under
+  `[data-web-shell-root]` / `[data-web-shell-portal-root]`, since dialogs can
+  portal outside the app root and embedded shells do not load
+  `standalone.css`) and `ChatEditor.module.css` (`.mobileTextarea`,
+  `.mobileExpandedTextarea`) keep editable controls at `>= 16px` to prevent
+  iOS Safari page zoom. The floor is scale-aware: it stays `16px` at the
+  standard Web Shell font scale and grows with the larger presets instead of
+  capping them back to `16px`. Verify `window.visualViewport.scale` remains
+  `1` after tapping inputs, at the standard scale and at a larger one.
 - **Safe areas & `100dvh`**: check notched / Dynamic Island devices
   (`env(safe-area-inset-top/bottom/left/right)` with `viewport-fit=cover`)
   in both portrait and landscape, and verify `100dvh` layouts while

@@ -72,17 +72,29 @@ function renderBadge(
   autofixCtx?: AutofixPrContextValue,
   sessionId?: string,
   language: Language = 'en',
+  watchIconOnly?: boolean,
 ): HTMLElement {
   const { container, root } = mountRoot();
+  const iconOnlyProp = watchIconOnly === undefined ? {} : { watchIconOnly };
   act(() => {
     root.render(
       <I18nProvider language={language}>
         {autofixCtx ? (
           <AutofixPrContext.Provider value={autofixCtx}>
-            <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
+            <SessionPrBadge
+              prs={prs}
+              compact={compact}
+              {...iconOnlyProp}
+              sessionId={sessionId}
+            />
           </AutofixPrContext.Provider>
         ) : (
-          <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
+          <SessionPrBadge
+            prs={prs}
+            compact={compact}
+            {...iconOnlyProp}
+            sessionId={sessionId}
+          />
         )}
       </I18nProvider>,
     );
@@ -218,6 +230,32 @@ describe('SessionPrBadge', () => {
     );
   });
 
+  it('opts into icon-only watch text only when asked', () => {
+    const ctx = makeAutofixCtx([makeWatch()]);
+    const { container: defaultCompact, root: defaultRoot } = mountRoot();
+    act(() => {
+      defaultRoot.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <SessionPrBadge prs={[pr(9500)]} compact />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      defaultCompact.querySelector('a')?.className.split(/\s+/),
+    ).not.toContain(badgeStyles.sessionPrBadgeWatchIconOnly);
+    expect(
+      defaultCompact.querySelector('[data-autofix-pr-badge-state="watching"]')
+        ?.textContent,
+    ).toBe('Watch');
+
+    const iconOnly = renderBadge([pr(9500)], true, ctx, undefined, 'en', true);
+    expect(iconOnly.querySelector('a')?.className.split(/\s+/)).toContain(
+      badgeStyles.sessionPrBadgeWatchIconOnly,
+    );
+  });
+
   it('keeps the state icon and link on a compact merged-PR badge', () => {
     const anchor = renderBadge([pr(9517, 'merged')], true).querySelector('a');
     expect(anchor?.className).toContain(badgeStyles.sessionPrBadgeCompact);
@@ -304,7 +342,7 @@ describe('SessionPrBadge', () => {
       makeAutofixCtx([pending]),
       errCtx,
     ];
-    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+    for (const lang of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar', 'ja'] as const) {
       for (const compact of [false, true]) {
         for (const ctx of contexts) {
           const dom = renderBadge([pr(9500)], compact, ctx, undefined, lang);
@@ -1058,9 +1096,15 @@ describe('SessionPrBadge', () => {
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      unresolvedReviewThreadAuthorsCount: 0,
+      unresolvedReviewThreadAuthors: [],
       approvedByCount: 0,
       approvedBy: [],
+      changesRequestedByCount: 0,
+      changesRequestedBy: [],
       hasNewComment: false,
+      verificationMatchesHead: false,
+      hasFailingVerification: false,
       hasRemoteUpdate: false,
       commentsStale: false,
     };

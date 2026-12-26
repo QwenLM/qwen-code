@@ -50,8 +50,7 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
                 || !broker.getWorkspaceMounts().isEmpty() || StringUtils.isNotBlank(broker.getWorkspaceCreationRoot())
                 || broker.isLocalDirectoryImportEnabled() || broker.isTrustedLocalRebootRecovery()
                 || broker.isVerifiedWorkspaceRecoveryEnabled() || broker.isOperatorRecoveryEnabled()
-                || broker.isChildWorkspacesEnabled() || broker.isChildSnapshotsEnabled()
-                || broker.isSessionWorktreesEnabled())) {
+                || broker.isChildWorkspacesEnabled() || broker.isChildSnapshotsEnabled())) {
             throw new IllegalStateException("SSH-only Runtime requires Session isolation and no Local Workspace features");
         }
         if (settings.getManagedExtensions().isEnabled()) {

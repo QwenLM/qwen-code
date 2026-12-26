@@ -24,6 +24,12 @@ import { ResourceRegistry } from '../resources/resource-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MCPServerStatus, updateMCPServerStatus } from './mcp-client.js';
+import {
+  addMCPStatusChangeListener,
+  removeMCPServerStatus,
+  removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
+} from './mcp-status.js';
 import { WorkspaceMcpBudget } from './mcp-workspace-budget.js';
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import {
@@ -183,7 +189,13 @@ const acquire = (
   cfg: MCPServerConfig,
   sessionId: string,
   r: Registries = mkSessionRegistries(),
-) => pool.acquire(name, cfg, sessionId, r.tools, r.prompts, r.resources);
+) =>
+  pool
+    .acquire(name, cfg, sessionId, r.tools, r.prompts, r.resources)
+    .then((conn) => {
+      conn.project();
+      return conn;
+    });
 
 /**
  * mockMcpSuccess, a pool, and session 's1' acquiring `node` as `name`.
@@ -279,6 +291,33 @@ describe('McpTransportPool', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('declares MCP Events on a shared connection only while they are active', async () => {
+    mockMcpSuccess();
+    const cfg = new MCPServerConfig('node');
+    const active = {
+      ...cliConfig,
+      mcpEvents: true,
+      getExperimentalZedIntegration: () => true,
+    } as unknown as Config;
+    const on = await acquire(
+      new McpTransportPool(active, mkPoolOptions()),
+      'srv',
+      cfg,
+      's1',
+      mkSessionRegistries(),
+    );
+    const off = await acquire(
+      mkPool(),
+      'srv',
+      cfg,
+      's2',
+      mkSessionRegistries(),
+    );
+
+    expect(on.client.getEvents()?.connectionId).toBeDefined();
+    expect(off.client.getEvents()).toBeUndefined();
   });
 
   it('repairs only the calling App session pooled fingerprint without replay', async () => {
@@ -510,16 +549,16 @@ describe('McpTransportPool', () => {
       const { pool, cfg, conn } = await acquireOne();
       const entry = entryOf(pool, cfg);
 
-      // Detached-session guard: no subscriber is attached under this id.
-      expect(() => entry.updateSessionConfig('never-attached', cfg)).toThrow(
-        /detached session/,
-      );
+      // A released lease is no longer a way to change the session.
+      const gone = await acquire(pool, 'srv', cfg, 's2');
+      gone.release();
+      expect(() => gone.updateConfig(cfg)).toThrow(/released MCP connection/);
 
       // Terminated-entry guard: a silent transport drop flips the active
       // entry to 'failed' (W120), after which refreshes must fail closed.
       silentDrop(entry);
       expect(entry.currentState).toBe('failed');
-      expect(() => conn.updateConfig(cfg)).toThrow(/in state failed/);
+      expect(() => conn.updateConfig(cfg)).toThrow(/released MCP connection/);
     });
 
     it('refreshes unpooled metadata while keeping transport identity stable', async () => {
@@ -657,12 +696,7 @@ describe('McpTransportPool', () => {
       expect(registeredTool?.trust).toBe(true);
     });
 
-    it('cancels in-flight unpooled acquire when releaseSession races the connect/discover window (W77)', async () => {
-      // Hold the unpooled connect() inside the runWithTimeout window so
-      // releaseSession fires before the entry turns active. Without the W77
-      // fix the early sessionToEntries index is empty, releaseSession is a
-      // no-op, and the post-await flow registers tools/prompts into a
-      // session that has already been closed.
+    it('ends an unpooled acquire whose session is released while it connects', async () => {
       const connectGate = deferred();
       const mocked = mockMcpSuccess();
       mocked.connect.mockImplementation(() => connectGate.promise);
@@ -670,33 +704,21 @@ describe('McpTransportPool', () => {
       const r = mkSessionRegistries();
       const cfg = new MCPServerConfig('node');
       const acquirePromise = acquire(pool, 'srv', cfg, 's1', r);
-
-      // Yield so `createUnpooledConnection` enters the await on connect.
       await Promise.resolve();
       await Promise.resolve();
 
-      // Race: tear down the session while connect is still pending.
-      // Pre-fix this returned silently (sessionToEntries empty). Post-fix
-      // the early `indexAttach` lets releaseSession find the entry and fire
-      // forceShutdown('manual'), which flips state to 'closed' synchronously.
       pool.releaseSession('s1');
-
-      // Now let the connect resolve so the post-await flow runs.
+      await expect(acquirePromise).rejects.toThrow(/was cancelled/);
+      // The connect finishing later changes nothing.
       connectGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
 
-      await expect(acquirePromise).rejects.toThrow(
-        /draining or unpooled.*was cancelled/,
-      );
-
-      // Entry is gone from both the forward and reverse indices.
       expect(pool.getSnapshot().total).toBe(0);
       expect(pool.getSnapshot().byName['srv']).toBeUndefined();
-      // The legacy unpooled discover() registers tools into the session
-      // registry inside the await window, before cancellation is detectable,
-      // so the W77 fix rolls them back via `view.teardown()` →
-      // `removeMcpToolsByServer`; otherwise they would remain in the closed
-      // session's registry.
-      expect(r.spies.removeMcpToolsByServer).toHaveBeenCalledWith('srv');
+      // Acquiring registers nothing, so there is nothing to take back.
+      for (const spy of Object.values(r.spies)) {
+        expect(spy).not.toHaveBeenCalled();
+      }
     });
   });
 
@@ -733,37 +755,20 @@ describe('McpTransportPool', () => {
       expect(entryOf(pool, cfg)).not.toBe(entry);
     });
 
-    it('catches silent transport drop during drain window (W131)', async () => {
-      // Pre-W131 the W120 gate only fired on state 'active'. During the 30s
-      // drain window (refs=0, state 'draining') a silent drop did NOT flip
-      // state to 'failed'; a new acquire in that window hit the fast-path,
-      // attach() accepted 'draining' (flipping to 'active') and replayed the
-      // stale snapshot: the same zombie attach, shifted into drain. Post-W131
-      // the gate covers 'active' || 'draining' and cancels the drain timer
-      // in the same step.
-      const { pool, cfg } = await acquireOne({ pool: { drainDelayMs: 1_000 } });
-      // Detach: refs=0 → state='draining', drain timer running.
+    it('reconnects after an SDK transport drop during the drain window', async () => {
+      const { pool, cfg, conn, mocked } = await acquireOne({
+        pool: { drainDelayMs: 1_000 },
+      });
       pool.releaseSession('s1');
 
       const entry = entryOf(pool, cfg);
-      // Re-acquire briefly just to get a PooledConnection handle for the
-      // event subscription, then immediately release (back to 'draining').
-      const failed = captureFailed(await acquire(pool, 'srv', cfg, 's-listen'));
-      pool.releaseSession('s-listen');
-      silentDrop(entry);
-
-      expect(failed.event).toBeDefined();
-      // W131 invariant: 'draining' → 'failed' (not left in 'draining' or
-      // transitioned to 'closed').
+      sdkOnError(mocked, new Error('EPIPE: connection lost'));
       expect(entry.currentState).toBe('failed');
 
-      // The listener also cancels the drain timer: advancing past the drain
-      // window must leave the entry 'failed', not moved to 'closed' by a
-      // stale forceShutdown('drain_timer'), which would silently happen if
-      // `cancelDrainTimer()` in the wasDraining branch regressed, since
-      // `forceShutdown` no-ops idempotently on `state === 'failed'`.
-      await vi.advanceTimersByTimeAsync(1_500);
-      expect(entry.currentState).toBe('failed');
+      const next = await acquire(pool, 'srv', cfg, 's2');
+      expect(next.entryIndex).not.toBe(conn.entryIndex);
+      expect(next.client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      expect(mocked.connect).toHaveBeenCalledTimes(2);
     });
 
     it('W125 else-if path: stale terminal entry evicted with budget released (R22 W125-followup A)', async () => {
@@ -842,51 +847,102 @@ describe('McpTransportPool', () => {
       );
     });
 
-    it("re-indexes after attach so concurrent releaseSession during await doesn't leak the ref (W111)", async () => {
-      // Pre-W111: releaseSession during the in-flight `await` on the POOLED
-      // path called `sessionToEntries.delete(sid)`. The state went to
-      // 'draining' (not terminal) so the `isTerminated()` guard didn't
-      // fire, attach succeeded and added the ref, BUT
-      // `sessionToEntries[sid]` stayed empty, so later releaseSession calls
-      // returned early and the ref leaked for the entry's lifetime.
-      // Post-fix: re-index AFTER attach succeeds, so a SECOND
-      // releaseSession(sid) finds the id again and drains the entry.
+    it('ends a pooled acquire whose session is released while it connects, and the spawn with it', async () => {
       const connectGate = deferred();
       const mocked = mockMcpSuccess({ toolNames: ['t1'] });
       mocked.connect.mockImplementationOnce(() => connectGate.promise);
 
-      const pool = mkPool({ drainDelayMs: 100 });
+      const budget = enforceBudget(1);
+      const pool = mkPool({ drainDelayMs: 100, budget });
       const cfg = new MCPServerConfig('node');
-      const acquirePromise = acquire(pool, 'srv', cfg, 's1');
-      // Yield so s1 enters await inFlight (after the W90 early index).
+      const r = mkSessionRegistries();
+      const acquirePromise = acquire(pool, 'srv', cfg, 's1', r);
       await Promise.resolve();
-      // Release during the await window. Pre-W111 this wiped
-      // sessionToEntries['s1'] (pooled + non-terminal: drain timer, not
-      // forceShutdown); the attach below then re-activated the entry and
-      // added the ref WITHOUT restoring the reverse-index entry.
       pool.releaseSession('s1');
-      connectGate.resolve();
-      await acquirePromise;
+      await expect(acquirePromise).rejects.toThrow(/was cancelled/);
 
-      // Sanity: after release-race-then-attach the entry is active with
-      // refs=1 (we re-attached).
-      expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
-
-      // THE critical assertion: a SECOND releaseSession('s1') must drop the
-      // ref (pre-W111 a no-op with an empty reverse index).
-      pool.releaseSession('s1');
-      expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(0);
-      // Drain timer fires within the 100ms grace; entry tears down.
-      await vi.advanceTimersByTimeAsync(150);
+      // Nobody waits for the spawn any more: it is given up at once, with
+      // its budget slot, and its late connect leaves nothing behind.
       expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+      expect(budget.getReservedSlots()).toEqual([]);
+      connectGate.resolve();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(pool.getSnapshot().total).toBe(0);
+      expect(mocked.close).toHaveBeenCalled();
+      for (const spy of Object.values(r.spies)) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+
+      // The id is not dead: the same session can acquire again.
+      const again = await acquire(pool, 'srv', cfg, 's1', r);
+      expect(again.toolsSnapshot).toHaveLength(1);
+      expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
+    });
+
+    it.each([0, 1])(
+      'keeps a published entry accounted for with %i remaining leases',
+      async (leases) => {
+        mockMcpSuccess();
+        const budget = enforceBudget(1);
+        const pool = mkPool({ drainDelayMs: 100, budget });
+        const cfg = new MCPServerConfig('node');
+        let second: Promise<PooledConnection> | undefined;
+        const onPublished = (name: string) => {
+          if (name !== 'srv' || !pool.getSnapshot().byName['srv']) return;
+          removeMCPStatusChangeListener(onPublished);
+          queueMicrotask(() => {
+            if (leases) second = acquire(pool, 'srv', cfg, 's2');
+            pool.releaseSession('s1');
+          });
+        };
+        addMCPStatusChangeListener(onPublished);
+        try {
+          await expect(acquire(pool, 'srv', cfg, 's1')).rejects.toThrow(
+            /was cancelled/,
+          );
+          const conn = await second;
+          expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(
+            leases,
+          );
+          expect(budget.getReservedSlots()).toEqual(['srv']);
+
+          await vi.advanceTimersByTimeAsync(100);
+          expect(pool.getSnapshot().total).toBe(leases);
+          if (conn) {
+            expect(budget.getReservedSlots()).toEqual(['srv']);
+            conn.release();
+            await vi.advanceTimersByTimeAsync(100);
+          }
+          expect(pool.getSnapshot().total).toBe(0);
+          expect(budget.getReservedSlots()).toEqual([]);
+        } finally {
+          removeMCPStatusChangeListener(onPublished);
+          await pool.drainAll();
+        }
+      },
+    );
+
+    it('keeps a spawn that another session still waits for', async () => {
+      const connectGate = deferred();
+      const mocked = mockMcpSuccess({ toolNames: ['t1'] });
+      mocked.connect.mockImplementationOnce(() => connectGate.promise);
+      const pool = mkPool();
+      const cfg = new MCPServerConfig('node');
+      const first = acquire(pool, 'srv', cfg, 's1');
+      const second = acquire(pool, 'srv', cfg, 's2');
+      await Promise.resolve();
+      pool.releaseSession('s1');
+      await expect(first).rejects.toThrow(/was cancelled/);
+      connectGate.resolve();
+      await second;
+      expect(mocked.connect).toHaveBeenCalledTimes(1);
+      expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(1);
     });
 
     it('rolls back early reverse-index insertion when spawnInFlight rejects', async () => {
-      // Pre-W90 the in-flight branch indexed sessionToEntries only AFTER
-      // attach succeeded. Post-fix it indexes BEFORE the await so a
-      // concurrent releaseSession during the spawn window can find the
-      // eventual entry; the failure path must indexDetach in the catch so a
-      // stale id doesn't outlive a rejected spawn.
+      // A wait that joined a spawn is tracked for its session before the
+      // await, so a concurrent releaseSession during the spawn window can
+      // end it; a rejected spawn must leave no trace of the session.
       const mocked = mockMcpSuccess();
       mocked.connect.mockRejectedValueOnce(new Error('boom-connect'));
       const pool = mkPool();
@@ -910,6 +966,29 @@ describe('McpTransportPool', () => {
       mocked.connect.mockResolvedValueOnce(undefined);
       const c = await acquire(pool, 'srv', cfg, 's3');
       expect(c).toBeDefined();
+    });
+
+    it('redacts expanded secrets from pool spawn failure debug logs', async () => {
+      const secret = 'pool-spawn-failure-secret';
+      const stub = createDebugLogger('test') as unknown as { error: Mock };
+      stub.error.mockClear();
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const mocked = mockMcpSuccess();
+        mocked.connect.mockRejectedValueOnce(
+          new Error(`boom argv=--key=${secret}`),
+        );
+        const pool = mkPool();
+        const cfg = new MCPServerConfig('node');
+        await expect(acquire(pool, 'srv', cfg, 's1')).rejects.toThrow(/boom/);
+        const logs = stub.error.mock.calls
+          .map((args) => args.map(String).join(' '))
+          .join('\n');
+        expect(logs).not.toContain(secret);
+        expect(logs).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
     });
 
     // F2 (#4175 follow-up — W133-a / W134 PR B): self-heal observability.
@@ -960,6 +1039,21 @@ describe('McpTransportPool', () => {
       expect(failed.event?.lastError).toBe(
         'transport disconnected (silent transport drop)',
       );
+    });
+
+    it('redacts expanded secrets from the silent-drop failed event lastError', async () => {
+      const secret = 'pool-failed-event-secret';
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const { mocked, conn } = await acquireOne();
+        const failed = captureFailed(conn);
+        sdkOnError(mocked, new Error(`EPIPE argv=--key=${secret}`));
+        expect(failed.event).toBeDefined();
+        expect(failed.event?.lastError).not.toContain(secret);
+        expect(failed.event?.lastError).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
     });
 
     const OBSERVABILITY = 'silent-drop sweep observability';
@@ -1092,6 +1186,35 @@ describe('McpTransportPool', () => {
       expect(results[0].entryIndex).toBe(0);
     });
 
+    it('redacts expanded secrets from restart failure logs and results', async () => {
+      const secret = 'pool-restart-failure-secret';
+      const stub = createDebugLogger('test') as unknown as { error: Mock };
+      stub.error.mockClear();
+      setMCPServerExpandedSecrets('srv', [secret]);
+      try {
+        const { mocked, pool, conn } = await acquireOne();
+        const failed = captureFailed(conn);
+        mocked.connect.mockRejectedValueOnce(
+          new Error(`restart argv=--key=${secret}`),
+        );
+        const results = await pool.restartByName('srv');
+        expect(results).toHaveLength(1);
+        expect(results[0].restarted).toBe(false);
+        expect(results[0].reason).not.toContain(secret);
+        expect(results[0].reason).toContain('[redacted]');
+        expect(failed.event).toBeDefined();
+        expect(failed.event?.lastError).not.toContain(secret);
+        expect(failed.event?.lastError).toContain('[redacted]');
+        const logs = stub.error.mock.calls
+          .map((args) => args.map(String).join(' '))
+          .join('\n');
+        expect(logs).not.toContain(secret);
+        expect(logs).toContain('[redacted]');
+      } finally {
+        removeMCPServerStatus('srv');
+      }
+    });
+
     it('re-arms drain timer when restarting an idle entry (W85/W106)', async () => {
       // Pre-W85/W106: doRestart cancels both drainTimer and maxIdleTimer at
       // the top and never re-armed them on success. Restarting
@@ -1196,6 +1319,99 @@ describe('McpTransportPool', () => {
       expect(snap.subprocessCount).toBe(1);
       expect(snap.total).toBe(1);
     });
+
+    it('aggregates transport across live entries independently of insertion order', () => {
+      const pool = mkPool();
+      const entries = entriesOf(pool) as unknown as Map<string, PoolEntry>;
+      const fakeEntry = (
+        entryIndex: number,
+        transportKind: McpTransportKind,
+        status: MCPServerStatus,
+      ) =>
+        ({
+          serverName: 'srv',
+          entryIndex,
+          transportKind,
+          bundledGeneratedUi: false,
+          refs: new Set<string>(),
+          getLocalStatus: () => status,
+        }) as unknown as PoolEntry;
+
+      entries.set(
+        'srv::stdio',
+        fakeEntry(0, 'stdio', MCPServerStatus.DISCONNECTED),
+      );
+      entries.set('srv::http', fakeEntry(1, 'http', MCPServerStatus.CONNECTED));
+      expect(pool.getSnapshot().byName['srv']?.transport).toBe('http');
+
+      entries.clear();
+      entries.set('srv::http', fakeEntry(1, 'http', MCPServerStatus.CONNECTED));
+      entries.set(
+        'srv::stdio',
+        fakeEntry(0, 'stdio', MCPServerStatus.DISCONNECTED),
+      );
+      expect(pool.getSnapshot().byName['srv']?.transport).toBe('http');
+
+      entries.clear();
+      entries.set(
+        'srv::stdio',
+        fakeEntry(0, 'stdio', MCPServerStatus.CONNECTED),
+      );
+      entries.set('srv::http', fakeEntry(1, 'http', MCPServerStatus.CONNECTED));
+      expect(pool.getSnapshot().byName['srv']?.transport).toBe('unknown');
+    });
+
+    it('counts a shared entry once across sessions and reports zero after drain', async () => {
+      const { pool, cfg, conn } = await acquireOne({
+        pool: { drainDelayMs: 25 },
+      });
+      const second = await acquire(pool, 'srv', cfg, 's2');
+      expect(second.id).toBe(conn.id);
+      expect(pool.getSnapshot().total).toBe(1);
+
+      conn.release();
+      second.release();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(pool.getSnapshot().total).toBe(0);
+    });
+
+    it('records bundledGeneratedUi provenance only when confirmed bundled', async () => {
+      mockMcpSuccess();
+      const pool = mkPool();
+      const r1 = mkSessionRegistries();
+      const r2 = mkSessionRegistries();
+      try {
+        await pool.acquire(
+          'generated-ui',
+          new MCPServerConfig('node'),
+          's1',
+          r1.tools,
+          r1.prompts,
+          r1.resources,
+          { bundledGeneratedUi: true },
+        );
+        expect(pool.getSnapshot().byName['generated-ui']).toMatchObject({
+          bundledGeneratedUi: true,
+          transport: 'stdio',
+        });
+
+        // Same-name ordinary stdio server injected by a session must
+        // invalidate the bundled classification for the shared row.
+        await pool.acquire(
+          'generated-ui',
+          argCfg('-injected'),
+          's2',
+          r2.tools,
+          r2.prompts,
+          r2.resources,
+        );
+        expect(
+          pool.getSnapshot().byName['generated-ui']?.bundledGeneratedUi,
+        ).toBeUndefined();
+      } finally {
+        await pool.drainAll({ force: true });
+      }
+    });
   });
 
   describe('drainAll (§17 shutdown)', () => {
@@ -1276,8 +1492,8 @@ describe('McpTransportPool', () => {
       // Entry A spawns and is in `entries`.
       const connA = await acquire(pool, 'srvA', argCfg('-a'), 's1', r);
       // Entry B for same name (different fingerprint): kick off the spawn
-      // but DON'T await. Called synchronously, its tryReserve resolves to
-      // 'already_held' because A's reservation took the slot.
+      // but DON'T await. Called synchronously, it becomes a second holder
+      // of the slot A already holds.
       const acquireB = acquire(pool, 'srvA', argCfg('-b'), 's1', r);
       // Force-close A while B is still in flight.
       connA.release();
@@ -1293,15 +1509,9 @@ describe('McpTransportPool', () => {
     });
 
     it("does NOT phantom-release when 'already_held' spawn fails (R24 T17)", async () => {
-      // R24 T17: pre-fix the spawn-failure catch called
-      // `budget.release(serverName)` whenever `!hasNameSibling(serverName)`,
-      // whether or not THIS acquire reserved a new slot. When `tryReserve`
-      // returned 'already_held' (sibling A held the slot) and the sibling was
-      // evicted between this acquire's `tryReserve` and its catch, the catch
-      // released a slot this acquire never reserved. Set.delete idempotency
-      // masked the drift, but the contract was wrong: the catch must roll
-      // back THIS acquire's reservation only. Post-fix it checks
-      // `reservationResult === 'reserved'` before releasing.
+      // R24 T17: a failed spawn gives back only its own hold on the slot.
+      // The sibling entry of the same name is another holder, so the slot
+      // stays reserved until that entry closes too.
       const budget = enforceBudget(2);
       // Connect: first call (A's spawn) resolves; second call (B's
       // spawn) throws so B hits the catch path.
@@ -1314,22 +1524,16 @@ describe('McpTransportPool', () => {
       });
 
       const pool = mkPool({ budget });
-      // A: tryReserve → 'reserved', spawn succeeds.
+      // A: reserves the slot, spawn succeeds.
       await acquire(pool, 'srvA', argCfg('-a'), 's1');
       expect(budget.getReservedSlots()).toEqual(['srvA']);
 
-      // B: same name, different fingerprint → tryReserve →
-      // 'already_held'. Spawn throws.
-      const releaseSpy = vi.spyOn(budget, 'release');
+      // B: same name, different fingerprint → second holder of the same
+      // slot. Spawn throws.
       await expect(acquire(pool, 'srvA', argCfg('-b'), 's2')).rejects.toThrow(
         /B spawn boom/,
       );
 
-      // Post-R24: B's catch must NOT call release because
-      // `reservationResult === 'already_held'`. Pre-R24 release was
-      // called (no-op via Set.delete idempotency, but the call
-      // happened, indicating the wrong contract).
-      expect(releaseSpy).not.toHaveBeenCalled();
       // A still holds the slot.
       expect(budget.getReservedSlots()).toEqual(['srvA']);
     });

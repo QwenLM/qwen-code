@@ -20,8 +20,10 @@ Eligible VSCode universal/prepare/publish, Desktop publish, Chrome extension, fi
 
 A workflow-pinned preflight clears the contained workspace before checkout, checks Node 22 and disk space, and isolates Git/npm/Docker/gh state and npm's installation prefix. Labels reserve scheduling capacity; they do not isolate sibling processes on the shared host. This deployment accepts that existing shared-host trust boundary and preserves environment protections.
 
+Desktop and Managed Runtime metadata jobs also use this preflight before checkout on the existing shared `ecs-qwen` route. Managed Runtime runs it only after the release passes its existing eligibility gate. This does not change their runner selection or grant them publish credentials. The Live Host prepare job and DSW release gate do not check out a workspace or install dependencies.
+
 ## Activation and verification
 
-Keep `ECS_RELEASE_HOST_RUNNER_ENABLED` unset until this build/publish split reaches main. Enabling the old whole-publisher route would also move npm publication to ECS. Once merged, enable the variable; unsetting it restores hosted routes.
+Keep `ECS_RELEASE_HOST_RUNNER_ENABLED` disabled until the build/publish split is on main and the release pool is ready. The variable was turned off after Docker Hub egress failures (#16162). Before re-enabling it, verify eligible release runners, including Linux x64 capacity for the OSS jobs added by #20375, their trust boundary, and egress for release dependencies. Disabling the variable restores hosted routes.
 
 Verify on/off routing, both Linux audio architectures and native addon loading, same-run Git/artifact handoffs, SDK package identity, failure propagation and workflow syntax. Then run non-publishing Actions acceptance on the reserved runners and retain runner names and queue/start times. Main release dry-run does not emit a release event; downstream routes need separate acceptance. Observe the first real release before calling activation complete. No UI or tmux evidence applies to these workflow changes.

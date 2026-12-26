@@ -22,6 +22,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createVitest, parseCLI } from 'vitest/node';
 import { parse, stringify } from 'yaml';
 
 import { hooks as pnpmHooks, workspacePackageNames } from '../../.pnpmfile.mjs';
@@ -1047,11 +1048,11 @@ describe('package scripts', () => {
     );
     const job = workflow.jobs.install;
 
-    expect(job.strategy.matrix.os).toEqual([
-      'ubuntu-latest',
-      'macos-latest',
-      'windows-latest',
-    ]);
+    expect(job.strategy.matrix.os).toBe(
+      '${{ fromJSON((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && \'["ubuntu-latest","macos-latest","windows-latest"]\' || \'["ubuntu-latest"]\') }}',
+    );
+    expect(workflow.on.schedule).toEqual([{ cron: '29 16 * * *' }]);
+    expect(workflow.on).toHaveProperty('workflow_dispatch');
     expect(job.strategy['fail-fast']).toBe(false);
     expect(
       job.steps.find(
@@ -1093,7 +1094,7 @@ describe('package scripts', () => {
     // while queued (GitHub keeps only one pending run per concurrency group
     // regardless of cancel-in-progress).
     expect(workflow.concurrency.group).toBe(
-      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
     );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
@@ -1662,12 +1663,11 @@ describe('package scripts', () => {
               : [],
           };
         };
-        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} workers=4/6`;
-        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
-        const standalone =
-          'npm run test:standalone:runtimes:ci heap= workers=4/6';
-        const scriptsUnit =
-          'npm run test:scripts:unit -- --retry=2 heap= workers=2/3';
+        const ehpaDisable = '--disable-warning=UNDICI-EHPA';
+        const mainSuites = `npm run test:ci --workspace=@qwen-code/qwen-code --workspace=@qwen-code/serve --workspace=@qwen-code/qwen-code-core -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=4/6`;
+        const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} ${ehpaDisable} workers=2/3`;
+        const standalone = `npm run test:standalone:runtimes:ci heap=${ehpaDisable} workers=4/6`;
+        const scriptsUnit = `npm run test:scripts:unit -- --retry=2 heap=${ehpaDisable} workers=2/3`;
 
         // The two lanes run at once, so only the side lane's order is fixed.
         const passing = run('passing');
@@ -1981,7 +1981,7 @@ describe('package scripts', () => {
     );
     chmodSync(path.join(bin, 'npm'), 0o755);
     const heap = heapCap(readPackageJson().scripts['test:ci:workspaces']);
-    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} workers=2/3`;
+    const sideWorkspaces = `npm run test:ci --workspace=@qwen-code/acp-bridge --workspace=@qwen-code/web-shell --workspace=@qwen-code/sdk -- --retry=2 heap=--max-old-space-size=${heap} --disable-warning=UNDICI-EHPA workers=2/3`;
     const rpcReport = (workspace, version = '0.27.2') =>
       [
         `> ${workspace}@${version} test:ci`,
@@ -2702,12 +2702,38 @@ describe('package scripts', () => {
   it('limits SDK integration tests through the forks pool', () => {
     const packageJson = readPackageJson();
 
-    expect(packageJson.scripts['test:integration:sdk:sandbox:none']).toContain(
-      '--poolOptions.forks.maxForks 2',
+    for (const script of [
+      'test:integration:sdk:sandbox:none',
+      'test:integration:sdk:sandbox:docker',
+      'test:integration:sdk:release',
+    ]) {
+      expect(packageJson.scripts[script]).toContain(
+        '--poolOptions.forks.maxForks 2',
+      );
+    }
+  });
+
+  it('selects exactly the named test file for each SDK release filter', async () => {
+    const { scripts } = readPackageJson();
+    const { filter, options } = parseCLI(
+      scripts['test:integration:sdk:release'],
     );
-    expect(
-      packageJson.scripts['test:integration:sdk:sandbox:docker'],
-    ).toContain('--poolOptions.forks.maxForks 2');
+    expect(filter.length).toBeGreaterThan(0);
+
+    const suite = await createVitest('test', { ...options, watch: false });
+    try {
+      for (const entry of filter) {
+        const files = await suite.globTestSpecifications([
+          path.posix.normalize(entry),
+        ]);
+        expect(
+          files.map(({ moduleId }) => path.normalize(moduleId)),
+          entry,
+        ).toEqual([path.resolve(root, 'integration-tests', entry)]);
+      }
+    } finally {
+      await suite.close();
+    }
   });
 
   it('cleans package build artifacts before checking the serve fast path bundle', () => {
@@ -3107,8 +3133,11 @@ describe('package scripts', () => {
     expect(workspaceTestStep).toContain(
       '.github/scripts/run-release-workspace-tests.sh',
     );
-    expect(workspaceTestScript).toContain('npm run test:release:workspaces');
-    expect(workspaceTestScript).not.toContain('npm run test:ci');
+    expect(workspaceTestScript).toContain(
+      "NODE_OPTIONS='--max-old-space-size=3072'",
+    );
+    expect(workspaceTestScript).toContain("'--coverage.enabled=false'");
+    expect(workspaceTestScript).not.toContain('npm run test:ci --workspaces');
     expect(scriptsTestStep).toContain('npm run test:scripts');
     for (const cappedStep of [workspaceTestStep, scriptsTestStep]) {
       for (const name of ['VITEST_MAX_THREADS', 'VITEST_MAX_FORKS']) {
@@ -3135,8 +3164,8 @@ describe('package scripts', () => {
       ) || [];
 
     // The validation jobs reuse the anchored install step; only the anchor
-    // definition plus prepare, build_release, and publish are textual copies.
-    expect(installSteps.length).toBe(4);
+    // definition plus prepare and publish are textual copies.
+    expect(installSteps.length).toBe(3);
     for (const installStep of installSteps.slice(0, 2)) {
       expect(installStep).toContain('npm run generate');
     }
@@ -3482,8 +3511,8 @@ describe('package scripts', () => {
         );
 
         // A historical 5-package commit (frozen to the literal 5 pre-riscv64
-        // package names without linux-riscv64) must pass with all 9 Unix
-        // executables verified.
+        // package names without linux-riscv64) must pass with all 10 Unix
+        // executables verified (darwin-x64 ships session-scan since S3).
         const fivePkgManifest = {
           ...JSON.parse(originalDistPkg),
           optionalDependencies: {
@@ -3496,7 +3525,7 @@ describe('package scripts', () => {
         };
         writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
         const fivePkgResult = checkReleaseTarballExecBits(distDir);
-        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(fivePkgResult.entries).toHaveLength(10);
         expect(
           fivePkgResult.entries.some(([name]) =>
             name.startsWith('linux-riscv64:'),
@@ -3674,7 +3703,7 @@ describe('package scripts', () => {
       ['.github/workflows/release.yml', 'publish', 'Publish npm packages'],
       [
         '.github/workflows/release-sdk.yml',
-        'release-sdk',
+        'publish',
         'Publish @qwen-code/sdk',
       ],
       [
@@ -3809,7 +3838,7 @@ describe('package scripts', () => {
         'npm run test --workspace "${p}" --if-present -- --changed origin/main --passWithNoTests',
       );
       expect(verificationBody).toContain(
-        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh"',
+        'bash "${RUNNER_TEMP}/resolve-owning-packages.sh" --tests)',
       );
       expect(verificationBody).toContain('pkg.scripts?.test');
       expect(verificationBody).toContain('!= *vitest*');

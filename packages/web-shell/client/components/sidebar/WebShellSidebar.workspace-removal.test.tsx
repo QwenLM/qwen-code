@@ -1533,10 +1533,25 @@ describe('WebShellSidebar workspace removal', () => {
           : options?.sourceType === 'default',
       ),
     ).toBe(true);
+    const closedActivityCalls = listSecondarySessions.mock.calls.filter(
+      ([options]) => options?.pageSize === 100,
+    );
+    // Legacy daemon without workspace_session_live_state retains one bounded
+    // unfiltered root for closed-Activity attention.
+    expect(closedActivityCalls).toHaveLength(1);
+    const activityButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(activityButton).not.toBeNull();
+    await act(async () => {
+      click(activityButton!);
+      await Promise.resolve();
+    });
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(activityCalls.length).toBeGreaterThan(0);
+    // This mock records each subscription without the shared store's cache.
+    expect(activityCalls).toHaveLength(closedActivityCalls.length + 1);
     for (const [options] of activityCalls) {
       expect(options).toEqual({
         pageSize: 100,
@@ -2157,7 +2172,7 @@ describe('WebShellSidebar workspace removal', () => {
       container.querySelectorAll<HTMLElement>(`.${workspaceStyles.section}`),
     ).find((section) => section.querySelector('[title="/tmp/other"]'))!;
     const newTask = workspaceSection.querySelector<HTMLButtonElement>(
-      'button[aria-label="New session"]',
+      'button[aria-label="New session: other"]',
     );
     expect(newTask).not.toBeNull();
     await act(async () => {
@@ -2240,7 +2255,7 @@ describe('WebShellSidebar workspace removal', () => {
     const rowNewTask = workspaceAction(
       '/tmp/project',
     )?.parentElement?.querySelector<HTMLButtonElement>(
-      'button[aria-label="New session"]',
+      'button[aria-label="New session: project"]',
     );
     expect(rowNewTask).toBeDefined();
     await act(async () => {
@@ -2342,7 +2357,7 @@ describe('WebShellSidebar workspace removal', () => {
       expect(trigger).toBeDefined();
       const newSession =
         trigger!.parentElement!.querySelector<HTMLButtonElement>(
-          'button[aria-label="New session"]',
+          `button[aria-label="New session: ${cwd.split('/').at(-1)}"]`,
         );
       expect(newSession).not.toBeNull();
       await act(async () => click(newSession!));
@@ -3954,8 +3969,8 @@ describe('WebShellSidebar workspace removal', () => {
     act(() => click(trigger!));
     // Positive half first: the menu really opened with the surviving actions.
     expect(menuItemLabels()).toEqual([
-      'Copy path',
       'New session',
+      'Copy path',
       'Move up',
       'Move down',
       'Reload runtime',
@@ -3986,9 +4001,9 @@ describe('WebShellSidebar workspace removal', () => {
     expect(menuItemLabels()).toEqual(['Copy path', 'Remove workspace']);
   });
 
-  it('never offers removal on the primary workspace menu', () => {
+  it('shows a disabled removal item with reason on the primary workspace menu', () => {
     // Even if a daemon reported the bound workspace as removable, the row
-    // must not offer to remove the runtime the connection lives in.
+    // must keep removal disabled and explain why.
     renderSidebar({
       workspaces: capabilities.workspaces.map((entry) =>
         entry.id === 'primary' ? { ...entry, removable: true } : entry,
@@ -4002,8 +4017,17 @@ describe('WebShellSidebar workspace removal', () => {
     expect(labels).toContain('Copy path');
     expect(labels).toContain('New session');
     expect(labels).toContain('Reload runtime');
-    expect(labels).not.toContain('Remove workspace');
     expect(labels).not.toContain('Rename…');
+    const removeItem = document.body.querySelector<HTMLElement>(
+      '[aria-label^="Remove workspace: /tmp/project"]',
+    );
+    expect(removeItem).not.toBeNull();
+    expect(removeItem?.getAttribute('aria-disabled')).toBe('true');
+    expect(removeItem?.textContent).toContain(
+      'Primary workspace cannot be removed',
+    );
+    act(() => click(removeItem!));
+    expect(workspaceActions.removeWorkspace).not.toHaveBeenCalled();
   });
 
   it('offers rename only on dynamic-registration daemons and saves through the registry', async () => {
@@ -4027,10 +4051,10 @@ describe('WebShellSidebar workspace removal', () => {
     });
     renderSidebar();
     act(() => click(workspaceAction('/tmp/other')!));
-    const rename = document.body.querySelector<HTMLElement>(
-      '[role="menuitem"][data-highlighted], [role="menuitem"]',
-    );
-    expect(rename?.textContent).toBe('Rename…');
+    const rename = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((element) => element.textContent === 'Rename…');
+    expect(rename).toBeDefined();
     act(() => click(rename!));
 
     const input = document.querySelector<HTMLInputElement>(
@@ -4782,6 +4806,23 @@ describe('WebShellSidebar workspace removal', () => {
     expect(onSelectWorkspace).toHaveBeenCalledWith(undefined);
     expect(invalidateSessionCatalog).toHaveBeenCalledWith('/tmp/danger');
     expect(workspace.refreshCapabilities).toHaveBeenCalled();
+  });
+
+  it('surfaces a stale discovery record warning after removal', async () => {
+    const onError = vi.fn();
+    workspaceActions.removeWorkspace.mockResolvedValueOnce({
+      removed: true,
+      discoveryRecordWarning: true,
+    });
+    renderSidebar({ onError });
+    openRemoval('/tmp/other');
+
+    await act(async () => click(dialogButton('Remove workspace')));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Error),
+      'The workspace was removed, but the daemon could not update its discovery record. `qwen daemon restart` may still replay it until the record is writable.',
+    );
   });
 
   it('shows activity and blocks force for the current session workspace', async () => {
@@ -7502,7 +7543,7 @@ describe('WebShellSidebar Live group', () => {
     ).find((button) => button.textContent?.includes('Live'));
     expect(liveToggle).toBeDefined();
     expect(
-      liveToggle?.parentElement?.querySelector('[aria-label="New session"]'),
+      liveToggle?.parentElement?.querySelector('[aria-label^="New session"]'),
     ).toBeNull();
 
     await expandWorkspace('Live');

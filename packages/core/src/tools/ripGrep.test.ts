@@ -196,10 +196,12 @@ describe('RipGrepTool', () => {
     };
 
     it('filters denied files before truncation and read tracking', async () => {
-      const result = await searchWith(
-        hit('fileA.txt', 1, 'hello world') + hit('fileB.js', 1, 'hello'),
-        { pattern: 'hello', limit: 1 },
-        toolWithRules(['Read(./fileA.txt)']),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        searchWith(
+          hit('fileA.txt', 1, 'hello world') + hit('fileB.js', 1, 'hello'),
+          { pattern: 'hello', limit: 1 },
+          toolWithRules(['Read(./fileA.txt)']),
+        ),
       );
 
       expectLlm(
@@ -216,6 +218,7 @@ describe('RipGrepTool', () => {
       expect(result.resultFilePaths).toEqual([
         path.join(tempRootDir, 'fileB.js'),
       ]);
+      expect(result.codeModeData).toMatchObject({ truncated: true });
       expect(
         fileReadCache.check(await fs.stat(path.join(tempRootDir, 'fileA.txt')))
           .state,
@@ -227,10 +230,12 @@ describe('RipGrepTool', () => {
     });
 
     it('reports the omission when every match is denied', async () => {
-      const result = await searchWith(
-        hit('sub/fileC.txt', 1, 'another world'),
-        { pattern: 'world' },
-        toolWithRules(['Read(./sub/**)']),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        searchWith(
+          hit('sub/fileC.txt', 1, 'another world'),
+          { pattern: 'world' },
+          toolWithRules(['Read(./sub/**)']),
+        ),
       );
 
       expectLlm(
@@ -242,6 +247,7 @@ describe('RipGrepTool', () => {
         '1 file omitted by permission rules',
       );
       expect(result.resultFilePaths ?? []).toEqual([]);
+      expect(result.codeModeData).toMatchObject({ truncated: true });
       expect(
         fileReadCache.check(
           await fs.stat(path.join(tempRootDir, 'sub/fileC.txt')),

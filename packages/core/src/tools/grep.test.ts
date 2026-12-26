@@ -1275,13 +1275,16 @@ describe('GrepTool', () => {
     it('reports only the omission when every match is denied', async () => {
       const tool = toolWithPm(denyPm(['Read(./fileA.txt)']));
 
-      const result = await run({ pattern: 'second line' }, tool);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: 'second line' }, tool),
+      );
 
       expect(result.llmContent).toContain('No permitted matches found');
       expect(result.llmContent).toContain('1 file omitted by permission rules');
       expect(result.returnDisplay).toContain(
         '1 file omitted by permission rules',
       );
+      expect(result.codeModeData).toMatchObject({ truncated: true });
     });
 
     it('filters NUL-framed git grep results from a subdirectory', async () => {
@@ -1322,11 +1325,14 @@ describe('GrepTool', () => {
     it('filters denied files before truncation and read tracking', async () => {
       const tool = toolWithPm(denyPm(['Read(./fileB.js)']));
 
-      const result = await run({ pattern: 'hello', limit: 1 }, tool);
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run({ pattern: 'hello', limit: 1 }, tool),
+      );
 
       expect(result.llmContent).toContain('File: fileA.txt');
       expect(result.llmContent).not.toContain('fileB.js');
       expect(result.llmContent).not.toContain('truncated');
+      expect(result.codeModeData).toMatchObject({ truncated: true });
       expect(
         fileReadCache.check(await fs.stat(path.join(tempRootDir, 'fileB.js')))
           .state,

@@ -235,6 +235,41 @@ independently via `server.replicas` and `harness.replicas`.
   256 MiB, so leave room for both within `harness.resources.limits.memory`. When
   every Pod is at its limit, a Turn that needs a claim fails with
   `hosted_harness_capacity_unavailable` after the 120-second claim deadline.
+- **Harness shutdown time**: `harness.drainTimeoutSeconds` (empty by default)
+  sets `QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS` on Harness Pods. A stopping Pod
+  claims no more Sessions and hands its Sessions over, then exits as soon as
+  that is done. A running Turn first finishes its current step, one model reply
+  and the tools it asked for, and goes on in another Pod. A Turn with background
+  work stays until it ends, and so does one that waits for the user unless
+  `server.actionParking` is on. The setting is the longest all this may take;
+  empty keeps the Harness default of 45 seconds. The chart sets the Pod's
+  `terminationGracePeriodSeconds` 15 seconds longer. A model reply still running
+  at the limit is cut off, and another Pod requests it again once the 60-second
+  leases lapse. The first reply of a Turn is not requested
+  again if the Session has Hooks or MCP servers. With MCP servers alone the Turn
+  ends with the partial reply and the stop reason `harness_interruption`. With
+  Hooks it stops as `recovery_blocked` and the Session takes no further messages
+  until the Turn is cancelled. Raise the setting if single steps often run longer
+  than 45 seconds. Stopping Pods then keep their memory for longer, and a node
+  drain or an autoscaler may still enforce a shorter limit of its own.
+- **Waiting Turns**: `server.actionParking` (`false` by default) lets a Turn that
+  waits for an approval or an answer leave its Harness Pod. It sets
+  `QWEN_MANAGED_AGENT_ACTION_PARKING_ENABLED` and
+  `QWEN_MANAGED_AGENT_MCP_PARKING_ENABLED`. Such a Turn leaves at once when its Pod
+  stops, and otherwise after 60 seconds; the answer starts it again in any Pod.
+  Without it, one open approval holds a stopping Pod for the whole shutdown time.
+  The measurements for turning it on by default are tracked in
+  [#20037](https://github.com/QwenLM/qwen-code/issues/20037).
+- **Turn time limits**: `server.approvalTimeoutSeconds` (1 to 86400) sets
+  `QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT`, how long an approval or a question waits
+  for the user before it expires. `server.turnDeadlineSeconds` (1 to 2147483)
+  sets `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE`, how long a Turn may take in
+  all. Both are empty by default, which keeps the server defaults of 10 minutes
+  and 30 minutes. The time a Turn waits for the user counts towards its deadline,
+  so set the deadline well above the approval timeout. A longer deadline also
+  means that a Turn whose model stream stalls can run for longer unless somebody
+  cancels it. A Session keeps the approval timeout it was created with; the
+  deadline applies to each new Turn.
 - **Internal CA rotation**: server Pods hot-reload `tls.crt`/`tls.key` in place
   via Spring Boot's SSL bundle file watcher (`reload-on-update=true`). Because
   Node.js reads `NODE_EXTRA_CA_CERTS` at process start, rotating the internal CA
@@ -407,6 +442,9 @@ eventTransport:
   sslEnabled: true
   # Optional existing Secret with access-key and secret-key (uncomment only after creating it).
   # existingSecret: rocketmq-acl
+  # Optional sharding and bounded producer retry buffer defaults:
+  wakeBootstrapShards: 16
+  producerRetryBufferCapacity: 1024
 ```
 
 Set `eventTransport.existingSecret` only after creating that Secret, omit it
@@ -419,6 +457,24 @@ starting the `server` container.
 - **Container isolation**: `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_*` environment
   variables and ACL `secretKeyRef` references are injected only into the
   `server` container — never into the `web` sidecar or `<release>-harness` Pods.
+- **Wake-bootstrap sharding and broker client expiry**: `eventTransport.wakeBootstrapShards`
+  (`1..256`, default `16`) partitions `wake.requested` notices across
+  `<wakeBootstrapLiteTopic>-0` .. `-(N-1)` (`1` uses the bare base name). Both
+  Helm rendering and server startup reject any combination whose longest derived
+  LiteTopic name exceeds RocketMQ's 64-character limit. If a server Pod crashes
+  while holding an unacknowledged wake, only its shard waits on the RocketMQ
+  broker's dead-client expiry (`channelExpiredTimeout`, 2 minutes by default;
+  shorten it on self-managed brokers if tighter single-shard redelivery is
+  needed, while SQL `WakeRecovery` continues to recover pending wakes every 2 s).
+- **Bounded producer retry buffer**: `eventTransport.producerRetryBufferCapacity`
+  (`0..65536`, default `1024`; `0` disables buffering) retains pending sends
+  (each sharded `wake.requested` occupies two entries: the Session LiteTopic and
+  its bootstrap shard) while the broker is degraded or transiently failing,
+  draining asynchronously with probe-first backoff (1 s → 15 s) on recovery.
+  Actuator's optional `eventTransport` health details expose `bufferedEnvelopes`
+  and `droppedEnvelopes` (all envelopes abandoned without delivery: overflow,
+  permanent 4xx refusals/build errors, `capacity = 0` drops, and shutdown
+  discards).
 - **Soft-degrade startup and readiness isolation**: `eventTransport` is
   intentionally excluded from `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE`
   (`readinessState,db,harnessContract`). If the RocketMQ proxy is unreachable
@@ -438,13 +494,20 @@ To verify multi-replica EventTransport behavior in a real cluster:
    Pods, and confirm server logs report clean startup with no EventTransport
    warnings (or inspect `/actuator/health` via `port-forward` if health details
    are enabled).
-2. Verify broker-outage resilience by blocking server Pod egress to the
-   RocketMQ proxy (for example with a temporary `NetworkPolicy`), running
+2. Verify broker-outage resilience and retry-buffer draining by blocking server
+   Pod egress to the RocketMQ proxy (for example with a temporary
+   `NetworkPolicy`), running
    `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`,
    confirming new server Pods become `Ready` with
    `event-transport broker unreachable` in server logs while `smoke.mjs` still
-   completes Turns, then removing the egress block and confirming server logs
-   report `event-transport connected to broker` without restarting Pods.
+   completes Turns and buffers notices (`bufferedEnvelopes > 0`), then removing
+   the egress block and confirming server logs report
+   `event-transport connected to broker` and `bufferedEnvelopes` drains to `0`
+   without restarting Pods.
+3. Verify wake-bootstrap shard isolation by killing one server Pod while
+   submitting new Sessions; confirm unrelated Sessions routed to other shards
+   continue activating promptly on surviving Pods without waiting for RocketMQ
+   dead-client expiry.
 
 ## Verify a Session
 

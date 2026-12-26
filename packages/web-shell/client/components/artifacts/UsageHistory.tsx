@@ -1,11 +1,11 @@
 import { createContext, useContext } from 'react';
-import type { DaemonSessionStatsStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
+import type { SessionUsagePanelSnapshot } from './tokenUsageTotals';
 import { UsageSection } from './UsageSection';
 
 type Status = Pick<
-  DaemonSessionStatsStatus,
+  SessionUsagePanelSnapshot,
   'sessionId' | 'workspaceCwd' | 'usageHistory'
 >;
 export type UsageNavigationResolver = ((
@@ -262,7 +262,9 @@ export function UsageHistory({ status }: { status: Status }) {
                       </td>
                       <td className="px-1 py-1">{turn.requests}</td>
                       <td className="px-1 py-1">{turn.errors}</td>
-                      <td className="px-1 py-1">{turn.tools}</td>
+                      <td className="px-1 py-1">
+                        {turn.tools === undefined ? '—' : turn.tools}
+                      </td>
                       <td className="pl-1 py-1 text-end">
                         {!turn.requests ? (
                           '—'

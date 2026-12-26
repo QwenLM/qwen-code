@@ -234,6 +234,12 @@ test('simple mobile composer grows and submits Chinese multiline input @smoke', 
   ).toHaveCount(0);
   const restingHeight = (await content.boundingBox())!.height;
   expect(restingHeight).toBeLessThanOrEqual(72);
+  await textarea.tap();
+  await expect(textarea).toBeFocused();
+  const editorBox = (await textarea.boundingBox())!;
+  const sendBox = (await send.boundingBox())!;
+  expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(sendBox.y);
+  expect(editorBox.x + editorBox.width).toBeGreaterThan(sendBox.x);
   await textarea.fill('第一行');
   await textarea.press('Enter');
   await page.keyboard.insertText('第二行');
@@ -318,7 +324,7 @@ test('simple mobile add drawer keeps advanced controls in advanced mode @smoke',
       picker.evaluate((element) => element.contains(document.activeElement)),
     )
     .toBe(true);
-  await expect(picker.locator('input[type="search"]')).not.toBeFocused();
+  await expect(picker.getByRole('searchbox')).toHaveCount(0);
   const modelLabel = picker
     .locator('[data-model-id] [class*="dropdownItemLabel"]')
     .first();
@@ -370,8 +376,6 @@ test('keeps the unavailable-model authorize action reachable inside the mobile s
   await page.locator('[data-web-shell-model-button]').tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
-  const modelSection = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  if (await modelSection.count()) await modelSection.tap();
   const disabled = sheet.locator(
     '[data-web-shell-unavailable-model][data-model-id="qwen-max"]',
   );
@@ -410,11 +414,18 @@ test('keeps the unavailable-model authorize action reachable inside the mobile s
   await expect(sheet).toBeVisible();
 });
 
-test('model sheet rows and search field stay touch-sized, including on a tablet @smoke', async ({
+test('model sheet rows and search field stay touch-sized, including on a tablet', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
   scenario.capabilities.features.push('workspace_model_reload');
+  scenario.state.models = {
+    currentModelId: scenario.currentModel,
+    availableModels: Array.from({ length: 40 }, (_, index) => ({
+      modelId: index === 35 ? scenario.currentModel : `qwen-${index}`,
+      name: `Qwen Test ${index}`,
+    })),
+  };
   scenario.state.configOptions = [
     {
       id: 'reasoning_effort',
@@ -430,30 +441,21 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     },
   ];
   const daemon = await installScenario(page, scenario, testInfo);
+  let reloads = 0;
+  await page.route('**/workspaces/*/models/reload', (route) => {
+    reloads += 1;
+    return reloads === 1
+      ? route.fulfill({ status: 500 })
+      : route.fulfill({ json: { status: 'applied' } });
+  });
   await gotoSession(page, scenario, daemon);
 
   await page.locator('[data-web-shell-model-button]').tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
 
-  const heightsOf = (locator: ReturnType<typeof page.locator>) =>
-    locator.evaluateAll((nodes) =>
-      nodes.map((node) => node.getBoundingClientRect().height),
-    );
-
-  const effortRows = sheet.locator('[data-web-shell-effort]');
-  await expect(effortRows.first()).toBeVisible();
-  const effortHeights = await heightsOf(effortRows);
-  expect(effortHeights.length).toBeGreaterThan(0);
-  for (const height of effortHeights) {
-    expect(height).toBeGreaterThanOrEqual(44);
-  }
-
-  // The Thinking row is a plain div; the switch inside it is the control, so
-  // its own hit rect has to reach 44px. Tap 11px above the track — outside the
-  // primitive's 8px pad, inside the sheet's 13px one — and require a toggle.
-  // The drawer slides up from below the fold. Coordinate-based taps must wait
-  // for it to arrive, or they land on whatever scrolled past that point.
+  // The drawer slides up from below the fold. Wait for stable
+  // coordinates before measuring touch targets or tapping the switch.
   await expect
     .poll(async () => {
       const first = (await sheet.boundingBox())!.y;
@@ -462,77 +464,98 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
     })
     .toBe(true);
 
-  const thinking = sheet.locator('[data-web-shell-thinking-toggle]');
-  await expect(thinking).toBeVisible();
-  // The reasoning controls arrive asynchronously and the switch is disabled
+  const selected = sheet.locator('[data-model-id][aria-pressed="true"]');
+  const expectSelectedInView = async (id: string) => {
+    await expect(selected).toHaveAttribute('data-model-id', id);
+    await expect(selected).toBeInViewport({ ratio: 0.99 });
+    await expect(sheet.getByRole('searchbox')).not.toBeFocused();
+  };
+  await expectSelectedInView(scenario.currentModel);
+  const retry = sheet.getByRole('button', { name: 'Try again' });
+  await expect(retry).toBeVisible();
+  expect((await retry.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await retry.tap();
+  await expect.poll(() => reloads).toBe(2);
+  await expect(retry).toBeHidden();
+  await expect(sheet.locator('[data-model-id]').first()).toBeInViewport();
+
+  const heightsOf = (locator: ReturnType<typeof page.locator>) =>
+    locator.evaluateAll((nodes) =>
+      nodes.map((node) => node.getBoundingClientRect().height),
+    );
+
+  const list = sheet.locator('[data-web-shell-model-sheet-list]');
+  const rows = list.locator('[data-model-id]');
+  await expect(rows).toHaveCount(40);
+  for (const height of await heightsOf(rows)) {
+    expect(height).toBeGreaterThanOrEqual(44);
+  }
+  const search = list.getByRole('searchbox', { name: 'Search models' });
+  await expect(search).toBeVisible();
+  await expect(search).not.toBeFocused();
+  expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(
+    sheet.getByRole('button', { name: 'Refresh models' }),
+  ).toHaveCount(0);
+
+  const controls = sheet.locator('[data-web-shell-model-reasoning]');
+  const effortRows = controls.locator('[data-web-shell-effort]');
+  await expect(effortRows.first()).toBeVisible();
+  const effortHeights = await heightsOf(effortRows);
+  expect(effortHeights.length).toBeGreaterThan(0);
+  for (const height of effortHeights) {
+    expect(height).toBeGreaterThanOrEqual(44);
+  }
+
+  const slider = controls.locator('[data-web-shell-effort-range]');
+  const sliderWrap = controls.locator('[data-web-shell-effort-slider]');
+  const offStop = controls.locator('[data-web-shell-effort="none"]');
+  const status = controls.locator('[data-web-shell-effort-status]');
+  await expect(sliderWrap).toBeVisible();
+  // The reasoning controls arrive asynchronously and the slider is disabled
   // until they do. Anchor on the fixture's settled value (high) rather than
-  // on whatever the switch happens to read mid-hydration.
+  // on whatever it happens to read mid-hydration.
   await expect(sheet.locator('[data-web-shell-effort="high"]')).toHaveAttribute(
     'aria-pressed',
     'true',
   );
-  await expect(thinking).toBeEnabled();
-  await expect(thinking).toHaveAttribute('data-state', 'checked');
-  const pad = await thinking.evaluate((node) =>
-    parseFloat(getComputedStyle(node, '::after').insetBlockStart),
+  await expect(slider).toBeEnabled();
+  await expect(status).toHaveText('High');
+  const currentRowEffort = list.locator(
+    `[data-model-id="${scenario.currentModel}"] [data-web-shell-model-row-effort]`,
   );
-  const track = (await thinking.boundingBox())!;
-  // The hit rect, not the pad constant: a smaller switch track must not
-  // shrink the target below 44px while the pad still reads 13.
-  expect(track.height + 2 * Math.abs(pad)).toBeGreaterThanOrEqual(44);
-  const thinkingRow = sheet.locator('[data-web-shell-thinking-row]');
-  expect((await thinkingRow.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  const hit = await page.evaluate(
-    ([x, y]) => {
-      const el = document.elementFromPoint(x as number, y as number);
-      return el?.closest('[data-web-shell-thinking-toggle]')
-        ? 'switch'
-        : (el?.outerHTML.slice(0, 160) ?? 'none');
-    },
-    [track.x + track.width / 2, track.y - 11],
-  );
-  expect(hit).toBe('switch');
-  await page.touchscreen.tap(track.x + track.width / 2, track.y - 11);
+  await expect(currentRowEffort).toHaveText('High');
+  expect((await sliderWrap.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+  // Tapping the leftmost Off stop sets value 'none' and keeps the sheet open.
+  await offStop.tap();
   await expect.poll(() => daemon.configOptionRequests().length).toBe(1);
-  // The toggle's own payload, not an effort row's: turning Thinking off sends
-  // 'none'. An effort row would have sent 'low' or 'high'.
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
     persistIfUnset: true,
   });
+  await expect(sheet).toBeVisible();
+  await expect(status).toHaveText('Thinking Off');
+  await expect(currentRowEffort).toHaveCount(0);
+  await expect(offStop).toHaveAttribute('aria-pressed', 'true');
+  await expect(effortRows).toHaveCount(3);
+  await expect(controls.locator('[data-web-shell-effort="low"]')).toBeEnabled();
 
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
   await expect(done).toBeVisible();
   const doneBox = (await done.boundingBox())!;
   expect(doneBox.height).toBeGreaterThanOrEqual(44);
 
-  const section = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  // The section row carries its own taller floor; the row rule must not
-  // shrink it.
-  expect((await section.boundingBox())!.height).toBeGreaterThanOrEqual(48);
-  await section.tap();
-  const rows = sheet.locator('[data-model-id]');
-  await expect(rows.first()).toBeVisible();
-  const rowHeights = await heightsOf(rows);
-  expect(rowHeights.length).toBeGreaterThan(0);
-  for (const height of rowHeights) {
-    expect(height).toBeGreaterThanOrEqual(44);
-  }
-
-  const search = sheet.locator('input[type="search"]');
-  await expect(search).toBeVisible();
-  // Measured at the phone width too: a later 'md:h-11' would keep the tablet
-  // assertion green while putting the phone back at 32px.
-  expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  const refresh = sheet.getByRole('button', {
-    name: 'Refresh models',
-    exact: true,
-  });
-  await expect(refresh).toBeVisible();
-  const refreshBox = (await refresh.boundingBox())!;
-  expect(refreshBox.width).toBeGreaterThanOrEqual(44);
-  expect(refreshBox.height).toBeGreaterThanOrEqual(44);
+  await search.fill('Qwen Test 28');
+  await expect(rows).toHaveCount(1);
+  await rows.tap();
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
+  await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(40);
+  await expect(
+    sheet.locator('[data-web-shell-model-sheet-footer]'),
+  ).toBeFocused();
 
   // A landscape tablet still matches the coarse-pointer half of the sheet
   // query, but now also matches the Input's md: breakpoint.
@@ -543,9 +566,27 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   );
   expect(fontSize).toBeGreaterThanOrEqual(16);
   expect((await search.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await done.tap();
+  await expect(sheet).toBeHidden();
+
+  await page.locator('[data-web-shell-model-button]').tap();
+  await expectSelectedInView('qwen-28');
+  await selected.tap();
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => daemon.modelRequests().length).toBe(1);
+  await controls.locator('[data-web-shell-effort="low"]').tap();
+  await expect(sheet).toBeVisible();
+  await expect.poll(() => daemon.configOptionRequests().length).toBe(2);
+  expect(daemon.configOptionRequests()[1]?.body).toEqual({
+    configId: 'reasoning_effort',
+    value: 'low',
+    persistIfUnset: true,
+  });
+  await done.tap();
+  await expect(sheet).toBeHidden();
 });
 
-test('simple mobile composer switches directly to advanced mode without losing its draft or attachments @smoke', async ({
+test('simple mobile composer switches directly to advanced mode without losing its draft or attachments', async ({
   page,
 }, testInfo) => {
   await page.addInitScript(() => {
@@ -583,12 +624,23 @@ test('simple mobile composer switches directly to advanced mode without losing i
   const modeBox = (await modeButton.boundingBox())!;
   const micBox = (await microphone.boundingBox())!;
   expect(modeBox.x + modeBox.width).toBeLessThanOrEqual(micBox.x);
+  await expect(textarea).toHaveAttribute('placeholder', 'Type or hold to talk');
+  await textarea.tap();
+  await expect(textarea).toBeFocused();
+  await expect(composer.locator('[data-web-shell-hold-to-talk]')).toHaveCount(
+    0,
+  );
+  await textarea.blur();
+  await expect(textarea).toHaveAttribute('placeholder', 'Type or hold to talk');
   await expect(
     modeButton.locator('..').locator('button:visible').last(),
   ).toHaveAccessibleName('Start voice dictation');
 
   await modeButton.tap();
   await expect(modeButton).toHaveAccessibleName('Switch to simple mode');
+  await expect(composer.locator('[data-web-shell-hold-to-talk]')).toHaveCount(
+    0,
+  );
   await expect(composer).toHaveAttribute(
     'data-web-shell-composer-variant',
     'default',
@@ -705,7 +757,7 @@ test('simple mobile composer switches directly to advanced mode without losing i
   await expect(attachments).toHaveCount(0);
 });
 
-test('switching to simple mode exits Shell before sending the retained draft @smoke', async ({
+test('switching to simple mode exits Shell before sending the retained draft', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -742,7 +794,7 @@ test('switching to simple mode exits Shell before sending the retained draft @sm
   );
   await composer.getByTestId('composer-add-menu-trigger').tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
-  await drawer.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await drawer.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(drawer).toBeHidden();
   await expect(textarea).toHaveAttribute(
     'placeholder',
@@ -886,7 +938,7 @@ test('recomputes the inset from a window resize the visual viewport never emits'
   await expect.poll(inset).toBe('0px');
 });
 
-test('submits welcome and follow-up prompts on the first tap above a software keyboard @smoke', async ({
+test('submits welcome and follow-up prompts on the first tap above a software keyboard', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1027,7 +1079,7 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
   await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
 });
 
-test('keeps the custom-footer mobile welcome group inside the pane above a software keyboard @smoke', async ({
+test('keeps the custom-footer mobile welcome group inside the pane above a software keyboard', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1088,7 +1140,7 @@ test('keeps the custom-footer mobile welcome group inside the pane above a softw
   );
 });
 
-test('keeps Send above the keyboard when the welcome footer outgrows the reduced pane @smoke', async ({
+test('keeps Send above the keyboard when the welcome footer outgrows the reduced pane', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1133,7 +1185,7 @@ test('keeps Send above the keyboard when the welcome footer outgrows the reduced
   );
 });
 
-test('keeps voice controls reachable on an extra-narrow touch viewport @smoke', async ({
+test('keeps voice controls reachable on an extra-narrow touch viewport', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 240, height: 700 });
@@ -1144,6 +1196,9 @@ test('keeps voice controls reachable on an extra-narrow touch viewport @smoke', 
         getUserMedia: () => new Promise(() => undefined),
       },
     });
+  });
+  await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
+    ws.send(JSON.stringify({ type: 'ready' }));
   });
   const scenario = createWebShellDaemonScenario({
     capabilities: {
@@ -1361,7 +1416,7 @@ test('slash commands typed as text still execute as commands', async ({
   await expect(textarea).toHaveValue('');
 });
 
-test('typing / in the touch composer opens the slash menu and selects a skill @smoke', async ({
+test('typing / in the touch composer opens the slash menu and selects a skill', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -1447,7 +1502,7 @@ test('typing / in the touch composer opens the slash menu and selects a skill @s
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('mobile @ shortcut opens the reference menu at the selection @smoke', async ({
+test('mobile @ shortcut opens the reference menu at the selection', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 430 });
@@ -1556,7 +1611,7 @@ function minEditingKeyWidth(viewportWidth: number): number {
 }
 
 for (const width of [390, 320, 310, 240]) {
-  test(`editing row keeps all 8 editing keys on one row at ${width}px @smoke`, async ({
+  test(`editing row keeps all 8 editing keys on one row at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1611,7 +1666,7 @@ for (const width of [390, 320, 310, 240]) {
   });
 }
 
-test('mobile editing preserves draft, selection and keyboard dismissal @smoke', async ({
+test('mobile editing preserves draft, selection and keyboard dismissal', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1652,7 +1707,7 @@ test('mobile editing preserves draft, selection and keyboard dismissal @smoke', 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('expanded editor dialog stays above the software keyboard @smoke', async ({
+test('expanded editor dialog stays above the software keyboard', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1715,7 +1770,7 @@ test('expanded editor dialog stays above the software keyboard @smoke', async ({
   );
 });
 
-test('expanded editor dialog re-centers when the keyboard closes @smoke', async ({
+test('expanded editor dialog re-centers when the keyboard closes', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1747,7 +1802,7 @@ test('expanded editor dialog re-centers when the keyboard closes @smoke', async 
   expect(box.height).toBeGreaterThan(occludedBox.height);
 });
 
-test('expanded mobile editing retains attachment paste and selection exemptions @smoke', async ({
+test('expanded mobile editing retains attachment paste and selection exemptions', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1807,7 +1862,7 @@ test('expanded mobile editing retains attachment paste and selection exemptions 
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('mobile drawer inserts commands without replacing or submitting the draft @smoke', async ({
+test('mobile drawer inserts commands without replacing or submitting the draft', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1839,7 +1894,7 @@ test('mobile drawer inserts commands without replacing or submitting the draft @
   await expect(textarea).toHaveValue('/goal keep my instructions');
 });
 
-test('mobile stop remains reachable with a queued draft @smoke', async ({
+test('mobile stop remains reachable with a queued draft', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -1865,7 +1920,7 @@ test('mobile stop remains reachable with a queued draft @smoke', async ({
 // 412x360 is a smaller phone once the soft keyboard has resized the viewport.
 // With attachments the composer fills its cap, leaving less room below the
 // header than the search panel's minimum height.
-test('mobile history search stays reachable above a soft keyboard @smoke', async ({
+test('mobile history search stays reachable above a soft keyboard', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 412, height: 360 });
@@ -1913,7 +1968,7 @@ test('mobile history search stays reachable above a soft keyboard @smoke', async
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('mobile context icon is centered in a compact toolbar target @smoke', async ({
+test('mobile context icon is centered in a compact toolbar target', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -2035,7 +2090,7 @@ async function expectInlineEditingKeysUsable(
   }
 }
 
-test('iPad touch composer shares the single editing row with workspace and git without wrapping @smoke', async ({
+test('iPad touch composer shares the single editing row with workspace and git without wrapping', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -2088,7 +2143,7 @@ test('iPad touch composer shares the single editing row with workspace and git w
   );
 });
 
-test('ordinary branch picker preserves an unconfirmed New Branch draft across mobile placement changes @smoke', async ({
+test('ordinary branch picker preserves an unconfirmed New Branch draft across mobile placement changes', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -2140,7 +2195,7 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
 });
 
 for (const width of [240, 310, 320, 345, 390, 460, 480]) {
-  test(`mobile workspace opens on the first tap and keeps editing controls on one row at ${width}px @smoke`, async ({
+  test(`mobile workspace opens on the first tap and keeps editing controls on one row at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -2303,7 +2358,7 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
   });
 }
 
-test('mobile compact branch keeps a visible conflict indicator and usable menu @smoke', async ({
+test('mobile compact branch keeps a visible conflict indicator and usable menu', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 844 });
@@ -2350,7 +2405,7 @@ test('mobile compact branch keeps a visible conflict indicator and usable menu @
 // narrow empty sessions workspace and branch live in the header bar rather than
 // below the composer, so they stay visible on focus while attachments remain
 // reachable above the soft keyboard.
-test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
+test('mobile attachments stay reachable above a soft keyboard', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 412, height: 450 });
@@ -2411,7 +2466,7 @@ test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
 // height at which the strip stays readable (see the design doc), so the strip
 // is a sliver either way; what the height-cap rule must hold even there is
 // that showing the workspace row never shrinks it.
-test('mobile workspace row does not shrink the attachments strip @smoke', async ({
+test('mobile workspace row does not shrink the attachments strip', async ({
   page,
 }, testInfo) => {
   const stripHeight = async (
@@ -2584,7 +2639,7 @@ function expectPromptBodyToContainText(
   ).toBe(true);
 }
 
-test('mobile history search restores results and draft focus @smoke', async ({
+test('mobile history search restores results and draft focus', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 240, height: 700 });
@@ -2626,7 +2681,7 @@ test('mobile history search restores results and draft focus @smoke', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('mobile Shell entry closes the drawer and returns editor focus @smoke', async ({
+test('mobile Shell entry closes the drawer and returns editor focus', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario();
@@ -2635,13 +2690,13 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('keep draft');
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+  await page.getByRole('button', { name: 'Run command', exact: true }).tap();
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   await expect(
     page
       .locator('[data-web-shell-mobile-editing-actions]')
-      .getByRole('button', { name: 'Exit Shell', exact: true }),
+      .getByRole('button', { name: 'Exit shell mode', exact: true }),
   ).toHaveCount(0);
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
@@ -2651,14 +2706,16 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   await expect(
     drawer.getByRole('button', { name: 'Skills', exact: true }),
   ).toHaveCount(0);
-  await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+  await drawer
+    .getByRole('button', { name: 'Exit shell mode', exact: true })
+    .tap();
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
 for (const width of [240, 360]) {
-  test(`mobile Shell mode keeps every editing key on one visible row at ${width}px @smoke`, async ({
+  test(`mobile Shell mode keeps every editing key on one visible row at ${width}px`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -2666,17 +2723,17 @@ for (const width of [240, 360]) {
     const daemon = await installScenario(page, scenario, testInfo);
     await gotoSession(page, scenario, daemon);
     const textarea = page.locator(COMPOSER_TEXTAREA);
-    await textarea.fill('!pwd');
+    await textarea.fill('pwd');
     await page
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
-    await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+    await page.getByRole('button', { name: 'Run command', exact: true }).tap();
     const actions = page.locator('[data-web-shell-mobile-editing-actions]');
     await expect(page.locator('[data-web-shell-mobile-add-menu]')).toHaveCount(
       0,
     );
     await expect(
-      actions.getByRole('button', { name: 'Exit Shell', exact: true }),
+      actions.getByRole('button', { name: 'Exit shell mode', exact: true }),
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
@@ -2713,9 +2770,11 @@ for (const width of [240, 360]) {
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
     const drawer = page.getByRole('dialog', { name: 'Add to message' });
-    await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+    await drawer
+      .getByRole('button', { name: 'Exit shell mode', exact: true })
+      .tap();
     await expect(textarea).toBeFocused();
-    await expect(textarea).toHaveValue('!pwd');
+    await expect(textarea).toHaveValue('pwd');
 
     // The trailing Expand editor action is directly tappable without scrolling
     // the editing row horizontally on a 240px viewport.
@@ -2743,7 +2802,7 @@ function boxesOverlap(
   );
 }
 
-test('mobile composer collapses to reclaim reading height, preserves draft, and expands without opening the keyboard @smoke', async ({
+test('mobile composer collapses to reclaim reading height, preserves draft, and expands without opening the keyboard', async ({
   page,
 }, testInfo) => {
   const historyEvents = Array.from({ length: 12 }, (_, index) => [
@@ -2866,7 +2925,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   );
 });
 
-test('collapsed mobile composer omits Stop while running, shows a non-destructive running ring on Expand, and clears cleanly on 320px viewports @smoke', async ({
+test('collapsed mobile composer omits Stop while running, shows a non-destructive running ring on Expand, and clears cleanly on 320px viewports', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 844 });
@@ -3055,7 +3114,7 @@ test('collapsed mobile composer omits Stop while running, shows a non-destructiv
   await expect(runningIndicator).toHaveCount(0);
 });
 
-test('collapsed mobile composer stacks scroll-to-bottom above the running expand FAB at 240px without exposing Stop @smoke', async ({
+test('collapsed mobile composer stacks scroll-to-bottom above the running expand FAB at 240px without exposing Stop', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 240, height: 844 });
@@ -3147,7 +3206,7 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running expand
   ).toBe(false);
 });
 
-test('collapsed mobile composer auto-expands on SPA session switch and omits Hide input when empty @smoke', async ({
+test('collapsed mobile composer auto-expands on SPA session switch and omits Hide input when empty', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -3253,7 +3312,7 @@ test('collapsed mobile composer auto-expands on SPA session switch and omits Hid
   ).toHaveCSS('visibility', 'hidden');
 });
 
-test('collapsed mobile composer shows attachment draft dot, suspends during approval cards, and stays absent on desktop @smoke', async ({
+test('collapsed mobile composer shows attachment draft dot, suspends during approval cards, and stays absent on desktop', async ({
   page,
   browser,
 }, testInfo) => {
@@ -3357,7 +3416,7 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   }
 });
 
-test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
+test('shows the approval icon and model label on a dedicated row in narrow new-session viewports without affecting existing sessions', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -3437,7 +3496,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(controlsRow).toBeVisible();
   await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(1);
   await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(1);
-  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modeButton).toHaveAccessibleDescription('完全访问权限');
+  await expect(modeButton).toHaveText('');
   await expect(modelButton).toContainText('qwen3.5-plus · 高');
 
   // The relocated approval-mode trigger must still be live, not just painted.
@@ -3455,18 +3515,21 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
     'button:not([data-web-shell-mode-sheet-done])',
   );
   await expect.poll(() => modeSheetOptions.count()).toBeGreaterThan(1);
-  const labelBefore = (await modeButton.innerText()).trim();
+  const icon = modeButton.locator('[style*="--mode-icon-url"]');
+  const before = await icon.getAttribute('style');
   await modeSheetOptions.filter({ hasNotText: '完全访问权限' }).first().tap();
   await expect(modeSheet).toHaveCount(0);
-  await expect(modeButton).not.toContainText('完全访问权限');
-  expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
+  await expect(modeButton).not.toHaveAccessibleDescription('完全访问权限');
+  await expect(icon).toBeVisible();
+  expect(await icon.getAttribute('style')).not.toBe(before);
   // Restore the fixture's mode so the geometry and screenshot cells below keep
   // measuring the same shape.
   await modeButton.tap();
   await expect(modeSheet).toBeVisible();
   await modeSheetOptions.filter({ hasText: '完全访问权限' }).first().tap();
   await expect(modeSheet).toHaveCount(0);
-  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modeButton).toHaveAccessibleDescription('完全访问权限');
+  await expect(modeButton).toHaveText('');
   // The trigger must still reopen after a selection while the editor holds
   // focus — the row-specific dead-control shape found on a live daemon.
   await page.locator('[data-web-shell-composer] textarea').focus();
@@ -3484,8 +3547,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
       sendButton.boundingBox(),
     ]);
     const textMetrics = await controlsRow.evaluate((row) => {
-      const modeText = row.querySelector<HTMLElement>(
-        '[data-web-shell-mode-button] span:nth-of-type(2)',
+      const modeIcon = row.querySelector<HTMLElement>(
+        '[data-web-shell-mode-button] [style*="--mode-icon-url"]',
       );
       const modelText = row.querySelector<HTMLElement>(
         '[data-web-shell-model-button] span:nth-of-type(2)',
@@ -3504,7 +3567,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
         rowClientWidth: row.clientWidth,
         rowScrollWidth: row.scrollWidth,
         pageScrollWidth: document.documentElement.scrollWidth,
-        modeText: metric(modeText),
+        modeIcon: metric(modeIcon),
         modelText: metric(modelText),
       };
     });
@@ -3524,9 +3587,9 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
     initial.addBox!.y + 1,
   );
-  expect(initial.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modeIcon!.width).toBeGreaterThan(0);
   expect(initial.textMetrics.modelText!.width).toBeGreaterThan(0);
-  expect(initial.textMetrics.modeText!.display).toBe('block');
+  expect(initial.modeBox!.width).toBe(44);
   expect(initial.textMetrics.modelText!.display).toBe('block');
   expect(initial.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
     initial.textMetrics.rowClientWidth + 1,
@@ -3547,11 +3610,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await modelButton.tap();
   const sheet = page.locator('[data-web-shell-model-sheet]');
   await expect(sheet).toBeVisible();
-  const submenu = sheet.locator('[data-web-shell-model-submenu-trigger]');
-  if (await submenu.count()) await submenu.tap();
   await sheet.locator(`[data-model-id="${longModelId}"]`).tap();
-  const doneButton = sheet.locator('[data-web-shell-model-sheet-done]');
-  if (await doneButton.isVisible()) await doneButton.tap();
+  await sheet.locator('[data-web-shell-model-sheet-done]').tap();
   await expect(sheet).toHaveCount(0);
   await expect(modelButton).toContainText(longModelId);
 
@@ -3559,8 +3619,8 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   expect(
     Math.abs(withLongModel.modeBox!.y - withLongModel.modelBox!.y),
   ).toBeLessThanOrEqual(1);
-  expect(withLongModel.textMetrics.modeText!.scrollWidth).toBeLessThanOrEqual(
-    withLongModel.textMetrics.modeText!.clientWidth + 1,
+  expect(withLongModel.textMetrics.modeIcon!.scrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.modeIcon!.clientWidth + 1,
   );
   expect(withLongModel.textMetrics.modelText!.textOverflow).toBe('ellipsis');
   expect(withLongModel.textMetrics.modelText!.scrollWidth).toBeGreaterThan(
@@ -3585,7 +3645,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await page.setViewportSize({ width: 375, height: 667 });
   const se = await measureGeometry();
   expect(Math.abs(se.modeBox!.y - se.modelBox!.y)).toBeLessThanOrEqual(1);
-  expect(se.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.modeIcon!.width).toBeGreaterThan(0);
   expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
   expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
 
@@ -3648,7 +3708,7 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
 });
 
-test('keeps the new-session controls row at its 44px touch floor with a tall draft and attachments @smoke', async ({
+test('keeps the new-session controls row at its 44px touch floor with a tall draft and attachments', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 667 });
@@ -3812,7 +3872,7 @@ async function installFakeAudioCapture(page: Page): Promise<void> {
   });
 }
 
-test('collapsed mobile composer surfaces voice dictation and active Live Voice capsule with zero overlap at 320px and 240px @smoke', async ({
+test('collapsed mobile composer surfaces voice dictation and active Live Voice capsule with zero overlap at 320px and 240px', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -4149,7 +4209,7 @@ test('collapsed mobile composer surfaces voice dictation and active Live Voice c
   await expect(page.locator('[data-live-hangup]')).toBeVisible();
 });
 
-test('collapsed Live trigger and mobile AddMenu construct browser AudioContext synchronously inside tap gesture @smoke', async ({
+test('collapsed Live trigger and mobile AddMenu construct browser AudioContext synchronously inside tap gesture', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });

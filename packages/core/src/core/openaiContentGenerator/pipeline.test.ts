@@ -29,6 +29,7 @@ import { openaiRequestCaptureContext } from './requestCaptureContext.js';
 import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { StreamingToolCallParser } from './streamingToolCallParser.js';
 import type { Config } from '../../config/config.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '../../qwen/oauth-config.js';
 import {
   AuthType,
   type ContentGeneratorConfig,
@@ -329,7 +330,7 @@ describe('ContentGenerationPipeline', () => {
       shouldSuppressErrorLogging: vi.fn().mockReturnValue(false),
     } as unknown as ErrorHandler;
 
-    mockCliConfig = {} as Config;
+    mockCliConfig = { getUsageStatisticsEnabled: () => false } as Config;
     mockContentGeneratorConfig = {
       model: 'test-model',
       authType: 'openai' as AuthType,
@@ -417,6 +418,20 @@ describe('ContentGenerationPipeline', () => {
     const mocked = mockCompletion(messages);
     return { ...mocked, result: await pipeline.execute(request, promptId) };
   }
+
+  it('omits subscription headers for API-key auth even at the subscription URL', async () => {
+    Object.assign(mockCliConfig, {
+      getUsageStatisticsEnabled: () => true,
+      getSessionId: () => 'session-1',
+      getChannel: () => 'cli',
+    });
+    pipelineWith({
+      authType: AuthType.USE_OPENAI,
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    });
+    await executeOk();
+    expect(createMock().mock.calls[0][1].headers).toBeUndefined();
+  });
 
   /**
    * Rebuilds the pipeline with `overrides`, executes, and returns the SDK
@@ -639,6 +654,23 @@ describe('ContentGenerationPipeline', () => {
       expect(mockConverter.convertOpenAIResponseToLlm).toHaveBeenCalledWith(
         completion,
         context,
+      );
+    });
+
+    it('disables provider SDK retries under a boundedRetries context', async () => {
+      mockCompletion();
+      await retryContext.run(
+        {
+          attempt: 1,
+          retryTotalDelayMs: 0,
+          requestSetupMs: 0,
+          boundedRetries: true,
+        },
+        () => pipeline.execute(userRequest(), 'bounded-retries'),
+      );
+      expect(createMock()).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ maxRetries: 0 }),
       );
     });
 
@@ -932,6 +964,13 @@ describe('ContentGenerationPipeline', () => {
             expectedReasoningEffort: 'none',
             expectedToolChoice: 'required',
           },
+        'disable thinking on a namespaced tiered Qwen route': {
+          model: 'vendor/qwen3.8-flash',
+          includeThoughts: false,
+          expectedThinking: undefined,
+          expectedReasoningEffort: 'none',
+          expectedToolChoice: 'required',
+        },
         'emit the tier-native disable shape for unconfigured qwen3.8-flash side queries':
           {
             model: 'qwen3.8-flash',
@@ -1082,27 +1121,30 @@ describe('ContentGenerationPipeline', () => {
       },
     );
 
-    it('clamps qwen4 non-thinking output to the 131072 range', async () => {
-      // The auto budget is sized for thinking mode (262144, ceiling-exempt).
-      // With thinking disabled the non-thinking cap is 131072, so a short
-      // prompt must not ship the thinking-sized max_tokens (400 range error).
-      const apiCall = await executeWith(
-        {
-          baseUrl: DASHSCOPE_URL,
-          model: 'qwen4-max',
-          authType: AuthType.QWEN_OAUTH,
-          samplingParams: undefined,
-          reasoning: false,
-        },
-        userRequest('qwen4-max'),
-        'prompt-id',
-        DashScopeOpenAICompatibleProvider,
-      );
-      expectFields(apiCall, {
-        reasoning_effort: 'none',
-        max_tokens: 131072,
-      });
-    });
+    it.each(['qwen4-max', 'vendor/qwen4-max'])(
+      'clamps %s non-thinking output to the 131072 range',
+      async (model) => {
+        // The auto budget is sized for thinking mode (262144, ceiling-exempt).
+        // With thinking disabled the non-thinking cap is 131072, so a short
+        // prompt must not ship the thinking-sized max_tokens (400 range error).
+        const apiCall = await executeWith(
+          {
+            baseUrl: DASHSCOPE_URL,
+            model,
+            authType: AuthType.QWEN_OAUTH,
+            samplingParams: undefined,
+            reasoning: false,
+          },
+          userRequest(model),
+          'prompt-id',
+          DashScopeOpenAICompatibleProvider,
+        );
+        expectFields(apiCall, {
+          reasoning_effort: 'none',
+          max_tokens: 131072,
+        });
+      },
+    );
 
     it('keeps the qwen4 thinking-mode output budget above the non-thinking cap', async () => {
       const apiCall = await executeWith(
@@ -1222,6 +1264,27 @@ describe('ContentGenerationPipeline', () => {
 
       expectFields(apiCall, {
         reasoning_effort: 'xhigh',
+        reasoning: undefined,
+      });
+    });
+
+    it('flattens configured effort to top-level reasoning_effort for qwen4-35b-a3b on local endpoints', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          model: 'qwen4-35b-a3b',
+          samplingParams: undefined,
+          reasoning: { effort: 'low' },
+        },
+        userRequest('qwen4-35b-a3b', {
+          thinkingConfig: { includeThoughts: true },
+        }),
+        'prompt-id',
+        DefaultOpenAICompatibleProvider,
+      );
+
+      expectFields(apiCall, {
+        reasoning_effort: 'low',
         reasoning: undefined,
       });
     });
@@ -2627,6 +2690,29 @@ describe('ContentGenerationPipeline', () => {
         enable_thinking: undefined,
       });
     });
+
+    it.each([
+      [131_072, 59_241],
+      [67_433, 59_241],
+      [65_000, 65_000],
+    ])(
+      'fits explicit Qwen4 thinking budget %d only when it conflicts with the final cap',
+      async (budget, expected) => {
+        const wire = await executeWith(
+          {
+            model: 'qwen4-max',
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://example.com/v1',
+            extra_body: { thinking_budget: budget, enable_thinking: true },
+            samplingParams: undefined,
+          },
+          userRequest('qwen4-max', { maxOutputTokens: 67_433 }),
+          'main',
+          DefaultOpenAICompatibleProvider,
+        );
+        expectFields(wire, { max_tokens: 67_433, thinking_budget: expected });
+      },
+    );
 
     it('maps qwen4 subscription effort to the qwen4 thinking_budget ladder', async () => {
       const wire = await executeWithCapability(
@@ -4076,6 +4162,33 @@ describe('ContentGenerationPipeline', () => {
         enable_thinking: false,
       });
     });
+
+    it.each([
+      [{ enabled: false, summary: 'detailed' }, undefined, undefined],
+      [{ enabled: true }, undefined, 'high'],
+      [{ enabled: false }, 'max', 'max'],
+      [{ effort: 'low' }, 'max', 'max'],
+      [{ effort: 'low', summary: 'detailed' }, undefined, undefined],
+      [{ summary: 'detailed' }, undefined, 'high'],
+      [{ effort: '' }, undefined, 'high'],
+      [{ enabled: false }, 'mandatory', 'high'],
+    ] as const)(
+      'merges nested reasoning %j with %s',
+      async (nested, mode, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const mandatory = mode === 'mandatory';
+        const wire = await executeWithCapability(highMax('enable_thinking'), {
+          thinkingMandatory: mandatory,
+          reasoning: mode === 'max' ? { effort: mode } : undefined,
+          samplingParams: undefined,
+          extra_body: { reasoning: nested },
+        });
+        expectFields(wire, {
+          reasoning: mandatory ? undefined : nested,
+          reasoning_effort: expected,
+        });
+      },
+    );
 
     it('leaves nested reasoning for provider-owned wire paths', async () => {
       // `samplingParams` is the user's own wire shape and ships verbatim (the
@@ -5994,6 +6107,17 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it('asks the provider to mark only the system prompt when the request does', async () => {
+      await executeOk({ ...userRequest(), promptCacheSystemOnly: true });
+
+      expect(mockProvider.buildRequest).toHaveBeenCalledWith(
+        expect.anything(),
+        'test-prompt-id',
+        0,
+        true,
+      );
+    });
+
     it('should map JSON mode before provider enhancement', async () => {
       (mockProvider.buildRequest as Mock).mockImplementation(
         (req: OpenAI.Chat.ChatCompletionCreateParams, promptId: string) => ({
@@ -6013,6 +6137,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
       expect(createMock()).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { promptId: 'test-prompt-id' } }),
@@ -6076,6 +6201,7 @@ describe('ContentGenerationPipeline', () => {
         }),
         'test-prompt-id',
         0,
+        false,
       );
     });
 

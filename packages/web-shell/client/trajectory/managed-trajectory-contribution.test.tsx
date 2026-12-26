@@ -270,7 +270,12 @@ describe('managedTrajectoryContribution in the shared right panel', () => {
     } as unknown as ManagedAgentProvider;
     await render(provider);
     await openAddMenu();
-    expect(menuItems()).toEqual(['Outputs', 'Trajectory']);
+    expect(menuItems()).toEqual([
+      'Outputs',
+      'Usage & Time',
+      'Context Usage',
+      'Trajectory',
+    ]);
     const entry = [...document.body.querySelectorAll('[role="menuitem"]')].find(
       (node) => node.textContent === 'Trajectory',
     )!;

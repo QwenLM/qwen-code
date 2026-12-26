@@ -15,8 +15,12 @@ import {
 
 export interface LocateFlashTarget {
   messageId: string;
+  /** Crossing from paged history into the live list is not an explicit jump. */
+  passive?: boolean;
   callId?: string;
   searchMatch?: ConversationSearchMatch;
+  /** Persisted records of the intended occurrence, to disambiguate repeats. */
+  records?: readonly string[];
 }
 
 interface MountedLocateTarget extends LocateFlashTarget {

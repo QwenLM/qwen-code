@@ -78,6 +78,7 @@ let workspaceLiveStateOptions: {
   enabled: boolean;
   pollIntervalMs?: number;
   workspaceCwds?: string[];
+  maxBatchWorkspaces?: number;
 };
 let statusReportOptions: { autoLoad?: boolean; detail?: string };
 const sessionCatalogController = vi.hoisted(() => ({
@@ -105,6 +106,7 @@ let workspaceActions: {
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
   bindSessionPr: ReturnType<typeof vi.fn>;
+  unbindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
   restoreWorktreeSession: ReturnType<typeof vi.fn>;
 };
@@ -171,6 +173,7 @@ vi.mock('../session-catalog/workspace-session-live-state', () => ({
       enabled: boolean;
       workspaceCwds?: string[];
       pollIntervalMs?: number;
+      maxBatchWorkspaces?: number;
     },
   ) => {
     workspaceLiveStateOptions = options;
@@ -276,6 +279,7 @@ beforeEach(() => {
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
     bindSessionPr: vi.fn(async () => ({ prs: [] })),
+    unbindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',
@@ -795,23 +799,43 @@ describe('SessionOverviewPanel', () => {
     expect(container!.textContent).toContain('Page 1 of 1');
     expect(footerButton('Open in new tab')).toBeNull();
     act(() => setInputValue(container!.querySelector('input')!, 'Run'));
-    expect(container!.textContent).toContain('No data');
+    expect(container!.textContent).toContain('No matching sessions');
     act(() => click(statusFilterButton('Running')));
     expect(rowTitles()).toHaveLength(10);
     expect(statusFilterButton('Idle').textContent).toContain('0');
+  });
+
+  it('distinguishes a status filter with no matches from first use', () => {
+    sessionsState.sessions = [];
+    render();
+    act(() => click(statusFilterButton('Needs attention')));
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('No matching sessions');
   });
 
   it('renders an empty state when there are no sessions', () => {
     render();
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No sessions yet');
+    expect(empty?.textContent).toContain('Send a message to start a session');
+    act(() => setInputValue(container!.querySelector('input')!, 'zzz'));
+    expect(empty?.textContent).toBe('No matching sessions');
     expect(footerButton('Refresh')).not.toBeNull();
+  });
+
+  it('waits for sessions before showing guidance', () => {
+    sessionsState.loading = true;
+    render();
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('Loading sessions…');
   });
 
   it('keeps manual refresh available when the initial load fails', async () => {
     sessionsState.error = new Error('offline');
     render();
+    expect(
+      container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
+    ).toBe('Failed to load sessions: offline');
     act(() => click(footerButton('Refresh')!));
     await flushAsync();
     expect(sessionsReload).toHaveBeenCalledOnce();
@@ -1682,7 +1706,9 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['same']);
     expect(workspaceActions.archiveSession).not.toHaveBeenCalled();
     expect(onCurrentSessionRemoved).not.toHaveBeenCalled();
@@ -2036,7 +2062,7 @@ describe('SessionOverviewPanel', () => {
     });
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No data');
+    expect(empty?.textContent).toContain('No matching sessions');
   });
 
   it('filters rows by workspace via the multi-select panel', async () => {
@@ -2098,7 +2124,7 @@ describe('SessionOverviewPanel', () => {
     act(() => click(payments));
     expect(
       container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
-    ).toContain('No data');
+    ).toContain('No matching sessions');
     expect(
       container!.querySelector('button[aria-label^="Filter by workspace:"]'),
     ).not.toBeNull();
@@ -2245,7 +2271,9 @@ describe('SessionOverviewPanel', () => {
     expect(rowActionButton(row, 'Archive')).not.toBeNull();
     expect(rowActionButton(row, 'Delete')).not.toBeNull();
     expect(rowActionButton(row, 'Rename').textContent).toBe('');
-    expect(rowActionButton(row, 'Rename').querySelector('svg')).not.toBeNull();
+    expect(
+      rowActionButton(row, 'Rename').querySelector('svg.lucide-pencil'),
+    ).not.toBeNull();
     expect(rowActionButton(row, 'Rename').className).toContain(
       'text-muted-foreground',
     );
@@ -2806,9 +2834,11 @@ describe('SessionOverviewPanel', () => {
     act(() => click(confirm));
     await flushAsync();
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    // The mutation used the client returned by workspaceByCwd; grab that same
-    // instance from the mock results (each call builds a fresh object).
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    // The mutation and the following catalog reload each build a fresh client
+    // from workspaceByCwd; pick the one that actually received the mutation.
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.archiveSessionsData.mock.calls.length > 0,
+    )!.value;
     expect(qualified.archiveSessionsData).toHaveBeenCalledWith(['b1']);
     expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/wsB',
@@ -3763,7 +3793,9 @@ describe('SessionOverviewPanel', () => {
       ),
     );
     await flushAsync();
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       displayName: 'Renamed Beta',
     });
@@ -3882,7 +3914,9 @@ describe('SessionOverviewPanel', () => {
     // Pin the cwd the qualified client was opened for, not just "the last
     // object": routing through the primary workspace must be caught.
     expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
-    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    const qualified = workspaceClient.workspaceByCwd.mock.results.find(
+      (result) => result.value.updateSessionMetadata.mock.calls.length > 0,
+    )!.value;
     expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
       pr: { number: 42, url },
     });
@@ -4226,10 +4260,20 @@ describe('SessionOverviewPanel polling', () => {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
       sessionLiveStatePollIntervalMs: 10_000,
+      limits: { maxSessionLiveStateBatchWorkspaces: 100 },
     };
     render();
     expect(workspaceLiveStateOptions.enabled).toBe(true);
     expect(workspaceLiveStateOptions.pollIntervalMs).toBe(10_000);
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBe(100);
+
+    workspaceCapabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      sessionLiveStatePollIntervalMs: 10_000,
+    };
+    render();
+    expect(workspaceLiveStateOptions.maxBatchWorkspaces).toBeUndefined();
   });
 
   it('keeps the old status-report details fresh', async () => {

@@ -97,6 +97,7 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Edit tool — "Edit" is also a meta-category covering edit + write_file
   edit: 'edit',
   Edit: 'edit',
+  EditFile: 'edit',
   EditTool: 'edit',
 
   // Notebook Edit tool — also matched by "Edit" meta-category rules
@@ -161,6 +162,14 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   read_mcp_resource: 'read_mcp_resource',
   ReadMcpResource: 'read_mcp_resource',
   ReadMcpResourceTool: 'read_mcp_resource',
+
+  // MCP Events tools
+  mcp_events: 'mcp_events',
+  McpEvents: 'mcp_events',
+  McpEventsTool: 'mcp_events',
+  subscribe_mcp_event: 'subscribe_mcp_event',
+  SubscribeMcpEvent: 'subscribe_mcp_event',
+  SubscribeMcpEventTool: 'subscribe_mcp_event',
 
   // Advisor tool
   advisor: 'advisor',
@@ -234,6 +243,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ask_user_question: 'ask_user_question',
   AskUserQuestion: 'ask_user_question',
   AskUserQuestionTool: 'ask_user_question',
+  ask_user_question_async: 'ask_user_question_async',
+  AskUserQuestionAsync: 'ask_user_question_async',
+  AskUserQuestionAsyncTool: 'ask_user_question_async',
+  wait_for_user_input: 'wait_for_user_input',
+  WaitForUserInput: 'wait_for_user_input',
+  WaitForUserInputTool: 'wait_for_user_input',
 
   // Cron tools
   cron_create: 'cron_create',
@@ -290,6 +305,9 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   image_gen: 'image_gen',
   ImageGen: 'image_gen',
   ImageGenTool: 'image_gen',
+  video_gen: 'video_gen',
+  VideoGen: 'video_gen',
+  VideoGenTool: 'video_gen',
 
   // Omni media tools
   omni_downsample_image: 'omni_downsample_image',
@@ -363,6 +381,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Display image tool
   display_image: 'display_image',
   DisplayImage: 'display_image',
+
+  // Model-initiated tool-result pruning
+  prune_tool_result: 'prune_tool_result',
+  PruneToolResult: 'prune_tool_result',
 
   // Legacy edit tool name
   replace: 'edit',
@@ -1707,6 +1729,15 @@ function realpathNearestExisting(filePath: string): string | undefined {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Normalize a DNS hostname for permission matching by lowercasing and
+ * stripping a trailing DNS root dot (e.g. "Example.COM." → "example.com").
+ */
+export function normalizeDomainHostname(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized.endsWith('.') ? normalized.slice(0, -1) : normalized;
+}
+
+/**
  * Match a domain against a WebFetch domain specifier.
  *
  * Specifier format: `domain:example.com`
@@ -1726,12 +1757,12 @@ export function matchesDomainPattern(
     ? specifier.substring(7).trim()
     : specifier.trim();
 
-  if (!pattern || !domain) {
+  const normalizedDomain = normalizeDomainHostname(domain);
+  const normalizedPattern = normalizeDomainHostname(pattern);
+
+  if (!normalizedPattern || !normalizedDomain) {
     return false;
   }
-
-  const normalizedDomain = domain.toLowerCase();
-  const normalizedPattern = pattern.toLowerCase();
 
   // Exact match
   if (normalizedDomain === normalizedPattern) {
@@ -2105,7 +2136,7 @@ export interface PathMatchContext {
  *    - `command`: Shell glob matching with word boundary & operator awareness
  *    - `path`: Gitignore-style file path matching (*, **)
  *    - `domain`: Domain matching for WebFetch
- *    - `literal`: Exact string match (for Agent subagent names, etc.)
+ *    - `literal`: Exact string match (case-insensitive for Agent subagent names)
  *
  * @param rule - The parsed permission rule
  * @param toolName - The canonical tool name being checked
@@ -2235,7 +2266,11 @@ export function matchesRule(
       case 'literal':
       default: {
         const value = command ?? specifier;
-        specifierMatched = value !== undefined && value === rule.specifier;
+        specifierMatched =
+          value !== undefined &&
+          (canonicalCtxToolName === 'agent'
+            ? value.toLowerCase() === rule.specifier.toLowerCase()
+            : value === rule.specifier);
         break;
       }
     }

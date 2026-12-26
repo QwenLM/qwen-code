@@ -23,8 +23,12 @@ export const MOBILE_DRAWER_SCROLL_OVERLAY_SELECTOR = [
   ...SHARED_DRAWER_OVERLAY_SELECTORS,
 ].join(', ');
 
+// The touch branch swaps the desktop dropdown for a portaled modal sheet, so
+// the sheet marker has to be exempt too: a pointermove inside it lands outside
+// the preview's contentRef and would otherwise close the preview, taking the
+// open sheet with it.
 export const SIDEBAR_NESTED_OVERLAY_SELECTOR =
-  '[data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="popover-content"]';
+  '[data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="popover-content"], [data-web-shell-session-action-sheet]';
 
 /**
  * Whether something other than the drawer owns this Escape. The order matters:

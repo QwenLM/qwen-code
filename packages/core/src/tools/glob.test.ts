@@ -1116,11 +1116,13 @@ describe('GlobTool', () => {
     };
 
     it('omits a file denied by a path-scoped Read rule', async () => {
-      const result = await run(
-        { pattern: '*.sortme' },
-        toolWith({
-          getPermissionManager: () => denyPm([`Read(./older.sortme)`]),
-        }),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run(
+          { pattern: '*.sortme' },
+          toolWith({
+            getPermissionManager: () => denyPm([`Read(./older.sortme)`]),
+          }),
+        ),
       );
 
       expect(result.llmContent).toContain('Found 1 file(s)');
@@ -1136,14 +1138,17 @@ describe('GlobTool', () => {
       expect(result.collectedFilePaths).toEqual([
         path.join(tempRootDir, 'newer.sortme'),
       ]);
+      expect(result.codeModeData).toMatchObject({ truncated: true });
     });
 
     it('omits every file under a denied directory rule', async () => {
-      const result = await run(
-        { pattern: 'sub/**' },
-        toolWith({
-          getPermissionManager: () => denyPm(['Read(./sub/**)']),
-        }),
+      const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        run(
+          { pattern: 'sub/**' },
+          toolWith({
+            getPermissionManager: () => denyPm(['Read(./sub/**)']),
+          }),
+        ),
       );
 
       expect(result.llmContent).toContain(
@@ -1157,6 +1162,7 @@ describe('GlobTool', () => {
       expect(result.returnDisplay).toContain(
         '3 files omitted by permission rules',
       );
+      expect(result.codeModeData).toMatchObject({ truncated: true });
     });
 
     it('preserves the narrowing hint when the collected matches are all denied', async () => {

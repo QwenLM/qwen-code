@@ -22,8 +22,15 @@ import type {
   ToolApiOverlapDelta,
 } from './tool-duration.js';
 import { MAIN_SOURCE } from '../utils/subagentNameContext.js';
-import { isInternalPromptId } from '../utils/internalPromptIds.js';
+import {
+  isAuxiliaryTimingPromptId,
+  isInternalPromptId,
+} from '../utils/internalPromptIds.js';
 import { outputIncludesThoughts, outputTokenCount } from './gen-ai-usage.js';
+import {
+  accumulateGenerationTiming,
+  classifyRequestFailureKind,
+} from './request-telemetry-aggregation.js';
 
 export { MAIN_SOURCE } from '../utils/subagentNameContext.js';
 
@@ -419,12 +426,6 @@ const createInitialSkillMetrics = (): SkillMetrics => ({
   totalFail: 0,
   byName: {},
 });
-
-/**
- * Shortest generation window in the legacy `totalGenerationDurationMs` and
- * `totalThroughputOutputTokens` sums.
- */
-const LEGACY_MIN_THROUGHPUT_WINDOW_MS = 100;
 
 const createInitialGenerationMetrics = (): GenerationMetrics => ({
   timedRequests: 0,
@@ -1122,7 +1123,8 @@ export class UiTelemetryService extends EventEmitter {
       generationDurationMs === undefined ||
       !Number.isFinite(generationDurationMs) ||
       generationDurationMs < 0 ||
-      isInternalPromptId(event.prompt_id)
+      event.timing_excluded === true ||
+      isAuxiliaryTimingPromptId(event.prompt_id)
     ) {
       return;
     }
@@ -1130,29 +1132,20 @@ export class UiTelemetryService extends EventEmitter {
     // Reasoning counted once: the time to the first visible output can be
     // spent on reasoning that some providers report apart from the output.
     const outputTokens = getEventBillableOutputTokens(event);
-    const accumulateGeneration = (generation: GenerationMetrics) => {
-      generation.timedRequests++;
-      generation.totalTtftMs += ttftMs;
-      generation.totalTimedGenerationDurationMs += generationDurationMs;
-      if (generationDurationMs >= LEGACY_MIN_THROUGHPUT_WINDOW_MS) {
-        generation.totalGenerationDurationMs += generationDurationMs;
-        generation.totalThroughputOutputTokens += event.output_token_count;
-      }
-      // Output speed includes TTFT, so a burst of visible output cannot
-      // shrink its time to zero. A request without reported output tokens
-      // would add time but no tokens, so it stays out.
-      if (outputTokens > 0) {
-        generation.totalOutputSpeedTokens += outputTokens;
-        generation.totalOutputSpeedDurationMs += ttftMs + generationDurationMs;
-      }
+    const generationSample = {
+      ttftMs,
+      generationMs: generationDurationMs,
+      throughputOutputTokens: event.output_token_count,
+      outputSpeedTokens: outputTokens,
     };
 
     const generation = (metrics.generation ??=
       createInitialGenerationMetrics());
-    accumulateGeneration(generation);
+    accumulateGenerationTiming(generation, generationSample);
     if (statsModelMetrics) {
-      accumulateGeneration(
+      accumulateGenerationTiming(
         (statsModelMetrics.generation ??= createInitialGenerationMetrics()),
+        generationSample,
       );
       pushCapped(
         (statsModelMetrics.timingSamples ??= []),
@@ -1206,10 +1199,10 @@ export class UiTelemetryService extends EventEmitter {
         (bucket.api.totalErrorLatencyMs ?? 0) + event.duration_ms;
     }
     if (statsModelMetrics) {
-      const kind =
-        event.status_code !== undefined && event.status_code !== ''
-          ? String(event.status_code)
-          : event.error_type || 'unknown';
+      const kind = classifyRequestFailureKind(
+        event.status_code,
+        event.error_type,
+      );
       const failures = (statsModelMetrics.failures ??= {
         byKind: Object.create(null) as Record<string, number>,
         recent: [],

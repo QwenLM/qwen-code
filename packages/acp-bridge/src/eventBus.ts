@@ -20,14 +20,14 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { summarizeReplayEvent } from './replay-summary.js';
+import { summarizeReplayEvent } from './replay/replay-summary.js';
 import {
   hasAvailableSkillDetailBodies,
   isAvailableCommandsEvent,
   omitAvailableSkillDetails,
-} from './available-commands-retention.js';
+} from './session/available-commands-retention.js';
 
-export { omitAvailableSkillDetails } from './available-commands-retention.js';
+export { omitAvailableSkillDetails } from './session/available-commands-retention.js';
 
 export interface SessionReplaySnapshot {
   compactedTurns: BridgeEvent[];
@@ -207,9 +207,10 @@ export interface EventBusOptions {
    */
   onLastSubscriberRemoved?: () => void;
   /**
-   * Invoked synchronously on every accepted `publish()` (before summary-mode
-   * filtering) while the bus is open. Exceptions are swallowed to preserve the
-   * publish never-throws contract.
+   * Invoked synchronously on every `publish()` attempt on an open bus, before
+   * the acceptance gate and summary-mode filtering, so a publish that is later
+   * rejected still notifies. Exceptions are swallowed to preserve the publish
+   * never-throws contract.
    */
   onPublish?: (event: Omit<BridgeEvent, 'id' | 'v'>) => void;
   /**

@@ -121,7 +121,13 @@ export * from './tools/tools.js';
 
 // Individual tools — MCP/SDK infrastructure only (tool classes are lazy-loaded)
 export * from './tools/mcp-client.js';
+export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
+export {
+  expandMcpEnvString,
+  resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
+} from './tools/mcp-env-resolver.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
 export * from './tools/mcp-resource-content.js';
@@ -216,14 +222,9 @@ export type {
 } from './tools/shell.js';
 export type { SkillTool, SkillParams } from './tools/skill.js';
 export {
-  getSkillSource,
-  getTurnSkillSnapshot,
-  prepareTurnSkillSnapshot,
   hasTurnResourceWork,
-  runWithTurnSkillSnapshot,
-  type TurnSkillSnapshot,
-  type TurnSkillSnapshotLease,
-} from './skills/turn-skill-snapshot.js';
+  runWithTurnExtensionLease,
+} from './extension/turn-resource-work.js';
 export type { AgentTool, AgentParams } from './tools/agent/agent.js';
 export { FORK_SUBAGENT_TYPE } from './tools/agent/fork-subagent.js';
 export type {
@@ -469,6 +470,18 @@ export {
 } from './services/session-turn-state.js';
 export * from './services/session-writer-lease.js';
 export {
+  compactSessionTranscript,
+  inspectSessionTranscriptCompaction,
+  tryAutoCompactOversizedTranscript,
+} from './services/session-transcript-compactor.js';
+export type {
+  CompactSessionTranscriptOptions,
+  SessionTranscriptCompactionInspection,
+  SessionTranscriptCompactResult,
+  SessionTranscriptCompactStatus,
+  TryAutoCompactOptions,
+} from './services/session-transcript-compactor.js';
+export {
   decodeSessionTranscriptCursor,
   decodeSessionTranscriptSnapshot,
   encodeSessionTranscriptCursor,
@@ -551,6 +564,7 @@ export * from './services/worktreeSessionService.js';
 export * from './services/worktree-snapshot-service.js';
 export * from './services/session-pr-service.js';
 export * from './services/session-goal-sidecar.js';
+export * from './services/session-followup-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,
@@ -564,6 +578,7 @@ export { escapeXml } from './utils/xml.js';
 export * from './services/shellExecutionService.js';
 export * from './services/monitorRegistry.js';
 export * from './services/backgroundShellRegistry.js';
+export * from './services/shell-process-probe.js';
 export * from './agents/background-notification-queue.js';
 export * from './services/web-terminal-registry.js';
 export * from './agents/workflow-run-registry.js';
@@ -605,6 +620,34 @@ export * from './agents/runtime/workflow-script-shape.js';
 export * from './services/toolUseSummary.js';
 export * from './services/usageHistoryService.js';
 export * from './services/usage-dashboard-service.js';
+export {
+  apiErrorEventToLedgerRecord,
+  getApiErrorLedgerFilePath,
+  loadApiErrorLedgerAcrossRoots,
+  loadApiErrorLedgerSince,
+  recordApiErrorFromEvent,
+  recordApiErrorFromEventBestEffort,
+  type ApiErrorLedgerRecord,
+} from './services/usage-error-ledger.js';
+export {
+  classifyQuotaUtilizationStatus,
+  extractQuotaWindowSignalsFromError,
+  extractQuotaWindowSignalsFromHeaders,
+  filterActiveQuotaWindows,
+  getQuotaWindowsFilePath,
+  isQuotaWindowActive,
+  loadActiveQuotaWindows,
+  loadActiveQuotaWindowsAcrossRoots,
+  recordQuotaWindowSignals,
+  recordQuotaWindowSignalsFromErrorBestEffort,
+  sortQuotaWindows,
+  type HeadersLike,
+  type QuotaErrorContext,
+  type QuotaHeaderContext,
+  type UsageQuotaWindow,
+  type UsageQuotaWindowSource,
+  type UsageQuotaWindowStatus,
+} from './services/quota-window-tracker.js';
 export * from './utils/bareMode.js';
 export * from './utils/safe-mode.js';
 export * from './utils/sanitize-child-env.js';
@@ -619,6 +662,7 @@ export * from './utils/toolResultDisplayCompaction.js';
 // Production code: config.getMemoryManager().method(...)
 // Tests: new MemoryManager()
 export * from './memory/manager.js';
+export * from './memory/automatic-memory-policy.js';
 export { getExtractNoopSkipTurns } from './memory/extract-cadence.js';
 
 // Foundational utilities (paths, storage scaffold, type definitions, constants)

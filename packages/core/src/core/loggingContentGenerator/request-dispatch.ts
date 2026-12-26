@@ -26,3 +26,12 @@ export function observeRequestDispatch<T>(
 export function markRequestDispatched(): void {
   requestDispatchContext.getStore()?.();
 }
+
+export function wrapFetchForRequestDispatch<
+  TFetch extends (...args: never[]) => unknown,
+>(fetchFn: TFetch): TFetch {
+  return ((...args: Parameters<TFetch>) => {
+    markRequestDispatched();
+    return fetchFn(...args);
+  }) as TFetch;
+}
