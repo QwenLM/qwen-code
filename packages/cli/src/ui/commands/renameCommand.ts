@@ -6,7 +6,10 @@
 
 import type { SessionTitleFailureReason } from '@qwen-code/qwen-code-core';
 import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { tryGenerateSessionTitle } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
+import {
+  sessionTitleLength,
+  tryGenerateSessionTitle,
+} from '@qwen-code/qwen-code-core/services/sessionTitle.js';
 import type { SlashCommand, SlashCommandActionReturn } from './types.js';
 import { CommandKind } from './types.js';
 import { t } from '../../i18n/index.js';
@@ -227,7 +230,7 @@ export const renameCommand: SlashCommand = {
       name = outcome.title;
     }
 
-    if (name.length > MAX_TITLE_LENGTH) {
+    if (sessionTitleLength(name) > MAX_TITLE_LENGTH) {
       return {
         type: 'message',
         messageType: 'error',
