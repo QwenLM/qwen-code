@@ -14,7 +14,7 @@ import { promisify } from 'node:util';
 import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { isNodeError } from '../utils/errors.js';
-import { gitEnv, runGit } from '../utils/git-branches.js';
+import { gitEnv, runGit as rawRunGit } from '../utils/git-branches.js';
 import {
   NO_EXEC_CONFIG,
   NO_EXEC_CONFIG_SETTINGS,
@@ -47,6 +47,15 @@ function startupFile(name: string) {
   return (
     startup.has(path.basename(name)) || /(^|\/)(\.qwen|\.agents)\//.test(name)
   );
+}
+
+function runGit(
+  cwd: string,
+  args: string[],
+  env?: Readonly<Record<string, string | undefined>>,
+  maxBuffer?: number,
+): Promise<string> {
+  return rawRunGit(cwd, [...NO_EXEC_CONFIG, ...args], env, maxBuffer);
 }
 
 function ordinaryAttributes(text: string) {
@@ -150,7 +159,7 @@ export async function planLazyCheckout(
       (await exists(path.join(gitDir, 'info/attributes')))
     )
       return 'worktree-config-or-attributes';
-    const config = await runGit(root, ['config', '--list', '--name-only']);
+    const config = await rawRunGit(root, ['config', '--list', '--name-only']);
     if (
       /^(?:core\.(?:sparsecheckout|worktree|fsmonitor|attributesfile)$|index\.sparse$|includeif\.)/m.test(
         config,

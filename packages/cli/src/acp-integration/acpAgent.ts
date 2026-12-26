@@ -308,8 +308,8 @@ import {
 import { buildShellTaskRuntimeStatus } from './session/shell-task-runtime.js';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
-  isTrustedLazyCdTarget,
-  statSessionCdTarget,
+  resolveAddedDirectoryTarget,
+  statTrustedSessionCdTarget,
 } from './acp-agent-lazy-cd.js';
 import { getBtwSession } from '@qwen-code/qwen-code-core/agents/btw-session.js';
 import { logUserFeedback } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
@@ -13769,18 +13769,13 @@ class QwenAgent implements Agent {
         }
 
         // Verify directory exists
-        const stats = await statSessionCdTarget(
+        const stats = await statTrustedSessionCdTarget(
           targetPath,
           config.getTargetDir(),
           allowedRoots,
           conversationDirectoryExpectation === undefined &&
-            managedRelocation !== 'live-conversation' &&
-            (!config.getFolderTrust() ||
-              (await isTrustedLazyCdTarget(
-                targetPath,
-                (candidate) =>
-                  loadTrustedFolders().isPathTrusted(candidate) === true,
-              ))),
+            managedRelocation !== 'live-conversation',
+          config.getFolderTrust?.() === true,
         );
         if (!stats) {
           if (conversationDirectoryExpectation !== undefined) {
@@ -17379,23 +17374,11 @@ class QwenAgent implements Agent {
 
         let canonicalPath: string;
         if (action === 'add') {
-          try {
-            const stats = await statSessionCdTarget(
-              rawPath,
-              this.config.getTargetDir(),
-              undefined,
-              true,
-            );
-            if (!stats?.isDirectory()) {
-              throw new Error('not a directory');
-            }
-            canonicalPath = await fs.realpath(rawPath);
-          } catch {
-            throw new RequestError(-32002, `Directory not found: ${rawPath}`, {
-              errorKind: 'directory_not_found',
-              path: rawPath,
-            });
-          }
+          canonicalPath = await resolveAddedDirectoryTarget(
+            rawPath,
+            this.config.getTargetDir(),
+            this.config.getFolderTrust?.() === true,
+          );
         } else {
           // Removal must still work for relative or `~` entries and after the
           // directory disappears from disk; otherwise a supported entry could

@@ -26,6 +26,7 @@ import { realpathAsync } from '../workspace-route-runtime.js';
 const WORKTREE_INITIAL_CWD_REJECTION_KINDS = new Set([
   'directory_not_found',
   'directory_not_trusted',
+  'directory_materialization_failed',
   'restrictive_sandbox',
   'containment_violation',
 ]);

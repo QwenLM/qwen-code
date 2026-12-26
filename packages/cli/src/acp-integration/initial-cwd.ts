@@ -131,12 +131,27 @@ export async function resolveInitialSessionWorkingDir(options: {
         );
       }
     }
+    let materialized = false;
     try {
-      if (await materializeLazyCdTarget(targetPath, targetPath, allowedRoots)) {
-        stats = await fs.stat(targetPath).catch(() => undefined);
-      }
-    } catch {
-      stats = undefined;
+      materialized = await materializeLazyCdTarget(
+        targetPath,
+        targetPath,
+        allowedRoots,
+      );
+    } catch (error) {
+      throw new RequestError(
+        -32603,
+        `Failed to materialize directory: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        {
+          errorKind: 'directory_materialization_failed',
+          path: targetPath,
+        },
+      );
+    }
+    if (materialized) {
+      stats = await fs.stat(targetPath).catch(() => undefined);
     }
     if (!stats) {
       throw new RequestError(-32002, `Directory not found: ${targetPath}`, {

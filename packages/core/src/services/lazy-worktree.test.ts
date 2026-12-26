@@ -16,6 +16,7 @@ import { loadServerHierarchicalMemory } from '../memory/memoryDiscovery.js';
 import { FileDiscoveryService } from './fileDiscoveryService.js';
 import { GitWorktreeService, worktreeHasWork } from './gitWorktreeService.js';
 import {
+  hasDeferredLazyPath,
   initializeLazyCheckout,
   isLazyWorktree,
   materializeLazyWorktree,
@@ -98,6 +99,22 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     });
     expect(named.checkoutDecision).toBe('eager:unsupported-options');
     expect((await fs.readdir(named.worktree!.path)).includes('src')).toBe(true);
+  });
+
+  it('does not run repository fsmonitor hooks during lazy inspection and materialization', async () => {
+    const cwd = await create();
+    const marker = path.join(root, 'fsmonitor-ran');
+    const helper = path.join(root, 'fsmonitor-helper.sh');
+    await fs.writeFile(helper, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
+      mode: 0o700,
+    });
+    git(root, 'config', 'core.fsmonitor', helper);
+
+    expect(await hasDeferredLazyPath(cwd, path.join(cwd, 'src'))).toBe(true);
+    await materializeLazyWorktree(cwd);
+
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+    await expect(fs.stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('falls back to eager when the default worktree root is a symlink', async () => {

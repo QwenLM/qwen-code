@@ -3634,7 +3634,10 @@ export async function createTransport(
   }
 
   if (mcpServerConfig.command) {
-    let effectiveCwd = mcpServerConfig.cwd;
+    let effectiveCwd =
+      typeof mcpServerConfig.cwd === 'string' && mcpServerConfig.cwd.length > 0
+        ? mcpServerConfig.cwd
+        : undefined;
     if (effectiveCwd === undefined) {
       try {
         effectiveCwd = process.cwd();

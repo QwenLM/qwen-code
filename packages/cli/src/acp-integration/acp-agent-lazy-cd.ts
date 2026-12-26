@@ -7,12 +7,14 @@
 import { promises as fs } from 'node:fs';
 import type { Stats } from 'node:fs';
 import * as path from 'node:path';
+import { RequestError } from '@agentclientprotocol/sdk';
 import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   canonicalizeLazyWorktreePath,
   findLazyWorktreeRoot,
   isLazyWorktree,
 } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
+import { loadTrustedFolders } from '../config/trustedFolders.js';
 
 async function canonicalizeAllowedRoot(root: string): Promise<string> {
   const resolved = path.resolve(root);
@@ -32,20 +34,10 @@ export async function materializeLazyCdTarget(
       (root): root is string => typeof root === 'string',
     );
     if (roots.length === 0) return false;
-    const resolvedRoots = roots.map((root) => path.resolve(root));
-    if (
-      !resolvedRoots.some((root) => isSubpath(root, resolvedTarget)) ||
-      !resolvedRoots.some((root) => isSubpath(root, canonicalTarget))
-    ) {
-      return false;
-    }
     const canonicalRoots = await Promise.all(
       roots.map(canonicalizeAllowedRoot),
     );
-    if (
-      !canonicalRoots.some((root) => isSubpath(root, canonicalTarget)) ||
-      !canonicalRoots.some((root) => isSubpath(root, resolvedTarget))
-    ) {
+    if (!canonicalRoots.some((root) => isSubpath(root, canonicalTarget))) {
       return false;
     }
   }
@@ -84,6 +76,59 @@ export async function untrustedDeferredLazyCdTarget(
   if (await isTrustedLazyCdTarget(targetPath, isTrusted)) return undefined;
   const canonical = await canonicalLazyCdTarget(targetPath);
   return (await isLazyWorktree(canonical)) ? canonical : undefined;
+}
+
+export async function statTrustedSessionCdTarget(
+  targetPath: string,
+  currentDir: string,
+  allowedRoots: unknown,
+  allowMaterialize: boolean,
+  folderTrustEnabled: boolean,
+): Promise<Stats | undefined> {
+  const canMaterialize =
+    allowMaterialize &&
+    (!folderTrustEnabled ||
+      (await isTrustedLazyCdTarget(
+        targetPath,
+        (candidate) => loadTrustedFolders().isPathTrusted(candidate) === true,
+      )));
+  return statSessionCdTarget(
+    targetPath,
+    currentDir,
+    allowedRoots,
+    canMaterialize,
+  );
+}
+
+export async function resolveAddedDirectoryTarget(
+  targetPath: string,
+  currentDir: string,
+  folderTrustEnabled: boolean,
+): Promise<string> {
+  const stats = await statTrustedSessionCdTarget(
+    targetPath,
+    currentDir,
+    undefined,
+    true,
+    folderTrustEnabled,
+  );
+  if (!stats?.isDirectory()) {
+    throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
+      errorKind: 'directory_not_found',
+      path: targetPath,
+    });
+  }
+  try {
+    return await fs.realpath(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new RequestError(-32002, `Directory not found: ${targetPath}`, {
+        errorKind: 'directory_not_found',
+        path: targetPath,
+      });
+    }
+    throw error;
+  }
 }
 
 export async function statSessionCdTarget(
