@@ -207,6 +207,13 @@ export async function startTelemetrySdk(
       config.getCliVersion() || 'unknown',
   });
 
+  const externalTelemetryEnabled = config.getTelemetryEnabled();
+  const localSessionTraceDir =
+    config.getLocalSessionTraceDir?.()?.trim() || undefined;
+  if (!externalTelemetryEnabled && !localSessionTraceDir) {
+    return undefined;
+  }
+
   // One-time user-visible summary of resource-attribute diagnostics
   // produced during config resolution. The per-warning `diag.warn` calls
   // route to the OTel debug log; without this summary, an operator whose
@@ -215,23 +222,18 @@ export async function startTelemetrySdk(
   // here does not interleave with the TUI.
   // `?? []` defends against test mocks (`vi.mock('../config/config.js')`)
   // that auto-stub Config methods to return undefined.
-  const attrWarnings = config.getTelemetryResourceAttributeWarnings() ?? [];
-  if (attrWarnings.length > 0) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      `[qwen-code telemetry] ${attrWarnings.length} resource attribute issue(s):`,
-    );
-    for (const w of attrWarnings) {
+  if (externalTelemetryEnabled) {
+    const attrWarnings = config.getTelemetryResourceAttributeWarnings() ?? [];
+    if (attrWarnings.length > 0) {
       // eslint-disable-next-line no-console
-      console.warn(`  - ${w}`);
+      console.warn(
+        `[qwen-code telemetry] ${attrWarnings.length} resource attribute issue(s):`,
+      );
+      for (const w of attrWarnings) {
+        // eslint-disable-next-line no-console
+        console.warn(`  - ${w}`);
+      }
     }
-  }
-
-  const externalTelemetryEnabled = config.getTelemetryEnabled();
-  const localSessionTraceDir =
-    config.getLocalSessionTraceDir?.()?.trim() || undefined;
-  if (!externalTelemetryEnabled && !localSessionTraceDir) {
-    return undefined;
   }
 
   const localSpanProcessor = localSessionTraceDir

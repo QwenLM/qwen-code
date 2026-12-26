@@ -8,11 +8,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { diag, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import type { Config } from '../config/config.js';
 import {
+  forceFlushTraces,
   initializeTelemetry,
   isTelemetrySdkInitialized,
   shutdownTelemetry,
   refreshSessionContext,
 } from './sdk.js';
+import { LocalSessionLlmSpanProcessor } from './local-session-llm-exporter.js';
 import { resolveHttpOtlpUrl } from './otlp-urls.js';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-grpc';
@@ -825,9 +827,20 @@ describe('Telemetry SDK', () => {
       });
       stub({
         getTelemetryEnabled: false,
+        getTelemetryResourceAttributeWarnings: [
+          'Skipping malformed OTEL_RESOURCE_ATTRIBUTES entry: "bogus"',
+        ],
         getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-local-only'),
       });
-      await initializeTelemetry(mockConfig);
+      const consoleWarnSpy = vi
+        .spyOn(console, 'warn')
+        .mockImplementation(() => {});
+      try {
+        await initializeTelemetry(mockConfig);
+        expect(consoleWarnSpy).not.toHaveBeenCalled();
+      } finally {
+        consoleWarnSpy.mockRestore();
+      }
 
       expect(diagWarnSpy).not.toHaveBeenCalledWith(
         expect.stringContaining('External OTLP export was skipped'),
@@ -841,6 +854,44 @@ describe('Telemetry SDK', () => {
       expect(trace.getSpanContext(extracted!)?.traceId).toBe('5'.repeat(32));
     } finally {
       diagWarnSpy.mockRestore();
+    }
+  });
+
+  it('logs a warning when forceFlushTraces times out before local flush finishes', async () => {
+    const appendFileSpy = vi
+      .spyOn(fs, 'appendFile')
+      .mockResolvedValue(undefined);
+    const mkdirSpy = vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockResolvedValue(undefined);
+    const symlinkSpy = vi.spyOn(fs, 'symlink').mockResolvedValue(undefined);
+    const flushSpy = vi
+      .spyOn(LocalSessionLlmSpanProcessor.prototype, 'forceFlush')
+      .mockImplementation(() => new Promise(() => {}));
+    try {
+      stub({
+        getTelemetryEnabled: false,
+        getLocalSessionTraceDir: path.join(os.tmpdir(), 'qwen-sdk-flush-to'),
+      });
+      await initializeTelemetry(mockConfig);
+      await withDebugLogFile('flush-timeout-session', async () => {
+        await forceFlushTraces(5);
+        await vi.waitFor(() => {
+          expect(appendFileSpy).toHaveBeenCalledWith(
+            expect.stringContaining('flush-timeout-session'),
+            expectOtelDebugLogLine(
+              'WARN',
+              'Timed out flushing local traces after 5ms',
+            ),
+            'utf8',
+          );
+        });
+      });
+    } finally {
+      flushSpy.mockRestore();
+      appendFileSpy.mockRestore();
+      mkdirSpy.mockRestore();
+      unlinkSpy.mockRestore();
+      symlinkSpy.mockRestore();
     }
   });
 
