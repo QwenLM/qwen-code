@@ -248,4 +248,40 @@ describe('composer selection receipts', () => {
     delete (window as { __TAURI__?: unknown }).__TAURI__;
     mockConnection.status = 'connected';
   });
+
+  it('forwards the session model boundary and busy state to the composer scope', async () => {
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {},
+    };
+    mockConnection.modelBoundary = {
+      sessionId: 'session-1',
+      revision: 2,
+      epoch: 'e1',
+      id: 'pending-1',
+      modelId: 'model-b',
+    };
+    testState.sessionHasActivePrompt = true;
+    const { rerender } = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelScope).toEqual({
+      busy: true,
+      pending: mockConnection.modelBoundary,
+    });
+    expect(testState.latestChatEditorProps?.modelControlsDisabled).toBe(false);
+
+    mockConnection.loadingTranscript = true;
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelControlsDisabled).toBe(true);
+    expect(testState.latestChatEditorProps?.modelScope?.busy).toBe(true);
+
+    mockConnection.sessionId = undefined;
+    mockConnection.context = undefined;
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelScope).toBeUndefined();
+  });
 });

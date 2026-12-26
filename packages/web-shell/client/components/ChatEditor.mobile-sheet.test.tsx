@@ -524,6 +524,7 @@ interface ChatEditorRenderProps
     | 'workflowModePending'
     | 'onWorkflowModeChange'
     | 'modelPickerScope'
+    | 'modelScope'
     | 'modelShortcutsKey'
     | 'onCollapseComposer'
   > {

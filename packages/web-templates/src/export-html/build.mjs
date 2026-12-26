@@ -972,7 +972,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // renders with renderMode="document", where charts are disabled and neither
 // collapse nor chat-noise filtering runs, so the scanner could never fire.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_184_185;
+// Web Shell session-scoped model switch (turn-boundary picker hint, pending
+// row, scope-aware model trigger) merged with main 2c1ab2241204 measures
+// 2,185,395 injected JS bytes on Node 26.12.1 (component CSS 2,056,392),
+// +1,210 over the 2,184,185 row above. Re-track with the same 713 / 1,713
+// margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_185_395;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

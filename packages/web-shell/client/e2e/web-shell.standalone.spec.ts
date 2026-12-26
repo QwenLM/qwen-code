@@ -148,7 +148,10 @@ for (const target of ['draft', 'session'] as const) {
           // persisting the activated model as the workspace default.
           body: {
             modelId,
-            _meta: { 'qwen.session.modelPersistDefault': false },
+            _meta: {
+              'qwen.session.modelPersistDefault': false,
+              modelAtTurnBoundary: true,
+            },
           },
         }),
       ]);

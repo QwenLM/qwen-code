@@ -4506,7 +4506,7 @@ export const ChatEditor = memo(
                   disabled={modelControlsDisabled}
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (hover.model.pinOnClick(e)) {
+                    if (hover.model.pinOnClick(e) && !modelScope?.busy) {
                       void modelRefresh?.refresh?.();
                     }
                     core.closeSlashMenu();

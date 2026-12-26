@@ -8,7 +8,10 @@ import type {
   ContextUsageControls,
   RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
-import type { DaemonProductSessionContext } from '../daemon/session/types';
+import type {
+  DaemonConnectionState,
+  DaemonProductSessionContext,
+} from '../daemon/session/types';
 import { TurnNotificationNavigationContext } from '../daemon/session/turn-notification-context';
 
 import {
@@ -286,6 +289,7 @@ type MockConnection = {
   sessionId: string | undefined;
   runtimeStopped?: boolean;
   context?: DaemonSessionContextStatus;
+  modelBoundary?: DaemonConnectionState['modelBoundary'];
   clientId: string;
   displayName: string | undefined;
   titleSource?: 'manual' | 'auto';
@@ -4707,6 +4711,7 @@ beforeEach(() => {
   mockConnection.clientId = 'client-1';
   mockConnection.sessionContext = undefined;
   mockConnection.context = undefined;
+  mockConnection.modelBoundary = undefined;
   mockConnection.workspaceCwd = '/tmp/project';
   mockConnection.status = 'connected';
   mockConnection.runtimeStopped = false;
@@ -4989,6 +4994,7 @@ beforeEach(() => {
   testState.queuedPromptSessionHasActivePrompt = false;
   testState.chatEditorRenderCount = 0;
   testState.latestChatEditorProps = null;
+  testState.latestAuthMessageProps = null;
   testState.latestCommandPalette = null;
   testState.latestSidebarSelectedWorkspaceCwd = undefined;
   testState.latestSidebarOnSelectWorkspace = undefined;
