@@ -177,6 +177,29 @@ describe('Config lazy MCP reload preparation', () => {
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
   });
 
+  it('treats undefined prospective gating as cleared for excluded and pending lists', async () => {
+    const clearedConfig = new Config({
+      cwd: worktree,
+      targetDir: worktree,
+      debugMode: false,
+      model: 'test-model',
+      usageStatisticsEnabled: false,
+      bareMode: false,
+      mcpServers: { local: { command: 'node', scope: 'project' } },
+      excludedMcpServers: ['local'],
+      pendingMcpServers: ['local'],
+    });
+    (clearedConfig as unknown as { initialized: boolean }).initialized = true;
+    await clearedConfig.prepareMcpServersReload(
+      {
+        local: { command: 'node', scope: 'project' },
+      } as Record<string, MCPServerConfig>,
+      undefined,
+      { excluded: undefined, pending: undefined },
+    );
+    expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+  });
+
   it('leaves the settings layer untouched when reinitialize materialization fails', async () => {
     const before = config.getSettingsMcpServers();
     materializeLazyWorktreeMock.mockRejectedValueOnce(

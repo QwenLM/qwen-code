@@ -14,7 +14,12 @@ import type {
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import type { DaemonLogger } from '../daemon-logger.js';
+import {
+  resolveBranchWorktreeBaseCheckout,
+  type BranchWorktreeBaseCheckout,
+} from '../branch-worktree-preparation.js';
 import { acquireWorktreeOwnershipOp } from '../server/worktree-ownership-op.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
@@ -216,6 +221,68 @@ export async function armBranchRouteFence(
       releaseOwnership();
     },
   };
+}
+
+export async function armBranchWorktreeBaseFence({
+  runtime,
+  sessionId,
+  sessionService,
+  base,
+  worktreeRoot,
+  res,
+}: {
+  runtime: {
+    workspaceCwd: string;
+    bridge: BranchFenceBridge & {
+      getSessionExecutionSnapshot(
+        sessionId: string,
+      ): Parameters<typeof resolveBranchWorktreeBaseCheckout>[0]['snapshot'];
+    };
+  };
+  sessionId: string;
+  sessionService: { getWorktreeSessionPath(sessionId: string): string };
+  base: BranchWorktreeBaseCheckout;
+  worktreeRoot?: string;
+  res: {
+    writable: boolean;
+    status: (code: number) => { json: (body: unknown) => void };
+  };
+}): Promise<BranchRouteFence | undefined> {
+  const fence = await armBranchRouteFence(
+    runtime.bridge,
+    sessionId,
+    base.checkoutCwd,
+  );
+  try {
+    const currentBase = await resolveBranchWorktreeBaseCheckout({
+      workspaceCwd: runtime.workspaceCwd,
+      sessionId,
+      snapshot: runtime.bridge.getSessionExecutionSnapshot(sessionId),
+      sidecarPath: sessionService.getWorktreeSessionPath(sessionId),
+      worktreeRoot,
+    });
+    if (
+      !currentBase ||
+      currentBase.repoTop !== base.repoTop ||
+      currentBase.checkoutCwd !== base.checkoutCwd ||
+      currentBase.headCommit !== base.headCommit ||
+      currentBase.branch !== base.branch
+    ) {
+      fence.release();
+      if (res.writable) {
+        res.status(409).json({
+          error: 'The current session cwd cannot be used as a worktree base',
+          code: 'worktree_base_checkout_unsupported',
+        });
+      }
+      return undefined;
+    }
+    await materializeLazyWorktree(base.checkoutCwd);
+    return fence;
+  } catch (error) {
+    fence.release();
+    throw error;
+  }
 }
 
 export function getWorktreeInitialCwdRejectionKind(

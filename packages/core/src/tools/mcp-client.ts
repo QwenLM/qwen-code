@@ -34,6 +34,7 @@ import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
 import { MCP_SERVER_COMMAND_NAME } from '../config/mcp-server-config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
+import { isLazyWorktreeSync } from '../services/lazy-worktree-paths.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { McpToolsRefresh } from './mcp-tools-refresh.js';
@@ -3630,6 +3631,12 @@ export async function createTransport(
   }
 
   if (mcpServerConfig.command) {
+    if (mcpServerConfig.cwd && isLazyWorktreeSync(mcpServerConfig.cwd)) {
+      const { materializeLazyWorktree } = await import(
+        '../services/lazy-worktree.js'
+      );
+      await materializeLazyWorktree(mcpServerConfig.cwd);
+    }
     validateAgentPluginStdioRuntimePaths(mcpServerConfig);
     if (mcpServerConfig.cwd && !existsSync(mcpServerConfig.cwd)) {
       throw new Error(

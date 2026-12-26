@@ -231,20 +231,24 @@ export async function getDirectoryContextString(
   }
   const workspaceContext = config.getWorkspaceContext();
   const workspaceDirectories = workspaceContext.getDirectories();
-  if (
-    workspaceDirectories.length === 1 &&
-    (await isLazyWorktree(workspaceDirectories[0]))
-  ) {
+  const deferredCheckouts = await Promise.all(
+    workspaceDirectories.map((directory) => isLazyWorktree(directory)),
+  );
+  if (workspaceDirectories.length === 1 && deferredCheckouts[0]) {
     return `I'm currently working in the directory: ${workspaceDirectories[0]}\nThis isolated checkout is deferred. Workspace tools automatically populate it from the session's starting commit.`;
   }
 
   const permissionManager = config.getPermissionManager?.();
   const folderStructures = await Promise.all(
-    workspaceDirectories.map((dir) =>
-      getFolderStructure(dir, {
-        fileService: config.getFileService(),
-        ...(permissionManager ? { permissionManager } : {}),
-      }),
+    workspaceDirectories.map((dir, index) =>
+      deferredCheckouts[index]
+        ? Promise.resolve(
+            `${dir}\nThis isolated checkout is deferred. Workspace tools automatically populate it from the session's starting commit.`,
+          )
+        : getFolderStructure(dir, {
+            fileService: config.getFileService(),
+            ...(permissionManager ? { permissionManager } : {}),
+          }),
     ),
   );
 

@@ -56,7 +56,6 @@ import {
   createWorktreeSessionMarker,
   createWorktreeSessionMarkerExclusive,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { materializeLazyWorktree } from '@qwen-code/qwen-code-core/services/lazy-worktree.js';
 import { isLazyWorktreeSupportedPlatform } from '@qwen-code/qwen-code-core/services/lazy-worktree-paths.js';
 import {
   SessionIdCaseConflictError,
@@ -4537,12 +4536,15 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
-                branchFence = await wtInit.armBranchRouteFence(
-                  runtime.bridge,
+                branchFence = await wtInit.armBranchWorktreeBaseFence({
+                  runtime,
                   sessionId,
-                  base.checkoutCwd,
-                );
-                await materializeLazyWorktree(base.checkoutCwd);
+                  sessionService,
+                  base,
+                  worktreeRoot: branchWorktreeRoot.normalized,
+                  res,
+                });
+                if (!branchFence) return;
                 journal = await createBranchWorktreeJournal({
                   journalPath,
                   targetSessionId,

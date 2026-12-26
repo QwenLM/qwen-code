@@ -1551,13 +1551,6 @@ export async function loadCliConfig(
     }
   }
 
-  const fileService = provisionalWorkspace
-    ? undefined
-    : new FileDiscoveryService(
-        workingDir,
-        settings.context?.fileFiltering?.customIgnoreFiles,
-      );
-
   const includeDirectories =
     provisionalWorkspace || agentHostReadOnly
       ? []
@@ -2294,6 +2287,14 @@ export async function loadCliConfig(
       await materializeLazyWorktree(workingDir);
     }
   }
+
+  const fileService = provisionalWorkspace
+    ? undefined
+    : new FileDiscoveryService(
+        workingDir,
+        settings.context?.fileFiltering?.customIgnoreFiles,
+      );
+
   // Project hooks are gated like project MCP servers (#4615): a cloned
   // repository's `.qwen/settings.json` must not run commands unreviewed. Only
   // a YOLO asked for on the command line skips it — a workspace can set

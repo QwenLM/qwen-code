@@ -100,6 +100,10 @@ async function createNestedLazyHarness(): Promise<{
   const nested = path.join(workspace, 'inner');
   await fsp.mkdir(nested);
   await initRepo(nested, 'nested readme');
+  await fsp.mkdir(path.join(nested, 'src'));
+  await fsp.writeFile(path.join(nested, 'src/data.txt'), 'nested data\n');
+  git(nested, 'add', '.');
+  git(nested, 'commit', '-qm', 'nested data');
   const base = git(nested, 'rev-parse', 'HEAD');
   const result = await new GitWorktreeService(nested).createUserWorktree(
     'lazy',
@@ -410,6 +414,20 @@ describe.runIf(process.platform === 'linux')(
       await expect(
         materializeLazyWorktree(h.worktree),
       ).resolves.toBeUndefined();
+    });
+
+    it('materializes a nested lazy worktree for an explicit glob target', async () => {
+      const h = await createNestedLazyHarness();
+      scratch = h.scratch;
+      const fs = h.factory.forRequest({
+        originatorClientId: 'client',
+        sessionId: 'session',
+        route: 'TEST',
+      });
+      const rel = path.relative(h.workspace, h.worktree);
+      const hits = await fs.glob(`${rel}/src/**`, { includeIgnored: true });
+      expect(hits).toContain(path.join(h.worktree, 'src/data.txt'));
+      expect(await isLazyWorktree(h.worktree)).toBe(false);
     });
 
     it('materializes a nested lazy worktree and its lazy parent workspace', async () => {

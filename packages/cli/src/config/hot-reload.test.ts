@@ -445,6 +445,25 @@ describe('registerMcpHotReload', () => {
     );
   });
 
+  it('passes undefined prospective excluded list when settings removed gating', async () => {
+    const fc = makeFakeConfig(cwd, {
+      settingsMcp: { local: { command: 'node' } },
+      gating: { excluded: ['local'] },
+    });
+    registerMcpHotReload(watcher, settings, fc.config, undefined);
+
+    merged.mcpServers = { local: { command: 'node' } };
+    merged.mcp = {};
+    await listener([]);
+
+    expect(fc.prepareMcpServersReload).toHaveBeenCalledWith(
+      { local: { command: 'node' } },
+      undefined,
+      { excluded: undefined, pending: [] },
+    );
+    expect(fc.setExcludedMcpServers).toHaveBeenCalledWith([]);
+  });
+
   it('does NOT reconcile when neither servers nor admission lists changed', async () => {
     const fc = makeFakeConfig(cwd, {
       settingsMcp: { a: { command: 'a' } },

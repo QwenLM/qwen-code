@@ -1,0 +1,103 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { promises as fsp } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import * as SdkClientStdioLib from '@modelcontextprotocol/client/stdio';
+import { describe, expect, it, vi } from 'vitest';
+import type { MCPServerConfig } from '../config/config.js';
+import { createTransport } from './mcp-client.js';
+
+const materializeLazyWorktreeMock = vi.hoisted(() => vi.fn());
+vi.mock('@modelcontextprotocol/client/stdio');
+vi.mock('../services/lazy-worktree.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../services/lazy-worktree.js')>();
+  return { ...actual, materializeLazyWorktree: materializeLazyWorktreeMock };
+});
+
+async function createLazyCwd(): Promise<{ root: string; worktree: string }> {
+  const root = await fsp.mkdtemp(
+    path.join(tmpdir(), 'qwen-mcp-transport-lazy-'),
+  );
+  const worktree = path.join(root, '.qwen', 'worktrees', 'lazy');
+  await fsp.mkdir(worktree, { recursive: true });
+  const marker = path.join(root, '.git', 'worktrees', 'lazy', 'qwen-lazy');
+  await fsp.mkdir(path.dirname(marker), { recursive: true });
+  await fsp.writeFile(marker, 'base\n');
+  return { root, worktree };
+}
+
+describe('MCP stdio transport lazy worktree materialization', () => {
+  it('materializes a lazy worktree cwd before creating the stdio transport', async () => {
+    const { root, worktree } = await createLazyCwd();
+    const order: string[] = [];
+    materializeLazyWorktreeMock.mockReset().mockImplementation(async () => {
+      order.push('materialize');
+    });
+    const stdioSpy = vi
+      .spyOn(SdkClientStdioLib, 'StdioClientTransport')
+      .mockImplementation(() => {
+        order.push('spawn');
+        return {} as SdkClientStdioLib.StdioClientTransport;
+      });
+    try {
+      await createTransport(
+        'local',
+        {
+          command: process.execPath,
+          args: ['-e', ''],
+          cwd: worktree,
+        } as MCPServerConfig,
+        false,
+      );
+      expect(order).toEqual(['materialize', 'spawn']);
+      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+    } finally {
+      stdioSpy.mockRestore();
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not materialize for a remote-only server', async () => {
+    const { root, worktree } = await createLazyCwd();
+    materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
+    try {
+      await createTransport(
+        'remote',
+        {
+          httpUrl: 'https://example.invalid/mcp',
+          cwd: worktree,
+        } as MCPServerConfig,
+        false,
+      );
+      expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not materialize for a non-lazy cwd', async () => {
+    materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
+    const stdioSpy = vi
+      .spyOn(SdkClientStdioLib, 'StdioClientTransport')
+      .mockReturnValue({} as SdkClientStdioLib.StdioClientTransport);
+    try {
+      await createTransport(
+        'local',
+        {
+          command: process.execPath,
+          cwd: tmpdir(),
+        } as MCPServerConfig,
+        false,
+      );
+      expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+    } finally {
+      stdioSpy.mockRestore();
+    }
+  });
+});

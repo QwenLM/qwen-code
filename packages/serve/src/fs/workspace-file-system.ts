@@ -1380,21 +1380,25 @@ class WorkspaceFileSystemImpl implements WorkspaceFileSystem {
         await this.materializeLazyCanonical(cwdReal);
         searchRoots.push({ cwd: cwdReal, workspace });
       }
-      if (
-        patternParts[0] === '.qwen' &&
-        patternParts[1] === 'worktrees' &&
-        patternParts[2] &&
-        !/[*?[\]{}()|!+@]/.test(patternParts[2])
-      ) {
-        for (const searchRoot of searchRoots) {
-          await this.materializeLazyInput(
-            path.join(
-              searchRoot.cwd,
-              patternParts[0],
-              patternParts[1],
-              patternParts[2],
-            ),
-          );
+      const lazyPatternTargets: string[] = [];
+      for (let index = 0; index + 2 < patternParts.length; index++) {
+        if (
+          patternParts[index] !== '.qwen' ||
+          patternParts[index + 1] !== 'worktrees' ||
+          !patternParts[index + 2] ||
+          /[*?[\]{}()|!+@]/.test(patternParts[index + 2])
+        ) {
+          continue;
+        }
+        const prefix = patternParts.slice(0, index);
+        if (prefix.some((part) => /[*?[\]{}()|!+@]/.test(part))) continue;
+        lazyPatternTargets.push(
+          path.join(...prefix, '.qwen', 'worktrees', patternParts[index + 2]),
+        );
+      }
+      for (const searchRoot of searchRoots) {
+        for (const target of lazyPatternTargets) {
+          await this.materializeLazyInput(path.join(searchRoot.cwd, target));
         }
       }
       // Prune ignored directories and physical ignored entries during the

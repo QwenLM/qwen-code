@@ -101,7 +101,7 @@ export function filterMcpServersForDiscovery(
         !isMcpServerDisabledForDiscovery(
           config,
           name,
-          excludedPatterns,
+          excludedPatterns ?? [],
           settingsServers ?? {},
         ) && !isMcpServerPendingApprovalWith(config, name, pendingServers),
     ),
