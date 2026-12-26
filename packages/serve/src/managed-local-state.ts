@@ -823,6 +823,27 @@ async function validateGitAncestors(canonical: string): Promise<string[]> {
   return gitAncestors;
 }
 
+function assertValidH2DataPath(canonical: string): void {
+  if (canonical.includes(';')) {
+    throw new Error(
+      'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
+    );
+  }
+}
+
+export async function validateManagedLocalH2RestoreTarget(
+  canonical: string,
+): Promise<void> {
+  // Stricter than startup: ambient Git roots have no launcher-written .gitignore here.
+  if ((await validateGitAncestors(canonical)).length > 0) {
+    throw new Error(
+      `Managed data directory "${canonical}" must be outside every Git worktree. Use a directory outside the project.`,
+    );
+  }
+  assertValidH2DataPath(canonical);
+  await chmod(canonical, 0o700);
+}
+
 async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
   const gitignorePath = path.join(canonical, '.gitignore');
   const expectedBytes = Buffer.byteLength(MANAGED_LOCAL_GITIGNORE_CONTENT);
@@ -1069,10 +1090,8 @@ export async function openManagedLocalState(
     const database = options?.database ?? { engine: 'h2' as const };
     const databaseTarget =
       database.engine === 'mysql' ? database.displayTarget : undefined;
-    if (database.engine === 'h2' && canonical.includes(';')) {
-      throw new Error(
-        'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
-      );
+    if (database.engine === 'h2') {
+      assertValidH2DataPath(canonical);
     }
     const cliVersion =
       options?.cliVersion ?? (await getServeHost().getVersion());
