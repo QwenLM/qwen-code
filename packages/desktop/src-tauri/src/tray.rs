@@ -12,16 +12,16 @@ use tauri::{AppHandle, Manager, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 use crate::lifecycle_gate::{
-    compute_active_task_count, confirm_daemon_action, fetch_session_catalog, format_task_count,
-    is_session_active, probe_daemon_health, request_app_exit, session_display_title,
-    session_recency_key, truncate_chars, try_begin_lifecycle_action, ActiveWorkSummary,
+    compute_active_task_count, confirm_daemon_action, format_task_count, is_session_active,
+    probe_daemon_snapshot, request_app_exit, session_display_title, session_recency_key,
+    session_urgency_rank, truncate_chars, try_begin_lifecycle_action, ActiveWorkSummary,
     CatalogSessionEntry, DaemonHealthSnapshot, UpdateInstallOutcome, DAEMON_GRACEFUL_STOP_TIMEOUT,
-    DAEMON_PID_EXIT_TIMEOUT,
 };
 use crate::{
     check_for_update, focus_main_window, initial_workspace, is_same_origin, lock,
     navigate_to_bootstrap, origin_of, runtime_credentials, start_runtime_async,
-    stop_runtime_gracefully, updates_disabled, ApplicationState,
+    stop_runtime_gracefully, update_check_notice, update_check_notice_dialog, updates_disabled,
+    ApplicationState, UpdateCheckResult,
 };
 
 pub(crate) const TRAY_ID: &str = "qwen-code-tray";
@@ -47,6 +47,7 @@ const MENU_SESSION_RECENT_PREFIX: &str = "tray:session:recent:";
 pub(crate) enum TrayDaemonStatus {
     Starting,
     RunningActive { active_count: usize },
+    RunningUnknown { active_count: usize },
     RunningIdle,
     Stopped { error: Option<String> },
 }
@@ -91,6 +92,12 @@ pub(crate) struct TraySnapshot {
 struct CachedActiveState {
     summary: ActiveWorkSummary,
     captured_at: Instant,
+}
+
+enum CachedActiveUpdate {
+    Keep,
+    Clear,
+    Set(ActiveWorkSummary),
 }
 
 pub(crate) struct TrayController {
@@ -254,16 +261,19 @@ fn refresh_once(app: &AppHandle, controller: &TrayController) {
     let available_update = lock(&controller.available_update).clone();
     let update_checking = controller.update_checking.load(Ordering::SeqCst);
 
-    let Some((snapshot, active_cache)) = collect_snapshot(app, available_update, update_checking)
-    else {
-        // Keep the last rendered snapshot and cached active-work hint intact on
-        // transient probe failures while the daemon is still registered.
-        return;
-    };
-    *lock(&controller.cached_active) = active_cache.map(|summary| CachedActiveState {
-        summary,
-        captured_at: Instant::now(),
-    });
+    let (snapshot, cache_update) = collect_snapshot(app, available_update, update_checking);
+    match cache_update {
+        CachedActiveUpdate::Keep => {}
+        CachedActiveUpdate::Clear => {
+            *lock(&controller.cached_active) = None;
+        }
+        CachedActiveUpdate::Set(summary) => {
+            *lock(&controller.cached_active) = Some(CachedActiveState {
+                summary,
+                captured_at: Instant::now(),
+            });
+        }
+    }
 
     {
         let last = lock(&controller.last_snapshot);
@@ -289,61 +299,74 @@ fn refresh_once(app: &AppHandle, controller: &TrayController) {
     *lock(&controller.last_snapshot) = Some(snapshot);
 }
 
+fn running_unknown_snapshot(
+    available_update: Option<String>,
+    update_checking: bool,
+) -> TraySnapshot {
+    TraySnapshot {
+        status: TrayDaemonStatus::RunningUnknown { active_count: 0 },
+        active_sessions: Vec::new(),
+        overflow_active_count: 0,
+        recent_sessions: Vec::new(),
+        available_update,
+        update_checking,
+    }
+}
+
 fn collect_snapshot(
     app: &AppHandle,
     available_update: Option<String>,
     update_checking: bool,
-) -> Option<(TraySnapshot, Option<ActiveWorkSummary>)> {
+) -> (TraySnapshot, CachedActiveUpdate) {
+    let empty_snapshot = |status: TrayDaemonStatus| TraySnapshot {
+        status,
+        active_sessions: Vec::new(),
+        overflow_active_count: 0,
+        recent_sessions: Vec::new(),
+        available_update: available_update.clone(),
+        update_checking,
+    };
     let Some(state) = app.try_state::<ApplicationState>() else {
-        return Some((
-            TraySnapshot {
-                status: TrayDaemonStatus::Stopped { error: None },
-                active_sessions: Vec::new(),
-                overflow_active_count: 0,
-                recent_sessions: Vec::new(),
-                available_update,
-                update_checking,
-            },
-            None,
-        ));
+        return (
+            empty_snapshot(TrayDaemonStatus::Stopped { error: None }),
+            CachedActiveUpdate::Clear,
+        );
     };
 
     if state.starting.load(Ordering::SeqCst) != 0 {
-        return Some((
-            TraySnapshot {
-                status: TrayDaemonStatus::Starting,
-                active_sessions: Vec::new(),
-                overflow_active_count: 0,
-                recent_sessions: Vec::new(),
-                available_update,
-                update_checking,
-            },
-            None,
-        ));
+        return (
+            empty_snapshot(TrayDaemonStatus::Starting),
+            CachedActiveUpdate::Clear,
+        );
     }
 
     let Some((base_url, token)) = runtime_credentials(app) else {
         let error = lock(&state.last_error)
             .as_ref()
             .map(|failure| failure.message.clone());
-        return Some((
-            TraySnapshot {
-                status: TrayDaemonStatus::Stopped { error },
-                active_sessions: Vec::new(),
-                overflow_active_count: 0,
-                recent_sessions: Vec::new(),
-                available_update,
-                update_checking,
-            },
-            None,
-        ));
+        return (
+            empty_snapshot(TrayDaemonStatus::Stopped { error }),
+            CachedActiveUpdate::Clear,
+        );
     };
 
-    let health = probe_daemon_health(&base_url, &token).ok()?;
-    let sessions = fetch_session_catalog(&base_url, &token).unwrap_or_default();
-    let (snapshot, active_summary) =
-        build_tray_snapshot(&health, &sessions, available_update, update_checking);
-    Some((snapshot, Some(active_summary)))
+    let Ok(probe) = probe_daemon_snapshot(&base_url, &token, true) else {
+        // The daemon is still registered but the probe could not be read:
+        // render unknown instead of freezing a stale snapshot, while leaving
+        // the last cached active hint to expire on its own TTL.
+        return (
+            running_unknown_snapshot(available_update, update_checking),
+            CachedActiveUpdate::Keep,
+        );
+    };
+    let (snapshot, active_summary) = build_tray_snapshot(
+        &probe.health,
+        &probe.sessions,
+        available_update,
+        update_checking,
+        probe.incomplete,
+    );
+    (snapshot, CachedActiveUpdate::Set(active_summary))
 }
 
 pub(crate) fn build_tray_snapshot(
@@ -351,6 +374,7 @@ pub(crate) fn build_tray_snapshot(
     sessions: &[CatalogSessionEntry],
     available_update: Option<String>,
     update_checking: bool,
+    probe_incomplete: bool,
 ) -> (TraySnapshot, ActiveWorkSummary) {
     let visible: Vec<&CatalogSessionEntry> = sessions
         .iter()
@@ -384,7 +408,11 @@ pub(crate) fn build_tray_snapshot(
             .cmp(session_recency_key(a))
             .then_with(|| a.session_id.cmp(&b.session_id))
     };
-    active_raw.sort_by(sort_by_recency);
+    active_raw.sort_by(|a, b| {
+        session_urgency_rank(a)
+            .cmp(&session_urgency_rank(b))
+            .then_with(|| sort_by_recency(a, b))
+    });
     recent_raw.sort_by(sort_by_recency);
 
     let active_count = compute_active_task_count(health, active_raw.len());
@@ -401,7 +429,9 @@ pub(crate) fn build_tray_snapshot(
         .map(|session| to_tray_session_item(session, multi_workspace, false))
         .collect();
 
-    let status = if active_count > 0 {
+    let status = if probe_incomplete {
+        TrayDaemonStatus::RunningUnknown { active_count }
+    } else if active_count > 0 {
         TrayDaemonStatus::RunningActive { active_count }
     } else {
         TrayDaemonStatus::RunningIdle
@@ -418,6 +448,7 @@ pub(crate) fn build_tray_snapshot(
             .map(|item| item.title.clone())
             .collect(),
         probe_failed: false,
+        probe_incomplete,
     };
 
     (
@@ -445,7 +476,10 @@ fn to_tray_session_item(
             TraySessionKind::ActivePrompt
         } else if session.has_running_background_tasks {
             TraySessionKind::BackgroundTask
-        } else if session.active_work_state.as_deref() == Some("unknown") {
+        } else if matches!(
+            session.active_work_state.as_deref(),
+            Some("unknown" | "unsupported")
+        ) {
             TraySessionKind::ActivityUnknown
         } else {
             TraySessionKind::BackgroundTask
@@ -493,6 +527,9 @@ pub(crate) fn format_status_header(status: &TrayDaemonStatus) -> String {
         TrayDaemonStatus::RunningActive { active_count } => {
             format!("Daemon: Running · {}", format_task_count(*active_count))
         }
+        TrayDaemonStatus::RunningUnknown { .. } => {
+            "Daemon: Running · activity unknown".to_string()
+        }
         TrayDaemonStatus::RunningIdle => "Daemon: Idle".to_string(),
         TrayDaemonStatus::Stopped { .. } => "Daemon: Stopped".to_string(),
     }
@@ -503,6 +540,9 @@ pub(crate) fn format_tooltip(snapshot: &TraySnapshot) -> String {
         TrayDaemonStatus::Starting => "Qwen Code — Starting daemon…".to_string(),
         TrayDaemonStatus::RunningActive { active_count } => {
             format!("Qwen Code — Running · {}", format_task_count(*active_count))
+        }
+        TrayDaemonStatus::RunningUnknown { .. } => {
+            "Qwen Code — Running · activity unknown".to_string()
         }
         TrayDaemonStatus::RunningIdle => "Qwen Code — Idle".to_string(),
         TrayDaemonStatus::Stopped { error: Some(err) } => {
@@ -519,6 +559,7 @@ pub(crate) fn format_tooltip(snapshot: &TraySnapshot) -> String {
 pub(crate) fn format_macos_title(status: &TrayDaemonStatus) -> String {
     match status {
         TrayDaemonStatus::RunningActive { active_count } => active_count.to_string(),
+        TrayDaemonStatus::RunningUnknown { .. } => "?".to_string(),
         TrayDaemonStatus::Starting => "…".to_string(),
         TrayDaemonStatus::RunningIdle | TrayDaemonStatus::Stopped { .. } => String::new(),
     }
@@ -573,9 +614,10 @@ fn build_tray_menu(
         builder = builder.item(&error_item);
     }
 
-    if !snapshot.active_sessions.is_empty() {
+    if !snapshot.active_sessions.is_empty() || snapshot.overflow_active_count > 0 {
         let active_total = match snapshot.status {
-            TrayDaemonStatus::RunningActive { active_count } => active_count,
+            TrayDaemonStatus::RunningActive { active_count }
+            | TrayDaemonStatus::RunningUnknown { active_count } => active_count,
             _ => snapshot.active_sessions.len(),
         };
         builder = builder.item(
@@ -651,7 +693,9 @@ fn build_tray_menu(
 
     let daemon_running = matches!(
         snapshot.status,
-        TrayDaemonStatus::RunningActive { .. } | TrayDaemonStatus::RunningIdle
+        TrayDaemonStatus::RunningActive { .. }
+            | TrayDaemonStatus::RunningUnknown { .. }
+            | TrayDaemonStatus::RunningIdle
     );
     let daemon_stopped = matches!(snapshot.status, TrayDaemonStatus::Stopped { .. });
 
@@ -893,11 +937,22 @@ fn restart_daemon_from_tray(app: AppHandle) {
         if !confirmed {
             return;
         }
-        let _ =
-            stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT, DAEMON_PID_EXIT_TIMEOUT);
+        let stop_outcome = stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT);
         let state = app.state::<ApplicationState>();
         *lock(&state.origin) = None;
         if state.exit_confirmed.load(Ordering::SeqCst) {
+            return;
+        }
+        if !stop_outcome.verified() {
+            crate::mark_stop_unconfirmed(&app);
+            app.dialog()
+                .message(
+                    "The local daemon did not confirm shutdown; restart was cancelled to avoid starting a second daemon.",
+                )
+                .title("Local daemon did not stop")
+                .kind(MessageDialogKind::Error)
+                .blocking_show();
+            request_refresh(&app);
             return;
         }
         match resolve_tray_workspace(&app) {
@@ -945,10 +1000,21 @@ fn stop_daemon_from_tray(app: AppHandle) {
         if !confirmed {
             return;
         }
-        let _ =
-            stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT, DAEMON_PID_EXIT_TIMEOUT);
+        let stop_outcome = stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT);
         let state = app.state::<ApplicationState>();
         if state.exit_confirmed.load(Ordering::SeqCst) {
+            return;
+        }
+        if !stop_outcome.verified() {
+            crate::mark_stop_unconfirmed(&app);
+            app.dialog()
+                .message(
+                    "The local daemon did not confirm shutdown and was not marked as stopped. Check for a lingering Qwen Code process before restarting.",
+                )
+                .title("Local daemon did not stop")
+                .kind(MessageDialogKind::Error)
+                .blocking_show();
+            request_refresh(&app);
             return;
         }
         *lock(&state.origin) = None;
@@ -1001,7 +1067,7 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
         controller.update_checking.store(false, Ordering::SeqCst);
 
         match check_result {
-            Ok(Some(update)) => {
+            Ok(UpdateCheckResult::Available(update)) => {
                 let version = update.version.clone();
                 controller.set_available_update(Some(version.clone()));
                 match crate::lifecycle_gate::confirm_and_install_update(
@@ -1044,17 +1110,19 @@ fn check_or_install_update_from_tray(app: AppHandle, require_idle_confirmation: 
                     }
                 }
             }
-            Ok(None) => {
+            Ok(result) => {
+                let Some(notice) = update_check_notice(&result) else {
+                    return;
+                };
                 controller.set_available_update(None);
-                let current_version = env!("CARGO_PKG_VERSION");
+                let (title, message) =
+                    update_check_notice_dialog(notice, env!("CARGO_PKG_VERSION"));
                 let _ = tauri::async_runtime::spawn_blocking({
                     let app = app.clone();
                     move || {
                         app.dialog()
-                            .message(format!(
-                                "You're already running the latest version of Qwen Code Desktop (v{current_version})."
-                            ))
-                            .title("No updates available")
+                            .message(message)
+                            .title(title)
                             .kind(MessageDialogKind::Info)
                             .blocking_show();
                     }
@@ -1084,8 +1152,8 @@ mod tests {
     use super::{
         build_new_session_script, build_open_session_script, build_tray_snapshot,
         escape_menu_label, format_macos_title, format_session_menu_label, format_status_header,
-        format_tooltip, TrayDaemonStatus, TraySessionItem, TraySessionKind, TraySnapshot,
-        MAX_ACTIVE_SESSIONS, MAX_RECENT_SESSIONS,
+        format_tooltip, running_unknown_snapshot, TrayDaemonStatus, TraySessionItem,
+        TraySessionKind, TraySnapshot, MAX_ACTIVE_SESSIONS, MAX_RECENT_SESSIONS,
     };
     use crate::lifecycle_gate::{CatalogSessionEntry, DaemonHealthSnapshot};
 
@@ -1149,8 +1217,13 @@ mod tests {
             ..DaemonHealthSnapshot::default()
         };
 
-        let (snapshot, summary) =
-            build_tray_snapshot(&health, &sessions, Some("0.31.0".to_string()), false);
+        let (snapshot, summary) = build_tray_snapshot(
+            &health,
+            &sessions,
+            Some("0.31.0".to_string()),
+            false,
+            false,
+        );
 
         assert_eq!(
             snapshot.status,
@@ -1204,7 +1277,7 @@ mod tests {
             ..DaemonHealthSnapshot::default()
         };
 
-        let (snapshot, _) = build_tray_snapshot(&health, &[waiting, bg], None, false);
+        let (snapshot, _) = build_tray_snapshot(&health, &[waiting, bg], None, false, false);
         assert_eq!(snapshot.active_sessions.len(), 2);
         assert_eq!(
             snapshot.active_sessions[0].kind,
@@ -1245,7 +1318,7 @@ mod tests {
             ..DaemonHealthSnapshot::default()
         };
 
-        let (snapshot, summary) = build_tray_snapshot(&health, &[session], None, false);
+        let (snapshot, summary) = build_tray_snapshot(&health, &[session], None, false, false);
         assert_eq!(
             snapshot.status,
             TrayDaemonStatus::RunningActive { active_count: 1 }
@@ -1264,6 +1337,154 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_activity_renders_unknown_status_in_tray() {
+        let session = make_session(
+            "s-active",
+            Some("Running task"),
+            "/repo-a",
+            "2026-12-22T10:02:00.000Z",
+            true,
+        );
+        let health = DaemonHealthSnapshot {
+            status: "degraded".to_string(),
+            reason: Some("acp_channel_quarantined".to_string()),
+            sessions: 1,
+            active_prompts: 1,
+            active_work: true,
+            active_work_reporting: Some("partial".to_string()),
+            active_work_stale_ms: Some(1200),
+            ..DaemonHealthSnapshot::default()
+        };
+        let (snapshot, summary) = build_tray_snapshot(&health, &[session], None, false, true);
+        assert_eq!(
+            snapshot.status,
+            TrayDaemonStatus::RunningUnknown { active_count: 1 }
+        );
+        assert!(summary.probe_incomplete);
+        assert_eq!(
+            format_status_header(&snapshot.status),
+            "Daemon: Running · activity unknown"
+        );
+        assert_eq!(
+            format_tooltip(&snapshot),
+            "Qwen Code — Running · activity unknown"
+        );
+        assert_eq!(format_macos_title(&snapshot.status), "?");
+
+        let idle_unknown = build_tray_snapshot(
+            &DaemonHealthSnapshot {
+                status: "ok".to_string(),
+                ..DaemonHealthSnapshot::default()
+            },
+            &[],
+            None,
+            false,
+            true,
+        )
+        .0;
+        assert_eq!(
+            idle_unknown.status,
+            TrayDaemonStatus::RunningUnknown { active_count: 0 }
+        );
+    }
+
+    #[test]
+    fn waiting_sessions_rank_before_newer_background_sessions() {
+        let mut sessions = vec![make_session(
+            "waiting-oldest",
+            Some("Need approval"),
+            "/repo-a",
+            "2026-12-22T08:00:00.000Z",
+            false,
+        )];
+        sessions[0].is_waiting_for_permission = true;
+        for i in 1..=MAX_ACTIVE_SESSIONS {
+            sessions.push(make_session(
+                &format!("bg-{i}"),
+                Some(&format!("Background {i}")),
+                "/repo-a",
+                &format!("2026-12-22T10:0{i}:00.000Z"),
+                false,
+            ));
+            let last = sessions.last_mut().expect("session");
+            last.has_running_background_tasks = true;
+        }
+        let health = DaemonHealthSnapshot {
+            status: "ok".to_string(),
+            sessions: sessions.len(),
+            active_work: true,
+            active_work_reporting: Some("full".to_string()),
+            ..DaemonHealthSnapshot::default()
+        };
+        let (snapshot, _) = build_tray_snapshot(&health, &sessions, None, false, false);
+        assert_eq!(snapshot.active_sessions.len(), MAX_ACTIVE_SESSIONS);
+        assert_eq!(snapshot.active_sessions[0].session_id, "waiting-oldest");
+        assert_eq!(
+            snapshot.active_sessions[0].kind,
+            TraySessionKind::WaitingForInput
+        );
+        assert_eq!(snapshot.overflow_active_count, 1);
+    }
+
+    #[test]
+    fn health_floor_count_survives_empty_catalog_for_overflow() {
+        let health = DaemonHealthSnapshot {
+            status: "ok".to_string(),
+            active_prompts: 2,
+            active_work: true,
+            active_work_reporting: Some("full".to_string()),
+            ..DaemonHealthSnapshot::default()
+        };
+        let (snapshot, _) = build_tray_snapshot(&health, &[], None, false, false);
+        assert_eq!(
+            snapshot.status,
+            TrayDaemonStatus::RunningActive { active_count: 2 }
+        );
+        assert!(snapshot.active_sessions.is_empty());
+        assert_eq!(snapshot.overflow_active_count, 2);
+    }
+
+    #[test]
+    fn probe_failure_snapshot_is_unknown_with_empty_lists_and_keeps_update_state() {
+        let snapshot = running_unknown_snapshot(Some("0.32.0".to_string()), true);
+        assert_eq!(
+            snapshot.status,
+            TrayDaemonStatus::RunningUnknown { active_count: 0 }
+        );
+        assert!(snapshot.active_sessions.is_empty());
+        assert!(snapshot.recent_sessions.is_empty());
+        assert_eq!(snapshot.overflow_active_count, 0);
+        assert_eq!(snapshot.available_update.as_deref(), Some("0.32.0"));
+        assert!(snapshot.update_checking);
+    }
+
+    #[test]
+    fn unsupported_activity_sessions_are_shown_as_unknown_not_recent() {
+        let mut session = make_session(
+            "s-unsupported",
+            Some("Legacy child"),
+            "/repo-a",
+            "2026-12-22T10:02:00.000Z",
+            false,
+        );
+        session.active_work_state = Some("unsupported".to_string());
+        let health = DaemonHealthSnapshot {
+            status: "ok".to_string(),
+            sessions: 1,
+            active_work_reporting: Some("partial".to_string()),
+            ..DaemonHealthSnapshot::default()
+        };
+        let (snapshot, summary) = build_tray_snapshot(&health, &[session], None, false, true);
+        assert_eq!(snapshot.active_sessions.len(), 1);
+        assert_eq!(
+            snapshot.active_sessions[0].kind,
+            TraySessionKind::ActivityUnknown
+        );
+        assert!(snapshot.recent_sessions.is_empty());
+        assert_eq!(summary.active_titles, vec!["Legacy child"]);
+    }
+
+    #[test]
     fn menu_labels_escape_muda_mnemonics() {
         assert_eq!(
             escape_menu_label("Fix R&D && ship <alpha>"),
@@ -1279,6 +1500,13 @@ mod tests {
             "Daemon: Running · 3 active tasks"
         );
         assert_eq!(format_macos_title(&active_status), "3");
+
+        let unknown_status = TrayDaemonStatus::RunningUnknown { active_count: 2 };
+        assert_eq!(
+            format_status_header(&unknown_status),
+            "Daemon: Running · activity unknown"
+        );
+        assert_eq!(format_macos_title(&unknown_status), "?");
 
         let idle_status = TrayDaemonStatus::RunningIdle;
         assert_eq!(format_status_header(&idle_status), "Daemon: Idle");

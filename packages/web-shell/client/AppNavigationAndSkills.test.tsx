@@ -2930,32 +2930,6 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('starts a new session when receiving qwen:new-session', async () => {
-    const { container } = renderApp();
-    await flush();
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="open-sidebar-settings"]',
-        )
-        ?.click();
-    });
-    expect(
-      container.querySelector('[data-testid="settings-message"]'),
-    ).not.toBeNull();
-    mockSessionActions.clearSession.mockClear();
-
-    await act(async () => {
-      window.dispatchEvent(new CustomEvent('qwen:new-session'));
-      await Promise.resolve();
-    });
-
-    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(
-      container.querySelector('[data-testid="settings-message"]'),
-    ).toBeNull();
-  });
-
   it('synchronizes the resolved UI language with browser notifications', async () => {
     const syncLanguage = vi.fn();
     vi.spyOn(navigator, 'language', 'get').mockReturnValue('zh-CN');

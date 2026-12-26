@@ -9,6 +9,7 @@ use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
 use runtime::{
     graceful_stop_runtime_handle, resolve_workspace, stop_runtime_handle, DesktopRuntime,
+    GracefulStopOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -183,9 +184,9 @@ impl PendingRuntime {
         stop_runtime_handle(&self.child);
     }
 
-    fn stop_gracefully(&self, graceful_timeout: Duration, exit_verify_timeout: Duration) -> bool {
+    fn stop_gracefully(&self, graceful_timeout: Duration) -> GracefulStopOutcome {
         self.stopping.store(true, Ordering::SeqCst);
-        graceful_stop_runtime_handle(&self.child, graceful_timeout, exit_verify_timeout)
+        graceful_stop_runtime_handle(&self.child, graceful_timeout)
     }
 }
 
@@ -208,8 +209,98 @@ pub(crate) struct ApplicationState {
     pub(crate) update_in_progress: AtomicBool,
     pub(crate) lifecycle_action: Arc<AtomicBool>,
     pub(crate) graceful_stop_serial: Mutex<()>,
+    pub(crate) runtime_spawn_serial: Mutex<()>,
     pub(crate) tray: Mutex<Option<Arc<tray::TrayController>>>,
     is_rosetta: bool,
+}
+
+#[cfg(target_os = "macos")]
+const APP_QUIT_MENU_ID: &str = "app:quit";
+
+#[cfg(target_os = "macos")]
+fn build_macos_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadata, Menu, MenuItemBuilder, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
+        WINDOW_SUBMENU_ID,
+    };
+
+    let pkg_info = app.package_info();
+    let config = app.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+    let quit_item = MenuItemBuilder::with_id(APP_QUIT_MENU_ID, "Quit Qwen Code")
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
+    let app_menu = Submenu::with_items(
+        app,
+        pkg_info.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, Some(about_metadata))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )?;
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[&PredefinedMenuItem::close_window(app, None)?],
+    )?;
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[&PredefinedMenuItem::fullscreen(app, None)?],
+    )?;
+    let window_menu = Submenu::with_id_and_items(
+        app,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    let help_menu = Submenu::with_id_and_items(app, HELP_SUBMENU_ID, "Help", true, &[])?;
+    Menu::with_items(
+        app,
+        &[
+            &app_menu,
+            &file_menu,
+            &edit_menu,
+            &view_menu,
+            &window_menu,
+            &help_menu,
+        ],
+    )
 }
 
 fn main() {
@@ -234,6 +325,15 @@ fn main() {
             install_update,
         ])
         .setup(setup_app);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .enable_macos_default_menu(false)
+        .menu(|app| build_macos_app_menu(app))
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == APP_QUIT_MENU_ID {
+                lifecycle_gate::request_app_exit(app.clone());
+            }
+        });
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,
@@ -265,15 +365,12 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 save_window_state(app_handle);
                 let state = app_handle.state::<ApplicationState>();
-                let update_committing = state.update_in_progress.load(Ordering::SeqCst)
-                    && state.exit_confirmed.load(Ordering::SeqCst);
-                if update_committing
-                    || (!state.exit_confirmed.load(Ordering::SeqCst)
-                        && (lock(&state.runtime).is_some()
-                            || lock(&state.pending_runtime).is_some()))
-                {
+                let exit_confirmed = state.exit_confirmed.load(Ordering::SeqCst);
+                let daemon_present =
+                    lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some();
+                if lifecycle_gate::should_prevent_window_close(exit_confirmed, daemon_present) {
                     api.prevent_close();
-                    if !update_committing {
+                    if !exit_confirmed {
                         lifecycle_gate::request_app_exit(app_handle.clone());
                     }
                 }
@@ -283,8 +380,10 @@ fn main() {
         RunEvent::ExitRequested { api, code, .. } => {
             let state = app_handle.state::<ApplicationState>();
             if code.is_none()
-                && state.exit_confirmed.load(Ordering::SeqCst)
-                && state.update_in_progress.load(Ordering::SeqCst)
+                && lifecycle_gate::update_commit_blocks_user_exit(
+                    state.exit_confirmed.load(Ordering::SeqCst),
+                    state.update_in_progress.load(Ordering::SeqCst),
+                )
             {
                 api.prevent_exit();
                 return;
@@ -304,7 +403,10 @@ fn main() {
         RunEvent::Exit => {
             tray::shutdown(app_handle);
             save_window_state(app_handle);
-            stop_runtime(app_handle);
+            let _ = stop_runtime_gracefully(
+                app_handle,
+                lifecycle_gate::DAEMON_GRACEFUL_STOP_TIMEOUT,
+            );
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
@@ -435,11 +537,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         update_in_progress: AtomicBool::new(false),
         lifecycle_action: Arc::new(AtomicBool::new(false)),
         graceful_stop_serial: Mutex::new(()),
+        runtime_spawn_serial: Mutex::new(()),
         tray: Mutex::new(None),
         is_rosetta: is_running_under_rosetta(),
     });
 
-    match tray::init_tray(&handle) {
+    match catch_tray_init(|| tray::init_tray(&handle)) {
         Ok(controller) => {
             *lock(&handle.state::<ApplicationState>().tray) = Some(controller);
         }
@@ -564,6 +667,7 @@ async fn choose_workspace(
     let workspace = folder
         .into_path()
         .map_err(|error| format!("Failed to read selected workspace: {error}"))?;
+    let _action_guard = begin_runtime_start_action(&app)?;
     if !start_runtime_async(app, workspace.clone(), false) {
         return Err(
             "Qwen Code is exiting or installing an update; the workspace could not start."
@@ -648,13 +752,8 @@ fn set_web_preview_origin(
 // choice, then restarts the current runtime against the new root. The daemon
 // creates the root lazily on first use; the shell must not pre-create it.
 fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool, String> {
+    let _action_guard = begin_runtime_start_action(app)?;
     let state = app.state::<ApplicationState>();
-    if state.exit_confirmed.load(Ordering::SeqCst) {
-        return Err(
-            "Qwen Code is exiting or installing an update; the Conversations folder cannot change right now."
-                .to_string(),
-        );
-    }
     if state.settings.conversations_dir() == dir {
         // Re-selecting the current folder (or resetting when already on the
         // default) must not restart the runtime and interrupt live sessions.
@@ -686,16 +785,7 @@ fn apply_conversations_dir(app: &AppHandle, dir: Option<PathBuf>) -> Result<bool
 #[tauri::command]
 fn restart_runtime(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
-    if app
-        .state::<ApplicationState>()
-        .exit_confirmed
-        .load(Ordering::SeqCst)
-    {
-        return Err(
-            "Qwen Code is exiting or installing an update; the local daemon cannot restart right now."
-                .to_string(),
-        );
-    }
+    let _action_guard = begin_runtime_start_action(&app)?;
     let last_workspace = lock(&app.state::<ApplicationState>().last_workspace).clone();
     let (workspace, create_if_missing) = match last_workspace {
         Some(workspace) => workspace,
@@ -741,17 +831,43 @@ fn open_logs(
 #[tauri::command]
 async fn install_update(webview: WebviewWindow, app: AppHandle) -> Result<(), String> {
     require_bootstrap_origin(&webview)?;
-    let update = check_for_update(&app)
-        .await?
-        .ok_or_else(|| "No desktop update is available.".to_string())?;
-    tray::set_available_update(&app, Some(update.version.clone()));
-    match lifecycle_gate::confirm_and_install_update(&app, update, true).await? {
-        lifecycle_gate::UpdateInstallOutcome::Installed
-        | lifecycle_gate::UpdateInstallOutcome::Cancelled => Ok(()),
-        lifecycle_gate::UpdateInstallOutcome::AlreadyInProgress => Err(
-            "Another update or local daemon action is already in progress.".to_string(),
-        ),
+    match check_for_update(&app).await? {
+        UpdateCheckResult::Available(update) => {
+            tray::set_available_update(&app, Some(update.version.clone()));
+            match lifecycle_gate::confirm_and_install_update(&app, update, true).await? {
+                lifecycle_gate::UpdateInstallOutcome::Installed
+                | lifecycle_gate::UpdateInstallOutcome::Cancelled => Ok(()),
+                lifecycle_gate::UpdateInstallOutcome::AlreadyInProgress => Err(
+                    "Another update or local daemon action is already in progress.".to_string(),
+                ),
+            }
+        }
+        UpdateCheckResult::UpToDate => {
+            Err("No desktop update is available.".to_string())
+        }
+        UpdateCheckResult::Unavailable => {
+            Err("Desktop updates are not available in this build.".to_string())
+        }
     }
+}
+
+fn begin_runtime_start_action(
+    app: &AppHandle,
+) -> Result<lifecycle_gate::LifecycleActionGuard, String> {
+    let Some(guard) = lifecycle_gate::try_begin_lifecycle_action(app) else {
+        return Err("Another update or local daemon action is already in progress.".to_string());
+    };
+    if app
+        .state::<ApplicationState>()
+        .exit_confirmed
+        .load(Ordering::SeqCst)
+    {
+        return Err(
+            "Qwen Code is exiting or installing an update; the local daemon cannot start right now."
+                .to_string(),
+        );
+    }
+    Ok(guard)
 }
 
 pub(crate) fn start_runtime_async(
@@ -817,6 +933,8 @@ pub(crate) fn start_runtime_async(
             emit_runtime_failure(&app, generation, error, false);
             return;
         }
+        let spawn_state = app.state::<ApplicationState>();
+        let mut spawn_guard = Some(lock(&spawn_state.runtime_spawn_serial));
         if state.exit_confirmed.load(Ordering::SeqCst) {
             let _ =
                 state
@@ -840,13 +958,17 @@ pub(crate) fn start_runtime_async(
                     child,
                     stopping,
                 };
-                let mut slot = lock(&state.pending_runtime);
-                if state.start_generation.load(Ordering::SeqCst) == generation {
-                    *slot = Some(pending);
-                } else {
-                    drop(slot);
+                let generation_current =
+                    state.start_generation.load(Ordering::SeqCst) == generation;
+                if !generation_current {
                     pending.stop();
+                    drop(spawn_guard.take());
+                    return;
                 }
+                let mut slot = lock(&state.pending_runtime);
+                *slot = Some(pending);
+                drop(slot);
+                drop(spawn_guard.take());
             },
         ) {
             Ok(runtime) => {
@@ -949,6 +1071,28 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
     tray::request_refresh(app);
 }
 
+pub(crate) fn mark_stop_unconfirmed(app: &AppHandle) {
+    let state = app.state::<ApplicationState>();
+    *lock(&state.origin) = None;
+    lock(&state.preview_origins).clear();
+    state.manually_stopped.store(false, Ordering::SeqCst);
+    *lock(&state.last_error) = Some(RuntimeFailure {
+        message: "Local daemon exit could not be confirmed; it may still be running.".to_string(),
+        kind: ErrorKind::Generic,
+    });
+    tray::request_refresh(app);
+}
+
+fn catch_tray_init<T>(init: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(init)) {
+        Ok(result) => result,
+        Err(_) => Err(
+            "System tray initialization failed (missing indicator library?); continuing without tray."
+                .to_string(),
+        ),
+    }
+}
+
 pub(crate) fn runtime_credentials(app: &AppHandle) -> Option<(Url, String)> {
     let state = app.try_state::<ApplicationState>()?;
     let guard = lock(&state.runtime);
@@ -958,6 +1102,7 @@ pub(crate) fn runtime_credentials(app: &AppHandle) -> Option<(Url, String)> {
 
 fn stop_runtime(app: &AppHandle) {
     let state = app.state::<ApplicationState>();
+    let _spawn_serial = lock(&state.runtime_spawn_serial);
     state.start_generation.fetch_add(1, Ordering::SeqCst);
     state.starting.store(0, Ordering::SeqCst);
     lock(&state.preview_origins).clear();
@@ -977,23 +1122,27 @@ fn stop_runtime(app: &AppHandle) {
 pub(crate) fn stop_runtime_gracefully(
     app: &AppHandle,
     graceful_timeout: Duration,
-    exit_verify_timeout: Duration,
-) -> bool {
+) -> GracefulStopOutcome {
     let state = app.state::<ApplicationState>();
     let _serial = lock(&state.graceful_stop_serial);
-    state.start_generation.fetch_add(1, Ordering::SeqCst);
-    state.starting.store(0, Ordering::SeqCst);
-    lock(&state.preview_origins).clear();
-    let mut exited = true;
-    let runtime = lock(&state.runtime).take();
+    let (runtime, pending) = {
+        let _spawn_serial = lock(&state.runtime_spawn_serial);
+        state.start_generation.fetch_add(1, Ordering::SeqCst);
+        state.starting.store(0, Ordering::SeqCst);
+        lock(&state.preview_origins).clear();
+        (
+            lock(&state.runtime).take(),
+            lock(&state.pending_runtime).take(),
+        )
+    };
+    let mut outcome = GracefulStopOutcome::NoChild;
     if let Some(runtime) = runtime {
-        exited &= runtime.stop_gracefully(graceful_timeout, exit_verify_timeout);
+        outcome = outcome.merge(runtime.stop_gracefully(graceful_timeout));
     }
-    let pending = lock(&state.pending_runtime).take();
     if let Some(pending) = pending {
-        exited &= pending.stop_gracefully(graceful_timeout, exit_verify_timeout);
+        outcome = outcome.merge(pending.stop_gracefully(graceful_timeout));
     }
-    exited
+    outcome
 }
 
 fn clear_pending_runtime(state: &ApplicationState, generation: u64) {
@@ -1326,7 +1475,7 @@ fn check_updates_silently(app: AppHandle) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        let Ok(Some(update)) = check_for_update(&app).await else {
+        let Ok(UpdateCheckResult::Available(update)) = check_for_update(&app).await else {
             return;
         };
         let version = update.version.clone();
@@ -1390,16 +1539,54 @@ fn resolve_update_endpoints(configured: Option<Vec<String>>) -> Vec<String> {
     }
 }
 
-pub(crate) async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
+pub(crate) enum UpdateCheckResult {
+    Available(Update),
+    UpToDate,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateCheckNotice {
+    UpToDate,
+    Unavailable,
+}
+
+pub(crate) fn update_check_notice(result: &UpdateCheckResult) -> Option<UpdateCheckNotice> {
+    match result {
+        UpdateCheckResult::Available(_) => None,
+        UpdateCheckResult::UpToDate => Some(UpdateCheckNotice::UpToDate),
+        UpdateCheckResult::Unavailable => Some(UpdateCheckNotice::Unavailable),
+    }
+}
+
+pub(crate) fn update_check_notice_dialog(
+    notice: UpdateCheckNotice,
+    current_version: &str,
+) -> (String, String) {
+    match notice {
+        UpdateCheckNotice::UpToDate => (
+            "No updates available".to_string(),
+            format!(
+                "You're already running the latest version of Qwen Code Desktop (v{current_version})."
+            ),
+        ),
+        UpdateCheckNotice::Unavailable => (
+            "Updates unavailable".to_string(),
+            "Desktop updates are not available in this build.".to_string(),
+        ),
+    }
+}
+
+pub(crate) async fn check_for_update(app: &AppHandle) -> Result<UpdateCheckResult, String> {
     let app = app.clone();
     let endpoints = resolve_update_endpoints(configured_updater_endpoints(&app));
     if endpoints.is_empty() {
-        // A branded build that ships no updater feed must not check updates.
-        return Ok(None);
+        // A branded build that ships no updater feed must not claim it is current.
+        return Ok(UpdateCheckResult::Unavailable);
     }
     let target = configured_updater_target(&app);
     let endpoint_refs: Vec<&str> = endpoints.iter().map(String::as_str).collect();
-    check_update_feeds(&endpoint_refs, |endpoint| {
+    let update = check_update_feeds(&endpoint_refs, |endpoint| {
         let app = app.clone();
         let endpoint = endpoint.to_string();
         let target = target.clone();
@@ -1421,7 +1608,11 @@ pub(crate) async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, 
                 .map_err(|error| error.to_string())
         }
     })
-    .await
+    .await?;
+    Ok(match update {
+        Some(update) => UpdateCheckResult::Available(update),
+        None => UpdateCheckResult::UpToDate,
+    })
 }
 
 async fn check_update_feeds<T, F, Fut>(
@@ -1487,13 +1678,14 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        bootstrap_workspace, check_update_feeds, classify_failure,
+        bootstrap_workspace, catch_tray_init, check_update_feeds, classify_failure,
         configured_updater_target_from_plugins, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, is_allowed_navigation, is_bootstrap_url,
         is_rosetta_sysctl_output, is_safe_external_url, is_same_origin, origin_of,
-        preview_origin_of, resolve_update_endpoints, update_web_preview_origin,
-        updates_disabled_value, BootstrapState, ErrorKind,
-        RuntimeFailure, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, UPDATE_FEED_URLS,
+        preview_origin_of, resolve_update_endpoints, update_check_notice,
+        update_check_notice_dialog, update_web_preview_origin, updates_disabled_value,
+        BootstrapState, ErrorKind, RuntimeFailure, UpdateCheckNotice, UpdateCheckResult,
+        BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
     use super::{
@@ -1509,6 +1701,41 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use url::Url;
+
+    #[test]
+    fn tray_initialization_panic_degrades_without_aborting_startup() {
+        let failed: Result<(), String> = catch_tray_init(|| panic!("missing indicator library"));
+        assert!(failed
+            .expect_err("panic becomes an init error")
+            .contains("continuing without tray"));
+        let ok: Result<u8, String> = catch_tray_init(|| Ok(7));
+        assert_eq!(ok, Ok(7));
+    }
+
+    #[test]
+    fn update_check_notices_distinguish_unavailable_from_up_to_date() {
+        let unavailable = UpdateCheckResult::Unavailable;
+        assert_eq!(
+            update_check_notice(&unavailable),
+            Some(UpdateCheckNotice::Unavailable)
+        );
+        let (title, message) =
+            update_check_notice_dialog(UpdateCheckNotice::Unavailable, "0.31.0");
+        assert_eq!(title, "Updates unavailable");
+        assert_eq!(message, "Desktop updates are not available in this build.");
+        assert!(!message.contains("latest version"));
+
+        let up_to_date = UpdateCheckResult::UpToDate;
+        assert_eq!(
+            update_check_notice(&up_to_date),
+            Some(UpdateCheckNotice::UpToDate)
+        );
+        let (title, message) =
+            update_check_notice_dialog(UpdateCheckNotice::UpToDate, "0.31.0");
+        assert_eq!(title, "No updates available");
+        assert!(message.contains("latest version"));
+        assert!(message.contains("0.31.0"));
+    }
 
     #[test]
     fn updater_continues_after_a_stale_feed() {

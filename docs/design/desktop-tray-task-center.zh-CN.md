@@ -8,7 +8,7 @@
 
 ## 非目标
 
-- 在现有只读路由已能提供完整信号的前提下，不新增 daemon HTTP 接口，也不修改 `packages/cli/src/serve/daemon-status-health.ts`。
+- 在现有只读路由已能提供完整信号的前提下，不新增 daemon HTTP 接口，也不修改 `packages/serve/src/daemon-status-health.ts` 或 `packages/serve/src/routes/health.ts`。
 - 不额外构建自定义 WebView 托盘弹窗，沿用操作系统原生托盘菜单，保持低内存占用与跨平台一致性。
 - 托盘任务中心仅面向 Desktop 自身托管的本地 bundled `qwen serve` daemon，不覆盖远端 daemon。
 
@@ -18,18 +18,19 @@
 
 Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorization: Bearer <token>`）读取状态：
 
-- `GET /health?deep=true`：读取 daemon 就绪态、`activePrompts`、`activeWork`、`pendingPermissions`、`sessions` 与 `channelAlive`。
-- `POST /sessions/catalog`（请求体 `{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":20}}`）：跨全部已注册工作区读取活跃及最近更新会话，获取 `sessionId`、`workspaceCwd`、`displayName`、`hasActivePrompt`、`pendingPromptCount`、`hasRunningBackgroundTasks`、`activeWorkState`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError` 与活跃时间戳。
+- `GET /health?deep=true`：读取 daemon 就绪态、`activePrompts`、`activeWork`、`activeWorkReporting`、`activeWorkStaleMs`、`pendingPermissions`、`sessions`、`channelAlive` 以及 `status`/`reason`（包含可读的 HTTP 503 `degraded` 响应体）。
+- `POST /sessions/catalog`（请求体 `{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":100}}`）：跨全部已注册工作区读取活跃及最近更新会话，获取 `sessionId`、`workspaceCwd`、`displayName`、`hasActivePrompt`、`pendingPromptCount`、`hasRunningBackgroundTasks`、`activeWorkState`、`isWaitingForPermission`、`isWaitingForUserQuestion`、`hasTurnError` 与活跃时间戳。工作区返回 `error`、`nextCursor`、`liveMergeFailed` 或 `truncated` 时标记探测不完整，不再把缺失行静默当作空闲。
 
 无需改动 CLI 服务端代码。
 
 ### 2. 系统托盘 / 菜单栏（`packages/desktop/src-tauri/src/tray.rs`）
 
-在 `Cargo.toml` 中为 `tauri` 启用 `tray-icon` feature，并在 `setup_app` 阶段使用应用内嵌图标初始化系统托盘。若运行环境不支持系统托盘（如无指示器宿主的 headless Linux），记录错误并优雅降级，不阻断主窗口启动。
+在 `Cargo.toml` 中为 `tauri` 启用 `tray-icon` feature，并在 `setup_app` 阶段使用应用内嵌图标初始化系统托盘。若运行环境不支持系统托盘（如无指示器宿主的 headless Linux，或 Linux 缺少 `libayatana-appindicator3`/`libappindicator3` 导致加载 panic），会捕获并记录错误后优雅降级，不阻断主窗口启动。
 
 #### 运行态展示
 
 - **运行中 · 有活跃任务**：菜单头 `Daemon: Running · N active task(s)`，tooltip `Qwen Code — Running · N active task(s)`，macOS 菜单栏标题显示 `N`。
+- **运行中 · 活跃状态未知**：daemon 有响应，但活跃状态上报处于 degraded/不完整；菜单头 `Daemon: Running · activity unknown`，tooltip `Qwen Code — Running · activity unknown`，macOS 菜单栏标题显示 `?`。New Session 仍可用，并继续展示已知的活跃项/溢出提示。
 - **运行中 · 空闲**：菜单头 `Daemon: Idle`，tooltip `Qwen Code — Idle`，macOS 菜单栏标题置空。
 - **启动中**：菜单头 `Daemon: Starting…`，tooltip `Qwen Code — Starting daemon…`，macOS 菜单栏标题显示 `…`。
 - **已停止**：菜单头 `Daemon: Stopped`，tooltip `Qwen Code — Daemon stopped`，macOS 菜单栏标题置空。
@@ -38,18 +39,18 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 1. 禁用状态头（`Daemon: …`）。
 2. 分隔线。
-3. **Active Tasks** 分组（存在活跃会话时显示，最多 5 条；超出时追加禁用提示 `… and M more active`）。每条带精简状态前缀（`◆` 等待权限/用户输入，`●` 运行中的回合、后台任务或带 `(unknown)` 后缀的未知活跃状态），标题按 44 个 Unicode 字符安全截断；存在多个工作区时在末尾标注工作区目录名。`activeWorkState: "unknown"` 按活跃处理（fail closed），避免被误列为已完成最近会话。动态菜单文案将 `&` 转义为 `&&`，避免原生菜单层把单个 `&` 当作助记符吞掉。
+3. **Active Tasks** 分组（存在活跃会话或活跃计数有溢出时显示，最多 5 条；仅从 health 计数得知活跃数、可见列表为空时也显示 `… and M more active`）。等待权限/用户输入的会话在截断前优先排序，其次是运行中/后台/未知活跃项，再按最近时间排序。每条带精简状态前缀（`◆` 等待权限/用户输入，`●` 运行中的回合、后台任务或带 `(unknown)` 后缀的未知活跃状态），标题按 44 个 Unicode 字符安全截断；存在多个工作区时在末尾标注工作区目录名。`activeWorkState: "unknown"` 与 `"unsupported"` 按活跃/不完整处理（fail closed），避免被误列为带 `✓` 的已完成最近会话；`unsupported` 行带 `(unknown)` 后缀。动态菜单文案将 `&` 转义为 `&&`，避免原生菜单层把单个 `&` 当作助记符吞掉。
 4. **Recent Sessions** 分组（最多 5 条最近完成/失败的非活跃会话，失败会话带 `✕`，已完成会话带 `✓`）。
 5. 快捷控制项：
    - `Open Qwen Code`：取消最小化、显示并聚焦主窗口。
    - `New Session`：聚焦主窗口并触发新建会话（daemon 未运行时禁用）。
    - 本地 Daemon 控制：运行中/启动中显示 `Restart Local Daemon` 与 `Stop Local Daemon`；已停止时显示 `Start Local Daemon`。
-   - 更新控制：检测到新版本时显示 `Restart and Update to v<version>…`，否则显示 `Check for Updates…`。
+   - 更新控制：检测到新版本时显示 `Restart and Update to v<version>…`，否则显示 `Check for Updates…`。未配置更新源的构建点击检查时提示 `Desktop updates are not available in this build.`，而不是声称已是最新版。
    - `Quit Qwen Code`：统一进入退出保护闸门。
 
 #### 轮询、去重与点击跳转
 
-- 后台轮询线程每 5 秒刷新一次，并在 daemon 状态变更或更新检查完成后通过条件变量即时唤醒刷新。
+- 后台轮询线程每 5 秒刷新一次，并在 daemon 状态变更或更新检查完成后通过条件变量即时唤醒刷新。已注册 daemon 的 health 探测无法读取时，托盘渲染空的 `RunningUnknown` 快照而不是冻结旧快照；最近一次活跃缓存仅保留至 TTL 过期，确保真正卡死的 daemon 仍能在退出/更新时 fail-open。
 - 每次刷新构建不可变 `TraySnapshot` 并做 `PartialEq` 比较，仅在内容确实变化时调用 `set_menu` / `set_tooltip` / `set_title`，避免无谓菜单重建与界面闪烁。仅在 `set_menu` 成功后提交 target 映射；会话菜单项 ID 内嵌会话 ID 而非列表下标，避免旧菜单事件在刷新后解析到错误会话。
 - 点击任意会话项先聚焦主窗口：若主窗口已处于本地 daemon Web Shell 同源页面，则直接通过 `eval` 派发 `window.dispatchEvent(new CustomEvent('qwen:open-session', { detail: { sessionId, workspaceCwd } }))`（复用 `packages/web-shell/client/App.tsx` 既有监听器）实现无刷新跳转；若主窗口仍在 bootstrap 页面，则导航至 `/session/<encodedId>?workspace=<encodedWorkspaceId>#token=<token>`。
 - 点击 `New Session` 聚焦主窗口后，若已在 Web Shell 则派发 `window.dispatchEvent(new CustomEvent('qwen:new-session'))`（在 `App.tsx` 中新增最小监听调用 `createNewSession({ kind: 'inherit', leaveLive: true })`）；否则导航回 Web Shell 根路径。
@@ -57,17 +58,24 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 ### 3. 更新安装与退出保护闸门（`packages/desktop/src-tauri/src/lifecycle_gate.rs` + `runtime.rs`）
 
-#### 活跃任务探测
+#### 活跃任务探测（三态：空闲 / 活跃 / 未知）
 
-在中断本地 daemon 前，先发起 2 秒超时的实时探测（`GET /health?deep=true`）；若检测到活跃任务，继续请求 `POST /sessions/catalog` 提取最多 3 条活跃会话标题展示在确认弹窗中。若实时探测失败，优先回退到最近一次未过期的托盘活跃快照提示；若无活跃提示则 fail-open，避免卡死的 daemon 阻塞更新或退出。
+在中断本地 daemon 前，先发起 2 秒超时的 `GET /health?deep=true` 探测（允许读取 HTTP 503 `degraded` 响应体）；需要时再通过独立的 8 秒超时 catalog agent 请求 `POST /sessions/catalog`（冷缓存目录扫描会超过 2 秒 health 预算）以获取活跃会话标题。探测结果分为三态：
 
-#### 优雅停止 Daemon 与 PID 退出确认（`runtime.rs`）
+- **空闲**：`status: "ok"`、`activeWorkReporting` 为 `full`（兼容缺失该字段的旧响应）、计数为 0 且所需 catalog 响应完整。
+- **活跃**：health 计数或 catalog 行证明存在活跃工作（包括 `health.activeWork` 为 false 但仅有后台任务的会话行）。
+- **未知**：daemon 有响应但 `activeWorkReporting` 为 `partial`/`none`、health 状态为 `degraded`（即使带计数）、catalog 请求失败、单个工作区成员返回 `error`，或 catalog 分页带有 `nextCursor`/`truncated`/`liveMergeFailed`。此时对话框明确告知“无法核实是否有活跃任务”（有计数时报告“至少 N 个”），托盘渲染活跃状态未知，而不是冻结在旧快照。
 
-新增 `DesktopRuntime::stop_gracefully`：
+若 health 请求本身无法读取（网络/鉴权/超时），回退到最近未过期的托盘活跃提示（含未知提示），否则 fail-open，避免真正卡死的 daemon 阻塞更新或退出。只有确实读到的响应才 fail-closed。
 
-- **Unix**：向子进程组发送 `SIGTERM`（`command_group::UnixChildExt::signal`），每 50ms 轮询 `try_wait()` 最长 5 秒；超时升级为 `SIGKILL`（`child.kill()`）+ `wait()`。
-- **Windows**：终止进程组 Job Object（`child.kill()`）并等待 completion port 与进程句柄收割（`child.wait()`）。
-- **PID 退出轮询确认**：进程收割后再向操作系统轮询确认 PID 已彻底消失（Unix 下 `libc::kill(pid, 0)` 返回 `ESRCH`；Windows 下 `OpenProcess` + `WaitForSingleObject`），最长 2 秒，确保安装器替换文件前已释放全部文件锁。
+#### 优雅停止 Daemon 与退出观测（`runtime.rs`）
+
+`DesktopRuntime::stop_gracefully` 在更新安装或被守卫的退出前优雅停止 daemon，并返回自身观测结果（`NoChild` / `Exited` / `Unverified`），不再轮询 `command_group` 已经回收的 PID：
+
+- **Unix**：向子进程组发送 `SIGTERM`（`command_group::UnixChildExt::signal`），每 50ms 轮询 `try_wait()` 最长 5 秒；超时升级为 `SIGKILL`（`child.kill()`）+ `wait()`。`try_wait`/`wait` 成功即表示进程组已回收（`Exited`），等待失败为 `Unverified`。
+- **Windows**：终止进程组 Job Object（`child.kill()`）并等待 completion port 与进程句柄（`child.wait()`），按等待成功/失败映射为 `Exited`/`Unverified`。
+- `stop_runtime_gracefully` 合并 runtime 与 pending 的停止观测（`Unverified` 优先），串行化并发优雅停止，并与启动任务共享 `runtime_spawn_serial`，避免在 `DesktopRuntime::start` 刚 spawn 尚未登记 pending 时误报 `NoChild`。
+- 更新安装、托盘 Stop/Restart 及退出均要求已验证结果；遇到 `Unverified` 时更新取消，托盘 Stop/Restart 弹出错误并拒绝启动第二个 daemon，退出则取消并报错而不是可能遗留仍在运行的 daemon。
 
 #### 更新安装保护闸门
 
@@ -75,27 +83,30 @@ Desktop Rust 壳体复用现有本地回环地址与 Bearer Token（`Authorizati
 
 1. 探测活跃任务；若存在活跃任务，弹出警告框展示任务数与前 3 个标题（`Install & Restart Anyway` / `Later`）。
 2. 用户确认后先执行 `update.download(...)` 完成下载与签名校验，期间保持 daemon 正常运行；网络或验签失败不打断工作。下载完成后再次探测活跃任务；若期间出现新任务且此前未获活跃任务确认，则在提交前再次弹出活跃任务警告。
-3. 进入 `update.install(&bytes)` 前原子抢占 `exit_confirmed`（若并发退出已抢占则取消更新），优雅停止 bundled daemon 并轮询确认 PID 退出释放文件锁；若 PID 退出校验未通过则取消更新并恢复 daemon，不在存活进程上继续安装。`exit_confirmed` 置位期间，bootstrap/Web Shell 的启动/重启、Conversations 目录变更及托盘 daemon 操作均被拒绝，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。
-4. 若停止或 `update.install` 失败（含阻塞任务 join 失败），重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若成功则调用 `app.request_restart()`。
+3. 进入 `update.install(&bytes)` 前原子抢占 `exit_confirmed`（若并发退出已抢占则取消更新），优雅停止 bundled daemon 并要求停止观测为已验证；若为 `Unverified` 则取消更新并恢复 daemon，不在存活进程上继续安装。`exit_confirmed` 置位期间，bootstrap/Web Shell 的启动/重启、Conversations 目录变更及托盘 daemon 操作均被拒绝，用户主动关窗及 Cmd+Q/ExitRequested 会被阻止，直到更新完成或回滚。bootstrap/Web Shell 的启动命令与托盘 daemon 控制共享同一生命周期动作锁。
+4. 若 `update.install` 失败（含阻塞任务 join 失败），重置 `exit_confirmed = false`，向用户报错，并在此前 daemon 处于运行中或启动中时自动重启恢复；若停止观测为 `Unverified`，仅重置 `exit_confirmed`、标记托盘错误并报错，不自动拉起第二个 daemon；若成功则调用 `app.request_restart()`。
 
 #### 退出与关窗保护闸门
 
 由 `exit_confirmed`（已确认或更新重启直接放行）与 `exit_prompt_open`（防重复弹窗）共同保护：
 
-- 覆盖 `RunEvent::ExitRequested`、托盘 `Quit Qwen Code` 以及非 macOS 平台的 `WindowEvent::CloseRequested`（macOS 点红叉仍保留隐藏窗口行为）。
+- 覆盖 `RunEvent::ExitRequested`、托盘 `Quit Qwen Code`、非 macOS 平台的 `WindowEvent::CloseRequested`（macOS 点红叉仍保留隐藏窗口行为），以及 macOS 自定义应用菜单中的 `Quit Qwen Code`（`CmdOrCtrl+Q`），将原先直接 terminate 的默认 Quit 项改走统一闸门。Dock 退出 / 强制退出属于系统级终止，无法取消，但 `RunEvent::Exit` 仍会执行优雅停止。
+- 非 macOS 平台上，`exit_confirmed` 置位后 `CloseRequested` 仍会被阻止，避免优雅停止期间二次关窗提前终止进程。
 - 探测与原生对话框均在 `spawn_blocking` 中执行，避免阻塞主事件循环导致死锁。
 - 若 daemon 未运行或活跃任务数为 0：原子抢占 `exit_confirmed`（若并发更新已抢占则更新提交胜出，应用不退出），保存窗口状态，优雅停止 daemon 后 `app.exit(0)`。
-- 若存在活跃任务：弹出三按钮原生警告对话框（`YesNoCancelCustom`）：
+- 若存在活跃任务（或活跃状态未知）：有托盘时弹出三按钮原生警告对话框（`YesNoCancelCustom`）：
   - **Keep Running in Tray**：隐藏主窗口，保留 daemon 在托盘继续运行。
   - **Quit Anyway**：置位 `exit_confirmed = true`，优雅停止 daemon 并退出应用。
   - **Cancel**：取消退出，保持窗口不变。
-- 托盘的 `Restart Local Daemon` 与 `Stop Local Daemon` 复用同一活跃任务探测，有活跃任务时弹确认框后才执行停止或重启。
+  - 无托盘（或无法隐藏窗口）时使用同一闸门的两按钮对话框（`Quit Anyway` / `Cancel`）。
+- 托盘的 `Restart Local Daemon` 与 `Stop Local Daemon` 复用同一活跃任务探测，有活跃任务时弹确认框后才执行停止或重启；bootstrap/Web Shell 的启动命令通过生命周期动作锁与之互斥。
 
 ## 验证计划
 
 - Rust 单元测试（`cargo test --manifest-path packages/desktop/src-tauri/Cargo.toml`）：
-  - 覆盖活跃任务判定（含 fail-closed 的 `unknown` 状态）、活跃/最近会话分组与 5 条上限截断、overflow 计数、多工作区标识、菜单助记符转义、UTF-8 安全截断、tooltip/title 格式化及安全事件脚本拼装（`tray.rs`）。
-  - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析、缓存降级、生命周期动作互斥、三按钮结果跨平台解析与告警文案格式化（`lifecycle_gate.rs`）。
-  - 覆盖 Unix 下 `SIGTERM` 优雅退出、超时升级强杀与 PID 退出轮询验证（`runtime.rs`）。
-- Web Shell 测试（`packages/web-shell`）：TypeScript `typecheck` 及定向 `vitest` 单测验证 `qwen:new-session` 与 `qwen:open-session` 事件行为。
+  - 覆盖活跃任务判定（含 fail-closed 的 `unknown`/`unsupported` 状态）、活跃/最近会话分组、等待优先排序、5 条上限截断、无可见列表时的 overflow 渲染、多工作区标识、菜单助记符转义、未知运行态、UTF-8 安全截断、tooltip/title 格式化及安全事件脚本拼装（`tray.rs`）。
+  - 覆盖本地回环 Mock HTTP 服务下的活跃任务探测解析（200/503 degraded、计数、仅有后台任务行、catalog 成员错误、分页/截断标记、慢 catalog 超出 2 秒 health 预算）、三态降级语义、生命周期动作互斥、提交/失败回滚/退出守卫谓词、三按钮结果跨平台解析、托盘初始化 panic 降级及告警/更新/无更新源文案格式化（`lifecycle_gate.rs`、`main.rs`）。
+  - 覆盖 Unix 下 `SIGTERM` 优雅退出、超时升级强杀与 `NoChild`/`Exited`/`Unverified` 停止观测（`runtime.rs`）。
+  - `packages/desktop/scripts/test-release.js` 覆盖 bootstrap `stopped` 状态、Retry 可见性与静态脉冲样式。
+- Web Shell 测试（`packages/web-shell`）：TypeScript `typecheck` 及定向 `vitest` 单测验证 `qwen:new-session` 在无 cwd 草稿、回退到受信任 primary workspace 和 standalone 草稿三种情况下均丢弃 Live 上下文（`leaveLive`），同时覆盖 `qwen:open-session`。
 - 需在真实 macOS（菜单栏标题角标、左键展开、Cmd+Q 保护与隐藏常驻）及 Windows（托盘左右键区分、NSIS/MSI 更新前释放文件锁）环境补做跨平台实机/CI 验证。

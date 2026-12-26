@@ -127,6 +127,11 @@ async function testBootstrapWorkspaceVisibility() {
   );
   assert.match(
     bootstrapHtml,
+    /\.pulse\.stopped\s*\{[^}]*background:\s*#8d98aa;[^}]*animation:\s*none;/,
+    'A stopped daemon must render a static dot, not the starting animation.',
+  );
+  assert.match(
+    bootstrapHtml,
     /id="download"/,
     'The bootstrap markup must keep the #download button: bootstrap.js wires its click listener at load time.',
   );
@@ -203,6 +208,18 @@ async function testBootstrapWorkspaceVisibility() {
     cancelled.element('#workspace').textContent,
     '/Users/example/Documents/Qwen',
   );
+
+  const stopped = await createBootstrapHarness();
+  stopped.resolveBootstrapState({
+    desktopVersion: '0.2.0',
+    status: 'stopped',
+    workspace: '/Users/example/Documents/Qwen',
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(stopped.body.dataset.state, 'stopped');
+  assert.equal(stopped.element('#title').textContent, 'Local daemon stopped');
+  assert.equal(stopped.element('#retry').hidden, false);
+  assert.equal(stopped.element('#pulse').className, 'pulse stopped');
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to

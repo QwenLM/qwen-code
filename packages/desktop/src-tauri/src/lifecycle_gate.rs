@@ -15,10 +15,10 @@ use crate::{
 };
 
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const CATALOG_TIMEOUT: Duration = Duration::from_secs(8);
 pub(crate) const DAEMON_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-pub(crate) const DAEMON_PID_EXIT_TIMEOUT: Duration = Duration::from_secs(2);
 const CATALOG_REQUEST_BODY: &str =
-    r#"{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":20}}"#;
+    r#"{"workspaces":"all","options":{"sortBy":"recencyAt","archiveState":"active","size":100}}"#;
 const MAX_DIALOG_TITLES: usize = 3;
 const MAX_DIALOG_TITLE_CHARS: usize = 48;
 
@@ -32,6 +32,8 @@ pub(crate) struct DaemonHealthSnapshot {
     #[serde(default)]
     pub status: String,
     #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
     pub sessions: usize,
     #[serde(default)]
     pub pending_permissions: usize,
@@ -39,6 +41,10 @@ pub(crate) struct DaemonHealthSnapshot {
     pub active_prompts: usize,
     #[serde(default)]
     pub active_work: bool,
+    #[serde(default)]
+    pub active_work_reporting: Option<String>,
+    #[serde(default)]
+    pub active_work_stale_ms: Option<u64>,
     #[serde(default)]
     pub channel_alive: bool,
 }
@@ -81,6 +87,8 @@ pub(crate) struct CatalogSessionEntry {
 struct SessionCatalogResponse {
     #[serde(default)]
     workspaces: Vec<SessionCatalogWorkspace>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +100,20 @@ struct SessionCatalogWorkspace {
     cwd: Option<String>,
     #[serde(default)]
     sessions: Vec<CatalogSessionEntry>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
+    #[serde(default)]
+    next_cursor: Option<String>,
+    #[serde(default)]
+    live_merge_failed: bool,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SessionCatalogFetch {
+    pub sessions: Vec<CatalogSessionEntry>,
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -102,6 +124,20 @@ pub(crate) struct ActiveWorkSummary {
     pub active_work: bool,
     pub active_titles: Vec<String>,
     pub probe_failed: bool,
+    pub probe_incomplete: bool,
+}
+
+impl ActiveWorkSummary {
+    pub(crate) fn needs_warning(&self) -> bool {
+        self.active_count > 0 || self.probe_incomplete
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DaemonProbeSnapshot {
+    pub health: DaemonHealthSnapshot,
+    pub sessions: Vec<CatalogSessionEntry>,
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,7 +192,7 @@ pub(crate) fn is_session_active(session: &CatalogSessionEntry) -> bool {
         || session.is_waiting_for_user_question
         || matches!(
             session.active_work_state.as_deref(),
-            Some("active" | "unknown")
+            Some("active" | "unknown" | "unsupported")
         )
 }
 
@@ -173,6 +209,58 @@ pub(crate) fn compute_active_task_count(
         .active_prompts
         .max(active_session_count)
         .max(signal_floor)
+}
+
+pub(crate) fn session_urgency_rank(session: &CatalogSessionEntry) -> u8 {
+    if session.is_waiting_for_permission || session.is_waiting_for_user_question {
+        0
+    } else if session.has_active_prompt || session.pending_prompt_count > 0 {
+        1
+    } else {
+        2
+    }
+}
+
+pub(crate) fn claim_commit(flag: &AtomicBool) -> bool {
+    !flag.swap(true, Ordering::SeqCst)
+}
+
+pub(crate) fn update_commit_blocks_user_exit(
+    exit_confirmed: bool,
+    update_in_progress: bool,
+) -> bool {
+    exit_confirmed && update_in_progress
+}
+
+pub(crate) fn should_prevent_window_close(exit_confirmed: bool, daemon_present: bool) -> bool {
+    exit_confirmed || daemon_present
+}
+
+pub(crate) fn update_failure_recovery(
+    exit_confirmed: &AtomicBool,
+    had_daemon: bool,
+    recovery_workspace: Option<(std::path::PathBuf, bool)>,
+) -> Option<(std::path::PathBuf, bool)> {
+    exit_confirmed.store(false, Ordering::SeqCst);
+    daemon_recovery_workspace(had_daemon, recovery_workspace)
+}
+
+fn daemon_recovery_workspace(
+    had_daemon: bool,
+    recovery_workspace: Option<(std::path::PathBuf, bool)>,
+) -> Option<(std::path::PathBuf, bool)> {
+    if had_daemon {
+        recovery_workspace
+    } else {
+        None
+    }
+}
+
+pub(crate) fn update_confirmation_required(
+    active_work: Option<&ActiveWorkSummary>,
+    require_idle_confirmation: bool,
+) -> bool {
+    active_work.is_some_and(ActiveWorkSummary::needs_warning) || require_idle_confirmation
 }
 
 pub(crate) fn session_recency_key(session: &CatalogSessionEntry) -> &str {
@@ -220,8 +308,26 @@ pub(crate) fn truncate_chars(raw: &str, max_chars: usize) -> String {
 fn build_probe_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(PROBE_TIMEOUT))
+        .http_status_as_error(false)
         .build()
         .into()
+}
+
+fn build_catalog_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(CATALOG_TIMEOUT))
+        .build()
+        .into()
+}
+
+fn health_probe_incomplete(health: &DaemonHealthSnapshot) -> bool {
+    if !health.status.eq_ignore_ascii_case("ok") {
+        return true;
+    }
+    !matches!(
+        health.active_work_reporting.as_deref(),
+        None | Some("full")
+    )
 }
 
 pub(crate) fn probe_daemon_health(
@@ -237,37 +343,60 @@ pub(crate) fn probe_daemon_health(
         .header("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(|error| format!("Health probe failed: {error}"))?;
+    let http_status = response.status().as_u16();
     let body = response
         .into_body()
         .read_to_string()
         .map_err(|error| format!("Failed to read health response: {error}"))?;
-    serde_json::from_str::<DaemonHealthSnapshot>(&body)
-        .map_err(|error| format!("Failed to parse health response: {error}"))
+    if http_status != 200 && http_status != 503 {
+        return Err(format!("Health probe returned HTTP {http_status}"));
+    }
+    let snapshot = serde_json::from_str::<DaemonHealthSnapshot>(&body)
+        .map_err(|error| format!("Failed to parse health response: {error}"))?;
+    if snapshot.status != "ok" && snapshot.status != "degraded" {
+        return Err(format!(
+            "Health probe returned unexpected status {:?}",
+            snapshot.status
+        ));
+    }
+    Ok(snapshot)
 }
 
 pub(crate) fn fetch_session_catalog(
     base_url: &Url,
     token: &str,
-) -> Result<Vec<CatalogSessionEntry>, String> {
+) -> Result<SessionCatalogFetch, String> {
     let url = base_url
         .join("sessions/catalog")
         .map_err(|error| format!("Failed to construct session catalog URL: {error}"))?;
-    let agent = build_probe_agent();
+    let agent = build_catalog_agent();
     let response = agent
         .post(url.as_str())
         .header("Authorization", &format!("Bearer {token}"))
         .header("Content-Type", "application/json")
         .send(CATALOG_REQUEST_BODY)
         .map_err(|error| format!("Session catalog request failed: {error}"))?;
+    let http_status = response.status().as_u16();
     let body = response
         .into_body()
         .read_to_string()
         .map_err(|error| format!("Failed to read session catalog response: {error}"))?;
+    if http_status != 200 {
+        return Err(format!("Session catalog returned HTTP {http_status}"));
+    }
     let parsed: SessionCatalogResponse = serde_json::from_str(&body)
         .map_err(|error| format!("Failed to parse session catalog response: {error}"))?;
 
     let mut sessions = Vec::new();
+    let mut incomplete = parsed.error.is_some();
     for workspace in parsed.workspaces {
+        if workspace.error.is_some()
+            || workspace.next_cursor.is_some()
+            || workspace.live_merge_failed
+            || workspace.truncated
+        {
+            incomplete = true;
+        }
         for mut session in workspace.sessions {
             if session.workspace_id.is_none() {
                 session.workspace_id = workspace.workspace_id.clone();
@@ -278,7 +407,43 @@ pub(crate) fn fetch_session_catalog(
             sessions.push(session);
         }
     }
-    Ok(sessions)
+    Ok(SessionCatalogFetch {
+        sessions,
+        incomplete,
+    })
+}
+
+pub(crate) fn probe_daemon_snapshot(
+    base_url: &Url,
+    token: &str,
+    fetch_catalog_for_recent: bool,
+) -> Result<DaemonProbeSnapshot, String> {
+    let health = probe_daemon_health(base_url, token)?;
+    let mut incomplete = health_probe_incomplete(&health);
+    let should_fetch_catalog = fetch_catalog_for_recent
+        || health.sessions > 0
+        || health.active_prompts > 0
+        || health.active_work
+        || health.pending_permissions > 0;
+    let sessions = if should_fetch_catalog {
+        match fetch_session_catalog(base_url, token) {
+            Ok(catalog) => {
+                incomplete |= catalog.incomplete;
+                catalog.sessions
+            }
+            Err(_) => {
+                incomplete = true;
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(DaemonProbeSnapshot {
+        health,
+        sessions,
+        incomplete,
+    })
 }
 
 pub(crate) fn probe_active_work(
@@ -286,10 +451,10 @@ pub(crate) fn probe_active_work(
     token: &str,
     cached_hint: Option<&ActiveWorkSummary>,
 ) -> ActiveWorkSummary {
-    let health = match probe_daemon_health(base_url, token) {
-        Ok(health) => health,
+    let probe = match probe_daemon_snapshot(base_url, token, false) {
+        Ok(probe) => probe,
         Err(_) => {
-            if let Some(hint) = cached_hint.filter(|hint| hint.active_count > 0) {
+            if let Some(hint) = cached_hint.filter(|hint| hint.needs_warning()) {
                 let mut fallback = hint.clone();
                 fallback.probe_failed = true;
                 return fallback;
@@ -300,26 +465,21 @@ pub(crate) fn probe_active_work(
             };
         }
     };
+    let health = &probe.health;
 
-    let might_have_active_sessions =
-        health.active_prompts > 0 || health.active_work || health.pending_permissions > 0;
-    let mut active_sessions = if might_have_active_sessions || health.sessions > 0 {
-        fetch_session_catalog(base_url, token)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(is_session_active)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-
+    let mut active_sessions: Vec<&CatalogSessionEntry> = probe
+        .sessions
+        .iter()
+        .filter(|session| is_session_active(session))
+        .collect();
     active_sessions.sort_by(|a, b| {
-        session_recency_key(b)
-            .cmp(session_recency_key(a))
+        session_urgency_rank(a)
+            .cmp(&session_urgency_rank(b))
+            .then_with(|| session_recency_key(b).cmp(session_recency_key(a)))
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
 
-    let active_count = compute_active_task_count(&health, active_sessions.len());
+    let active_count = compute_active_task_count(health, active_sessions.len());
     let active_titles = active_sessions
         .iter()
         .take(MAX_DIALOG_TITLES)
@@ -333,6 +493,7 @@ pub(crate) fn probe_active_work(
         active_work: health.active_work,
         active_titles,
         probe_failed: false,
+        probe_incomplete: probe.incomplete,
     }
 }
 
@@ -351,10 +512,23 @@ pub(crate) fn format_task_count(count: usize) -> String {
 }
 
 pub(crate) fn format_active_work_warning(action_effect: &str, work: &ActiveWorkSummary) -> String {
-    let mut message = format!(
-        "Qwen Code currently has {} running.\n\n{action_effect}",
-        format_task_count(work.active_count),
-    );
+    let mut message = if work.probe_incomplete {
+        if work.active_count > 0 {
+            format!(
+                "Qwen Code reports at least {} running, but could not verify every active task because the local daemon or a workspace is degraded.\n\n{action_effect}",
+                format_task_count(work.active_count),
+            )
+        } else {
+            format!(
+                "Qwen Code could not verify whether active tasks are running because the local daemon or a workspace is degraded.\n\n{action_effect}"
+            )
+        }
+    } else {
+        format!(
+            "Qwen Code currently has {} running.\n\n{action_effect}",
+            format_task_count(work.active_count),
+        )
+    };
     if !work.active_titles.is_empty() {
         message.push_str("\n\nActive tasks:");
         for title in &work.active_titles {
@@ -372,7 +546,7 @@ pub(crate) fn format_update_confirm_message(
     version: &str,
     active_work: Option<&ActiveWorkSummary>,
 ) -> String {
-    if let Some(work) = active_work.filter(|work| work.active_count > 0) {
+    if let Some(work) = active_work.filter(|work| work.needs_warning()) {
         format_active_work_warning(
             &format!(
                 "Installing Qwen Code Desktop {version} will stop the local daemon and interrupt active turns before restarting."
@@ -408,7 +582,7 @@ pub(crate) fn confirm_daemon_action(
     let Some(work) = probe_app_active_work(app) else {
         return true;
     };
-    if work.active_count == 0 {
+    if !work.needs_warning() {
         return true;
     }
     let message = format_active_work_warning(action_effect, &work);
@@ -441,7 +615,7 @@ pub(crate) fn request_app_exit(app: AppHandle) {
         let active_work = probe_app_active_work(&app);
         let can_hide_to_tray = cfg!(target_os = "macos") || tray::is_available(&app);
         let decision = match active_work {
-            Some(ref work) if work.active_count > 0 && can_hide_to_tray => {
+            Some(ref work) if work.needs_warning() && can_hide_to_tray => {
                 let message = format_active_work_warning(
                     "Quitting will stop the local daemon and interrupt active turns. You can keep running in the system tray instead.",
                     work,
@@ -459,7 +633,7 @@ pub(crate) fn request_app_exit(app: AppHandle) {
                     .blocking_show_with_result();
                 interpret_exit_dialog_result(&result)
             }
-            Some(ref work) if work.active_count > 0 => {
+            Some(ref work) if work.needs_warning() => {
                 let message = format_active_work_warning(
                     "Quitting will stop the local daemon and interrupt active turns.",
                     work,
@@ -490,16 +664,24 @@ pub(crate) fn request_app_exit(app: AppHandle) {
             }
             ExitDecision::QuitAnyway => {
                 let state = app.state::<ApplicationState>();
-                if state.exit_confirmed.swap(true, Ordering::SeqCst) {
+                if !claim_commit(&state.exit_confirmed) {
+                    return;
+                }
+                save_window_state(&app);
+                let outcome = stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT);
+                if !outcome.verified() {
+                    state.exit_confirmed.store(false, Ordering::SeqCst);
+                    crate::mark_stop_unconfirmed(&app);
+                    app.dialog()
+                        .message(
+                            "The local daemon did not confirm shutdown; quit was cancelled so it cannot be left running in the background.",
+                        )
+                        .title("Local daemon did not stop")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
                     return;
                 }
                 tray::shutdown(&app);
-                save_window_state(&app);
-                let _ = stop_runtime_gracefully(
-                    &app,
-                    DAEMON_GRACEFUL_STOP_TIMEOUT,
-                    DAEMON_PID_EXIT_TIMEOUT,
-                );
                 app.exit(0);
             }
             ExitDecision::Cancel => {}
@@ -513,11 +695,10 @@ fn restore_daemon_after_failed_update(
     recovery_workspace: Option<(std::path::PathBuf, bool)>,
 ) {
     let state = app.state::<ApplicationState>();
-    state.exit_confirmed.store(false, Ordering::SeqCst);
-    if had_daemon {
-        if let Some((workspace, create_if_missing)) = recovery_workspace {
-            let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
-        }
+    if let Some((workspace, create_if_missing)) =
+        update_failure_recovery(&state.exit_confirmed, had_daemon, recovery_workspace)
+    {
+        let _ = start_runtime_async(app.clone(), workspace, create_if_missing);
     }
     tray::request_refresh(app);
 }
@@ -528,12 +709,12 @@ async fn confirm_update_install(
     active_work: Option<&ActiveWorkSummary>,
     require_idle_confirmation: bool,
 ) -> Result<bool, String> {
-    let has_active_work = active_work.is_some_and(|work| work.active_count > 0);
-    if !has_active_work && !require_idle_confirmation {
+    if !update_confirmation_required(active_work, require_idle_confirmation) {
         return Ok(true);
     }
+    let needs_warning = active_work.is_some_and(ActiveWorkSummary::needs_warning);
     let message = format_update_confirm_message(version, active_work);
-    let (title, kind, confirm_button) = if has_active_work {
+    let (title, kind, confirm_button) = if needs_warning {
         (
             "Active tasks in progress",
             MessageDialogKind::Warning,
@@ -596,7 +777,7 @@ pub(crate) async fn confirm_and_install_update(
 
     let has_active_work = active_work
         .as_ref()
-        .is_some_and(|work| work.active_count > 0);
+        .is_some_and(ActiveWorkSummary::needs_warning);
     if !confirm_update_install(
         app,
         &version,
@@ -629,14 +810,14 @@ pub(crate) async fn confirm_and_install_update(
         .map_err(|error| format!("Failed to re-check active daemon tasks: {error}"))?;
         if late_active_work
             .as_ref()
-            .is_some_and(|work| work.active_count > 0)
+            .is_some_and(ActiveWorkSummary::needs_warning)
             && !confirm_update_install(app, &version, late_active_work.as_ref(), false).await?
         {
             return Ok(UpdateInstallOutcome::Cancelled);
         }
     }
 
-    if state.exit_confirmed.swap(true, Ordering::SeqCst) {
+    if !claim_commit(&state.exit_confirmed) {
         return Ok(UpdateInstallOutcome::Cancelled);
     }
     let had_daemon = runtime_credentials(app).is_some()
@@ -644,24 +825,21 @@ pub(crate) async fn confirm_and_install_update(
         || lock(&state.pending_runtime).is_some();
     let recovery_workspace = lock(&state.last_workspace).clone();
 
-    // Gracefully stop the bundled daemon and poll for PID exit before running
-    // the platform installer so binary/runtime file locks are released.
-    let stop_ok = match tauri::async_runtime::spawn_blocking({
+    // Gracefully stop the bundled daemon and use the stop's own wait
+    // observation before running the platform installer so binary/runtime
+    // file locks are released.
+    let stop_outcome = match tauri::async_runtime::spawn_blocking({
         let app = app.clone();
         move || {
             save_window_state(&app);
-            let stopped = stop_runtime_gracefully(
-                &app,
-                DAEMON_GRACEFUL_STOP_TIMEOUT,
-                DAEMON_PID_EXIT_TIMEOUT,
-            );
+            let outcome = stop_runtime_gracefully(&app, DAEMON_GRACEFUL_STOP_TIMEOUT);
             *lock(&app.state::<ApplicationState>().origin) = None;
-            stopped
+            outcome
         }
     })
     .await
     {
-        Ok(stopped) => stopped,
+        Ok(outcome) => outcome,
         Err(error) => {
             restore_daemon_after_failed_update(app, had_daemon, recovery_workspace.clone());
             return Err(format!(
@@ -669,10 +847,11 @@ pub(crate) async fn confirm_and_install_update(
             ));
         }
     };
-    if !stop_ok {
-        restore_daemon_after_failed_update(app, had_daemon, recovery_workspace);
+    if !stop_outcome.verified() {
+        state.exit_confirmed.store(false, Ordering::SeqCst);
+        crate::mark_stop_unconfirmed(app);
         return Err(format!(
-            "Local daemon did not exit before installing update {version}; update was cancelled."
+            "Local daemon exit could not be confirmed before installing update {version}; update was cancelled without starting a second daemon."
         ));
     }
     tray::request_refresh(app);
@@ -695,33 +874,92 @@ pub(crate) async fn confirm_and_install_update(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_active_task_count, fetch_session_catalog, format_active_work_warning,
+        claim_commit, compute_active_task_count, fetch_session_catalog, format_active_work_warning,
         format_update_confirm_message, interpret_exit_dialog_result, is_session_active,
-        probe_active_work, probe_daemon_health, truncate_chars, try_begin_lifecycle_action_flag,
+        probe_active_work, probe_daemon_health, should_prevent_window_close, truncate_chars,
+        try_begin_lifecycle_action_flag, update_commit_blocks_user_exit,
+        update_confirmation_required, update_failure_recovery,
         ActiveWorkSummary, CatalogSessionEntry, DaemonHealthSnapshot, ExitDecision, CANCEL_LABEL,
         KEEP_RUNNING_IN_TRAY_LABEL, QUIT_ANYWAY_LABEL,
     };
-    use std::io::{Read, Write};
+    use std::io::{ErrorKind, Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::AtomicBool;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::thread;
+    use std::time::{Duration, Instant};
     use tauri_plugin_dialog::MessageDialogResult;
     use url::Url;
 
-    fn spawn_mock_daemon(
-        health_body: &'static str,
-        catalog_body: &'static str,
+    #[derive(Clone)]
+    struct MockReply {
+        status: u16,
+        body: &'static str,
+        delay: Duration,
+    }
+
+    impl MockReply {
+        fn ok(body: &'static str) -> Self {
+            Self {
+                status: 200,
+                body,
+                delay: Duration::ZERO,
+            }
+        }
+
+        fn status(status: u16, body: &'static str) -> Self {
+            Self {
+                status,
+                body,
+                delay: Duration::ZERO,
+            }
+        }
+
+        fn delayed_ok(body: &'static str, delay: Duration) -> Self {
+            Self {
+                status: 200,
+                body,
+                delay,
+            }
+        }
+    }
+
+    fn status_line(status: u16) -> &'static str {
+        match status {
+            200 => "200 OK",
+            401 => "401 Unauthorized",
+            404 => "404 Not Found",
+            503 => "503 Service Unavailable",
+            _ => "500 Internal Server Error",
+        }
+    }
+
+    fn spawn_mock_daemon_with(
+        health: MockReply,
+        catalog: MockReply,
         expected_token: &'static str,
         expected_requests: usize,
     ) -> (Url, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock daemon");
+        listener.set_nonblocking(true).expect("nonblocking mock");
         let port = listener.local_addr().expect("local addr").port();
         let handle = thread::spawn(move || {
-            for _ in 0..expected_requests {
-                let Ok((mut stream, _)) = listener.accept() else {
-                    break;
+            let deadline = Instant::now() + Duration::from_secs(6);
+            let mut served = 0;
+            while served < expected_requests && Instant::now() < deadline {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        stream
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(_) => break,
                 };
+                served += 1;
                 let mut buffer = [0_u8; 4096];
                 let bytes = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..bytes]);
@@ -729,18 +967,23 @@ mod tests {
                     line.eq_ignore_ascii_case(&format!("authorization: bearer {expected_token}"))
                 });
                 let first_line = request.lines().next().unwrap_or("");
-                let (status, body) = if !auth_ok {
-                    ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
+                let reply = if !auth_ok {
+                    MockReply::status(401, r#"{"error":"unauthorized"}"#)
                 } else if first_line.starts_with("GET /health?deep=true") {
-                    ("200 OK", health_body)
+                    health.clone()
                 } else if first_line.starts_with("POST /sessions/catalog") {
-                    ("200 OK", catalog_body)
+                    catalog.clone()
                 } else {
-                    ("404 Not Found", r#"{"error":"not_found"}"#)
+                    MockReply::status(404, r#"{"error":"not_found"}"#)
                 };
+                if !reply.delay.is_zero() {
+                    thread::sleep(reply.delay);
+                }
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    status_line(reply.status),
+                    reply.body.len(),
+                    reply.body
                 );
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
@@ -749,6 +992,20 @@ mod tests {
         (
             Url::parse(&format!("http://127.0.0.1:{port}/")).expect("mock URL"),
             handle,
+        )
+    }
+
+    fn spawn_mock_daemon(
+        health_body: &'static str,
+        catalog_body: &'static str,
+        expected_token: &'static str,
+        expected_requests: usize,
+    ) -> (Url, thread::JoinHandle<()>) {
+        spawn_mock_daemon_with(
+            MockReply::ok(health_body),
+            MockReply::ok(catalog_body),
+            expected_token,
+            expected_requests,
         )
     }
 
@@ -788,6 +1045,10 @@ mod tests {
             active_work_state: Some("unknown".to_string()),
             ..idle.clone()
         }));
+        assert!(is_session_active(&CatalogSessionEntry {
+            active_work_state: Some("unsupported".to_string()),
+            ..idle.clone()
+        }));
         assert!(!is_session_active(&CatalogSessionEntry {
             has_active_prompt: true,
             is_archived: true,
@@ -813,9 +1074,16 @@ mod tests {
             active_prompts: 1,
             active_work: true,
             channel_alive: true,
+            ..DaemonHealthSnapshot::default()
         };
         assert_eq!(compute_active_task_count(&health, 1), 1);
         assert_eq!(compute_active_task_count(&health, 3), 3);
+
+        let prompts_above_catalog = DaemonHealthSnapshot {
+            active_prompts: 3,
+            ..DaemonHealthSnapshot::default()
+        };
+        assert_eq!(compute_active_task_count(&prompts_above_catalog, 1), 3);
 
         let bg_only = DaemonHealthSnapshot {
             active_work: true,
@@ -834,16 +1102,18 @@ mod tests {
         let (url, server) = spawn_mock_daemon(health, catalog, "tok-123", 3);
 
         let work = probe_active_work(&url, "tok-123", None);
-        let sessions = fetch_session_catalog(&url, "tok-123").expect("catalog");
+        let catalog = fetch_session_catalog(&url, "tok-123").expect("catalog");
         server.join().expect("server finishes");
 
         assert!(!work.probe_failed);
+        assert!(!work.probe_incomplete);
         assert_eq!(work.active_count, 2);
         assert_eq!(work.active_prompts, 1);
         assert!(work.active_work);
         assert_eq!(work.active_titles, vec!["Fix auth bug", "Older active"]);
-        assert_eq!(sessions[0].workspace_id.as_deref(), Some("ws-1"));
-        assert_eq!(sessions[0].workspace_cwd.as_deref(), Some("/repo"));
+        assert_eq!(catalog.sessions[0].workspace_id.as_deref(), Some("ws-1"));
+        assert_eq!(catalog.sessions[0].workspace_cwd.as_deref(), Some("/repo"));
+        assert!(!catalog.incomplete);
     }
 
     #[test]
@@ -856,14 +1126,25 @@ mod tests {
             active_work: true,
             active_titles: vec!["Build release".to_string()],
             probe_failed: false,
+            probe_incomplete: false,
         };
         let work = probe_active_work(&dead_url, "tok", Some(&cached));
         assert!(work.probe_failed);
         assert_eq!(work.active_count, 2);
         assert_eq!(work.active_titles, vec!["Build release"]);
 
+        let cached_unknown = ActiveWorkSummary {
+            probe_incomplete: true,
+            ..ActiveWorkSummary::default()
+        };
+        let unknown = probe_active_work(&dead_url, "tok", Some(&cached_unknown));
+        assert!(unknown.probe_failed);
+        assert!(unknown.probe_incomplete);
+        assert!(unknown.needs_warning());
+
         let fail_open = probe_active_work(&dead_url, "tok", None);
         assert!(fail_open.probe_failed);
+        assert!(!fail_open.needs_warning());
         assert_eq!(fail_open.active_count, 0);
     }
 
@@ -920,6 +1201,7 @@ mod tests {
                 "Task C".to_string(),
             ],
             probe_failed: false,
+            probe_incomplete: false,
         };
         let warning = format_active_work_warning("Restarting stops all turns.", &work);
         assert!(warning.contains("4 active tasks"));
@@ -933,6 +1215,238 @@ mod tests {
         let idle_msg = format_update_confirm_message("0.31.0", None);
         assert!(idle_msg.contains("0.31.0"));
         assert!(!idle_msg.contains("interrupt"));
+
+        let unknown = ActiveWorkSummary {
+            probe_incomplete: true,
+            ..ActiveWorkSummary::default()
+        };
+        let unknown_warning = format_active_work_warning("Quit now.", &unknown);
+        assert!(unknown_warning.contains("could not verify whether active tasks are running"));
+        let partial = ActiveWorkSummary {
+            active_count: 2,
+            probe_incomplete: true,
+            ..ActiveWorkSummary::default()
+        };
+        let partial_warning = format_active_work_warning("Quit now.", &partial);
+        assert!(partial_warning.contains("at least 2 active tasks"));
+        assert!(partial_warning.contains("could not verify"));
+        let unknown_update = format_update_confirm_message("0.31.0", Some(&unknown));
+        assert!(unknown_update.contains("0.31.0"));
+        assert!(unknown_update.contains("could not verify"));
+    }
+
+    #[test]
+    fn probe_daemon_health_parses_degraded_reporting_fields() {
+        let body = r#"{"status":"degraded","reason":"acp_channel_quarantined","sessions":2,"pendingPermissions":1,"activePrompts":2,"activeWork":true,"activeWorkReporting":"partial","activeWorkStaleMs":1500,"channelAlive":true}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::status(503, body),
+            MockReply::ok("{}"),
+            "tok",
+            1,
+        );
+        let health = probe_daemon_health(&url, "tok").expect("degraded health is readable");
+        server.join().expect("server finishes");
+        assert_eq!(health.status, "degraded");
+        assert_eq!(health.reason.as_deref(), Some("acp_channel_quarantined"));
+        assert_eq!(health.active_work_reporting.as_deref(), Some("partial"));
+        assert_eq!(health.active_work_stale_ms, Some(1500));
+        assert_eq!(health.active_prompts, 2);
+    }
+
+    #[test]
+    fn degraded_quarantined_health_keeps_counters_and_marks_unknown() {
+        let health = r#"{"status":"degraded","reason":"acp_channel_quarantined","sessions":1,"pendingPermissions":0,"activePrompts":1,"activeWork":true,"activeWorkReporting":"partial","channelAlive":true}"#;
+        let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-1","displayName":"Quarantined task","hasActivePrompt":true,"recencyAt":"2026-12-22T10:00:00.000Z"}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::status(503, health),
+            MockReply::ok(catalog),
+            "tok",
+            2,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(!work.probe_failed);
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+        assert_eq!(work.active_count, 1);
+        assert_eq!(work.active_titles, vec!["Quarantined task"]);
+    }
+
+    #[test]
+    fn blocked_degraded_health_without_counters_is_unknown() {
+        let health = r#"{"status":"degraded","reason":"workspace_runtime_blocked"}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::status(503, health),
+            MockReply::ok(r#"{"workspaces":[]}"#),
+            "tok",
+            1,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(!work.probe_failed);
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+        assert_eq!(work.active_count, 0);
+    }
+
+    #[test]
+    fn catalog_member_error_marks_probe_unknown() {
+        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","error":{"code":"workspace_runtime_unavailable","status":503}}]}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::ok(health),
+            MockReply::ok(catalog),
+            "tok",
+            2,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(!work.probe_failed);
+        assert!(work.probe_incomplete);
+        assert!(work.needs_warning());
+        assert_eq!(work.active_count, 0);
+    }
+
+    #[test]
+    fn background_only_catalog_session_is_active_when_health_active_work_false() {
+        let health = r#"{"status":"ok","sessions":1,"pendingPermissions":0,"activePrompts":0,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-bg","displayName":"Background work","hasRunningBackgroundTasks":true,"recencyAt":"2026-12-22T10:00:00.000Z"}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::ok(health),
+            MockReply::ok(catalog),
+            "tok",
+            2,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(!work.probe_incomplete);
+        assert!(!work.probe_failed);
+        assert_eq!(work.active_count, 1);
+        assert_eq!(work.active_titles, vec!["Background work"]);
+    }
+
+    #[test]
+    fn incomplete_active_work_reporting_is_unknown_but_full_is_idle() {
+        let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-idle","displayName":"Idle","recencyAt":"2026-12-22T10:00:00.000Z"}]}]}"#;
+        for reporting in ["partial", "none"] {
+            let health = Box::leak(
+                format!(
+                    r#"{{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"{reporting}"}}"#
+                )
+                .into_boxed_str(),
+            );
+            let (url, server) = spawn_mock_daemon_with(
+                MockReply::ok(health),
+                MockReply::ok(catalog),
+                "tok",
+                2,
+            );
+            let work = probe_active_work(&url, "tok", None);
+            server.join().expect("server finishes");
+            assert!(work.probe_incomplete, "reporting={reporting}");
+            assert!(work.needs_warning(), "reporting={reporting}");
+            assert_eq!(work.active_count, 0);
+        }
+
+        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::ok(health),
+            MockReply::ok(catalog),
+            "tok",
+            2,
+        );
+        let work = probe_active_work(&url, "tok", None);
+        server.join().expect("server finishes");
+        assert!(!work.probe_incomplete);
+        assert!(!work.needs_warning());
+        assert_eq!(work.active_count, 0);
+    }
+
+    #[test]
+    fn catalog_pagination_or_truncation_marks_probe_unknown() {
+        let health = r#"{"status":"ok","sessions":1,"activeWork":false,"activeWorkReporting":"full"}"#;
+        for marker in [
+            r#""nextCursor":"cursor-2""#,
+            r#""liveMergeFailed":true"#,
+            r#""truncated":true"#,
+        ] {
+            let catalog = Box::leak(
+                format!(
+                    r#"{{"workspaces":[{{"workspaceId":"ws-1","cwd":"/repo",{marker},"sessions":[]}}]}}"#
+                )
+                .into_boxed_str(),
+            );
+            let (url, server) = spawn_mock_daemon_with(
+                MockReply::ok(health),
+                MockReply::ok(catalog),
+                "tok",
+                2,
+            );
+            let work = probe_active_work(&url, "tok", None);
+            server.join().expect("server finishes");
+            assert!(work.probe_incomplete, "marker={marker}");
+            assert!(work.needs_warning(), "marker={marker}");
+        }
+    }
+
+    #[test]
+    fn catalog_uses_its_own_timeout_above_the_health_probe_budget() {
+        let catalog = r#"{"workspaces":[{"workspaceId":"ws-1","cwd":"/repo","sessions":[{"sessionId":"s-1","displayName":"Slow catalog"}]}]}"#;
+        let (url, server) = spawn_mock_daemon_with(
+            MockReply::ok("{}"),
+            MockReply::delayed_ok(catalog, Duration::from_millis(2200)),
+            "tok",
+            1,
+        );
+        let started = Instant::now();
+        let fetched = fetch_session_catalog(&url, "tok").expect("slow catalog still succeeds");
+        let elapsed = started.elapsed();
+        server.join().expect("server finishes");
+        assert_eq!(fetched.sessions.len(), 1);
+        assert!(!fetched.incomplete);
+        assert!(
+            elapsed >= Duration::from_millis(2000),
+            "delay should exceed PROBE_TIMEOUT so a shared 2s agent would time out: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn orchestration_predicates_pin_commit_recovery_and_exit_guards() {
+        let flag = AtomicBool::new(false);
+        assert!(claim_commit(&flag));
+        assert!(!claim_commit(&flag));
+        let plan = update_failure_recovery(&flag, true, Some((PathBuf::from("/ws"), true)));
+        assert_eq!(plan, Some((PathBuf::from("/ws"), true)));
+        assert!(!flag.load(Ordering::SeqCst));
+        assert!(claim_commit(&flag), "restart/exit is permitted after rollback");
+
+        let stopped_flag = AtomicBool::new(true);
+        assert_eq!(
+            update_failure_recovery(&stopped_flag, false, Some((PathBuf::from("/ws"), true))),
+            None
+        );
+        assert!(!stopped_flag.load(Ordering::SeqCst));
+        assert_eq!(
+            update_failure_recovery(&AtomicBool::new(true), true, None),
+            None
+        );
+
+        assert!(update_commit_blocks_user_exit(true, true));
+        assert!(!update_commit_blocks_user_exit(false, true));
+        assert!(!update_commit_blocks_user_exit(true, false));
+        assert!(should_prevent_window_close(true, false));
+        assert!(should_prevent_window_close(false, true));
+        assert!(!should_prevent_window_close(false, false));
+
+        let incomplete = ActiveWorkSummary {
+            probe_incomplete: true,
+            ..ActiveWorkSummary::default()
+        };
+        let idle = ActiveWorkSummary::default();
+        assert!(update_confirmation_required(Some(&incomplete), false));
+        assert!(!update_confirmation_required(Some(&idle), false));
+        assert!(update_confirmation_required(None, true));
+        assert!(!update_confirmation_required(None, false));
     }
 
     #[test]
