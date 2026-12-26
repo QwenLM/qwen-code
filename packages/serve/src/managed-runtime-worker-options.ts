@@ -12,6 +12,7 @@ export const DEFAULT_MANAGED_WORKER_CONTAINER_PORT = 43190;
 export interface ManagedRuntimeWorkerOptions {
   readonly bootPath?: string;
   readonly containerPort?: number;
+  readonly publicationPort?: number;
   readonly standby?: boolean;
   readonly passthroughEnv?: readonly string[];
 }
@@ -26,6 +27,7 @@ export function parseManagedRuntimeWorkerOptions(
       options: {
         'container-boot': { type: 'string', multiple: true },
         port: { type: 'string', multiple: true },
+        'publication-port': { type: 'string', multiple: true },
         standby: { type: 'boolean', multiple: true },
         'passthrough-env': { type: 'string', multiple: true },
       },
@@ -48,14 +50,19 @@ export function parseManagedRuntimeWorkerOptions(
       if (
         standbyFlags.length !== 1 ||
         paths !== undefined ||
-        values.port !== undefined
+        values.port !== undefined ||
+        values['publication-port'] !== undefined
       ) {
         return undefined;
       }
       return withPassthrough({ standby: true });
     }
     if (paths === undefined) {
-      if (values.port !== undefined || passthroughEnv === undefined) {
+      if (
+        values.port !== undefined ||
+        values['publication-port'] !== undefined ||
+        passthroughEnv === undefined
+      ) {
         return undefined;
       }
       return { passthroughEnv };
@@ -63,15 +70,38 @@ export function parseManagedRuntimeWorkerOptions(
     if (paths.length !== 1 || !paths[0] || (values.port?.length ?? 0) > 1) {
       return undefined;
     }
-    const value = values.port?.[0];
-    if (value === undefined) {
-      return withPassthrough({ bootPath: paths[0] });
+    const rawPort = values.port?.[0];
+    let containerPort: number | undefined;
+    if (rawPort !== undefined) {
+      if (!/^[1-9]\d{0,4}$/.test(rawPort) || Number(rawPort) > 65535)
+        return undefined;
+      containerPort = Number(rawPort);
     }
-    if (!/^[1-9]\d{0,4}$/.test(value) || Number(value) > 65535)
+    const rawPublicationPorts = values['publication-port'];
+    let publicationPort: number | undefined;
+    if (rawPublicationPorts !== undefined) {
+      if (rawPublicationPorts.length !== 1) return undefined;
+      const rawPublicationPort = rawPublicationPorts[0];
+      if (
+        rawPublicationPort === undefined ||
+        !/^[1-9]\d{0,4}$/.test(rawPublicationPort) ||
+        Number(rawPublicationPort) > 65535
+      ) {
+        return undefined;
+      }
+      publicationPort = Number(rawPublicationPort);
+    }
+    if (
+      publicationPort !== undefined &&
+      containerPort !== undefined &&
+      publicationPort === containerPort
+    ) {
       return undefined;
+    }
     return withPassthrough({
       bootPath: paths[0],
-      containerPort: Number(value),
+      ...(containerPort === undefined ? {} : { containerPort }),
+      ...(publicationPort === undefined ? {} : { publicationPort }),
     });
   } catch {
     return undefined;

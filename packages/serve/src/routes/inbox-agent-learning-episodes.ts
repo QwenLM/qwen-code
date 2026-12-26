@@ -104,7 +104,10 @@ export function registerInboxAgentLearningEpisodeRoutes(
       }
       const page = deps.store.list(parsed.data);
       // The SDK validates the public episode shape strictly.
-      for (const episode of page.items) delete episode.hasHumanDecision;
+      for (const episode of page.items) {
+        delete episode.hasHumanDecision;
+        delete episode.verifiedDeveloperRedirect;
+      }
       return page;
     }),
   );

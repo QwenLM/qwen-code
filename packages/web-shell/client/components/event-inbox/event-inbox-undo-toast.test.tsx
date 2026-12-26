@@ -30,6 +30,7 @@ import type {
   DaemonStatusReportIssue,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import type { SendPromptOptions } from '@qwen-code/web-shell/daemon-react-sdk';
 import { WebShellPortalRootContext } from '../../portalRoot';
 import { readInboxAckMap, writeInboxAckMap } from './event-inbox-model';
 import { InboxUndoToast, INBOX_UNDO_TOAST_DURATION_MS } from './InboxUndoToast';
@@ -69,6 +70,7 @@ const mockClient = {
   getInboxAgentSettings: vi.fn(),
   getInboxAgentStatus: vi.fn(),
   listInboxCases: vi.fn(),
+  decideInboxCase: vi.fn(),
   analyzeInbox: vi.fn(),
   cancel: vi.fn().mockResolvedValue(undefined),
   closeSession: vi.fn().mockResolvedValue(undefined),
@@ -93,6 +95,9 @@ const mockClient = {
 };
 
 const mockActions = {
+  sendPrompt: vi.fn(async (_text: string, options: SendPromptOptions) => {
+    options.onAdmitted?.({ promptId: 'prompt-77' });
+  }),
   restoreWorktreeSession: vi.fn(),
   cancel: vi.fn(),
   releaseSession: vi.fn(),
@@ -118,9 +123,12 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     reload: mocks.reloadStatus,
   }),
   useSession: () => ({
+    actions: mockActions,
+    promptStatus: 'idle',
     connection: {
       status: 'connected',
       sessionId: 'inner',
+      workspaceCwd: '/repo/alpha',
       sessionArchived: false,
     },
   }),
@@ -365,6 +373,113 @@ describe('EventInboxPanel unified undo toast', () => {
     const remainingCards = screen.getAllByTestId('event-inbox-card');
     expect(remainingCards).toHaveLength(1);
     expect(remainingCards[0]?.textContent).toContain('Item Two');
+  });
+
+  function setupFailingPr() {
+    const nowIso = new Date().toISOString();
+    mocks.scopedSessions = [
+      makeSummary({
+        sessionId: 'inner',
+        updatedAt: nowIso,
+        displayName: 'PR failing CI',
+        hasTurnError: false,
+        prs: [
+          {
+            number: 77,
+            url: 'https://github.com/org/repo/pull/77',
+            state: 'open',
+            activity: {
+              observedAt: nowIso,
+              commentsObservedAt: nowIso,
+              headSha: 'a'.repeat(40),
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+    mockClient.decideInboxCase.mockClear();
+    mockClient.listInboxCases.mockClear();
+  }
+
+  it.each([
+    [390, 'fix', 'send'],
+    [390, 'triple-fix', 'playbook-send'],
+    [1280, 'fix', 'send'],
+    [1280, 'triple-fix', 'playbook-send'],
+  ] as const)(
+    'syncs the inbox at %i px after %s succeeds',
+    async (width, action, confirm) => {
+      setupFailingPr();
+      mocks.viewportWidth = width;
+      mockActions.sendPrompt.mockClear();
+      const pending = {
+        id: 'case-77',
+        workspaceId: 'ws-a',
+        correlationKey: JSON.stringify([
+          'ws-a',
+          'pr',
+          'github.com/org/repo',
+          77,
+        ]),
+        revision: 1,
+        state: 'pending',
+      };
+      mockClient.getInboxAgentStatus.mockResolvedValue({ mode: 'assist' });
+      mockClient.listInboxCases.mockImplementation(async (query) => ({
+        items:
+          query?.correlationKey === pending.correlationKey ? [pending] : [],
+      }));
+      mockClient.decideInboxCase.mockResolvedValue({
+        ...pending,
+        revision: 2,
+        state: 'cancelled',
+      });
+      renderPanel();
+      fireEvent.click(screen.getByTestId('event-inbox-card'));
+      fireEvent.click(screen.getByTestId(`event-inbox-pr-${action}`));
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(`event-inbox-pr-${confirm}`));
+      });
+      expect(mockActions.sendPrompt).toHaveBeenCalledOnce();
+      expect(mockClient.decideInboxCase).toHaveBeenCalledExactlyOnceWith(
+        pending.id,
+        { choice: 'cancel', revision: 1, expectedHead: 'a'.repeat(40) },
+      );
+      expect(Object.values(readInboxAckMap())).toMatchObject([
+        {
+          fingerprint: `pr:github.com/org/repo#77:failingCi:1:${'a'.repeat(40)}`,
+        },
+      ]);
+      expect(screen.queryByTestId('event-inbox-card')).toBeNull();
+    },
+  );
+
+  it('keeps local Done and Undo separate from cancelling daemon PR cases', async () => {
+    setupFailingPr();
+    renderPanel();
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    const baselineListCalls = mockClient.listInboxCases.mock.calls.length;
+
+    fireEvent.click(screen.getAllByTestId('event-inbox-card-ack')[0]!);
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(readInboxAckMap()).toEqual({});
+    expect(screen.getAllByTestId('event-inbox-card')).toHaveLength(1);
+    expect(mockClient.listInboxCases.mock.calls.length).toBe(baselineListCalls);
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getAllByTestId('event-inbox-card-ack')[0]!);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    fireEvent.click(screen.getByTestId('event-inbox-undo'));
+    expect(readInboxAckMap()).toEqual({});
+    expect(mockClient.listInboxCases.mock.calls.length).toBe(baselineListCalls);
+    expect(mockClient.decideInboxCase).not.toHaveBeenCalled();
   });
 
   it('restoring a resolved card dismisses an active undo toast and restores the item', () => {
