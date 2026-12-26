@@ -632,7 +632,10 @@ export function tokenize(query: string): string[] {
     .split(/\s+/g)
     .map(normalizeSearchTerm)
     .filter((t): t is string => t !== null);
-  return [...terms, ...terms.flatMap(splitCjk).slice(0, MAX_CJK_PARTS)];
+  const parts = terms.flatMap(splitCjk);
+  // A long query loses its middle, as in memory recall.
+  parts.splice(MAX_CJK_PARTS / 2, parts.length - MAX_CJK_PARTS);
+  return [...terms, ...parts];
 }
 
 /**
@@ -647,7 +650,9 @@ function splitCjk(term: string): string[] {
     .split(CJK_RUN)
     .flatMap((part) => {
       if (!CJK_RUN.test(part)) {
-        return normalizeSearchTerm(part.replace(/^\++/, '')) ?? [];
+        // Only a whole term can be a required word.
+        const word = part.replace(/^[^\p{L}\p{N}]*\+/u, '');
+        return normalizeSearchTerm(word) ?? [];
       }
       const chars = Array.from(part);
       return chars.slice(1).map((char, i) => chars[i] + char);

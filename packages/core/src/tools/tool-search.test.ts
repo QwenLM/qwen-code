@@ -572,15 +572,19 @@ describe('tokenize', () => {
     ['𠮷野家', ['𠮷野家', '𠮷野', '野家']],
     ['用GitHub创建issue', ['用github创建issue', 'github', '创建', 'issue']],
     ['+天气预报', ['+天气预报', '天气', '气预', '预报']],
+    ['+天气', ['+天气']],
     ['查询+github', ['查询+github', '查询', 'github']],
     ['查询++github', ['查询++github', '查询', 'github']],
+    ['电话（+86）', ['电话（+86', '电话', '86']],
     ['票', ['票']],
   ])('adds character pairs for text without spaces: %s', (query, terms) => {
     expect(tokenize(query)).toEqual(terms);
   });
 
-  it('adds at most 64 character pairs', () => {
-    expect(tokenize('天气'.repeat(400))).toHaveLength(1 + 64);
+  it('adds 64 parts from the head and the tail of a long query', () => {
+    const terms = tokenize('天气'.repeat(400) + 'GitHub');
+    expect(terms).toHaveLength(1 + 64);
+    expect(terms).toContain('github');
   });
 });
 
