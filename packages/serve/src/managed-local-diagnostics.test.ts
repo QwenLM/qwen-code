@@ -358,6 +358,7 @@ describe('managed-local diagnostics routes & helpers', () => {
       {
         now: () => nowMs,
         processAlive: (pid) => pid === 4001 || pid === 4242 || pid === 5001,
+        readProcessRssBytes: async () => new Map(),
         readLinuxBootId: async () => 'boot-current',
         readLinuxBootTimeSeconds: async () => null,
         readLinuxProcStat: async (pid) => {

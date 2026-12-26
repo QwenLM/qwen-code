@@ -88,6 +88,7 @@ button.dayRow {
   button.dayRow,
   .toolbar button,
   .dayControls input,
+  .heroActions button,
   .historyHeading button {
     min-height: 44px;
     min-width: 44px;
@@ -174,6 +175,14 @@ button.dayRow {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+@media (max-width: 480px) {
+  .heroActions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
 }
 
 .dimensionHeader {

@@ -7,6 +7,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
@@ -17,11 +19,12 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
-  CLI,
+  EXECUTABLE,
   FAKE_MODEL,
   fakeProviderSettings,
   killGroup,
   newSandbox,
+  qwen,
   runQwen,
 } from './helpers/run-qwen.js';
 import type { Sandbox } from './helpers/sandbox.js';
@@ -108,7 +111,8 @@ function touch(sandbox: Sandbox, name: string) {
 }
 
 async function startServe(sandbox: Sandbox, args: string[]) {
-  const child = spawn(process.execPath, [CLI, 'serve', '--port=0', ...args], {
+  const cli = qwen('serve', '--port=0', ...args);
+  const child = spawn(cli.command, cli.args, {
     cwd: sandbox.project,
     env: sandbox.env,
     detached: true,
@@ -155,9 +159,12 @@ describe('qwen serve', () => {
       expect(created.status).toBe(200);
       expect(await created.json()).toMatchObject({ sessionId: ID });
 
-      const home = await fetch(url, { headers: { accept: 'text/html' } });
-      expect(home.status).toBe(200);
-      expect(await home.text()).toContain('<html');
+      // The executable does not embed Web Shell yet.
+      if (!EXECUTABLE) {
+        const home = await fetch(url, { headers: { accept: 'text/html' } });
+        expect(home.status).toBe(200);
+        expect(await home.text()).toContain('<html');
+      }
 
       const abort = new AbortController();
       const events = await fetch(`${url}/session/${ID}/events`, {
@@ -187,6 +194,41 @@ describe('qwen serve', () => {
       await stop();
     },
   );
+
+  it('does not let a workspace .env choose the telemetry endpoint', async () => {
+    const hits = { user: 0, workspace: 0 };
+    const listen = async (name: keyof typeof hits) => {
+      const server = http.createServer((req, res) => {
+        hits[name]++;
+        req.resume();
+        res.end('{}');
+      });
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      onTestFinished(() => void server.close());
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+    const sandbox = await newSandbox();
+    delete sandbox.env['QWEN_TELEMETRY_DISABLED'];
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
+    );
+    await fs.mkdir(path.join(sandbox.project, '.qwen'));
+    for (const [dir, name] of [
+      [sandbox.home, 'user'],
+      [sandbox.project, 'workspace'],
+    ] as const) {
+      await fs.writeFile(
+        path.join(dir, '.qwen', '.env'),
+        `QWEN_TELEMETRY_ENDPOINT=${await listen(name)}\n`,
+      );
+    }
+    const { url } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    await until('the start event', () =>
+      hits.user + hits.workspace > 0 ? true : undefined,
+    );
+    expect(hits.workspace).toBe(0);
+  });
 
   it('ignores channels named in settings, says so, and keeps serving', async () => {
     const sandbox = await newSandbox();
@@ -353,7 +395,14 @@ describe('qwen serve', () => {
     expect(root.stdout).toMatch(/^\s+daemon\s+Inspect and control/m);
   });
 
-  it('prints the version of this package', async () => {
+  it.runIf(EXECUTABLE)('prints the version of the executable', async () => {
+    const serve = await runQwen({ args: ['serve', '--version'] });
+    const kernel = await runQwen({ args: ['--version'] });
+    expect(serve.stdout.trim()).toMatch(/^\d/);
+    expect(serve.stdout).toBe(kernel.stdout);
+  });
+
+  it.skipIf(EXECUTABLE)('prints the version of this package', async () => {
     const r = await runQwen({ args: ['serve', '--version'] });
     const { version } = JSON.parse(
       readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
@@ -555,6 +604,83 @@ describe('messages queued in Web Shell during a turn', () => {
   });
 });
 
+it('serves workspace status endpoints (mcp, skills, tools, providers, hooks, extensions)', async () => {
+  const sandbox = await newSandbox();
+  const fake = await startFakeModel([reply('ok')]);
+  onTestFinished(() => fake.close());
+  const skillDir = path.join(sandbox.project, '.qwen', 'skills', 'demo-skill');
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(
+    path.join(skillDir, 'SKILL.md'),
+    '---\nname: demo-skill\ndescription: Demo skill for workspace status\n---\nHello\n',
+  );
+  await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+  const { url, stop } = await startServe(sandbox, []);
+
+  expect((await createSession(url)).status).toBe(200);
+
+  const [mcpRes, skillsRes, toolsRes, providersRes, hooksRes, extRes] =
+    await Promise.all([
+      fetch(`${url}/workspace/mcp`),
+      fetch(`${url}/workspace/skills`),
+      fetch(`${url}/workspace/tools`),
+      fetch(`${url}/workspace/providers`),
+      fetch(`${url}/workspace/hooks`),
+      fetch(`${url}/workspace/extensions`),
+    ]);
+
+  expect(mcpRes.status).toBe(200);
+  expect(await mcpRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    servers: expect.any(Array),
+  });
+
+  expect(skillsRes.status).toBe(200);
+  const skills = (await skillsRes.json()) as {
+    initialized: boolean;
+    skills: Array<{ name: string; level: string }>;
+  };
+  expect(skills.initialized).toBe(true);
+  expect(skills.skills).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'demo-skill', level: 'project' }),
+    ]),
+  );
+
+  expect(toolsRes.status).toBe(200);
+  const tools = (await toolsRes.json()) as {
+    initialized: boolean;
+    tools: Array<{ name: string; enabled: boolean }>;
+  };
+  expect(tools.initialized).toBe(true);
+  expect(tools.tools.length).toBeGreaterThan(0);
+
+  expect(providersRes.status).toBe(200);
+  expect(await providersRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    providers: expect.any(Array),
+  });
+
+  expect(hooksRes.status).toBe(200);
+  expect(await hooksRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    hooks: expect.any(Array),
+    events: expect.any(Object),
+  });
+
+  expect(extRes.status).toBe(200);
+  expect(await extRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    extensions: expect.any(Array),
+  });
+
+  await stop();
+});
+
 it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
   const sandbox = await newSandbox();
   const settings = fakeProviderSettings('http://127.0.0.1:9/v1');
@@ -590,8 +716,9 @@ it('`qwen daemon` starts, lists, logs and stops this CLI', async () => {
   await expectAllGone(tree);
 });
 
-// V8 writes one coverage file per process, naming every script it loaded.
-it.each([
+// V8 writes one coverage file per process, naming every script it loaded. An
+// executable runs on Bun, which writes none.
+it.skipIf(EXECUTABLE).each([
   ['qwen -p', ['-p', 'hi']],
   ['qwen --acp', ['--acp']],
   ['qwen --version', ['--version']],
