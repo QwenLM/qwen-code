@@ -40,9 +40,11 @@ export function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
   return (
     lower === 'localhost' ||
-    lower === '127.0.0.1' ||
     lower === '::1' ||
-    lower === '[::1]'
+    lower === '[::1]' ||
+    /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(
+      lower,
+    )
   );
 }
 
