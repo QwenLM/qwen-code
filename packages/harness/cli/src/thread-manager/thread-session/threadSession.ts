@@ -1798,6 +1798,7 @@ export class ThreadSession implements ThreadSessionInternals {
       sessionId: this.sessionId,
     });
     config.setPromptAssembler(promptAssembler);
+    config.setPromptSurface(isSDKMode() ? 'sdk' : 'headless');
 
     const isStreamJson = config.getOutputFormat() === OutputFormat.STREAM_JSON;
     const transcriptStore = config.getTranscriptStore();

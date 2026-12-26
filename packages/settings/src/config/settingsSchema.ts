@@ -591,6 +591,16 @@ const SETTINGS_SCHEMA = {
         description: 'Enable Vim keybindings',
         showInDialog: true,
       },
+      systemInstructionRecording: {
+        type: 'boolean',
+        label: 'Record System Instruction',
+        category: 'General',
+        requiresRestart: true,
+        default: false,
+        description:
+          'Record the model-facing system instruction into the chat transcript. Off by default.',
+        showInDialog: false,
+      },
       voice: {
         type: 'object',
         label: 'Voice Dictation',
