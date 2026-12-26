@@ -187,7 +187,8 @@ function canCompileSedPattern(sedInfo: SedEditInfo): boolean {
       hasPosixBracketExpression(sedInfo.pattern) ||
       hasLeadingBracketLiteral(jsPattern) ||
       hasSedJavascriptDivergentEscape(jsPattern) ||
-      hasBracketCharacterEscape(sedInfo.pattern)
+      hasBracketCharacterEscape(sedInfo.pattern) ||
+      hasJavascriptOnlyGroupSyntax(jsPattern)
     ) {
       return false;
     }
@@ -200,7 +201,11 @@ function canCompileSedPattern(sedInfo: SedEditInfo): boolean {
     ) {
       return false;
     }
-    return !hasUnsafeQuantifiedGroup(jsPattern);
+    return !(
+      hasUnsafeQuantifiedGroup(jsPattern) ||
+      hasAmbiguousAlternation(jsPattern) ||
+      hasLiveDollarBeforeZeroCapableMarker(jsPattern)
+    );
   } catch {
     return false;
   }
@@ -278,6 +283,32 @@ function hasSedJavascriptDivergentEscape(pattern: string): boolean {
   return /\\[0<>dDwWsSpPu]/u.test(pattern);
 }
 
+// GNU sed has no `(?…)` group syntax: `(?:`, `(?=`, `(?!`, `(?<=` and
+// `(?<name>` make sed exit with an invalid-regex error and write nothing,
+// while JavaScript compiles them as groups or lookarounds and the simulation
+// rewrites the file. An unescaped `(` followed by `?` is never faithful, so
+// decline and let real sed report the error. An escaped `\(` followed by `?`
+// (ERE `s/\(?x/X/`) is a valid sed quantifier on a literal paren and keeps
+// its fast path; bracket expressions and escapes are skipped so only a real
+// group-open counts.
+function hasJavascriptOnlyGroupSyntax(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (char === '(' && pattern[i + 1] === '?') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * True when a bracket expression holds a character escape such as `\t`,
  * `\n` or `\x41`. GNU sed expands these, so `[ \t]` is a space or a TAB;
@@ -343,7 +374,7 @@ function countCapturingGroups(pattern: string): number {
       i = skipCharacterClass(pattern, i);
       continue;
     }
-    if (char === '(' && pattern[i + 1] !== '?') {
+    if (char === '(') {
       count++;
     }
   }
@@ -351,8 +382,14 @@ function countCapturingGroups(pattern: string): number {
   return count;
 }
 
-function hasUnsafeQuantifiedGroup(pattern: string): boolean {
-  const groups: Array<{ hasAlternation: boolean; hasQuantifier: boolean }> = [];
+// A live `$` before a raw `)` or `|` (translated to `\)` / `\|`, unlike an
+// escaped sed `\)` / `\|`, which becomes a bare paren or alternation) is only
+// an anchor while that marker is actually consumed. When the marker, or a
+// group holding it, can repeat zero times, GNU sed keeps the `$` literal or
+// matches nothing while JavaScript anchors it, so decline and let real sed
+// decide.
+function hasLiveDollarBeforeZeroCapableMarker(pattern: string): boolean {
+  const groups: boolean[] = [];
 
   for (let i = 0; i < pattern.length; i++) {
     const char = pattern[i]!;
@@ -365,12 +402,360 @@ function hasUnsafeQuantifiedGroup(pattern: string): boolean {
       continue;
     }
     if (char === '(') {
-      groups.push({ hasAlternation: false, hasQuantifier: false });
+      groups.push(false);
+      continue;
+    }
+    if (char === ')') {
+      const hasDollarMarker = groups.pop() ?? false;
+      if (hasDollarMarker && quantifierAllowsZero(pattern, i + 1)) {
+        return true;
+      }
+      if (hasDollarMarker && groups.length > 0) {
+        groups[groups.length - 1] = true;
+      }
+      continue;
+    }
+    if (char !== '$' || pattern[i + 1] !== '\\') {
+      continue;
+    }
+    const marker = pattern[i + 2];
+    if (marker !== ')' && marker !== '|') {
+      continue;
+    }
+    if (quantifierAllowsZero(pattern, i + 3)) {
+      return true;
+    }
+    if (groups.length > 0) {
+      groups[groups.length - 1] = true;
+    }
+  }
+
+  return false;
+}
+
+// True when some `|` can match different text in JavaScript (leftmost-first)
+// than in POSIX sed (leftmost-longest). An alternation is safe only when
+// every branch is a non-empty fixed-length run of the same length (so a live
+// anchor inside an equal-length branch matches the same span on both sides),
+// or every branch starts with a literal run that no other branch's run is a
+// prefix of, so at most one branch can match at any position. A branch with
+// no leading run, an empty branch, or a run that is (or is prefixed by)
+// another branch's run is ambiguous. Declining runs real sed.
+function hasAmbiguousAlternation(pattern: string): boolean {
+  return spanHasAmbiguousAlternation(pattern, 0, pattern.length);
+}
+
+function spanHasAmbiguousAlternation(
+  pattern: string,
+  start: number,
+  end: number,
+): boolean {
+  const branches: Array<{ start: number; end: number }> = [];
+  const groups: Array<{ start: number; end: number }> = [];
+  let branchStart = start;
+  let sawPipe = false;
+
+  for (let i = start; i < end; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      const close = skipCharacterClass(pattern, i);
+      if (close >= end || pattern[close] !== ']') {
+        return true;
+      }
+      i = close;
+      continue;
+    }
+    if (char === '(') {
+      const close = findMatchingParen(pattern, i);
+      if (close === null || close >= end) {
+        return true;
+      }
+      const contentStart = i + 1;
+      if (contentStart > close) {
+        return true;
+      }
+      groups.push({ start: contentStart, end: close });
+      i = close;
+      continue;
+    }
+    if (char === '|') {
+      sawPipe = true;
+      branches.push({ start: branchStart, end: i });
+      branchStart = i + 1;
+    }
+  }
+
+  if (sawPipe) {
+    branches.push({ start: branchStart, end });
+    if (branchesAreAmbiguous(pattern, branches)) {
+      return true;
+    }
+  }
+  return groups.some((group) =>
+    spanHasAmbiguousAlternation(pattern, group.start, group.end),
+  );
+}
+
+function branchesAreAmbiguous(
+  pattern: string,
+  branches: ReadonlyArray<{ start: number; end: number }>,
+): boolean {
+  if (branchesHaveSameFixedLength(pattern, branches)) {
+    return false;
+  }
+  return !branchesHaveDistinctLeadingLiterals(pattern, branches);
+}
+
+function branchesHaveSameFixedLength(
+  pattern: string,
+  branches: ReadonlyArray<{ start: number; end: number }>,
+): boolean {
+  let expected: number | null = null;
+  for (const branch of branches) {
+    const length = fixedBranchLength(pattern, branch.start, branch.end);
+    if (length === null) {
+      return false;
+    }
+    if (expected === null) {
+      expected = length;
+    } else if (length !== expected) {
+      return false;
+    }
+  }
+  return expected !== null;
+}
+
+// Every branch must start with a literal run (a non-empty prefix of plain or
+// escaped literal characters, none of them quantified), and no branch's run
+// may be equal to or a prefix of another's. Then at most one branch can match
+// at any position, so leftmost-first and leftmost-longest pick the same span.
+// A branch that starts with a class, anchor, group or quantified atom has no
+// run; a run that is a prefix of another's leaves the shorter match reachable
+// (`a|ab`); both are ambiguous.
+function branchesHaveDistinctLeadingLiterals(
+  pattern: string,
+  branches: ReadonlyArray<{ start: number; end: number }>,
+): boolean {
+  const runs: string[] = [];
+  for (const branch of branches) {
+    const run = leadingLiteralRun(pattern, branch.start, branch.end);
+    if (run === null) {
+      return false;
+    }
+    for (const seen of runs) {
+      if (seen.startsWith(run) || run.startsWith(seen)) {
+        return false;
+      }
+    }
+    runs.push(run);
+  }
+  return true;
+}
+
+// Length in characters consumed, or null when the branch is empty, optional,
+// quantified, or contains a group. `^` and `$` add no length.
+function fixedBranchLength(
+  pattern: string,
+  start: number,
+  end: number,
+): number | null {
+  if (start >= end) {
+    return null;
+  }
+  let length = 0;
+  for (let i = start; i < end; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      const esc = pattern[i + 1];
+      if (esc === undefined || i + 1 >= end) {
+        return null;
+      }
+      const kind = classifyEscape(esc);
+      if (kind === 'reject') {
+        return null;
+      }
+      if (kind !== 'zero') {
+        length++;
+      }
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      const close = skipCharacterClass(pattern, i);
+      if (pattern[close] !== ']' || close >= end) {
+        return null;
+      }
+      length++;
+      i = close;
+      continue;
+    }
+    if (char === '^' || char === '$') {
+      continue;
+    }
+    if ('()*+?|'.includes(char)) {
+      return null;
+    }
+    if (char === '{') {
+      const bounds = readBraceQuantifierBounds(pattern, i);
+      if (bounds !== null && bounds.end <= end) {
+        return null;
+      }
+    }
+    length++;
+  }
+  return length > 0 ? length : null;
+}
+
+// Maximal prefix of plain or escaped literal characters that are guaranteed
+// to be consumed (none followed by a quantifier), or null when the branch
+// begins with anything else: a class, anchor, group, alternation, or a
+// quantified atom such as `a*`/`a?`/`a{0,2}` or `a+`.
+function leadingLiteralRun(
+  pattern: string,
+  start: number,
+  end: number,
+): string | null {
+  let run = '';
+  let i = start;
+  while (i < end) {
+    const char = pattern[i]!;
+    let literal: string;
+    let next: number;
+    if (char === '\\') {
+      const esc = pattern[i + 1];
+      if (
+        esc === undefined ||
+        i + 1 >= end ||
+        classifyEscape(esc) !== 'literal'
+      ) {
+        break;
+      }
+      literal = escapedLiteralValue(esc);
+      next = i + 2;
+    } else if (isPlainLiteralChar(char)) {
+      literal = char;
+      next = i + 1;
+    } else {
+      break;
+    }
+    if (followedByQuantifier(pattern, next, end)) {
+      break;
+    }
+    run += literal;
+    i = next;
+  }
+  return run.length > 0 ? run : null;
+}
+
+function isPlainLiteralChar(char: string): boolean {
+  return !'^$.*+?()[|\\'.includes(char);
+}
+
+function followedByQuantifier(
+  pattern: string,
+  index: number,
+  end: number,
+): boolean {
+  if (index >= end) {
+    return false;
+  }
+  const quantifierEnd = getRegexQuantifierEnd(pattern, index);
+  return quantifierEnd !== null && quantifierEnd <= end;
+}
+
+function classifyEscape(esc: string): 'literal' | 'class' | 'zero' | 'reject' {
+  if ('dDwWsS'.includes(esc)) {
+    return 'class';
+  }
+  if (esc === 'b' || esc === 'B') {
+    return 'zero';
+  }
+  if ('xuc'.includes(esc) || (esc >= '0' && esc <= '9')) {
+    return 'reject';
+  }
+  return 'literal';
+}
+
+function escapedLiteralValue(esc: string): string {
+  switch (esc) {
+    case 'n':
+      return '\n';
+    case 'r':
+      return '\r';
+    case 't':
+      return '\t';
+    case 'f':
+      return '\f';
+    case 'v':
+      return '\v';
+    default:
+      return esc;
+  }
+}
+
+function findMatchingParen(pattern: string, open: number): number | null {
+  let depth = 0;
+  for (let i = open; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (char === '(') {
+      depth++;
+      continue;
+    }
+    if (char === ')') {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+function hasUnsafeQuantifiedGroup(pattern: string): boolean {
+  const groups: Array<{
+    start: number;
+    hasAlternation: boolean;
+    hasQuantifier: boolean;
+    hasAnchor: boolean;
+  }> = [];
+
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (char === '(') {
+      groups.push({
+        start: i,
+        hasAlternation: false,
+        hasQuantifier: false,
+        hasAnchor: false,
+      });
       continue;
     }
     if (char === '|' && groups.length > 0) {
       groups[groups.length - 1]!.hasAlternation = true;
       continue;
+    }
+    if ((char === '^' || char === '$') && groups.length > 0) {
+      groups[groups.length - 1]!.hasAnchor = true;
     }
     if (char === ')') {
       const group = groups.pop();
@@ -379,7 +764,24 @@ function hasUnsafeQuantifiedGroup(pattern: string): boolean {
       }
       const quantifierEnd = getRegexQuantifierEnd(pattern, i + 1);
       if (quantifierEnd !== null) {
-        if (group.hasAlternation || group.hasQuantifier) {
+        if (
+          group.hasAlternation ||
+          group.hasQuantifier ||
+          (group.hasAnchor && isUnsafeAnchoredGroupQuantifier(pattern, i + 1))
+        ) {
+          return true;
+        }
+        // A zero-capable quantifier on a group, then another quantifier or
+        // alternation, is leftmost-longest in GNU sed and a shorter match in
+        // JavaScript; the divergence does not depend on an anchor. It also
+        // appears when a zero-capable quantifier precedes the group, since it
+        // can skip ahead to let the group take the longer match. Decline and
+        // let real sed run.
+        if (
+          quantifierAllowsZero(pattern, i + 1) &&
+          (restHasQuantifierOrAlternation(pattern, quantifierEnd) ||
+            hasZeroCapableQuantifierBefore(pattern, group.start))
+        ) {
           return true;
         }
         if (groups.length > 0) {
@@ -391,6 +793,7 @@ function hasUnsafeQuantifiedGroup(pattern: string): boolean {
         const parent = groups[groups.length - 1]!;
         parent.hasAlternation ||= group.hasAlternation;
         parent.hasQuantifier ||= group.hasQuantifier;
+        parent.hasAnchor ||= group.hasAnchor;
       }
       continue;
     }
@@ -420,34 +823,124 @@ function skipCharacterClass(pattern: string, start: number): number {
   return pattern.length - 1;
 }
 
-function getRegexQuantifierEnd(pattern: string, start: number): number | null {
-  const char = pattern[start];
-  if (char === undefined) {
-    return null;
+// `+` (\+ in BRE) and `{1,}` repeat an anchored group and do not match GNU
+// sed: sed drops the match, JavaScript keeps a shorter one. `{0,}` is the
+// same shape as `*` and matches sed when no quantifier or alternation
+// follows, so those stay simulated. `{n,}` for n >= 2 cannot repeat an
+// anchored group; sed and JavaScript both leave it unmatched. A finite
+// interval with min <= 1 and max >= 2 (`{0,2}`, `{1,2}`) also diverges.
+// Intervals with no anchor are not touched.
+function isUnsafeAnchoredGroupQuantifier(
+  pattern: string,
+  start: number,
+): boolean {
+  if (pattern[start] === '+') {
+    return true;
   }
-  if (SIMPLE_REGEX_QUANTIFIERS.has(char)) {
-    return start + 1;
+  const bounds = readBraceQuantifierBounds(pattern, start);
+  if (bounds === null) {
+    return false;
   }
-  if (char !== '{') {
-    return null;
+  // `{0,}` is safe. `{1,}` is not. `{2,}` and above stay simulated.
+  if (bounds.max === null) {
+    return bounds.min === 1;
   }
+  return bounds.min <= 1 && bounds.max >= 2;
+}
 
+// `*`, `?` (\? in BRE), `{0,n}`, and `{0,}` can match empty.
+function quantifierAllowsZero(pattern: string, start: number): boolean {
+  const char = pattern[start];
+  if (char === '*' || char === '?') {
+    return true;
+  }
+  const bounds = readBraceQuantifierBounds(pattern, start);
+  return bounds !== null && bounds.min === 0;
+}
+
+function restHasQuantifierOrAlternation(
+  pattern: string,
+  start: number,
+): boolean {
+  for (let i = start; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (char === '*' || char === '+' || char === '?' || char === '|') {
+      return true;
+    }
+    if (char === '{' && readBraceQuantifierBounds(pattern, i) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when a zero-capable quantifier (`*`, `?`, `{0,n}`, `{0,}`) appears in
+// `[0, end)`, the text before a group opens. The group's own quantifier and
+// any nested quantifiers sit at or after `end` and are not counted.
+function hasZeroCapableQuantifierBefore(pattern: string, end: number): boolean {
+  for (let i = 0; i < end; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (quantifierAllowsZero(pattern, i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function readBraceQuantifierBounds(
+  pattern: string,
+  start: number,
+): { min: number; max: number | null; end: number } | null {
+  if (pattern[start] !== '{') {
+    return null;
+  }
   let i = start + 1;
-  let hasDigit = false;
+  const minStart = i;
   while (isAsciiDigit(pattern[i])) {
-    hasDigit = true;
     i++;
   }
-  if (!hasDigit) {
+  if (i === minStart) {
     return null;
   }
+  const min = Number(pattern.slice(minStart, i));
+  let max: number | null = min;
   if (pattern[i] === ',') {
     i++;
+    const maxStart = i;
     while (isAsciiDigit(pattern[i])) {
       i++;
     }
+    max = i === maxStart ? null : Number(pattern.slice(maxStart, i));
   }
-  return pattern[i] === '}' ? i + 1 : null;
+  if (pattern[i] !== '}') {
+    return null;
+  }
+  return { min, max, end: i + 1 };
+}
+
+function getRegexQuantifierEnd(pattern: string, start: number): number | null {
+  const char = pattern[start];
+  if (char !== undefined && SIMPLE_REGEX_QUANTIFIERS.has(char)) {
+    return start + 1;
+  }
+  const bounds = readBraceQuantifierBounds(pattern, start);
+  return bounds === null ? null : bounds.end;
 }
 
 function isAsciiDigit(char: string | undefined): boolean {
@@ -635,11 +1128,13 @@ function toJavascriptPattern(sedInfo: SedEditInfo): string {
       continue;
     }
 
-    if (char === '^' && i !== 0) {
+    // Escaping every non-initial ^/$ made s/\(^foo$\)/ look for the literal
+    // characters ^foo$. GNU sed still anchors at those group and \| boundaries.
+    if (char === '^' && !isBreCaretAnchor(pattern, i)) {
       jsPattern += '\\^';
       continue;
     }
-    if (char === '$' && i !== pattern.length - 1) {
+    if (char === '$' && !isBreDollarAnchor(pattern, i)) {
       jsPattern += '\\$';
       continue;
     }
@@ -647,6 +1142,42 @@ function toJavascriptPattern(sedInfo: SedEditInfo): string {
     jsPattern += BRE_OPERATORS.has(char) ? `\\${char}` : char;
   }
   return jsPattern;
+}
+
+function hasOddBackslashRun(pattern: string, index: number): boolean {
+  let count = 0;
+  for (let j = index; j >= 0 && pattern[j] === '\\'; j--) {
+    count++;
+  }
+  return count % 2 === 1;
+}
+
+// BRE anchors ^ at the start of the expression and immediately after \( or \|.
+// $ anchors at the end of the pattern, before \) or \|, and before a raw )
+// or | that is not the pattern's last character. A final raw ) or | leaves
+// $ literal. An even run of backslashes is a literal \, so \\(^ is not a
+// group and $\\b keeps $ literal.
+function isBreCaretAnchor(pattern: string, index: number): boolean {
+  if (index === 0) {
+    return true;
+  }
+  const prev = pattern[index - 1];
+  if (index < 2 || (prev !== '(' && prev !== '|')) {
+    return false;
+  }
+  return hasOddBackslashRun(pattern, index - 2);
+}
+
+function isBreDollarAnchor(pattern: string, index: number): boolean {
+  if (index === pattern.length - 1) {
+    return true;
+  }
+  const next = pattern[index + 1];
+  if (next === '\\') {
+    const marker = pattern[index + 2];
+    return marker === ')' || marker === '|';
+  }
+  return (next === ')' || next === '|') && index + 1 < pattern.length - 1;
 }
 
 function unescapeSedDelimiter(pattern: string): string {
