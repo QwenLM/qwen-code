@@ -76,6 +76,7 @@ interface LoadAdmissionSnapshot {
   loadRatio: number; // os.loadavg()[0] / os.cpus().length（分子分母同为主机作用域）
   eventLoopLagP99Ms: number; // 窗口内 p99，直方图每 tick 重置
   sampledAtMs: number;
+  loadReadable?: boolean; // 仅当无法读取 CPU 信号时出现且为 false
 }
 ```
 

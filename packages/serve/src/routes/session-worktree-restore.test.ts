@@ -114,6 +114,7 @@ function makeFixture(
       loadRatio: number;
       eventLoopLagP99Ms: number;
       sampledAtMs: number;
+      loadReadable?: boolean;
     };
   } = {},
 ) {
@@ -718,6 +719,35 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(response.status).toBe(503);
     expect(response.headers['retry-after']).toBe('15');
     expect(response.body.code).toBe('system_overloaded');
+    expect(restoreMocks.restore).not.toHaveBeenCalled();
+    expect(fixture.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('prints "load ratio n/a" in the cold worktree restore refusal when the CPU signal is unreadable', async () => {
+    const fixture = makeFixture({
+      primary: true,
+      getLoadAdmissionSnapshot: () => ({
+        enabled: true,
+        overloaded: true,
+        reason: 'event_loop_lag',
+        loadRatio: 0,
+        eventLoopLagP99Ms: 1500,
+        sampledAtMs: Date.now(),
+        loadReadable: false,
+      }),
+    });
+    const id = randomUUID();
+    await fixture.seed(id, false);
+    await fixture.markOwner(id);
+
+    const response = await request(fixture.app)
+      .post(`/session/${id}/worktree-restore`)
+      .send({});
+
+    expect(response.status).toBe(503);
+    expect(response.body.code).toBe('system_overloaded');
+    expect(response.body.error).toContain('load ratio n/a');
+    expect(response.body.error).not.toContain('load ratio 0.00');
     expect(restoreMocks.restore).not.toHaveBeenCalled();
     expect(fixture.loadSession).not.toHaveBeenCalled();
   });
