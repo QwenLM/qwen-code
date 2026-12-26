@@ -155,6 +155,11 @@ public final class LocalProcessRuntimeProvisioner
         try {
             executor.execute(task);
         } catch (RejectedExecutionException rejected) {
+            if (terminated) {
+                // Keep the closed guard's refusal for callers racing close().
+                return CompletableFuture.failedFuture(failed(
+                        "Managed Runtime provisioner is closed."));
+            }
             return CompletableFuture.failedFuture(capacity(
                     "Managed Runtime provisioner is at capacity or closed.", rejected));
         }
