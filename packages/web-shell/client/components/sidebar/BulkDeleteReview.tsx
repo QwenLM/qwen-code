@@ -10,26 +10,18 @@ export type BulkDeleteCandidate = {
 };
 
 export function snapshotBulkDelete(
-  selected: Iterable<Session>,
-  deletable: readonly Session[],
-  catalog: readonly Session[],
-  identity: (session: Session) => string,
+  selected: ReadonlyMap<string, Session>,
+  catalog: ReadonlyMap<string, Session>,
+  canDelete: (session: Session, identity: string) => boolean,
 ): BulkDeleteCandidate {
-  const byId = new Map(catalog.map((item) => [identity(item), item]));
-  const snapshot = (session: Session) => {
-    const latest = byId.get(identity(session)) ?? session;
-    return Object.freeze({
-      ...session,
-      prs: latest.prs,
-      displayName: latest.displayName,
-      branch: latest.branch,
-    });
-  };
-  const included = new Set(deletable);
-  return {
-    sessions: deletable.map(snapshot),
-    skipped: [...selected].filter((item) => !included.has(item)).map(snapshot),
-  };
+  const sessions: Session[] = [];
+  const skipped: Session[] = [];
+  for (const [identity, fallback] of selected) {
+    const latest = catalog.get(identity) ?? fallback;
+    const group = canDelete(latest, identity) ? sessions : skipped;
+    group.push(Object.freeze({ ...latest }));
+  }
+  return { sessions, skipped };
 }
 
 export function BulkDeleteReview({

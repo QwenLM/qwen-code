@@ -134,6 +134,7 @@ import {
   appendLegacyBulkDeleteChildren,
   executeSidebarBulkDeleteBatches,
   executeSidebarSingleDelete,
+  mergeKnownDeleteSessions,
   useSidebarDeleteChildren,
 } from './session-delete-descendants';
 import { worktreesFeature, worktreesMenu } from './workspace-worktrees';
@@ -5565,19 +5566,32 @@ export function WebShellSidebar({
       selectedSessions,
     ],
   );
-  const deletableSelected = useMemo(
-    () =>
-      [...selectedSessions.values()].filter(
-        (session) =>
-          canBulkDeleteSession(session) &&
-          !busySessionIds.has(getIdentityForSession(session)),
-      ),
-    [
-      busySessionIds,
-      canBulkDeleteSession,
-      getIdentityForSession,
-      selectedSessions,
-    ],
+  const latestCatalogByIdentity = useMemo(() => {
+    const catalog = new Map<string, DaemonSessionSummary>();
+    if (!selectedSessions.size) return catalog;
+    for (const session of mergeKnownDeleteSessions({
+      primarySessions: [],
+      archivedSessions: [],
+      secondaryQueries: secondaryActiveQueries,
+      secondarySnapshots: secondaryActiveSnapshots,
+      extraPages: [pinnedSessions, sessions],
+    })) {
+      catalog.set(getIdentityForSession(session), session);
+    }
+    return catalog;
+  }, [
+    getIdentityForSession,
+    pinnedSessions,
+    secondaryActiveQueries,
+    secondaryActiveSnapshots,
+    selectedSessions.size,
+    sessions,
+  ]);
+  const deletePreview = snapshotBulkDelete(
+    selectedSessions,
+    latestCatalogByIdentity,
+    (session, identity) =>
+      canBulkDeleteSession(session) && !busySessionIds.has(identity),
   );
   const toggleWorkspaceSessions = useCallback(
     (sessions: DaemonSessionSummary[], select: boolean) => {
@@ -5636,15 +5650,8 @@ export function WebShellSidebar({
     if (remaining.size === 0) exitSelection();
   };
   const requestBulkDelete = () => {
-    if (bulkWorking || deletableSelected.length === 0) return;
-    setBulkDeleteCandidate(
-      snapshotBulkDelete(
-        selectedSessions.values(),
-        deletableSelected,
-        [...secondaryActiveSessions, ...pinnedSessions, ...sessions],
-        getIdentityForSession,
-      ),
-    );
+    if (bulkWorking || deletePreview.sessions.length === 0) return;
+    setBulkDeleteCandidate(deletePreview);
   };
   const confirmBulkDelete = useCallback(async () => {
     if (!bulkDeleteCandidate || bulkWorking) return;
@@ -5652,14 +5659,6 @@ export function WebShellSidebar({
     const candidate = bulkDeleteCandidate;
     setBulkDeleteCandidate(null);
     setBulkWorking(true);
-
-    const latestCatalogByIdentity = new Map<string, DaemonSessionSummary>();
-    for (const item of pinnedSessions) {
-      latestCatalogByIdentity.set(getIdentityForSession(item), item);
-    }
-    for (const item of sessions) {
-      latestCatalogByIdentity.set(getIdentityForSession(item), item);
-    }
 
     const groups = new Map<
       string,
@@ -5775,12 +5774,11 @@ export function WebShellSidebar({
     isCurrentSession,
     onError,
     onSessionsDeleted,
-    pinnedSessions,
+    latestCatalogByIdentity,
     reloadArchived,
     removeArchivedExtraSessions,
     resolveSessionWorkspaceScope,
     sessionCatalogController,
-    sessions,
     setSessionBusy,
     t,
     workspace.client,
@@ -11490,9 +11488,8 @@ export function WebShellSidebar({
 
           {selectionMode && selectedSessions.size > 0 && (
             <div className={styles.selectionCounts} aria-live="polite">
-              {t('sidebar.delete')} {deletableSelected.length} ·{' '}
-              {t('sidebar.deleteSkipped')}{' '}
-              {selectedSessions.size - deletableSelected.length}
+              {t('sidebar.delete')} {deletePreview.sessions.length} ·{' '}
+              {t('sidebar.deleteSkipped')} {deletePreview.skipped.length}
             </div>
           )}
           {selectionMode && (
@@ -11519,7 +11516,7 @@ export function WebShellSidebar({
                 type="button"
                 title={t('sidebar.delete')}
                 className={styles.selectionDeleteAction}
-                disabled={bulkWorking || deletableSelected.length === 0}
+                disabled={bulkWorking || deletePreview.sessions.length === 0}
                 onClick={requestBulkDelete}
               >
                 <Trash2Icon size={16} />
