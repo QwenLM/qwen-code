@@ -16,7 +16,11 @@ import {
   getMCPServerStatus,
   MCPServerStatus,
 } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
+import {
+  isWorkspaceTrusted,
+  loadTrustedFolders,
+} from '../../config/trustedFolders.js';
+import { setLazyMaterializationPathTrust } from '@qwen-code/qwen-code-core/config/lazy-materialization-trust.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
 import { getPendingGatedMcpServers } from '../../config/mcpApprovals.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
@@ -139,6 +143,13 @@ async function createMinimalConfig(safeMode: boolean): Promise<Config> {
       process.env['http_proxy'],
     ...(fileFiltering !== undefined ? { fileFiltering } : {}),
   });
+
+  if (settings.merged.security?.folderTrust?.enabled === true) {
+    setLazyMaterializationPathTrust(
+      config,
+      (candidate) => loadTrustedFolders().isPathTrusted(candidate) === true,
+    );
+  }
 
   // This command runs its own targeted per-server discovery below
   // (`discoverToolsForServer`); it does not need the background incremental

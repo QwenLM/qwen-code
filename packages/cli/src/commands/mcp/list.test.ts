@@ -73,6 +73,7 @@ vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
 }));
 vi.mock('@qwen-code/settings/config/trustedFolders.js', () => ({
   isWorkspaceTrusted: vi.fn(),
+  loadTrustedFolders: vi.fn(() => ({ isPathTrusted: () => true })),
 }));
 vi.mock('@qwen-code/qwen-code-core/tools/mcp-client.js', () => ({
   createTransport: vi.fn(),
@@ -710,6 +711,8 @@ describe('mcp list command', () => {
           headers: { Authorization: 'Bearer super-secret-list-token' },
         }),
         false,
+        undefined,
+        expect.any(Function),
       );
       // Printed terminal output preserves placeholders and never leaks secrets.
       const printed = mockWriteStdoutLine.mock.calls
@@ -764,6 +767,8 @@ describe('mcp list command', () => {
         'probe-stdio',
         expect.objectContaining({ env: { API_KEY: secret } }),
         false,
+        undefined,
+        expect.any(Function),
       );
       const printed = mockWriteStdoutLine.mock.calls
         .map(([line]) => String(line))

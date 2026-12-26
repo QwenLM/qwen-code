@@ -54,6 +54,8 @@ describe('MCP stdio transport lazy worktree materialization', () => {
           cwd: worktree,
         } as MCPServerConfig,
         false,
+        undefined,
+        () => true,
       );
       expect(order).toEqual(['materialize', 'spawn']);
       expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
@@ -76,6 +78,8 @@ describe('MCP stdio transport lazy worktree materialization', () => {
         'local',
         { command: process.execPath, cwd: alias } as MCPServerConfig,
         false,
+        undefined,
+        () => true,
       );
       expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
         await fsp.realpath(worktree),
@@ -98,6 +102,8 @@ describe('MCP stdio transport lazy worktree materialization', () => {
         'local',
         { command: process.execPath } as MCPServerConfig,
         false,
+        undefined,
+        () => true,
       );
       expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
         await fsp.realpath(worktree),
@@ -121,6 +127,8 @@ describe('MCP stdio transport lazy worktree materialization', () => {
         'local',
         { command: process.execPath, cwd: '' } as MCPServerConfig,
         false,
+        undefined,
+        () => true,
       );
       expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
         await fsp.realpath(worktree),
@@ -152,6 +160,31 @@ describe('MCP stdio transport lazy worktree materialization', () => {
     } finally {
       cwdSpy.mockRestore();
       stdioSpy.mockRestore();
+    }
+  });
+
+  it('refuses to materialize or spawn when the cwd trust guard rejects', async () => {
+    const { root, worktree } = await createLazyCwd();
+    materializeLazyWorktreeMock.mockReset().mockResolvedValue(undefined);
+    const stdioSpy = vi
+      .spyOn(SdkClientStdioLib, 'StdioClientTransport')
+      .mockReturnValue({} as SdkClientStdioLib.StdioClientTransport);
+    try {
+      const config = {
+        command: process.execPath,
+        cwd: worktree,
+      } as MCPServerConfig;
+      await expect(createTransport('local', config, false)).rejects.toThrow(
+        'untrusted lazy worktree',
+      );
+      await expect(
+        createTransport('local', config, false, undefined, () => false),
+      ).rejects.toThrow('untrusted lazy worktree');
+      expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+      expect(stdioSpy).not.toHaveBeenCalled();
+    } finally {
+      stdioSpy.mockRestore();
+      await fsp.rm(root, { recursive: true, force: true });
     }
   });
 

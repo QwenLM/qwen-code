@@ -49,13 +49,54 @@ function startupFile(name: string) {
   );
 }
 
-function runGit(
+async function noFilterConfig(cwd: string): Promise<string[]> {
+  let listing = '';
+  try {
+    listing = await rawRunGit(cwd, [
+      'config',
+      '--null',
+      '--name-only',
+      '--get-regexp',
+      '^filter\\.',
+    ]);
+  } catch {
+    return [];
+  }
+  const drivers = new Set<string>();
+  for (const key of listing.split('\0')) {
+    const match = /^filter\.(.+)\.(?:smudge|clean|process|required)$/i.exec(
+      key,
+    );
+    if (match) drivers.add(match[1]!);
+  }
+  return [...drivers].flatMap((driver) => [
+    '-c',
+    `filter.${driver}.smudge=`,
+    '-c',
+    `filter.${driver}.clean=`,
+    '-c',
+    `filter.${driver}.process=`,
+    '-c',
+    `filter.${driver}.required=false`,
+  ]);
+}
+
+async function runGit(
   cwd: string,
   args: string[],
   env?: Readonly<Record<string, string | undefined>>,
   maxBuffer?: number,
 ): Promise<string> {
-  return rawRunGit(cwd, [...NO_EXEC_CONFIG, ...args], env, maxBuffer);
+  const filterConfig =
+    args[0] === 'checkout-index' || args[0] === 'diff' || args[0] === 'status'
+      ? await noFilterConfig(cwd)
+      : [];
+  return rawRunGit(
+    cwd,
+    [...NO_EXEC_CONFIG, ...filterConfig, ...args],
+    env,
+    maxBuffer,
+  );
 }
 
 function ordinaryAttributes(text: string) {
@@ -269,9 +310,10 @@ export async function planLazyCheckout(
 }
 
 async function gitPaths(cwd: string, args: string[], files: string[]) {
+  const filterConfig = await noFilterConfig(cwd);
   const command = promisify(execFile)(
     'git',
-    [...NO_EXEC_CONFIG, ...args, '-z', '--stdin'],
+    [...NO_EXEC_CONFIG, ...filterConfig, ...args, '-z', '--stdin'],
     {
       cwd,
       env: gitEnv(),
@@ -525,7 +567,13 @@ async function checkStartupFiles(
     return [...initial].filter((name) => !present.has(name));
   }
   if (mode === 'retry') {
-    await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
+    await runGit(cwd, [
+      'diff',
+      '--quiet',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--',
+    ]);
     for (const name of initial) {
       if (!present.has(name))
         throw new Error('Missing lazy worktree startup file');
@@ -545,7 +593,13 @@ async function checkStartupFiles(
     cwd,
     [...initial].filter((name) => present.has(name)),
   );
-  await runGit(cwd, ['diff', '--quiet', '--no-ext-diff', '--']);
+  await runGit(cwd, [
+    'diff',
+    '--quiet',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--',
+  ]);
   return files;
 }
 
@@ -808,7 +862,14 @@ export async function materializeLazyWorktree(cwd: string) {
       await gitPaths(root, ['update-index', '--no-skip-worktree'], files);
     }
     await recheck('index', true);
-    if (phase) await runGit(root, ['diff', '--quiet', '--no-ext-diff', '--']);
+    if (phase)
+      await runGit(root, [
+        'diff',
+        '--quiet',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--',
+      ]);
     else if (await runGit(root, ['ls-files', '--deleted', '-z']))
       throw new Error('Lazy checkout files missing after checkout');
     lock.assertHealthy();

@@ -117,6 +117,39 @@ describe.runIf(process.platform === 'linux')('lazy worktree', () => {
     await expect(fs.stat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('does not run repository filters during lazy materialization', async () => {
+    const cwd = await create();
+    const smudgeMarker = path.join(root, 'smudge-ran');
+    const cleanMarker = path.join(root, 'clean-ran');
+    const smudge = path.join(root, 'smudge.sh');
+    const clean = path.join(root, 'clean.sh');
+    await fs.writeFile(
+      smudge,
+      `#!/bin/sh\ntouch ${JSON.stringify(smudgeMarker)}\ncat\n`,
+      { mode: 0o700 },
+    );
+    await fs.writeFile(
+      clean,
+      `#!/bin/sh\ntouch ${JSON.stringify(cleanMarker)}\ncat\n`,
+      { mode: 0o700 },
+    );
+    git(root, 'config', 'filter.evil.smudge', smudge);
+    git(root, 'config', 'filter.evil.clean', clean);
+    const infoDir = path.join(root, '.git', 'info');
+    await fs.mkdir(infoDir, { recursive: true });
+    await fs.writeFile(path.join(infoDir, 'attributes'), '* filter=evil\n');
+
+    await materializeLazyWorktree(cwd);
+
+    expect(await fs.readFile(path.join(cwd, 'src/a'), 'utf8')).toBe('original');
+    await expect(fs.stat(smudgeMarker)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(fs.stat(cleanMarker)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   it('falls back to eager when the default worktree root is a symlink', async () => {
     const target = path.join(root, 'real-worktrees');
     await fs.mkdir(path.join(root, '.qwen'), { recursive: true });

@@ -35,6 +35,7 @@ import {
 import type { McpCallConnection } from './mcp-pool-entry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { mcpConfigNeedsCheckout } from '../config/mcp-checkout.js';
+import { isLazyMaterializationPathTrusted } from '../config/lazy-materialization-trust.js';
 import { isLazyWorktreeSync } from '../services/lazy-worktree-paths.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -1378,6 +1379,7 @@ export class McpClientManager {
             this.cliConfig.getWorkspaceContext(),
             this.cliConfig.getDebugMode(),
             sdkCallback,
+            (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
           );
           this.clients.set(name, client);
 
@@ -1691,6 +1693,7 @@ export class McpClientManager {
       this.cliConfig.getWorkspaceContext(),
       this.cliConfig.getDebugMode(),
       sdkCallback,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
     );
 
     this.clients.set(serverName, client);
@@ -3129,6 +3132,7 @@ export class McpClientManager {
         this.cliConfig.getWorkspaceContext(),
         this.cliConfig.getDebugMode(),
         sdkCallback,
+        (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
       );
       this.clients.set(serverName, client);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -3593,6 +3597,7 @@ export class McpClientManager {
       this.cliConfig.getWorkspaceContext(),
       this.cliConfig.getDebugMode(),
       isSdkMcpServerConfig(config) ? this.sendSdkMcpMessage : undefined,
+      (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
     );
     this.clients.set(name, client);
     this.eventEmitter?.emit('mcp-client-update', this.clients);
@@ -4051,6 +4056,7 @@ export class McpClientManager {
           this.cliConfig.getWorkspaceContext(),
           this.cliConfig.getDebugMode(),
           this.sendSdkMcpMessage,
+          (cwd) => isLazyMaterializationPathTrusted(this.cliConfig, cwd),
         );
         try {
           await client.connect();
