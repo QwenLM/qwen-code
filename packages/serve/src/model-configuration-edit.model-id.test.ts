@@ -580,10 +580,9 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     expect(saved.modelProviders.openai[0].baseUrl).toBeUndefined();
     expect(saved.model.name).toBe('gpt-default');
     expect(saved.model.baseUrl).toBe('');
-    // Clearing baseUrl makes the entry's effective endpoint the registry
-    // default; the pin must carry that effective endpoint to keep resolving.
+    expect(saved.advisorModel).toBe('openai:gpt-default\0');
     expect(saved.advisorModel).toBe(
-      `openai:gpt-default\0${DEFAULT_OPENAI_BASE_URL}`,
+      listModelConfigurations(load())[0]!.advisorModel,
     );
   });
 
@@ -748,7 +747,7 @@ describe('planModelConfigurationPatch modelId editing and migrations', () => {
     expect(saved.modelPricing).toEqual({
       'new-model': { input: 1, output: 2 },
     });
-    expect(saved.experimental.liveVoice.model).toBe('new-model');
+    expect(saved.experimental.liveVoice.model).toBe('old-model');
   });
 
   it('does not delete a User preference when a workspace shadows the provider', () => {

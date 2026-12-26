@@ -32,9 +32,12 @@
   - 未修改字段完整保留原始 `${VAR}` 占位符及其它属性（`apiKey`、`customHeaders`、`samplingParams` 等）。
   - `modelId` 校验拒绝无法作为裸选择器原样往返的值（`fast`、`inherit`、任何 `<AuthType>:` 限定串）以及 `modelFallbacks` 的分隔符 `,`；非 AuthType 前缀的冒号/斜杠（`gpt-4o:online`、`openrouter/qwen3-coder:free`）仍合法。客户端镜像同一规则。
   - 当 `modelId`、`baseUrl` 或 `authType` 变化时，将匹配的 `model.preferences` 键（由 `getModelPreferenceKey` 计算）迁移至新键（若目标键已存在，或该作用域**自身** provider 列表中仍有同路由条目则不覆盖；按作用域自身判断而非跨作用域去重后的目录，避免工作区遮蔽误删用户偏好）。
-  - 选择器会把**有效**端点（声明的 `baseUrl`，否则 registry 默认值）持久化到 `model.baseUrl` 与辅助 `\0` pin，因此选中项与 pin 的匹配都对照该有效端点。当 `modelId` 或 `baseUrl` 变化且符合条件的作用域当前选中项指向被改路由（含同协议族、未固定或默认端点的 `model.baseUrl`）时，在同一次 `setValues` 批写中原子更新 `model.name` 与/或 `model.baseUrl`；若改名后的 id 已被另一兄弟条目在其它端点使用，则同时固定 `model.baseUrl` 使选中项留在被改条目。仅固定端点而继承用户模型名的工作区，会在本地更新继承名并保留其端点 pin。编辑工作区所属模型绝不修改用户作用域的选中模型、辅助模型、回退列表或会话策略。
-  - 辅助模型配置（`fastModel`、`compactionModel`、`visionModel`、`advisorModel`、`imageModel`、`videoModel`、`voiceModel`）在路由变化时迁移固定端点选择器（`authType:modelId\0<有效端点>`，含改名同时变更 `purpose` 的情形），在 `modelId`/`authType` 变化且该作用域无其它存活条目满足旧选择器时迁移带协议（`authType:modelId`）或裸 ID（`modelId`）选择器；若兄弟条目已在其它端点使用新 id，则迁移后的选择器固定到被改条目的端点。`modelFallbacks` 在 `modelId` 变化且该作用域无兄弟保留旧 ID 时，对裸、带协议、固定端点三种项都重写其中的 id 并去重。`serve.newSessionModel` 与 `serve.subSessionModel` 在模型仍可作为会话聊天模型选用时，基于有效合并设置快照同步迁移匹配的通道哈希（`computeSessionModelPolicyChannel`，测试将其与各协议族及端点解析分支下真实 `policyOptions` 目录哈希钉死，订阅条目归一化到固定订阅端点/envKey）；image/video/voice/vision/fast/realtime 专属路由不做迁移。
-  - 其它按模型 id 引用的存储在改名时于各符合条件的作用域迁移（除非该作用域有兄弟保留旧 id）：`batch.model`、`tools.webSearch.model`、`agents.builtin.exploreModel`、`experimental.liveVoice.model`（重写选择器 id、保留前缀），以及按模型映射的 `agents.maxParallelAgentsByModel` 与 `modelPricing`（整体替换映射以改名键，避免旧键残留）。
+  - 修改选中模型时，在同一次 `setValues` 中更新 `model.name` 和 `model.baseUrl`。工作区只固定端点且继承用户模型名时，若该端点对应另一条同名路由，则在工作区保留旧 ID。只声明名称的工作区继续继承用户端点。工作区模型的编辑不会改动用户级选中项、辅助模型、回退列表或会话策略。
+  - 迁移辅助模型和 `modelFallbacks` 时，逐项匹配协议、ID 和端点。对于未声明端点的模型，识别 daemon 保存的空后缀和 CLI 保存的默认 URL。Advisor 始终用空后缀表示未声明的端点。未固定端点的引用仅在没有其他路由匹配旧选择器时迁移。切换协议时同步更新协议前缀，按原顺序去重回退项。
+  - 按展开环境变量后的地址判断偏好归属，写回时保留原始占位符。遇到重名时，若启动解析器无法用声明的地址唯一定位选中模型，或必须将用户端点新增到共享工作区才能消除歧义，则在写入前返回 HTTP `409`。
+  - `batch.model` 和 `batch.baseUrl` 一起迁移，必要时补充端点。若编辑会移除 Batch 依赖的 Chat Completions 端点，返回 HTTP `409`。Live Voice 仅跟随用户配置中的 `realtimeOnly` 路由，按 `provider:modelId` 识别自定义供应商。
+  - 迁移 `tools.webSearch.model` 和 `agents.builtin.exploreModel` 中匹配的模型引用。仅当旧 ID 不再使用且新键不存在时，整体替换 `agents.maxParallelAgentsByModel` 和 `modelPricing` 中的相应键。
+  - `serve.newSessionModel` 与 `serve.subSessionModel` 在模型仍可作为会话聊天模型选用时，基于有效合并设置快照同步迁移匹配的通道哈希（`computeSessionModelPolicyChannel`，测试将其与各协议族及端点解析分支下真实 `policyOptions` 目录哈希钉死，订阅条目归一化到固定订阅端点/envKey）；image/video/voice/vision/fast/realtime 专属路由不做迁移。
   - 就地编辑**绝不**清空 `modelFallbacks` 或任何辅助模型配置。
 - **返回体与列表元数据**：
   - PATCH 返回 `{ updated: true, key: nextKey, requiresRestart: true, runtimeSync? }`，便于前端在 `modelId`、`baseUrl` 或 `wireApi` 变更后追踪刷新后的路由 `key`。
@@ -65,6 +68,7 @@
 
 - **SDK（`@qwen-code/sdk/daemon`）**：新增类型位于 `model-configuration-types.ts`，请求构造位于 `model-configuration-requests.ts`，在 `DaemonClient` 与 `WorkspaceDaemonClient` 上暴露 `updateModelConfiguration(key, patch, opts?)` 和 `testModelConnection(key, opts?)`，同时保留 `updateModelContextWindow` 兼容封装。
 - **抽离 `ModelProviderEditDialog.tsx`**：保持 `ModelManagementSection.tsx` 精简，并将弹窗状态提升至列表层之上，使修改 `modelId`、`baseUrl` 或 `wireApi` 导致 `rowKey` 变化时弹窗仍平滑锚定在刷新后的 `result.key`（及更新后的 `modelId`）上不意外关闭。支持内联校验（对 `qwen-subscription` 禁用 `modelId` 编辑）、最小差异 PATCH（保护未编辑的 `${VAR}` 占位符）、重开草稿保留及按需「测试连接」（连接字段含 `modelId` 存在未保存改动时禁用并提示先保存）。
+- 仅校验发生变更的模型 ID。外部刷新后，只有唯一且新出现的同协议、同作用域配置与原 ID 或原端点匹配时，才将草稿迁移到新键。目标消失或匹配不唯一时保留草稿，暂停保存和连接测试。
 - **供应商告警横幅**：`buildSettingsModelManagementProps` 透传 `providersState.data?.errors` 为 `providerWarnings`，`ModelManagementSection` 在存在告警或错误时以可访问的去重 `Alert` 横幅（`role="alert"`）展示。
 - **多语言覆盖**：所有新增界面文案已补齐全部 6 种语言（`en`、`ja`、`zh-CN`、`zh-TW`、`ru`、`ar`）。
 

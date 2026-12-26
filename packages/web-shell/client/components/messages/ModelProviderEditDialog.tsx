@@ -98,6 +98,7 @@ export interface ModelProviderEditDialogProps {
   onSavedKey?: (nextKey: string, nextModelId?: string) => void;
   entry: ModelProviderEditDialogEntry | undefined;
   busy: boolean;
+  stale?: boolean;
   onUpdateConfiguration?: (
     key: string,
     patch: DaemonModelConfigurationPatch,
@@ -340,6 +341,7 @@ export function ModelProviderEditDialog({
   onSavedKey,
   entry,
   busy,
+  stale = false,
   onUpdateConfiguration,
   onUpdateContextWindow,
   onTestConnection: testConnection,
@@ -403,9 +405,6 @@ export function ModelProviderEditDialog({
       configuration
     ) {
       const existing = draftsByKey[previousKey];
-      // Identity is authType + scope: modelId is now mutable, so an external
-      // rename rotates the key and the id; rebaseDraftForExternalUpdate keeps a
-      // user-edited id and adopts the new baseline id otherwise.
       if (
         existing &&
         !draftsByKey[configKey] &&
@@ -493,6 +492,7 @@ export function ModelProviderEditDialog({
     configKey && savedKeyOverride?.forKey === configKey
       ? savedKeyOverride.nextKey
       : configKey;
+  const missingTarget = stale && activeKey === configKey;
   const activeNotice =
     saveNotice && (saveNotice.key === configKey || saveNotice.key === activeKey)
       ? saveNotice.message
@@ -521,7 +521,11 @@ export function ModelProviderEditDialog({
   );
 
   const modelIdError =
-    draft && canEditModelId ? getModelIdErrorKey(draft.modelId) : undefined;
+    draft &&
+    canEditModelId &&
+    draft.modelId.trim() !== draftState.baseline.modelId.trim()
+      ? getModelIdErrorKey(draft.modelId)
+      : undefined;
   const modelIdValid = !modelIdError;
   const baseUrlValid =
     !draft || !canEditFull || isValidBaseUrlInput(draft.baseUrl);
@@ -550,6 +554,7 @@ export function ModelProviderEditDialog({
         )
       : undefined;
   const formValid =
+    !missingTarget &&
     modelIdValid &&
     baseUrlValid &&
     envKeyValid &&
@@ -573,6 +578,7 @@ export function ModelProviderEditDialog({
 
   const handleTestConnection = () => {
     if (
+      missingTarget ||
       !onTestConnection ||
       !activeKey ||
       testing ||
@@ -816,6 +822,11 @@ export function ModelProviderEditDialog({
             </DialogDescription>
           </DialogHeader>
 
+          {missingTarget && !saving && !saveError && (
+            <p role="status" className={styles.probeHint}>
+              {t('settings.modelPreferences.catalogChanged')}
+            </p>
+          )}
           {!draft && (
             <div className={styles.summary}>
               <span>
@@ -889,7 +900,7 @@ export function ModelProviderEditDialog({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    disabled={busy}
+                    disabled={missingTarget || busy}
                     aria-label={`${t('settings.models.editWindow')} ${configLabel}`}
                     onClick={startEditing}
                   >
@@ -910,7 +921,7 @@ export function ModelProviderEditDialog({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={busy || testing}
+                      disabled={missingTarget || busy || testing}
                       onClick={startEditing}
                     >
                       {t('settings.models.editConfiguration')}
@@ -921,7 +932,7 @@ export function ModelProviderEditDialog({
                       type="button"
                       size="sm"
                       variant="outline"
-                      disabled={busy || testing}
+                      disabled={missingTarget || busy || testing}
                       onClick={handleTestConnection}
                     >
                       {testing
@@ -1191,7 +1202,11 @@ export function ModelProviderEditDialog({
                       variant="outline"
                       size="sm"
                       disabled={
-                        busy || saving || testing || hasUnsavedConnectionEdits
+                        missingTarget ||
+                        busy ||
+                        saving ||
+                        testing ||
+                        hasUnsavedConnectionEdits
                       }
                       onClick={handleTestConnection}
                     >

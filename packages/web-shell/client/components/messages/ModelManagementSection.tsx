@@ -736,10 +736,12 @@ export function ModelManagementSection({
   const [openDialogTarget, setOpenDialogTarget] = useState<{
     rowKey: string;
     configKey?: string;
+    baseUrl?: string;
     authType?: string;
     modelId?: string;
     scope?: 'user' | 'workspace';
   } | null>(null);
+  const siblingKeysRef = useRef(new Set<string>());
   const lastDialogEntryRef = useRef<ModelProviderEditDialogEntry | undefined>(
     undefined,
   );
@@ -844,43 +846,40 @@ export function ModelManagementSection({
 
   const activeDialogEntry = (() => {
     if (!openDialogTarget) return undefined;
-    const directMatch =
-      (openDialogTarget.configKey !== undefined
-        ? entries.find(
-            (entry) => entry.configuration?.key === openDialogTarget.configKey,
-          )
-        : undefined) ??
-      entries.find((entry) => entry.rowKey === openDialogTarget.rowKey);
-    if (directMatch) return directMatch;
-    if (
-      openDialogTarget.configKey !== undefined &&
-      openDialogTarget.authType &&
-      openDialogTarget.modelId
-    ) {
-      const logicalMatches = entries.filter(
-        (entry) =>
-          entry.configuration?.authType === openDialogTarget.authType &&
-          entry.configuration?.modelId === openDialogTarget.modelId &&
-          (!openDialogTarget.scope ||
-            !entry.configuration?.scope ||
-            entry.configuration.scope === openDialogTarget.scope),
-      );
-      if (logicalMatches.length === 1) return logicalMatches[0];
-      // An external modelId rename rotates both the key and the id, so the
-      // exact-id match above misses. Follow the renamed row when it is the only
-      // configuration for this authType + scope; stay ambiguous (no re-anchor)
-      // when several candidates exist.
-      const routeScopeMatches = entries.filter(
-        (entry) =>
-          entry.configuration?.authType === openDialogTarget.authType &&
-          (!openDialogTarget.scope ||
-            !entry.configuration?.scope ||
-            entry.configuration.scope === openDialogTarget.scope),
-      );
-      if (routeScopeMatches.length === 1) return routeScopeMatches[0];
+    if (!openDialogTarget.configKey) {
+      return entries.find((entry) => entry.rowKey === openDialogTarget.rowKey);
     }
-    return undefined;
+    const direct = entries.find(
+      (entry) => entry.configuration?.key === openDialogTarget.configKey,
+    );
+    if (direct) return direct;
+
+    // Only a newly appearing key can be a rotated version of the edited row.
+    // A surviving sibling must never receive its draft after a deletion.
+    const candidates = entries.filter(
+      ({ configuration }) =>
+        configuration &&
+        !siblingKeysRef.current.has(configuration.key) &&
+        configuration.authType === openDialogTarget.authType &&
+        configuration.scope === openDialogTarget.scope &&
+        (configuration.modelId === openDialogTarget.modelId ||
+          (openDialogTarget.baseUrl &&
+            configuration.baseUrl === openDialogTarget.baseUrl)),
+    );
+    return candidates.length === 1 ? candidates[0] : undefined;
   })();
+  useEffect(() => {
+    if (!openDialogTarget) {
+      siblingKeysRef.current.clear();
+    } else if (activeDialogEntry) {
+      for (const row of entries) {
+        if (row !== activeDialogEntry && row.configuration) {
+          siblingKeysRef.current.add(row.configuration.key);
+        }
+      }
+    }
+  }, [openDialogTarget, activeDialogEntry, entries]);
+
   const dialogEntryPayload: ModelProviderEditDialogEntry | undefined =
     activeDialogEntry
       ? {
@@ -1137,6 +1136,7 @@ export function ModelManagementSection({
                   setOpenDialogTarget({
                     rowKey: entry.rowKey,
                     configKey: entry.configuration?.key,
+                    baseUrl: entry.configuration?.baseUrl,
                     authType: entry.configuration?.authType,
                     modelId: entry.configuration?.modelId,
                     scope: entry.configuration?.scope,
@@ -1194,6 +1194,7 @@ export function ModelManagementSection({
           );
         }}
         entry={resolvedDialogEntry}
+        stale={!activeDialogEntry}
         busy={busy}
         onUpdateConfiguration={onUpdateConfiguration}
         onUpdateContextWindow={onUpdateContextWindow}

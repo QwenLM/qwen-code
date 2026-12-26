@@ -349,6 +349,92 @@ describe('ModelProviderEditDialog modelId editing', () => {
     );
   });
 
+  it.each(['other', 'old'])(
+    'keeps a deleted row draft off the surviving %s model',
+    (modelId) => {
+      const initial: DaemonModelConfiguration = {
+        key: 'a',
+        authType: 'openai',
+        modelId: 'old',
+        name: 'First',
+        baseUrl: 'https://a.example/v1',
+        purpose: 'chat',
+        canEditContextWindow: true,
+      };
+      const sibling = {
+        ...initial,
+        key: 'b',
+        modelId,
+        name: 'Second',
+        baseUrl: modelId === 'old' ? 'https://b.example/v1' : initial.baseUrl,
+      };
+      const onUpdateConfiguration = vi.fn();
+      renderSection({
+        configurations: modelId === 'old' ? [initial] : [initial, sibling],
+        onUpdateConfiguration,
+      });
+      const dialog = openProviderConfiguration('First');
+      act(() => buttonByText(dialog, 'Edit configuration').click());
+      const url = dialog.querySelector<HTMLInputElement>('input[type="url"]')!;
+      setInputValue(url, 'https://edited.example/v1');
+      renderSection({
+        configurations: [initial, sibling],
+        onUpdateConfiguration,
+      });
+      renderSection({ configurations: [sibling], onUpdateConfiguration });
+
+      expect(url.value).toBe('https://edited.example/v1');
+      expect(dialog.textContent).toMatch(/model catalog changed/i);
+      expect(submitDisabled(dialog)).toBe(true);
+      act(() => {
+        dialog
+          .querySelector('form')!
+          .dispatchEvent(
+            new Event('submit', { bubbles: true, cancelable: true }),
+          );
+      });
+      expect(onUpdateConfiguration).not.toHaveBeenCalled();
+      renderSection({
+        configurations: [initial, sibling],
+        onUpdateConfiguration,
+      });
+      expect(submitDisabled(dialog)).toBe(false);
+    },
+  );
+
+  it('allows a display name edit on a legacy reserved id', async () => {
+    const initial: DaemonModelConfiguration = {
+      key: 'legacy',
+      authType: 'openai',
+      modelId: 'fast',
+      name: 'Legacy',
+      purpose: 'chat',
+      canEditContextWindow: true,
+    };
+    const onUpdateConfiguration = vi.fn(async () => ({
+      updated: true as const,
+      requiresRestart: true,
+    }));
+    renderSection({ configurations: [initial], onUpdateConfiguration });
+    const dialog = openProviderConfiguration('Legacy');
+    act(() => buttonByText(dialog, 'Edit configuration').click());
+    setInputValue(
+      dialog.querySelector<HTMLInputElement>('input[placeholder="fast"]')!,
+      'Renamed',
+    );
+    expect(submitDisabled(dialog)).toBe(false);
+    await act(async () => {
+      dialog
+        .querySelector('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(onUpdateConfiguration).toHaveBeenCalledExactlyOnceWith('legacy', {
+      name: 'Renamed',
+    });
+  });
+
   it('follows an external modelId rename and preserves a typed name draft', () => {
     const initial: DaemonModelConfiguration = {
       key: 'ren-1',
