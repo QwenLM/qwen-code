@@ -187,7 +187,9 @@ export function useSessionPrBindController<
         if (succeeded) {
           await Promise.resolve()
             .then(() => onSuccessRefresh(workspaceCwd))
-            .catch(() => undefined);
+            .catch(() => {
+              // The mutation already succeeded; refresh failure is best-effort.
+            });
         }
       };
       if (wrapMutation) {

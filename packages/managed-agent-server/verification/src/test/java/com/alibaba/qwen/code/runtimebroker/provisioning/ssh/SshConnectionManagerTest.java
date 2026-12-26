@@ -773,7 +773,12 @@ class SshConnectionManagerTest {
             @Override
             public HostCommandRunner.Result run(List<String> command, byte[] input, Duration timeout, int maxOutputBytes) {
                 githubResponseLimits.add(maxOutputBytes);
-                return run(command, input, timeout);
+                HostCommandRunner.Result result = run(command, input, timeout);
+                if (result.exitCode() == 0 && result.stdout().length > maxOutputBytes) {
+                    return new HostCommandRunner.Result(
+                            result.exitCode(), Arrays.copyOf(result.stdout(), maxOutputBytes));
+                }
+                return result;
             }
         };
         try (var manager = manager(URI.create("http://127.0.0.1:8080"), runner)) {
@@ -788,6 +793,7 @@ class SshConnectionManagerTest {
             var response = manager.bootstrap(NODE, request);
             assertEquals(1, dispatches.get());
             assertEquals(largeTitle, ((Map<?, ?>) response.get("github")).get("title"));
+            assertTrue(WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES > 64 * 1024);
             assertEquals(List.of(WorkspaceFileProcess.MAX_GITHUB_RESPONSE_BYTES), githubResponseLimits);
         }
     }
