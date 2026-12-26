@@ -105,7 +105,9 @@ describe('overview-pr-batch-conflict', () => {
     expect(selectOverviewBatchPr(makeCard({ prs: [reviewOnly, owned] }))).toBe(
       owned,
     );
-    const candidate = prepareOverviewPrBatchCandidates([reviewCard])[0]!;
+    const candidate = prepareOverviewPrBatchCandidates([reviewCard], {
+      requireOwnedPr: true,
+    })[0]!;
     expect(candidate.eligible).toBe(false);
     expect(candidate.skipReason).toBe('no_owned_pr');
     const closedOwnedCard = makeCard({
@@ -120,7 +122,9 @@ describe('overview-pr-batch-conflict', () => {
     });
     expect(selectOverviewBatchPr(closedOwnedCard)).toBeUndefined();
     expect(
-      prepareOverviewPrBatchCandidates([closedOwnedCard])[0]!.skipReason,
+      prepareOverviewPrBatchCandidates([closedOwnedCard], {
+        requireOwnedPr: true,
+      })[0]!.skipReason,
     ).toBe('no_owned_pr');
     expect(
       await resolveOverviewBatchConflictPrompt({
@@ -129,6 +133,31 @@ describe('overview-pr-batch-conflict', () => {
         client: {},
       }),
     ).toBeUndefined();
+  });
+
+  it('leaves review- and verify-bound cards dispatchable outside the conflict preset', () => {
+    const verifyOnly = makePr({
+      number: 988,
+      url: 'https://github.com/acme/tools/pull/988',
+      role: 'verify',
+    });
+    const verifyCard = makeCard({ prs: [verifyOnly] });
+    const candidate = prepareOverviewPrBatchCandidates([verifyCard])[0]!;
+    expect(candidate.eligible).toBe(true);
+    expect(candidate.skipReason).toBeUndefined();
+    expect(
+      prepareOverviewPrBatchCandidates([verifyCard], {
+        requireOwnedPr: true,
+      })[0]!.skipReason,
+    ).toBe('no_owned_pr');
+    const noPrCard = makeCard({ prs: [] });
+    expect(prepareOverviewPrBatchCandidates([noPrCard])[0]!.eligible).toBe(
+      true,
+    );
+    expect(
+      prepareOverviewPrBatchCandidates([noPrCard], { requireOwnedPr: true })[0]!
+        .skipReason,
+    ).toBe('no_owned_pr');
   });
 
   it('skips preflight when the PR head SHA is unknown', async () => {

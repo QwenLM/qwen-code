@@ -117,21 +117,24 @@ export function parseMergeTreeConflictedFiles(
   stdout: string,
   maxFiles = DEFAULT_MAX_FILES,
 ): { files: string[]; total: number; truncated: boolean } {
-  return parseMergeTreeSegments(
+  const sorted = collectMergeTreeConflictedFiles(
     stdout.split('\0'),
-    maxFiles,
     (entry) => entry,
     (entry) => entry === '',
   );
+  const limit = normalizeMaxFiles(maxFiles);
+  return {
+    files: sorted.slice(0, limit),
+    total: sorted.length,
+    truncated: sorted.length > limit,
+  };
 }
 
-function parseMergeTreeSegments<T>(
+function collectMergeTreeConflictedFiles<T>(
   segments: readonly T[],
-  maxFiles: number,
   decode: (entry: T) => string | undefined,
   isEmpty: (entry: T) => boolean,
-): { files: string[]; total: number; truncated: boolean } {
-  const limit = normalizeMaxFiles(maxFiles);
+): string[] {
   const unique = new Set<string>();
   // Segment 0 is the merged tree OID; conflict paths follow until the
   // empty-record separator before any informational messages.
@@ -142,18 +145,10 @@ function parseMergeTreeSegments<T>(
     if (decoded === undefined) throw new Error('non-UTF-8 conflict path');
     unique.add(decoded);
   }
-  const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return {
-    files: sorted.slice(0, limit),
-    total: sorted.length,
-    truncated: sorted.length > limit,
-  };
+  return [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-function decodeMergeTreeConflictedFiles(
-  stdout: Buffer,
-  maxFiles: number,
-): { files: string[]; total: number; truncated: boolean } | undefined {
+function decodeMergeTreeConflictedFiles(stdout: Buffer): string[] | undefined {
   const segments: Buffer[] = [];
   let start = 0;
   for (let i = 0; i < stdout.length; i += 1) {
@@ -164,9 +159,8 @@ function decodeMergeTreeConflictedFiles(
   }
   if (start < stdout.length) segments.push(stdout.subarray(start));
   try {
-    return parseMergeTreeSegments(
+    return collectMergeTreeConflictedFiles(
       segments,
-      maxFiles,
       (segment) => {
         const decoded = segment.toString('utf8');
         return Buffer.from(decoded, 'utf8').equals(segment)
@@ -400,7 +394,7 @@ async function runGitRaw(
 
 const MAX_CONFIG_SAFETY_OVERRIDES = 256;
 
-async function readMergeConfigKeysRaw(
+async function readMergeConfigRaw(
   context: GitContext,
   deadlineMs: number,
   signal?: AbortSignal,
@@ -419,7 +413,6 @@ async function readMergeConfigKeysRaw(
         ...NO_EXEC_CONFIG,
         'config',
         '--null',
-        '--name-only',
         '--get-regexp',
         '^(merge|filter)\\.',
       ],
@@ -499,6 +492,13 @@ function isMergeDriverKeyBytes(rawKey: Buffer): boolean {
   );
 }
 
+function isMergeDefaultKey(rawKey: Buffer): boolean {
+  const expected = Buffer.from('merge.default');
+  return (
+    rawKey.length === expected.length && matchesAsciiPrefix(rawKey, expected)
+  );
+}
+
 function isFilterCommandKey(rawKey: Buffer): boolean {
   return (
     matchesAsciiPrefix(rawKey, Buffer.from('filter.')) &&
@@ -506,6 +506,33 @@ function isFilterCommandKey(rawKey: Buffer): boolean {
       matchesAsciiSuffix(rawKey, Buffer.from(suffix)),
     )
   );
+}
+
+function parseMergeConfigEntries(
+  stdout: Buffer,
+): Array<{ keyBytes: Buffer; valueBytes?: Buffer }> {
+  const entries: Array<{ keyBytes: Buffer; valueBytes?: Buffer }> = [];
+  const pushRecord = (record: Buffer) => {
+    if (record.length === 0) return;
+    const newline = record.indexOf(0x0a);
+    entries.push(
+      newline < 0
+        ? { keyBytes: record }
+        : {
+            keyBytes: record.subarray(0, newline),
+            valueBytes: record.subarray(newline + 1),
+          },
+    );
+  };
+  let start = 0;
+  for (let i = 0; i < stdout.length; i += 1) {
+    if (stdout[i] === 0) {
+      pushRecord(stdout.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < stdout.length) pushRecord(stdout.subarray(start));
+  return entries;
 }
 
 async function collectMergeSafetyEnv(
@@ -516,11 +543,12 @@ async function collectMergeSafetyEnv(
   | {
       kind: 'ok';
       env: NodeJS.ProcessEnv;
-      neutralizedMergeDrivers: boolean;
+      neutralizedMergeDrivers: ReadonlySet<string>;
+      mergeDefaultDriver?: string;
     }
   | { kind: 'timeout' | 'aborted' | 'error' }
 > {
-  const res = await readMergeConfigKeysRaw(context, deadlineMs, signal);
+  const res = await readMergeConfigRaw(context, deadlineMs, signal);
   if (res.kind === 'timeout' || res.kind === 'aborted') {
     return { kind: res.kind };
   }
@@ -528,29 +556,39 @@ async function collectMergeSafetyEnv(
     return { kind: 'error' };
   }
   const overrides: Array<[string, string]> = [];
-  let neutralizedMergeDrivers = false;
+  const neutralizedMergeDrivers = new Set<string>();
+  let mergeDefaultDriver: string | undefined;
   if (res.kind === 'ok') {
-    const rawKeys: Buffer[] = [];
-    let start = 0;
-    for (let i = 0; i < res.stdout.length; i += 1) {
-      if (res.stdout[i] === 0) {
-        rawKeys.push(res.stdout.subarray(start, i));
-        start = i + 1;
-      }
-    }
-    if (start < res.stdout.length) rawKeys.push(res.stdout.subarray(start));
     const requiredFilters = new Set<string>();
-    for (const rawKey of rawKeys) {
-      const isFilter = isFilterCommandKey(rawKey);
-      if (!isFilter && !isMergeDriverKeyBytes(rawKey)) continue;
-      const decoded = rawKey.toString('utf8');
+    for (const { keyBytes, valueBytes } of parseMergeConfigEntries(
+      res.stdout,
+    )) {
+      const isFilter = isFilterCommandKey(keyBytes);
+      const isMergeDriver = !isFilter && isMergeDriverKeyBytes(keyBytes);
+      const isMergeDefault =
+        !isFilter && !isMergeDriver && isMergeDefaultKey(keyBytes);
+      if (!isFilter && !isMergeDriver && !isMergeDefault) continue;
+      const decoded = keyBytes.toString('utf8');
       if (
-        !Buffer.from(decoded, 'utf8').equals(rawKey) ||
+        !Buffer.from(decoded, 'utf8').equals(keyBytes) ||
         hasAsciiControlChar(decoded)
       ) {
         return { kind: 'error' };
       }
-      if (!isFilter) neutralizedMergeDrivers = true;
+      if (isMergeDefault) {
+        if (valueBytes !== undefined) {
+          const defaultDriver = valueBytes.toString('utf8');
+          if (Buffer.from(defaultDriver, 'utf8').equals(valueBytes)) {
+            mergeDefaultDriver = defaultDriver;
+          }
+        }
+        continue;
+      }
+      if (isMergeDriver) {
+        neutralizedMergeDrivers.add(
+          decoded.slice('merge.'.length, decoded.length - '.driver'.length),
+        );
+      }
       overrides.push([decoded, isFilter ? '' : 'false']);
       if (isFilter) {
         requiredFilters.add(
@@ -579,7 +617,74 @@ async function collectMergeSafetyEnv(
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
   });
-  return { kind: 'ok', env, neutralizedMergeDrivers };
+  return {
+    kind: 'ok',
+    env,
+    neutralizedMergeDrivers,
+    ...(mergeDefaultDriver !== undefined ? { mergeDefaultDriver } : {}),
+  };
+}
+
+async function conflictedFilesUseNeutralizedMergeDriver(
+  context: GitContext,
+  files: readonly string[],
+  neutralizedDrivers: ReadonlySet<string>,
+  mergeDefaultDriver: string | undefined,
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<
+  | { kind: 'ok'; affected: boolean }
+  | { kind: 'timeout' }
+  | { kind: 'aborted' }
+  | { kind: 'error' }
+> {
+  const chunkSize = 50;
+  const defaultAffected =
+    mergeDefaultDriver !== undefined &&
+    neutralizedDrivers.has(mergeDefaultDriver);
+  for (let offset = 0; offset < files.length; offset += chunkSize) {
+    const outcome = await runGitRaw(
+      context,
+      [
+        'check-attr',
+        '-z',
+        'merge',
+        '--',
+        ...files.slice(offset, offset + chunkSize),
+      ],
+      deadlineMs,
+      signal,
+    );
+    if (outcome.kind === 'timeout' || outcome.kind === 'aborted') {
+      return { kind: outcome.kind };
+    }
+    if (outcome.kind !== 'ok') return { kind: 'error' };
+    const fields: Buffer[] = [];
+    let start = 0;
+    for (let i = 0; i < outcome.stdout.length; i += 1) {
+      if (outcome.stdout[i] === 0) {
+        fields.push(outcome.stdout.subarray(start, i));
+        start = i + 1;
+      }
+    }
+    if (start < outcome.stdout.length) {
+      fields.push(outcome.stdout.subarray(start));
+    }
+    if (fields.length % 3 !== 0) return { kind: 'error' };
+    for (let i = 0; i < fields.length; i += 3) {
+      if (fields[i + 1]!.toString('utf8') !== 'merge') {
+        return { kind: 'error' };
+      }
+      const value = fields[i + 2]!.toString('utf8');
+      if (neutralizedDrivers.has(value)) {
+        return { kind: 'ok', affected: true };
+      }
+      if (value === 'unspecified' && defaultAffected) {
+        return { kind: 'ok', affected: true };
+      }
+    }
+  }
+  return { kind: 'ok', affected: false };
 }
 
 function formatRefLabel(ref: string): string {
@@ -1110,35 +1215,40 @@ export async function preflightMergeConflicts(
     };
   }
   if (mergeTreeRes.kind === 'exit' && mergeTreeRes.code === 1) {
-    if (mergeSafety.neutralizedMergeDrivers) {
-      return unavailable('error', {
-        ...resolvedMeta,
-        behindCount,
-        aheadCount,
-      });
+    const conflictedFiles = decodeMergeTreeConflictedFiles(mergeTreeRes.stdout);
+    const conflictMeta = {
+      ...resolvedMeta,
+      behindCount,
+      aheadCount,
+    };
+    if (!conflictedFiles) {
+      return unavailable('error', conflictMeta);
     }
-    const parsed = decodeMergeTreeConflictedFiles(
-      mergeTreeRes.stdout,
-      maxFiles,
-    );
-    if (!parsed) {
-      return unavailable('error', {
-        ...resolvedMeta,
-        behindCount,
-        aheadCount,
-      });
+    if (mergeSafety.neutralizedMergeDrivers.size > 0) {
+      const attributeCheck = await conflictedFilesUseNeutralizedMergeDriver(
+        { ...context, env: mergeSafety.env },
+        conflictedFiles,
+        mergeSafety.neutralizedMergeDrivers,
+        mergeSafety.mergeDefaultDriver,
+        deadlineMs,
+        signal,
+      );
+      if (attributeCheck.kind !== 'ok') {
+        return unavailable(attributeCheck.kind, conflictMeta);
+      }
+      if (attributeCheck.affected) {
+        return unavailable('error', conflictMeta);
+      }
     }
     return {
-      ...resolvedMeta,
+      ...conflictMeta,
       status: 'conflicting',
       baseRef,
       baseSha,
       headSha,
-      behindCount,
-      aheadCount,
-      conflictedFiles: parsed.files,
-      totalConflictedFiles: parsed.total,
-      truncated: parsed.truncated,
+      conflictedFiles: conflictedFiles.slice(0, maxFiles),
+      totalConflictedFiles: conflictedFiles.length,
+      truncated: conflictedFiles.length > maxFiles,
     };
   }
 

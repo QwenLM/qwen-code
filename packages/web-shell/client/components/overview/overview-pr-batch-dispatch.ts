@@ -156,6 +156,7 @@ export interface PrepareOverviewPrBatchOptions {
   readonly isManagedOnly?: boolean;
   readonly modelRows?: ReadonlyMap<string, ModelRow>;
   readonly isRestrictedCard?: (card: SessionCard) => boolean;
+  readonly requireOwnedPr?: boolean;
 }
 
 export interface RunOverviewPrBatchDispatchOptions {
@@ -190,7 +191,7 @@ export function getPrBatchSkipReason(
   card: SessionCard,
   options?: Pick<
     PrepareOverviewPrBatchOptions,
-    'isManagedOnly' | 'isRestrictedCard'
+    'isManagedOnly' | 'isRestrictedCard' | 'requireOwnedPr'
   >,
 ): OverviewPrBatchSkipReason | undefined {
   if (options?.isManagedOnly || options?.isRestrictedCard?.(card)) {
@@ -213,9 +214,8 @@ export function getPrBatchSkipReason(
   ) {
     return 'busy';
   }
-  const prs = card.prs;
-  if (prs && prs.length > 0) {
-    const hasOpenOwnedPr = prs.some(
+  if (options?.requireOwnedPr) {
+    const hasOpenOwnedPr = (card.prs ?? []).some(
       (pr) =>
         pr.state !== 'merged' &&
         pr.state !== 'closed' &&

@@ -1031,7 +1031,10 @@ export function PrSuggestionBar({
                     type="button"
                     variant="outline"
                     size="icon-xs"
-                    disabled={primaryDisabled}
+                    disabled={
+                      actionControlsDisabled ||
+                      (primaryDisabled && !foldAnalyzeInMenu)
+                    }
                     title={text.bar.moreOptions}
                     aria-label={text.bar.moreOptions}
                     data-web-shell-pr-suggestion-more=""
@@ -1074,6 +1077,7 @@ export function PrSuggestionBar({
                   {splitFixActions.map((action) => (
                     <DropdownMenuItem
                       key={action.kind}
+                      disabled={primaryDisabled}
                       data-web-shell-pr-suggestion-menu-action={action.kind}
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -1088,6 +1092,7 @@ export function PrSuggestionBar({
                   ))}
                   {deepAction && (
                     <DropdownMenuItem
+                      disabled={primaryDisabled}
                       data-web-shell-pr-suggestion-menu-action={deepAction.kind}
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -1102,6 +1107,7 @@ export function PrSuggestionBar({
                   )}
                   {isDirectBehindPrimary && primaryAction && (
                     <DropdownMenuItem
+                      disabled={primaryDisabled}
                       data-web-shell-pr-suggestion-menu-action={
                         primaryAction.kind
                       }
@@ -1154,7 +1160,7 @@ export function PrSuggestionBar({
                   )}
                   {directRerunCi && (
                     <DropdownMenuItem
-                      disabled={disabled || rerunningCi}
+                      disabled={primaryDisabled || rerunningCi}
                       data-web-shell-pr-suggestion-menu-rerun-ci=""
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {
@@ -1174,7 +1180,7 @@ export function PrSuggestionBar({
                   )}
                   {canEditPrimaryPrompt && primaryAction && (
                     <DropdownMenuItem
-                      disabled={actionControlsDisabled}
+                      disabled={actionControlsDisabled || resolvingPrimary}
                       data-web-shell-pr-suggestion-edit=""
                       className="pointer-coarse:min-h-[44px]"
                       onSelect={() => {

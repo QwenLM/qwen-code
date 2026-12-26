@@ -502,6 +502,53 @@ describe('OverviewPrBatchDispatchDialog', () => {
     expect(prompt202).toContain('落后基线 12 个提交');
     expect(prompt101).not.toContain('src/202.ts');
   });
+
+  it('applies the no-owned-PR gate only while the conflict template is selected', () => {
+    const rows = [
+      makeModelRow('101', {
+        prs: [
+          {
+            number: 988,
+            url: 'https://github.com/acme/tools/pull/988',
+            state: 'open',
+            role: 'verify',
+          },
+        ],
+      }),
+    ];
+    const dialog = renderOpenDialog({}, rows);
+    const confirmBtn = dialog.querySelector<HTMLButtonElement>(
+      '[data-web-shell-pr-batch-confirm]',
+    )!;
+    expect(confirmBtn.disabled).toBe(false);
+    expect(confirmBtn.textContent).toContain('1');
+
+    act(() =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-batch-template="conflict"]',
+        )!
+        .click(),
+    );
+    expect(dialog.textContent).toContain(
+      'Skipped: no PR owned by this session',
+    );
+    expect(confirmBtn.disabled).toBe(true);
+    expect(confirmBtn.textContent).toContain('0');
+
+    act(() =>
+      dialog
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-batch-template="triple_fix"]',
+        )!
+        .click(),
+    );
+    expect(dialog.textContent).not.toContain(
+      'Skipped: no PR owned by this session',
+    );
+    expect(confirmBtn.disabled).toBe(false);
+    expect(confirmBtn.textContent).toContain('1');
+  });
 });
 
 describe('OverviewDesktopFilterBar PR sub-filter integration', () => {

@@ -391,6 +391,52 @@ describe('preflightMergeConflicts (real git repositories)', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'reports genuine conflicts when configured merge drivers are not selected by conflicted paths',
+    async () => {
+      const repo = initRepo('main');
+      writeAndCommit(repo, { 'f.txt': 'base\n' }, 'base');
+      git(repo, 'checkout', '-b', 'feat');
+      writeAndCommit(repo, { 'f.txt': 'feat\n' }, 'feat');
+      git(repo, 'checkout', 'main');
+      writeAndCommit(repo, { 'f.txt': 'main\n' }, 'main');
+      git(repo, 'checkout', 'feat');
+      git(repo, 'config', 'merge.unused.driver', 'true');
+
+      const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+      expect(result).toMatchObject({
+        status: 'conflicting',
+        baseRef: 'main',
+        conflictedFiles: ['f.txt'],
+        totalConflictedFiles: 1,
+        truncated: false,
+      });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'fails closed when merge.default routes conflicted paths to a neutralized driver',
+    async () => {
+      const repo = initRepo('main');
+      writeAndCommit(repo, { 'f.txt': 'base\n' }, 'base');
+      git(repo, 'checkout', '-b', 'feat');
+      writeAndCommit(repo, { 'f.txt': 'feat\n' }, 'feat');
+      git(repo, 'checkout', 'main');
+      writeAndCommit(repo, { 'f.txt': 'main\n' }, 'main');
+      git(repo, 'checkout', 'feat');
+      git(repo, 'config', 'merge.default', 'ours');
+      git(repo, 'config', 'merge.ours.driver', 'true');
+
+      const result = await preflightMergeConflicts(repo, { baseRef: 'main' });
+      expect(result).toMatchObject({
+        status: 'unavailable',
+        reason: 'error',
+        baseRef: 'main',
+        conflictedFiles: [],
+      });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'honors the built-in merge.default union driver without fabricating a conflict',
     async () => {
       const repo = initRepo('main');

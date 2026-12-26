@@ -408,6 +408,67 @@ describe('PrSuggestionBar S4-S5 watch handoff, narrow layout, and prompt templat
     }
     expect(media.listenerCount()).toBe(0);
   });
+  it('keeps the folded Analyze action reachable through the menu trigger while a conflict fix is resolving on narrow viewports', () => {
+    const media = mockNarrowViewport(true);
+    const stage = mountStage();
+    const onFill = vi.fn(() => true);
+    const actions: PrSuggestionBarAction[] = (
+      ['conflict', 'analyze', 'deep'] as const
+    ).map((kind) => ({
+      kind,
+      label: text.labels[kind],
+      shortLabel: text.shortLabels[kind],
+      prompt: `PROMPT:${kind}`,
+      ...(kind === 'conflict' ? { templateKey: 'default' } : {}),
+    }));
+    try {
+      stage.render(
+        <WebShellPortalRootContext.Provider value={stage.portalRoot}>
+          <PrSuggestionBar
+            prNumber={71}
+            reasonSummary="Conflict"
+            stale={false}
+            text={text}
+            resolvingConflict
+            actions={actions}
+            onFill={onFill}
+            onDismiss={vi.fn()}
+          />
+        </WebShellPortalRootContext.Provider>,
+      );
+      expect(
+        stage.host.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        )!.disabled,
+      ).toBe(true);
+      const more = stage.host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-more]',
+      )!;
+      expect(more).not.toBeNull();
+      expect(more.disabled).toBe(false);
+      openDropdown(stage.host);
+      const analyzeItem = stage.portalRoot.querySelector<HTMLElement>(
+        '[data-web-shell-pr-suggestion-menu-action="analyze"]',
+      )!;
+      expect(analyzeItem).not.toBeNull();
+      expect(analyzeItem.getAttribute('aria-disabled')).not.toBe('true');
+      expect(
+        stage.portalRoot
+          .querySelector<HTMLElement>(
+            '[data-web-shell-pr-suggestion-menu-action="deep"]',
+          )!
+          .getAttribute('aria-disabled'),
+      ).toBe('true');
+      expect(
+        stage.portalRoot
+          .querySelector<HTMLElement>('[data-web-shell-pr-suggestion-edit]')!
+          .getAttribute('aria-disabled'),
+      ).toBe('true');
+    } finally {
+      stage.cleanup();
+    }
+    expect(media.listenerCount()).toBe(0);
+  });
   it('prefills the template editor starter in the model prompt language', () => {
     vi.useFakeTimers();
     vi.setSystemTime(Date.parse(NOW_ISO));

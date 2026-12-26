@@ -1220,7 +1220,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     }
   });
 
-  it('aborts in-flight pre-compression and clears the busy state when precompress disappears', async () => {
+  it('re-queues a details-chip fix submit when pre-compression is aborted instead of dropping it', async () => {
     let compactSignal: AbortSignal | undefined;
     const compactSession = vi.fn((ctx: { signal: AbortSignal }) => {
       compactSignal = ctx.signal;
@@ -1284,12 +1284,15 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
     );
     await waitFor(() => {
       expect(compactSignal?.aborted).toBe(true);
-      expect(screen.queryByText('Resolving…')).toBeNull();
+      expect(submit).toHaveBeenCalledTimes(1);
     });
+    expect(screen.queryByText('Resolving…')).toBeNull();
+    expect(String(submit.mock.calls[0]?.[0])).toContain(
+      'Resolve conflicts & push',
+    );
     expect(
       screen.getByTestId('details').querySelectorAll('button').length,
     ).toBeGreaterThan(0);
-    expect(submit).not.toHaveBeenCalled();
     rerender(
       <Harness
         session={makeConflictSession()}
@@ -1303,6 +1306,7 @@ describe('PrSuggestions C2+C4+C5 integrated flow', () => {
         screen.getByTestId('details').querySelectorAll('button').length,
       ).toBeGreaterThan(0);
     });
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it('does not retry a deferred pending dispatch and settles when commit arrives', async () => {

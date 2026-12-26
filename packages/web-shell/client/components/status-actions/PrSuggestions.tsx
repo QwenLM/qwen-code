@@ -361,6 +361,8 @@ interface ComputePrSuggestionsParams {
   preflightByKey: ReadonlyMap<string, PrConflictPreflightData>;
   conflictOptimistic: ReturnType<typeof usePrConflictOptimisticState>;
   precompressRunsRef: MutableRefObject<Map<string, AbortController>>;
+  activePrecompressTargetKeyRef: MutableRefObject<string>;
+  precompressSessionInvalidRef: MutableRefObject<boolean>;
   precompressBusyKeys: ReadonlySet<string>;
   setPrecompressBusyKey: (targetKey: string, busy: boolean) => void;
   pendingDispatchQueued: boolean;
@@ -547,6 +549,8 @@ function computePrSuggestions({
   preflightByKey,
   conflictOptimistic,
   precompressRunsRef,
+  activePrecompressTargetKeyRef,
+  precompressSessionInvalidRef,
   precompressBusyKeys,
   setPrecompressBusyKey,
   pendingDispatchQueued,
@@ -818,7 +822,9 @@ function computePrSuggestions({
               clear();
             };
             if (options.precompress && isFixSubmitKind(action.kind)) {
-              return startPrecompress(options.precompress, () => {
+              const precompress = options.precompress;
+              const targetKey = `${precompress.sessionId}\u0000${precompress.workspaceCwd ?? ''}`;
+              const queueDispatch = () =>
                 queuePendingDispatch({
                   sessionId: session.sessionId,
                   workspaceCwd: session.workspaceCwd,
@@ -832,6 +838,11 @@ function computePrSuggestions({
                   baseRefName,
                   requiresConflict: conflictSubmit,
                 });
+              return startPrecompress(precompress, queueDispatch, () => {
+                if (!mountedRef.current) return;
+                if (activePrecompressTargetKeyRef.current !== targetKey) return;
+                if (precompressSessionInvalidRef.current) return;
+                queueDispatch();
               });
             }
             fillTracker?.trackDetails(fillRecord(action), prompt);
@@ -1122,10 +1133,14 @@ export function usePrSuggestions(
   const activeWorkspaceCwd =
     options?.sessionTarget?.workspaceCwd ?? session?.workspaceCwd;
   const activePrecompressTargetKey = `${activeSessionId ?? ''}\u0000${activeWorkspaceCwd ?? ''}`;
+  const activePrecompressTargetKeyRef = useRef(activePrecompressTargetKey);
+  activePrecompressTargetKeyRef.current = activePrecompressTargetKey;
   const hasPrecompress = Boolean(options?.precompress);
   const precompressSessionInvalid = Boolean(
     session && (session.isArchived || session.prsUnreadable),
   );
+  const precompressSessionInvalidRef = useRef(precompressSessionInvalid);
+  precompressSessionInvalidRef.current = precompressSessionInvalid;
   const activeConflictPr = session
     ? openableSessionPrs(session.prs ?? []).find(
         (pr) =>
@@ -1517,6 +1532,8 @@ export function usePrSuggestions(
           preflightByKey,
           conflictOptimistic,
           precompressRunsRef,
+          activePrecompressTargetKeyRef,
+          precompressSessionInvalidRef,
           precompressBusyKeys,
           setPrecompressBusyKey,
           pendingDispatchQueued,
