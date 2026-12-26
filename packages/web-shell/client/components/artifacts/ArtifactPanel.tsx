@@ -214,6 +214,12 @@ import {
   type ArtifactWorkspaceActions,
 } from './useArtifactWorkspaceTarget';
 import {
+  daemonFilesPreviewInsertProps,
+  resolveDaemonFilesPreviewScope,
+  resolveDaemonFilesTabScope,
+  type DaemonFileScope,
+} from './daemon-workspace-files';
+import {
   MonitorTaskDetail,
   ShellTaskDetail,
 } from '../messages/TasksStatusMessage';
@@ -550,6 +556,7 @@ interface ArtifactPanelProps {
   panelWidth?: number;
   workspaceCwd?: string;
   currentSessionId?: string;
+  fileScope?: DaemonFileScope;
   currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
@@ -566,6 +573,7 @@ interface ArtifactPanelProps {
     change: TurnOutputFileChange | string,
     workspaceCwd?: string,
     workspaceId?: string,
+    filesTabId?: string,
   ) => void;
   /** Open a context-panel memory file in a read-only preview. */
   onOpenMemoryFile?: (
@@ -719,6 +727,7 @@ interface ArtifactPanelProps {
 
 function WorkspaceFilesPane({
   tab,
+  fileScope,
   workspaceCwd,
   onOpenFilePreview,
   onReferenceFile,
@@ -728,7 +737,7 @@ function WorkspaceFilesPane({
   tab: Extract<ArtifactPanelTab, { kind: 'files' }>;
 } & Pick<
   ArtifactPanelProps,
-  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile'
+  'workspaceCwd' | 'onOpenFilePreview' | 'onReferenceFile' | 'fileScope'
 >) {
   const { t, language } = useI18n();
   const daemonTarget = useDaemonTargetOptional();
@@ -737,7 +746,8 @@ function WorkspaceFilesPane({
     [],
   );
   const PierreFilePreview = useMemo(() => lazy(loadPierreFilePreview), []);
-  const target = useArtifactWorkspaceTarget(tab.workspaceCwd);
+  const { capabilities } = useWorkspace();
+  const target = useArtifactWorkspaceTarget(tab.workspaceCwd, fileScope);
   const actions =
     target?.workspaceId === tab.workspaceId ? target?.actions : undefined;
   if (!actions) {
@@ -790,11 +800,18 @@ function WorkspaceFilesPane({
         }
       >
         <WorkspaceFileBrowser
-          key={`${tab.workspaceCwd}:${tab.workspaceId ?? ''}`}
-          workspaceCwd={tab.workspaceCwd}
+          key={fileScope?.query ?? tab.id}
+          workspaceCwd={fileScope?.cwd ?? tab.workspaceCwd}
           actions={actions}
+          edit={target?.edit}
+          maxUploadBytes={capabilities?.limits?.maxWorkspaceFileUploadBytes}
           onOpenPreview={(path) =>
-            onOpenFilePreview(path, tab.workspaceCwd, tab.workspaceId)
+            onOpenFilePreview(
+              path,
+              tab.workspaceCwd,
+              tab.workspaceId,
+              fileScope?.id,
+            )
           }
           onReferenceFile={
             tab.workspaceCwd === workspaceCwd ? onReferenceFile : undefined
@@ -841,6 +858,7 @@ export function ArtifactPanel({
   panelWidth,
   workspaceCwd,
   currentSessionId,
+  fileScope,
   currentModel,
   loading,
   restoring = false,
@@ -1027,6 +1045,7 @@ export function ArtifactPanel({
     !tabs.some(
       (tab) =>
         tab.kind === 'files' &&
+        (!fileScope || tab.id === fileScope.id) &&
         tab.workspaceCwd === workspaceCwd &&
         tab.workspaceId === filesOwner?.id,
     );
@@ -1037,8 +1056,10 @@ export function ArtifactPanel({
           workspaceId: activeTab.workspaceId,
         }
       : undefined;
+  const activePreview = resolveDaemonFilesPreviewScope(activeTab, fileScope);
   const activeWorkspaceTarget = useArtifactWorkspaceTarget(
     activeWorkspaceIdentity?.workspaceCwd,
+    activePreview.targetScope,
   );
   const activeWorkspaceActions =
     activeWorkspaceTarget?.workspaceId ===
@@ -1519,8 +1540,11 @@ export function ArtifactPanel({
       onClose={onClose}
     >
       <PreviewInsertScope
-        tab={activeTab && 'workspaceCwd' in activeTab ? activeTab : undefined}
-        workspaceCwd={workspaceCwd}
+        {...daemonFilesPreviewInsertProps(
+          activeTab,
+          activePreview.matching,
+          workspaceCwd,
+        )}
         onInsertContext={onInsertPreviewContext}
       >
         {tabs
@@ -1540,32 +1564,38 @@ export function ArtifactPanel({
           ))}
         {tabs
           .filter((tab) => tab.kind === 'files')
-          .map((tab) => (
-            <div
-              key={tab.id}
-              className="h-full"
-              hidden={tab.id !== activeTab?.id}
-            >
-              <PreviewInsertScope
-                tab={tab}
-                workspaceCwd={workspaceCwd}
-                onInsertContext={onInsertPreviewContext}
+          .map((tab) => {
+            const boundScope = resolveDaemonFilesTabScope(fileScope, tab);
+            return (
+              <div
+                key={tab.id}
+                className="h-full"
+                hidden={tab.id !== activeTab?.id}
               >
-                <TableComposerProvider
-                  value={panelComposer}
-                  blocked={tab !== activeTab}
+                <PreviewInsertScope
+                  tab={
+                    boundScope ? { ...tab, workspaceCwd: boundScope.cwd } : tab
+                  }
+                  workspaceCwd={boundScope ? boundScope.cwd : workspaceCwd}
+                  onInsertContext={onInsertPreviewContext}
                 >
-                  <WorkspaceFilesPane
-                    onClose={() => onCloseTab(tab.id)}
-                    tab={tab}
-                    workspaceCwd={workspaceCwd}
-                    onOpenFilePreview={onOpenFilePreview}
-                    onReferenceFile={onReferenceFile}
-                  />
-                </TableComposerProvider>
-              </PreviewInsertScope>
-            </div>
-          ))}
+                  <TableComposerProvider
+                    value={panelComposer}
+                    blocked={tab !== activeTab}
+                  >
+                    <WorkspaceFilesPane
+                      fileScope={boundScope}
+                      onClose={() => onCloseTab(tab.id)}
+                      tab={tab}
+                      workspaceCwd={workspaceCwd}
+                      onOpenFilePreview={onOpenFilePreview}
+                      onReferenceFile={onReferenceFile}
+                    />
+                  </TableComposerProvider>
+                </PreviewInsertScope>
+              </div>
+            );
+          })}
         {tabs
           .filter((tab) => tab.kind === 'terminal')
           .map((tab) => (

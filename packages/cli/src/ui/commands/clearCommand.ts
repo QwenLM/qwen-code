@@ -10,6 +10,7 @@ import { t } from '../../i18n/index.js';
 import { getInteractiveModSession } from '../../services/interactive-mod-session.js';
 import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
+import { SwarmActivation } from '@qwen-code/qwen-code-core/tools/swarm-activation.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
@@ -79,6 +80,9 @@ export const clearCommand: SlashCommand = {
       config.getMonitorRegistry().abortAll({ notify: false });
       config.getBackgroundShellRegistry().abortAll();
       resetBackgroundStateForSessionSwitch(config);
+      if (config.getSwarmManager?.()) {
+        await SwarmActivation.deactivate(config).catch(() => {});
+      }
 
       const previousSessionId = config.getSessionId();
       const isAcp = context.executionMode === 'acp';

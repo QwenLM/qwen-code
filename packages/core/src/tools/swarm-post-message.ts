@@ -6,6 +6,7 @@
 
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
+import type { PermissionDecision } from '../permissions/types.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
 import type { Config } from '../config/config.js';
 import { SWARM_COORDINATOR_NAME } from '../agents/swarm/types.js';
@@ -34,6 +35,10 @@ class SwarmPostMessageInvocation extends BaseToolInvocation<
     params: SwarmPostMessageParams,
   ) {
     super(params);
+  }
+
+  override async getDefaultPermission(): Promise<PermissionDecision> {
+    return 'ask';
   }
 
   getDescription(): string {

@@ -102,6 +102,7 @@ const jobs = [
   ...[
     'test',
     'flyway-migrations',
+    'build-cli-bundle',
     'mysql-integration',
     'hosted-harness-mysql',
     'hosted-failover-e2e',

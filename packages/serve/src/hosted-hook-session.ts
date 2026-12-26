@@ -62,10 +62,12 @@ import type {
   ManagedHookResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import {
+  BROKER_CLAIM_WAIT_MS,
   fencedMountHandback,
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
   isBrokerContention,
+  isBrokerOutage,
 } from './hosted-workspace-broker.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 import { waitForTurn } from './hosted-turn-wait.js';
@@ -256,12 +258,10 @@ const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
 const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 const HOOK_DRAIN_POLL_WINDOW_MS = 10_000;
 /**
- * How long a Turn repeats a Hook control that the Broker refuses over a held
- * claim. A lost Broker keeps its claim for `EmbeddedRuntimeBroker.LEASE` = 30 s,
- * the next recovery may take four times as long, and the last attempt needs its
- * own 30 s. The dispatch grant below outlives all of it.
+ * How long a Turn repeats a refused Hook control. It also waits this long,
+ * counted from the last answer, for a Hook that nobody answers for.
  */
-const HOOK_CLAIM_WAIT_MS = 180_000;
+const HOOK_CLAIM_WAIT_MS = BROKER_CLAIM_WAIT_MS;
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -499,8 +499,14 @@ function cancelledResult(): ManagedHookResult {
   };
 }
 
-/** `refused` marks an unknown outcome whose control never reached the Worker. */
-type HookLookup = ManagedHookOperationView & { readonly refused?: boolean };
+/**
+ * Marks an unknown outcome that the Worker did not report. A `refused` control
+ * never reached it, and one that went `unanswered` may have.
+ */
+type HookLookup = ManagedHookOperationView & {
+  readonly refused?: boolean;
+  readonly unanswered?: boolean;
+};
 
 function executionUnavailable(response: ManagedHookOperationView): boolean {
   return (
@@ -2032,18 +2038,27 @@ export class HostedHookSession {
           }
         }
       } else response = await observe();
-      if (response.state === 'running') admit!();
       const deadline = Date.now() + 660_000;
+      let answeredAt = Date.now();
       while (
         (response.state === 'running' ||
+          (response.unanswered &&
+            Date.now() - answeredAt < HOOK_CLAIM_WAIT_MS) ||
           (response.refused && executionSignal.aborted && !cancelled)) &&
         Date.now() < deadline
       ) {
+        if (response.state === 'running') {
+          admit!();
+          answeredAt = Date.now();
+        }
         if (executionSignal.aborted && !cancelled) {
           response = await this.lookup(record, true, HOOK_CLAIM_WAIT_MS);
-          if (response.state === 'settled' || response.refused) break;
+          if (response.state === 'running') {
+            cancelled = true;
+            continue;
+          }
+          if (!response.unanswered) break;
           // An unanswered cancel may never have arrived, so it is due again.
-          cancelled = response.state === 'running';
         }
         await delay(100);
         response = await observe();
@@ -2254,6 +2269,7 @@ export class HostedHookSession {
         operationId: record.hookExecutionId,
         state: 'outcome_unknown',
         refused: isBrokerContention(cause),
+        unanswered: isBrokerOutage(cause),
       };
     }
   }
