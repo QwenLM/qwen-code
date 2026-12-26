@@ -33,7 +33,7 @@ import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
 import { userLevelEffective } from '../../settings-reset-effects';
 import {
   ModelManagementSection,
-  WorkspaceModelSettings,
+  useSettingsModelDefaults,
   type ModelManagementProps,
 } from './ModelManagementSection';
 import { AutofixPrSettingsCard } from './AutofixPrSettingsCard';
@@ -53,13 +53,19 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from '../ui/empty';
-import { FieldGroup } from '../ui/field';
+import { FieldGroup, FieldSeparator } from '../ui/field';
 import { Spinner } from '../ui/spinner';
 import { Tabs, TabsContent } from '../ui/tabs';
-import { isItemVisible, type WebShellSettingsOptions } from '../../settings';
+import {
+  DICTATION_SETTINGS,
+  isItemVisible,
+  type WebShellSettingsOptions,
+} from '../../settings';
 import {
   collectPendingRestartLabels,
+  countFilteredCategoryItems,
   isHttpUnsupportedStatus,
+  matchesCodexDiagnosticsQuery,
 } from './settings-search';
 import { CategoryIcon } from './settings/SettingsRow';
 import { SettingsCategoryNav } from './settings/SettingsCategoryNav';
@@ -81,9 +87,19 @@ import {
   type ChatWidthMode,
   type Scope,
   type SettingsPageCategory,
+  type SettingsPageItem,
 } from './settings/settings-formatting';
 
 export { formatSettingLabel };
+
+const MEDIA_MODEL_KEYS = new Set([
+  'voiceModel',
+  ...DICTATION_SETTINGS,
+  'imageModel',
+  'videoModel',
+]);
+const MODEL_FIELDS =
+  'gap-0 **:data-[slot=field]:min-h-0 **:data-[slot=field]:gap-3 **:data-[slot=field]:px-4 **:data-[slot=field]:py-3';
 
 interface SettingsMessageProps {
   settingsState: SettingsMessageSettingsState;
@@ -127,6 +143,7 @@ interface SettingsMessageProps {
    * the Workspace scope tab; omitted when the daemon cannot manage them.
    */
   workspaceDirectoriesSection?: ReactNode;
+  codexDiagnostics?: ReactNode;
   /**
    * Desktop-shell Conversations root selection (#19428). A shell-level,
    * scope-independent choice; rendered only when the host provides it.
@@ -139,6 +156,8 @@ interface SettingsMessageProps {
   initialCategory?: string;
   /** Scope tab to select on open (deep link, e.g. 'user'). */
   initialScope?: Scope;
+  /** Deep-link target to scroll into view and focus (e.g. from Cmd+K). */
+  focusRequest?: { targetId: string; nonce: number };
   /** Invoked when the user switches category or scope so URL state can sync. */
   onNavigationChange?: (next: { category?: string; scope?: Scope }) => void;
   /** Opens the Daemon Status panel from the Settings -> Daemon view. */
@@ -188,16 +207,20 @@ export function SettingsMessage({
   connections,
   archivedSessions,
   workspaceDirectoriesSection,
+  codexDiagnostics,
   desktopConversationsSection,
   workspaceControl,
   embedded = false,
   initialCategory,
   initialScope,
+  focusRequest,
   onNavigationChange,
   onOpenDaemonStatus,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
   const settingsId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const { language: selectedLanguage, t } = useI18n();
   const localAppearance = useContext(BrowserAppearanceContext) !== null;
   const hasAppearance =
@@ -320,12 +343,26 @@ export function SettingsMessage({
     () => buildCategories(scope),
     [buildCategories, scope],
   );
+  const modelDefaults = useSettingsModelDefaults({
+    enabled:
+      Boolean(modelManagementSectionProps) &&
+      categories.some((category) =>
+        category.items.some((item) => item.type === 'model-management'),
+      ),
+    props: modelManagementSectionProps,
+    workspaceCwd: modelPreferencesWorkspaceCwd,
+    workspaceControl,
+    scope,
+    isFiltering,
+    normalizedQuery,
+    modifiedOnly,
+  });
 
   const hasConnectionsCategory = categories.some(
     (category) => category.id === 'Connections',
   );
 
-  const selectCategory = useCallback(
+  const performSelectCategory = useCallback(
     (categoryId: string) => {
       // A manual click consumes any pending initialCategory so async loads
       // cannot snap the selection back to the initial deep link.
@@ -343,11 +380,21 @@ export function SettingsMessage({
     [initialCategory, onNavigationChange],
   );
 
+  const { guardNavigation } = modelDefaults.leaveGuard;
+  const selectCategory = useCallback(
+    (categoryId: string) =>
+      categoryId === 'Model'
+        ? performSelectCategory(categoryId)
+        : guardNavigation(() => performSelectCategory(categoryId)),
+    [guardNavigation, performSelectCategory],
+  );
+
   useEffect(() => {
     if (!initialCategory) {
       appliedInitialCategoryRef.current = undefined;
     }
     if (categories.length === 0) return;
+    if (showInitialLoading && activeCategory) return;
     if (
       initialCategory &&
       initialCategory !== appliedInitialCategoryRef.current &&
@@ -368,7 +415,7 @@ export function SettingsMessage({
       }
       setActiveCategory(preferred);
     }
-  }, [activeCategory, categories, initialCategory]);
+  }, [activeCategory, categories, initialCategory, showInitialLoading]);
 
   // A deep link this panel cannot show must not linger in the URL. This lives
   // outside the selection fallback above because the real app hydrates
@@ -597,8 +644,15 @@ export function SettingsMessage({
   );
 
   const modifiedCount = useMemo(
-    () => countModifiedSettings(categories, scope, workspaceSettingsWritable),
-    [categories, scope, workspaceSettingsWritable],
+    () =>
+      countModifiedSettings(categories, scope, workspaceSettingsWritable) +
+      modelDefaults.controller.modifiedKeys.size,
+    [
+      categories,
+      modelDefaults.controller.modifiedKeys.size,
+      scope,
+      workspaceSettingsWritable,
+    ],
   );
 
   const filteredCategories = useMemo(
@@ -611,26 +665,30 @@ export function SettingsMessage({
         modifiedOnly,
         normalizedQuery,
         liveSetup,
+        modelManagementFilterMatch: modelDefaults.filterMatch,
         t,
         hasAppearance,
+        localAppearance,
       }),
     [
       categories,
       isFiltering,
       liveSetup,
+      modelDefaults.filterMatch,
       modifiedOnly,
       normalizedQuery,
       scope,
       t,
       workspaceSettingsWritable,
       hasAppearance,
+      localAppearance,
     ],
   );
 
   const filteredTotalCount = useMemo(
     () =>
-      filteredCategories.reduce((sum, group) => sum + group.items.length, 0),
-    [filteredCategories],
+      countFilteredCategoryItems(filteredCategories, modelDefaults.filterMatch),
+    [filteredCategories, modelDefaults.filterMatch],
   );
 
   const pendingRestartLabels = useMemo(
@@ -650,10 +708,11 @@ export function SettingsMessage({
 
   const {
     activeRows,
+    sessionDefaultRows,
     auxiliaryRows,
+    splitModelSections,
     advancedRows,
     showModelManagement,
-    modelPreferencesCwd,
     showArchivedSessions,
     showConnections,
     showWorkspaceDirectories,
@@ -663,11 +722,20 @@ export function SettingsMessage({
     modelManagementSectionProps,
     modelPreferencesWorkspaceCwd,
   );
+  const mediaRows = auxiliaryRows.filter(
+    (item) => item.type === 'setting' && MEDIA_MODEL_KEYS.has(item.setting.key),
+  );
+  const primaryRows = auxiliaryRows.length
+    ? auxiliaryRows.filter((item) => !mediaRows.includes(item))
+    : activeRows;
 
   const showScopeTabs =
     activeGroup?.id !== 'Connections' && !showArchivedSessions;
   const showFilterToolbar =
     Boolean(activeGroup) && showScopeTabs && !showInitialLoading;
+  const showFilteredResults = Boolean(
+    activeGroup && isFiltering && showFilterToolbar,
+  );
 
   const handleScopeChange = useCallback(
     (nextScope: Scope) => {
@@ -703,15 +771,159 @@ export function SettingsMessage({
     [activeCategory, buildCategories, initialCategory, onNavigationChange],
   );
 
+  const handledFocusNonceRef = useRef<number | undefined>(undefined);
+  const highlightTimerRef = useRef<number | undefined>(undefined);
+  const highlightedNodeRef = useRef<HTMLElement | null>(null);
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current !== undefined) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightedNodeRef.current?.removeAttribute('data-settings-focused');
+    },
+    [],
+  );
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+      return;
+    }
+    setSearchQuery('');
+    setModifiedOnly(false);
+    appliedInitialCategoryRef.current = undefined;
+    appliedInitialScopeRef.current = undefined;
+    if (initialScope) {
+      setScope(resolveScope(initialScope));
+    }
+    if (
+      initialCategory &&
+      categories.some((category) => category.id === initialCategory)
+    ) {
+      setActiveCategory(initialCategory);
+    }
+  }, [categories, focusRequest, initialCategory, initialScope, resolveScope]);
+
   const showAutofixPrCard =
     activeGroup?.id === 'Daemon' &&
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
 
+  const focusTargetInAdvanced = Boolean(
+    focusRequest &&
+      advancedRows.some(
+        (item) =>
+          item.type === 'setting' &&
+          `setting:${item.setting.key}` === focusRequest.targetId,
+      ),
+  );
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+      return;
+    }
+    if (showInitialLoading) return;
+    if (initialScope && scope !== resolveScope(initialScope)) {
+      return;
+    }
+    if (
+      initialCategory &&
+      categories.some((category) => category.id === initialCategory) &&
+      activeCategory !== initialCategory
+    ) {
+      return;
+    }
+    const { targetId, nonce } = focusRequest;
+    if (focusTargetInAdvanced && !advancedOpen) {
+      setAdvancedOpen(true);
+      return;
+    }
+    const findTarget = (): HTMLElement | null => {
+      const root = containerRef.current;
+      if (!root) return null;
+      const nodes = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-settings-focus-id]'),
+      );
+      const exact = nodes.find(
+        (node) => node.dataset['settingsFocusId'] === targetId,
+      );
+      if (exact) return exact;
+      if (targetId.startsWith('setting:serve.sessionPrWatch.')) {
+        return (
+          nodes.find(
+            (node) => node.dataset['settingsFocusId'] === 'card:autofix-pr',
+          ) ?? null
+        );
+      }
+      return null;
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      const target = findTarget();
+      if (!target) return;
+      handledFocusNonceRef.current = nonce;
+      if (highlightedNodeRef.current && highlightedNodeRef.current !== target) {
+        highlightedNodeRef.current.removeAttribute('data-settings-focused');
+      }
+      if (highlightTimerRef.current !== undefined) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightedNodeRef.current = target;
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      const focusable = target.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [role="switch"]:not([aria-disabled="true"]), [role="combobox"]:not([aria-disabled="true"])',
+      );
+      if (focusable) {
+        focusable.focus({ preventScroll: true });
+      } else {
+        target.setAttribute('tabindex', '-1');
+        target.focus({ preventScroll: true });
+      }
+      target.setAttribute('data-settings-focused', 'true');
+      highlightTimerRef.current = window.setTimeout(() => {
+        target.removeAttribute('data-settings-focused');
+        if (highlightedNodeRef.current === target) {
+          highlightedNodeRef.current = null;
+        }
+        highlightTimerRef.current = undefined;
+      }, 1800);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [
+    activeCategory,
+    advancedOpen,
+    categories,
+    focusRequest,
+    focusTargetInAdvanced,
+    initialCategory,
+    initialScope,
+    resolveScope,
+    scope,
+    showAutofixPrCard,
+    showInitialLoading,
+  ]);
+
+  const codexAvailable =
+    scope === 'workspace' &&
+    Boolean(codexDiagnostics) &&
+    isItemVisible('builtin:local-control', presentation);
+  const showCodex = activeGroup?.id === 'Daemon' && codexAvailable;
+  const codexSearchMatch =
+    codexAvailable &&
+    !modifiedOnly &&
+    normalizedQuery.length > 0 &&
+    matchesCodexDiagnosticsQuery(normalizedQuery, t);
+  const searchResultCount = filteredTotalCount + (codexSearchMatch ? 1 : 0);
+  const showCodexCard =
+    Boolean(codexDiagnostics) &&
+    (showFilteredResults ? codexSearchMatch : showCodex);
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
+    showCodex ||
     showAutofixPrCard ||
-    Boolean(modelPreferencesCwd) ||
     Boolean(showModelManagement && modelManagementSectionProps) ||
     Boolean(showConnections && connections) ||
     Boolean(showArchivedSessions) ||
@@ -725,7 +937,9 @@ export function SettingsMessage({
     liveSetup,
     hasConnectionsCategory,
     onOpenDaemonStatus,
-    onSelectCategory: selectCategory,
+    onSelectCategory: performSelectCategory,
+    onGuardNavigation: guardNavigation,
+    modelValueLookup: modelManagementSectionProps,
     categoryButtonRefs,
     chatWidthMode,
     onChatWidthModeChange,
@@ -745,10 +959,20 @@ export function SettingsMessage({
     hasAppearance,
     localAppearance,
     workspaceRecapWritable: settingsState.workspaceRecapWritable,
+    voiceModel: settings.find((setting) => setting.key === 'voiceModel'),
   };
+  const renderRow = (item: SettingsPageItem, index: number) => (
+    <SettingsPageRowItem
+      key={settingsPageItemKey(item, scope)}
+      {...rowItemProps}
+      item={item}
+      index={index}
+    />
+  );
 
   return (
     <div
+      ref={containerRef}
       className={
         embedded
           ? 'flex min-h-0 flex-1 flex-col text-sm text-foreground'
@@ -756,6 +980,7 @@ export function SettingsMessage({
       }
       data-keyboard-scope
     >
+      {modelDefaults.overlays}
       {!embedded && (
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <div>
@@ -801,7 +1026,8 @@ export function SettingsMessage({
         <SettingsFilterToolbar
           showScopeTabs={showScopeTabs}
           scope={scope}
-          workspaceControl={workspaceControl}
+          workspaceControl={modelDefaults.guardedWorkspaceControl}
+          modelDirtyCounts={modelDefaults.controller.dirtyCounts}
           restartPending={restartPending}
           pendingRestartLabels={pendingRestartLabels}
           selectedLanguage={selectedLanguage}
@@ -825,6 +1051,7 @@ export function SettingsMessage({
             isFiltering={isFiltering}
             scope={scope}
             workspaceSettingsWritable={workspaceSettingsWritable}
+            hasDirtyModelDefaults={modelDefaults.controller.totalDirty > 0}
             onSelectCategory={selectCategory}
             categoryButtonRefs={categoryButtonRefs}
           />
@@ -840,12 +1067,12 @@ export function SettingsMessage({
                 </EmptyHeader>
               </Empty>
             )}
-            {activeGroup && isFiltering && showFilterToolbar && (
-              <div className="mx-auto w-full max-w-5xl space-y-4">
+            {showFilteredResults && (
+              <div className="mx-auto mb-4 w-full max-w-5xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
-                      count: filteredTotalCount,
+                      count: searchResultCount,
                     })}
                   </span>
                   <Button
@@ -861,7 +1088,23 @@ export function SettingsMessage({
                     {t('settings.search.clearFilters')}
                   </Button>
                 </div>
-                {filteredCategories.length === 0 ? (
+              </div>
+            )}
+            {codexAvailable && codexDiagnostics && (
+              <div
+                className={
+                  showCodexCard ? 'mx-auto mb-4 w-full max-w-5xl' : 'hidden'
+                }
+                data-codex-diagnostics-slot=""
+              >
+                <Card>
+                  <CardContent className="p-4">{codexDiagnostics}</CardContent>
+                </Card>
+              </div>
+            )}
+            {showFilteredResults && (
+              <div className="mx-auto w-full max-w-5xl space-y-4">
+                {filteredCategories.length === 0 && !codexSearchMatch ? (
                   <Empty className="min-h-60">
                     <EmptyHeader>
                       <EmptyMedia variant="icon">
@@ -894,77 +1137,147 @@ export function SettingsMessage({
                     </EmptyContent>
                   </Empty>
                 ) : (
-                  filteredCategories.map((group) => (
-                    <Card key={group.id}>
-                      <CardHeader>
-                        <CardTitle className="flex items-center gap-2">
-                          <CategoryIcon category={group.id} />
-                          <span>{group.label}</span>
-                          <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                            {group.items.length}
-                          </span>
-                        </CardTitle>
-                      </CardHeader>
-                      <CardContent className="-mb-(--card-spacing) p-0">
-                        <FieldGroup className="gap-0">
-                          {group.items.map((item, index) => (
-                            <SettingsPageRowItem
-                              key={settingsPageItemKey(item, scope)}
-                              {...rowItemProps}
-                              item={item}
-                              index={index}
-                            />
-                          ))}
-                        </FieldGroup>
-                      </CardContent>
-                    </Card>
-                  ))
+                  filteredCategories.map((group) => {
+                    const rowItems = group.items.filter(
+                      (item) => item.type !== 'model-management',
+                    );
+                    const hasModelMgmt = rowItems.length !== group.items.length;
+                    return (
+                      <div key={group.id} className="space-y-4">
+                        {hasModelMgmt && modelManagementSectionProps && (
+                          <ModelManagementSection
+                            {...modelManagementSectionProps}
+                            workspaceSettings={
+                              modelManagementSectionProps.workspaceSettings ??
+                              settingsState.settings
+                            }
+                            defaults={modelDefaults.defaultsState}
+                            defaultsController={modelDefaults.controller}
+                            externalQuery={
+                              modelDefaults.filterMatch?.kind === 'model'
+                                ? searchQuery
+                                : undefined
+                            }
+                            modifiedOnly={modifiedOnly}
+                          />
+                        )}
+                        {rowItems.length > 0 && (
+                          <Card>
+                            <CardHeader>
+                              <CardTitle className="flex items-center gap-2">
+                                <CategoryIcon category={group.id} />
+                                <span>{group.label}</span>
+                                <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                                  {rowItems.length}
+                                </span>
+                              </CardTitle>
+                            </CardHeader>
+                            <CardContent className="-mb-(--card-spacing) p-0">
+                              <FieldGroup className="gap-0">
+                                {rowItems.map(renderRow)}
+                              </FieldGroup>
+                            </CardContent>
+                          </Card>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             )}
-            {activeGroup && (!isFiltering || !showFilterToolbar) && (
+            {activeGroup && !showFilteredResults && (
               <div className="mx-auto w-full max-w-5xl">
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
-                    {modelPreferencesCwd ? (
-                      <WorkspaceModelSettings
-                        {...modelManagementSectionProps}
-                        workspaceCwd={modelPreferencesCwd}
-                        scope={scope}
-                      />
-                    ) : (
-                      <ModelManagementSection
-                        {...modelManagementSectionProps}
-                      />
-                    )}
+                  <div
+                    data-settings-focus-id="card:model-management"
+                    className={`${activeRows.length > 0 ? 'mb-4 ' : ''}transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40`}
+                  >
+                    <ModelManagementSection
+                      {...modelManagementSectionProps}
+                      workspaceSettings={
+                        modelManagementSectionProps.workspaceSettings ??
+                        settingsState.settings
+                      }
+                      defaults={modelDefaults.defaultsState}
+                      defaultsController={modelDefaults.controller}
+                    />
                   </div>
                 )}
-                {activeRows.length > 0 && (
-                  <Card>
-                    <CardHeader>
+                {sessionDefaultRows.length > 0 && (
+                  <Card
+                    className={
+                      auxiliaryRows.length > 0 || advancedRows.length > 0
+                        ? 'mb-4 gap-0'
+                        : 'gap-0'
+                    }
+                  >
+                    <CardHeader className="border-b">
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
-                        {auxiliaryRows.length
-                          ? t('settings.models.auxiliary')
-                          : activeGroup.label}
+                        {t('settings.models.sessionDefaults')}
                       </CardTitle>
                     </CardHeader>
                     <CardContent className="-mb-(--card-spacing) p-0">
-                      <FieldGroup className="gap-0">
-                        {(auxiliaryRows.length
-                          ? auxiliaryRows
-                          : activeRows
-                        ).map((item, index) => (
-                          <SettingsPageRowItem
-                            key={settingsPageItemKey(item, scope)}
-                            {...rowItemProps}
-                            item={item}
-                            index={index}
-                          />
-                        ))}
+                      <FieldGroup className={MODEL_FIELDS}>
+                        {sessionDefaultRows.map(renderRow)}
                       </FieldGroup>
+                    </CardContent>
+                  </Card>
+                )}
+                {(splitModelSections
+                  ? auxiliaryRows.length > 0 || advancedRows.length > 0
+                  : activeRows.length > 0) && (
+                  <Card
+                    className={
+                      splitModelSections
+                        ? auxiliaryRows.length === 0
+                          ? 'py-0'
+                          : 'gap-0'
+                        : undefined
+                    }
+                  >
+                    {(!splitModelSections || auxiliaryRows.length > 0) && (
+                      <CardHeader
+                        className={splitModelSections ? 'border-b' : undefined}
+                      >
+                        <CardTitle className="flex items-center gap-2">
+                          <CategoryIcon category={activeGroup.id} />
+                          {auxiliaryRows.length
+                            ? t('settings.models.auxiliary')
+                            : activeGroup.label}
+                        </CardTitle>
+                      </CardHeader>
+                    )}
+                    <CardContent
+                      className={
+                        !splitModelSections || auxiliaryRows.length > 0
+                          ? '-mb-(--card-spacing) p-0'
+                          : 'p-0'
+                      }
+                    >
+                      {(!splitModelSections || auxiliaryRows.length > 0) && (
+                        <FieldGroup
+                          className={
+                            splitModelSections ? MODEL_FIELDS : 'gap-0'
+                          }
+                        >
+                          {primaryRows.map(renderRow)}
+                          {mediaRows.length > 0 && primaryRows.length > 0 && (
+                            <FieldSeparator className="mx-4 my-0 text-xs">
+                              {t('settings.models.media')}
+                            </FieldSeparator>
+                          )}
+                          {mediaRows.map(renderRow)}
+                        </FieldGroup>
+                      )}
                       {advancedRows.length > 0 && (
-                        <Collapsible className="border-t">
+                        <Collapsible
+                          open={advancedOpen}
+                          onOpenChange={setAdvancedOpen}
+                          className={
+                            auxiliaryRows.length > 0 ? 'border-t' : undefined
+                          }
+                        >
                           <CollapsibleTrigger className="group flex min-h-11 w-full items-center justify-between px-5 text-sm font-medium max-md:px-4">
                             {t('settings.models.advanced')}
                             <ChevronDownIcon
@@ -973,15 +1286,8 @@ export function SettingsMessage({
                             />
                           </CollapsibleTrigger>
                           <CollapsibleContent>
-                            <FieldGroup className="gap-0">
-                              {advancedRows.map((item, index) => (
-                                <SettingsPageRowItem
-                                  key={settingsPageItemKey(item, scope)}
-                                  {...rowItemProps}
-                                  item={item}
-                                  index={index}
-                                />
-                              ))}
+                            <FieldGroup className={MODEL_FIELDS}>
+                              {advancedRows.map(renderRow)}
                             </FieldGroup>
                           </CollapsibleContent>
                         </Collapsible>
@@ -990,7 +1296,10 @@ export function SettingsMessage({
                   </Card>
                 )}
                 {showAutofixPrCard && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
+                  <div
+                    data-settings-focus-id="card:autofix-pr"
+                    className={`${activeRows.length > 0 ? 'mt-4 ' : ''}transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40`}
+                  >
                     <AutofixPrSettingsCard
                       settings={settings}
                       scope={scope}

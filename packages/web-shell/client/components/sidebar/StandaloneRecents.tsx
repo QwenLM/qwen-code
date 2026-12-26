@@ -49,6 +49,8 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { SessionList } from './SessionList';
+import { WorkingSessionsFold } from './WorkingSessionsFold';
+import { partitionWorkingEntries } from './working-fold';
 import sidebarStyles from './WebShellSidebar.module.css';
 import workspaceStyles from './WorkspaceSection.module.css';
 
@@ -100,6 +102,9 @@ interface StandaloneRecentsProps {
   }) => void;
   onError: (error: unknown, fallback: string) => void;
   onNotice: (message: string) => void;
+  /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
+  foldWorking?: boolean;
+  isSessionUnread?: (session: DaemonSessionSummary) => boolean;
 }
 
 type StandaloneAdapter = (
@@ -161,6 +166,8 @@ export function StandaloneRecents({
   onStatusChange,
   onError,
   onNotice,
+  foldWorking = false,
+  isSessionUnread,
 }: StandaloneRecentsProps) {
   const workspace = useWorkspace();
   const connection = useConnection();
@@ -179,6 +186,35 @@ export function StandaloneRecents({
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const rawSessionsRef = useRef<DaemonStandaloneSessionSummary[]>([]);
+  const [familyChildrenByParentId, setFamilyChildrenByParentId] = useState<
+    ReadonlyMap<string, readonly DaemonSessionSummary[]>
+  >(() => new Map());
+  const syncRawFamilyChildren = useCallback(
+    (rawSessions: readonly DaemonStandaloneSessionSummary[]) => {
+      const byId = new Map<string, DaemonStandaloneSessionSummary>();
+      for (const session of rawSessions) byId.set(session.sessionId, session);
+      const next = new Map<string, DaemonSessionSummary[]>();
+      for (const session of rawSessions) {
+        let parentId = session.parentSessionId;
+        if (!parentId) continue;
+        const seen = new Set<string>([session.sessionId]);
+        let cursor = session;
+        while (parentId) {
+          if (seen.has(parentId)) break;
+          const parent = byId.get(parentId);
+          if (!parent) break;
+          seen.add(parentId);
+          const list = next.get(parentId) ?? [];
+          list.push(session);
+          next.set(parentId, list);
+          cursor = parent;
+          parentId = cursor.parentSessionId;
+        }
+      }
+      setFamilyChildrenByParentId(next);
+    },
+    [],
+  );
   const onSessionsChangeRef = useRef(onSessionsChange);
   onSessionsChangeRef.current = onSessionsChange;
   const [cursor, setCursor] = useState<string>();
@@ -247,6 +283,7 @@ export function StandaloneRecents({
         setLoadedSort(sortBy);
         rememberSessionDisplayNames(workspace.client, loaded);
         rawSessionsRef.current = rawLoaded;
+        syncRawFamilyChildren(rawLoaded);
         setSessions(loaded);
         onSessionsChangeRef.current?.(rawLoaded);
         setCursor(page.nextCursor);
@@ -259,7 +296,7 @@ export function StandaloneRecents({
         if (loadGenerationRef.current === generation) setLoading(false);
       }
     },
-    [archiveState, sortBy, supported, workspace.client],
+    [archiveState, sortBy, supported, syncRawFamilyChildren, workspace.client],
   );
 
   useEffect(() => {
@@ -366,6 +403,7 @@ export function StandaloneRecents({
         rawSessionsRef.current,
         page.sessions,
       );
+      syncRawFamilyChildren(rawSessionsRef.current);
       setSessions((current) => appendUnique(current, appended));
       onSessionsChangeRef.current?.(rawSessionsRef.current);
       // A fetched page must stay visible in full: reveal the already-loaded
@@ -390,7 +428,15 @@ export function StandaloneRecents({
     } finally {
       if (loadGenerationRef.current === generation) setLoadingMore(false);
     }
-  }, [archiveState, sortBy, cursor, loading, loadingMore, workspace.client]);
+  }, [
+    archiveState,
+    sortBy,
+    cursor,
+    loading,
+    loadingMore,
+    syncRawFamilyChildren,
+    workspace.client,
+  ]);
 
   const run = useCallback(
     async (
@@ -447,13 +493,14 @@ export function StandaloneRecents({
       rawSessionsRef.current = rawSessionsRef.current.filter(
         (entry) => entry.sessionId !== sessionId,
       );
+      syncRawFamilyChildren(rawSessionsRef.current);
       setSessions((current) =>
         current.filter((entry) => entry.sessionId !== sessionId),
       );
       onSessionsChangeRef.current?.(rawSessionsRef.current);
       onMutated?.();
     },
-    [onMutated],
+    [onMutated, syncRawFamilyChildren],
   );
 
   const archiveSession = useCallback(
@@ -611,6 +658,30 @@ export function StandaloneRecents({
     };
   }, [onSessionIdsChange]);
 
+  const partitionedSessions = useMemo(
+    () =>
+      partitionWorkingEntries(visibleSessions, (session) => session, {
+        enabled: archiveState === 'active' && foldWorking,
+        getExtraFamilyMembers: (session) =>
+          familyChildrenByParentId.get(session.sessionId),
+        isCurrentSession: (session) =>
+          currentSessionId !== undefined &&
+          session.sessionId === currentSessionId,
+        isSessionUnread,
+        isEditingSession: (session) =>
+          renameCandidate?.sessionId === session.sessionId,
+      }),
+    [
+      archiveState,
+      currentSessionId,
+      familyChildrenByParentId,
+      foldWorking,
+      isSessionUnread,
+      renameCandidate?.sessionId,
+      visibleSessions,
+    ],
+  );
+
   if (!supported) return renderRecent?.(undefined) ?? null;
   const groupSessionError =
     sessionError &&
@@ -624,13 +695,13 @@ export function StandaloneRecents({
     !hasMore &&
     (sessions.length === 0 ||
       (hideWhenSearchEmpty && Boolean(query) && visibleSessions.length === 0));
+  const activeSessions = partitionedSessions.active;
+  const workingSessions = partitionedSessions.working;
   const sessionsLimited =
-    archiveState === 'active' &&
-    !query &&
-    visibleSessions.length > visibleCount;
+    archiveState === 'active' && !query && activeSessions.length > visibleCount;
   const displayedSessions = sessionsLimited
-    ? visibleSessions.slice(0, visibleCount)
-    : visibleSessions;
+    ? activeSessions.slice(0, visibleCount)
+    : activeSessions;
 
   const adapter: StandaloneAdapter = (session) => ({
     busy: busySessionId === session.sessionId,
@@ -686,6 +757,9 @@ export function StandaloneRecents({
             archiveState === 'active'
               ? sidebarStyles.projectsHeader
               : `${workspaceStyles.headerRow} group`
+          }
+          data-has-actions={
+            archiveState === 'active' && onNewSession ? 'true' : undefined
           }
         >
           <button
@@ -827,7 +901,7 @@ export function StandaloneRecents({
                 {t('sidebar.showMoreSessions', {
                   count: Math.min(
                     SIDEBAR_SESSION_EXPAND_STEP,
-                    visibleSessions.length - visibleCount,
+                    activeSessions.length - visibleCount,
                   ),
                 })}
               </button>
@@ -843,6 +917,19 @@ export function StandaloneRecents({
               >
                 {t('sidebar.showAllSessions')}
               </Button>
+            )}
+            {archiveState === 'active' && (
+              <WorkingSessionsFold
+                scopeId="standalone"
+                count={partitionedSessions.workingRootCount}
+                itemCount={workingSessions.length}
+                forceExpanded={Boolean(query)}
+                renderChildren={(limit) =>
+                  workingSessions
+                    .slice(0, limit)
+                    .map((session) => renderSession(session, adapter(session)))
+                }
+              />
             )}
           </SessionList>
         )}

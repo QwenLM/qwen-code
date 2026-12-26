@@ -13,6 +13,12 @@ import type {
   ManagedRuntimeSkillImport,
   ManagedRuntimeSkillOwner,
 } from './managed-extension-types';
+import type {
+  DaemonGitHubPullRequestFiles,
+  DaemonGitHubPullRequestList,
+  DaemonGitHubPullRequestsQuery,
+  DaemonSessionPrInfo,
+} from '@qwen-code/sdk/daemon';
 import type { components } from './generated/managed-agent-api';
 import type {
   ManagedMcpManagementCommand,
@@ -25,6 +31,9 @@ import type {
 import type { ManagedComponentTimingsReader } from './managed-component-timings-types';
 import type { ManagedTurnTimelineSnapshot } from './managed-usage-timeline-types';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
+import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
+import type { ManagedStatusProvider } from './status/managed-status-types';
+export type { ManagedStatusProvider } from './status/managed-status-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -74,6 +83,12 @@ export type ManagedWorkspaceFileQueryRequest = ManagedWorkspaceFileLocator &
 export type ManagedWorkspaceFileReadRequest = ManagedWorkspaceFileLocator &
   Omit<
     components['schemas']['WebShellWorkspaceFileReadRequest'],
+    'sessionId' | 'workspaceId' | 'cwdRelative'
+  >;
+
+export type ManagedWorkspaceFileSaveRequest = ManagedWorkspaceFileLocator &
+  Omit<
+    components['schemas']['WebShellWorkspaceFileSaveRequest'],
     'sessionId' | 'workspaceId' | 'cwdRelative'
   >;
 
@@ -159,6 +174,74 @@ export type ManagedDiagnosticTurnTimingsQuery = ManagedAgentRequestOptions & {
 export const MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH =
   'Managed diagnostics identity mismatch';
 
+export interface ManagedModelTelemetryAttempt {
+  readonly v: 1;
+  readonly executionId: string;
+  readonly sessionId: string;
+  readonly promptId?: string;
+  readonly source: 'main' | 'compression' | 'hook' | 'subagent' | 'other';
+  readonly subagentName?: string;
+  readonly model: string;
+  readonly modelKey?: string;
+  readonly startedAt: number;
+  readonly at: number;
+  readonly durationMs: number;
+  readonly ttftMs?: number;
+  readonly generationMs?: number;
+  readonly firstVisibleOffsetMs?: number;
+  readonly timingExcluded?: boolean;
+  readonly outcome: 'success' | 'error' | 'cancelled' | 'interrupted';
+  readonly attempt?: number;
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly candidatesTokens?: number;
+  readonly cachedTokens?: number;
+  readonly thoughtsTokens?: number;
+  readonly errorStatusCode?: number;
+  readonly errorType?: string;
+  readonly failureReason?: string;
+}
+
+export function isInternalTelemetryPromptId(promptId: unknown): boolean {
+  return typeof promptId === 'string' && isInternalPromptId(promptId);
+}
+
+export interface ManagedSessionModelTelemetry {
+  readonly schemaVersion: 1;
+  readonly sessionId: string;
+  readonly recordCount: number;
+  readonly truncated: boolean;
+  readonly attempts: readonly ManagedModelTelemetryAttempt[];
+  readonly timingSamplesByModel: Readonly<
+    Record<
+      string,
+      ReadonlyArray<{
+        readonly at: number;
+        readonly ttftMs: number;
+        readonly generationMs: number;
+        readonly outputTokens: number;
+        readonly source?: string;
+      }>
+    >
+  >;
+  readonly timingSamplesTruncated: boolean;
+  readonly failuresByModel: Readonly<
+    Record<
+      string,
+      {
+        readonly byKind: Readonly<Record<string, number>>;
+        readonly recent: ReadonlyArray<{
+          readonly executionId?: string;
+          readonly at: number;
+          readonly kind: string;
+          readonly source?: string;
+        }>;
+      }
+    >
+  >;
+  readonly usageHistory: import('../artifacts/tokenUsageTotals').SessionUsageHistory;
+}
+
 export interface ManagedDiagnosticsProvider {
   getActivityStatistics?(
     sessionId: string,
@@ -197,8 +280,14 @@ export interface ManagedDiagnosticsProvider {
     sessionId: string,
     options: ManagedAgentRequestOptions,
   ): Promise<ManagedTurnTimelineSnapshot>;
+  getModelTelemetry?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedSessionModelTelemetry | undefined>;
 }
 export type ManagedSessionRecovery = components['schemas']['SessionRecovery'];
+export type ManagedExternalReattachResult =
+  components['schemas']['ExternalReattachResult'];
 export type ManagedTurnCancelOperation =
   components['schemas']['WebShellCommandOperation'];
 
@@ -208,6 +297,13 @@ export interface ManagedModelPreset {
   modelId?: string;
 }
 
+export type ManagedReasoningEffort =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
 export interface ManagedSessionOptions {
   approvalMode: ManagedApprovalMode;
   availableApprovalModes: ManagedApprovalMode[];
@@ -215,6 +311,7 @@ export interface ManagedSessionOptions {
   inputAttachments?: boolean;
   skillsSupported?: boolean;
   modelSelectionSupported?: boolean;
+  reasoningEffortSupported?: boolean;
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -245,12 +342,18 @@ export interface ManagedModelContext {
 export interface ManagedModelSelection {
   modelId?: string;
   revision: number;
+  reasoningEffort?: ManagedReasoningEffort;
 }
 
 export interface ManagedSessionModels {
-  models: { modelId: string; label: string }[];
+  models: {
+    modelId: string;
+    label: string;
+    reasoningEfforts?: ManagedReasoningEffort[];
+  }[];
   modelSelection: ManagedModelSelection;
   supported: boolean;
+  reasoningEffortSupported?: boolean;
 }
 
 export interface ManagedModelChangeResult {
@@ -278,6 +381,7 @@ export interface ManagedAgentSessionSummary {
   sessionId: string;
   agentId?: string;
   worktree?: ManagedSessionWorktree | null;
+  prs?: DaemonSessionPrInfo[];
   approvalMode?: ManagedApprovalMode;
   initialApprovalMode?: ManagedApprovalMode;
   approvalRevision?: number;
@@ -297,6 +401,7 @@ export interface ManagedAgentSessionSummary {
     cwdRelative: string;
     contextRevision?: number;
     state?: 'ready' | 'changing' | 'recovery_blocked';
+    filesSupported?: boolean;
   };
   createdAt: number;
   admittedAt: number;
@@ -337,6 +442,7 @@ export interface ManagedAgentSessionSummary {
 export type ManagedAgentSessionEventType =
   | 'accepted'
   | 'user_shell'
+  | 'context_compacted'
   | 'runtime_starting'
   | 'runtime_ready'
   | 'runtime_failed'
@@ -488,7 +594,19 @@ export interface ManagedAgentQuestionResponse {
 
 export type ManagedAgentActionResponse = string | ManagedAgentQuestionResponse;
 
+export type ManagedModelHealthStatus =
+  components['schemas']['ManagedModelHealthStatus'];
+export type ManagedModelHealthLastError =
+  components['schemas']['ManagedModelHealthLastError'];
+export type ManagedModelRouteHealthBaseline =
+  components['schemas']['ManagedModelRouteHealthBaseline'];
+export type ManagedModelRouteHealth =
+  components['schemas']['ManagedModelRouteHealth'];
+export type ManagedModelHealthSnapshot =
+  components['schemas']['ManagedModelHealthSnapshot'];
+
 export interface ManagedAgentProvider {
+  readonly status?: ManagedStatusProvider;
   readonly sideQueries?: import('./managed-side-query-types').ManagedSideQueriesProvider;
   readonly diagnostics?: ManagedDiagnosticsProvider;
   readonly userMessages?: {
@@ -532,6 +650,8 @@ export interface ManagedAgentProvider {
   readonly canCancel: boolean;
   /** Present when the provider can filter the complete Session history by title. */
   readonly titleSearch?: boolean;
+  /** Present when the provider supports full-text Session title + message content search. */
+  readonly contentSearch?: boolean;
   readonly recovery?: {
     query(
       sessionId: string,
@@ -542,6 +662,13 @@ export interface ManagedAgentProvider {
       turnId: string,
       options: ManagedAgentRequestOptions,
     ): Promise<ManagedSessionRecovery>;
+    confirmReattach?(
+      sessionId: string,
+      options: ManagedAgentCommandOptions & {
+        reason?: string;
+        requestId?: string;
+      },
+    ): Promise<ManagedExternalReattachResult>;
   };
   queryCancelOperation(
     sessionId: string,
@@ -789,7 +916,11 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedSessionModels>;
     submit(
       sessionId: string,
-      request: { modelId: string; expectedRevision: number },
+      request: {
+        modelId: string;
+        expectedRevision: number;
+        reasoningEffort?: ManagedReasoningEffort;
+      },
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedModelChangeResult>;
   };
@@ -802,6 +933,10 @@ export interface ManagedAgentProvider {
       request: ManagedWorkspaceFileReadRequest,
       options: ManagedAgentRequestOptions,
     ): Promise<components['schemas']['WebShellWorkspaceFileSnapshot']>;
+    save?(
+      request: ManagedWorkspaceFileSaveRequest,
+      options: ManagedAgentRequestOptions,
+    ): Promise<components['schemas']['WebShellWorkspaceFileUploadResult']>;
     upload?(
       request: ManagedWorkspaceFileUploadRequest,
       data: Blob,
@@ -857,6 +992,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
+        reasoningEffort?: ManagedReasoningEffort;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -872,6 +1008,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
+        reasoningEffort?: ManagedReasoningEffort;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -906,6 +1043,69 @@ export interface ManagedAgentProvider {
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedSessionWorktree>;
   };
+  readonly githubPrs?: {
+    bindSessionPr(
+      request: {
+        sessionId: string;
+        ref?: string;
+        number?: number;
+        url?: string;
+        state?: 'open' | 'merged' | 'closed';
+        role?: 'author' | 'review' | 'watch';
+      },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    unbindSessionPr(
+      request: { sessionId: string; number: number; url?: string },
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    refreshSessionPrs(
+      sessionId: string,
+      options: ManagedAgentRequestOptions,
+    ): Promise<{ sessionId: string; prs: DaemonSessionPrInfo[] }>;
+    listWorkspacePrs(
+      workspaceId: string,
+      query?: DaemonGitHubPullRequestsQuery,
+      cwdRelative?: string,
+    ): Promise<DaemonGitHubPullRequestList>;
+    listWorkspacePrFiles(
+      workspaceId: string,
+      prNumber: number,
+      options?: ManagedAgentRequestOptions,
+      cwdRelative?: string,
+    ): Promise<DaemonGitHubPullRequestFiles>;
+    getCredentialStatus(
+      workspaceId: string,
+      options?: ManagedAgentRequestOptions,
+    ): Promise<{
+      workspaceId: string;
+      configured: boolean;
+      source: 'workspace' | 'channel' | 'local_gh' | 'none';
+      host?: string | null;
+      localGhFallbackEnabled: boolean;
+    }>;
+    setCredential(
+      request: {
+        workspaceId: string;
+        token?: string;
+        host?: string;
+        clear?: boolean;
+      },
+      options?: ManagedAgentRequestOptions,
+    ): Promise<{
+      workspaceId: string;
+      configured: boolean;
+      source: 'workspace' | 'channel' | 'local_gh' | 'none';
+      host?: string | null;
+      localGhFallbackEnabled: boolean;
+    }>;
+  };
+  readonly modelHealth?: {
+    query(
+      request?: { workspaceId?: string },
+      options?: { signal?: AbortSignal },
+    ): Promise<ManagedModelHealthSnapshot>;
+  };
   listSessions(
     options: ManagedAgentRequestOptions & {
       archiveState?: 'unarchived' | 'archived' | 'all';
@@ -917,6 +1117,15 @@ export interface ManagedAgentProvider {
     sessions: ManagedAgentSessionSummary[];
     nextCursor?: string;
   }>;
+  searchSessions?(
+    options: ManagedAgentRequestOptions & {
+      query: string;
+      archiveState?: 'unarchived' | 'archived' | 'all';
+      workspaceId?: string;
+      unassignedOnly?: boolean;
+      limit?: number;
+    },
+  ): Promise<ManagedSessionSearchResult>;
   getSession(
     sessionId: string,
     options: ManagedAgentRequestOptions,
@@ -974,6 +1183,24 @@ export interface ManagedAgentProvider {
       onAlive?(): void;
     },
   ): AsyncIterable<ManagedAgentSessionEvent>;
+}
+
+export interface ManagedSessionSearchMatch {
+  readonly field: 'title' | 'content';
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly role?: 'user' | 'assistant';
+}
+
+export interface ManagedSessionSearchHit {
+  readonly session: ManagedAgentSessionSummary;
+  readonly match: ManagedSessionSearchMatch;
+}
+
+export interface ManagedSessionSearchResult {
+  readonly hits: ManagedSessionSearchHit[];
+  readonly truncated: boolean;
 }
 
 export interface ManagedAgentWorkspace {

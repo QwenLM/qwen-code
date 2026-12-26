@@ -12,18 +12,14 @@ import type { Config } from '../config/config.js';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import { validatePlanPath } from '../utils/planUtils.js';
-
-const mocks = vi.hoisted(() => ({
-  buildPlanReviewDecisionAttributes: vi.fn(),
-}));
-
-vi.mock('../core/plan-event.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../core/plan-event.js')>();
-  return {
-    ...actual,
-    buildPlanReviewDecisionAttributes: mocks.buildPlanReviewDecisionAttributes,
-  };
-});
+import { GoalManager } from '../goal/GoalManager.js';
+import { GoalStorage } from '../goal/GoalStorage.js';
+import { GoalStatus } from '../goal/types.js';
+import {
+  coreEvents,
+  CoreEvent,
+  type GoalUpdatedPayload,
+} from '../utils/events.js';
 
 describe('ExitPlanModeTool', () => {
   let tool: ExitPlanModeTool;
@@ -96,6 +92,7 @@ describe('ExitPlanModeTool', () => {
         expect(setGoal).toHaveBeenCalledWith(
           {
             objective: `Execute the approved plan from ${defaultPlanFilePath}`,
+            status: GoalStatus.Active,
           },
           { triggerSource: 'exit_plan_mode', reason: 'user' },
         );
@@ -106,7 +103,64 @@ describe('ExitPlanModeTool', () => {
       },
     );
 
+    it('activates a paused goal with the same plan when startGoal is approved (regression)', async () => {
+      const objective = `Execute the approved plan from ${defaultPlanFilePath}`;
+      const goalManager = new GoalManager(
+        new GoalStorage(path.join(tempRootDir, 'goal-state'), SESSION_ID),
+        SESSION_ID,
+      );
+
+      try {
+        // Simulate the real session: goal was started for this plan, then the
+        // user interrupted a turn, leaving the goal Paused.
+        goalManager.setGoal({ objective });
+        await goalManager.pauseForInterrupt();
+        expect(goalManager.getGoal()?.status).toBe(GoalStatus.Paused);
+
+        mockConfig.getGoalManager = vi.fn().mockReturnValue(goalManager);
+        writePlanFile('# Plan');
+
+        // Mirror AppContainer's rule: a paused goal update cancels the
+        // in-flight turn. This is the rule that turned approval into abort.
+        const turn = new AbortController();
+        const emittedStatuses: string[] = [];
+        let cancelCount = 0;
+        const onGoalUpdated = (payload: GoalUpdatedPayload) => {
+          emittedStatuses.push(payload.goal.status);
+          if (payload.goal.status === GoalStatus.Paused) {
+            cancelCount += 1;
+            turn.abort();
+          }
+        };
+        coreEvents.on(CoreEvent.GoalUpdated, onGoalUpdated);
+
+        try {
+          const result = await tool
+            .build({ approved: true, startGoal: true })
+            .execute(turn.signal);
+
+          expect(result.toolUseResult).toMatchObject({ status: 'approved' });
+          expect({
+            goalStatus: goalManager.getGoal()?.status,
+            emittedStatuses,
+            cancelCount,
+            turnAborted: turn.signal.aborted,
+          }).toEqual({
+            goalStatus: GoalStatus.Active,
+            emittedStatuses: [GoalStatus.Active],
+            cancelCount: 0,
+            turnAborted: false,
+          });
+        } finally {
+          coreEvents.off(CoreEvent.GoalUpdated, onGoalUpdated);
+        }
+      } finally {
+        goalManager.dispose();
+      }
+    });
+
     it('should approve with DEFAULT mode after an explicit review decision', async () => {
+
       writePlanFile('# Content');
       const invocation = tool.build({ approved: true });
 
@@ -118,9 +172,7 @@ describe('ExitPlanModeTool', () => {
       expect(mockConfig.notifyPlanStateChanged).toHaveBeenCalledWith(
         'review_approved',
       );
-      expect(mocks.buildPlanReviewDecisionAttributes).toHaveBeenCalledWith({
-        outcome: 'approved',
-      });
+
       expect(mockConfig.setApprovedPlanPath).toHaveBeenCalledWith(
         defaultPlanFilePath,
       );
@@ -132,7 +184,6 @@ describe('ExitPlanModeTool', () => {
 
       await invocation.execute(new AbortController().signal);
 
-      expect(mocks.buildPlanReviewDecisionAttributes).not.toHaveBeenCalled();
     });
 
     it('should return empty-plan message when plan file is empty at execute time', async () => {
@@ -170,9 +221,7 @@ describe('ExitPlanModeTool', () => {
         filePath: defaultPlanFilePath,
         feedback: 'Add tests before implementation',
       });
-      expect(mocks.buildPlanReviewDecisionAttributes).toHaveBeenCalledWith({
-        outcome: 'rejected',
-      });
+
     });
 
     it('should persist rejected status when user rejects without feedback', async () => {
@@ -332,7 +381,7 @@ describe('ExitPlanModeTool', () => {
       // Global plan/permission state is untouched.
       expect(mockConfig.setPermissionMode).not.toHaveBeenCalled();
       expect(mockConfig.planStateManager!.exit).not.toHaveBeenCalled();
-      expect(mocks.buildPlanReviewDecisionAttributes).not.toHaveBeenCalled();
+
     });
 
     it('execute keeps plan active and returns feedback when rejected', async () => {

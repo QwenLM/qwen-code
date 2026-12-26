@@ -72,6 +72,7 @@ export { ChannelBase, CLEAR_CANCEL_TIMEOUT_MS } from './ChannelBase.js';
 export {
   CHANNEL_PROACTIVE_DELIVERY_ERROR_CODE,
   ChannelProactiveDeliveryError,
+  ChannelProactiveDeliverySizeError,
   isChannelProactiveDeliveryError,
 } from './ChannelProactiveDeliveryError.js';
 export type { ChannelProactiveDeliveryDisposition } from './ChannelProactiveDeliveryError.js';
@@ -252,11 +253,16 @@ export type {
   ManagedChannelAdapter,
   ManagedChannelCapabilities,
   ManagedChannelPolicy,
+  ManagedChannelCredential,
   ManagedInboundEvent,
   ManagedClaimedDelivery,
   ManagedReceipt,
   ManagedChannelControlPlane,
 } from './managed-channel.js';
+export type {
+  ManagedChannelAdapterContext,
+  ManagedChannelRuntime,
+} from './types.js';
 export {
   MANAGED_OUTBOUND_LIMIT,
   validManagedReceipt,

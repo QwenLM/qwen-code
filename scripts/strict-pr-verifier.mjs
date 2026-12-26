@@ -53,10 +53,12 @@ const ROOT_DOC_FILES = new Set([
 
 // Moved to the serve package while their tests stayed in the CLI, whose suites
 // load them through the re-exports at their old paths.
-const AUTOFIX_MODULES_TESTED_IN_CLI = new Set([
-  'fix.ts',
-  'refusal.ts',
-  'schedule.ts',
+const SERVE_MODULES_TESTED_IN_CLI = new Set([
+  'commands/autofix-pr/fix.ts',
+  'commands/autofix-pr/refusal.ts',
+  'commands/autofix-pr/schedule.ts',
+  'config/config.ts',
+  'services/web-shell-brand.ts',
 ]);
 // The autofix modules moved from packages/cli/src/commands/autofix-pr, with
 // their tests.
@@ -65,6 +67,7 @@ const MOVED_AUTOFIX_RE =
 
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
+  'packages/acp-protocol',
   'packages/settings',
   'packages/sdk-protocol',
   'packages/core',
@@ -221,13 +224,13 @@ function findVitestConfig(pkgDir, isScripts) {
   return null;
 }
 
-/** The old CLI path of a moved autofix module whose tests stayed there. */
-function autofixCliPathForTests(relPath) {
-  const dir = 'packages/serve/src/support/commands/autofix-pr/';
+/** The old CLI path of a moved module whose tests stayed there. */
+function cliPathForTests(relPath) {
+  const dir = 'packages/serve/src/support/';
   if (!relPath.startsWith(dir)) return null;
   const file = relPath.slice(dir.length);
-  return AUTOFIX_MODULES_TESTED_IN_CLI.has(file)
-    ? `packages/cli/src/commands/autofix-pr/${file}`
+  return SERVE_MODULES_TESTED_IN_CLI.has(file)
+    ? `packages/cli/src/${file}`
     : null;
 }
 
@@ -246,7 +249,7 @@ function discoverCollocatedTests(
     }
     return found;
   }
-  const absPath = join(checkout, autofixCliPathForTests(relPath) ?? relPath);
+  const absPath = join(checkout, cliPathForTests(relPath) ?? relPath);
   const dir = dirname(absPath);
   if (!existsSync(dir)) return found;
   const stem = basename(relPath, extname(relPath));
@@ -292,9 +295,10 @@ export function classifyChangedFiles(checkout, changedFiles) {
       touchesManagedJava = true;
     }
     if (
-      relPath.startsWith('packages/cli/src/serve/') ||
+      (relPath.startsWith('packages/serve/src/') &&
+        !relPath.startsWith('packages/serve/src/support/')) ||
       relPath.startsWith('packages/serve/src/support/serve/stat-cache-utils') ||
-      relPath === 'packages/cli/src/commands/serve.ts'
+      relPath === 'packages/serve/src/support/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }
@@ -326,7 +330,7 @@ export function classifyChangedFiles(checkout, changedFiles) {
 
     const pkgInfo = resolvePackageRoot(
       checkout,
-      autofixCliPathForTests(relPath) ?? relPath,
+      cliPathForTests(relPath) ?? relPath,
     );
     if (!pkgInfo) continue;
     let bucket = byPackage.get(pkgInfo.pkgRel);
@@ -365,7 +369,7 @@ export function classifyChangedFiles(checkout, changedFiles) {
   const cliBucket = byPackage.get('packages/cli');
   const serveBucket = byPackage.get('packages/serve');
   const remapped = [...(cliBucket?.prodFiles ?? [])].filter((relPath) =>
-    autofixCliPathForTests(relPath),
+    cliPathForTests(relPath),
   );
   if (serveBucket && remapped.length > 0) {
     for (const relPath of remapped) serveBucket.abOnlyFiles.add(relPath);
@@ -700,7 +704,7 @@ async function withScratchEnv(fn) {
   }
 }
 
-function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
+export function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
   if (!scratchEnv?.HOME) {
     throw new Error('Scratch HOME is required for package commands.');
   }
@@ -717,7 +721,7 @@ function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
   if (pkgRel === 'packages/web-shell') {
     opts.push('--no-experimental-webstorage');
   }
-  if (pkgRel === 'packages/cli') {
+  if (pkgRel === 'packages/cli' || pkgRel === 'packages/serve') {
     opts.push('--max-old-space-size=6144');
   }
   if (opts.length > 0) {

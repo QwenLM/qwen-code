@@ -533,38 +533,16 @@ public final class JdbcRuntimeBindingRepository
     }
 
     @Override
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenantId, String storageId,
+            String afterBindingId, int limit) {
+        return JdbcActiveBindingQuery.findActiveByStorage(dataSource, tenantId, storageId,
+                afterBindingId, limit, this::mapBinding);
+    }
+
+    @Override
     public Optional<RuntimeBindingRecord> findActiveByLeaseId(String tenantId, String storageId, String leaseId) {
-        if (tenantId == null || storageId == null || leaseId == null) {
-            return Optional.empty();
-        }
-        return JdbcRepositorySupport.read(dataSource, connection -> {
-            try (PreparedStatement statement = connection.prepareStatement("SELECT " + BINDING_COLUMNS
-                    + " FROM ma_runtime_binding WHERE tenant_id = ? AND storage_id = ?"
-                    + " AND (runtime_lease_id = ? OR runtime_lease_id IS NULL)"
-                    + " AND binding_state NOT IN ('FAILED','RELEASED')"
-                    + " AND CAST(tenant_id AS BINARY(2048)) = CAST(? AS BINARY(2048))"
-                    + " AND CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048))")) {
-                JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
-                JdbcRepositorySupport.setIdentity(statement, 2, storageId);
-                JdbcRepositorySupport.setIdentity(statement, 3, leaseId);
-                JdbcRepositorySupport.setIdentity(statement, 4, tenantId);
-                JdbcRepositorySupport.setIdentity(statement, 5, storageId);
-                RuntimeBindingRecord match = null;
-                try (ResultSet rows = statement.executeQuery()) {
-                    while (rows.next()) {
-                        RuntimeBindingRecord r = mapBinding(rows);
-                        if ((r.getLease() != null && leaseId.equals(r.getLease().getLeaseId()))
-                                || (r.getProvisionSeed() != null && leaseId.equals(r.getProvisionSeed().getLeaseId()))) {
-                            if (match != null) {
-                                return Optional.empty();
-                            }
-                            match = r;
-                        }
-                    }
-                }
-                return Optional.ofNullable(match);
-            }
-        });
+        return JdbcActiveBindingQuery.findActiveByLeaseId(dataSource, tenantId, storageId,
+                leaseId, this::mapBinding);
     }
 
     /** Read the registered storage's original generations on the caller's placement transaction. */
@@ -597,6 +575,15 @@ public final class JdbcRuntimeBindingRepository
             }
         }
         return List.copyOf(values);
+    }
+
+    public Map<String, RuntimeBindingRecord> latestReadyForList(String tenant, List<String> sessions) {
+        try {
+            return SessionListBindings.latestReady(dataSource, tenant, sessions, this::mapBinding);
+        } catch (RuntimeException unavailable) {
+            // A failed binding read suppresses terminal hints, as in latestReadyBinding.
+            return Map.of();
+        }
     }
 
     @Override
@@ -1101,6 +1088,17 @@ public final class JdbcRuntimeBindingRepository
     @Override
     public RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
             RuntimeBindingRecord replacement) {
+        return compareAndSet(expected, replacement, false);
+    }
+
+    @Override
+    public RuntimeBindingRecord completeFirstLeaseRetry(RuntimeBindingRecord expected,
+            RuntimeBindingRecord ready) {
+        return compareAndSet(expected, ready, true);
+    }
+
+    private RuntimeBindingRecord compareAndSet(RuntimeBindingRecord expected,
+            RuntimeBindingRecord replacement, boolean requireStorageAdmission) {
         requireReplacement(expected, replacement);
         return JdbcRepositorySupport.transaction(
                 dataSource,
@@ -1136,6 +1134,9 @@ public final class JdbcRuntimeBindingRepository
                         throw new IllegalStateException("Runtime binding slot is inconsistent");
                     }
                     current.requireSafeReplacement(replacement);
+                    if (requireStorageAdmission) {
+                        RuntimeAdmissionFences.requireStorageAdmission(connection, current.getRequest());
+                    }
                     var authority = replacement.getRequest().getScope().getLifecycleAuthority();
                     if (authority != null && replacement.getDrainReceipt() != null) {
                         RuntimeAdmissionFences.requireHarnessAdmission(
@@ -1416,7 +1417,7 @@ public final class JdbcRuntimeBindingRepository
                 + "ON DUPLICATE KEY UPDATE request_id = request_id";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             JdbcRepositorySupport.setIdentity(statement, 1, requestKey);
-            setScope(statement, 2, scope);
+            JdbcRepositorySupport.setScope(statement, 2, scope);
             JdbcRepositorySupport.setIdentity(statement, 8, request.getIsolationKey());
             statement.setString(9, request.getProvisionerKind());
             JdbcRepositorySupport.setIdentity(statement, 10, request.getStorageId());
@@ -1445,7 +1446,7 @@ public final class JdbcRuntimeBindingRepository
                 if (!result.next()) {
                     return null;
                 }
-                RuntimeScope scope = mapScope(result);
+                RuntimeScope scope = JdbcRepositorySupport.mapScope(result);
                 RuntimeProvisionRequest request = new RuntimeProvisionRequest(
                         scope, result.getString("isolation_key"),
                         result.getString("provisioner_kind"),
@@ -1706,7 +1707,7 @@ public final class JdbcRuntimeBindingRepository
         JdbcRepositorySupport.setIdentity(statement, 1, record.getBindingId());
         JdbcRepositorySupport.setIdentity(statement, 2, JdbcRepositorySupport.requestKey(request));
         JdbcRepositorySupport.setIdentity(statement, 3, JdbcRepositorySupport.scopeKey(scope));
-        setScope(statement, 4, scope);
+        JdbcRepositorySupport.setScope(statement, 4, scope);
         JdbcRepositorySupport.setIdentity(statement, 10, request.getIsolationKey());
         statement.setString(11, request.getProvisionerKind());
         statement.setLong(12, record.getGeneration());
@@ -1781,19 +1782,9 @@ public final class JdbcRuntimeBindingRepository
                 lease.getToken().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void setScope(PreparedStatement statement, int start,
-            RuntimeScope scope) throws SQLException {
-        JdbcRepositorySupport.setIdentity(statement, start, scope.getTenantId());
-        JdbcRepositorySupport.setIdentity(statement, start + 1, scope.getWorkspaceId());
-        JdbcRepositorySupport.setIdentity(statement, start + 2, scope.getWorkspaceGeneration());
-        statement.setString(start + 3, scope.getCanonicalCwd());
-        JdbcRepositorySupport.setIdentity(statement, start + 4, scope.getCapabilityDigest());
-        statement.setString(start + 5, scope.getIsolationClass());
-    }
-
     private RuntimeBindingRecord mapBinding(ResultSet result)
             throws SQLException {
-        RuntimeScope scope = mapScope(result);
+        RuntimeScope scope = JdbcRepositorySupport.mapScope(result);
         RuntimeProvisionRequest request = new RuntimeProvisionRequest(scope,
                 result.getString("isolation_key"),
                 result.getString("provisioner_kind"),
@@ -1916,16 +1907,6 @@ public final class JdbcRuntimeBindingRepository
         }
         return new RuntimeLease(runtimeInstanceId, URI.create(endpoint),
                 token, leaseId, ((Number) epoch).longValue());
-    }
-
-    private static RuntimeScope mapScope(ResultSet result)
-            throws SQLException {
-        return new RuntimeScope(result.getString("tenant_id"),
-                result.getString("workspace_id"),
-                result.getString("workspace_generation"),
-                result.getString("canonical_cwd"),
-                result.getString("capability_digest"),
-                result.getString("isolation_class"));
     }
 
     private static String seedContext(String bindingId) { return "runtime-provision-seed:" + JdbcRepositorySupport.valueKey(bindingId); }

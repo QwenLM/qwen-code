@@ -132,7 +132,7 @@ import {
   isCurrentSession,
   isLiveVoiceCard,
   isStackBlockingCard,
-  matchesOverviewFilter,
+  matchesOverviewFilters,
   openSessionContext,
   readOverviewGroupingPreference,
   writeOverviewGroupingPreference,
@@ -185,6 +185,10 @@ import {
 } from './managed/ManagedFleetSection';
 import { OverviewModelControls } from './overview/OverviewModelControls';
 import { OverviewDesktopFilterBar } from './overview/OverviewDesktopFilterBar';
+import {
+  OverviewPrSubFilterBar,
+  useOverviewPrSubFilter,
+} from './overview/OverviewPrSubFilterBar';
 import { OverviewDesktopToolbar } from './overview/OverviewDesktopToolbar';
 import { OverviewEmptyMessage } from './overview/OverviewEmptyMessage';
 import { OverviewStaleNotice } from './overview/OverviewStaleNotice';
@@ -850,15 +854,20 @@ function SessionOverviewPanelInner({
     () => deriveOverviewTriage(stackScopedCards),
     [stackScopedCards],
   );
+  const prSub = useOverviewPrSubFilter(
+    stackScopedCards,
+    statusFilter,
+    triageFilter,
+  );
   const filteredCards = useMemo(() => {
     let list = stackScopedCards.filter((card) =>
-      matchesOverviewFilter(card, statusFilter),
+      matchesOverviewFilters(card, statusFilter, prSub.value),
     );
     if (triageFilter === null) return list;
     list = list.filter((card) => matchesOverviewTriage(card, triageFilter));
     if (sorting.length === 0) list = sortCardsForTriage(list, triageFilter);
     return list;
-  }, [stackScopedCards, statusFilter, triageFilter, sorting]);
+  }, [stackScopedCards, statusFilter, prSub.value, triageFilter, sorting]);
   const handleGroupByParentChange = useCallback((enabled: boolean) => {
     setGrouping((prev) => {
       const next: OverviewGrouping = enabled
@@ -888,11 +897,15 @@ function SessionOverviewPanelInner({
   }, []);
   const handleStatusFilterChange = (next: SessionOverviewFilter) => {
     setStatusFilter(next);
+    prSub.reset();
     setTriageFilter(null);
   };
   const handleTriageFilterChange = (next: TriageFilter | null) => {
     setTriageFilter(next);
-    if (next !== null) setStatusFilter('all');
+    if (next !== null) {
+      setStatusFilter('all');
+      prSub.reset();
+    }
   };
   useLayoutEffect(() => {
     if (!isNarrowOverview || !localSessionsView) {
@@ -2348,8 +2361,6 @@ function SessionOverviewPanelInner({
                   workspaceCwd={
                     openSessionContext(card) ? undefined : card.workspaceCwd
                   }
-                  gitCwd={card.worktree?.path}
-                  gitSessionId={card.worktree ? card.sessionId : undefined}
                 />
               </div>
               {modelEnabled && row.original.groupMembers && (
@@ -2947,23 +2958,34 @@ function SessionOverviewPanelInner({
     !features?.includes('session_set_model') ||
     typeof workspace.client.setSessionModel !== 'function';
   const modelRowValues = useMemo(() => [...modelRows.values()], [modelRows]);
-  const modelSwitchControls = modelEnabled ? (
-    <OverviewModelControls
-      {...modelControls}
-      rows={modelRowValues}
-      selected={selectedCards.map((card) => {
-        const row = modelRows.get(getSessionIdentity(card))!;
-        if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
-          return { card, status: 'unsupported' as const, routes: [] };
+  const modelSwitchControls =
+    modelEnabled || (!managedOnly && selectedCards.length > 0) ? (
+      <OverviewModelControls
+        {...modelControls}
+        rows={modelRowValues}
+        selected={selectedCards.map((card) => {
+          const row = modelRows.get(getSessionIdentity(card)) ?? {
+            card,
+            status: 'ready' as const,
+            routes: [],
+          };
+          if (isAmbiguousLiveCard(card) || !canControlOwnerWorkspace(card)) {
+            return { card, status: 'unsupported' as const, routes: [] };
+          }
+          return cardHasLiveWork(card) && row.status === 'ready'
+            ? { ...row, status: 'busy' as const }
+            : row;
+        })}
+        disabled={modelControlsDisabled}
+        modelsEnabled={modelEnabled}
+        prBatchDisabled={batchBusy || !available}
+        switchOnly={isNarrowOverview}
+        isManagedOnly={managedOnly}
+        isRestrictedCard={(c) =>
+          isAmbiguousLiveCard(c) || !canControlOwnerWorkspace(c)
         }
-        return cardHasLiveWork(card) && row.status === 'ready'
-          ? { ...row, status: 'busy' as const }
-          : row;
-      })}
-      disabled={modelControlsDisabled}
-      switchOnly={isNarrowOverview}
-    />
-  ) : null;
+      />
+    ) : null;
 
   const handleOverviewTabKeyDown = (event: {
     key: string;
@@ -3167,6 +3189,7 @@ function SessionOverviewPanelInner({
             statusFilter={statusFilter}
             onStatusFilterChange={handleStatusFilterChange}
             filterCounts={filterCounts}
+            prSub={prSub}
             groupByParent={groupByParent}
             onGroupByParentChange={toggleGroupByParent}
             groupByStack={groupByStack}
@@ -3181,6 +3204,15 @@ function SessionOverviewPanelInner({
             }
           />
         )}
+      <OverviewPrSubFilterBar
+        visible={
+          isNarrowOverview &&
+          localSessionsView &&
+          effectiveViewMode === 'list' &&
+          (statusFilter === 'prAttention' || prSub.value !== 'all')
+        }
+        state={prSub}
+      />
 
       {popupBlocked && (
         <div className={styles.notice} role="alert">
@@ -3293,6 +3325,18 @@ function SessionOverviewPanelInner({
                   onOpenCard={openMonitorCard}
                   onStopCard={stopMonitorCard}
                   canStopCard={canStopMonitorCard}
+                  canControlTasks={(monitorCard) => {
+                    const card = findSessionCardForMonitorCard(
+                      cardsBySessionId,
+                      monitorCard,
+                    );
+                    return (
+                      !!card?.isLive &&
+                      !isLiveVoiceCard(card) &&
+                      !isAmbiguousLiveCard(card) &&
+                      canControlOwnerWorkspace(card)
+                    );
+                  }}
                   onOpenSplit={onOpenSplit}
                   onVisibleCardsChange={handleVisibleMonitorCardsChange}
                 />

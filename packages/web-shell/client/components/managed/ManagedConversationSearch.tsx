@@ -15,7 +15,8 @@ import {
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon } from 'lucide-react';
 import type { Message } from '../../adapters/types';
 import {
-  createConversationSearchSnippet,
+  compileConversationSearchPattern,
+  findConversationSearchMatch,
   type ConversationSearchMatch,
 } from '../../utils/conversation-search-snippet';
 import { useConversationSearchI18n } from '../conversation-search-i18n';
@@ -31,6 +32,15 @@ import {
   managedEventsToMessages,
   mergeManagedEvents,
 } from './managed-session-messages';
+import {
+  buildManagedTurnOutline,
+  extractManagedTurnOutlineSeeds,
+  getManagedTurnOutlinePage,
+  getManagedTurnOutlinePageForOrdinal,
+  ManagedTurnOutlineList,
+  type ManagedTurnOutlineItem,
+  type ManagedTurnOutlineSeed,
+} from './ManagedTurnOutlineList';
 
 export const MANAGED_CONVERSATION_SEARCH_MAX_RESULTS = 200;
 export const MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES = 20;
@@ -49,9 +59,20 @@ interface OlderScanState {
   readonly pageLimitReached: boolean;
 }
 
+interface OutlineOlderScanState {
+  readonly sessionId: string;
+  readonly provider: Pick<ManagedAgentProvider, 'getTranscript'>;
+  readonly clientId: string;
+  readonly olderCursor: string;
+  readonly turns: readonly ManagedTurnOutlineSeed[];
+  readonly pageLimitReached: boolean;
+}
+
 interface PendingLocate {
   readonly intent: number;
-  readonly hit: ManagedSearchResult;
+  readonly messageId: string;
+  readonly role: 'user' | 'assistant';
+  readonly searchMatch?: ConversationSearchMatch;
   readonly loadsStarted: number;
   readonly stage: 'ready' | 'loading' | 'settled';
   readonly cursorBefore?: string;
@@ -73,21 +94,47 @@ export interface ManagedConversationSearchProps {
   readonly onOpenChange?: (open: boolean) => void;
 }
 
+interface SearchHitCacheEntry {
+  readonly content: string;
+  readonly role: 'user' | 'assistant';
+  readonly hit: ManagedSearchResult | null;
+}
+
+type SearchHitCache = Map<string, SearchHitCacheEntry>;
+
 function extractSearchResults(
   messages: readonly Message[],
-  needle: string,
+  pattern: RegExp,
+  cache: SearchHitCache,
 ): ManagedSearchResult[] {
   const hits: ManagedSearchResult[] = [];
   for (const message of messages) {
     if (message.role !== 'user' && message.role !== 'assistant') continue;
-    const match = createConversationSearchSnippet(message.content, needle);
-    if (!match) continue;
-    hits.push({
-      key: message.id,
-      messageId: message.id,
-      role: message.role,
-      ...match,
-    });
+    const cached = cache.get(message.id);
+    let hit: ManagedSearchResult | null;
+    if (
+      cached &&
+      cached.content === message.content &&
+      cached.role === message.role
+    ) {
+      hit = cached.hit;
+    } else {
+      const match = findConversationSearchMatch(message.content, pattern);
+      hit = match
+        ? {
+            key: message.id,
+            messageId: message.id,
+            role: message.role,
+            ...match,
+          }
+        : null;
+      cache.set(message.id, {
+        content: message.content,
+        role: message.role,
+        hit,
+      });
+    }
+    if (hit) hits.push(hit);
   }
   return hits;
 }
@@ -98,6 +145,105 @@ function toSearchMatch(result: ManagedSearchResult): ConversationSearchMatch {
     matchStart: result.matchStart,
     matchEnd: result.matchEnd,
   };
+}
+
+function matchesOutlineScope(
+  entry: OutlineOlderScanState | undefined,
+  sessionId: string | undefined,
+  provider: Pick<ManagedAgentProvider, 'getTranscript'>,
+  clientId: string,
+  olderCursor: string | undefined,
+): entry is OutlineOlderScanState {
+  return Boolean(
+    entry &&
+      sessionId &&
+      olderCursor &&
+      entry.sessionId === sessionId &&
+      entry.provider === provider &&
+      entry.clientId === clientId &&
+      entry.olderCursor === olderCursor,
+  );
+}
+
+interface OlderTranscriptPage {
+  readonly messages: readonly Message[];
+  readonly nextCursor: string | undefined;
+  readonly pageCapReached: boolean;
+}
+
+async function scanOlderTranscriptPages({
+  provider,
+  sessionId,
+  clientId,
+  cursor,
+  truncatedLabel,
+  signal,
+  onPage,
+}: {
+  readonly provider: Pick<ManagedAgentProvider, 'getTranscript'>;
+  readonly sessionId: string;
+  readonly clientId: string;
+  readonly cursor: string;
+  readonly truncatedLabel: string;
+  readonly signal: AbortSignal;
+  readonly onPage: (page: OlderTranscriptPage) => boolean | void;
+}): Promise<boolean | undefined> {
+  const seenCursors = new Set<string>();
+  let accumulatedEvents: ManagedAgentSessionEvent[] = [];
+  let itemPages = false;
+  let pagesScanned = 0;
+  let pageLimitReached = false;
+  let next: string | undefined = cursor;
+  while (next && !signal.aborted) {
+    if (
+      seenCursors.has(next) ||
+      pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES
+    ) {
+      pageLimitReached = true;
+      break;
+    }
+    seenCursors.add(next);
+    const page = await provider.getTranscript(sessionId, {
+      clientId,
+      before: next,
+      limit: MANAGED_CONVERSATION_SEARCH_PAGE_LIMIT,
+      signal,
+    });
+    if (signal.aborted) return undefined;
+    pagesScanned += 1;
+    if (page.history === 'items') itemPages = true;
+    accumulatedEvents = mergeManagedEvents(
+      accumulatedEvents,
+      page.events,
+      itemPages,
+    );
+    next = page.olderCursor;
+    const pageCapReached =
+      next !== undefined &&
+      next.length > 0 &&
+      (pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES ||
+        seenCursors.has(next));
+    pageLimitReached = pageCapReached;
+    const stop = onPage({
+      messages: managedEventsToMessages(accumulatedEvents, truncatedLabel),
+      nextCursor: next,
+      pageCapReached,
+    });
+    if (!next || pageCapReached || stop) break;
+  }
+  return pageLimitReached;
+}
+
+function invokeScrollToMessage(
+  list: MessageListHandle | null,
+  messageId: string,
+  searchMatch?: ConversationSearchMatch,
+): boolean {
+  return Boolean(
+    searchMatch
+      ? list?.scrollToMessage(messageId, undefined, searchMatch)
+      : list?.scrollToMessage(messageId),
+  );
 }
 
 export function ManagedConversationSearch({
@@ -122,11 +268,32 @@ export function ManagedConversationSearch({
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [selectedKey, setSelectedKey] = useState<string>();
+  const [olderOutline, setOlderOutline] = useState<OutlineOlderScanState>();
+  const [outlineLoading, setOutlineLoading] = useState(false);
+  const [outlineError, setOutlineError] = useState(false);
+  const [outlineRetry, setOutlineRetry] = useState(0);
+  const [outlinePage, setOutlinePage] = useState(0);
+  const [selectedOutlineMessageId, setSelectedOutlineMessageId] =
+    useState<string>();
+  const [lastLocatedMessageId, setLastLocatedMessageId] = useState<string>();
   const [pendingLocate, setPendingLocate] = useState<PendingLocate>();
   const [locateError, setLocateError] = useState(false);
   const resultListId = useId();
   const navigationIntent = useRef(0);
   const trigger = useRef<HTMLButtonElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
+  const outlineScanCacheRef = useRef<OutlineOlderScanState | undefined>(
+    undefined,
+  );
+  const searchCacheRef = useRef<{
+    key: string;
+    pattern: RegExp | undefined;
+    entries: SearchHitCache;
+  }>({
+    key: '',
+    pattern: undefined,
+    entries: new Map(),
+  });
   const olderCursorRef = useRef(olderCursor);
   olderCursorRef.current = olderCursor;
   const loadedIds = useMemo(
@@ -150,6 +317,55 @@ export function ManagedConversationSearch({
     [messages],
   );
 
+  const effectiveOlderOutline = useMemo(() => {
+    if (!olderOutline || !sessionId) return undefined;
+    if (
+      olderOutline.sessionId !== sessionId ||
+      olderOutline.provider !== provider ||
+      olderOutline.clientId !== clientId
+    ) {
+      return undefined;
+    }
+    if (!locating && olderOutline.olderCursor !== olderCursor) {
+      return undefined;
+    }
+    return olderOutline;
+  }, [clientId, locating, olderCursor, olderOutline, provider, sessionId]);
+
+  const outlineTurns = useMemo(
+    () => buildManagedTurnOutline(effectiveOlderOutline?.turns ?? [], messages),
+    [effectiveOlderOutline, messages],
+  );
+  const hasOutline = outlineTurns.length > 0;
+  const showOutline = !needle && hasOutline;
+  const outlinePageInfo = useMemo(
+    () =>
+      hasOutline
+        ? getManagedTurnOutlinePage(outlineTurns.length, outlinePage)
+        : undefined,
+    [hasOutline, outlinePage, outlineTurns.length],
+  );
+  const outlinePageTurns = useMemo(
+    () =>
+      outlinePageInfo
+        ? outlinePageInfo.ordinals
+            .map((ordinal) => outlineTurns[ordinal])
+            .filter(
+              (turn): turn is ManagedTurnOutlineItem => turn !== undefined,
+            )
+        : [],
+    [outlinePageInfo, outlineTurns],
+  );
+  const selectedOutlineTurn = useMemo(
+    () =>
+      selectedOutlineMessageId !== undefined
+        ? outlinePageTurns.find(
+            (turn) => turn.messageId === selectedOutlineMessageId,
+          )
+        : undefined,
+    [outlinePageTurns, selectedOutlineMessageId],
+  );
+
   const previousSessionIdRef = useRef(sessionId);
   useEffect(() => {
     const sessionChanged = previousSessionIdRef.current !== sessionId;
@@ -162,8 +378,17 @@ export function ManagedConversationSearch({
       setLoading(false);
       setError(false);
       setSelectedKey(undefined);
+      setSelectedOutlineMessageId(undefined);
       setPendingLocate(undefined);
       setLocateError(false);
+      if (sessionChanged) {
+        outlineScanCacheRef.current = undefined;
+        setOlderOutline(undefined);
+        setOutlineLoading(false);
+        setOutlineError(false);
+        setOutlinePage(0);
+        setLastLocatedMessageId(undefined);
+      }
     }
   }, [active, sessionId]);
 
@@ -208,7 +433,99 @@ export function ManagedConversationSearch({
     setPendingLocate(undefined);
     setLocateError(false);
     setSelectedKey(undefined);
+    setSelectedOutlineMessageId(undefined);
   }, [isOpen, needle]);
+
+  useEffect(() => {
+    const scopeMatchesCache = matchesOutlineScope(
+      outlineScanCacheRef.current,
+      sessionId,
+      provider,
+      clientId,
+      olderCursor,
+    );
+    if (!locating && !scopeMatchesCache) {
+      outlineScanCacheRef.current = undefined;
+      setOlderOutline((current) =>
+        matchesOutlineScope(current, sessionId, provider, clientId, olderCursor)
+          ? current
+          : undefined,
+      );
+    }
+    if (!isOpen || !sessionId || needle || !olderCursor) {
+      setOutlineLoading(false);
+      setOutlineError(false);
+      return;
+    }
+    if (locating || loadingOlder) {
+      setOutlineLoading(false);
+      return;
+    }
+    if (scopeMatchesCache && outlineScanCacheRef.current) {
+      setOlderOutline(outlineScanCacheRef.current);
+      setOutlineLoading(false);
+      setOutlineError(false);
+      return;
+    }
+    const abort = new AbortController();
+    setOutlineError(false);
+    setOutlineLoading(true);
+    const timer = setTimeout(() => {
+      void (async () => {
+        let latestTurns: ManagedTurnOutlineSeed[] = [];
+        try {
+          const pageLimitReached = await scanOlderTranscriptPages({
+            provider,
+            sessionId,
+            clientId,
+            cursor: olderCursor,
+            truncatedLabel: '',
+            signal: abort.signal,
+            onPage: ({ messages, pageCapReached }) => {
+              latestTurns = extractManagedTurnOutlineSeeds(messages);
+              setOlderOutline({
+                sessionId,
+                provider,
+                clientId,
+                olderCursor,
+                turns: latestTurns,
+                pageLimitReached: pageCapReached,
+              });
+            },
+          });
+          if (pageLimitReached === undefined || abort.signal.aborted) return;
+          const completed: OutlineOlderScanState = {
+            sessionId,
+            provider,
+            clientId,
+            olderCursor,
+            turns: latestTurns,
+            pageLimitReached,
+          };
+          outlineScanCacheRef.current = completed;
+          setOlderOutline(completed);
+        } catch {
+          if (!abort.signal.aborted) setOutlineError(true);
+        } finally {
+          if (!abort.signal.aborted) setOutlineLoading(false);
+        }
+      })();
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [
+    clientId,
+    isOpen,
+    loadingOlder,
+    locating,
+    needle,
+    olderCursor,
+    outlineRetry,
+    provider,
+    sessionId,
+  ]);
 
   useEffect(() => {
     setScanned(undefined);
@@ -221,69 +538,47 @@ export function ManagedConversationSearch({
     setLoading(true);
     const timer = setTimeout(() => {
       void (async () => {
-        let cursor = olderCursorRef.current;
+        const cursor = olderCursorRef.current;
         if (!cursor) {
           if (!abort.signal.aborted) setLoading(false);
           return;
         }
-        const seenCursors = new Set<string>();
-        let accumulatedEvents: ManagedAgentSessionEvent[] = [];
-        let itemPages = false;
-        let pagesScanned = 0;
+        const pattern = compileConversationSearchPattern(needle);
+        if (!pattern) {
+          if (!abort.signal.aborted) setLoading(false);
+          return;
+        }
+        const hitCache: SearchHitCache = new Map();
         try {
-          while (cursor && !abort.signal.aborted) {
-            if (
-              seenCursors.has(cursor) ||
-              pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES
-            ) {
-              break;
-            }
-            seenCursors.add(cursor);
-            const page = await provider.getTranscript(sessionId, {
-              clientId,
-              before: cursor,
-              limit: MANAGED_CONVERSATION_SEARCH_PAGE_LIMIT,
-              signal: abort.signal,
-            });
-            if (abort.signal.aborted) return;
-            pagesScanned += 1;
-            if (page.history === 'items') itemPages = true;
-            accumulatedEvents = mergeManagedEvents(
-              accumulatedEvents,
-              page.events,
-              itemPages,
-            );
-            const projected = managedEventsToMessages(
-              accumulatedEvents,
-              truncatedLabel,
-            );
-            const allHits = extractSearchResults(projected, needle);
-            const unloadedHits = allHits.filter(
-              (hit) => !loadedIdsRef.current.has(hit.messageId),
-            );
-            const nextCursor = page.olderCursor;
-            const reachedHitCap =
-              unloadedHits.length > MANAGED_CONVERSATION_SEARCH_MAX_RESULTS ||
-              (unloadedHits.length >= MANAGED_CONVERSATION_SEARCH_MAX_RESULTS &&
-                Boolean(nextCursor));
-            const reachedPageCap =
-              !reachedHitCap &&
-              nextCursor !== undefined &&
-              nextCursor.length > 0 &&
-              (pagesScanned >= MANAGED_CONVERSATION_SEARCH_MAX_OLDER_PAGES ||
-                seenCursors.has(nextCursor));
-            const hits = unloadedHits.slice(
-              0,
-              MANAGED_CONVERSATION_SEARCH_MAX_RESULTS,
-            );
-            setScanned({
-              hits,
-              truncated: reachedHitCap,
-              pageLimitReached: reachedPageCap,
-            });
-            if (!nextCursor || reachedHitCap || reachedPageCap) break;
-            cursor = nextCursor;
-          }
+          await scanOlderTranscriptPages({
+            provider,
+            sessionId,
+            clientId,
+            cursor,
+            truncatedLabel,
+            signal: abort.signal,
+            onPage: ({ messages, nextCursor, pageCapReached }) => {
+              const allHits = extractSearchResults(messages, pattern, hitCache);
+              const unloadedHits = allHits.filter(
+                (hit) => !loadedIdsRef.current.has(hit.messageId),
+              );
+              const reachedHitCap =
+                unloadedHits.length > MANAGED_CONVERSATION_SEARCH_MAX_RESULTS ||
+                (unloadedHits.length >=
+                  MANAGED_CONVERSATION_SEARCH_MAX_RESULTS &&
+                  Boolean(nextCursor));
+              const reachedPageCap = !reachedHitCap && pageCapReached;
+              setScanned({
+                hits: unloadedHits.slice(
+                  0,
+                  MANAGED_CONVERSATION_SEARCH_MAX_RESULTS,
+                ),
+                truncated: reachedHitCap,
+                pageLimitReached: reachedPageCap,
+              });
+              return reachedHitCap;
+            },
+          });
         } catch {
           if (!abort.signal.aborted) setError(true);
         } finally {
@@ -307,13 +602,31 @@ export function ManagedConversationSearch({
   ]);
 
   const { results, truncated } = useMemo(() => {
-    if (!isOpen || !needle) {
+    const cacheKey =
+      isOpen && needle ? `${sessionId ?? ''}\u0000${needle}` : '';
+    if (searchCacheRef.current.key !== cacheKey) {
+      searchCacheRef.current = {
+        key: cacheKey,
+        pattern: cacheKey
+          ? compileConversationSearchPattern(needle)
+          : undefined,
+        entries: new Map(),
+      };
+    }
+    if (!cacheKey) {
       return {
         results: [] as ManagedSearchResult[],
         truncated: false,
       };
     }
-    const live = extractSearchResults(messages, needle);
+    const { pattern, entries } = searchCacheRef.current;
+    if (!pattern) {
+      return {
+        results: [] as ManagedSearchResult[],
+        truncated: false,
+      };
+    }
+    const live = extractSearchResults(messages, pattern, entries);
     const older = (scanned?.hits ?? []).filter(
       (hit) => !loadedIds.has(hit.messageId),
     );
@@ -324,7 +637,7 @@ export function ManagedConversationSearch({
         Boolean(scanned?.truncated) ||
         combined.length > MANAGED_CONVERSATION_SEARCH_MAX_RESULTS,
     };
-  }, [isOpen, loadedIds, messages, needle, scanned]);
+  }, [isOpen, loadedIds, messages, needle, scanned, sessionId]);
 
   useEffect(() => {
     setSelectedKey((current) =>
@@ -338,6 +651,25 @@ export function ManagedConversationSearch({
     0,
     results.findIndex((result) => result.key === selectedKey),
   );
+  const activeResult = results[activeIndex];
+  const searchActiveDescendant = activeResult
+    ? `${resultListId}-${activeIndex}`
+    : undefined;
+  const activeDescendant = showOutline
+    ? selectedOutlineTurn
+      ? `${resultListId}-outline-${selectedOutlineTurn.ordinal}`
+      : undefined
+    : searchActiveDescendant;
+  const activeResultKey = activeResult?.key;
+  const scrollRequest =
+    isOpen && !showOutline && searchActiveDescendant
+      ? `${searchActiveDescendant}\u0000${activeResultKey ?? ''}\u0000${needle}`
+      : undefined;
+
+  useEffect(() => {
+    if (!scrollRequest) return;
+    activeOptionRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [scrollRequest]);
 
   useEffect(() => {
     if (!pendingLocate) return;
@@ -345,17 +677,21 @@ export function ManagedConversationSearch({
       setPendingLocate(undefined);
       return;
     }
-    if (
-      messages.some((message) => message.id === pendingLocate.hit.messageId)
-    ) {
-      const found = messageListRef.current?.scrollToMessage(
-        pendingLocate.hit.messageId,
-        undefined,
-        toSearchMatch(pendingLocate.hit),
+    if (messages.some((message) => message.id === pendingLocate.messageId)) {
+      const found = invokeScrollToMessage(
+        messageListRef.current,
+        pendingLocate.messageId,
+        pendingLocate.searchMatch,
       );
       setPendingLocate(undefined);
-      if (found) setOpenSessionId(undefined);
-      else setLocateError(true);
+      if (found) {
+        if (pendingLocate.role === 'user') {
+          setLastLocatedMessageId(pendingLocate.messageId);
+        }
+        setOpenSessionId(undefined);
+      } else {
+        setLocateError(true);
+      }
       return;
     }
     if (pendingLocate.stage === 'loading' || loadingOlder) return;
@@ -415,18 +751,26 @@ export function ManagedConversationSearch({
     pendingLocate,
   ]);
 
-  const choose = (result: ManagedSearchResult) => {
+  const locateMessage = (
+    messageId: string,
+    role: 'user' | 'assistant',
+    searchMatch?: ConversationSearchMatch,
+  ) => {
     const intent = ++navigationIntent.current;
     setLocateError(false);
-    if (messages.some((message) => message.id === result.messageId)) {
-      const found = messageListRef.current?.scrollToMessage(
-        result.messageId,
-        undefined,
-        toSearchMatch(result),
+    if (messages.some((message) => message.id === messageId)) {
+      const found = invokeScrollToMessage(
+        messageListRef.current,
+        messageId,
+        searchMatch,
       );
       setPendingLocate(undefined);
-      if (found) setOpenSessionId(undefined);
-      else setLocateError(true);
+      if (found) {
+        if (role === 'user') setLastLocatedMessageId(messageId);
+        setOpenSessionId(undefined);
+      } else {
+        setLocateError(true);
+      }
       return;
     }
     if (!olderCursor || !loadOlder) {
@@ -436,23 +780,49 @@ export function ManagedConversationSearch({
     }
     setPendingLocate({
       intent,
-      hit: result,
+      messageId,
+      role,
+      searchMatch,
       loadsStarted: 0,
       stage: 'ready',
     });
   };
 
-  const title = t('chat.searchConversation');
+  const choose = (result: ManagedSearchResult) => {
+    if (locating) return;
+    locateMessage(result.messageId, result.role, toSearchMatch(result));
+  };
+
+  const chooseOutlineTurn = (turn: ManagedTurnOutlineItem) => {
+    if (locating) return;
+    locateMessage(turn.messageId, 'user');
+  };
+
+  const openDialog = () => {
+    if (!sessionId) return;
+    const locatedTurn =
+      lastLocatedMessageId !== undefined
+        ? outlineTurns.find((turn) => turn.messageId === lastLocatedMessageId)
+        : undefined;
+    setOutlinePage(
+      getManagedTurnOutlinePageForOrdinal(
+        outlineTurns.length,
+        locatedTurn?.ordinal,
+      ),
+    );
+    setSelectedOutlineMessageId(undefined);
+    setOpenSessionId(sessionId);
+  };
+
+  const title = hasOutline
+    ? t('chat.searchAndOutline')
+    : t('chat.searchConversation');
   const showTrigger =
     active &&
     Boolean(sessionId) &&
     (hasSearchableMessages || hasOlderHistory || isOpen);
 
   if (!showTrigger && !isOpen) return null;
-
-  const activeDescendant = results[activeIndex]
-    ? `${resultListId}-${activeIndex}`
-    : undefined;
 
   return (
     <>
@@ -462,9 +832,10 @@ export function ManagedConversationSearch({
           type="button"
           className={triggerClassName}
           data-managed-conversation-search-trigger
+          data-turn-outline-trigger={hasOutline ? '' : undefined}
           aria-label={title}
           title={title}
-          onClick={() => setOpenSessionId(sessionId)}
+          onClick={openDialog}
         >
           <SearchIcon
             width={14}
@@ -498,9 +869,16 @@ export function ManagedConversationSearch({
               aria-activedescendant={activeDescendant}
               value={query}
               aria-label={title}
-              placeholder={t('chat.searchConversationPlaceholder')}
+              placeholder={t(
+                hasOutline
+                  ? 'chat.searchAndOutlinePlaceholder'
+                  : 'chat.searchConversationPlaceholder',
+              )}
               className="min-h-11 shrink-0"
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setSelectedOutlineMessageId(undefined);
+              }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229)
                   return;
@@ -511,6 +889,43 @@ export function ManagedConversationSearch({
                   event.shiftKey
                 )
                   return;
+                if (showOutline) {
+                  if (
+                    event.key === 'Enter' &&
+                    selectedOutlineTurn &&
+                    !locating
+                  ) {
+                    event.preventDefault();
+                    chooseOutlineTurn(selectedOutlineTurn);
+                  }
+                  if (
+                    (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
+                    outlinePageTurns.length > 0
+                  ) {
+                    event.preventDefault();
+                    const currentIndex =
+                      selectedOutlineMessageId === undefined
+                        ? -1
+                        : outlinePageTurns.findIndex(
+                            (turn) =>
+                              turn.messageId === selectedOutlineMessageId,
+                          );
+                    const nextIndex =
+                      currentIndex === -1
+                        ? event.key === 'ArrowDown'
+                          ? 0
+                          : outlinePageTurns.length - 1
+                        : (currentIndex +
+                            (event.key === 'ArrowDown'
+                              ? 1
+                              : outlinePageTurns.length - 1)) %
+                          outlinePageTurns.length;
+                    setSelectedOutlineMessageId(
+                      outlinePageTurns[nextIndex]!.messageId,
+                    );
+                  }
+                  return;
+                }
                 if (
                   event.key === 'Enter' &&
                   results[activeIndex] &&
@@ -534,133 +949,188 @@ export function ManagedConversationSearch({
                 }
               }}
             />
-            <div className="flex min-h-11 shrink-0 items-center justify-between gap-2">
-              <p
-                role="status"
-                className="min-w-0 text-sm text-muted-foreground"
-              >
-                {loading || locating
-                  ? t('chat.searchingConversation')
-                  : !needle
-                    ? t('chat.searchConversationHint')
-                    : results.length
-                      ? t('chat.searchResultPosition', {
-                          current: activeIndex + 1,
-                          total: results.length,
-                        })
-                      : !error && !scanned?.pageLimitReached
-                        ? t('chat.searchNoResults')
-                        : ''}
-              </p>
-              {results.length > 0 && (
-                <div className="flex shrink-0 gap-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="min-h-11 min-w-11"
-                    aria-label={t('chat.searchPrevious')}
-                    onClick={() =>
-                      setSelectedKey(
-                        results[
-                          (activeIndex + results.length - 1) % results.length
-                        ]!.key,
-                      )
-                    }
+            {showOutline ? (
+              <ManagedTurnOutlineList
+                listId={resultListId}
+                turns={outlineTurns}
+                currentMessageId={lastLocatedMessageId}
+                activeMessageId={selectedOutlineMessageId}
+                page={outlinePage}
+                loadingOlder={outlineLoading}
+                locating={locating}
+                scanFailed={outlineError}
+                pageLimitReached={Boolean(
+                  effectiveOlderOutline?.pageLimitReached,
+                )}
+                locateError={locateError}
+                onRetryScan={() => setOutlineRetry((value) => value + 1)}
+                onPageChange={(nextPage) => {
+                  setOutlinePage(nextPage);
+                  setSelectedOutlineMessageId(undefined);
+                }}
+                onSelect={chooseOutlineTurn}
+              />
+            ) : (
+              <>
+                <div className="flex min-h-11 shrink-0 items-center justify-between gap-2">
+                  <p
+                    role="status"
+                    className="min-w-0 text-sm text-muted-foreground"
                   >
-                    <ChevronUpIcon />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="min-h-11 min-w-11"
-                    aria-label={t('chat.searchNext')}
-                    onClick={() =>
-                      setSelectedKey(
-                        results[(activeIndex + 1) % results.length]!.key,
-                      )
-                    }
-                  >
-                    <ChevronDownIcon />
-                  </Button>
+                    {loading || locating || (!needle && outlineLoading)
+                      ? t('chat.searchingConversation')
+                      : !needle
+                        ? t('chat.searchConversationHint')
+                        : results.length
+                          ? t('chat.searchResultPosition', {
+                              current: activeIndex + 1,
+                              total: results.length,
+                            })
+                          : !error && !scanned?.pageLimitReached
+                            ? t('chat.searchNoResults')
+                            : ''}
+                  </p>
+                  {results.length > 0 && (
+                    <div className="flex shrink-0 gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="min-h-11 min-w-11"
+                        aria-label={t('chat.searchPrevious')}
+                        onClick={() =>
+                          setSelectedKey(
+                            results[
+                              (activeIndex + results.length - 1) %
+                                results.length
+                            ]!.key,
+                          )
+                        }
+                      >
+                        <ChevronUpIcon />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="min-h-11 min-w-11"
+                        aria-label={t('chat.searchNext')}
+                        onClick={() =>
+                          setSelectedKey(
+                            results[(activeIndex + 1) % results.length]!.key,
+                          )
+                        }
+                      >
+                        <ChevronDownIcon />
+                      </Button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-            {truncated && (
-              <p className="text-sm text-muted-foreground">
-                {t('chat.searchResultsLimited', { count: results.length })}
-              </p>
-            )}
-            {!loading && !error && scanned?.pageLimitReached && (
-              <p
-                className="text-sm text-muted-foreground"
-                data-managed-search-partial
-              >
-                {t('chat.searchFailed')}
-              </p>
-            )}
-            {error && (
-              <div
-                role="alert"
-                className="flex items-center justify-between gap-2 text-sm"
-              >
-                <span>{t('chat.searchFailed')}</span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setRetry((value) => value + 1)}
-                >
-                  {t('common.retry')}
-                </Button>
-              </div>
-            )}
-            {locateError && (
-              <p role="alert" className="text-sm text-destructive">
-                {t('chat.searchLocateFailed')}
-              </p>
-            )}
-            <ol
-              id={resultListId}
-              role="listbox"
-              className="min-h-0 flex-1 overflow-y-auto"
-              aria-label={t('chat.searchResults')}
-            >
-              {results.map((result, index) => (
-                <li key={result.key} role="none">
-                  <button
-                    id={`${resultListId}-${index}`}
-                    type="button"
-                    role="option"
-                    aria-selected={index === activeIndex}
-                    disabled={locating}
-                    aria-current={index === activeIndex ? 'true' : undefined}
-                    className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
-                    ref={(node) => {
-                      if (node && index === activeIndex)
-                        node.scrollIntoView?.({ block: 'nearest' });
-                    }}
-                    onClick={() => {
-                      setSelectedKey(result.key);
-                      choose(result);
-                    }}
+                {truncated && (
+                  <p className="text-sm text-muted-foreground">
+                    {t('chat.searchResultsLimited', { count: results.length })}
+                  </p>
+                )}
+                {!loading && !error && scanned?.pageLimitReached && (
+                  <p
+                    className="text-sm text-muted-foreground"
+                    data-managed-search-partial
                   >
-                    <span className="mb-1 block text-xs text-muted-foreground">
-                      {t(
-                        result.role === 'user'
-                          ? 'chat.searchUser'
-                          : 'chat.searchAssistant',
-                      )}
-                    </span>
-                    {result.snippet.slice(0, result.matchStart)}
-                    <mark className="rounded bg-primary/20 text-foreground">
-                      {result.snippet.slice(result.matchStart, result.matchEnd)}
-                    </mark>
-                    {result.snippet.slice(result.matchEnd)}
-                  </button>
-                </li>
-              ))}
-            </ol>
+                    {t('chat.searchFailed')}
+                  </p>
+                )}
+                {!needle &&
+                  !outlineLoading &&
+                  !outlineError &&
+                  effectiveOlderOutline?.pageLimitReached && (
+                    <p
+                      className="text-sm text-muted-foreground"
+                      data-managed-outline-partial
+                    >
+                      {t('chat.searchFailed')}
+                    </p>
+                  )}
+                {error && (
+                  <div
+                    role="alert"
+                    className="flex items-center justify-between gap-2 text-sm"
+                  >
+                    <span>{t('chat.searchFailed')}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setRetry((value) => value + 1)}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </div>
+                )}
+                {!needle && outlineError && (
+                  <div
+                    role="alert"
+                    className="flex items-center justify-between gap-2 text-sm"
+                  >
+                    <span>{t('chat.searchFailed')}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setOutlineRetry((value) => value + 1)}
+                    >
+                      {t('history.retry')}
+                    </Button>
+                  </div>
+                )}
+                {locateError && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {t('chat.searchLocateFailed')}
+                  </p>
+                )}
+                <ol
+                  id={resultListId}
+                  role="listbox"
+                  className="min-h-0 flex-1 overflow-y-auto"
+                  aria-label={t('chat.searchResults')}
+                >
+                  {results.map((result, index) => (
+                    <li key={result.key} role="none">
+                      <button
+                        id={`${resultListId}-${index}`}
+                        type="button"
+                        role="option"
+                        aria-selected={index === activeIndex}
+                        disabled={locating}
+                        aria-current={
+                          index === activeIndex ? 'true' : undefined
+                        }
+                        className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
+                        ref={index === activeIndex ? activeOptionRef : null}
+                        onClick={() => {
+                          setSelectedKey(result.key);
+                          choose(result);
+                        }}
+                      >
+                        <span className="mb-1 block text-xs text-muted-foreground">
+                          {t(
+                            result.role === 'user'
+                              ? 'chat.searchUser'
+                              : 'chat.searchAssistant',
+                          )}
+                        </span>
+                        {result.snippet.slice(0, result.matchStart)}
+                        <mark className="rounded bg-primary/20 text-foreground">
+                          {result.snippet.slice(
+                            result.matchStart,
+                            result.matchEnd,
+                          )}
+                        </mark>
+                        {result.snippet.slice(result.matchEnd)}
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
           </div>
         </DialogShell>
       )}

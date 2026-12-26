@@ -30,7 +30,9 @@ const installer = path.resolve(
 );
 const hostTarget = `${process.platform}-${process.arch}`;
 const supportsHostTarget =
-  hostTarget === 'linux-x64' || hostTarget === 'darwin-arm64';
+  hostTarget === 'linux-x64' ||
+  hostTarget === 'linux-arm64' ||
+  hostTarget === 'darwin-arm64';
 const hash = (data) => createHash('sha256').update(data).digest('hex');
 
 const roots = [];
@@ -793,33 +795,164 @@ describe.skipIf(process.platform === 'win32')(
       const home = path.join(root, 'home');
 
       const badTarget = runInstaller(
-        ['--tag', 'v0.30.8-preview.0', '--target', 'linux-arm64'],
+        ['--tag', 'v0.30.8-preview.0', '--target', 'darwin-x64'],
         { HOME: home },
       );
       expect(badTarget.status).not.toBe(0);
       expect(badTarget.stderr).toContain('unsupported --target');
 
-      const muslBin = path.join(root, 'musl-bin');
+      // linux-arm64 is a supported target; mismatch against a linux-x64 host
+      // must report a host mismatch rather than unsupported --target.
+      const x64Bin = path.join(root, 'x64-bin');
       put(
-        path.join(muslBin, 'uname'),
+        path.join(x64Bin, 'uname'),
         `#!/usr/bin/env sh
 if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
 `,
         true,
       );
-      put(path.join(muslBin, 'getconf'), '#!/usr/bin/env sh\nexit 1\n', true);
-      put(
-        path.join(muslBin, 'ldd'),
-        '#!/usr/bin/env sh\necho "musl libc (x86_64)" >&2\nexit 1\n',
-        true,
+      const mismatchTarget = runInstaller(
+        ['--tag', 'v0.30.8-preview.0', '--target', 'linux-arm64'],
+        { HOME: home, PATH: `${x64Bin}:${process.env.PATH}` },
       );
-      const muslRes = runInstaller(['--tag', 'v0.30.8-preview.0'], {
-        HOME: home,
-        PATH: `${muslBin}:${process.env.PATH}`,
-      });
-      expect(muslRes.status).not.toBe(0);
-      expect(muslRes.stderr).toContain('requires glibc');
+      expect(mismatchTarget.status).not.toBe(0);
+      expect(mismatchTarget.stderr).toContain(
+        '--target linux-arm64 does not match this host (linux-x64)',
+      );
+
+      for (const arch of ['x86_64', 'aarch64']) {
+        const muslBin = path.join(root, `musl-bin-${arch}`);
+        put(
+          path.join(muslBin, 'uname'),
+          `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo Linux; else echo ${arch}; fi
+`,
+          true,
+        );
+        put(path.join(muslBin, 'getconf'), '#!/usr/bin/env sh\nexit 1\n', true);
+        put(
+          path.join(muslBin, 'ldd'),
+          `#!/usr/bin/env sh\necho "musl libc (${arch})" >&2\nexit 1\n`,
+          true,
+        );
+        const muslRes = runInstaller(['--tag', 'v0.30.8-preview.0'], {
+          HOME: home,
+          PATH: `${muslBin}:${process.env.PATH}`,
+        });
+        expect(muslRes.status).not.toBe(0);
+        expect(muslRes.stderr).toContain('requires glibc');
+      }
     });
+
+    it.each(['aarch64', 'arm64'])(
+      'detects Linux %s glibc hosts as linux-arm64 for install and rollback',
+      (unameArch) => {
+        const root = makeRoot();
+        const home = path.join(root, 'home');
+        const installDir = path.join(root, `aot-arm64-${unameArch}`);
+        const fixtureDir = path.join(root, `fixtures-${unameArch}`);
+        mkdirSync(fixtureDir, { recursive: true });
+
+        const archiveV1 = buildArchive(root, `arm64-v1-${unameArch}`, {
+          version: '0.30.8-preview.0',
+          target: 'linux-arm64',
+        });
+        const archiveV2 = buildArchive(root, `arm64-v2-${unameArch}`, {
+          version: '0.30.9-preview.0',
+          target: 'linux-arm64',
+        });
+        const archiveName = 'qwen-code-linux-arm64-bun-aot-preview.tar.gz';
+        const v1Sha = hash(readFileSync(archiveV1));
+        writeFileSync(
+          path.join(fixtureDir, archiveName),
+          readFileSync(archiveV1),
+        );
+        put(path.join(fixtureDir, 'SHA256SUMS'), `${v1Sha}  ${archiveName}\n`);
+
+        const fakeBin = path.join(root, `arm64-bin-${unameArch}`);
+        put(
+          path.join(fakeBin, 'uname'),
+          `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo Linux; else echo ${unameArch}; fi
+`,
+          true,
+        );
+        put(
+          path.join(fakeBin, 'getconf'),
+          `#!/usr/bin/env sh
+if [ "$1" = "GNU_LIBC_VERSION" ]; then echo "glibc 2.39"; else exit 1; fi
+`,
+          true,
+        );
+        put(
+          path.join(fakeBin, 'curl'),
+          `#!/usr/bin/env sh
+set -eu
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${fixtureDir}/curl-calls.log'
+file=$(basename "$url")
+cp '${fixtureDir}'/"$file" "$out"
+`,
+          true,
+        );
+
+        const env = { HOME: home, PATH: `${fakeBin}:${process.env.PATH}` };
+        const res1 = runInstaller(
+          ['--tag', 'bun-aot-preview-v0.30.8-preview.0', '--dir', installDir],
+          env,
+        );
+        expect(res1.status, res1.stderr).toBe(0);
+        const downloadedUrls = readFileSync(
+          path.join(fixtureDir, 'curl-calls.log'),
+          'utf8',
+        );
+        expect(downloadedUrls).toContain(
+          '/releases/download/bun-aot-preview-v0.30.8-preview.0/qwen-code-linux-arm64-bun-aot-preview.tar.gz',
+        );
+
+        const v2Sha = hash(readFileSync(archiveV2));
+        const res2 = runInstaller(
+          [
+            '--archive',
+            archiveV2,
+            '--sha256',
+            v2Sha,
+            '--target',
+            'linux-arm64',
+            '--dir',
+            installDir,
+          ],
+          env,
+        );
+        expect(res2.status, res2.stderr).toBe(0);
+        expect(
+          execFileSync(
+            path.join(installDir, 'qwen-code/bin/qwen'),
+            ['--version'],
+            { encoding: 'utf8' },
+          ).trim(),
+        ).toBe('0.30.9-preview.0');
+
+        const rb = runInstaller(['--rollback', '--dir', installDir], env);
+        expect(rb.status, rb.stderr).toBe(0);
+        expect(
+          execFileSync(
+            path.join(installDir, 'qwen-code/bin/qwen'),
+            ['--version'],
+            { encoding: 'utf8' },
+          ).trim(),
+        ).toBe('0.30.8-preview.0');
+      },
+    );
 
     it('rejects --rollback on a host the preview does not support', () => {
       const root = makeRoot();
@@ -856,27 +989,140 @@ if [ "$1" = "-s" ]; then echo FreeBSD; else echo armv7l; fi
       expect(unknownRes.stderr).toContain('unsupported platform');
       expect(tree(installDir)).toEqual(before);
 
-      const muslBin = path.join(root, 'musl-bin');
+      for (const arch of ['x86_64', 'aarch64']) {
+        const muslBin = path.join(root, `musl-bin-${arch}`);
+        put(
+          path.join(muslBin, 'uname'),
+          `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo Linux; else echo ${arch}; fi
+`,
+          true,
+        );
+        put(path.join(muslBin, 'getconf'), '#!/usr/bin/env sh\nexit 1\n', true);
+        put(
+          path.join(muslBin, 'ldd'),
+          `#!/usr/bin/env sh\necho "musl libc (${arch})" >&2\nexit 1\n`,
+          true,
+        );
+        const muslRes = runInstaller(['--rollback', '--dir', installDir], {
+          HOME: home,
+          PATH: `${muslBin}:${process.env.PATH}`,
+        });
+        expect(muslRes.status).not.toBe(0);
+        expect(muslRes.stderr).toContain('requires glibc');
+        expect(tree(installDir)).toEqual(before);
+      }
+    });
+  },
+);
+
+describe.skipIf(!supportsHostTarget)(
+  'install-bun-aot-preview.sh isolated bun-aot-preview-v* tags',
+  () => {
+    it('reads -r<N> as the revision, verifies the manifest version, and rejects malformed tags before fetching', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-tag-dir');
+      const fixtureDir = path.join(root, 'release-fixtures');
+      mkdirSync(fixtureDir, { recursive: true });
+
+      // A prerelease version, so a trailing -r<N> in the tag can only be the
+      // revision: the workflow refuses versions that end in -r<digits>.
+      const archive = buildArchive(root, 'isolated-tag', {
+        version: '0.30.8-alpha',
+      });
+      const archiveName = `qwen-code-${hostTarget}-bun-aot-preview.tar.gz`;
+      const archiveSha = hash(readFileSync(archive));
+      const servedArchive = path.join(fixtureDir, archiveName);
+      writeFileSync(servedArchive, readFileSync(archive));
       put(
-        path.join(muslBin, 'uname'),
+        path.join(fixtureDir, 'SHA256SUMS'),
+        `${archiveSha}  ${archiveName}\n`,
+      );
+
+      const fakeBin = path.join(root, 'fake-curl-bin');
+      put(
+        path.join(fakeBin, 'curl'),
         `#!/usr/bin/env sh
-if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
+set -eu
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --connect-timeout|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> '${fixtureDir}/curl-calls.log'
+file=$(basename "$url")
+cp '${fixtureDir}'/"$file" "$out"
 `,
         true,
       );
-      put(path.join(muslBin, 'getconf'), '#!/usr/bin/env sh\nexit 1\n', true);
-      put(
-        path.join(muslBin, 'ldd'),
-        '#!/usr/bin/env sh\necho "musl libc (x86_64)" >&2\nexit 1\n',
-        true,
-      );
-      const muslRes = runInstaller(['--rollback', '--dir', installDir], {
+      const envWithFakeCurl = {
         HOME: home,
-        PATH: `${muslBin}:${process.env.PATH}`,
-      });
-      expect(muslRes.status).not.toBe(0);
-      expect(muslRes.stderr).toContain('requires glibc');
-      expect(tree(installDir)).toEqual(before);
+        PATH: `${fakeBin}:${process.env.PATH}`,
+      };
+      const curlCallLog = path.join(fixtureDir, 'curl-calls.log');
+      const curlCalls = () =>
+        existsSync(curlCallLog)
+          ? readFileSync(curlCallLog, 'utf8').split('\n').filter(Boolean)
+          : [];
+
+      // Isolated tag without a revision suffix
+      const res1 = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-alpha', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(res1.status, res1.stderr).toBe(0);
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          { encoding: 'utf8' },
+        ).trim(),
+      ).toBe('0.30.8-alpha');
+
+      // -r2 is the revision, so the expected manifest version stays 0.30.8-alpha
+      const res2 = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-alpha-r2', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(res2.status, res2.stderr).toBe(0);
+
+      // Version mismatch must fail closed
+      const mismatch = runInstaller(
+        ['--tag', 'bun-aot-preview-v0.30.8-r2', '--dir', installDir],
+        envWithFakeCurl,
+      );
+      expect(mismatch.status).not.toBe(0);
+      expect(mismatch.stderr).toContain('archive version mismatch');
+
+      // A nonzero exit alone would also be produced by a later download or
+      // manifest failure, so assert no fetch was attempted for any of them.
+      const callsBefore = curlCalls().length;
+      for (const badTag of [
+        'bun-aot-preview-v',
+        'bun-aot-preview-v1',
+        'bun-aot-preview-v0.30.8-r0',
+        'bun-aot-preview-v0.30.8-r01',
+        'bun-aot-preview-v0.30.8-r',
+        'bun-aot-preview-v0.30.8-alpha-r2-r3',
+        'v0.30.8/../evil',
+        '0.30.8',
+      ]) {
+        const bad = runInstaller(
+          ['--tag', badTag, '--dir', installDir],
+          envWithFakeCurl,
+        );
+        expect(bad.status, `expected ${badTag} to fail`).not.toBe(0);
+      }
+      expect(
+        curlCalls().length,
+        'malformed tags must be rejected before any download is attempted',
+      ).toBe(callsBefore);
     });
   },
 );

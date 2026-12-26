@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  buildPackageEnv,
   classifyChangedFiles,
   isNonExecutableDocFile,
   parseVitestSummary,
@@ -107,26 +108,40 @@ describe('strict-pr-verifier', () => {
         'packages/serve/src/support/commands/autofix-pr/bot-report-comments.ts',
       ),
     ).toMatchObject({ touchesAutofixCli: false });
+    expect(
+      classify('packages/serve/src/support/commands/serve.ts'),
+    ).toMatchObject({ touchesAutofixCli: false, touchesServeRuntime: true });
     expect(classify('packages/serve/src/support/utils/host.ts')).toMatchObject({
       touchesAutofixCli: false,
       touchesServeRuntime: false,
     });
   });
 
-  it.each(['fix', 'refusal', 'schedule'])(
+  it.each([
+    'commands/autofix-pr/fix',
+    'commands/autofix-pr/refusal',
+    'commands/autofix-pr/schedule',
+    'config/config',
+    'services/web-shell-brand',
+  ])(
     'selects the retained CLI test when only the moved %s module changes',
     (name) => {
-      const source = `packages/serve/src/support/commands/autofix-pr/${name}.ts`;
+      const source = `packages/serve/src/support/${name}.ts`;
       const { byPackage } = classifyChangedFiles(REPO_ROOT, [source]);
       expect(byPackage.has('packages/serve')).toBe(false);
       expect(byPackage.get('packages/cli')).toMatchObject({
         prodFiles: new Set([source]),
-        collocatedTests: new Set([
-          `packages/cli/src/commands/autofix-pr/${name}.test.ts`,
-        ]),
+        collocatedTests: new Set([`packages/cli/src/${name}.test.ts`]),
       });
     },
   );
+
+  it('gives the CLI and serve the same heap', () => {
+    const heap = (pkgRel) =>
+      buildPackageEnv(pkgRel, { HOME: '/scratch' }, {}).NODE_OPTIONS;
+    expect(heap('packages/cli')).toBe('--max-old-space-size=6144');
+    expect(heap('packages/serve')).toBe(heap('packages/cli'));
+  });
 
   it('compares changed serve tests against the base of a module tested in the CLI', () => {
     const source = 'packages/serve/src/support/commands/autofix-pr/fix.ts';

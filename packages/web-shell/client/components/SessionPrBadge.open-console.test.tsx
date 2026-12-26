@@ -148,8 +148,6 @@ describe('SessionPrBadge in-app console opener', () => {
                 prs={[pr]}
                 sessionId="sess-overview"
                 workspaceCwd="/repo/demo"
-                gitCwd="/repo/demo/.worktrees/wt-1"
-                gitSessionId="sess-overview"
               />
             </PrConsoleOpenerContext.Provider>
           </I18nProvider>,
@@ -166,8 +164,6 @@ describe('SessionPrBadge in-app console opener', () => {
         number: pr.number,
         url: pr.url,
         workspaceCwd: '/repo/demo',
-        gitCwd: '/repo/demo/.worktrees/wt-1',
-        gitSessionId: 'sess-overview',
       });
       expect(openerState.calls).toHaveLength(0);
     } finally {

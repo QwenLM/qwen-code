@@ -24,7 +24,7 @@ const DEFAULT_BOOT_TIMEOUT_MS = 180_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 90_000;
 
 // Mirrors the internal-secret list in packages/core/src/utils/sanitize-child-env.ts
-// and the launcher env stamps removed by packages/cli/src/serve/daemon-update-restart.ts
+// and the launcher env stamps removed by packages/serve/src/daemon-update-restart.ts
 // and packages/cli/src/ui/standalone-update.ts.
 const LEAKED_ENV_NAMES = new Set([
   'QWEN_CODE_SERVE',
@@ -105,10 +105,8 @@ export function resolveCliEntry({
   const workspaceManagedServe = path.join(
     root,
     'packages',
-    'cli',
-    'dist',
-    'src',
     'serve',
+    'dist',
     'managed-local-serve.js',
   );
   const workspaceWebShell = path.join(
@@ -191,7 +189,18 @@ export function resolveServerJar({
   if (!version) {
     throw new Error(`Could not read project <version> from ${pomPath}`);
   }
-  const jarPath = path.join(
+  const localJarPath = path.join(
+    root,
+    'packages',
+    'managed-agent-server',
+    'server-local',
+    'target',
+    `qwen-managed-agent-server-local-${version}-exec.jar`,
+  );
+  if (fs.existsSync(localJarPath)) {
+    return localJarPath;
+  }
+  const fullJarPath = path.join(
     root,
     'packages',
     'managed-agent-server',
@@ -199,14 +208,14 @@ export function resolveServerJar({
     'target',
     `qwen-managed-agent-server-${version}-exec.jar`,
   );
-  if (!fs.existsSync(jarPath)) {
-    throw new Error(
-      `Managed server JAR not found at ${jarPath}. Build it first with:\n` +
-        '  mvn -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true install\n' +
-        '  mvn -f packages/managed-agent-server/pom.xml -pl server -am -DskipTests package',
-    );
+  if (fs.existsSync(fullJarPath)) {
+    return fullJarPath;
   }
-  return jarPath;
+  throw new Error(
+    `Managed server JAR not found at ${localJarPath}. Build it first with:\n` +
+      '  mvn -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true install\n' +
+      '  mvn -f packages/managed-agent-server/pom.xml -pl server-local -am -DskipTests package',
+  );
 }
 
 export function buildSanitizedChildEnv({

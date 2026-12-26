@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { SkillConfig } from '../../skills/types.js';
+import { parseMcpServersField, type SkillConfig } from '../../skills/types.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { normalizeContent } from '../../utils/textUtils.js';
 import { isNodeError } from '../../utils/errors.js';
@@ -119,6 +119,7 @@ export function parseAgentPluginSkill(
     body: match[2].trim(),
     level: 'extension',
     extensionSkillFormat: 'agent-plugins-v1',
+    mcpServers: parseMcpServersField(frontmatter),
   };
 }
 
