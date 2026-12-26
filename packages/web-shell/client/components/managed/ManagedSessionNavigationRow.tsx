@@ -40,7 +40,7 @@ export function ManagedSessionNavigationRow({
     !active &&
       session.pendingApproval === true &&
       t('sidebar.waitingForApproval'),
-    !active && session.pendingQuestion === true && t('tasks.waitingForInput'),
+    !active && session.pendingQuestion === true && t('sidebar.userInputNeeded'),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -76,6 +76,7 @@ export function ManagedSessionNavigationRow({
       <SessionRow
         active={active}
         running={running}
+        className={attention ? styles.sessionRowTwoLine : undefined}
         data-managed-session-id={session.sessionId}
         status={
           running && (
