@@ -23,6 +23,7 @@ import {
 } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { SessionAgentEventHub } from './events.js';
 import {
+  SESSION_AGENT_HOST_REMOVED_ERROR,
   SessionAgentOrchestrator,
   type SessionAgentBridge,
   type SessionAgentOrchestratorOptions,
@@ -1679,6 +1680,46 @@ it('does not renew a removed Host lease on a still-remote agent', async () => {
   const { orchestrator } = harness({ readAgents: async () => [remote] });
   expect(await orchestrator.snapshot(SESSION)).toMatchObject([
     { status: 'offline', retryable: true },
+  ]);
+  expect(await orchestrator.liveRuns()).toEqual([]);
+  await vi.waitFor(async () => {
+    const [run] = (await readSessionAgents(projectRoot, SESSION)).runs;
+    expect(run?.status).toBe('offline');
+    expect(run?.lease).toBeUndefined();
+  });
+});
+
+it('marks a removed Host lease offline after its only Host made the agent local', async () => {
+  await updateSessionAgents(projectRoot, SESSION, (file) => {
+    file.runs.push({
+      id: 'sr_removed_local',
+      agentId: remote.id,
+      status: 'running',
+      triggerRecordIds: ['rec'],
+      chainDepth: 0,
+      createdAt: 1,
+      startedAt: 2,
+      attempts: 1,
+      lease: {
+        hostId: 'h2',
+        leaseId: 'L',
+        attempt: 1,
+        expiresAt: 60000,
+        lastSequence: 0,
+      },
+    });
+  });
+  const { orchestrator } = harness({
+    readAgents: async () => [
+      { ...remote, execution: { mode: 'local' as const } },
+    ],
+  });
+  expect(await orchestrator.snapshot(SESSION)).toMatchObject([
+    {
+      status: 'offline',
+      error: SESSION_AGENT_HOST_REMOVED_ERROR,
+      retryable: true,
+    },
   ]);
   expect(await orchestrator.liveRuns()).toEqual([]);
   await vi.waitFor(async () => {

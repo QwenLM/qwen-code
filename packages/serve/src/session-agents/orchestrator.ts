@@ -2245,8 +2245,9 @@ export class SessionAgentOrchestrator {
       }
       const removedHost =
         run.lease &&
-        agent?.execution?.mode === 'managed-host' &&
-        !agent.execution.hostIds.includes(run.lease.hostId);
+        agent !== undefined &&
+        (agent.execution?.mode !== 'managed-host' ||
+          !agent.execution.hostIds.includes(run.lease.hostId));
       if (
         run.status === 'running' &&
         run.lease &&

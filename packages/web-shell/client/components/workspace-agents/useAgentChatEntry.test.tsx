@@ -294,6 +294,7 @@ describe('built-in Codex', () => {
     expect(mentionCodex).toHaveBeenCalledTimes(4);
     for (const invalid of [
       '@alice @codex hi',
+      '@alice hello @codex fix',
       '@codex，@alice hi',
       '@codex\n\n@alice hi',
       '@codex',

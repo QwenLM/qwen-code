@@ -117,7 +117,7 @@ export function hasCodexRequestBody(
       if (selected !== undefined) break;
     }
   }
-  if (selected === undefined) return false;
+  if (selected === undefined || otherRecipient) return false;
   return Boolean(
     text.slice(0, selected).trim() ||
       text.slice(selected + 1 + CODEX_NAME_LENGTH).trim(),
