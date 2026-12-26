@@ -60,10 +60,16 @@ class ManagedLocalDbDiagnosticsTest {
     @Test
     void fileBytesGaugeReportsNaNWhenMissingOrSymlinked() throws IOException {
         Path missing = directory.resolve("missing.mv.db");
-        Path link = directory.resolve("managed.mv.db");
-        Files.createSymbolicLink(link, missing);
+        Path existing = directory.resolve("existing.mv.db");
+        Files.writeString(existing, "x");
+        Path missingLink = directory.resolve("missing.mv.db.link");
+        Path existingLink = directory.resolve("existing.mv.db.link");
+        Files.createSymbolicLink(missingLink, missing);
+        Files.createSymbolicLink(existingLink, existing);
         assertThat(fileBytes(missing)).isNaN();
-        assertThat(fileBytes(link)).isNaN();
+        assertThat(fileBytes(missingLink)).isNaN();
+        assertThat(fileBytes(existing)).isEqualTo(1.0);
+        assertThat(fileBytes(existingLink)).isNaN();
     }
 
     private static double fileBytes(Path path) {
