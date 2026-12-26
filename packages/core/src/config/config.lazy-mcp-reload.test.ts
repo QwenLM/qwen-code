@@ -47,16 +47,25 @@ describe('Config lazy MCP reload preparation', () => {
   });
 
   it('does not materialize when a reload removes a local server or switches to remote', async () => {
-    await config.prepareMcpServersReload({
-      remote: { httpUrl: 'https://example.invalid/mcp' },
-    } as Record<string, MCPServerConfig>);
+    await config.prepareMcpServersReload(
+      {
+        remote: { httpUrl: 'https://example.invalid/mcp' },
+      } as Record<string, MCPServerConfig>,
+      undefined,
+    );
+    expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+
+    await config.prepareMcpServersReload(undefined, undefined);
     expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
   });
 
   it('materializes for local servers and mcp.serverCommand', async () => {
-    await config.prepareMcpServersReload({
-      local: { command: 'node' },
-    } as Record<string, MCPServerConfig>);
+    await config.prepareMcpServersReload(
+      {
+        local: { command: 'node' },
+      } as Record<string, MCPServerConfig>,
+      undefined,
+    );
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
 
     materializeLazyWorktreeMock.mockClear();
@@ -70,7 +79,7 @@ describe('Config lazy MCP reload preparation', () => {
       mcpServerCommand: 'node server.js',
     });
     (commandConfig as unknown as { initialized: boolean }).initialized = true;
-    await commandConfig.prepareMcpServersReload(undefined);
+    await commandConfig.prepareMcpServersReload(undefined, undefined);
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
   });
 
@@ -95,7 +104,20 @@ describe('Config lazy MCP reload preparation', () => {
 
     await allowConfig.prepareMcpServersReload(
       { local: { command: 'node' } } as Record<string, MCPServerConfig>,
+      [],
+    );
+    expect(materializeLazyWorktreeMock).not.toHaveBeenCalled();
+
+    await allowConfig.prepareMcpServersReload(
+      { local: { command: 'node' } } as Record<string, MCPServerConfig>,
       ['local'],
+    );
+    expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+
+    materializeLazyWorktreeMock.mockClear();
+    await allowConfig.prepareMcpServersReload(
+      { local: { command: 'node' } } as Record<string, MCPServerConfig>,
+      undefined,
     );
     expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
   });

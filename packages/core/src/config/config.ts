@@ -9145,10 +9145,9 @@ export class Config {
    * (used to classify why a server is unavailable — see
    * {@link getMcpServerUnavailableReason}).
    */
-  private getMergedMcpServers(
+  private mergeMcpServers(
+    settingsServers: Record<string, MCPServerConfig> | undefined,
     includeBundledGeneratedUi = true,
-    settingsServers: Record<string, MCPServerConfig> | undefined = this
-      .mcpServers,
   ): Record<string, MCPServerConfig> {
     return mergeMcpServerLayers({
       settingsServers,
@@ -9160,6 +9159,12 @@ export class Config {
       bundledGeneratedUiActive: this.bundledGeneratedUiActive,
       bundledGeneratedUiServer: this.bundledGeneratedUi.server,
     });
+  }
+
+  private getMergedMcpServers(
+    includeBundledGeneratedUi = true,
+  ): Record<string, MCPServerConfig> {
+    return this.mergeMcpServers(this.mcpServers, includeBundledGeneratedUi);
   }
 
   // A channel session the daemon creates for an IM bot comes through the
@@ -9358,12 +9363,15 @@ export class Config {
   }
 
   getMcpServers(): Record<string, MCPServerConfig> | undefined {
-    return this.getMcpServersWithSettings(this.mcpServers);
+    return this.getMcpServersWithSettings(
+      this.mcpServers,
+      this.allowedMcpServers,
+    );
   }
 
   private getMcpServersWithSettings(
     settingsServers: Record<string, MCPServerConfig> | undefined,
-    allowedMcpServers: string[] | undefined = this.allowedMcpServers,
+    allowedMcpServers: string[] | undefined,
   ): Record<string, MCPServerConfig> | undefined {
     if (
       this.executionEnvironment ||
@@ -9382,7 +9390,7 @@ export class Config {
     // `--allowed-mcp-server-names` upper bound (Copilot review, PR #7827).
     let mcpServers = this.isSafeMode()
       ? { ...this.topTierMcpServers }
-      : this.getMergedMcpServers(true, settingsServers);
+      : this.mergeMcpServers(settingsServers);
 
     if (
       this.bundledGeneratedUiActive &&
@@ -9677,7 +9685,7 @@ export class Config {
    */
   async prepareMcpServersReload(
     servers: Record<string, MCPServerConfig> | undefined,
-    allowedMcpServers: string[] | undefined = this.allowedMcpServers,
+    allowedMcpServers: string[] | undefined,
   ): Promise<void> {
     if (!this.initialized) return;
     await materializeLazyWorktreeForMcpIfNeeded(
@@ -9713,7 +9721,7 @@ export class Config {
     // admission gates (allowed/excluded/pending), so the diff is unaffected by
     // the gating setters the hot-reload caller applied just before this — no
     // pre-gating snapshot needed. Re-added names self-heal.
-    await this.prepareMcpServersReload(servers);
+    await this.prepareMcpServersReload(servers, this.allowedMcpServers);
     const prevConfigured = new Set(Object.keys(this.getMergedMcpServers()));
     this.setMcpServers(servers);
     const nextConfigured = new Set(Object.keys(this.getMergedMcpServers()));
