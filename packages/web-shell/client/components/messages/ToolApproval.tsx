@@ -236,6 +236,10 @@ function getOptionI18nKey(
   if (option.kind === 'allow_once') return 'approval.option.allowOnce';
   if (option.kind === 'reject_once') return 'approval.option.rejectOnce';
   if (option.kind === 'allow_always') {
+    if (option.id === 'allow_session_workspace')
+      return 'approval.option.sessionWorkspace';
+    if (option.id === 'allow_session_directory')
+      return 'approval.option.sessionDirectory';
     if (option.id === 'proceed_always_project')
       return 'approval.option.allowAlwaysProject';
     if (option.id === 'proceed_always_user')
@@ -1057,6 +1061,17 @@ export function ToolApproval({
                     >
                       <span data-web-shell-option-label>
                         {labelForOption(option)}
+                        {(option.id === 'allow_session_workspace' ||
+                          option.id === 'allow_session_directory') && (
+                          <span
+                            className="block text-muted-foreground"
+                            dir="ltr"
+                          >
+                            {sanitizeControlChars(
+                              option.label.split('\n')[1] ?? '',
+                            )}
+                          </span>
+                        )}
                       </span>
                     </DropdownMenuItem>
                   ))}

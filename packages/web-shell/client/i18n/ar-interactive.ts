@@ -1050,6 +1050,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'approval.option.rejectOnce': 'رفض',
   'approval.option.allowAllEdits': 'السماح بجميع التعديلات',
   'approval.option.allowAlwaysProject': 'السماح دائمًا في هذا المشروع',
+  'approval.option.sessionWorkspace':
+    'السماح بالوصول إلى مساحة العمل هذه خلال الجلسة',
+  'approval.option.sessionDirectory':
+    'السماح بالوصول إلى هذا المجلد خلال الجلسة',
   'approval.option.allowAlwaysUser': 'السماح دائمًا لهذا المستخدم',
   'approval.option.allowAlwaysServer': 'السماح دائمًا لهذا الخادم',
   'approval.option.allowAlwaysTool': 'السماح دائمًا لهذه الأداة',

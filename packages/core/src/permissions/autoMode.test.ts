@@ -601,6 +601,31 @@ describe('evaluateAutoMode', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
+  it('only lifts the external boundary for a session grant', async () => {
+    const access = { hasSessionAccess: vi.fn(async () => true) };
+    const read = onFile(ToolNames.READ_FILE, '/other/notes.md');
+    expect(
+      await evaluate(read, { ...access, pmForcedAsk: true }),
+    ).toMatchObject({ reason: 'ask_rule' });
+    expect(access.hasSessionAccess).not.toHaveBeenCalled();
+    for (const ctx of [read, onFile(ToolNames.WRITE_FILE, '/other/notes.md')]) {
+      expect((await evaluate(ctx, access)).via).toBe('fast-path:non-shell');
+    }
+    expect(
+      (await evaluate(onFile(ToolNames.WRITE_FILE, '/other/QWEN.md'), access))
+        .via,
+    ).toBe('classifier');
+    expect(
+      (
+        await evaluate(
+          { toolName: ToolNames.SHELL, command: 'npm test', cwd: '/other' },
+          access,
+        )
+      ).via,
+    ).toBe('classifier');
+    expect(access.hasSessionAccess).toHaveBeenLastCalledWith('/other');
+  });
+
   it('continues routing send_message, cron_create, and MCP tools through the classifier', async () => {
     for (const ctx of [
       { toolName: ToolNames.SEND_MESSAGE },

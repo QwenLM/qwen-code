@@ -1401,6 +1401,10 @@ describe('CoreToolScheduler', () => {
     deferredHiddenNames?: ReadonlySet<string>;
     includeToolSearch?: boolean;
     isToolExecutionAllowed?: (name: string) => boolean;
+    hasSessionAccess?: (
+      request: ToolCallRequestInfo,
+      target: string,
+    ) => Promise<boolean>;
     isInteractive?: boolean;
     inputFormat?: InputFormat;
   }) {
@@ -1512,6 +1516,7 @@ describe('CoreToolScheduler', () => {
         chatRecordingService: options.chatRecordingService,
         onToolResultFullTurnModel: options.onToolResultFullTurnModel,
         isToolExecutionAllowed: options.isToolExecutionAllowed,
+        hasSessionAccess: options.hasSessionAccess,
       },
     );
 
@@ -7029,6 +7034,20 @@ describe('CoreToolScheduler', () => {
       shellRequest('auto-denied-hooks-off', 'rm -rf /tmp/example'),
     );
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
+  });
+
+  it('checks the current call and path for an external read in AUTO mode', async () => {
+    const file = '/other/notes.md';
+    const execute = vi.fn().mockResolvedValue(textResult('ok'));
+    const hasSessionAccess = vi.fn().mockResolvedValue(true);
+    const tool = askingTool({ name: ToolNames.READ_FILE, execute });
+    const harness = autoScheduler(tool, { hasSessionAccess });
+    const request = toolRequest('read', tool.name, { file_path: file }, 'p1');
+
+    await scheduleAndSettle(harness, request);
+
+    expect(hasSessionAccess).toHaveBeenCalledWith(request, file);
+    expect(execute).toHaveBeenCalledOnce();
   });
 
   it('reviews a project test command before execution in AUTO mode', async () => {

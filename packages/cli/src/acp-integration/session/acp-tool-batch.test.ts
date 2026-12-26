@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
@@ -46,6 +46,10 @@ const machineTitleEmitter = new ToolCallEmitter({
 });
 
 type SchedulerOptions = {
+  hasSessionAccess: (
+    request: ToolCallRequestInfo,
+    target: string,
+  ) => Promise<boolean>;
   onToolCallsUpdate: (calls: unknown[]) => void;
   outputUpdateHandler: (callId: string, chunk: unknown) => void;
   onToolExecutionStarted: (callId: string, startedAt: number) => void;
@@ -685,6 +689,152 @@ describe('runAcpToolBatch', () => {
       duplicates: { handled: new Map(), responded: new Set() },
     });
   }
+
+  describe('session access', () => {
+    const root = realpathSync(tmpdir());
+    const target = join(root, 'a.txt');
+    const allowed = () => batch.options.hasSessionAccess(write, target);
+    const onConfirm = vi.fn();
+    const run = () =>
+      runAcpToolBatch(host, {
+        requests: [write],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+
+    beforeEach(() => {
+      vi.stubEnv('QWEN_CODE_SERVE', '1');
+      Object.assign(host.ctx.config, { isTrustedFolder: () => true });
+      host.client.extMethod = vi
+        .fn()
+        .mockResolvedValue({ root, generation: 'v1' });
+      const confirmed = deferred<void>();
+      onConfirm.mockReset().mockImplementation(() => confirmed.resolve());
+      batch.run = async () => {
+        expect(await allowed()).toBe(false);
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request: write,
+            tool: { kind: 'edit' },
+            invocation,
+            confirmationDetails: {
+              ...editDetails(onConfirm),
+              autoModeFallback: {
+                reason: 'external_write',
+                message: 'External write',
+              },
+            },
+          },
+        ]);
+        await confirmed.promise;
+        return { parts: [] };
+      };
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each(['workspace', 'directory'])(
+      'keeps a selected %s grant across batches until /clear',
+      async (kind) => {
+        if (kind === 'directory') {
+          host.client.extMethod = vi.fn().mockResolvedValue({ root });
+        }
+        const optionId = `allow_session_${kind}`;
+        requestPermission.mockResolvedValue({
+          outcome: { outcome: 'selected', optionId },
+        });
+        await run();
+        const [prompt] = requestPermission.mock.calls[0];
+        expect(prompt.options).toContainEqual({
+          optionId,
+          kind: 'allow_always',
+          name: `Allow access to this ${kind} for this session\n${root}`,
+        });
+        expect(prompt.toolCall.content).toContainEqual({
+          type: 'content',
+          content: {
+            type: 'text',
+            text: `Session access (read, write, command working directory): ${root}`,
+          },
+        });
+        batch.run = async () => ({ parts: [] });
+        await run();
+        expect(await allowed()).toBe(true);
+        host.ctx.config.getSessionId = () => 'after-clear';
+        await run();
+        expect(await allowed()).toBe(false);
+      },
+    );
+
+    it('cancels the batch without a grant if the workspace changes during approval', async () => {
+      host.client.extMethod = vi
+        .fn()
+        .mockResolvedValueOnce({ root, generation: 'v1' })
+        .mockResolvedValueOnce({ root, generation: 'v2' })
+        .mockResolvedValue({ root, generation: 'v1' });
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'allow_session_workspace' },
+      });
+      expect((await run()).stopAfterPermissionCancel).toBe(true);
+      expect(requestPermission.mock.calls[0][1].aborted).toBe(true);
+      expect(onConfirm).toHaveBeenCalledWith(
+        ToolConfirmationOutcome.Cancel,
+        expect.objectContaining({ cancelReason: 'error' }),
+      );
+      expect(await allowed()).toBe(false);
+    });
+
+    it.each([
+      ['outside serve', () => vi.stubEnv('QWEN_CODE_SERVE', undefined)],
+      [
+        'untrusted',
+        () => Object.assign(host.ctx.config, { isTrustedFolder: () => false }),
+      ],
+      [
+        'sandboxed',
+        () =>
+          Object.assign(host.ctx.config, {
+            getShellExecutionSandbox: () => ({}),
+          }),
+      ],
+      [
+        'managed',
+        () =>
+          Object.assign(host.ctx.config, {
+            getSessionExecutionEngine: () => 'managed',
+          }),
+      ],
+      [
+        'restricted',
+        () =>
+          Object.assign(host, {
+            permissionPersistencePolicy: {
+              allowUserPersistence: false,
+              allowProjectPersistence: false,
+            },
+          }),
+      ],
+      [
+        'cleared',
+        () => {
+          host.ctx.config.getSessionId = vi
+            .fn()
+            .mockReturnValueOnce('session')
+            .mockReturnValue('after-clear');
+        },
+      ],
+    ] as const)('omits session options when %s', async (_, restrict) => {
+      restrict();
+      await run();
+      expect(host.client.extMethod).not.toHaveBeenCalled();
+      expect(requestPermission.mock.calls[0][0].options).not.toContainEqual(
+        expect.objectContaining({
+          optionId: expect.stringMatching(/^allow_session_/),
+        }),
+      );
+    });
+  });
 
   it('sends a vision bridge notice as one discrete message', async () => {
     const result = executed(read);

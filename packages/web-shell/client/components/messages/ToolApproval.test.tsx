@@ -1548,6 +1548,35 @@ describe('ToolApproval accessibility', () => {
     },
   );
 
+  it.each([
+    ['allow_session_workspace', '本次会话始终允许访问此工作区'],
+    ['allow_session_directory', '本次会话始终允许访问此目录'],
+  ])('offers %s alongside one-time approval', (id, label) => {
+    render(
+      undefined,
+      {
+        ...request,
+        options: [
+          ...request.options,
+          {
+            id,
+            label: 'Session access\n/other/\u202eevil\u001b[31m',
+            kind: 'allow_always',
+          },
+        ],
+      },
+      undefined,
+      'zh-CN',
+    );
+    const items = openApprovalMenu();
+    expect(items.map((item) => item.textContent)).toEqual([
+      '允许一次',
+      label + '/other/\\u202eevil\\u001b[31m',
+    ]);
+    act(() => items[1]!.click());
+    expect(onConfirm).toHaveBeenCalledWith(request.id, id);
+  });
+
   it('styles the approval dropdown menu with the card font and content width', () => {
     render(undefined, scopedRequest);
     const items = openApprovalMenu();

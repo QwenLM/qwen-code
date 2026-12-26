@@ -210,6 +210,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   sessionManagedConversationBindingRelease:
     'qwen/control/session/managed-conversation-binding/release',
   resolveSubSessionWorkspace: 'qwen/control/resolve-sub-session-workspace',
+  resolveSessionAccess: 'qwen/control/resolve-session-access',
   /**
    * Also called by the CHILD UP into the parent (like `clientMcpMessage`): the
    * `create_sub_session` tool, running inside a child's agent turn, asks the

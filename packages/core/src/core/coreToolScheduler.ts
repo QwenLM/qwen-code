@@ -230,8 +230,6 @@ import {
 import {
   applyAutoModeDecision,
   decorateAutoModeFallbackConfirmation,
-  evaluateAutoMode,
-  prepareAutoModeEvaluation,
   recordAutoModeAllow,
   confirmAutomaticReviewOnAllow,
   shouldRequireAutoModeReviewForAllow,
@@ -1549,6 +1547,10 @@ function withPostToolBatchStop(
 }
 
 interface CoreToolSchedulerOptions {
+  hasSessionAccess?: (
+    request: ToolCallRequestInfo,
+    target: string,
+  ) => Promise<boolean>;
   /**
    * Awaited after a batch's calls settle and before their hook context is
    * taken, so a turn cancelled while the host reports the results drops it.
@@ -6556,7 +6558,13 @@ export class CoreToolScheduler {
     return this.withToolApiTiming(request, () =>
       runInRequestGoalContext(request, () =>
         this.turnTiming.wrapAutoReview(request.callId, () =>
-          evaluateToolCallInAutoMode(this.config, invocation, flow, signal),
+          evaluateToolCallInAutoMode(
+            this.config,
+            invocation,
+            flow,
+            signal,
+            this.schedulerOptions.hasSessionAccess?.bind(undefined, request),
+          ),
         ),
       ),
     );
@@ -9456,7 +9464,6 @@ export class CoreToolScheduler {
         }
         const {
           finalPermission,
-          pmForcedAsk,
           pmExplicitAllow,
           pmCtx,
           requiresUserInteraction,
@@ -9490,34 +9497,8 @@ export class CoreToolScheduler {
           debugLogger.info(
             `Auto mode: pending L4 allow requires AUTO review for ${pendingTool.request.name}`,
           );
-          const { actionFingerprint, denialState, fallback, ...classifierCtx } =
-            prepareAutoModeEvaluation(
-              this.config,
-              pendingTool.request.name,
-              toolParams,
-            );
-          const decision = await this.withToolApiTiming(
-            pendingTool.request,
-            () =>
-              runInRequestGoalContext(pendingTool.request, () =>
-                this.turnTiming.wrapAutoReview(pendingTool.request.callId, () =>
-                  evaluateAutoMode({
-                    ctx: pmCtx,
-                    pmForcedAsk,
-                    forceReview:
-                      pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
-                      true,
-                    toolParams,
-                    ...classifierCtx,
-                    config: this.config,
-                    signal,
-                    skipClassifierReason: fallback.fallback
-                      ? fallback.reason
-                      : undefined,
-                  }),
-                ),
-              ),
-          );
+          const { actionFingerprint, denialState, decision } =
+            await this.evaluateCallInAutoMode(pendingTool, flowResult, signal);
           if (!isActive()) return;
           if (!this.toolCalls.includes(pendingTool)) continue;
           if (

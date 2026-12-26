@@ -1310,6 +1310,10 @@ ${v.url}`
   'approval.option.rejectOnce': '拒否',
   'approval.option.allowAllEdits': 'すべての編集を許可',
   'approval.option.allowAlwaysProject': 'このプロジェクトでは常に許可',
+  'approval.option.sessionWorkspace':
+    'このセッション中はこのワークスペースへのアクセスを許可',
+  'approval.option.sessionDirectory':
+    'このセッション中はこのディレクトリへのアクセスを許可',
   'approval.option.allowAlwaysUser': 'このユーザーには常に許可',
   'approval.option.allowAlwaysServer': 'このサーバーでは常に許可',
   'approval.option.allowAlwaysTool': 'このツールでは常に許可',

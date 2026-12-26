@@ -1138,6 +1138,7 @@ export class BridgeClient implements Client {
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
     private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
+    private readonly resolveSessionAccess?: BridgeOptions['resolveSessionAccess'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1865,6 +1866,22 @@ export class BridgeClient implements Client {
     // extension and returns the correlated response.
     if (method === SERVE_CONTROL_EXT_METHODS.clientMcpMessage) {
       return this.handleClientMcpMessage(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.resolveSessionAccess) {
+      const entry = this.resolveEntry(this.requireCallerSessionId(params));
+      const directory = params['directory'];
+      if (
+        !entry ||
+        typeof directory !== 'string' ||
+        !path.isAbsolute(directory)
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid session directory',
+        );
+      }
+      if (entry.sourceType === 'channel') return {};
+      return this.resolveSessionAccess?.(entry.workspaceCwd, directory) ?? {};
     }
     if (method === SERVE_CONTROL_EXT_METHODS.resolveSubSessionWorkspace) {
       const resolve = this.onResolveSubSessionWorkspace;
