@@ -577,6 +577,15 @@ public final class JdbcRuntimeBindingRepository
         return List.copyOf(values);
     }
 
+    public Map<String, RuntimeBindingRecord> latestReadyForList(String tenant, List<String> sessions) {
+        try {
+            return SessionListBindings.latestReady(dataSource, tenant, sessions, this::mapBinding);
+        } catch (RuntimeException unavailable) {
+            // A failed binding read suppresses terminal hints, as in latestReadyBinding.
+            return Map.of();
+        }
+    }
+
     @Override
     public List<RuntimeBindingRecord> findByHarnessSession(String tenantId, String harnessSessionId,
             String afterBindingId, int limit) {

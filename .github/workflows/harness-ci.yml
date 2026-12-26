@@ -16,6 +16,7 @@ on:
       - 'main'
       - 'release/**'
     paths:
+      - 'packages/acp-protocol/**'
       - 'packages/harness/**'
       - 'packages/qwen/**'
       - 'packages/serve/**'
@@ -124,6 +125,9 @@ jobs:
       # proxy; needs no network or API keys.
       - name: 'E2E'
         run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:e2e'
+
+      - name: 'ACP conformance'
+        run: 'corepack pnpm --filter @qwen-code/qwen-code-next run test:conformance'
 
       - name: 'Clean isolated HOME (self-hosted)'
         if: "${{ always() && runner.environment == 'self-hosted' }}"

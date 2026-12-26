@@ -426,7 +426,7 @@ describe('SessionDetailsTooltip', () => {
       ).toContain('Merge conflict');
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
-      ).toContain('CI failing (6)');
+      ).toContain('Checks failing (6)');
       expect(
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
       ).toContain('CI / unit (+5 more)');
@@ -2358,6 +2358,8 @@ describe('SessionDetailsTooltip', () => {
       prompt: '/autofix-pr https://github.com/o/r/pull/9501 --in-place --watch',
       sessionId: 'session-1',
       workspaceCwd: '/work/qwen-code',
+      surfaceFailure: true,
+      failureFallback: expect.any(String),
     });
     expect(startInNewSession).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();

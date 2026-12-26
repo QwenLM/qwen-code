@@ -628,11 +628,13 @@ describe('qwen serve — capabilities envelope', () => {
       'session_worktree_branch_v1',
       'session_worktree_handoff_v1',
       'session_move_v1',
+      'session_move_worktree_v1',
       'voice_transcribe',
       'web_terminal',
       'session_search_stream',
       'session_automatic_memory_opt_out',
       'session_external_records',
+      'scheduled_task_webhooks',
     ]);
   });
 
