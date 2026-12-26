@@ -1131,6 +1131,46 @@ describe('fetchManagedFleetSnapshot orchestration', () => {
     expect(noOptions.corroboratedLocalCwdByWorkspaceId.size).toBe(0);
   });
 
+  it('keeps same-ID approvals in different workspaces ordered by creation time', async () => {
+    const provider = makeTestProvider({
+      listSessions: async () => ({
+        sessions: [
+          makeSession(),
+          makeSession({
+            sessionId: 'ms-2',
+            workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
+          }),
+        ],
+      }),
+      actions: {
+        listPending: async (sessionId: string) => [
+          futurePendingAction({
+            sessionId,
+            actionId: 'shared',
+            createdAt: sessionId === 'ms-1' ? 200 : 100,
+          }),
+        ],
+      },
+    });
+    const { pendingQueue, sessions } = await fetchManagedFleetSnapshot(
+      provider,
+      {
+        clientId: 'c1',
+      },
+    );
+    expect(pendingQueue).toMatchObject([
+      { ownerSessionId: 'ms-2', actionSessionId: 'ms-2', workspaceId: 'ws-2' },
+      { ownerSessionId: 'ms-1', actionSessionId: 'ms-1', workspaceId: 'ws-1' },
+    ]);
+    expect(countManagedFleetFilters(sessions).attention).toBe(2);
+    for (const session of sessions) {
+      expect(session.status).toBe('needsApproval');
+      expect(session.pendingApprovals).toMatchObject([
+        { actionId: 'shared', actionSessionId: session.sessionId },
+      ]);
+    }
+  });
+
   it('deduplicates a child action reported by both parent and child sessions', async () => {
     const action = futurePendingAction({
       actionId: 'a-shared',

@@ -40,6 +40,7 @@ import type {
 } from '../overview/overview-model';
 import {
   FLEET_PROVIDER_FILTERS,
+  managedFleetActionKey,
   matchesManagedFleetFilter,
   matchesManagedFleetSearch,
   type FleetProviderFilter,
@@ -354,7 +355,7 @@ export const ManagedFleetPendingQueue = React.forwardRef<
       <div className={styles.pendingQueueList}>
         {visible.map((item) => (
           <div
-            key={`${item.ownerSessionId}:${item.actionId}`}
+            key={managedFleetActionKey(item)}
             className={styles.pendingQueueItem}
             data-web-shell-managed-pending-item={item.actionId}
             data-web-shell-managed-pending-kind={item.kind}

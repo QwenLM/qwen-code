@@ -278,6 +278,10 @@ function summarizePermissionPreview(
   return formatPreviewSummary(safeTool, snippet);
 }
 
+export function managedFleetActionKey(item: ManagedFleetPendingItem): string {
+  return JSON.stringify([item.actionSessionId, item.actionId]);
+}
+
 export function normalizeManagedPendingActions(
   session: ManagedAgentSessionSummary,
   resolvedWorkspaceLabel: string,
@@ -1230,7 +1234,7 @@ export async function fetchManagedFleetSnapshot(
     string,
     ManagedFleetPendingItem[]
   >();
-  const actionOwnerByActionId = new Map<string, string>();
+  const preferredActionByKey = new Map<string, ManagedFleetPendingItem>();
   for (const session of activeSessions) {
     const normalized = normalizeManagedPendingActions(
       session,
@@ -1240,16 +1244,10 @@ export async function fetchManagedFleetSnapshot(
     );
     normalizedActionsBySessionId.set(session.sessionId, normalized);
     for (const action of normalized) {
-      const currentOwner = actionOwnerByActionId.get(action.actionId);
-      if (!currentOwner) {
-        actionOwnerByActionId.set(action.actionId, session.sessionId);
-        continue;
-      }
-      if (
-        currentOwner !== action.actionSessionId &&
-        session.sessionId === action.actionSessionId
-      ) {
-        actionOwnerByActionId.set(action.actionId, session.sessionId);
+      const key = managedFleetActionKey(action);
+      const current = preferredActionByKey.get(key);
+      if (!current || (current.isChildSession && !action.isChildSession)) {
+        preferredActionByKey.set(key, action);
       }
     }
   }
@@ -1264,7 +1262,7 @@ export async function fetchManagedFleetSnapshot(
       normalizedActionsBySessionId.get(session.sessionId) ?? []
     ).filter(
       (action) =>
-        actionOwnerByActionId.get(action.actionId) === session.sessionId,
+        preferredActionByKey.get(managedFleetActionKey(action)) === action,
     );
     const pendingApprovals = normalizedActions.filter(
       (item) => item.kind === 'approval',
