@@ -701,15 +701,6 @@ export function buildManagedLocalServeOptionsFromArgv(
   if (argv['memory-project-scope'] !== undefined) {
     throw new Error(unsupportedFlagMessage('--memory-project-scope'));
   }
-  if (argv['standby-only']) {
-    throw new Error(unsupportedFlagMessage('--standby-only'));
-  }
-  if (argv['standby-pool-size'] !== undefined) {
-    throw new Error(unsupportedFlagMessage('--standby-pool-size'));
-  }
-  if (argv['standby-replenish'] !== undefined) {
-    throw new Error(unsupportedFlagMessage('--standby-replenish'));
-  }
 
   // yargs `duplicate-arguments-array` turns a repeated single-value option into
   // an array; the string validators below call `.trim()` and would crash with an
@@ -785,6 +776,16 @@ export function buildManagedLocalServeOptionsFromArgv(
         ? { dataDirectory: validated.dataDirectory }
         : {}),
     };
+  }
+
+  if (argv['standby-only']) {
+    throw new Error(unsupportedFlagMessage('--standby-only'));
+  }
+  if (argv['standby-pool-size'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--standby-pool-size'));
+  }
+  if (argv['standby-replenish'] !== undefined) {
+    throw new Error(unsupportedFlagMessage('--standby-replenish'));
   }
 
   const rawOpenAILoggingDir = argv['openai-logging-dir'];

@@ -37,6 +37,7 @@ export interface WorkspaceTrustRouteDeps {
   ) => string | undefined | null;
   workspaceRegistry?: WorkspaceRegistry;
   workspaceTrustHotReloadAvailable?: boolean;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   getWorkspaceTrustPolicySnapshot?: () =>
     | DaemonTrustPolicySnapshot
     | Promise<DaemonTrustPolicySnapshot>;
@@ -175,6 +176,17 @@ export function registerWorkspaceTrustRoutes(
         unavailableRuntime(res);
         return;
       }
+      if (
+        workspaceRegistry?.primaryEntry.current?.runtime.provenance ===
+          'standby-bound' ||
+        deps.isStandbyBoundWorkspace?.(boundWorkspace) === true
+      ) {
+        res.status(409).json({
+          error: 'Standby-bound workspace trust cannot be changed',
+          code: 'standby_bound_trust_fixed',
+        });
+        return;
+      }
       const body = safeBody(req);
       const desiredState = body['desiredState'];
       if (desiredState !== 'trusted' && desiredState !== 'untrusted') {
@@ -242,6 +254,17 @@ export function registerWorkspaceTrustRoutes(
         unavailableRuntime(res);
         return;
       }
+      if (
+        workspaceRegistry?.primaryEntry.current?.runtime.provenance ===
+          'standby-bound' ||
+        deps.isStandbyBoundWorkspace?.(boundWorkspace) === true
+      ) {
+        res.status(409).json({
+          error: 'Standby-bound workspace trust cannot be changed',
+          code: 'standby_bound_trust_fixed',
+        });
+        return;
+      }
       const route = 'POST /workspace/trust/grant';
       const ctx = { route, workspaceCwd: boundWorkspace };
       try {
@@ -265,7 +288,10 @@ export function registerWorkspaceQualifiedTrustRoutes(
   app: Application,
   deps: Pick<
     WorkspaceTrustRouteDeps,
-    'mutate' | 'safeBody' | 'getWorkspaceTrustPolicySnapshot'
+    | 'mutate'
+    | 'safeBody'
+    | 'getWorkspaceTrustPolicySnapshot'
+    | 'isStandbyBoundWorkspace'
   > & {
     workspaceRegistry: WorkspaceRegistry;
     workspaceTrustHotReloadAvailable?: boolean;
@@ -339,7 +365,10 @@ export function registerWorkspaceQualifiedTrustRoutes(
         });
         return;
       }
-      if (runtime.provenance === 'standby-bound') {
+      if (
+        runtime.provenance === 'standby-bound' ||
+        deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) === true
+      ) {
         res.status(409).json({
           error: 'Standby-bound workspace trust cannot be changed',
           code: 'standby_bound_trust_fixed',
@@ -432,7 +461,10 @@ export function registerWorkspaceQualifiedTrustRoutes(
         });
         return;
       }
-      if (runtime.provenance === 'standby-bound') {
+      if (
+        runtime.provenance === 'standby-bound' ||
+        deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) === true
+      ) {
         res.status(409).json({
           error: 'Standby-bound workspace trust cannot be changed',
           code: 'standby_bound_trust_fixed',

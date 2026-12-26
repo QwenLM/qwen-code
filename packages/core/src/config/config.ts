@@ -3307,7 +3307,7 @@ export class Config {
   // (first in this process); gates the global write in publishModelEnv so no
   // other instance updates it. Per-session publishing is not gated on it.
   private readonly ownsModelEnvSlot: boolean = false;
-  private readonly settingsWatcher?: { stopWatching(): void };
+  private settingsWatcher?: { stopWatching(): void };
   private readonly userSettingsPath: string;
 
   constructor(params: ConfigParameters) {
@@ -4396,44 +4396,7 @@ export class Config {
         await this.skillManager.startWatching();
       }
       this.debugLogger.debug('Skill manager initialized');
-      if (this.skillSettingsListsProvider) {
-        try {
-          const lists = this.skillSettingsListsProvider();
-          const skills = await this.skillManager.listSkills();
-          const extensionIdByName = new Map(
-            this.getExtensions().map((extension) => [
-              extension.name,
-              extension.id,
-            ]),
-          );
-          const defaultOffNames = new Set<string>();
-          for (const skill of skills) {
-            const extensionId = skill.extensionName
-              ? extensionIdByName.get(skill.extensionName)
-              : undefined;
-            if (skill.level !== 'extension' || !extensionId) continue;
-            const state = this.extensionManager.getExtensionSkillState(
-              extensionId,
-              authoredSkillName(skill),
-            );
-            if (state.defaultEnabled === false && !state.workspaceEnabled) {
-              defaultOffNames.add(skill.name.trim().toLowerCase());
-            }
-          }
-          this.warnings.push(
-            ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
-            ...bareDisablementBlocksQualifiedGrantWarnings(
-              lists,
-              this.getDisabledSkillNames(),
-              skills,
-            ),
-          );
-        } catch (error) {
-          this.debugLogger.warn(
-            `Skill settings migration warning skipped: ${getErrorMessage(error)}`,
-          );
-        }
-      }
+      await this.collectSkillSettingsWarnings(this.skillManager);
     } else {
       this.skillManager = null;
       this.debugLogger.debug('Skill manager skipped');
@@ -8702,9 +8665,9 @@ export class Config {
         this.debugLogger.error('Error stopping LSP client:', lspStopError);
       }
 
-      if (this.initialized) {
-        this.skillManager?.stopWatching();
+      this.skillManager?.stopWatching();
 
+      if (this.initialized) {
         if (this.toolRegistry) {
           await this.toolRegistry.stop();
         }
@@ -13846,6 +13809,59 @@ export class Config {
     return this.skillManager;
   }
 
+  setSettingsWatcher(watcher: { stopWatching(): void }): void {
+    if (this.settingsWatcher && this.settingsWatcher !== watcher) {
+      this.settingsWatcher.stopWatching();
+    }
+    if (this.shutdownRequested) {
+      watcher.stopWatching();
+      this.settingsWatcher = undefined;
+      return;
+    }
+    this.settingsWatcher = watcher;
+  }
+
+  private async collectSkillSettingsWarnings(
+    manager: SkillManager,
+  ): Promise<void> {
+    if (!this.skillSettingsListsProvider) {
+      return;
+    }
+    try {
+      const lists = this.skillSettingsListsProvider();
+      const skills = await manager.listSkills();
+      const extensionIdByName = new Map(
+        this.getExtensions().map((extension) => [extension.name, extension.id]),
+      );
+      const defaultOffNames = new Set<string>();
+      for (const skill of skills) {
+        const extensionId = skill.extensionName
+          ? extensionIdByName.get(skill.extensionName)
+          : undefined;
+        if (skill.level !== 'extension' || !extensionId) continue;
+        const state = this.extensionManager.getExtensionSkillState(
+          extensionId,
+          authoredSkillName(skill),
+        );
+        if (state.defaultEnabled === false && !state.workspaceEnabled) {
+          defaultOffNames.add(skill.name.trim().toLowerCase());
+        }
+      }
+      this.warnings.push(
+        ...bareEnabledGrantWarnings(lists, skills, defaultOffNames),
+        ...bareDisablementBlocksQualifiedGrantWarnings(
+          lists,
+          this.getDisabledSkillNames(),
+          skills,
+        ),
+      );
+    } catch (error) {
+      this.debugLogger.warn(
+        `Skill settings migration warning skipped: ${getErrorMessage(error)}`,
+      );
+    }
+  }
+
   /**
    * Lazily initializes the SkillManager when bootstrap skipped it (e.g.
    * standby-only lightweight ACP bootstrap) and a later workspace skills RPC
@@ -13853,17 +13869,20 @@ export class Config {
    * Config.initialize().
    */
   async ensureSkillManagerInitialized(): Promise<SkillManager | null> {
-    if (this.shutdownRequested) {
+    if (this.shutdownRequested || this.executionEnvironment) {
       return null;
     }
     if (this.skillManager) {
       return this.skillManager;
     }
     this.skillManagerInitPromise ??= (async () => {
-      if (this.shutdownRequested) {
+      if (this.shutdownRequested || this.executionEnvironment) {
         return null;
       }
-      const manager = new SkillManager(this);
+      const manager = new SkillManager(
+        this,
+        this.workspaceSessionCache?.acquireSkillWatcher,
+      );
       try {
         if (
           this.shellExecutionSandbox ||
@@ -13883,6 +13902,7 @@ export class Config {
         return null;
       }
       this.skillManager = manager;
+      await this.collectSkillSettingsWarnings(manager);
       return manager;
     })().finally(() => {
       this.skillManagerInitPromise = null;

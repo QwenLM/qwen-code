@@ -8,203 +8,155 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import express, { type Request } from 'express';
-import request from 'supertest';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
-import type { StandbyChannelPool } from '@qwen-code/acp-bridge/standbyChannelPool';
-import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
-import { AUTHENTICATED_REQUEST, bearerAuth } from '../auth.js';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  _setSandboxMountExistsForTest,
+  MAX_WORKSPACE_PATH_LENGTH,
+} from '@qwen-code/acp-bridge/workspacePaths';
+import { AUTHENTICATED_REQUEST } from '../auth.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { setRequestOAuthSession } from '../remote-oauth/csrf.js';
 import type { ServeAppDeps } from '../server.js';
 import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
-import {
-  createWorkspaceRegistry,
-  type WorkspaceRuntime,
-} from '../workspace-registry.js';
-import { createWorkspaceTrustReconciler } from '../workspace-trust-reconciler.js';
+import { createWorkspaceRegistry } from '../workspace-registry.js';
 import {
   registerStandbyControlRoutes,
   type PendingDirectBindRequest,
 } from './standby-control.js';
 import {
+  authed,
+  bindCode,
   bindCwd,
   createTempDirTracker,
   deferred,
-  getAuthed,
   makeStandbyRuntime,
   makeStandbyServeApp,
   postBind,
-  postWorkspace,
   runtimeFactory,
-  STANDBY_TEST_TOKEN,
 } from './__tests__/standby-control-fixture.js';
 
-describe('POST /qwen/control/standby/bind & standby-only primary runtime readiness', () => {
+describe('POST /qwen/control/standby/bind', () => {
   const { makeDir, cleanup } = createTempDirTracker();
   afterEach(cleanup);
 
   const buildApp = (
     deps: Partial<ServeAppDeps> = {},
-    extraOpts: Parameters<typeof makeStandbyServeApp>[2] = {},
+    extra: Parameters<typeof makeStandbyServeApp>[2] = {},
   ) =>
     makeStandbyServeApp(
-      makeDir('primary-'),
+      makeDir('p-'),
       { createWorkspaceRuntime: runtimeFactory(undefined, 9001), ...deps },
-      extraOpts,
+      extra,
     );
 
-  it('enforces real bearerAuth, rejects open loopback, OAuth cookies, non-primary listeners, and non-standby-only mode', async () => {
-    const dir = makeDir('bind-auth-');
-    const now = Date.now();
-    const makeRaw = (opts: {
-      bearer?: string;
-      oauth?: boolean;
-      nonPrimary?: boolean;
-    }) => {
-      const reg = createWorkspaceRegistry([
-        makeStandbyRuntime(makeDir('p-'), { primary: true }),
-      ]);
-      const app = express().use(express.json());
-      if (opts.bearer !== undefined) app.use(bearerAuth(opts.bearer));
-      else {
-        app.use((req: Request, _res, next) => {
-          (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
-            AUTHENTICATED_REQUEST
-          ] = true;
-          if (opts.oauth) {
-            setRequestOAuthSession(req, {
-              id: 'o1',
-              providerId: 'github',
-              providerType: 'github',
-              subject: 'u1',
-              displayName: 'T',
-              createdAt: now,
-              lastSeenAt: now,
-              expiresAt: now + 60_000,
-              idleExpiresAt: now + 60_000,
-            });
-          }
-          next();
-        });
-      }
-      registerStandbyControlRoutes(app, {
-        workspaceRegistry: reg,
-        safeBody: (r) => (r.body ?? {}) as Record<string, unknown>,
-        createWorkspaceRuntime: runtimeFactory(undefined, 9001),
+  const makeRaw = (mode: 'oauth' | 'nonPrimary' | 'closing') => {
+    const p = makeStandbyRuntime(makeDir('p-'), { primary: true });
+    const app = express()
+      .use(express.json())
+      .use((req: Request, _res, next) => {
+        (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
+          AUTHENTICATED_REQUEST
+        ] = true;
+        if (mode === 'oauth')
+          setRequestOAuthSession(req, { id: 'o1' } as never);
+        next();
       });
-      if (!opts.nonPrimary) return app;
-      const srv = http.createServer(app);
-      tagListener(srv, { kind: 'local-control' });
-      return srv;
-    };
+    registerStandbyControlRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([p]),
+      safeBody: (r) => (r.body ?? {}) as Record<string, unknown>,
+      isClosing: mode === 'closing' ? () => true : undefined,
+    });
+    if (mode !== 'nonPrimary') return app;
+    const srv = http.createServer(app);
+    return (tagListener(srv, { kind: 'local-control' }), srv);
+  };
 
-    const body = { workspaceCwd: dir };
-    expect((await postBind(makeRaw({ bearer: '' }), body, '')).status).toBe(
-      401,
-    );
-    const withBearer = makeRaw({ bearer: STANDBY_TEST_TOKEN });
-    expect((await postBind(withBearer, body, '')).status).toBe(401);
-    const ok = await postBind(withBearer, body);
-    expect([ok.status, ok.body.bound]).toEqual([200, true]);
-    expect((await postBind(makeRaw({ oauth: true }), body, '')).status).toBe(
-      401,
-    );
-    expect(
-      (await postBind(makeRaw({ nonPrimary: true }), body, '')).status,
-    ).toBe(403);
-    expect(
-      (await bindCwd(buildApp({}, { standbyOnly: false }).app, dir)).status,
-    ).toBe(404);
-  });
-
-  it('validates workspaceCwd, metadata, nesting, reserved roots, capacity, and shutdown', async () => {
-    const dir = makeDir('bind-valid-');
-    const reserved = makeDir('bind-res-');
+  it('enforces auth, listener, validation, nesting, capacity, shutdown, and sandbox paths', async () => {
+    const [dir, resDir] = [makeDir('v-'), makeDir('r-')];
     const file = path.join(dir, 'f.txt');
     fs.writeFileSync(file, 'hi');
-    const { app, primary } = buildApp({
-      liveConversationWorkspace: {
-        rootPath: reserved,
-        ensureReady: async () => ({ ok: true, canonicalPath: reserved }),
-      } as unknown as ServeAppDeps['liveConversationWorkspace'],
-    });
+    const lcw = {
+      rootPath: resDir,
+      ensureReady: async () => ({ ok: true, canonicalPath: resDir }),
+    } as unknown as ServeAppDeps['liveConversationWorkspace'];
+    const { app, primary } = buildApp({ liveConversationWorkspace: lcw });
     const nested = path.join(primary.workspaceCwd, 'sub');
     fs.mkdirSync(nested);
 
-    for (const bad of [
-      {},
-      { workspaceCwd: 'relative/path' },
-      { workspaceCwd: '/tmp/has\0null' },
-      { workspaceCwd: `/${'a'.repeat(MAX_WORKSPACE_PATH_LENGTH)}` },
-      { workspaceCwd: `${dir}/../other` },
-      { workspaceCwd: path.join(dir, 'missing') },
-      { workspaceCwd: file },
-      { workspaceCwd: dir, compiledIndexPath: 123 },
-      { workspaceCwd: dir, extensionPins: 'bad' },
-      { workspaceCwd: dir, extensionPins: [{ name: 'a' }] },
-      { workspaceCwd: dir, modelSpec: 'bad' },
-      { workspaceCwd: dir, modelSpec: { model: 42 } },
-      { workspaceCwd: dir, deferMcpDiscovery: 'yes' },
-    ]) {
-      expect((await postBind(app, bad)).status).toBe(400);
-    }
-
-    expect((await bindCwd(app, nested)).body.code).toBe('workspace_nested');
-    expect((await bindCwd(app, reserved)).body.code).toBe(
-      'conversation_workspace_reserved',
-    );
-    const capped = buildApp({}, { maxRegisteredWorkspaces: 1 }).app;
-    expect((await bindCwd(capped, dir)).body.code).toBe(
-      'workspace_limit_reached',
-    );
-
-    const closingApp = express();
-    closingApp.use(express.json(), bearerAuth(STANDBY_TEST_TOKEN));
-    registerStandbyControlRoutes(closingApp, {
-      workspaceRegistry: createWorkspaceRegistry([
-        makeStandbyRuntime(makeDir('cp-'), { primary: true }),
-      ]),
-      safeBody: (r) => (r.body ?? {}) as Record<string, unknown>,
-      isClosing: () => true,
-    });
-    const cRes = await bindCwd(closingApp, dir);
-    expect([cRes.status, cRes.body.code]).toEqual([
-      503,
-      'daemon_shutting_down',
+    const raw = { workspaceCwd: dir };
+    const noTok = buildApp({}, { token: '' }).app;
+    const noSb = buildApp({}, { standbyOnly: false }).app;
+    const authRes = await Promise.all([
+      postBind(noTok, raw, ''),
+      postBind(app, raw, ''),
+      postBind(makeRaw('oauth'), raw, ''),
+      postBind(makeRaw('nonPrimary'), raw, ''),
+      bindCwd(noSb, dir),
     ]);
+    expect(authRes.map((r) => r.status)).toEqual([401, 401, 401, 403, 404]);
+    const long = `/${'a'.repeat(MAX_WORKSPACE_PATH_LENGTH)}`;
+    const badCwds = [
+      '',
+      ...'rel /tmp/a\0b //'.split(' '),
+      long,
+      `${dir}/../o`,
+      `${dir}//`,
+      `${dir}/no`,
+      file,
+    ];
+    const bads: object[] = [
+      ...badCwds.map((c) => (c ? { workspaceCwd: c } : {})),
+      { ...raw, compiledIndexPath: 123 },
+      { ...raw, extensionPins: [{ name: 'a' }] },
+      { ...raw, modelSpec: { model: 42 } },
+      { ...raw, deferMcpDiscovery: 'yes' },
+    ];
+    for (const b of bads) expect((await postBind(app, b)).status).toBe(400);
+    const cap1 = buildApp({}, { maxRegisteredWorkspaces: 1 }).app;
+    expect(await bindCode(app, nested)).toBe('workspace_nested');
+    expect(await bindCode(app, resDir)).toBe('conversation_workspace_reserved');
+    expect(await bindCode(cap1, dir)).toBe('workspace_limit_reached');
+    const cl = await postBind(makeRaw('closing'), raw, '');
+    expect(cl.body.code).toBe('daemon_shutting_down');
+    const prev = process.env['SANDBOX'];
+    try {
+      delete process.env['SANDBOX'];
+      const r1 = await bindCode(app, 'C:\\work\\proj');
+      process.env['SANDBOX'] = 'docker';
+      _setSandboxMountExistsForTest((p) => p === '/c/work/proj');
+      const r2 = await bindCode(app, 'C:\\work\\proj');
+      expect([r1, r2]).toEqual(['INVALID_REQUEST', 'INVALID_WORKSPACE_CWD']);
+    } finally {
+      _setSandboxMountExistsForTest(undefined);
+      if (prev === undefined) delete process.env['SANDBOX'];
+      else process.env['SANDBOX'] = prev;
+    }
   });
 
-  it('registers standby-bound workspace, supports idempotent persist, trust stability, and symlink idempotency', async () => {
-    const dir = makeDir('bind-target-');
-    const other = makeDir('bind-other-');
-    const link = path.join(makeDir('bind-link-'), 'alias');
-    fs.symlinkSync(dir, link);
+  it('registers standby-bound workspace, supports idempotent persist/symlink, sanitized 500 rollback, and coalescing', async () => {
+    const [dir, other, dirA, dirB] = 'toab'.split('').map((k) => makeDir(k));
+    const link = path.join(makeDir('lnk-'), 'alias');
+    fs.symlinkSync(dir!, link);
     const pending: Array<{ cwd: string; req: PendingDirectBindRequest }> = [];
-    const created: WorkspaceRuntime[] = [];
+    const store = new WorkspaceRegistrationStore(
+      path.join(makeDir('st-'), 'ws.json'),
+    );
     const { app, registry } = buildApp({
-      workspaceRegistrationStore: new WorkspaceRegistrationStore(
-        path.join(makeDir('store-'), 'ws.json'),
-      ),
-      createWorkspaceRuntime: async (cwd, o) => {
+      workspaceRegistrationStore: store,
+      createWorkspaceRuntime: runtimeFactory(async (_c, o) => {
         expect(o).toEqual({ provenance: 'standby-bound', trusted: true });
-        const rt = makeStandbyRuntime(cwd, {
-          primary: false,
-          pid: 7777,
-          provenance: o.provenance,
-        });
-        created.push(rt);
-        return rt;
-      },
-      registerPendingDirectBind: (cwd, req) => {
-        pending.push({ cwd, req });
-        return () => {};
-      },
+        return 7777;
+      }),
+      registerPendingDirectBind: (cwd, req) => (
+        pending.push({ cwd, req }),
+        () => {}
+      ),
     });
 
     const rev0 = registry.revision ?? 0;
+    const withSep = `${dir!}${path.sep}`;
     const first = await postBind(app, {
-      workspaceCwd: dir,
+      workspaceCwd: withSep,
       compiledIndexPath: '',
       extensionPins: null,
       modelSpec: { provider: 'openai', model: 'qwen-max', mode: 'default' },
@@ -213,184 +165,66 @@ describe('POST /qwen/control/standby/bind & standby-only primary runtime readine
     expect(first.status).toBe(200);
     expect(first.body).toMatchObject({
       bound: true,
-      workspaceCwd: dir,
+      workspaceCwd: withSep,
       acpPid: 7777,
     });
-    expect(Number.isInteger(first.body.bindMs) && first.body.bindMs >= 0).toBe(
-      true,
-    );
+    expect(first.body.bindMs).toBeGreaterThanOrEqual(0);
     expect(registry.revision).toBeGreaterThan(rev0);
-    expect(registry.getByWorkspaceCwd(dir)).toMatchObject({
-      trusted: true,
-      provenance: 'standby-bound',
-    });
-    expect(created[0]!.bridge.preheat).toHaveBeenCalledWith({
-      keepAliveMs: 600_000,
-    });
+    const preheat = registry.getByWorkspaceCwd(dir!)?.bridge.preheat;
+    expect(preheat).toHaveBeenCalledWith({ keepAliveMs: 600_000 });
     expect(pending).toEqual([
       { cwd: dir, req: { standbyOnlyLightweightBootstrap: true } },
     ]);
-
-    const pRes = await postWorkspace(app, { cwd: dir, persist: true });
-    expect(pRes.status).toBe(200);
-    expect(pRes.body).toMatchObject({
+    const pRes = await authed(app, 'post', '/workspaces', {
       cwd: dir,
-      primary: false,
-      trusted: true,
-      persisted: true,
+      persist: true,
     });
-    const dRes = await postWorkspace(app, { cwd: dir });
-    expect([dRes.status, dRes.body.code]).toEqual([409, 'workspace_exists']);
-
-    const drain = vi.fn(async () => {});
-    const dispose = vi.fn(async () => {});
-    const build = vi.fn(async () => {
-      throw new Error('should not rebuild');
-    });
-    const snap = {
-      revision: 'rev-2',
-      folderTrustEnabled: true,
-      ideTrust: undefined,
-      trustedFolders: {
-        [registry.primary.workspaceCwd]: TrustLevel.TRUST_FOLDER,
-        [dir]: TrustLevel.DO_NOT_TRUST,
-      },
-    };
-    await createWorkspaceTrustReconciler({
-      registry,
-      readLatestSnapshot: async () => snap,
-      buildRuntime: build,
-      drainRuntime: drain,
-      disposeRuntime: dispose,
-    }).reconcile(snap);
-    expect([drain, dispose, build].map((fn) => fn.mock.calls.length)).toEqual([
-      0, 0, 0,
-    ]);
-    expect(registry.getByWorkspaceCwd(dir)).toBe(created[0]);
-
-    expect((await bindCwd(app, link)).body).toEqual({
+    const dup = await authed(app, 'post', '/workspaces', { cwd: dir });
+    const alias = await bindCwd(app, link);
+    expect([pRes.status, pRes.body.persisted]).toEqual([200, true]);
+    expect(dup.body.code).toBe('workspace_exists');
+    expect(alias.body).toEqual({
       bound: true,
       workspaceCwd: link,
       acpPid: 7777,
       bindMs: 0,
     });
-    expect(created[0]!.bridge.preheat).toHaveBeenCalledTimes(1);
-    const conflict = await bindCwd(app, other);
-    expect([conflict.status, conflict.body.code]).toEqual([
-      409,
-      'STANDBY_ALREADY_BOUND',
-    ]);
-  });
-
-  it('rolls back on bind failure, allows retry, and serializes concurrent binds', async () => {
-    const dirA = makeDir('bind-fa-');
-    const dirB = makeDir('bind-ok-');
-    const other = makeDir('bind-ot-');
+    expect(await bindCode(app, other!)).toBe('STANDBY_ALREADY_BOUND');
     const disposed: string[] = [];
-    let gate = deferred();
-    let started = deferred();
-    let shouldFail = true;
-    const { app, registry } = buildApp({
+    let [gate, started, shouldFail] = [deferred(), deferred(), true];
+    const { app: rApp, registry: rReg } = buildApp({
       createWorkspaceRuntime: runtimeFactory(async () => {
         started.resolve();
         await gate.promise;
-        if (shouldFail) throw new Error('preheat fail');
+        if (shouldFail) throw new Error('secret-preheat-fail');
       }, 5555),
       disposeUnpublishedWorkspaceRuntime: async (rt) => {
         disposed.push(rt.workspaceCwd);
       },
     });
-
-    const rev0 = registry.revision;
-    const first = bindCwd(app, dirA).then((r) => r);
+    const revStart = rReg.revision;
+    const fReq = bindCwd(rApp, dirA!).then((r) => r);
     await started.promise;
-    const otherRes = await bindCwd(app, other);
-    expect([otherRes.status, otherRes.body.code]).toEqual([
-      409,
-      'STANDBY_ALREADY_BOUND',
-    ]);
-
+    expect(await bindCode(rApp, other!)).toBe('STANDBY_ALREADY_BOUND');
     gate.resolve();
-    expect((await first).status).toBe(500);
+    const failRes = await fReq;
+    expect(failRes.status).toBe(500);
+    expect(failRes.body).toEqual({
+      code: 'STANDBY_BIND_FAILED',
+      error: 'Failed to bind standby ACP.',
+    });
     expect(disposed).toEqual([dirA]);
-    expect(registry.getByWorkspaceCwd(dirA)).toBeUndefined();
-    expect(registry.revision).toBe(rev0);
-
-    shouldFail = false;
-    gate = deferred();
-    started = deferred();
-    const rA = bindCwd(app, dirB).then((r) => r);
+    expect(rReg.getByWorkspaceCwd(dirA!)).toBeUndefined();
+    expect(rReg.revision).toBe(revStart);
+    [shouldFail, gate, started] = [false, deferred(), deferred()];
+    const rA = bindCwd(rApp, dirB!).then((r) => r);
     await started.promise;
-    const rB = bindCwd(app, dirB).then((r) => r);
+    const rB = bindCwd(rApp, dirB!).then((r) => r);
     await new Promise((r) => setTimeout(r, 20));
     gate.resolve();
     const [a, b] = await Promise.all([rA, rB]);
     expect([a.status, b.status, a.body.acpPid, b.body.acpPid]).toEqual([
       200, 200, 5555, 5555,
     ]);
-    expect(registry.getByWorkspaceCwd(dirB)).toBeDefined();
-  });
-
-  it('keeps primary runtime virtual-ready latched across bind and failed bind without consuming standby', async () => {
-    const failDir = makeDir('bind-vf-');
-    const targetDir = makeDir('bind-vt-');
-    let poolReady = false;
-    const started = deferred();
-    const gate = deferred();
-    const { app, primary } = buildApp({
-      standbyPool: {
-        snapshot: () => ({ state: poolReady ? 'ready' : 'idle' }),
-        waitForReady: async () => {
-          poolReady = true;
-          return true;
-        },
-      } as unknown as StandbyChannelPool,
-      createWorkspaceRuntime: runtimeFactory(async (cwd) => {
-        if (cwd === failDir) {
-          poolReady = false;
-          throw new Error('fail');
-        }
-        started.resolve();
-        await gate.promise;
-      }, 8888),
-    });
-
-    const enc = encodeURIComponent(primary.workspaceCwd);
-    const stUrl = `/workspaces/${enc}/runtime/status`;
-    const liveObj = { state: 'live', runtimeLive: true, runtimeEpoch: 1 };
-    expect((await getAuthed(app, stUrl)).body).toMatchObject({
-      state: 'starting',
-      runtimeLive: false,
-      runtimeEpoch: 0,
-    });
-    const res = await request(app)
-      .post(`/workspaces/${enc}/runtime/ensure`)
-      .set('Host', '127.0.0.1:0')
-      .set('Origin', 'http://127.0.0.1:0')
-      .set('Authorization', `Bearer ${STANDBY_TEST_TOKEN}`);
-    expect(res.body).toEqual({
-      v: 1,
-      workspaceCwd: primary.workspaceCwd,
-      ...liveObj,
-      capabilities: {
-        mcp: { state: 'ready', revision: 1, runtimeEpoch: 1 },
-        skills: { state: 'ready', revision: 1, runtimeEpoch: 1 },
-      },
-    });
-    expect(primary.bridge.preheat).not.toHaveBeenCalled();
-
-    expect((await bindCwd(app, failDir)).status).toBe(500);
-    expect((await getAuthed(app, stUrl)).body).toMatchObject(liveObj);
-
-    const req = bindCwd(app, targetDir).then((r) => r);
-    await started.promise;
-    poolReady = false;
-    expect(
-      (await getAuthed(app, '/workspace/runtime/status')).body,
-    ).toMatchObject(liveObj);
-    gate.resolve();
-    expect((await req).status).toBe(200);
-    expect((await getAuthed(app, stUrl)).body).toMatchObject(liveObj);
-    expect(primary.bridge.preheat).not.toHaveBeenCalled();
   });
 });

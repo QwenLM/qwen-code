@@ -72,6 +72,7 @@ interface RegisterCapabilitiesRoutesDeps {
   hostedHarness?: HostedHarnessCapabilities;
   executionSandboxEnabled?: boolean;
   standbyOnly?: boolean;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
 }
 
 function workflowsEnabledForRuntime(
@@ -178,6 +179,9 @@ export function registerCapabilitiesRoutes(
           entry.current?.runtime.provenance === 'live-conversation'
             ? ('live' as const)
             : undefined,
+        removable:
+          entry.removable &&
+          deps.isStandbyBoundWorkspace?.(entry.workspaceCwd) !== true,
       };
     });
 
@@ -224,7 +228,7 @@ export function registerCapabilitiesRoutes(
         snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
-        runtimeRemoval ? snapshot.entry.removable : null,
+        runtimeRemoval ? snapshot.removable : null,
         snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
@@ -325,7 +329,7 @@ export function registerCapabilitiesRoutes(
             : {}),
           ...(snapshot.codexDiagnostics ? { codexDiagnostics: true } : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
-          ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(runtimeRemoval ? { removable: snapshot.removable } : {}),
           ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),

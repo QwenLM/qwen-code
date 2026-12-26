@@ -490,11 +490,13 @@ class StandbyBindRejectedError extends Error {
 export class StandbyChannelPool {
   private slot: StandbySlot | undefined;
   private readonly claimingSlots = new Set<StandbySlot>();
+  private readonly standbyTrackedChildren = new WeakSet<TrackedChildProcess>();
   private readonly inFlightTerminations = new Map<
     TrackedChildProcess,
     Promise<void>
   >();
   private warmupTimer: NodeJS.Timeout | undefined;
+  private releaseReplenishImmediate: NodeJS.Immediate | undefined;
   private evictInFlight: Promise<void> | undefined;
   private warmupCleanupInFlight = 0;
   private replenishSuppressionEpoch = 0;
@@ -520,6 +522,7 @@ export class StandbyChannelPool {
   private readonly recoveryProbeCooldownMs: number;
   private lastRecoveryProbeAt: number | undefined;
   private readonly spawnProcess: typeof spawn;
+  private detachReleaseListener: (() => void) | undefined;
 
   constructor(private readonly options: StandbyChannelPoolOptions) {
     this.initialWarmupDelayMs =
@@ -536,6 +539,33 @@ export class StandbyChannelPool {
     this.recoveryProbeCooldownMs =
       options.recoveryProbeCooldownMs ?? DEFAULT_RECOVERY_PROBE_COOLDOWN_MS;
     this.spawnProcess = options.spawnProcess ?? spawn;
+    if (options.replenishMode === 'idle') {
+      this.detachReleaseListener = options.processRegistry.onChildReleased?.(
+        (tracked) => {
+          if (this.standbyTrackedChildren.has(tracked)) return;
+          if (this.disposed || this.releaseReplenishImmediate) return;
+          const suppressionEpoch = this.replenishSuppressionEpoch;
+          this.releaseReplenishImmediate = setImmediate(() => {
+            this.releaseReplenishImmediate = undefined;
+            if (
+              !this.disposed &&
+              this.replenishSuppressionEpoch === suppressionEpoch &&
+              !this.slot &&
+              !this.warmupTimer &&
+              !this.evictInFlight &&
+              this.warmupCleanupInFlight === 0 &&
+              this.claimingSlots.size === 0 &&
+              this.consecutiveFailures === 0 &&
+              this.shouldReplenish() &&
+              this.hasCapacityForStandby()
+            ) {
+              this.scheduleReplenish(this.replenishDelayMs);
+            }
+          });
+          this.releaseReplenishImmediate.unref?.();
+        },
+      );
+    }
   }
 
   scheduleInitialWarmup(): void {
@@ -719,18 +749,13 @@ export class StandbyChannelPool {
     }
     this.claimingSlots.add(slot);
     this.notifyReadyWaiters();
+    const claimSuppressionEpoch = this.replenishSuppressionEpoch;
 
+    let ackWait: { promise: Promise<string>; cancel: () => void } | undefined;
     try {
       if (!slot.child.stdin || !slot.child.stdout) {
         throw new Error('Standby child missing stdio streams');
       }
-      const ackWait = readSingleControlLine(slot.child.stdout, {
-        timeoutMs: this.claimTimeoutMs,
-        maxBytes: ACP_STANDBY_MAX_CONTROL_LINE_BYTES,
-        signal: request.signal,
-        exited: slot.trackedChild.exited,
-      });
-
       const envOverrides = request.directBind
         ? computeDirectBindEnvOverrides(slot.childEnv, request.targetChildEnv)
         : undefined;
@@ -744,7 +769,14 @@ export class StandbyChannelPool {
           ? { standbyOnlyLightweightBootstrap: true }
           : {}),
       };
-      slot.child.stdin.write(`${JSON.stringify(payload)}\n`);
+      const serializedPayload = `${JSON.stringify(payload)}\n`;
+      ackWait = readSingleControlLine(slot.child.stdout, {
+        timeoutMs: this.claimTimeoutMs,
+        maxBytes: ACP_STANDBY_MAX_CONTROL_LINE_BYTES,
+        signal: request.signal,
+        exited: slot.trackedChild.exited,
+      });
+      slot.child.stdin.write(serializedPayload);
 
       const ackLine = await ackWait.promise;
       const parsed = parseControlJson(ackLine);
@@ -763,24 +795,38 @@ export class StandbyChannelPool {
       }
 
       this.claimingSlots.delete(slot);
+      this.standbyTrackedChildren.delete(slot.trackedChild);
       slot.detachStdinErrorGuard();
       this.lastClaimResultValue = 'hit';
       this.claimsSucceeded++;
       this.consecutiveFailures = 0;
-      this.scheduleReplenish(this.replenishDelayMs);
+      if (this.replenishSuppressionEpoch === claimSuppressionEpoch) {
+        this.scheduleReplenish(this.replenishDelayMs);
+      }
       return {
         child: slot.child,
         trackedChild: slot.trackedChild,
         switchStderrSink: slot.switchStderrSink,
       };
     } catch (error) {
+      if (ackWait) {
+        void ackWait.promise.catch(() => {});
+        ackWait.cancel();
+      }
       this.claimingSlots.delete(slot);
       this.lastClaimResultValue = 'miss_error';
       this.claimsMissed++;
-      const suppressionEpoch = this.replenishSuppressionEpoch;
       const termination = this.terminateSlotSilently(slot);
       if (request.signal?.aborted) {
-        void termination.finally(() => this.notifyReadyWaiters());
+        void termination.finally(() => {
+          if (
+            !this.disposed &&
+            this.replenishSuppressionEpoch === claimSuppressionEpoch
+          ) {
+            this.scheduleReplenish(this.replenishDelayMs);
+          }
+          this.notifyReadyWaiters();
+        });
         throw request.signal.reason instanceof Error
           ? request.signal.reason
           : new Error('ACP channel spawn was aborted');
@@ -792,6 +838,12 @@ export class StandbyChannelPool {
         this.warmupCleanupInFlight--;
       }
       if (request.signal?.aborted) {
+        if (
+          !this.disposed &&
+          this.replenishSuppressionEpoch === claimSuppressionEpoch
+        ) {
+          this.scheduleReplenish(this.replenishDelayMs);
+        }
         this.notifyReadyWaiters();
         throw request.signal.reason instanceof Error
           ? request.signal.reason
@@ -809,7 +861,7 @@ export class StandbyChannelPool {
         error instanceof StandbyBindRejectedError &&
         error.code === 'chdir_failed';
       const suppressReplenish =
-        this.replenishSuppressionEpoch !== suppressionEpoch;
+        this.replenishSuppressionEpoch !== claimSuppressionEpoch;
       if (!perRequestFailure) {
         this.recordWarmupFailure({ suppressReplenish });
       } else {
@@ -831,11 +883,13 @@ export class StandbyChannelPool {
     if (opts?.suppressReplenish) {
       this.replenishSuppressionEpoch++;
       this.clearWarmupTimer();
+      this.clearReleaseReplenishImmediate();
     }
     if (this.evictInFlight) {
       await this.evictInFlight;
       if (opts?.suppressReplenish) {
         this.clearWarmupTimer();
+        this.clearReleaseReplenishImmediate();
         this.notifyReadyWaiters();
       }
       return false;
@@ -847,9 +901,16 @@ export class StandbyChannelPool {
         if (hadWarmupTimer) this.notifyReadyWaiters();
         return false;
       }
+      const suppressionEpoch = this.replenishSuppressionEpoch;
       const task = this.drainInFlightTerminations().finally(() => {
         if (this.evictInFlight === task) {
           this.evictInFlight = undefined;
+        }
+        if (
+          opts?.suppressReplenish ||
+          this.replenishSuppressionEpoch !== suppressionEpoch
+        ) {
+          this.clearReleaseReplenishImmediate();
         }
         this.notifyReadyWaiters();
       });
@@ -870,10 +931,11 @@ export class StandbyChannelPool {
           this.evictInFlight = undefined;
         }
         if (
-          !opts?.suppressReplenish &&
-          this.replenishSuppressionEpoch === suppressionEpoch &&
-          !this.disposed
+          opts?.suppressReplenish ||
+          this.replenishSuppressionEpoch !== suppressionEpoch
         ) {
+          this.clearReleaseReplenishImmediate();
+        } else if (!this.disposed) {
           this.scheduleReplenish(this.replenishDelayMs);
         }
         this.notifyReadyWaiters();
@@ -886,7 +948,10 @@ export class StandbyChannelPool {
   shutdown(): Promise<void> {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.disposed = true;
+    this.detachReleaseListener?.();
+    this.detachReleaseListener = undefined;
     this.clearWarmupTimer();
+    this.clearReleaseReplenishImmediate();
     this.notifyReadyWaiters();
 
     const slotsToTerminate: StandbySlot[] = [];
@@ -924,7 +989,10 @@ export class StandbyChannelPool {
 
   killAllSync(): void {
     this.disposed = true;
+    this.detachReleaseListener?.();
+    this.detachReleaseListener = undefined;
     this.clearWarmupTimer();
+    this.clearReleaseReplenishImmediate();
     this.notifyReadyWaiters();
     const slotsToKill: StandbySlot[] = [];
     if (this.slot) {
@@ -962,6 +1030,13 @@ export class StandbyChannelPool {
     if (this.warmupTimer) {
       clearTimeout(this.warmupTimer);
       this.warmupTimer = undefined;
+    }
+  }
+
+  private clearReleaseReplenishImmediate(): void {
+    if (this.releaseReplenishImmediate) {
+      clearImmediate(this.releaseReplenishImmediate);
+      this.releaseReplenishImmediate = undefined;
     }
   }
 
@@ -1003,8 +1078,11 @@ export class StandbyChannelPool {
     if (!policy || policy.maxConcurrentChildren === null) {
       return true;
     }
-    if (policy.maxConcurrentChildren <= 1) {
-      if (this.options.allowSingleChildCapacity) {
+    if (policy.maxConcurrentChildren <= 0) {
+      return false;
+    }
+    if (policy.maxConcurrentChildren === 1) {
+      if (this.options.allowSingleChildCapacity === true) {
         return this.options.processRegistry.committedProcessCount === 0;
       }
       return false;
@@ -1127,6 +1205,7 @@ export class StandbyChannelPool {
     }
 
     const trackedChild = reservation.attach(child, { ownsProcessTree: true });
+    this.standbyTrackedChildren.add(trackedChild);
 
     let activeStderrSink: StandbyStderrSink | undefined;
     try {

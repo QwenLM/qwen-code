@@ -3201,6 +3201,9 @@ export async function runAcpAgent(
     externalToolGuardProviderAttached?: boolean;
     settingsWatcher?: import('../config/settingsWatcher.js').SettingsWatcher;
     standbyOnlyLightweightBootstrap?: boolean;
+    onPostInitialize?: () =>
+      | import('../config/settingsWatcher.js').SettingsWatcher
+      | undefined;
   },
 ) {
   // Conversations-runtime provenance, accepted by the CLI entry point only in
@@ -3272,7 +3275,7 @@ export async function runAcpAgent(
       skipMcpDiscovery: true,
       disableBundledGeneratedUi: true,
       ...(options?.standbyOnlyLightweightBootstrap
-        ? { skipSkillManager: true }
+        ? { skipSkillManager: true, lenientToolWarmup: true }
         : {}),
       // Bind the workspace-level manager's SDK callback so a runtime-added
       // client-hosted MCP server (#5626) round-trips over the parent WS.
@@ -3297,6 +3300,9 @@ export async function runAcpAgent(
   let agentInstance: QwenAgent | undefined;
   let connection: AgentSideConnection;
   let output: ReturnType<typeof createAcpOutput>;
+  let stopHooksSettingsWatcher: () => void = () => {};
+  let postInitializeWatchersStarted = false;
+  let acpClosing = false;
   markAcpStartup('transportSetupStart');
   try {
     output = createAcpOutput(process.stdout);
@@ -3370,6 +3376,31 @@ export async function runAcpAgent(
           void initializeTelemetry(config).then(() => {
             registerAcpEventLoopLagGauge(() => eventLoopMonitor.snapshot());
           });
+          if (
+            options?.standbyOnlyLightweightBootstrap === true &&
+            !postInitializeWatchersStarted &&
+            !acpClosing &&
+            !config.getShellExecutionSandbox?.()
+          ) {
+            postInitializeWatchersStarted = true;
+            try {
+              const deferredWatcher = options.onPostInitialize?.();
+              stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
+                settings,
+                () =>
+                  agentInstance
+                    ? agentInstance.applyHooksReloadToKnownConfigs(true)
+                    : Promise.resolve(),
+                deferredWatcher ?? options.settingsWatcher,
+              );
+            } catch (err) {
+              debugLogger.warn(
+                `[ACP] Deferred settings watcher startup failed: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            }
+          }
         }
       },
     });
@@ -3409,19 +3440,20 @@ export async function runAcpAgent(
     throw err;
   }
 
-  const stopHooksSettingsWatcher =
-    config.getShellExecutionSandbox?.() ||
-    options?.standbyOnlyLightweightBootstrap === true
-      ? () => {}
-      : startAcpHooksSettingsWatcher(
-          settings,
-          () =>
-            agentInstance
-              ? agentInstance.applyHooksReloadToKnownConfigs(true)
-              : Promise.resolve(),
-          options?.settingsWatcher,
-        );
-  registerCleanup(stopHooksSettingsWatcher);
+  if (
+    !config.getShellExecutionSandbox?.() &&
+    options?.standbyOnlyLightweightBootstrap !== true
+  ) {
+    stopHooksSettingsWatcher = startAcpHooksSettingsWatcher(
+      settings,
+      () =>
+        agentInstance
+          ? agentInstance.applyHooksReloadToKnownConfigs(true)
+          : Promise.resolve(),
+      options?.settingsWatcher,
+    );
+  }
+  registerCleanup(() => stopHooksSettingsWatcher());
 
   // Both the SIGTERM handler and the IDE-initiated close path need
   // to drain the MCP pool before runExitCleanup. Single helper
@@ -3619,6 +3651,7 @@ export async function runAcpAgent(
   const shutdownHandler = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    acpClosing = true;
     prepareFileWatchersForProcessExit();
     debugLogger.debug('[ACP] Shutdown signal received, closing streams');
 
@@ -3683,6 +3716,7 @@ export async function runAcpAgent(
   const shutdownFailures: unknown[] = [];
   try {
     await connection.closed;
+    acpClosing = true;
     prepareFileWatchersForProcessExit();
     if (agentInstance?.isTrustedManagedParent()) {
       try {
@@ -3705,6 +3739,7 @@ export async function runAcpAgent(
   } catch (error) {
     shutdownFailures.push(error);
   } finally {
+    acpClosing = true;
     try {
       if (!shuttingDown) await output.close();
     } catch (error) {

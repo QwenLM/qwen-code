@@ -47,7 +47,7 @@ function buildStandbyVirtualPrimaryStatus(
     return {
       v: STATUS_SCHEMA_VERSION,
       workspaceCwd,
-      state: 'live',
+      state: 'idle',
       runtimeLive: true,
       runtimeEpoch: 1,
       capabilities: {
@@ -117,6 +117,7 @@ function registerFor(
             STANDBY_ENSURE_WAIT_TIMEOUT_MS,
           )) ||
           standbyPrimaryReadiness.isReady();
+        runtime.generationGuard?.assertOpen();
         if (!ready) {
           sendBridgeError(res, new WorkspaceRuntimeStillStartingError(), {
             route,

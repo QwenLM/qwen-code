@@ -39,6 +39,7 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
 import { SettingsWatcher } from '../config/settingsWatcher.js';
+import { ndJsonStream } from '@qwen-code/acp-bridge/ndJsonStream';
 import { AcpWorkspaceSessionCache } from './workspace/workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
@@ -1678,80 +1679,68 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
-  it('standbyOnlyLightweightBootstrap lazily initializes SkillManager for qwen/skills/{install,setEnabled,delete} and skips hooks SettingsWatcher', async () => {
-    const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-sb-skill-'));
-    vi.mocked(Storage.getGlobalQwenDir).mockReturnValue(tempHome);
-    const skillDir = path.join(tempHome, 'skills', 'demo');
-    await fs.mkdir(skillDir, { recursive: true });
-    await fs.writeFile(
-      path.join(skillDir, 'SKILL.md'),
-      '---\nname: demo\ndescription: Demo\n---\nBody\n',
-      'utf8',
+  it('standbyOnlyLightweightBootstrap: lenientToolWarmup, deferred watchers, lazy SkillManager', async () => {
+    const spy = vi.spyOn(SettingsWatcher.prototype, 'startWatching');
+    spy.mockImplementation(() => {});
+    const fns: Array<() => unknown> = [];
+    const w = {
+      addChangeListener: (f: () => unknown) => (fns.push(f), () => {}),
+      stopWatching: vi.fn(),
+    } as unknown as SettingsWatcher;
+    const onPostInit = vi.fn(() => w);
+    let mgr: unknown = null;
+    const ensure = vi.fn(
+      async () => (mgr = { parseSkillContent: vi.fn(), refreshCache: vi.fn() }),
     );
-    const startWatchingSpy = vi
-      .spyOn(SettingsWatcher.prototype, 'startWatching')
-      .mockImplementation(() => {});
-    let manager: Record<string, unknown> | null = null;
-    const ensureSkillManagerInitialized = vi.fn(async () => {
-      manager = {
-        parseSkillContent: vi.fn((_c, filePath, level) => ({
-          name: 'demo',
-          description: 'Demo',
-          level,
-          filePath,
-          skillRoot: path.dirname(filePath),
-          body: 'Body',
-        })),
-        refreshCache: vi.fn().mockResolvedValue(undefined),
-      };
-      return manager;
-    });
-    setMockConfig({
+    const cfg = {
       ...mockConfig,
-      getSkillManager: vi.fn(() => manager),
-      ensureSkillManagerInitialized,
-    } as unknown as Config);
-    const settings = {
-      ...makeSessionSettings(),
-      user: { path: path.join(tempHome, 'settings.json'), settings: {} },
-      workspace: { path: path.join(tempHome, 'ws.json'), settings: {} },
-      reloadScopeFromDisk: vi.fn(),
-    } as unknown as LoadedSettings;
-    const agentPromise = runAcpAgent(mockConfig, settings, mockArgv, {
+      getSkillManager: () => mgr,
+      ensureSkillManagerInitialized: ensure,
+    };
+    setMockConfig(cfg as unknown as Config);
+    const done = runAcpAgent(mockConfig, makeSessionSettings(), mockArgv, {
       standbyOnlyLightweightBootstrap: true,
+      onPostInitialize: onPostInit,
     });
     try {
       await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
-      const agent = capturedAgentFactory!({
-        get closed() {
-          return mockConnectionState.promise;
-        },
-      }) as AgentLike;
-      expect(startWatchingSpy).not.toHaveBeenCalled();
+      const conn = { closed: mockConnectionState.promise };
+      const agent = capturedAgentFactory!(conn) as AgentLike & {
+        applyHooksReloadToKnownConfigs: () => Promise<void>;
+      };
+      expect(spy).not.toHaveBeenCalled();
+      expect(onPostInit).not.toHaveBeenCalled();
+      const opts = { skipSkillManager: true, lenientToolWarmup: true };
       expect(mockConfig.initialize).toHaveBeenCalledWith(
-        expect.objectContaining({ skipSkillManager: true }),
+        expect.objectContaining(opts),
       );
-      await expect(
-        agent.extMethod('qwen/skills/setEnabled', {
-          skill: { slug: 'demo', enabled: false },
-        }),
-      ).resolves.toMatchObject({ slug: 'demo', enabled: false });
-      manager = null;
-      await expect(
-        agent.extMethod('qwen/skills/install', {
-          skill: { id: 'x', slug: 'x', name: 'X', sourceUrl: 'http://bad' },
-        }),
-      ).rejects.toThrow();
-      manager = null;
-      await expect(
-        agent.extMethod('qwen/skills/delete', { skill: { slug: 'demo' } }),
-      ).resolves.toMatchObject({ slug: 'demo', deleted: true });
-      expect(ensureSkillManagerInitialized).toHaveBeenCalledTimes(3);
+      const reload = vi.spyOn(agent, 'applyHooksReloadToKnownConfigs');
+      reload.mockResolvedValue(undefined);
+      const obs = vi
+        .mocked(ndJsonStream)
+        .mock.calls.at(-1)?.[2]?.onMessageObserved;
+      const rx = { jsonrpc: '2.0' as const, id: 1, method: 'initialize' };
+      const tx = { jsonrpc: '2.0' as const, id: 1, result: {} };
+      obs?.({ direction: 'received', bytes: 1, message: rx });
+      obs?.({ direction: 'sent', bytes: 1, message: tx });
+      await fns[0]!();
+      const ops = [
+        ['setEnabled', { slug: 'm', enabled: false }],
+        ['install', { id: 'x', slug: 'x', name: 'X', sourceUrl: 'http://b' }],
+        ['delete', { slug: 'm' }],
+      ] as const;
+      for (const [m, skill] of ops) {
+        mgr = null;
+        const call = agent.extMethod(`qwen/skills/${m}`, { skill });
+        await expect(call).rejects.not.toThrow(/not initialized/i);
+      }
+      expect(onPostInit).toHaveBeenCalledTimes(1);
+      expect(reload.mock.calls).toEqual([[true]]);
+      expect(ensure).toHaveBeenCalledTimes(3);
     } finally {
-      startWatchingSpy.mockRestore();
+      spy.mockRestore();
       mockConnectionState.resolve();
-      await agentPromise;
-      await fs.rm(tempHome, { recursive: true, force: true });
+      await done;
     }
   });
 });

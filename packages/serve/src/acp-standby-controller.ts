@@ -116,14 +116,14 @@ export function createServeAcpStandbyPool(
   }
   const standbyOnly = options.standbyOnly === true;
   if (
-    !standbyOnly &&
     !isServeAcpStandbyEnabled({ enabled: options.enabled, env: options.env })
   ) {
     return undefined;
   }
   // Under --standby-only, direct-bind forwards the workspace env delta
-  // (including QWEN_RUNTIME_DIR) and fallback claims evict on mismatch, so
-  // relative runtime dirs only disable non-standby-only pre-warming.
+  // (including QWEN_RUNTIME_DIR and QWEN_CODE_MEMORY_BASE_DIR) without
+  // requiring a fingerprint match, so relative runtime dirs only disable
+  // non-standby-only pre-warming.
   if (!standbyOnly) {
     const runtimeEnvKey = [
       'QWEN_RUNTIME_DIR',

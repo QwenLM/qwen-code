@@ -671,7 +671,13 @@ export function createSpawnChannelFactory(
 
     if (options.standbyPool) {
       if (directBind && options.standbyPool.snapshot().state !== 'ready') {
-        await options.standbyPool.waitForReady(30_000, signal);
+        const ready = await options.standbyPool.waitForReady(undefined, signal);
+        if (!ready && !signal?.aborted) {
+          options.onDiagnosticLine?.(
+            `ACP standby directBind wait timed out or did not become ready for ${workspaceCwd}; falling back to cold spawn`,
+            'warn',
+          );
+        }
       }
       const fingerprint = computeStandbyFingerprint({
         execPath: process.execPath,

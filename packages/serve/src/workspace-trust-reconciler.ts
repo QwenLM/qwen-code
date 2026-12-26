@@ -60,6 +60,7 @@ export interface WorkspaceTrustReconcilerOptions {
     nextMaterialization: string;
     decision: DaemonWorkspaceTrustDecision;
   }) => boolean;
+  readonly isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   readonly onHistoryIncomplete?: (entry: WorkspaceEntry) => void;
   readonly onError?: (entry: WorkspaceEntry, error: unknown) => void;
 }
@@ -124,6 +125,14 @@ export function createWorkspaceTrustReconciler(
         return;
       }
     } else {
+      if (
+        entry.state === 'active' &&
+        (entry.current?.runtime.provenance === 'standby-bound' ||
+          options.isStandbyBoundWorkspace?.(entry.workspaceCwd) === true)
+      ) {
+        options.registry.advancePolicyRevision(entry, snapshot.revision);
+        return;
+      }
       if (!options.registry.beginReplacement(entry, snapshot.revision)) return;
     }
 
@@ -279,7 +288,8 @@ export function createWorkspaceTrustReconciler(
         entry.state === 'active' &&
         (current?.runtime.provenance === 'managed-scratch' ||
           current?.runtime.provenance === 'live-conversation' ||
-          current?.runtime.provenance === 'standby-bound')
+          current?.runtime.provenance === 'standby-bound' ||
+          options.isStandbyBoundWorkspace?.(entry.workspaceCwd) === true)
       ) {
         options.registry.advancePolicyRevision(entry, snapshot.revision);
         continue;

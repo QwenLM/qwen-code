@@ -42,24 +42,26 @@
      - 关闭 `deferRuntimeUntilFirstHealth`，跳过主工作区 ACP 急切预热，立即预热 1 个无租户 Standby ACP（`initialWarmupDelayMs: 0`、`idleTtlMs: 0`），不受主工作区信任状态或 `maxConcurrentChildren === 1` 限制。
      - 保护未绑定 Standby ACP 不被 `--idle-acp-reclaim-after-ms 0`、空闲 TTL 自动驱逐及内存压力回收误杀。
      - `--standby-replenish idle` 在已有已绑定 ACP 存活时不额外补槽，在 2 vCPU / 4 GiB 容器下保持零额外内存开销。
-     - 在主工作区受信任时，主工作区的 `GET /workspaces/:primary/runtime/status` 与 `POST /workspaces/:primary/runtime/ensure` 由已预热的未绑定 Standby ACP 背书返回就绪状态（`runtimeLive: true`、稳定 `runtimeEpoch`、`skills.state: "ready"`、`mcp.state: "ready"`）而不消耗该 Standby 槽；在 `standby/bind` 绑定动态工作区后保持主工作区状态与 epoch 稳定；仅当兜底链路实际请求主工作区 `reload` 或 `session` 时再懒绑定（未受信任的主工作区仍通过 `requireTrustedWorkspaceRuntime` 返回 `403 untrusted_workspace`）。
+     - 在主工作区受信任时，主工作区的 `GET /workspaces/:primary/runtime/status` 与 `POST /workspaces/:primary/runtime/ensure` 由已预热的未绑定 Standby ACP 背书返回就绪状态（`state: "idle"`、`runtimeLive: true`、稳定 `runtimeEpoch`、`skills.state: "ready"`、`mcp.state: "ready"`）而不消耗该 Standby 槽；从就绪池进入 `standby/bind` 绑定动态工作区期间及之后保持主工作区状态与 epoch 稳定；若无就绪槽且绑定失败则回落至 `starting`（`runtimeLive: false`）；仅当兜底链路实际请求主工作区 `reload` 或 `session` 时再懒绑定（未受信任的主工作区仍通过 `requireTrustedWorkspaceRuntime` 返回 `403 untrusted_workspace`）。
+     - 在 `--standby-only` 下跳过主工作区在启动阶段的定时任务绑定会话急切水合与保活，防止主工作区任务在启动期抢占未绑定 Standby ACP。
 
 2. **模块预载与子进程侧 TLS 预连**：
    - 在 Standby 驻留阶段（`packages/cli/src/acp-integration/acp-standby-handoff.ts`）通过动态 `import()` 预加载运行时分包（`preloadRuntimeFetchModule`、`openaiContentGenerator`、`loggingContentGenerator`、`theme-manager`）并预热 `canUseRipgrep()`，不向 serve 快路径静态闭包引入静态导入。
-   - **在 Standby ACP 子进程内**通过 `buildRuntimeFetchOptions('openai', proxy)` 执行非阻塞 `undici` TLS 预连（预热 OpenAI/DashScope 实际复用的 `dispatcherCache` 连接池），若驻留超过 `keepAliveTimeout`（60 s）则在 bind 时续热。
-   - 精简 Standby 绑定后的 ACP 子进程 bootstrap 初始化开销，使 `standby/bind` 顺利完成 ACP `initialize` 且不再与后续 `session/new` 重复执行重盘扫。
+   - **在 Standby ACP 子进程内**通过 `buildRuntimeFetchOptions('openai', proxy)` 执行非阻塞 `undici` TLS 预连，代理优先级与 `Config.getProxy()` 完全一致（`--proxy` > settings `proxy` > `HTTPS_PROXY`/`https_proxy`/`HTTP_PROXY`/`http_proxy`，并将 `NO_PROXY` 交由 `EnvHttpProxyAgent` 原生处理以确保与正式 LLM 请求命中同一 `dispatcherCache` 池），若驻留超过 `keepAliveTimeout`（60 s）或目标/代理变更则在 bind 时续热；设置 `QWEN_CODE_DISABLE_PRECONNECT=1` 时完全跳过预连。
+   - 精简 Standby 绑定后的 ACP 子进程 bootstrap 初始化开销（传入 `skipSkillManager: true, lenientToolWarmup: true`，并将 `SettingsWatcher` 与 ACP hooks 热重载监听推迟至首个 ACP `initialize` 响应发出后再启动），使 `standby/bind` 顺利完成 ACP `initialize` 且不再与后续 `session/new` 重复执行重盘扫，同时保留初始化后的配置/Hook 热重载能力。
 
 3. **HTTP 控制路由 `POST /qwen/control/standby/bind`**（路由归属：**process-global**）：
    - 必须通过主监听端口的显式 Bearer Token 认证（`requestWasAuthenticated(req)` 且为主监听端口；不要求浏览器 CSRF/Origin 请求头）。
    - 请求 JSON：`{ workspaceCwd, compiledIndexPath?, extensionPins?, modelSpec?, deferMcpDiscovery? }`。
-   - 基于 `realpath` 规范化后的 `workspaceCwd` 同步串行状态机（`unbound -> binding -> bound`）：
+   - 通过共享的 `translateAndCheckAbsoluteWorkspacePath` / `canonicalizeWorkspace` 辅助函数转换并规范化 `workspaceCwd`，基于 `realpath` 规范化结果执行同步串行状态机（`unbound -> binding -> bound`）：
      - 相同 `workspaceCwd`：幂等返回 `200 { bound: true, workspaceCwd, acpPid, bindMs }`（`acpPid` 为正整数，`bindMs` 为非负整数）。
      - 不同 `workspaceCwd`：返回 `409 { code: "STANDBY_ALREADY_BOUND", error }`。
-   - 将 `workspaceCwd` 动态注册进 `workspaceRegistry` 为 `active`、`trusted`、不可移除（`removable: false`）的非主工作区运行时（递增 `workspaceRegistry.revision`，使后续 `POST /workspaces { cwd, persist: true }` 调用幂等返回 HTTP `200`，而未携带 `persist: true` 的重复注册返回 `409 workspace_exists`），通过直绑认领已停泊的 Standby ACP（透传环境增量与轻量 bootstrap 标记避免 fingerprint 失配，同时在 HTTP 入口校验 PR-2/PR-5 可选元数据字段），挂载至该工作区 `AcpSessionBridge`（带 `keepAliveMs` 保活），并等待完整 ACP `initialize` 完成后返回 `200`。
+   - 将 `workspaceCwd` 动态注册进 `workspaceRegistry` 为 `active`、`trusted`、不可移除（`removable: false`）的非主工作区运行时（递增 `workspaceRegistry.revision`，使后续 `POST /workspaces { cwd, persist: true }` 调用幂等返回 HTTP `200`，而未携带 `persist: true` 的重复注册返回 `409 workspace_exists`）；无论是新创建的 `standby-bound` 运行时还是被采纳的既有受信任工作区，均在绑定后锁定不可移除（`DELETE /workspaces/:workspace` 返回 `409`）且不可变更信任状态——在 REST（`/workspace(s)/.../trust/{request,grant}` 返回 `409 standby_bound_trust_fixed`）与 ACP JSON-RPC（`_qwen/workspace/trust/{request,grant}` 返回 `INVALID_REQUEST` `standby_bound_trust_fixed`）双通道统一强制执行；通过直绑认领已停泊的 Standby ACP（透传环境增量与轻量 bootstrap 标记避免 fingerprint 失配，同时在 HTTP 入口校验 PR-2/PR-5 可选元数据字段），挂载至该工作区 `AcpSessionBridge`（带 `keepAliveMs` 保活），并等待完整 ACP `initialize` 完成后返回 `200`。
 
 4. **`GET /capabilities` 能力协商**：
    - 标准 `qwen serve` 模式下 `features` 保持 `ServeFeature[]` 数组（100% 向后兼容）。
    - `--standby-only` 模式下（同时覆盖启动期 bootstrap 与运行期 `/capabilities` 路由，并计入 ETag `cacheKey`），`features` 输出为 JSON Object，将全部已启用的 serve 特性置为 `true`，并附带布尔键 `standbyBind`、`bootstrapAndPromptV1`、`compiledExtensionIndexV1`；顶层不含非空 `error`、`errorCode`、`code` 或非 `true` 的 `success`，保留 `workspaces[]` 与 `qwenCodeVersion`。
+   - 一方客户端（`@qwen-code/sdk`、Web Shell 可用性探测与 Provider、daemon 通道 worker）自动将布尔映射形态的 `features` 归一化为 `string[]`（保留所有 `true` 项并排除 `false` 项），使既有能力判断在 `--standby-only` 下无缝工作。
 
 ### PR-2：L1 预编译扩展索引与 `POST /qwen/control/compiled-index/reload`
 
@@ -91,7 +93,7 @@
 
 ## 风险与后续兼容说明
 
-- **`--standby-only` 下 Object 形态 `features` 的消费侧灰度说明**：期望 Object 形态 `features` 的调用方（如 Standby/Bootstrap 客户端）在开启 `--standby-only` 后立即生效；同一 Pod 上若仍有强断言 `features.isArray()` 的旧调用方，须在生产启用 `--standby-only` 前将其升级为兼容布尔特性对象。
+- **`--standby-only` 下 Object 形态 `features` 的消费侧兼容说明**：`@qwen-code/sdk`、Web Shell 与 daemon 通道 worker 已自动兼容并将布尔映射形态的 `features` 归一化为 `string[]`；同一 Pod 上若仍有强断言 `Array.isArray(features)` 的外部旧调用方，须在启用 `--standby-only` 前将其升级为兼容布尔特性对象。
 - **核心改动门禁与可评审性**：5 个 PR 均按 `feat(...)` 归类，单个 PR 在 `packages/core/src/**` 的净增生产代码控制在 `< 500` 行以内，新增测试按主题拆分至 `< 1,000` 行的独立 sibling 测试文件。
 
 ## 验证方案与验收标准

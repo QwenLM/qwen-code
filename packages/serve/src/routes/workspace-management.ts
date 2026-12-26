@@ -248,6 +248,7 @@ export interface WorkspaceManagementRouteDeps {
     options: { provenance: WorkspaceRuntimeProvenance },
   ) => Promise<WorkspaceRuntime>;
   managedScratchRoot?: ManagedScratchRoot;
+  isStandbyBoundWorkspace?: (workspaceCwd: string) => boolean;
   validateWorkspaceRuntimeForPublication?: (
     runtime: WorkspaceRuntime,
   ) => Promise<WorkspaceRuntime>;
@@ -2595,7 +2596,13 @@ export function registerWorkspaceManagementRoutes(
             : {}),
           primary: runtime.primary,
           trusted: runtime.trusted,
-          ...(runtimeRemoval ? { removable: runtime.removable === true } : {}),
+          ...(runtimeRemoval
+            ? {
+                removable:
+                  runtime.removable === true &&
+                  deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) !== true,
+              }
+            : {}),
         });
       } catch (err) {
         writeStderrLine(
@@ -2640,7 +2647,10 @@ export function registerWorkspaceManagementRoutes(
         });
         return;
       }
-      if (runtime.removable !== true) {
+      if (
+        runtime.removable !== true ||
+        deps.isStandbyBoundWorkspace?.(runtime.workspaceCwd) === true
+      ) {
         res.status(409).json({
           error:
             'This workspace runtime is pinned and cannot be removed at runtime',

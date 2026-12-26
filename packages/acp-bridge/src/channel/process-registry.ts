@@ -82,8 +82,20 @@ interface OwnershipSnapshot {
 export class ProcessRegistry {
   private readonly reservations = new Set<symbol>();
   private readonly children = new Set<TrackedChild>();
+  private readonly releaseListeners = new Set<
+    (tracked: TrackedChildProcess) => void
+  >();
   private draining = false;
   private shutdownPromise: Promise<void> | undefined;
+
+  onChildReleased(
+    listener: (tracked: TrackedChildProcess) => void,
+  ): () => void {
+    this.releaseListeners.add(listener);
+    return () => {
+      this.releaseListeners.delete(listener);
+    };
+  }
 
   reserve(): ProcessReservation {
     if (this.draining) {
@@ -103,6 +115,15 @@ export class ProcessRegistry {
           options?.ownsProcessTree === true,
           () => {
             this.children.delete(tracked);
+            if (this.draining) return;
+            for (const listener of [...this.releaseListeners]) {
+              if (this.draining) return;
+              try {
+                listener(tracked);
+              } catch {
+                // Best-effort lifecycle notification.
+              }
+            }
           },
         );
         this.children.add(tracked);

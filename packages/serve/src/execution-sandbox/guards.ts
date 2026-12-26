@@ -343,6 +343,8 @@ export type ServeExecutionSandboxStartupOpts = Partial<
     | 'enableSessionShell'
     | 'channelSelection'
     | 'standbyOnly'
+    | 'standbyPoolSize'
+    | 'standbyReplenish'
   >
 >;
 
@@ -375,7 +377,11 @@ export function assertServeExecutionSandboxStartupAllowed(
   if (opts.channelSelection !== undefined) {
     unsupported.push('channel workers');
   }
-  if (opts.standbyOnly === true) {
+  if (
+    opts.standbyOnly === true ||
+    opts.standbyPoolSize !== undefined ||
+    opts.standbyReplenish !== undefined
+  ) {
     unsupported.push('standby-only mode');
   }
   if (extra.sshWorkspace) {

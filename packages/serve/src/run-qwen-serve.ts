@@ -148,6 +148,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import type { SharedSessionReaper } from '@qwen-code/acp-bridge/sharedSessionReaper';
 import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
@@ -5857,13 +5858,49 @@ async function runQwenServeImpl(
         : {}),
       ...(extraAcpArgs ? { extraArgs: extraAcpArgs } : {}),
     });
+    const wrapPrimaryChannelFactory = (
+      inner: ChannelFactory,
+      primaryWorkspaceCwd: string,
+      getExpectedRuntime?: () => WorkspaceRuntime | undefined,
+    ): ChannelFactory => {
+      if (opts.standbyOnly !== true) return inner;
+      return async (workspaceCwd, overrides, signal, startup) => {
+        const latch = standbyBindStateRef?.beginPrimarySpawnLatch(
+          primaryWorkspaceCwd,
+          getExpectedRuntime,
+        );
+        if (latch && startup) {
+          startup.onStartupSettled = (outcome) => {
+            if (outcome.ok) {
+              latch.commit(outcome.channel.pid);
+            } else {
+              latch.rollback(outcome.error);
+            }
+          };
+          return await inner(workspaceCwd, overrides, signal, startup);
+        }
+        try {
+          const channel = await inner(workspaceCwd, overrides, signal, startup);
+          latch?.commit(channel.pid);
+          return channel;
+        } catch (error) {
+          latch?.rollback(error);
+          throw error;
+        }
+      };
+    };
     const channelFactoryOptions = makeChannelFactoryOptions(
       daemonWorkspaceHash,
       runtimeEffectiveEnv,
     );
-    const channelFactory = guardServeSandboxChannelSpawns(
-      runtime.createSpawnChannelFactory(channelFactoryOptions),
-      pinnedExecutionSandbox,
+    const primaryRef: { current?: WorkspaceRuntime } = {};
+    const channelFactory = wrapPrimaryChannelFactory(
+      guardServeSandboxChannelSpawns(
+        runtime.createSpawnChannelFactory(channelFactoryOptions),
+        pinnedExecutionSandbox,
+      ),
+      boundWorkspace,
+      () => primaryRef.current,
     );
     const statusProvider = runtime.createDaemonStatusProvider({
       env: runtimeEffectiveEnv,
@@ -6558,7 +6595,6 @@ async function runQwenServeImpl(
     // Late-binds the bridge (constructed just below) via `() => bridgeRef`. Only
     // wired on the daemon-created bridge — an injected `deps.bridge` (embed/test)
     // brings its own options.
-    const primaryRef: { current?: WorkspaceRuntime } = {};
     const subSessionLauncher = createSubSessionLauncher({
       modelPolicyEnv: readSshWorkspace(boundWorkspace)
         ? undefined
@@ -8046,15 +8082,23 @@ async function runQwenServeImpl(
         wsHash,
         wsEnv.effectiveEnv,
       );
-      const wsChannelFactory = runtime.createSpawnChannelFactory(
+      const rawWsChannelFactory = runtime.createSpawnChannelFactory(
         wsChannelFactoryOptions,
       );
+      const wsRef: { current?: WorkspaceRuntime } = {};
+      const wsChannelFactory =
+        buildOptions?.primary === true
+          ? wrapPrimaryChannelFactory(
+              rawWsChannelFactory,
+              cwd,
+              () => wsRef.current,
+            )
+          : rawWsChannelFactory;
       const wsClientMcpRegistry = new ClientMcpSenderRegistry();
       // eslint-disable-next-line prefer-const
       let wsBridgeRef:
         | ReturnType<typeof runtime.createAcpSessionBridge>
         | undefined;
-      const wsRef: { current?: WorkspaceRuntime } = {};
       const wsSubSessionLauncher = createSubSessionLauncher({
         modelPolicyEnv:
           provenance === 'live-conversation' || readSshWorkspace(cwd)
@@ -9828,6 +9872,8 @@ async function runQwenServeImpl(
         app.locals?.['acpHandle'] as AcpHttpHandle | undefined;
       const trustReconciler = createWorkspaceTrustReconciler({
         registry: workspaceRegistry,
+        isStandbyBoundWorkspace: (cwd) =>
+          standbyBindStateRef?.isBoundWorkspaceCwd(cwd) === true,
         readLatestSnapshot: async () =>
           (await readWorkflowTrustAdmission()).snapshot,
         materializationKey: ({ entry, snapshot, decision }) =>
@@ -10083,7 +10129,9 @@ async function runQwenServeImpl(
       ? () => startRuntimeAfterHealth?.()
       : undefined,
   });
-  const deferredChannelWebhookAuth = deferRuntimeUntilFirstHealth
+  const waitForDeferredRuntimeRoutes =
+    deferRuntimeUntilFirstHealth || opts.standbyOnly === true;
+  const deferredChannelWebhookAuth = waitForDeferredRuntimeRoutes
     ? createDeferredChannelWebhookAuth(
         resolveChannelWebhookConfigSource,
         loadChannelWebhookConfigRuntime,
@@ -10093,8 +10141,7 @@ async function runQwenServeImpl(
   const app =
     runtimeApp ??
     createDelegatingServeApp(bootstrapApp, () => runtimeApp, {
-      waitForDeferredRuntimeRoutes:
-        deferRuntimeUntilFirstHealth || opts.standbyOnly === true,
+      waitForDeferredRuntimeRoutes,
       startRuntime: () => startRuntimeForRequest?.() ?? false,
       runtimeReady,
       authenticateDeferredRuntimeRequest: bearerAuth(
@@ -11245,9 +11292,11 @@ async function runQwenServeImpl(
               managedStandbyPool?.scheduleInitialWarmup();
             }
             await completeRuntimeStartup(runtime.app);
-            // Arm only once startup is proven. A failed readiness path already
-            // killed the pool, and a disposed pool ignores this call.
-            managedStandbyPool?.scheduleInitialWarmup();
+            if (opts.standbyOnly !== true) {
+              // Arm only once startup is proven. A failed readiness path
+              // already killed the pool, and a disposed pool ignores this call.
+              managedStandbyPool?.scheduleInitialWarmup();
+            }
           })
           .catch((err) => failRuntimeStartup(err));
         return true;

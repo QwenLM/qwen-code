@@ -939,6 +939,9 @@ export async function preconnectRuntimeOrigin(
       await new Promise<void>((resolve) => setImmediate(resolve));
       return true;
     }
+    if (proxyUrl || detectRuntime() !== 'bun') {
+      return false;
+    }
     const fetchFn = (runtimeOptions?.fetch ?? globalThis.fetch) as (
       input: string,
       init?: RequestInit & Record<string, unknown>,

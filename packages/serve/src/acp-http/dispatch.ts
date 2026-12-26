@@ -1371,8 +1371,39 @@ export class AcpDispatcher {
     private readonly workspaceRegistry?: WorkspaceRegistry,
     private readonly executionSandbox?: ExecutionSandboxSettings,
     private readonly isLiveSessionActive = liveSessionIsolation?.isSessionActive,
+    private readonly isStandbyBoundWorkspace?: (
+      workspaceCwd: string,
+    ) => boolean,
   ) {
     this.loadWorkspaceAgents = createWorkspaceAgentsLoader(boundWorkspace);
+  }
+
+  private getFixedTrustError(): { code: string; message: string } | undefined {
+    const runtime = this.workspaceRegistry?.getByWorkspaceCwd(
+      this.boundWorkspace,
+    );
+    if (runtime?.provenance === 'managed-scratch') {
+      return {
+        code: 'managed_scratch_trust_fixed',
+        message: 'Managed scratch workspace trust cannot be changed',
+      };
+    }
+    if (runtime?.provenance === 'live-conversation') {
+      return {
+        code: 'live_conversation_trust_fixed',
+        message: 'Live conversation workspace trust cannot be changed',
+      };
+    }
+    if (
+      runtime?.provenance === 'standby-bound' ||
+      this.isStandbyBoundWorkspace?.(this.boundWorkspace) === true
+    ) {
+      return {
+        code: 'standby_bound_trust_fixed',
+        message: 'Standby-bound workspace trust cannot be changed',
+      };
+    }
+    return undefined;
   }
 
   private sessionListCache() {
@@ -3939,6 +3970,18 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/request`: {
+          const fixedTrustError = this.getFixedTrustError();
+          if (fixedTrustError) {
+            if (id !== undefined) {
+              conn.sendConn(
+                error(id, RPC.INVALID_REQUEST, fixedTrustError.message, {
+                  errorKind: fixedTrustError.code,
+                  httpStatus: 409,
+                }),
+              );
+            }
+            return;
+          }
           const desiredState = params['desiredState'];
           if (desiredState !== 'trusted' && desiredState !== 'untrusted') {
             if (id !== undefined) {
@@ -3994,6 +4037,18 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/trust/grant`: {
+          const fixedTrustError = this.getFixedTrustError();
+          if (fixedTrustError) {
+            if (id !== undefined) {
+              conn.sendConn(
+                error(id, RPC.INVALID_REQUEST, fixedTrustError.message, {
+                  errorKind: fixedTrustError.code,
+                  httpStatus: 409,
+                }),
+              );
+            }
+            return;
+          }
           const ctx = this.wsCtx(conn, method);
           const status = await this.workspace.getWorkspaceTrustStatus(ctx);
           if (!status.folderTrustEnabled) {

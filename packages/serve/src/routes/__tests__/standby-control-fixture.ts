@@ -11,144 +11,158 @@ import type * as http from 'node:http';
 import type { Application } from 'express';
 import request from 'supertest';
 import { vi } from 'vitest';
+import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACP_STANDBY_BIND_MARKER,
   ACP_STANDBY_BOUND_MARKER,
   ACP_STANDBY_READY_MARKER,
   PRIVATE_ACP_STANDBY_TOKEN_ENV,
 } from '@qwen-code/acp-bridge/standbyChannelPool';
-import type {
-  AcpSessionBridge,
-  BridgeWorkspaceRuntimeLifecycleSnapshot,
-} from '../../acp-session-bridge.js';
-import type { WorkspaceRuntimeProvenance } from '../../managed-scratch-workspace.js';
+import type { AcpSessionBridge } from '../../acp-session-bridge.js';
+import type { WorkspaceRuntimeProvenance as Prov } from '../../managed-scratch-workspace.js';
 import { createServeApp, type ServeAppDeps } from '../../server.js';
+import { WorkspaceVoiceCoordinator } from '../../voice/workspace-voice-coordinator.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
+  type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../../workspace-registry.js';
+import { createDaemonWorkspaceService } from '../../workspace-service/index.js';
+import type { StandbyBindStateReader } from '../standby-control.js';
+import type { WorkspaceRuntimeRemovalController } from '../workspace-management.js';
 
 export const STANDBY_TEST_TOKEN = 'secret-token-123';
-const HOST = '127.0.0.1:0';
-const AUTH = `Bearer ${STANDBY_TEST_TOKEN}`;
+const AUTH = {
+  Host: '127.0.0.1:0',
+  Origin: 'http://127.0.0.1:0',
+  Authorization: `Bearer ${STANDBY_TEST_TOKEN}`,
+};
+type AppTarget = Application | http.Server;
 
-export function deferred() {
+export const deferred = () => {
   let resolve!: () => void;
   return { promise: new Promise<void>((r) => (resolve = r)), resolve };
-}
+};
 
 export function createStandbyStubScript(dir: string): string {
-  const p = path.join(dir, 'standby-serve-stub.mjs');
-  const T = JSON.stringify(PRIVATE_ACP_STANDBY_TOKEN_ENV);
-  const R = JSON.stringify(ACP_STANDBY_READY_MARKER);
-  const B = JSON.stringify(ACP_STANDBY_BIND_MARKER);
-  const D = JSON.stringify(ACP_STANDBY_BOUND_MARKER);
+  const [p, q] = [path.join(dir, 'standby-serve-stub.mjs'), JSON.stringify];
   fs.writeFileSync(
     p,
     `import rl from 'node:readline';
 for (const s of ['SIGTERM','SIGINT']) process.on(s, () => process.exit(0));
-const tok = process.env[${T}]; delete process.env[${T}];
-const out = (o) => process.stdout.write(JSON.stringify(o)+'\\n');
-if (tok) { out({ ${R}: 1, pid: process.pid }); const i = rl.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  i.once('line', (l) => { i.close(); const m = JSON.parse(l); if (m[${B}] !== 1 || m.token !== tok) { out({ ${D}: 0, error: 'unauthorized' }); process.exit(1); } out({ ${D}: 1 }); }); }
-setInterval(() => {}, 10_000);`,
-    'utf8',
+const t=process.env[${q(PRIVATE_ACP_STANDBY_TOKEN_ENV)}]; delete process.env[${q(PRIVATE_ACP_STANDBY_TOKEN_ENV)}];
+const out=(o)=>process.stdout.write(JSON.stringify(o)+'\\n');
+if(t){out({${q(ACP_STANDBY_READY_MARKER)}:1,pid:process.pid});const i=rl.createInterface({input:process.stdin,crlfDelay:Infinity});i.once('line',(l)=>{i.close();const m=JSON.parse(l);if(m[${q(ACP_STANDBY_BIND_MARKER)}]!==1||m.token!==t){out({${q(ACP_STANDBY_BOUND_MARKER)}:0,error:'unauthorized'});process.exit(1);}out({${q(ACP_STANDBY_BOUND_MARKER)}:1});});}
+setInterval(()=>{},10_000);`,
   );
   return p;
 }
 
+type RuntimeOpts = {
+  primary: boolean;
+  pid?: number;
+  trusted?: boolean;
+  provenance?: Prov;
+  preheatImpl?: (opts?: { keepAliveMs?: number }) => Promise<number | void>;
+  shutdownImpl?: () => Promise<void>;
+  onReloadDaemonEnv?: () => void;
+};
+
 export function makeStandbyRuntime(
   workspaceCwd: string,
-  o: {
-    primary: boolean;
-    pid?: number;
-    trusted?: boolean;
-    provenance?: WorkspaceRuntimeProvenance;
-    preheatImpl?: (opts?: { keepAliveMs?: number }) => Promise<number | void>;
-    shutdownImpl?: () => Promise<void>;
-  },
+  o: RuntimeOpts,
 ): WorkspaceRuntime {
-  let snap: BridgeWorkspaceRuntimeLifecycleSnapshot = {
-    state: 'cold',
-    runtimeLive: false,
-    runtimeEpoch: 0,
-    activeWork: false,
-  };
-  let livePid: number | undefined;
-  let live = false;
+  let [live, epoch, livePid] = [false, 0, undefined as number | undefined];
   const prov = o.provenance ?? (o.primary ? 'existing' : 'standby-bound');
-  const clear = () => {
-    live = false;
-    livePid = undefined;
-  };
+  const clear = () => ((live = false), (livePid = undefined));
+  const [guard, noop, trusted] = [
+    createWorkspaceGenerationGuard(),
+    vi.fn(),
+    o.trusted ?? true,
+  ];
+  const env = { updatedKeys: [], removedKeys: [] };
+  const bridge = {
+    sessionCount: 0,
+    permissionPolicy: 'first-responder',
+    isChannelLive: () => live,
+    preheat: vi.fn(async (po?: { keepAliveMs?: number }) => {
+      const pid = await o.preheatImpl?.(po);
+      livePid = typeof pid === 'number' ? pid : (o.pid ?? 4242);
+      live = true;
+      epoch += 1;
+    }),
+    shutdown: vi.fn(async () => (clear(), await o.shutdownImpl?.())),
+    killAllSync: vi.fn(clear),
+    getWorkspaceControlPid: () => livePid,
+    getWorkspaceRuntimeLifecycleSnapshot: () => ({
+      state: live ? 'idle' : 'cold',
+      runtimeLive: live,
+      runtimeEpoch: epoch,
+      activeWork: false,
+    }),
+    publishWorkspaceEvent: noop,
+  } as unknown as AcpSessionBridge;
+  const workspaceService = createDaemonWorkspaceService({
+    boundWorkspace: workspaceCwd,
+    isWorkspaceTrusted: () => trusted,
+    assertGenerationOpen: () => guard.assertOpen(),
+    contextFilename: 'QWEN.md',
+    isChannelLive: () => live,
+    persistDisabledTools: noop,
+    persistDisabledSkills: noop,
+    persistDisabledSkillsBatch: noop,
+    reloadDaemonEnv: async () => (
+      o.onReloadDaemonEnv?.(),
+      { ...env, runtimeEnvironmentApplied: true }
+    ),
+    queryWorkspaceStatus: noop,
+    invokeWorkspaceCommand: (async () => {
+      if (!live) throw new SessionNotFoundError('not running');
+      return { env, changedKeys: [] };
+    }) as AcpSessionBridge['invokeWorkspaceCommand'],
+    publishWorkspaceEvent: noop,
+  });
   return {
     workspaceId: `ws-${path.basename(workspaceCwd)}`,
     workspaceCwd,
     sessionRuntimeBaseDir: path.join(workspaceCwd, '.runtime'),
     primary: o.primary,
-    trusted: o.trusted ?? true,
-    trustMaterialization: String(o.trusted ?? true),
+    trusted,
+    trustMaterialization: String(trusted),
     provenance: prov,
     removable:
-      !o.primary && prov !== 'live-conversation' && prov !== 'standby-bound',
+      !o.primary && !['live-conversation', 'standby-bound'].includes(prov),
     env: { mode: 'parent-process', overlayKeys: [] },
-    generationGuard: createWorkspaceGenerationGuard(),
-    bridge: {
-      sessionCount: 0,
-      permissionPolicy: 'first-responder',
-      isChannelLive: () => live,
-      preheat: vi.fn(async (po?: { keepAliveMs?: number }) => {
-        const pid = await o.preheatImpl?.(po);
-        livePid = typeof pid === 'number' ? pid : (o.pid ?? 4242);
-        live = true;
-        snap = {
-          state: 'idle',
-          runtimeLive: true,
-          runtimeEpoch: snap.runtimeEpoch + 1,
-          activeWork: false,
-        };
-      }),
-      shutdown: vi.fn(async () => {
-        clear();
-        await o.shutdownImpl?.();
-      }),
-      killAllSync: vi.fn(clear),
-      getWorkspaceControlPid: () => livePid,
-      getWorkspaceRuntimeLifecycleSnapshot: () => snap,
-      publishWorkspaceEvent: vi.fn(),
-    } as unknown as AcpSessionBridge,
-    workspaceService: {},
+    generationGuard: guard,
+    bridge,
+    workspaceService,
     routeFileSystemFactory: { sshWorkspace: undefined },
     clientMcpSenderRegistry: {},
   } as unknown as WorkspaceRuntime;
 }
 
-export function createTempDirTracker() {
+export const createTempDirTracker = () => {
   const dirs: string[] = [];
-  return {
-    makeDir: (prefix: string) => {
-      const c = fs.realpathSync.native(
-        fs.mkdtempSync(path.join(os.tmpdir(), prefix)),
-      );
-      dirs.push(c);
-      return c;
-    },
-    cleanup: () =>
-      dirs
-        .splice(0)
-        .forEach((d) => fs.rmSync(d, { recursive: true, force: true })),
+  const makeDir = (p: string) => {
+    const c = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), p)));
+    return (dirs.push(c), c);
   };
-}
-
+  const cleanup = () => {
+    for (const d of dirs.splice(0))
+      fs.rmSync(d, { recursive: true, force: true });
+  };
+  return { makeDir, cleanup };
+};
+type RFactory = NonNullable<ServeAppDeps['createWorkspaceRuntime']>;
 export const runtimeFactory =
   (
     preheatImpl?: (
       cwd: string,
-      o: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
+      o: { provenance: Prov; trusted?: boolean },
     ) => Promise<number | void>,
     pid?: number,
-  ): NonNullable<ServeAppDeps['createWorkspaceRuntime']> =>
+  ): RFactory =>
   async (cwd, o) =>
     makeStandbyRuntime(cwd, {
       primary: false,
@@ -157,55 +171,65 @@ export const runtimeFactory =
       provenance: o.provenance,
       preheatImpl: preheatImpl ? () => preheatImpl(cwd, o) : undefined,
     });
-
-export function makeStandbyServeApp(
+export const makeRemovalDeps = (reg: WorkspaceRegistry, dispose = vi.fn()) => {
+  const fn = vi.fn();
+  const act = { pendingSessionStarts: 0, channelWorkers: 0, voiceSessions: 0 };
+  const workspaceRuntimeRemoval: WorkspaceRuntimeRemovalController = {
+    beginDrain: fn,
+    cancelDrain: fn,
+    completeDrain: vi.fn(() => ({ discoveryRecordUpdated: true })),
+    getActivity: () => act,
+    disposeRuntime: dispose,
+  };
+  return {
+    workspaceRuntimeRemoval,
+    voiceCoordinator: new WorkspaceVoiceCoordinator(),
+    getSessionBridges: () => reg.listManaged().map((r) => r.bridge),
+  };
+};
+export const makeStandbyServeApp = (
   primaryDir: string,
   deps: ServeAppDeps = {},
   extraOpts: Partial<Parameters<typeof createServeApp>[0]> = {},
-) {
-  const registry =
-    deps.workspaceRegistry ??
-    createWorkspaceRegistry([
-      makeStandbyRuntime(primaryDir, { primary: true, pid: 1111 }),
-    ]);
-  const app = createServeApp(
-    {
-      hostname: '127.0.0.1',
-      port: 0,
-      mode: 'http-bridge',
-      token: STANDBY_TEST_TOKEN,
-      workspace: primaryDir,
-      standbyOnly: true,
-      ...extraOpts,
-    },
-    () => 0,
-    { workspaceRegistry: registry, ...deps },
-  );
-  return { app, registry, primary: registry.primary };
-}
-
-export const postBind = (
-  target: Application | http.Server,
-  body: object,
-  token = STANDBY_TEST_TOKEN,
 ) => {
-  const r = request(target)
-    .post('/qwen/control/standby/bind')
-    .set('Host', HOST);
-  if (token) r.set('Authorization', `Bearer ${token}`);
-  return r.send(body);
+  const pRt = makeStandbyRuntime(primaryDir, { primary: true, pid: 1111 });
+  const registry = deps.workspaceRegistry ?? createWorkspaceRegistry([pRt]);
+  let bindState: StandbyBindStateReader | undefined;
+  const base = {
+    hostname: '127.0.0.1',
+    port: 0,
+    mode: 'http-bridge' as const,
+    token: STANDBY_TEST_TOKEN,
+    workspace: primaryDir,
+    standbyOnly: true,
+    ...extraOpts,
+  };
+  const app = createServeApp(base, () => 0, {
+    workspaceRegistry: registry,
+    ...deps,
+    onStandbyBindStateReady: (r) => (
+      (bindState = r),
+      deps.onStandbyBindStateReady?.(r)
+    ),
+  });
+  return { app, registry, primary: registry.primary, bindState };
 };
-
-export const bindCwd = (target: Application | http.Server, cwd: string) =>
-  postBind(target, { workspaceCwd: cwd });
-
-export const postWorkspace = (app: Application, body: object) =>
-  request(app)
-    .post('/workspaces')
-    .set('Host', HOST)
-    .set('Origin', `http://${HOST}`)
-    .set('Authorization', AUTH)
-    .send(body);
-
-export const getAuthed = (app: Application, url: string) =>
-  request(app).get(url).set('Host', HOST).set('Authorization', AUTH);
+export const postBind = (t: AppTarget, b: object, tok = STANDBY_TEST_TOKEN) => {
+  const r = request(t)
+    .post('/qwen/control/standby/bind')
+    .set('Host', AUTH.Host);
+  return (tok ? r.set('Authorization', `Bearer ${tok}`) : r).send(b);
+};
+export const bindCwd = (t: AppTarget, cwd: string) =>
+  postBind(t, { workspaceCwd: cwd });
+export const bindCode = async (t: AppTarget, cwd: string) =>
+  (await bindCwd(t, cwd)).body.code;
+export const authed = (
+  app: Application,
+  m: 'get' | 'post' | 'delete',
+  u: string,
+  body?: object,
+) => {
+  const req = request(app)[m](u).set(AUTH);
+  return body ? req.send(body) : req;
+};

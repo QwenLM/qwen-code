@@ -302,7 +302,10 @@ export interface DaemonWorkspaceService {
   ): Promise<RestartMcpServerResult>;
 
   /** Reload all settings (env + model + permissions + tools + memory). */
-  reload(ctx: WorkspaceRequestContext): Promise<ReloadResponse>;
+  reload(
+    ctx: WorkspaceRequestContext,
+    options?: { beforeChildReload?: () => Promise<void> },
+  ): Promise<ReloadResponse>;
 
   /** Reload only the runtime model-provider registry and spawn environment. */
   reloadModelProviders(

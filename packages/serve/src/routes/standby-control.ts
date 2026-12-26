@@ -7,16 +7,17 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Application, Request, Response } from 'express';
-import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
+import {
+  canonicalizeWorkspace,
+  MAX_WORKSPACE_PATH_LENGTH,
+  translateAndCheckAbsoluteWorkspacePath,
+} from '@qwen-code/acp-bridge/workspacePaths';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { requestWasAuthenticated } from '../auth.js';
 import { listenerIdentityOf } from '../local-control/listener-identity.js';
-import {
-  isScratchRootCompatible,
-  type ManagedScratchRoot,
-  type WorkspaceRuntimeProvenance,
-} from '../managed-scratch-workspace.js';
+import type { WorkspaceRuntimeProvenance } from '../managed-scratch-workspace.js';
 import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
+import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
   WorkspaceMemoryPathCollisionError,
   type WorkspaceRegistry,
@@ -34,27 +35,39 @@ export interface PendingDirectBindRequest {
   readonly standbyOnlyLightweightBootstrap?: boolean;
 }
 
+export interface PrimarySpawnLatch {
+  commit(pid?: number): void;
+  rollback(error?: unknown): void;
+}
+
 export interface StandbyBindStateReader {
   isBound(): boolean;
   isBinding(): boolean;
+  isBindingFromReadyPool(): boolean;
+  isBoundWorkspaceCwd(cwd: string): boolean;
+  isPinnedWorkspaceCwd(cwd: string): boolean;
+  beginPrimarySpawnLatch(
+    primaryCwd: string,
+    getExpectedRuntime?: () => WorkspaceRuntime | undefined,
+  ): PrimarySpawnLatch | undefined;
+  bindPrimaryWorkspaceLazily(runtime: WorkspaceRuntime): Promise<boolean>;
+  waitForInFlightBind(): Promise<boolean>;
   sealAndWait(): Promise<void>;
 }
 
 export interface RegisterStandbyControlRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   safeBody: (req: Request) => Record<string, unknown>;
-  maxRegisteredWorkspaces?: number;
-  managedScratchRoot?: ManagedScratchRoot;
   reservedWorkspaceRoots?: readonly string[];
   isClosing?: () => boolean;
+  isStandbyPoolReady?: () => boolean;
+  onDiagnosticLine?: (line: string) => void;
   createWorkspaceRuntime?: (
     cwd: string,
     options: { provenance: WorkspaceRuntimeProvenance; trusted?: boolean },
   ) => Promise<WorkspaceRuntime>;
   disposeUnpublishedRuntime?: (runtime: WorkspaceRuntime) => Promise<void>;
   publishStandbyBoundRuntime?: WorkspaceManagementHandle['publishStandbyBoundRuntime'];
-  runWorkspaceTrustOperation?: <T>(operation: () => Promise<T>) => Promise<T>;
-  onWorkspaceRuntimeAdded?: (runtime: WorkspaceRuntime) => Promise<void>;
   registerPendingDirectBind?: (
     canonicalWorkspaceCwd: string,
     request: PendingDirectBindRequest,
@@ -77,6 +90,7 @@ type StandbyBindState =
   | {
       readonly status: 'binding';
       readonly canonicalCwd: string;
+      readonly fromReadyPool: boolean;
       readonly promise: Promise<{ readonly acpPid: number }>;
     }
   | {
@@ -117,6 +131,14 @@ function canonicalizeIfPresent(candidate: string): string {
   }
 }
 
+function canonicalizeForComparison(cwd: string): string {
+  try {
+    return canonicalizeWorkspace(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
 function parseStandbyBindBody(
   body: Record<string, unknown>,
 ): ParsedStandbyBindBody {
@@ -125,7 +147,6 @@ function parseStandbyBindBody(
     typeof rawWorkspaceCwd !== 'string' ||
     rawWorkspaceCwd.trim().length === 0 ||
     rawWorkspaceCwd.includes('\0') ||
-    !path.isAbsolute(rawWorkspaceCwd) ||
     rawWorkspaceCwd.split(/[/\\]/).includes('..')
   ) {
     throw new StandbyBindHttpError(
@@ -141,15 +162,18 @@ function parseStandbyBindBody(
       `workspaceCwd exceeds the ${MAX_WORKSPACE_PATH_LENGTH}-character limit.`,
     );
   }
-  const normalizedRequested = path.normalize(rawWorkspaceCwd);
-  if (
-    normalizedRequested !== rawWorkspaceCwd &&
-    !(
-      rawWorkspaceCwd.length > 1 &&
-      rawWorkspaceCwd.endsWith(path.sep) &&
-      normalizedRequested === rawWorkspaceCwd.slice(0, -1)
-    )
-  ) {
+  const translated = translateAndCheckAbsoluteWorkspacePath(rawWorkspaceCwd);
+  if (translated === null) {
+    throw new StandbyBindHttpError(
+      400,
+      'INVALID_REQUEST',
+      'workspaceCwd must be a non-empty absolute normalized path.',
+    );
+  }
+  const normalizedTranslated = path.normalize(translated);
+  const comparableTranslated =
+    process.platform === 'win32' ? translated.replace(/\//g, '\\') : translated;
+  if (normalizedTranslated !== comparableTranslated) {
     throw new StandbyBindHttpError(
       400,
       'INVALID_REQUEST',
@@ -159,10 +183,11 @@ function parseStandbyBindBody(
 
   let canonicalCwd: string;
   try {
-    canonicalCwd = fs.realpathSync.native(path.resolve(rawWorkspaceCwd));
-    if (!fs.statSync(canonicalCwd).isDirectory()) {
+    const resolvedReal = fs.realpathSync.native(path.resolve(translated));
+    if (!fs.statSync(resolvedReal).isDirectory()) {
       throw new Error('not a directory');
     }
+    canonicalCwd = canonicalizeWorkspace(translated);
   } catch {
     throw new StandbyBindHttpError(
       400,
@@ -257,7 +282,11 @@ function parseStandbyBindBody(
   };
 }
 
-function sendBindError(res: Response, error: unknown): void {
+function sendBindError(
+  res: Response,
+  error: unknown,
+  onDiagnosticLine?: (line: string) => void,
+): void {
   if (
     error instanceof StandbyBindHttpError ||
     error instanceof WorkspaceRegistrationRejectedError
@@ -275,11 +304,17 @@ function sendBindError(res: Response, error: unknown): void {
     });
     return;
   }
-  const message =
-    error instanceof Error ? error.message : 'Failed to bind standby ACP.';
+  const detail = error instanceof Error ? error.message : String(error);
+  try {
+    (onDiagnosticLine ?? writeStderrLine)(
+      `qwen serve: POST /qwen/control/standby/bind failed: ${detail}`,
+    );
+  } catch {
+    // Best-effort diagnostics.
+  }
   res.status(500).json({
     code: 'STANDBY_BIND_FAILED',
-    error: message,
+    error: 'Failed to bind standby ACP.',
   });
 }
 
@@ -313,66 +348,6 @@ export function registerStandbyControlRoutes(
       );
     });
 
-  const assertNewWorkspaceRegistrationAllowed = (
-    canonicalCwd: string,
-  ): void => {
-    if (isClosing()) {
-      throw new StandbyBindHttpError(
-        503,
-        'daemon_shutting_down',
-        'Daemon is shutting down.',
-      );
-    }
-    if (isReservedWorkspacePath(canonicalCwd)) {
-      throw new StandbyBindHttpError(
-        409,
-        'conversation_workspace_reserved',
-        'Workspace path is reserved for Conversations.',
-      );
-    }
-    if (
-      deps.managedScratchRoot &&
-      !isScratchRootCompatible(
-        canonicalCwd,
-        deps.managedScratchRoot.canonicalRoot,
-      )
-    ) {
-      throw new StandbyBindHttpError(
-        409,
-        'scratch_root_conflict',
-        'Workspace path conflicts with the managed scratch root.',
-      );
-    }
-    const managed = deps.workspaceRegistry.listManaged();
-    const nested = managed.some((runtime) => {
-      if (runtime.workspaceCwd === canonicalCwd) return false;
-      if (isWithinRoot(canonicalCwd, runtime.workspaceCwd)) return true;
-      return (
-        runtime.provenance !== 'live-conversation' &&
-        isWithinRoot(runtime.workspaceCwd, canonicalCwd)
-      );
-    });
-    if (nested) {
-      throw new StandbyBindHttpError(
-        409,
-        'workspace_nested',
-        'Workspace path nests with an existing workspace.',
-      );
-    }
-    if (deps.maxRegisteredWorkspaces !== undefined) {
-      const nonInternalCount = managed.filter(
-        (runtime) => !isInternalWorkspaceRuntime(runtime),
-      ).length;
-      if (nonInternalCount >= deps.maxRegisteredWorkspaces) {
-        throw new StandbyBindHttpError(
-          409,
-          'workspace_limit_reached',
-          'Workspace registration limit reached.',
-        );
-      }
-    }
-  };
-
   const disposeUnpublished = async (
     runtime: WorkspaceRuntime,
   ): Promise<void> => {
@@ -392,9 +367,240 @@ export function registerStandbyControlRoutes(
     }
   };
 
+  const preheatAndValidatePid = async (
+    targetRuntime: WorkspaceRuntime,
+    canonicalCwd: string,
+  ): Promise<number> => {
+    const releasePending = deps.registerPendingDirectBind?.(canonicalCwd, {
+      standbyOnlyLightweightBootstrap: true,
+    });
+    try {
+      await targetRuntime.bridge.preheat({
+        keepAliveMs: STANDBY_BIND_KEEP_ALIVE_MS,
+      });
+    } finally {
+      releasePending?.();
+    }
+    if (isClosing()) {
+      throw new StandbyBindHttpError(
+        503,
+        'daemon_shutting_down',
+        'Daemon is shutting down.',
+      );
+    }
+    const rawPid = targetRuntime.bridge.getWorkspaceControlPid?.();
+    if (
+      typeof rawPid !== 'number' ||
+      !Number.isInteger(rawPid) ||
+      rawPid <= 0
+    ) {
+      throw new StandbyBindHttpError(
+        503,
+        'STANDBY_BIND_NO_PID',
+        'Bound ACP child did not report a valid process id.',
+      );
+    }
+    return rawPid;
+  };
+
+  const matchesCanonical = (targetCanonical: string, cwd: string): boolean =>
+    targetCanonical === cwd ||
+    targetCanonical === canonicalizeForComparison(cwd);
+
   const reader: StandbyBindStateReader = {
     isBound: () => state.status === 'bound',
     isBinding: () => state.status === 'binding',
+    isBindingFromReadyPool: () =>
+      state.status === 'binding' && state.fromReadyPool,
+    isBoundWorkspaceCwd: (cwd: string) =>
+      state.status === 'bound' && matchesCanonical(state.canonicalCwd, cwd),
+    isPinnedWorkspaceCwd: (cwd: string) =>
+      (state.status === 'bound' || state.status === 'binding') &&
+      matchesCanonical(state.canonicalCwd, cwd),
+    beginPrimarySpawnLatch: (
+      primaryCwd: string,
+      getExpectedRuntime?: () => WorkspaceRuntime | undefined,
+    ) => {
+      if (state.status !== 'unbound' || isClosing()) return undefined;
+      const canonicalPrimary = canonicalizeForComparison(primaryCwd);
+      let settled = false;
+      let resolveBind!: (result: { readonly acpPid: number }) => void;
+      let rejectBind!: (error: Error) => void;
+      const bindPromise = new Promise<{ readonly acpPid: number }>(
+        (resolve, reject) => {
+          resolveBind = resolve;
+          rejectBind = reject;
+        },
+      );
+      bindPromise.catch(() => undefined);
+
+      const rollback = (error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        if (state.status === 'binding' && state.promise === bindPromise) {
+          state = { status: 'unbound' };
+        }
+        rejectBind(
+          isClosing()
+            ? new StandbyBindHttpError(
+                503,
+                'daemon_shutting_down',
+                'Daemon is shutting down.',
+              )
+            : error instanceof StandbyBindHttpError
+              ? error
+              : new StandbyBindHttpError(
+                  500,
+                  'STANDBY_BIND_FAILED',
+                  'Failed to bind standby ACP.',
+                ),
+        );
+      };
+
+      const commit = (pid?: number) => {
+        if (settled) return;
+        if (isClosing()) {
+          rollback(
+            new StandbyBindHttpError(
+              503,
+              'daemon_shutting_down',
+              'Daemon is shutting down.',
+            ),
+          );
+          return;
+        }
+        if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+          rollback(
+            new StandbyBindHttpError(
+              503,
+              'STANDBY_BIND_NO_PID',
+              'Bound ACP child did not report a valid process id.',
+            ),
+          );
+          return;
+        }
+        const currentEntry =
+          deps.workspaceRegistry.getManagedEntryByWorkspaceCwd(
+            canonicalPrimary,
+          );
+        const expectedRuntime = getExpectedRuntime?.();
+        if (
+          !currentEntry ||
+          currentEntry.state !== 'active' ||
+          !currentEntry.current?.runtime ||
+          currentEntry.current.guard.closed ||
+          currentEntry.current.runtime.generationGuard?.closed === true ||
+          (expectedRuntime !== undefined &&
+            currentEntry.current.runtime !== expectedRuntime)
+        ) {
+          rollback(
+            new StandbyBindHttpError(
+              409,
+              'WORKSPACE_UNAVAILABLE',
+              'Target workspace runtime is no longer active.',
+            ),
+          );
+          return;
+        }
+        if (!currentEntry.current.runtime.trusted) {
+          rollback(
+            new StandbyBindHttpError(
+              403,
+              'untrusted_workspace',
+              'Target workspace is not trusted.',
+            ),
+          );
+          return;
+        }
+        settled = true;
+        if (state.status === 'binding' && state.promise === bindPromise) {
+          state = {
+            status: 'bound',
+            canonicalCwd: canonicalPrimary,
+            acpPid: pid,
+          };
+        }
+        resolveBind({ acpPid: pid });
+      };
+
+      state = {
+        status: 'binding',
+        canonicalCwd: canonicalPrimary,
+        fromReadyPool: deps.isStandbyPoolReady?.() === true,
+        promise: bindPromise,
+      };
+      return { commit, rollback };
+    },
+    bindPrimaryWorkspaceLazily: async (runtime: WorkspaceRuntime) => {
+      if (!runtime.primary) return false;
+      const canonicalPrimary = canonicalizeForComparison(runtime.workspaceCwd);
+      if (state.status === 'bound') {
+        return state.canonicalCwd === canonicalPrimary;
+      }
+      if (state.status === 'binding') {
+        if (state.canonicalCwd !== canonicalPrimary) return false;
+        await state.promise;
+        return true;
+      }
+      if (isClosing() || !runtime.trusted) return false;
+      const primaryEntry = deps.workspaceRegistry.primaryEntry;
+      if (
+        primaryEntry.state !== 'active' ||
+        primaryEntry.current?.runtime !== runtime ||
+        primaryEntry.current.guard.closed ||
+        runtime.generationGuard?.closed === true
+      ) {
+        return false;
+      }
+      const fromReadyPool = deps.isStandbyPoolReady?.() === true;
+      const runPrimaryBind = async (): Promise<{ readonly acpPid: number }> => {
+        const rawPid = await preheatAndValidatePid(runtime, canonicalPrimary);
+        const currentPrimary = deps.workspaceRegistry.primaryEntry;
+        if (
+          currentPrimary.state !== 'active' ||
+          currentPrimary.current?.runtime !== runtime ||
+          currentPrimary.current.guard.closed ||
+          runtime.generationGuard?.closed === true ||
+          !runtime.trusted
+        ) {
+          throw new StandbyBindHttpError(
+            409,
+            'WORKSPACE_UNAVAILABLE',
+            'Target workspace runtime is no longer active.',
+          );
+        }
+        state = {
+          status: 'bound',
+          canonicalCwd: canonicalPrimary,
+          acpPid: rawPid,
+        };
+        return { acpPid: rawPid };
+      };
+      const bindPromise = runPrimaryBind().catch((error: unknown) => {
+        if (state.status === 'binding' && state.promise === bindPromise) {
+          state = { status: 'unbound' };
+        }
+        throw error;
+      });
+      state = {
+        status: 'binding',
+        canonicalCwd: canonicalPrimary,
+        fromReadyPool,
+        promise: bindPromise,
+      };
+      await bindPromise;
+      return true;
+    },
+    waitForInFlightBind: async () => {
+      if (state.status === 'bound') return true;
+      if (state.status !== 'binding') return false;
+      try {
+        await state.promise;
+        return reader.isBound();
+      } catch {
+        return false;
+      }
+    },
     sealAndWait: async () => {
       sealed = true;
       if (state.status === 'binding') {
@@ -426,7 +632,7 @@ export function registerStandbyControlRoutes(
       try {
         parsed = parseStandbyBindBody(deps.safeBody(req));
       } catch (error) {
-        sendBindError(res, error);
+        sendBindError(res, error, deps.onDiagnosticLine);
         return;
       }
 
@@ -467,7 +673,7 @@ export function registerStandbyControlRoutes(
             bindMs: Math.max(0, Math.round(Date.now() - startedAt)),
           });
         } catch (error) {
-          sendBindError(res, error);
+          sendBindError(res, error, deps.onDiagnosticLine);
         }
         return;
       }
@@ -479,41 +685,6 @@ export function registerStandbyControlRoutes(
         });
         return;
       }
-
-      const preheatAndValidatePid = async (
-        targetRuntime: WorkspaceRuntime,
-      ): Promise<number> => {
-        const releasePending = deps.registerPendingDirectBind?.(canonicalCwd, {
-          standbyOnlyLightweightBootstrap: true,
-        });
-        try {
-          await targetRuntime.bridge.preheat({
-            keepAliveMs: STANDBY_BIND_KEEP_ALIVE_MS,
-          });
-        } finally {
-          releasePending?.();
-        }
-        if (isClosing()) {
-          throw new StandbyBindHttpError(
-            503,
-            'daemon_shutting_down',
-            'Daemon is shutting down.',
-          );
-        }
-        const rawPid = targetRuntime.bridge.getWorkspaceControlPid?.();
-        if (
-          typeof rawPid !== 'number' ||
-          !Number.isInteger(rawPid) ||
-          rawPid <= 0
-        ) {
-          throw new StandbyBindHttpError(
-            503,
-            'STANDBY_BIND_NO_PID',
-            'Bound ACP child did not report a valid process id.',
-          );
-        }
-        return rawPid;
-      };
 
       const runBind = async (): Promise<{ readonly acpPid: number }> => {
         if (isClosing()) {
@@ -560,7 +731,7 @@ export function registerStandbyControlRoutes(
             );
           }
           const runtime = existingEntry.current.runtime;
-          const rawPid = await preheatAndValidatePid(runtime);
+          const rawPid = await preheatAndValidatePid(runtime, canonicalCwd);
           const currentEntry =
             deps.workspaceRegistry.getManagedEntryByWorkspaceCwd(canonicalCwd);
           if (
@@ -587,93 +758,52 @@ export function registerStandbyControlRoutes(
           return { acpPid: rawPid };
         }
 
-        if (deps.publishStandbyBoundRuntime) {
-          let boundPid = 0;
-          await deps.publishStandbyBoundRuntime(
-            canonicalCwd,
-            async () => {
-              if (isClosing()) {
-                throw new StandbyBindHttpError(
-                  503,
-                  'daemon_shutting_down',
-                  'Daemon is shutting down.',
-                );
-              }
-              if (!deps.createWorkspaceRuntime) {
-                throw new StandbyBindHttpError(
-                  503,
-                  'DYNAMIC_WORKSPACE_UNAVAILABLE',
-                  'Dynamic workspace registration is not available.',
-                );
-              }
-              const created = await deps.createWorkspaceRuntime(canonicalCwd, {
-                provenance: 'standby-bound',
-                trusted: true,
-              });
-              try {
-                boundPid = await preheatAndValidatePid(created);
-                return created;
-              } catch (error) {
-                await disposeUnpublished(created);
-                throw error;
-              }
-            },
-            disposeUnpublished,
-            isClosing,
-          );
-          state = { status: 'bound', canonicalCwd, acpPid: boundPid };
-          return { acpPid: boundPid };
-        }
-
-        const serializeRegistration =
-          deps.runWorkspaceTrustOperation ??
-          (<T>(operation: () => Promise<T>) => operation());
-        assertNewWorkspaceRegistrationAllowed(canonicalCwd);
-        if (!deps.createWorkspaceRuntime) {
+        if (!deps.publishStandbyBoundRuntime) {
           throw new StandbyBindHttpError(
             503,
             'DYNAMIC_WORKSPACE_UNAVAILABLE',
             'Dynamic workspace registration is not available.',
           );
         }
-        const createdRuntime = await deps.createWorkspaceRuntime(canonicalCwd, {
-          provenance: 'standby-bound',
-          trusted: true,
-        });
-        let published = false;
-        try {
-          const rawPid = await preheatAndValidatePid(createdRuntime);
-          await serializeRegistration(async () => {
-            if (
-              deps.workspaceRegistry.getManagedEntryByWorkspaceCwd(canonicalCwd)
-            ) {
+
+        let boundPid = 0;
+        await deps.publishStandbyBoundRuntime(
+          canonicalCwd,
+          async () => {
+            if (isClosing()) {
               throw new StandbyBindHttpError(
-                409,
-                'workspace_exists',
-                'Workspace is already registered.',
+                503,
+                'daemon_shutting_down',
+                'Daemon is shutting down.',
               );
             }
-            assertNewWorkspaceRegistrationAllowed(canonicalCwd);
-            deps.workspaceRegistry.add(createdRuntime);
-            published = true;
-            if (deps.onWorkspaceRuntimeAdded) {
-              try {
-                await deps.onWorkspaceRuntimeAdded(createdRuntime);
-              } catch {
-                // Runtime registration is already committed; adapter hooks are best-effort.
-              }
+            if (!deps.createWorkspaceRuntime) {
+              throw new StandbyBindHttpError(
+                503,
+                'DYNAMIC_WORKSPACE_UNAVAILABLE',
+                'Dynamic workspace registration is not available.',
+              );
             }
-          });
-          state = { status: 'bound', canonicalCwd, acpPid: rawPid };
-          return { acpPid: rawPid };
-        } catch (error) {
-          if (!published) {
-            await disposeUnpublished(createdRuntime);
-          }
-          throw error;
-        }
+            const created = await deps.createWorkspaceRuntime(canonicalCwd, {
+              provenance: 'standby-bound',
+              trusted: true,
+            });
+            try {
+              boundPid = await preheatAndValidatePid(created, canonicalCwd);
+              return created;
+            } catch (error) {
+              await disposeUnpublished(created);
+              throw error;
+            }
+          },
+          disposeUnpublished,
+          isClosing,
+        );
+        state = { status: 'bound', canonicalCwd, acpPid: boundPid };
+        return { acpPid: boundPid };
       };
 
+      const fromReadyPool = deps.isStandbyPoolReady?.() === true;
       const bindPromise = runBind().catch((error: unknown) => {
         if (state.status === 'binding' && state.promise === bindPromise) {
           state = { status: 'unbound' };
@@ -681,7 +811,12 @@ export function registerStandbyControlRoutes(
         throw error;
       });
       // Synchronous latch transition before any `await`.
-      state = { status: 'binding', canonicalCwd, promise: bindPromise };
+      state = {
+        status: 'binding',
+        canonicalCwd,
+        fromReadyPool,
+        promise: bindPromise,
+      };
 
       try {
         const result = await bindPromise;
@@ -692,7 +827,7 @@ export function registerStandbyControlRoutes(
           bindMs: Math.max(0, Math.round(Date.now() - startedAt)),
         });
       } catch (error) {
-        sendBindError(res, error);
+        sendBindError(res, error, deps.onDiagnosticLine);
       }
     },
   );

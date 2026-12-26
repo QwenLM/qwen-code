@@ -1814,7 +1814,10 @@ export function createDaemonWorkspaceService(
       return result;
     },
 
-    async reload(ctx: WorkspaceRequestContext) {
+    async reload(
+      ctx: WorkspaceRequestContext,
+      options?: { beforeChildReload?: () => Promise<void> },
+    ) {
       assertActiveGeneration();
       let runtimeEnvironmentApplied: boolean | undefined;
       if (deps.reloadDaemonEnv) {
@@ -1851,6 +1854,8 @@ export function createDaemonWorkspaceService(
         sessionsSkipped = childResult.sessionsSkipped;
       };
       try {
+        await options?.beforeChildReload?.();
+        assertActiveGeneration();
         applyChildResult(
           (await invokeWorkspaceCommand(
             SERVE_CONTROL_EXT_METHODS.workspaceReload,
