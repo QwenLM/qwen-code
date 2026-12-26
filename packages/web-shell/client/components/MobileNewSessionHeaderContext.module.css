@@ -96,6 +96,7 @@
 @supports (container-type: inline-size) {
   @container (max-width: 150px) {
     .workspaceBtnPaired [data-slot='select-value'],
+    .workspaceBtnPaired [data-slot='execution-badge'],
     .gitSlot [data-web-shell-git-branch-label] {
       display: none;
     }

@@ -1,0 +1,826 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
+import { WorkspaceSelector } from '../WorkspaceSelector';
+import { SessionSortMenu } from '../sidebar/SessionSortMenu';
+import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { ManagedWorkspaceNavigation } from './ManagedWorkspaceNavigation';
+import { WorkspaceBindingCreator } from './WorkspaceBindingCreator';
+import {
+  PersonalWorkerCatalogContext,
+  PersonalWorkerCatalogProvider,
+  type PersonalWorkerCatalogValue,
+} from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  resolvePersonalWorkerWorkspaceMeta,
+  subscribePersonalWorkerCatalogRefresh,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { RemoteComputeNodesCard } from './compute-nodes/RemoteComputeNodesCard';
+import {
+  flushMicrotasks,
+  jsonResponse,
+  makePersonalWorkspace,
+  makeWorkerNode,
+  setInputValue,
+} from './compute-nodes/personal-worker-test-fixtures';
+import {
+  createWorkerGatewayClient,
+  type WorkerGatewayRequester,
+} from './compute-nodes/worker-gateway-client';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+  ManagedAgentWorkspace,
+} from './managed-agent-provider';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function makeSessionSummary(
+  sessionId: string,
+  workspaceId?: string,
+  cwdRelative = '.',
+): ManagedAgentSessionSummary {
+  return {
+    sessionId,
+    title: `Session ${sessionId}`,
+    ...(workspaceId
+      ? {
+          workspace: {
+            workspaceId,
+            cwdRelative,
+            state: 'ready',
+            contextRevision: 1,
+          },
+        }
+      : {}),
+    createdAt: 1,
+    admittedAt: 1,
+    updatedAt: 1,
+    phase: 'completed',
+    runtimeReady: true,
+    runtimeState: 'ready',
+    capabilities: { canSend: true, canCancel: false, workspaceTurns: true },
+  };
+}
+
+function makeProvider(
+  workspaces: ManagedAgentWorkspace[],
+  sessions: ManagedAgentSessionSummary[] = [],
+  storageKey = 'provider:unified-worker-test',
+): ManagedAgentProvider {
+  return {
+    storageKey,
+    canCancel: true,
+    workspaceBinding: {
+      agentId: 'agent-1',
+      list: vi.fn(async () => ({
+        data: workspaces,
+        supported: true,
+        canCreateWorkspace: true,
+      })),
+      get: vi.fn(async (id: string) =>
+        workspaces.find((w) => w.workspaceId === id),
+      ),
+      createEmpty: vi.fn(),
+      createWorkspace: vi.fn(async ({ displayName }) => ({
+        workspaceId: 'ws_created_local',
+        displayName,
+        state: 'active',
+        canCreateSession: true,
+      })),
+    },
+    listSessions: vi.fn(async () => ({ sessions })),
+    getSession: vi.fn(
+      async (id: string) =>
+        sessions.find((s) => s.sessionId === id) ?? sessions[0]!,
+    ),
+    getTranscript: vi.fn(async () => ({ events: [], lastEventId: 0 })),
+    createSession: vi.fn(),
+    submitPrompt: vi.fn(),
+    cancel: vi.fn(),
+    queryCancelOperation: vi.fn(),
+    async *subscribeEvents() {
+      yield* [];
+    },
+  };
+}
+
+describe('Unified Local vs Remote Worker Workspace UX', () => {
+  let host: HTMLDivElement;
+  let portal: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    host = document.createElement('div');
+    portal = document.createElement('div');
+    document.body.appendChild(host);
+    document.body.appendChild(portal);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    host.remove();
+    portal.remove();
+  });
+
+  it('unambiguously badges identically named Local and Remote Worker workspaces in the sidebar and supports searching by node or remote path', async () => {
+    const macNode = makeWorkerNode();
+    const macRecord = makePersonalWorkspace();
+    const localWs: ManagedAgentWorkspace = {
+      workspaceId: 'ws_local_fastjson2',
+      displayName: 'fastjson2',
+      state: 'active',
+      canCreateSession: true,
+    };
+    const remoteWs: ManagedAgentWorkspace = {
+      workspaceId: macRecord.workspaceId,
+      displayName: 'fastjson2',
+      state: 'active',
+      canCreateSession: true,
+    };
+    const provider = makeProvider([localWs, remoteWs]);
+
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [macNode] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [macRecord] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogProvider enabled request={request}>
+              <ManagedWorkspaceNavigation
+                provider={provider}
+                clientId="c1"
+                sessions={[
+                  makeSessionSummary('s-local', localWs.workspaceId),
+                  makeSessionSummary('s-mac', remoteWs.workspaceId),
+                ]}
+                active
+                search=""
+                revision={0}
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogProvider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const localGroup = host.querySelector(
+      `[data-managed-workspace="${localWs.workspaceId}"]`,
+    )!;
+    const remoteGroup = host.querySelector(
+      `[data-managed-workspace="${remoteWs.workspaceId}"]`,
+    )!;
+
+    expect(localGroup.getAttribute('data-workspace-execution')).toBe('local');
+    expect(
+      localGroup.querySelector(
+        '[data-testid="remote-worker-workspace-folder-icon"]',
+      ),
+    ).toBeNull();
+    expect(
+      localGroup.querySelector(
+        '[data-testid="managed-workspace-execution-badge"]',
+      )?.textContent,
+    ).toBe('This machine');
+
+    expect(remoteGroup.getAttribute('data-workspace-execution')).toBe(
+      'remote-worker',
+    );
+    expect(remoteGroup.getAttribute('data-worker-node-id')).toBe(
+      'node-mac-128',
+    );
+    expect(
+      remoteGroup.querySelector(
+        '[data-testid="remote-worker-workspace-folder-icon"]',
+      ),
+    ).not.toBeNull();
+    const remoteBadge = remoteGroup.querySelector(
+      '[data-testid="managed-workspace-execution-badge"]',
+    )!;
+    expect(remoteBadge.textContent).toBe('MacBook Pro');
+    expect(remoteBadge.getAttribute('title')).toContain(
+      '/Users/wenshao/git/fastjson2',
+    );
+
+    // Search by remote node displayName filters to only the Mac workspace.
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogProvider enabled request={request}>
+              <ManagedWorkspaceNavigation
+                provider={provider}
+                clientId="c1"
+                sessions={[
+                  makeSessionSummary('s-local', localWs.workspaceId),
+                  makeSessionSummary('s-mac', remoteWs.workspaceId),
+                ]}
+                active
+                search="MacBook"
+                revision={0}
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogProvider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(
+      host.querySelector(`[data-managed-workspace="${remoteWs.workspaceId}"]`),
+    ).not.toBeNull();
+    expect(
+      host.querySelector(`[data-managed-workspace="${localWs.workspaceId}"]`),
+    ).toBeNull();
+  });
+
+  it('degrades gracefully on 16-hex pw_ workspaces when gateway metadata fails, and adds zero badge clutter when no worker context exists', async () => {
+    const localWs: ManagedAgentWorkspace = {
+      workspaceId: 'ws_local_only',
+      displayName: 'fastjson2',
+      state: 'active',
+      canCreateSession: true,
+    };
+    const remoteWs: ManagedAgentWorkspace = {
+      workspaceId: 'pw_deadbeef00112233',
+      displayName: 'fastjson2',
+      state: 'active',
+      canCreateSession: true,
+    };
+
+    const failingRequest = vi.fn<WorkerGatewayRequester>(async () =>
+      jsonResponse({ error: 'temporarily unavailable' }, 503),
+    );
+    const mixedProvider = makeProvider(
+      [localWs, remoteWs],
+      [],
+      'provider:degraded',
+    );
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogProvider enabled request={failingRequest}>
+              <ManagedWorkspaceNavigation
+                provider={mixedProvider}
+                clientId="c1"
+                sessions={[]}
+                active
+                search=""
+                revision={0}
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogProvider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(
+      host
+        .querySelector('[data-managed-workspace="pw_deadbeef00112233"]')
+        ?.querySelector('[data-testid="managed-workspace-execution-badge"]')
+        ?.textContent,
+    ).toBe('Remote worker');
+    expect(
+      host
+        .querySelector('[data-managed-workspace="ws_local_only"]')
+        ?.querySelector('[data-testid="managed-workspace-execution-badge"]')
+        ?.textContent,
+    ).toBe('This machine');
+
+    const localOnlyProvider = makeProvider(
+      [localWs],
+      [],
+      'provider:no-workers',
+    );
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogProvider enabled={false}>
+              <ManagedWorkspaceNavigation
+                provider={localOnlyProvider}
+                clientId="c1"
+                sessions={[]}
+                active
+                search=""
+                revision={0}
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogProvider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(
+      host.querySelector('[data-testid="managed-workspace-execution-badge"]'),
+    ).toBeNull();
+  });
+
+  it('hands off from WorkspaceBindingCreator to WorkerWorkspaceBindDialog with real /v1/personal-workers/probe-directory (S2) and clears stale bind state when deactivated (C5)', async () => {
+    const macNode = makeWorkerNode();
+    const createdRemoteRecord = makePersonalWorkspace({
+      workspaceId: 'pw_1122334455667788',
+      canonicalRoot: '/Users/wenshao/git/fastjson2',
+      displayName: 'fastjson2',
+    });
+    const localWs: ManagedAgentWorkspace = {
+      workspaceId: 'ws_local_1',
+      displayName: 'fastjson2',
+      state: 'active',
+      canCreateSession: true,
+    };
+
+    const request = vi.fn<WorkerGatewayRequester>(async (path, init) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [macNode] });
+      }
+      if (
+        path === '/v1/personal-workers/workspaces' &&
+        (!init?.method || init.method === 'GET')
+      ) {
+        return jsonResponse({ workspaces: [] });
+      }
+      if (path === '/v1/personal-workers/probe-directory') {
+        return jsonResponse({
+          canonicalPath: '/Users/wenshao/git/fastjson2',
+          exists: true,
+          isDirectory: true,
+          allowed: true,
+        });
+      }
+      if (
+        path === '/v1/personal-workers/workspaces' &&
+        init?.method === 'POST'
+      ) {
+        return jsonResponse(createdRemoteRecord, 201);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const baseProvider = makeProvider(
+      [localWs],
+      [],
+      'provider:creator-handoff',
+    );
+    const provider: ManagedAgentProvider = {
+      ...baseProvider,
+      workspaceBinding: {
+        ...baseProvider.workspaceBinding!,
+        createSession: vi.fn(),
+      },
+    };
+    const onWorkspaceCreated = vi.fn();
+    const onSelectWorkspace = vi.fn();
+
+    const renderCreator = (active: boolean) =>
+      act(async () => {
+        root.render(
+          <WebShellPortalRootContext.Provider value={portal}>
+            <I18nProvider language="en">
+              <PersonalWorkerCatalogProvider
+                enabled
+                request={request}
+                managedProviderStorageKey={provider.storageKey}
+              >
+                <WorkspaceBindingCreator
+                  provider={provider}
+                  clientId="c1"
+                  interactive={active}
+                  workspaceCreationOpen={active}
+                  onCreated={vi.fn()}
+                  onSelectWorkspace={onSelectWorkspace}
+                  onWorkspaceCreated={onWorkspaceCreated}
+                />
+              </PersonalWorkerCatalogProvider>
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+
+    await renderCreator(true);
+    await flushMicrotasks();
+
+    await act(async () => {
+      portal
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-target-remote-worker"]',
+        )
+        ?.click();
+    });
+    await act(async () => {
+      portal
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-remote-continue-bind"]',
+        )
+        ?.click();
+    });
+    await flushMicrotasks();
+
+    const bindDialog = portal.querySelector(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    expect(bindDialog).not.toBeNull();
+
+    // C5: deactivating creationInteractive clears stale bindWorkerNode cleanly.
+    await renderCreator(false);
+    await flushMicrotasks();
+    expect(
+      portal.querySelector('[data-testid="worker-workspace-bind-dialog"]'),
+    ).toBeNull();
+
+    // Re-open, probe via exact /v1/personal-workers/probe-directory URL, and submit.
+    await renderCreator(true);
+    await flushMicrotasks();
+    await act(async () => {
+      portal
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-target-remote-worker"]',
+        )
+        ?.click();
+    });
+    await act(async () => {
+      portal
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="workspace-remote-continue-bind"]',
+        )
+        ?.click();
+    });
+    await flushMicrotasks();
+
+    const pathInput = portal.querySelector<HTMLInputElement>(
+      'input[id="worker-workspace-path"]',
+    )!;
+    await act(async () => {
+      setInputValue(pathInput, '/Users/wenshao/git/fastjson2');
+    });
+
+    const probeBtn = Array.from(portal.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Probe directory'),
+    )!;
+    await act(async () => {
+      probeBtn.click();
+    });
+    await flushMicrotasks();
+
+    const activeBindDialog = portal.querySelector(
+      '[data-testid="worker-workspace-bind-dialog"]',
+    )!;
+    expect(
+      activeBindDialog.querySelector('[data-testid="directory-probe-result"]'),
+    ).not.toBeNull();
+    expect(activeBindDialog.querySelector('[role="alert"]')).toBeNull();
+
+    const submitBtn = activeBindDialog.querySelector<HTMLButtonElement>(
+      'button[type="submit"]',
+    )!;
+    expect(submitBtn.disabled).toBe(false);
+    await act(async () => {
+      submitBtn.click();
+    });
+    await flushMicrotasks();
+
+    expect(onWorkspaceCreated).toHaveBeenCalledWith('pw_1122334455667788');
+    expect(onSelectWorkspace).toHaveBeenCalledWith('pw_1122334455667788');
+  });
+
+  it('displays unmistakable Remote Worker vs Local badges in active Managed session headers (home and standalone layouts)', async () => {
+    const macNode = makeWorkerNode();
+    const macRecord = makePersonalWorkspace();
+    const remoteSession = makeSessionSummary(
+      'sess-remote',
+      macRecord.workspaceId,
+      'core',
+    );
+    const localSession = makeSessionSummary('sess-local', 'ws_local_1', '.');
+    const provider = makeProvider(
+      [
+        {
+          workspaceId: macRecord.workspaceId,
+          displayName: 'fastjson2',
+          state: 'active',
+          canCreateSession: true,
+        },
+        {
+          workspaceId: 'ws_local_1',
+          displayName: 'fastjson2',
+          state: 'active',
+          canCreateSession: true,
+        },
+      ],
+      [remoteSession, localSession],
+      'provider:session-header',
+    );
+
+    const catalog: PersonalWorkerCatalogValue = {
+      active: true,
+      supported: true,
+      loading: false,
+      error: null,
+      nodes: [macNode],
+      workspaces: [macRecord],
+      hasPersonalWorkerContext: true,
+      getWorkspaceMeta: (id) =>
+        resolvePersonalWorkerWorkspaceMeta(id, [macRecord], [macNode]),
+      client: createWorkerGatewayClient({}),
+      refresh: vi.fn(),
+      notifyWorkspaceBound: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogContext.Provider value={catalog}>
+              <ManagedSessionsPage
+                managedAgentProvider={provider}
+                sessionId="sess-remote"
+                hostSessionOnly
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogContext.Provider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(
+      host.querySelector('[data-testid="chat-header-workspace-remote-icon"]'),
+    ).not.toBeNull();
+    const headerLocation = host.querySelector(
+      '[data-testid="chat-header-location"]',
+    )!;
+    const remoteBadge = headerLocation.querySelector(
+      '[data-testid="managed-session-workspace-badge"]',
+    )!;
+    expect(remoteBadge.tagName).toBe('BUTTON');
+    expect(remoteBadge.getAttribute('data-workspace-execution')).toBe(
+      'remote-worker',
+    );
+    expect(remoteBadge.textContent).toBe('MacBook Pro');
+    expect(
+      headerLocation.querySelector('[data-slot="badge"]')?.textContent,
+    ).toBe('Completed');
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogContext.Provider value={catalog}>
+              <ManagedSessionsPage
+                managedAgentProvider={provider}
+                sessionId="sess-local"
+                hostSessionOnly
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogContext.Provider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(
+      host.querySelector('[data-testid="chat-header-workspace-remote-icon"]'),
+    ).toBeNull();
+    const localBadge = host.querySelector(
+      '[data-testid="managed-session-workspace-badge"]',
+    )!;
+    expect(localBadge.getAttribute('data-workspace-execution')).toBe('local');
+    expect(localBadge.textContent).toBe('This machine');
+    expect(localBadge.className).toContain('hidden sm:inline-flex');
+
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <PersonalWorkerCatalogContext.Provider value={catalog}>
+              <ManagedSessionsPage
+                managedAgentProvider={provider}
+                sessionId="sess-remote"
+                onSelectSession={vi.fn()}
+              />
+            </PersonalWorkerCatalogContext.Provider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flushMicrotasks();
+
+    const bindingBox = host.querySelector('[data-managed-workspace-binding]')!;
+    expect(bindingBox.getAttribute('data-workspace-execution')).toBe(
+      'remote-worker',
+    );
+    expect(
+      bindingBox.querySelector('[data-testid="managed-standalone-worker-host"]')
+        ?.textContent,
+    ).toContain('MacBook Pro');
+    expect(
+      bindingBox.querySelector('[data-testid="managed-standalone-worker-path"]')
+        ?.textContent,
+    ).toContain('/Users/wenshao/git/fastjson2/core');
+  });
+
+  it('renders execution badges with data-slot="execution-badge" in WorkspaceSelector and SessionSortSheet, and syncs RemoteComputeNodesCard mutations (C2, S6)', async () => {
+    await act(async () => {
+      root.render(
+        <WebShellPortalRootContext.Provider value={portal}>
+          <I18nProvider language="en">
+            <div>
+              <WorkspaceSelector
+                workspaces={[
+                  {
+                    id: 'pw_e3690eef6ced117d',
+                    cwd: 'pw_e3690eef6ced117d',
+                    label: 'fastjson2',
+                    primary: false,
+                    trusted: true,
+                    remoteWorker: true,
+                    executionBadge: 'MacBook Pro',
+                    tooltip:
+                      'fastjson2 · Remote worker: MacBook Pro · /Users/wenshao/git/fastjson2',
+                  },
+                  {
+                    id: 'ws_local',
+                    cwd: '/root/git/fastjson2',
+                    label: 'fastjson2',
+                    primary: true,
+                    trusted: true,
+                    executionBadge: 'This machine',
+                    tooltip: 'fastjson2 · This machine (Local)',
+                  },
+                ]}
+                selectedWorkspaceCwd="pw_e3690eef6ced117d"
+                onSelectWorkspace={vi.fn()}
+                scratchSupported={false}
+                existingFolderSupported={false}
+                onCreateScratch={vi.fn()}
+                onOpenExistingFolder={vi.fn()}
+                alwaysVisible
+                open
+              />
+              <SessionSortMenu
+                value="updatedAt"
+                onChange={vi.fn()}
+                groupValue="workspace"
+                onGroupChange={vi.fn()}
+                groupEnabled
+                touchFriendly
+                workspaceValue="all"
+                onWorkspaceChange={vi.fn()}
+                workspaces={[]}
+                managedWorkspaces={[
+                  {
+                    workspaceId: 'pw_e3690eef6ced117d',
+                    label: 'fastjson2',
+                    remoteWorker: true,
+                    executionLabel: 'MacBook Pro',
+                    title:
+                      'fastjson2 · Remote worker: MacBook Pro · /Users/wenshao/git/fastjson2',
+                  },
+                  {
+                    workspaceId: 'ws_local_fastjson2',
+                    label: 'fastjson2',
+                    executionLabel: 'This machine',
+                    title: 'fastjson2 · This machine (Local)',
+                  },
+                ]}
+                detailed={false}
+                onDetailedChange={vi.fn()}
+              />
+            </div>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+
+    const triggerBadge = host.querySelector(
+      '[data-testid="workspace-selector-trigger-badge"]',
+    );
+    expect(triggerBadge?.textContent).toBe('MacBook Pro');
+    expect(triggerBadge?.getAttribute('data-slot')).toBe('execution-badge');
+
+    const radioItems = Array.from(
+      portal.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+    );
+    const remoteItem = radioItems.find(
+      (el) => el.getAttribute('data-workspace-execution') === 'remote-worker',
+    );
+    const localItem = radioItems.find(
+      (el) => el.getAttribute('data-workspace-execution') === 'local',
+    );
+    expect(remoteItem?.textContent).toContain('MacBook Pro');
+    expect(remoteItem?.getAttribute('title')).toContain(
+      '/Users/wenshao/git/fastjson2',
+    );
+    expect(localItem?.textContent).toContain('This machine');
+
+    const sortMenuButton = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Display options"]',
+    )!;
+    await act(async () => {
+      sortMenuButton.click();
+    });
+    const sortSheet = document.body.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet]',
+    )!;
+    await act(async () => {
+      sortSheet
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-sort-workspace-trigger]',
+        )
+        ?.click();
+    });
+    const sheetRadios = Array.from(
+      sortSheet.querySelectorAll<HTMLButtonElement>(
+        'button[role="menuitemradio"]',
+      ),
+    );
+    expect(
+      sheetRadios.find(
+        (el) => el.getAttribute('data-workspace-execution') === 'remote-worker',
+      )?.textContent,
+    ).toContain('MacBook Pro');
+    expect(
+      sheetRadios.find(
+        (el) => el.getAttribute('data-workspace-execution') === 'local',
+      )?.textContent,
+    ).toContain('This machine');
+
+    // S6: draining a node inside RemoteComputeNodesCard notifies catalog refresh listeners.
+    const macNode = makeWorkerNode();
+    const drainedNode = makeWorkerNode({ draining: true });
+    const cardRequest: WorkerGatewayRequester = async (path, init) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [macNode] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      if (
+        path === `/v1/personal-workers/nodes/${macNode.nodeId}/drain` &&
+        init?.method === 'POST'
+      ) {
+        return jsonResponse({ node: drainedNode });
+      }
+      return jsonResponse({}, 404);
+    };
+    const refreshSpy = vi.fn();
+    const unsub = subscribePersonalWorkerCatalogRefresh(refreshSpy);
+    try {
+      await act(async () => {
+        root.render(
+          <WebShellPortalRootContext.Provider value={portal}>
+            <I18nProvider language="en">
+              <RemoteComputeNodesCard request={cardRequest} />
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+      await flushMicrotasks();
+
+      const drainBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Drain'),
+      )!;
+      expect(drainBtn).toBeDefined();
+      await act(async () => {
+        drainBtn.click();
+      });
+      await flushMicrotasks();
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+    }
+  });
+});

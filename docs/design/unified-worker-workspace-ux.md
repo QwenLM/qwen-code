@@ -1,0 +1,76 @@
+# Unified Local & Remote Worker Workspace Creation and Identity Badges
+
+[中文](unified-worker-workspace-ux.zh-CN.md)
+
+## Problem & Motivation
+
+In `managed-local` deployments (`qwen serve --managed` and `--managed-only`) with Personal Worker nodes enabled, two UX gaps cause users to run sessions on the wrong machine:
+
+1. **Disconnected workspace creation entries**: Adding a local workspace (`AddWorkspaceDialog` from the sidebar `+` button, or `WorkspaceBindingCreator`'s "New workspace" dialog) and binding a directory on a remote Personal Worker (`WorkerWorkspaceBindDialog`, buried under **Status & Connections -> Managed Local Ops -> Remote Compute Nodes**) live in separate flows. Users who already paired an online remote worker (for example, a MacBook) naturally open the sidebar Add Workspace flow and accidentally register a local server folder instead.
+2. **No visual distinction between Local and Remote Worker workspaces**: `WebShellWorkspace` returned by `/api/agent/web-shell/v1/workspaces/query` only contains `{ workspaceId, displayName, state, canCreateSession, defaultCwdRelative }`, with no host or path metadata. When identically named local and remote workspaces coexist (for example, local `/root/git/fastjson2` and Mac `/Users/wenshao/git/fastjson2`), the sidebar list, sidebar filter menu, workspace switcher, and active session header render them identically.
+
+## Scope & Constraints
+
+- **Web Shell–only change**: No backend API changes, no schema changes, and no edits to `WorkerWorkspaceBindDialog.tsx`, `WorkerPairingDialog.tsx`, or `compute-nodes-messages.ts`.
+- **Reuse existing binding APIs and dialogs**: Remote directory probing and binding continue to flow exclusively through `createWorkerGatewayClient` and `WorkerWorkspaceBindDialog`.
+- **Zero clutter when worker-gateway is absent**: Standard local daemon sessions and managed deployments without worker-gateway management show no extra controls or badges.
+- **Non-blocking graceful degradation**: Slow, unavailable, or failing `/v1/personal-workers/*` queries must never block local workspace rendering or local workspace creation.
+
+## Architecture & Data Flow
+
+### 1. Shared Personal Worker Catalog (`PersonalWorkerCatalogProvider`)
+
+A single React context (`PersonalWorkerCatalogContext`) backed by `usePersonalWorkerCatalogController` loads remote worker metadata lazily in the background using the existing `createWorkerGatewayClient`:
+
+- **Activation gate & origin scoping**:
+  - Unified Web Shell (`App.tsx` via `AppPersonalWorkerBridge.tsx`): enabled only when `managedAgentProvider` is active and `<meta name="qwen-managed-app" content="true">` (`hasManagedAppMarker()`) is present. Requests are strictly bound to the managed-local page origin (`window.location.origin`) and page-origin token, never leaking to a fan-out remote daemon host that happens to be focused.
+  - Managed-only Web Shell (`ManagedStandaloneApp.tsx` -> `ManagedAgentWebShell.tsx`): enabled when `/managed/boot` reports `localOpsAvailable === true`, reusing `localOpsRequest`.
+  - A disabled outer provider (`enabled={false}`) never shadows an active inner provider, unmemoized `request` callbacks are held via ref to prevent reload loops, and changing `scopeKey` or toggling `enabled` resets cached nodes/workspaces cleanly.
+  - Outside an enabled provider, `usePersonalWorkerCatalog()` returns an inert default that makes zero network requests.
+- **Metadata resolution (`personal-worker-workspace-meta.ts`)**:
+  - Joins `/v1/personal-workers/workspaces` (`PersonalWorkspaceRecord`) with `/v1/personal-workers/nodes` (`WorkerGatewayNode`) to derive `nodeId`, `nodeDisplayName`, `nodeState` (`ONLINE | DRAINING | OFFLINE | REVOKED`), and `canonicalRoot`.
+  - **Fallback on `pw_` IDs**: Personal Worker workspace IDs strictly match `/^pw_[a-f0-9]{16}$/`. Even when gateway metadata is still loading or temporarily unreachable (HTTP 503 / network error), a matching `pw_` workspace is still identified as a remote worker workspace and never masquerades as local, while arbitrary non-matching `pw_*` IDs are never mislabeled.
+- **Cross-surface synchronization**:
+  - `notifyWorkspaceBound(workspace)` optimistically inserts the new `PersonalWorkspaceRecord` into local state (so frame-1 badges already show node name and remote path), notifies `notifyManagedWorkspaceRefresh(provider.storageKey)` so both `ManagedWorkspaceNavigation` and `WorkspaceBindingCreator` refresh, and triggers a background catalog refresh.
+  - `DaemonStatusDialog` wires `RemoteComputeNodesCard`'s `onWorkspaceCreated` into `notifyWorkspaceBound`, and node mutations inside `RemoteComputeNodesCard` (pairing, drain/enable, probe, remove) call `notifyPersonalWorkerCatalogRefresh()` so changes in **Status & Connections** appear immediately across the sidebar and creation dialogs.
+
+### 2. Unified Workspace Creation Entry (`WorkspaceExecutionTargetSection`)
+
+Embedded in both `AddWorkspaceDialog` (sidebar `+` entry and `WorkspaceBindingCreator`'s `directoryPicker`) and `WorkspaceBindingCreator`'s **New workspace** dialog:
+
+- **Worker-gateway disabled (`supported === false` or not enabled)**: Zero extra UI.
+- **Worker-gateway enabled with zero paired nodes**: Preserves the local form cleanly and displays a single non-intrusive hint (`RemoteWorkerGatewayHint`) pointing users to **Status & Connections or Local service** to pair a remote worker.
+- **Worker-gateway enabled with paired nodes (`nodes.length > 0`)**:
+  - Displays an accessible two-option vertical `radiogroup` (**This machine (Local)** vs **Remote Worker node** with an online-count badge) with roving `tabIndex` and DOM focus transfer on keyboard navigation, defaulting to **This machine (Local)** so local workflows remain unobstructed.
+  - Opening the dialog triggers a non-blocking background `refresh()` strictly on the closed-to-open transition so recently connected workers appear immediately without duplicate fetches.
+  - Selecting **Remote Worker node** hides the local path fields, lists nodes sorted by status (`ONLINE` -> `DRAINING` -> `OFFLINE` -> `REVOKED`), auto-selects the first online node, previews its `allowedRoots`, and disables non-online nodes with clear status badges.
+  - Clicking **Continue on \<node\>** hands off seamlessly to the existing `WorkerWorkspaceBindDialog` with `node`, `client`, and `onWorkspaceCreated` wired to refresh and select the newly bound workspace, while keeping composer `dialogOpen` active and clearing stale bind state if creation UI deactivates.
+  - When all paired nodes are offline/draining, displays a status notice, disables Continue, and provides a **Refresh nodes** button.
+  - Transient node lookup errors show a non-blocking status notice while keeping local workspace submission fully usable.
+
+### 3. Unambiguous Local vs Remote Worker Badges
+
+When `hasPersonalWorkerContext` is true (worker-gateway active with nodes/workspaces, or any `pw_` workspace is present in the list), every workspace surface disambiguates execution location:
+
+| Surface                                                                                                 | Remote Personal Worker workspace                                                                                                                                                                                                   | Local workspace (when worker context exists)                                                                                | No worker context             |
+| ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| Sidebar list (`ManagedWorkspaceNavigation`)                                                             | Globe-badged folder icon (aligned with `WorkspaceSection`) + `<nodeDisplayName>` (or `Remote worker` fallback) pill with status dot + remote path tooltip + node/path search matching                                              | Regular folder icon + `This machine` pill + local tooltip                                                                   | Unchanged (zero extra badges) |
+| Sidebar filter menu (`SessionSortMenu`, `SessionSortSheet` via `managed-sidebar-bridge`)                | `<nodeDisplayName>` accent pill + remote path tooltip                                                                                                                                                                              | `This machine` muted pill + local tooltip                                                                                   | Unchanged                     |
+| Workspace switcher (`WorkspaceSelector`, `WorkspaceBindingCreator`, `App` composer menu)                | Globe-badged folder icon + `<nodeDisplayName>` pill on trigger (`data-slot="execution-badge"`, hidden in 28px compact / narrow mobile triggers), desktop menu, and mobile drawer + remote path tooltip + node/path search matching | `This machine` pill on managed and local daemon entries                                                                     | Unchanged                     |
+| Active session header (`ManagedSessionsPage` via `ManagedSessionWorkspaceBadges` + `ChatContextHeader`) | Scoped 9×9px globe-badged folder icon (`chat-header-workspace`) + focusable `<PersonalWorkerWorkspaceBadge variant="header" withTooltip />` beside the existing phase badge + remote path tooltip                                  | `This machine` badge beside the phase badge on `sm+` viewports (hidden on narrow mobile to preserve phase badge legibility) | Phase badge only (unchanged)  |
+| Standalone managed session banner (`!home`)                                                             | Displays remote worker host and full canonical remote path (with `cwdRelative`) alongside existing bound workspace lines                                                                                                           | Displays `Execution location: This machine`                                                                                 | Unchanged                     |
+| Assets target selector (`LocalWorkspaceManagedImportDialog`)                                            | Assets dropdown appends node name                                                                                                                                                                                                  | Assets dropdown appends `This machine`                                                                                      | Unchanged                     |
+
+## Accessibility & Localization
+
+- All interactive target and node controls use `role="radiogroup"` / `role="radio"`, `aria-checked`, roving `tabIndex`, visible focus rings, and keyboard navigation (`ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`/`Home`/`End`) that moves DOM focus to the selected option.
+- Interactive tooltip badges render native `<button type="button">` triggers (non-interactive header badges use `role="status"`), and all new DOM-wrapping components use `React.forwardRef` with prop spreading, logical RTL classes (`ms-*`, `me-*`, `text-start`, `-end-*`), and Web Shell portal-scoped tooltips.
+- Dedicated `worker-workspace-messages.ts` provides localized strings across all six Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ja`, `ru`, `ar`).
+
+## Acceptance Criteria
+
+1. With an online remote worker node paired in `managed-local` mode, opening Add Workspace from the sidebar or New Workspace in managed mode presents **This machine (Local)** vs **Remote Worker node**, lists online/offline nodes with allowed roots, and hands off to `WorkerWorkspaceBindDialog` without duplicating binding API logic.
+2. When worker-gateway is unavailable or disabled, Add Workspace and all workspace lists render with zero extra clutter and make no blocking requests.
+3. Identically named local and remote workspaces (e.g. `fastjson2` on local server vs `fastjson2` on MacBook Pro) are unambiguously distinguishable across the sidebar list, sidebar filter menu, workspace switcher, and active session header, including remote path tooltips.
+4. When `/v1/personal-workers/*` fails transiently or is slow, local workspace rendering and local workspace creation remain unblocked, and `pw_` workspaces still degrade gracefully to a remote worker badge instead of appearing local.
+5. Component and integration unit tests, `@qwen-code/web-shell` typecheck, production build, format, and lint all pass.

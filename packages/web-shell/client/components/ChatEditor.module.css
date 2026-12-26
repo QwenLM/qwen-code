@@ -2981,6 +2981,7 @@
 .gitBranchChipCompact .gitBranchText,
 .workspaceChipCompact .workspaceChipText,
 .workspaceSelectTriggerCompact [data-slot='select-value'],
+.workspaceSelectTriggerCompact [data-slot='execution-badge'],
 .workspaceSelectTriggerCompact > svg:last-child,
 .workspaceSelectTriggerCompact .toolBtnText,
 .workspaceSelectTriggerCompact .toolBtnArrow,
@@ -3986,7 +3987,11 @@
 .welcome
   .content[data-mobile-editing-active='true']
   .mobileEditingActions[data-mobile-layout='medium']
-  [data-slot='select-value'] {
+  [data-slot='select-value'],
+.welcome
+  .content[data-mobile-editing-active='true']
+  .mobileEditingActions[data-mobile-layout='medium']
+  [data-slot='execution-badge'] {
   display: none;
 }
 
@@ -4348,6 +4353,9 @@
     .editorShell[data-web-shell-mobile-composer]
       .contextRow
       [data-slot='select-value'],
+    .editorShell[data-web-shell-mobile-composer]
+      .contextRow
+      [data-slot='execution-badge'],
     .editorShell[data-web-shell-mobile-composer]
       .contextRow
       [data-web-shell-git-branch-label],

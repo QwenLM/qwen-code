@@ -1,0 +1,368 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useI18n, type WebShellLanguage } from '../../../i18n';
+
+export interface WorkerWorkspaceMessages {
+  readonly executionLocationLabel: string;
+  readonly localTargetTitle: string;
+  readonly localTargetDescription: string;
+  readonly remoteTargetTitle: string;
+  readonly remoteTargetDescription: string;
+  readonly onlineCount: (count: number) => string;
+  readonly chooseNodeLabel: string;
+  readonly noOnlineNodesNotice: string;
+  readonly refreshNodes: string;
+  readonly refreshingNodes: string;
+  readonly continueOnNode: (nodeName: string) => string;
+  readonly bindRemoteDirectoryAction: string;
+  readonly cancel: string;
+  readonly gatewayPairHint: string;
+  readonly moreAllowedRoots: (count: number) => string;
+  readonly localBadge: string;
+  readonly remoteWorkerBadge: string;
+  readonly remoteNodeStatusSuffix: (
+    nodeName: string,
+    statusLabel: string,
+  ) => string;
+  readonly statusOnline: string;
+  readonly statusDraining: string;
+  readonly statusOffline: string;
+  readonly statusRevoked: string;
+  readonly tooltipLocal: (label: string) => string;
+  readonly tooltipRemote: (
+    label: string,
+    nodeName: string | undefined,
+    statusLabel: string | undefined,
+    remotePath: string | undefined,
+  ) => string;
+  readonly ariaRemoteWorkspace: (
+    label: string,
+    nodeName: string | undefined,
+  ) => string;
+  readonly ariaLocalWorkspace: (label: string) => string;
+  readonly nodeLookupFailed: string;
+  readonly standaloneRemoteHostLabel: string;
+  readonly standaloneRemotePathLabel: string;
+  readonly standaloneLocalHostLabel: string;
+}
+
+const EN_MESSAGES: WorkerWorkspaceMessages = {
+  executionLocationLabel: 'Execution location',
+  localTargetTitle: 'This machine (Local)',
+  localTargetDescription: 'Use a folder on this server',
+  remoteTargetTitle: 'Remote Worker node',
+  remoteTargetDescription: 'Bind a folder on a connected remote machine',
+  onlineCount: (count) => `${count} online`,
+  chooseNodeLabel: 'Select a remote worker node',
+  noOnlineNodesNotice:
+    'No remote worker nodes are currently online. Reconnect the worker on your remote machine or refresh below.',
+  refreshNodes: 'Refresh nodes',
+  refreshingNodes: 'Refreshing…',
+  continueOnNode: (nodeName) => `Continue on ${nodeName}`,
+  bindRemoteDirectoryAction: 'Choose folder on remote node…',
+  cancel: 'Cancel',
+  gatewayPairHint:
+    'Need a folder on another computer? Pair a Remote Worker in Status & Connections or Local service.',
+  moreAllowedRoots: (count) => `+${count} more`,
+  localBadge: 'This machine',
+  remoteWorkerBadge: 'Remote worker',
+  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
+    `${nodeName} (${statusLabel})`,
+  statusOnline: 'Online',
+  statusDraining: 'Draining',
+  statusOffline: 'Offline',
+  statusRevoked: 'Revoked',
+  tooltipLocal: (label) => `${label} · This machine (Local)`,
+  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+    const hostPart = nodeName
+      ? statusLabel
+        ? `Remote worker: ${nodeName} (${statusLabel})`
+        : `Remote worker: ${nodeName}`
+      : 'Remote worker';
+    return remotePath
+      ? `${label} · ${hostPart} · ${remotePath}`
+      : `${label} · ${hostPart}`;
+  },
+  ariaRemoteWorkspace: (label, nodeName) =>
+    nodeName
+      ? `${label}, remote worker workspace on ${nodeName}`
+      : `${label}, remote worker workspace`,
+  ariaLocalWorkspace: (label) => `${label}, local workspace on this machine`,
+  nodeLookupFailed:
+    'Could not refresh remote worker nodes. You can still add a local workspace.',
+  standaloneRemoteHostLabel: 'Remote worker',
+  standaloneRemotePathLabel: 'Remote path',
+  standaloneLocalHostLabel: 'This machine',
+};
+
+const ZH_CN_MESSAGES: WorkerWorkspaceMessages = {
+  executionLocationLabel: '执行位置',
+  localTargetTitle: '本机（Local）',
+  localTargetDescription: '使用当前服务器上的目录',
+  remoteTargetTitle: '远程 Worker 节点',
+  remoteTargetDescription: '绑定已连接远程设备上的目录',
+  onlineCount: (count) => `${count} 台在线`,
+  chooseNodeLabel: '选择远程 Worker 节点',
+  noOnlineNodesNotice:
+    '当前没有在线的远程 Worker 节点。请在远端设备上重连 Worker，或点击下方刷新。',
+  refreshNodes: '刷新节点',
+  refreshingNodes: '正在刷新…',
+  continueOnNode: (nodeName) => `在 ${nodeName} 上绑定目录`,
+  bindRemoteDirectoryAction: '在远程节点上选择目录…',
+  cancel: '取消',
+  gatewayPairHint:
+    '想在另一台电脑上运行？可在「状态与连接」或「本机服务」中配对远程 Worker 节点。',
+  moreAllowedRoots: (count) => `另有 ${count} 个`,
+  localBadge: '本机',
+  remoteWorkerBadge: '远程节点',
+  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
+    `${nodeName}（${statusLabel}）`,
+  statusOnline: '在线',
+  statusDraining: '排空中',
+  statusOffline: '离线',
+  statusRevoked: '已吊销',
+  tooltipLocal: (label) => `${label} · 本机`,
+  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+    const hostPart = nodeName
+      ? statusLabel
+        ? `远程节点：${nodeName}（${statusLabel}）`
+        : `远程节点：${nodeName}`
+      : '远程节点';
+    return remotePath
+      ? `${label} · ${hostPart} · ${remotePath}`
+      : `${label} · ${hostPart}`;
+  },
+  ariaRemoteWorkspace: (label, nodeName) =>
+    nodeName
+      ? `${label}，远程 Worker 工作区，位于 ${nodeName}`
+      : `${label}，远程 Worker 工作区`,
+  ariaLocalWorkspace: (label) => `${label}，本机工作区`,
+  nodeLookupFailed: '刷新远程 Worker 节点失败，仍可正常添加本机工作区。',
+  standaloneRemoteHostLabel: '远程节点',
+  standaloneRemotePathLabel: '远程路径',
+  standaloneLocalHostLabel: '本机',
+};
+
+const ZH_TW_MESSAGES: WorkerWorkspaceMessages = {
+  executionLocationLabel: '執行位置',
+  localTargetTitle: '本機（Local）',
+  localTargetDescription: '使用目前伺服器上的目錄',
+  remoteTargetTitle: '遠端 Worker 節點',
+  remoteTargetDescription: '繫結已連線遠端裝置上的目錄',
+  onlineCount: (count) => `${count} 台線上`,
+  chooseNodeLabel: '選擇遠端 Worker 節點',
+  noOnlineNodesNotice:
+    '目前沒有線上的遠端 Worker 節點。請在遠端裝置上重新連線 Worker，或點擊下方重新整理。',
+  refreshNodes: '重新整理節點',
+  refreshingNodes: '重新整理中…',
+  continueOnNode: (nodeName) => `在 ${nodeName} 上繫結目錄`,
+  bindRemoteDirectoryAction: '在遠端節點上選擇目錄…',
+  cancel: '取消',
+  gatewayPairHint:
+    '想在另一台電腦上執行？可在「狀態與連線」或「本機服務」中配對遠端 Worker 節點。',
+  moreAllowedRoots: (count) => `另有 ${count} 個`,
+  localBadge: '本機',
+  remoteWorkerBadge: '遠端節點',
+  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
+    `${nodeName}（${statusLabel}）`,
+  statusOnline: '線上',
+  statusDraining: '排空中',
+  statusOffline: '離線',
+  statusRevoked: '已撤銷',
+  tooltipLocal: (label) => `${label} · 本機`,
+  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+    const hostPart = nodeName
+      ? statusLabel
+        ? `遠端節點：${nodeName}（${statusLabel}）`
+        : `遠端節點：${nodeName}`
+      : '遠端節點';
+    return remotePath
+      ? `${label} · ${hostPart} · ${remotePath}`
+      : `${label} · ${hostPart}`;
+  },
+  ariaRemoteWorkspace: (label, nodeName) =>
+    nodeName
+      ? `${label}，遠端 Worker 工作區，位於 ${nodeName}`
+      : `${label}，遠端 Worker 工作區`,
+  ariaLocalWorkspace: (label) => `${label}，本機工作區`,
+  nodeLookupFailed: '重新整理遠端 Worker 節點失敗，仍可正常新增本機工作區。',
+  standaloneRemoteHostLabel: '遠端節點',
+  standaloneRemotePathLabel: '遠端路徑',
+  standaloneLocalHostLabel: '本機',
+};
+
+const JA_MESSAGES: WorkerWorkspaceMessages = {
+  executionLocationLabel: '実行場所',
+  localTargetTitle: 'このマシン（ローカル）',
+  localTargetDescription: 'このサーバー上のフォルダーを使用',
+  remoteTargetTitle: 'リモート Worker ノード',
+  remoteTargetDescription: '接続済みリモートマシンのフォルダーを紐付け',
+  onlineCount: (count) => `${count} 台オンライン`,
+  chooseNodeLabel: 'リモート Worker ノードを選択',
+  noOnlineNodesNotice:
+    'オンラインのリモート Worker ノードがありません。リモートマシンで Worker を再接続するか、下から更新してください。',
+  refreshNodes: 'ノードを更新',
+  refreshingNodes: '更新中…',
+  continueOnNode: (nodeName) => `${nodeName} で続行`,
+  bindRemoteDirectoryAction: 'リモートノード上のフォルダーを選択…',
+  cancel: 'キャンセル',
+  gatewayPairHint:
+    '別のマシンで実行する場合は、「ステータスと接続」または「ローカルサービス」でリモート Worker をペアリングしてください。',
+  moreAllowedRoots: (count) => `他 ${count} 件`,
+  localBadge: 'このマシン',
+  remoteWorkerBadge: 'リモート Worker',
+  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
+    `${nodeName}（${statusLabel}）`,
+  statusOnline: 'オンライン',
+  statusDraining: 'ドレイン中',
+  statusOffline: 'オフライン',
+  statusRevoked: '失効済み',
+  tooltipLocal: (label) => `${label} · このマシン（ローカル）`,
+  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+    const hostPart = nodeName
+      ? statusLabel
+        ? `リモート Worker: ${nodeName}（${statusLabel}）`
+        : `リモート Worker: ${nodeName}`
+      : 'リモート Worker';
+    return remotePath
+      ? `${label} · ${hostPart} · ${remotePath}`
+      : `${label} · ${hostPart}`;
+  },
+  ariaRemoteWorkspace: (label, nodeName) =>
+    nodeName
+      ? `${label}、${nodeName} 上のリモート Worker ワークスペース`
+      : `${label}、リモート Worker ワークスペース`,
+  ariaLocalWorkspace: (label) => `${label}、このマシンのローカルワークスペース`,
+  nodeLookupFailed:
+    'リモート Worker ノードを更新できませんでした。ローカルワークスペースは引き続き追加できます。',
+  standaloneRemoteHostLabel: 'リモート Worker',
+  standaloneRemotePathLabel: 'リモートパス',
+  standaloneLocalHostLabel: 'このマシン',
+};
+
+const RU_MESSAGES: WorkerWorkspaceMessages = {
+  executionLocationLabel: 'Место выполнения',
+  localTargetTitle: 'Этот компьютер (локально)',
+  localTargetDescription: 'Использовать папку на этом сервере',
+  remoteTargetTitle: 'Удалённый узел Worker',
+  remoteTargetDescription: 'Привязать папку на подключённой удалённой машине',
+  onlineCount: (count) => `${count} в сети`,
+  chooseNodeLabel: 'Выберите удалённый узел Worker',
+  noOnlineNodesNotice:
+    'Сейчас нет удалённых узлов Worker в сети. Переподключите Worker на удалённой машине или обновите список ниже.',
+  refreshNodes: 'Обновить узлы',
+  refreshingNodes: 'Обновление…',
+  continueOnNode: (nodeName) => `Продолжить на ${nodeName}`,
+  bindRemoteDirectoryAction: 'Выбрать папку на удалённом узле…',
+  cancel: 'Отмена',
+  gatewayPairHint:
+    'Нужна папка на другом компьютере? Подключите удалённый Worker в разделе «Статус и подключения» или «Локальная служба».',
+  moreAllowedRoots: (count) => `и ещё ${count}`,
+  localBadge: 'Этот компьютер',
+  remoteWorkerBadge: 'Удалённый узел',
+  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
+    `${nodeName} (${statusLabel})`,
+  statusOnline: 'В сети',
+  statusDraining: 'Освобождается',
+  statusOffline: 'Не в сети',
+  statusRevoked: 'Отозван',
+  tooltipLocal: (label) => `${label} · Этот компьютер (локально)`,
+  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+    const hostPart = nodeName
+      ? statusLabel
+        ? `Удалённый Worker: ${nodeName} (${statusLabel})`
+        : `Удалённый Worker: ${nodeName}`
+      : 'Удалённый Worker';
+    return remotePath
+      ? `${label} · ${hostPart} · ${remotePath}`
+      : `${label} · ${hostPart}`;
+  },
+  ariaRemoteWorkspace: (label, nodeName) =>
+    nodeName
+      ? `${label}, удалённая рабочая область Worker на ${nodeName}`
+      : `${label}, удалённая рабочая область Worker`,
+  ariaLocalWorkspace: (label) =>
+    `${label}, локальная рабочая область на этом компьютере`,
+  nodeLookupFailed:
+    'Не удалось обновить список удалённых узлов Worker. Вы по-прежнему можете добавить локальную рабочую область.',
+  standaloneRemoteHostLabel: 'Удалённый Worker',
+  standaloneRemotePathLabel: 'Удалённый путь',
+  standaloneLocalHostLabel: 'Этот компьютер',
+};
+
+const AR_MESSAGES: WorkerWorkspaceMessages = {
+  executionLocationLabel: 'موقع التنفيذ',
+  localTargetTitle: 'هذا الجهاز (محلي)',
+  localTargetDescription: 'استخدام مجلد على هذا الخادم',
+  remoteTargetTitle: 'عقدة Worker بعيدة',
+  remoteTargetDescription: 'ربط مجلد على جهاز بعيد متصل',
+  onlineCount: (count) => `${count} متصل`,
+  chooseNodeLabel: 'اختر عقدة Worker بعيدة',
+  noOnlineNodesNotice:
+    'لا توجد عقد Worker بعيدة متصلة حاليًا. أعد توصيل Worker على جهازك البعيد أو حدّث القائمة أدناه.',
+  refreshNodes: 'تحديث العقد',
+  refreshingNodes: 'جارٍ التحديث…',
+  continueOnNode: (nodeName) => `المتابعة على ${nodeName}`,
+  bindRemoteDirectoryAction: 'اختيار مجلد على العقدة البعيدة…',
+  cancel: 'إلغاء',
+  gatewayPairHint:
+    'هل تحتاج إلى مجلد على جهاز آخر؟ قم بإقران Worker بعيد من «الحالة والاتصالات» أو «الخدمة المحلية».',
+  moreAllowedRoots: (count) => `+${count} إضافية`,
+  localBadge: 'هذا الجهاز',
+  remoteWorkerBadge: 'عقدة بعيدة',
+  remoteNodeStatusSuffix: (nodeName, statusLabel) =>
+    `${nodeName} (${statusLabel})`,
+  statusOnline: 'متصل',
+  statusDraining: 'جارٍ التفريغ',
+  statusOffline: 'غير متصل',
+  statusRevoked: 'ملغى',
+  tooltipLocal: (label) => `${label} · هذا الجهاز (محلي)`,
+  tooltipRemote: (label, nodeName, statusLabel, remotePath) => {
+    const hostPart = nodeName
+      ? statusLabel
+        ? `Worker بعيد: ${nodeName} (${statusLabel})`
+        : `Worker بعيد: ${nodeName}`
+      : 'Worker بعيد';
+    return remotePath
+      ? `${label} · ${hostPart} · ${remotePath}`
+      : `${label} · ${hostPart}`;
+  },
+  ariaRemoteWorkspace: (label, nodeName) =>
+    nodeName
+      ? `${label}، مساحة عمل Worker بعيدة على ${nodeName}`
+      : `${label}، مساحة عمل Worker بعيدة`,
+  ariaLocalWorkspace: (label) => `${label}، مساحة عمل محلية على هذا الجهاز`,
+  nodeLookupFailed:
+    'تعذر تحديث عقد Worker البعيدة. لا يزال بإمكانك إضافة مساحة عمل محلية.',
+  standaloneRemoteHostLabel: 'Worker بعيد',
+  standaloneRemotePathLabel: 'المسار البعيد',
+  standaloneLocalHostLabel: 'هذا الجهاز',
+};
+
+export function getWorkerWorkspaceMessages(
+  language: WebShellLanguage,
+): WorkerWorkspaceMessages {
+  switch (language) {
+    case 'zh-CN':
+      return ZH_CN_MESSAGES;
+    case 'zh-TW':
+      return ZH_TW_MESSAGES;
+    case 'ja':
+      return JA_MESSAGES;
+    case 'ru':
+      return RU_MESSAGES;
+    case 'ar':
+      return AR_MESSAGES;
+    default:
+      return EN_MESSAGES;
+  }
+}
+
+export function useWorkerWorkspaceMessages(): WorkerWorkspaceMessages {
+  const { language } = useI18n();
+  return getWorkerWorkspaceMessages(language);
+}

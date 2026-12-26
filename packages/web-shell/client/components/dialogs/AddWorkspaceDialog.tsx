@@ -33,6 +33,12 @@ import {
   type WorkspaceExecutionMode,
 } from '../workspaces/WorkspaceExecutionSelect';
 import {
+  RemoteWorkerGatewayHint,
+  WorkspaceExecutionTargetSection,
+  type WorkspaceExecutionTarget,
+} from '../managed/compute-nodes/WorkspaceExecutionTargetSection';
+import type { WorkerGatewayNode } from '../managed/compute-nodes/worker-gateway-client';
+import {
   CornerLeftUpIcon,
   FolderOpenIcon,
   GitBranchIcon,
@@ -75,6 +81,14 @@ export interface GitWorkspaceCloneControls {
   cancel(jobId: string): Promise<void>;
 }
 
+export interface AddWorkspaceRemoteWorkerTarget {
+  readonly loading?: boolean;
+  readonly error?: string | null;
+  readonly nodes: readonly WorkerGatewayNode[];
+  readonly onRefreshNodes?: () => void;
+  readonly onSelectRemoteNode: (node: WorkerGatewayNode) => void;
+}
+
 interface AddWorkspaceDialogProps {
   /** Overrides the default "Add workspace" heading. */
   title?: string;
@@ -108,6 +122,12 @@ interface AddWorkspaceDialogProps {
    * `git_workspace_clone`; the source selector is hidden otherwise.
    */
   gitClone?: GitWorkspaceCloneControls;
+  /**
+   * Remote Personal Worker target controls. When worker-gateway management is
+   * active in managed-local mode, lets the user pick between This machine and
+   * an online Remote Worker node right in the Add Workspace entry.
+   */
+  remoteWorkerTarget?: AddWorkspaceRemoteWorkerTarget;
 }
 
 const HINT_ID = 'add-workspace-hint';
@@ -166,6 +186,7 @@ export function AddWorkspaceDialog({
   pickerUsesHostUi = false,
   persistenceSupported = true,
   gitClone,
+  remoteWorkerTarget,
 }: AddWorkspaceDialogProps) {
   const { t } = useI18n();
   const coarsePointer = isCoarsePointerDevice();
@@ -174,6 +195,20 @@ export function AddWorkspaceDialog({
     : undefined;
   const touchButtonClass = coarsePointer ? 'h-11' : undefined;
   const touchIconButtonClass = coarsePointer ? 'size-11' : undefined;
+  const [executionTarget, setExecutionTarget] =
+    useState<WorkspaceExecutionTarget>('local');
+  const [selectedRemoteNodeId, setSelectedRemoteNodeId] = useState('');
+  const remoteTargetSupported = Boolean(remoteWorkerTarget);
+  const remoteNodeCount = remoteWorkerTarget?.nodes.length ?? 0;
+
+  useEffect(() => {
+    if (executionTarget === 'remote-worker' && remoteNodeCount === 0) {
+      setExecutionTarget('local');
+    }
+  }, [executionTarget, remoteNodeCount]);
+
+  const showRemoteWorkerChoice = remoteTargetSupported && remoteNodeCount > 0;
+  const showRemoteWorkerHint = remoteTargetSupported && remoteNodeCount === 0;
   const [path, setPath] = useState(initialPath);
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -853,6 +888,7 @@ export function AddWorkspaceDialog({
   const handleSubmit = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
+      if (executionTarget === 'remote-worker') return;
       if (pickerRequestRef.current) return;
       // A double Enter can fire before the disabled state renders; clone is
       // not idempotent, so the second submission must not start another job.
@@ -934,6 +970,7 @@ export function AddWorkspaceDialog({
       }
     },
     [
+      executionTarget,
       source,
       gitClone,
       clonedCwd,
@@ -973,7 +1010,7 @@ export function AddWorkspaceDialog({
       aria-busy={browsing || undefined}
       onClose={handleClose}
     >
-      <form className="flex flex-col gap-6" onSubmit={handleSubmit}>
+      <form className="flex min-w-0 flex-col gap-6" onSubmit={handleSubmit}>
         {cloneJob || cloneUnknown ? (
           <div className="flex flex-col gap-4">
             {cloneJob?.status === 'running' && (
@@ -1054,351 +1091,330 @@ export function AddWorkspaceDialog({
           </div>
         ) : (
           <>
-            <FieldGroup>
-              {executionMode && onExecutionModeChange && (
-                <WorkspaceExecutionSelect
-                  value={executionMode}
-                  onValueChange={onExecutionModeChange}
-                  disabled={submitting || browsing || executionModeLocked}
-                />
-              )}
-              {gitClone && (
-                <Field>
-                  <FieldLabel htmlFor="add-workspace-source">
-                    {t('sidebar.addWorkspaceSource')}
-                  </FieldLabel>
-                  <Select
-                    value={source}
-                    disabled={submitting || browsing}
-                    onValueChange={(value) => {
-                      const nextSource = value as WorkspaceSource;
-                      setSource(nextSource);
-                      setError(null);
-                      setCloneUnknown(false);
-                      if (nextSource === 'git') {
-                        seedGitTargetFromDirectoryPath(gitUrl);
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      id="add-workspace-source"
-                      className="w-full"
-                      aria-label={t('sidebar.addWorkspaceSource')}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="directory">
-                        <FolderOpenIcon aria-hidden="true" />
-                        {t('sidebar.addWorkspaceSourceDirectory')}
-                      </SelectItem>
-                      <SelectItem value="git">
-                        <GitBranchIcon aria-hidden="true" />
-                        {t('sidebar.addWorkspaceSourceGit')}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )}
-              {browseDirectories &&
-                locations &&
-                locations.length > 0 &&
-                selectedLocation &&
-                onLocationChange && (
-                  <Field>
-                    <FieldLabel id="workspace-location-label">
-                      {t('workspaceHost.source')}
-                    </FieldLabel>
-                    <Select
-                      value={selectedLocation}
-                      disabled={submitting}
-                      onValueChange={(origin) => {
-                        if (origin === selectedLocation) return;
-                        if (onLocationChange(origin) === false) {
-                          setError(t('workspaceHost.navigationUnavailable'));
-                        }
-                      }}
-                    >
-                      <SelectTrigger
-                        className="w-full"
-                        aria-labelledby="workspace-location-label"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {locations.map((location) => {
-                          const Icon = location.remote
-                            ? ServerIcon
-                            : LaptopIcon;
-                          return (
-                            <SelectItem
-                              key={location.origin}
-                              value={location.origin}
-                            >
-                              <Icon aria-hidden="true" />
-                              {location.label}
-                            </SelectItem>
-                          );
-                        })}
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                )}
-              {source === 'directory' && (
-                <Field data-invalid={error ? true : undefined}>
-                  <FieldLabel htmlFor="add-workspace-path">
-                    {t('sidebar.addWorkspacePath')}
-                  </FieldLabel>
-                  <div className="relative">
-                    <div className="flex gap-2">
-                      <Input
-                        ref={inputRef}
-                        id="add-workspace-path"
-                        type="text"
-                        className={touchInputClass}
-                        placeholder={pathPlaceholder}
-                        value={path}
-                        onChange={(e) => {
-                          setPath(e.target.value);
-                          if (error) setError(null);
-                        }}
-                        onKeyDown={handleInputKeyDown}
-                        onFocus={cancelBlurDismiss}
-                        onBlur={() => {
-                          if (browseDirectories) return;
-                          // Delay so a mousedown on a suggestion wins over blur.
-                          cancelBlurDismiss();
-                          blurTimeoutRef.current = setTimeout(() => {
-                            blurTimeoutRef.current = undefined;
-                            // Invalidate in-flight lookups via the sequence counter
-                            // rather than suppressing the next fetch, which would
-                            // leak into the first edit after the user refocuses.
-                            ++suggestSeqRef.current;
-                            // Drop the stale entries too: the invalidated lookup
-                            // never refreshes them, and ArrowDown would reopen
-                            // whatever is left against the current input.
-                            setSuggestions([]);
-                            closeList();
-                          }, 100);
-                        }}
+            {showRemoteWorkerChoice && remoteWorkerTarget && (
+              <WorkspaceExecutionTargetSection
+                target={executionTarget}
+                onTargetChange={(next) => {
+                  setExecutionTarget(next);
+                  setError(null);
+                }}
+                nodes={remoteWorkerTarget.nodes}
+                loading={remoteWorkerTarget.loading}
+                error={remoteWorkerTarget.error}
+                selectedNodeId={selectedRemoteNodeId}
+                onSelectedNodeIdChange={setSelectedRemoteNodeId}
+                onRefreshNodes={remoteWorkerTarget.onRefreshNodes}
+                onContinueRemoteBind={(node) => {
+                  remoteWorkerTarget.onSelectRemoteNode(node);
+                }}
+                onCancel={handleClose}
+                disabled={submitting || browsing}
+              />
+            )}
+            {(!showRemoteWorkerChoice || executionTarget === 'local') && (
+              <>
+                <FieldGroup>
+                  {executionMode && onExecutionModeChange && (
+                    <WorkspaceExecutionSelect
+                      value={executionMode}
+                      onValueChange={onExecutionModeChange}
+                      disabled={submitting || browsing || executionModeLocked}
+                    />
+                  )}
+                  {gitClone && (
+                    <Field>
+                      <FieldLabel htmlFor="add-workspace-source">
+                        {t('sidebar.addWorkspaceSource')}
+                      </FieldLabel>
+                      <Select
+                        value={source}
                         disabled={submitting || browsing}
-                        autoCapitalize="off"
-                        autoCorrect="off"
-                        autoComplete="off"
-                        spellCheck={false}
-                        role="combobox"
-                        aria-expanded={showList}
-                        aria-controls={showList ? LISTBOX_ID : undefined}
-                        aria-activedescendant={
-                          showList && highlight >= 0
-                            ? `${LISTBOX_ID}-${highlight}`
-                            : undefined
-                        }
-                        aria-describedby={
-                          error ? `${ERROR_ID} ${HINT_ID}` : HINT_ID
-                        }
-                        aria-invalid={error ? true : undefined}
-                      />
-                      {browseDirectories &&
-                        !path.trim().startsWith('ssh://') && (
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="outline"
-                            className={touchIconButtonClass}
-                            title={t('workspaceHost.parent')}
-                            aria-label={t('workspaceHost.parent')}
-                            disabled={submitting || browsing}
-                            onMouseDown={(event) => event.preventDefault()}
-                            onClick={() => {
-                              const trimmed = path.replace(/[\\/]+$/, '');
-                              if (/^[A-Za-z]:$/.test(trimmed)) {
-                                setPath(`${trimmed}\\`);
-                                return;
-                              }
-                              const index = Math.max(
-                                trimmed.lastIndexOf('/'),
-                                trimmed.lastIndexOf('\\'),
-                              );
-                              setPath(
-                                index >= 0
-                                  ? trimmed.slice(0, index + 1)
-                                  : hostSep,
-                              );
-                            }}
-                          >
-                            <CornerLeftUpIcon aria-hidden="true" />
-                          </Button>
-                        )}
-                      {onPick && (
-                        <Button
-                          ref={browseButtonRef}
-                          type="button"
-                          variant="outline"
-                          className={touchButtonClass}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => void pickDirectory()}
-                          disabled={submitting || browsing}
+                        onValueChange={(value) => {
+                          const nextSource = value as WorkspaceSource;
+                          setSource(nextSource);
+                          setError(null);
+                          setCloneUnknown(false);
+                          if (nextSource === 'git') {
+                            seedGitTargetFromDirectoryPath(gitUrl);
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          id="add-workspace-source"
+                          className="w-full"
+                          aria-label={t('sidebar.addWorkspaceSource')}
                         >
-                          <FolderOpenIcon aria-hidden="true" />
-                          {browsing
-                            ? t('sidebar.addWorkspaceBrowsing')
-                            : t('sidebar.addWorkspaceBrowse')}
-                        </Button>
-                      )}
-                    </div>
-                    {browseDirectories && (
-                      // Above the list, because it points at it. A plain paragraph
-                      // rather than FieldDescription, whose last-child margin rules
-                      // are written for the end of a Field.
-                      <p
-                        id={HINT_ID}
-                        className="mt-2 text-sm leading-normal text-muted-foreground"
-                      >
-                        {t('workspaceHost.browseHint')}
-                      </p>
-                    )}
-                    {showList && (
-                      <ul
-                        ref={setSuggestionListRef}
-                        id={LISTBOX_ID}
-                        role="listbox"
-                        aria-label={t('sidebar.addWorkspaceSuggestions')}
-                        className={`${browseDirectories ? 'relative' : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
-                      >
-                        {suggestions.map((suggestion, index) => (
-                          <li
-                            key={suggestion.path}
-                            id={`${LISTBOX_ID}-${index}`}
-                            role="option"
-                            aria-selected={index === highlight}
-                            className={`cursor-pointer truncate px-3 py-1.5 ${
-                              index === highlight
-                                ? 'bg-accent text-accent-foreground'
-                                : 'hover:bg-accent/50'
-                            }`}
-                            onMouseDown={(event) => {
-                              // Keep focus in the input; blur would close the list
-                              // before click lands.
-                              event.preventDefault();
-                              acceptSuggestion(suggestion);
-                            }}
-                            onMouseEnter={() => setHighlight(index)}
-                          >
-                            {browseDirectories && (
-                              <FolderOpenIcon
-                                className="me-2 inline size-4"
-                                aria-hidden="true"
-                              />
-                            )}
-                            {suggestion.name}
-                            <span className="text-muted-foreground">
-                              {hostSep}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {browseDirectories &&
-                      browsing &&
-                      pickerListSnapshotRef.current && (
-                        // Keep the body from shrinking and clamping its scroll offset.
-                        <div
-                          aria-hidden="true"
-                          className="mt-1"
-                          style={{
-                            height: pickerListSnapshotRef.current.height,
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="directory">
+                            <FolderOpenIcon aria-hidden="true" />
+                            {t('sidebar.addWorkspaceSourceDirectory')}
+                          </SelectItem>
+                          <SelectItem value="git">
+                            <GitBranchIcon aria-hidden="true" />
+                            {t('sidebar.addWorkspaceSourceGit')}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  )}
+                  {browseDirectories &&
+                    locations &&
+                    locations.length > 0 &&
+                    selectedLocation &&
+                    onLocationChange && (
+                      <Field>
+                        <FieldLabel id="workspace-location-label">
+                          {t('workspaceHost.source')}
+                        </FieldLabel>
+                        <Select
+                          value={selectedLocation}
+                          disabled={submitting}
+                          onValueChange={(origin) => {
+                            if (origin === selectedLocation) return;
+                            if (onLocationChange(origin) === false) {
+                              setError(
+                                t('workspaceHost.navigationUnavailable'),
+                              );
+                            }
                           }}
-                        />
-                      )}
-                    {browseDirectories &&
-                      !browsing &&
-                      suggestionsLoaded &&
-                      !showList && (
-                        <div
-                          role={suggestionsError ? 'alert' : 'status'}
-                          className="mt-1 rounded-md border px-3 py-3 text-sm text-muted-foreground"
                         >
-                          {t(
-                            suggestionsError
-                              ? 'workspaceHost.folderListError'
-                              : 'workspaceHost.noFolders',
+                          <SelectTrigger
+                            className="w-full"
+                            aria-labelledby="workspace-location-label"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {locations.map((location) => {
+                              const Icon = location.remote
+                                ? ServerIcon
+                                : LaptopIcon;
+                              return (
+                                <SelectItem
+                                  key={location.origin}
+                                  value={location.origin}
+                                >
+                                  <Icon aria-hidden="true" />
+                                  {location.label}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                    )}
+                  {source === 'directory' && (
+                    <Field data-invalid={error ? true : undefined}>
+                      <FieldLabel htmlFor="add-workspace-path">
+                        {t('sidebar.addWorkspacePath')}
+                      </FieldLabel>
+                      <div className="relative">
+                        <div className="flex gap-2">
+                          <Input
+                            ref={inputRef}
+                            id="add-workspace-path"
+                            type="text"
+                            className={touchInputClass}
+                            placeholder={pathPlaceholder}
+                            value={path}
+                            onChange={(e) => {
+                              setPath(e.target.value);
+                              if (error) setError(null);
+                            }}
+                            onKeyDown={handleInputKeyDown}
+                            onFocus={cancelBlurDismiss}
+                            onBlur={() => {
+                              if (browseDirectories) return;
+                              // Delay so a mousedown on a suggestion wins over blur.
+                              cancelBlurDismiss();
+                              blurTimeoutRef.current = setTimeout(() => {
+                                blurTimeoutRef.current = undefined;
+                                // Invalidate in-flight lookups via the sequence counter
+                                // rather than suppressing the next fetch, which would
+                                // leak into the first edit after the user refocuses.
+                                ++suggestSeqRef.current;
+                                // Drop the stale entries too: the invalidated lookup
+                                // never refreshes them, and ArrowDown would reopen
+                                // whatever is left against the current input.
+                                setSuggestions([]);
+                                closeList();
+                              }, 100);
+                            }}
+                            disabled={submitting || browsing}
+                            autoCapitalize="off"
+                            autoCorrect="off"
+                            autoComplete="off"
+                            spellCheck={false}
+                            role="combobox"
+                            aria-expanded={showList}
+                            aria-controls={showList ? LISTBOX_ID : undefined}
+                            aria-activedescendant={
+                              showList && highlight >= 0
+                                ? `${LISTBOX_ID}-${highlight}`
+                                : undefined
+                            }
+                            aria-describedby={
+                              error ? `${ERROR_ID} ${HINT_ID}` : HINT_ID
+                            }
+                            aria-invalid={error ? true : undefined}
+                          />
+                          {browseDirectories &&
+                            !path.trim().startsWith('ssh://') && (
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="outline"
+                                className={touchIconButtonClass}
+                                title={t('workspaceHost.parent')}
+                                aria-label={t('workspaceHost.parent')}
+                                disabled={submitting || browsing}
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={() => {
+                                  const trimmed = path.replace(/[\\/]+$/, '');
+                                  if (/^[A-Za-z]:$/.test(trimmed)) {
+                                    setPath(`${trimmed}\\`);
+                                    return;
+                                  }
+                                  const index = Math.max(
+                                    trimmed.lastIndexOf('/'),
+                                    trimmed.lastIndexOf('\\'),
+                                  );
+                                  setPath(
+                                    index >= 0
+                                      ? trimmed.slice(0, index + 1)
+                                      : hostSep,
+                                  );
+                                }}
+                              >
+                                <CornerLeftUpIcon aria-hidden="true" />
+                              </Button>
+                            )}
+                          {onPick && (
+                            <Button
+                              ref={browseButtonRef}
+                              type="button"
+                              variant="outline"
+                              className={touchButtonClass}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => void pickDirectory()}
+                              disabled={submitting || browsing}
+                            >
+                              <FolderOpenIcon aria-hidden="true" />
+                              {browsing
+                                ? t('sidebar.addWorkspaceBrowsing')
+                                : t('sidebar.addWorkspaceBrowse')}
+                            </Button>
                           )}
                         </div>
-                      )}
-                  </div>
-                  <FieldDescription
-                    id={browseDirectories ? undefined : HINT_ID}
-                  >
-                    {pathHint ?? t('sidebar.addWorkspaceHint')}
-                  </FieldDescription>
-                  {error && <FieldError id={ERROR_ID}>{error}</FieldError>}
-                </Field>
-              )}
-              {source === 'git' && gitClone && (
-                <>
-                  <Field data-invalid={error ? true : undefined}>
-                    <FieldLabel htmlFor="add-workspace-git-url">
-                      {t('sidebar.gitCloneUrl')}
-                    </FieldLabel>
-                    <Input
-                      id="add-workspace-git-url"
-                      type="text"
-                      className={touchInputClass}
-                      placeholder={t('sidebar.gitCloneUrlPlaceholder')}
-                      value={gitUrl}
-                      onChange={(event) => {
-                        const nextUrl = event.target.value;
-                        setGitUrl(nextUrl);
-                        if (error) setError(null);
-                        if (source === 'git') {
-                          seedGitTargetFromDirectoryPath(nextUrl);
-                        }
-                      }}
-                      disabled={
-                        submitting || browsing || clonedCwd !== undefined
-                      }
-                      autoCapitalize="off"
-                      autoCorrect="off"
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                    <FieldDescription>
-                      {t('sidebar.gitCloneUrlHint')}
-                    </FieldDescription>
-                  </Field>
-                  <Field data-invalid={error ? true : undefined}>
-                    <FieldLabel htmlFor="add-workspace-git-target">
-                      {t('sidebar.gitCloneTarget')}
-                    </FieldLabel>
-                    <div className="flex gap-2">
-                      <div className="relative flex-1">
+                        {browseDirectories && (
+                          // Above the list, because it points at it. A plain paragraph
+                          // rather than FieldDescription, whose last-child margin rules
+                          // are written for the end of a Field.
+                          <p
+                            id={HINT_ID}
+                            className="mt-2 text-sm leading-normal text-muted-foreground"
+                          >
+                            {t('workspaceHost.browseHint')}
+                          </p>
+                        )}
+                        {showList && (
+                          <ul
+                            ref={setSuggestionListRef}
+                            id={LISTBOX_ID}
+                            role="listbox"
+                            aria-label={t('sidebar.addWorkspaceSuggestions')}
+                            className={`${browseDirectories ? 'relative' : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
+                          >
+                            {suggestions.map((suggestion, index) => (
+                              <li
+                                key={suggestion.path}
+                                id={`${LISTBOX_ID}-${index}`}
+                                role="option"
+                                aria-selected={index === highlight}
+                                className={`cursor-pointer truncate px-3 py-1.5 ${
+                                  index === highlight
+                                    ? 'bg-accent text-accent-foreground'
+                                    : 'hover:bg-accent/50'
+                                }`}
+                                onMouseDown={(event) => {
+                                  // Keep focus in the input; blur would close the list
+                                  // before click lands.
+                                  event.preventDefault();
+                                  acceptSuggestion(suggestion);
+                                }}
+                                onMouseEnter={() => setHighlight(index)}
+                              >
+                                {browseDirectories && (
+                                  <FolderOpenIcon
+                                    className="me-2 inline size-4"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {suggestion.name}
+                                <span className="text-muted-foreground">
+                                  {hostSep}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {browseDirectories &&
+                          browsing &&
+                          pickerListSnapshotRef.current && (
+                            // Keep the body from shrinking and clamping its scroll offset.
+                            <div
+                              aria-hidden="true"
+                              className="mt-1"
+                              style={{
+                                height: pickerListSnapshotRef.current.height,
+                              }}
+                            />
+                          )}
+                        {browseDirectories &&
+                          !browsing &&
+                          suggestionsLoaded &&
+                          !showList && (
+                            <div
+                              role={suggestionsError ? 'alert' : 'status'}
+                              className="mt-1 rounded-md border px-3 py-3 text-sm text-muted-foreground"
+                            >
+                              {t(
+                                suggestionsError
+                                  ? 'workspaceHost.folderListError'
+                                  : 'workspaceHost.noFolders',
+                              )}
+                            </div>
+                          )}
+                      </div>
+                      <FieldDescription
+                        id={browseDirectories ? undefined : HINT_ID}
+                      >
+                        {pathHint ?? t('sidebar.addWorkspaceHint')}
+                      </FieldDescription>
+                      {error && <FieldError id={ERROR_ID}>{error}</FieldError>}
+                    </Field>
+                  )}
+                  {source === 'git' && gitClone && (
+                    <>
+                      <Field data-invalid={error ? true : undefined}>
+                        <FieldLabel htmlFor="add-workspace-git-url">
+                          {t('sidebar.gitCloneUrl')}
+                        </FieldLabel>
                         <Input
-                          id="add-workspace-git-target"
+                          id="add-workspace-git-url"
                           type="text"
                           className={touchInputClass}
-                          placeholder={t('sidebar.gitCloneTargetPlaceholder')}
-                          value={gitTarget}
+                          placeholder={t('sidebar.gitCloneUrlPlaceholder')}
+                          value={gitUrl}
                           onChange={(event) => {
-                            autoGitTargetRef.current = undefined;
-                            setGitTarget(event.target.value);
-                            setGitSuggestOpen(true);
+                            const nextUrl = event.target.value;
+                            setGitUrl(nextUrl);
                             if (error) setError(null);
-                          }}
-                          onKeyDown={handleGitTargetKeyDown}
-                          onFocus={() => {
-                            cancelGitBlur();
-                            setGitSuggestOpen(true);
-                            setGitSuggestEpoch((value) => value + 1);
-                          }}
-                          onBlur={() => {
-                            cancelGitBlur();
-                            gitBlurTimeoutRef.current = setTimeout(() => {
-                              gitBlurTimeoutRef.current = undefined;
-                              ++gitSuggestSeqRef.current;
-                              setGitSuggestions([]);
-                              setGitSuggestOpen(false);
-                            }, 100);
+                            if (source === 'git') {
+                              seedGitTargetFromDirectoryPath(nextUrl);
+                            }
                           }}
                           disabled={
                             submitting || browsing || clonedCwd !== undefined
@@ -1407,173 +1423,233 @@ export function AddWorkspaceDialog({
                           autoCorrect="off"
                           autoComplete="off"
                           spellCheck={false}
-                          role="combobox"
-                          aria-expanded={showGitSuggestions}
-                          aria-controls={
-                            showGitSuggestions ? GIT_LISTBOX_ID : undefined
-                          }
-                          aria-activedescendant={
-                            showGitSuggestions && gitSuggestHighlight >= 0
-                              ? `${GIT_LISTBOX_ID}-${gitSuggestHighlight}`
-                              : undefined
-                          }
-                          aria-autocomplete="list"
                         />
-                        {showGitSuggestions && (
-                          <ul
-                            id={GIT_LISTBOX_ID}
-                            role="listbox"
-                            aria-label={t('sidebar.addWorkspaceSuggestions')}
-                            className="absolute inset-x-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md"
-                          >
-                            {gitSuggestions.map((suggestion, index) => (
-                              <li
-                                key={suggestion.path}
-                                id={`${GIT_LISTBOX_ID}-${index}`}
-                                role="option"
-                                aria-selected={index === gitSuggestHighlight}
-                                className={`cursor-pointer truncate px-3 py-1.5 ${
-                                  index === gitSuggestHighlight
-                                    ? 'bg-accent text-accent-foreground'
-                                    : 'hover:bg-accent/50'
-                                }`}
-                                onMouseDown={(event) => {
-                                  event.preventDefault();
-                                  acceptGitSuggestion(suggestion);
-                                }}
-                                onMouseEnter={() =>
-                                  setGitSuggestHighlight(index)
-                                }
+                        <FieldDescription>
+                          {t('sidebar.gitCloneUrlHint')}
+                        </FieldDescription>
+                      </Field>
+                      <Field data-invalid={error ? true : undefined}>
+                        <FieldLabel htmlFor="add-workspace-git-target">
+                          {t('sidebar.gitCloneTarget')}
+                        </FieldLabel>
+                        <div className="flex gap-2">
+                          <div className="relative flex-1">
+                            <Input
+                              id="add-workspace-git-target"
+                              type="text"
+                              className={touchInputClass}
+                              placeholder={t(
+                                'sidebar.gitCloneTargetPlaceholder',
+                              )}
+                              value={gitTarget}
+                              onChange={(event) => {
+                                autoGitTargetRef.current = undefined;
+                                setGitTarget(event.target.value);
+                                setGitSuggestOpen(true);
+                                if (error) setError(null);
+                              }}
+                              onKeyDown={handleGitTargetKeyDown}
+                              onFocus={() => {
+                                cancelGitBlur();
+                                setGitSuggestOpen(true);
+                                setGitSuggestEpoch((value) => value + 1);
+                              }}
+                              onBlur={() => {
+                                cancelGitBlur();
+                                gitBlurTimeoutRef.current = setTimeout(() => {
+                                  gitBlurTimeoutRef.current = undefined;
+                                  ++gitSuggestSeqRef.current;
+                                  setGitSuggestions([]);
+                                  setGitSuggestOpen(false);
+                                }, 100);
+                              }}
+                              disabled={
+                                submitting ||
+                                browsing ||
+                                clonedCwd !== undefined
+                              }
+                              autoCapitalize="off"
+                              autoCorrect="off"
+                              autoComplete="off"
+                              spellCheck={false}
+                              role="combobox"
+                              aria-expanded={showGitSuggestions}
+                              aria-controls={
+                                showGitSuggestions ? GIT_LISTBOX_ID : undefined
+                              }
+                              aria-activedescendant={
+                                showGitSuggestions && gitSuggestHighlight >= 0
+                                  ? `${GIT_LISTBOX_ID}-${gitSuggestHighlight}`
+                                  : undefined
+                              }
+                              aria-autocomplete="list"
+                            />
+                            {showGitSuggestions && (
+                              <ul
+                                id={GIT_LISTBOX_ID}
+                                role="listbox"
+                                aria-label={t(
+                                  'sidebar.addWorkspaceSuggestions',
+                                )}
+                                className="absolute inset-x-0 top-full z-50 mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md"
                               >
-                                <FolderOpenIcon
-                                  className="me-2 inline size-4"
-                                  aria-hidden="true"
-                                />
-                                {suggestion.name}
-                                <span className="text-muted-foreground">
-                                  {gitSuggestSep}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
+                                {gitSuggestions.map((suggestion, index) => (
+                                  <li
+                                    key={suggestion.path}
+                                    id={`${GIT_LISTBOX_ID}-${index}`}
+                                    role="option"
+                                    aria-selected={
+                                      index === gitSuggestHighlight
+                                    }
+                                    className={`cursor-pointer truncate px-3 py-1.5 ${
+                                      index === gitSuggestHighlight
+                                        ? 'bg-accent text-accent-foreground'
+                                        : 'hover:bg-accent/50'
+                                    }`}
+                                    onMouseDown={(event) => {
+                                      event.preventDefault();
+                                      acceptGitSuggestion(suggestion);
+                                    }}
+                                    onMouseEnter={() =>
+                                      setGitSuggestHighlight(index)
+                                    }
+                                  >
+                                    <FolderOpenIcon
+                                      className="me-2 inline size-4"
+                                      aria-hidden="true"
+                                    />
+                                    {suggestion.name}
+                                    <span className="text-muted-foreground">
+                                      {gitSuggestSep}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                          {onPick && (
+                            <Button
+                              ref={browseButtonRef}
+                              type="button"
+                              variant="outline"
+                              className={touchButtonClass}
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => void pickDirectory()}
+                              disabled={
+                                submitting ||
+                                browsing ||
+                                clonedCwd !== undefined
+                              }
+                            >
+                              <FolderOpenIcon aria-hidden="true" />
+                              {browsing
+                                ? t('sidebar.addWorkspaceBrowsing')
+                                : t('sidebar.addWorkspaceBrowse')}
+                            </Button>
+                          )}
+                        </div>
+                        <FieldDescription>
+                          {clonedCwd
+                            ? t('sidebar.gitCloneRegisterRetry', {
+                                path: clonedCwd,
+                              })
+                            : t('sidebar.gitCloneTargetHint')}
+                          {!clonedCwd && onSuggest
+                            ? ` ${t('sidebar.gitCloneTargetSuggestHint')}`
+                            : ''}
+                        </FieldDescription>
+                        {error && (
+                          <FieldError id={ERROR_ID}>{error}</FieldError>
                         )}
-                      </div>
-                      {onPick && (
-                        <Button
-                          ref={browseButtonRef}
-                          type="button"
-                          variant="outline"
-                          className={touchButtonClass}
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={() => void pickDirectory()}
-                          disabled={
-                            submitting || browsing || clonedCwd !== undefined
-                          }
-                        >
-                          <FolderOpenIcon aria-hidden="true" />
-                          {browsing
-                            ? t('sidebar.addWorkspaceBrowsing')
-                            : t('sidebar.addWorkspaceBrowse')}
-                        </Button>
-                      )}
-                    </div>
-                    <FieldDescription>
-                      {clonedCwd
-                        ? t('sidebar.gitCloneRegisterRetry', {
-                            path: clonedCwd,
-                          })
-                        : t('sidebar.gitCloneTargetHint')}
-                      {!clonedCwd && onSuggest
-                        ? ` ${t('sidebar.gitCloneTargetSuggestHint')}`
-                        : ''}
-                    </FieldDescription>
-                    {error && <FieldError id={ERROR_ID}>{error}</FieldError>}
-                  </Field>
-                </>
-              )}
-              {displayNameEnabled && (
-                <Field>
-                  <FieldLabel htmlFor="add-workspace-display-name">
-                    {t('sidebar.addWorkspaceDisplayName')}
-                  </FieldLabel>
-                  <Input
-                    id="add-workspace-display-name"
-                    type="text"
-                    className={touchInputClass}
-                    value={displayName}
-                    placeholder={
-                      source === 'git'
-                        ? repoNameFromUrl(gitUrl)
-                        : browseDirectories
-                          ? path.split(/[\\/]/).filter(Boolean).pop()
-                          : undefined
+                      </Field>
+                    </>
+                  )}
+                  {displayNameEnabled && (
+                    <Field>
+                      <FieldLabel htmlFor="add-workspace-display-name">
+                        {t('sidebar.addWorkspaceDisplayName')}
+                      </FieldLabel>
+                      <Input
+                        id="add-workspace-display-name"
+                        type="text"
+                        className={touchInputClass}
+                        value={displayName}
+                        placeholder={
+                          source === 'git'
+                            ? repoNameFromUrl(gitUrl)
+                            : browseDirectories
+                              ? path.split(/[\\/]/).filter(Boolean).pop()
+                              : undefined
+                        }
+                        onChange={(event) => setDisplayName(event.target.value)}
+                        disabled={submitting}
+                        maxLength={256}
+                        autoComplete="off"
+                        aria-describedby={DISPLAY_NAME_HINT_ID}
+                      />
+                      <FieldDescription id={DISPLAY_NAME_HINT_ID}>
+                        {t('sidebar.addWorkspaceDisplayNameHint')}
+                      </FieldDescription>
+                    </Field>
+                  )}
+                  {persistenceSupported && (
+                    <Field orientation="horizontal">
+                      <FieldContent>
+                        <FieldLabel htmlFor="add-workspace-persist">
+                          {t('sidebar.addWorkspacePersist')}
+                        </FieldLabel>
+                        <FieldDescription>
+                          {t('sidebar.addWorkspacePersistHint')}
+                        </FieldDescription>
+                      </FieldContent>
+                      <Switch
+                        id="add-workspace-persist"
+                        checked={persist}
+                        onCheckedChange={setPersist}
+                        disabled={submitting}
+                      />
+                    </Field>
+                  )}
+                </FieldGroup>
+                {showRemoteWorkerHint && <RemoteWorkerGatewayHint />}
+                <div className="flex w-full justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="flex-1 sm:flex-none"
+                    onClick={handleClose}
+                    disabled={submitting}
+                  >
+                    {t('sidebar.addWorkspaceCancel')}
+                  </Button>
+                  <Button
+                    type="submit"
+                    className="flex-1 sm:flex-none"
+                    disabled={
+                      submitting ||
+                      browsing ||
+                      (source === 'git'
+                        ? clonedCwd === undefined &&
+                          (!gitUrl.trim() || !gitTarget.trim())
+                        : !path.trim())
                     }
-                    onChange={(event) => setDisplayName(event.target.value)}
-                    disabled={submitting}
-                    maxLength={256}
-                    autoComplete="off"
-                    aria-describedby={DISPLAY_NAME_HINT_ID}
-                  />
-                  <FieldDescription id={DISPLAY_NAME_HINT_ID}>
-                    {t('sidebar.addWorkspaceDisplayNameHint')}
-                  </FieldDescription>
-                </Field>
-              )}
-              {persistenceSupported && (
-                <Field orientation="horizontal">
-                  <FieldContent>
-                    <FieldLabel htmlFor="add-workspace-persist">
-                      {t('sidebar.addWorkspacePersist')}
-                    </FieldLabel>
-                    <FieldDescription>
-                      {t('sidebar.addWorkspacePersistHint')}
-                    </FieldDescription>
-                  </FieldContent>
-                  <Switch
-                    id="add-workspace-persist"
-                    checked={persist}
-                    onCheckedChange={setPersist}
-                    disabled={submitting}
-                  />
-                </Field>
-              )}
-            </FieldGroup>
-            <div className="flex w-full justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="flex-1 sm:flex-none"
-                onClick={handleClose}
-                disabled={submitting}
-              >
-                {t('sidebar.addWorkspaceCancel')}
-              </Button>
-              <Button
-                type="submit"
-                className="flex-1 sm:flex-none"
-                disabled={
-                  submitting ||
-                  browsing ||
-                  (source === 'git'
-                    ? clonedCwd === undefined &&
-                      (!gitUrl.trim() || !gitTarget.trim())
-                    : !path.trim())
-                }
-              >
-                {submitting
-                  ? t('sidebar.addWorkspaceAdding')
-                  : (submitLabel ??
-                    t(
-                      source === 'git'
-                        ? clonedCwd
-                          ? 'sidebar.addWorkspaceRegister'
-                          : 'sidebar.gitCloneSubmit'
-                        : browseDirectories
-                          ? 'workspaceHost.addFolder'
-                          : 'sidebar.addWorkspaceRegister',
-                    ))}
-              </Button>
-            </div>
+                  >
+                    {submitting
+                      ? t('sidebar.addWorkspaceAdding')
+                      : (submitLabel ??
+                        t(
+                          source === 'git'
+                            ? clonedCwd
+                              ? 'sidebar.addWorkspaceRegister'
+                              : 'sidebar.gitCloneSubmit'
+                            : browseDirectories
+                              ? 'workspaceHost.addFolder'
+                              : 'sidebar.addWorkspaceRegister',
+                        ))}
+                  </Button>
+                </div>
+              </>
+            )}
           </>
         )}
       </form>

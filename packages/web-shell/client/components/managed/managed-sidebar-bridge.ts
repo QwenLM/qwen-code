@@ -19,6 +19,13 @@ import type {
   ManagedSessionSearchMatch,
   ManagedSessionSearchResult,
 } from './managed-agent-provider';
+import { usePersonalWorkerCatalog } from './compute-nodes/PersonalWorkerCatalogProvider';
+import {
+  formatPersonalWorkerBadgeText,
+  formatPersonalWorkerTooltip,
+  isPersonalWorkerWorkspaceId,
+} from './compute-nodes/personal-worker-workspace-meta';
+import { useWorkerWorkspaceMessages } from './compute-nodes/worker-workspace-messages';
 
 export const MANAGED_WORKSPACE_FILTER_PREFIX = 'managed:';
 export const MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS = 300;
@@ -78,6 +85,9 @@ export interface ManagedSidebarWorkspaceOption {
   readonly workspaceId: string;
   readonly label: string;
   readonly count?: number;
+  readonly executionLabel?: string;
+  readonly remoteWorker?: boolean;
+  readonly title?: string;
 }
 
 export interface ManagedSidebarSearchCandidate {
@@ -569,14 +579,41 @@ export function useManagedSidebarBridge({
     },
     [],
   );
-  const workspaces = useMemo(
-    () =>
-      knownWorkspaces.map((ws) => ({
+  const personalWorkerCatalog = usePersonalWorkerCatalog();
+  const workerCopy = useWorkerWorkspaceMessages();
+  const workspaces = useMemo(() => {
+    const hasWorkerContext =
+      personalWorkerCatalog.hasPersonalWorkerContext ||
+      knownWorkspaces.some((ws) => isPersonalWorkerWorkspaceId(ws.workspaceId));
+    return knownWorkspaces.map((ws): ManagedSidebarWorkspaceOption => {
+      const label = ws.displayName || ws.workspaceId;
+      const workerMeta = personalWorkerCatalog.getWorkspaceMeta(ws.workspaceId);
+      if (workerMeta) {
+        return {
+          workspaceId: ws.workspaceId,
+          label,
+          remoteWorker: true,
+          executionLabel: formatPersonalWorkerBadgeText(workerMeta, workerCopy),
+          title: formatPersonalWorkerTooltip(
+            label,
+            workerMeta,
+            workerCopy,
+            ws.defaultCwdRelative,
+          ),
+        };
+      }
+      return {
         workspaceId: ws.workspaceId,
-        label: ws.displayName || ws.workspaceId,
-      })),
-    [knownWorkspaces],
-  );
+        label,
+        ...(hasWorkerContext
+          ? {
+              executionLabel: workerCopy.localBadge,
+              title: workerCopy.tooltipLocal(label),
+            }
+          : {}),
+      };
+    });
+  }, [knownWorkspaces, personalWorkerCatalog, workerCopy]);
   const searchCandidates = useMemo(() => {
     const map = new Map<string, ManagedAgentSessionSummary>();
     for (const s of unfilteredSessions) map.set(s.sessionId, s);

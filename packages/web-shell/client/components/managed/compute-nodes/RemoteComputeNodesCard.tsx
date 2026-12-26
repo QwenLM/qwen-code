@@ -45,6 +45,7 @@ import {
 } from './worker-gateway-client';
 import { WorkerPairingDialog } from './WorkerPairingDialog';
 import { WorkerWorkspaceBindDialog } from './WorkerWorkspaceBindDialog';
+import { notifyPersonalWorkerCatalogRefresh } from './personal-worker-workspace-meta';
 
 export interface RemoteComputeNodesCardProps {
   readonly client?: WorkerGatewayClient;
@@ -337,6 +338,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       setBindNode(node);
       setFromWizard(true);
       void loadData();
+      notifyPersonalWorkerCatalogRefresh();
     },
     [loadData],
   );
@@ -345,6 +347,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
     setNodes((prev) =>
       prev.map((item) => (item.nodeId === updated.nodeId ? updated : item)),
     );
+    notifyPersonalWorkerCatalogRefresh();
   }, []);
 
   const handleProbe = async (nodeId: string) => {
@@ -397,6 +400,7 @@ const RemoteComputeNodesCardBody = React.forwardRef<
       await client.removeNode(nodeId);
       setNodes((prev) => prev.filter((item) => item.nodeId !== nodeId));
       setConfirmRemoveId((current) => (current === nodeId ? null : current));
+      notifyPersonalWorkerCatalogRefresh();
     } catch (failure) {
       setError(formatWorkerGatewayError(failure, copy));
     } finally {
@@ -847,7 +851,10 @@ const RemoteComputeNodesCardBody = React.forwardRef<
           onOpenChange={setPairingOpen}
           client={client}
           gatewayOrigin={gatewayOrigin}
-          onPairingChanged={() => void loadData()}
+          onPairingChanged={() => {
+            void loadData();
+            notifyPersonalWorkerCatalogRefresh();
+          }}
           onConnected={handleConnected}
         />
       )}

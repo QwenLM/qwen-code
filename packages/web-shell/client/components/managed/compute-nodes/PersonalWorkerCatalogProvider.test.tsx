@@ -1,0 +1,422 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { subscribeManagedWorkspaceRefresh } from '../local-workspace-managed-import-state';
+import type { ManagedAgentProvider } from '../managed-agent-provider';
+import { useAppPersonalWorkerBridge } from './AppPersonalWorkerBridge';
+import {
+  PersonalWorkerCatalogProvider,
+  usePersonalWorkerCatalog,
+  type PersonalWorkerCatalogValue,
+} from './PersonalWorkerCatalogProvider';
+import {
+  flushMicrotasks,
+  jsonResponse,
+  makePersonalWorkspace,
+  makeWorkerNode,
+} from './personal-worker-test-fixtures';
+import type {
+  PersonalWorkspaceRecord,
+  WorkerGatewayRequester,
+} from './worker-gateway-client';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+describe('PersonalWorkerCatalogProvider & AppPersonalWorkerBridge', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let latest: PersonalWorkerCatalogValue;
+
+  function Probe() {
+    latest = usePersonalWorkerCatalog();
+    return null;
+  }
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    document
+      .querySelectorAll('meta[name="qwen-managed-app"]')
+      .forEach((el) => el.remove());
+    vi.restoreAllMocks();
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('makes zero requests when disabled and still falls back on 16-hex pw_ IDs', async () => {
+    const request = vi.fn<WorkerGatewayRequester>();
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled={false} request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(request).not.toHaveBeenCalled();
+    expect(latest.active).toBe(false);
+    expect(latest.supported).toBe(false);
+    expect(latest.hasPersonalWorkerContext).toBe(false);
+    expect(latest.getWorkspaceMeta('pw_e3690eef6ced117d')).toEqual({
+      workspaceId: 'pw_e3690eef6ced117d',
+    });
+    expect(latest.getWorkspaceMeta('pw_not_a_worker')).toBeUndefined();
+  });
+
+  it('loads sorted nodes/workspaces, treats 404 as unsupported, and degrades gracefully on 503', async () => {
+    let mode: 'ok' | '503' | '404' = 'ok';
+    const offlineNode = makeWorkerNode({
+      nodeId: 'node-offline',
+      displayName: 'Old Linux',
+      online: false,
+      onlineState: 'OFFLINE',
+    });
+    const onlineNode = makeWorkerNode();
+    const ws = makePersonalWorkspace();
+
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (mode === '404') return jsonResponse({ error: 'Not Found' }, 404);
+      if (mode === '503') return jsonResponse({ error: 'Restarting' }, 503);
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [offlineNode, onlineNode] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [ws] });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={request}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(latest.supported).toBe(true);
+    expect(latest.nodes.map((n) => n.nodeId)).toEqual([
+      'node-mac-128',
+      'node-offline',
+    ]);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)).toMatchObject({
+      nodeId: 'node-mac-128',
+      nodeDisplayName: 'MacBook Pro',
+      canonicalRoot: '/Users/wenshao/git/fastjson2',
+    });
+
+    // Transient 503 preserves previously loaded metadata.
+    mode = '503';
+    await act(async () => {
+      latest.refresh();
+    });
+    await flushMicrotasks();
+    expect(latest.error).toBeTruthy();
+    expect(latest.nodes).toHaveLength(2);
+    expect(latest.getWorkspaceMeta(ws.workspaceId)?.nodeDisplayName).toBe(
+      'MacBook Pro',
+    );
+
+    // 404 disables cleanly without surfacing an error.
+    mode = '404';
+    await act(async () => {
+      latest.refresh();
+    });
+    await flushMicrotasks();
+    expect(latest.supported).toBe(false);
+    expect(latest.error).toBeNull();
+    expect(latest.nodes).toEqual([]);
+  });
+
+  it('does not loop on unmemoized request functions, supports enabled false->true, and does not let a disabled outer provider shadow an inner enabled provider (C6)', async () => {
+    let calls = 0;
+    const node = makeWorkerNode();
+    const makeInlineRequester = (): WorkerGatewayRequester => async (path) => {
+      calls += 1;
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: [] });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    // 1. Start disabled, then toggle enabled false -> true with unmemoized request.
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider
+          enabled={false}
+          request={makeInlineRequester()}
+        >
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(latest.supported).toBe(false);
+    expect(calls).toBe(0);
+
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={makeInlineRequester()}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(latest.supported).toBe(true);
+    expect(calls).toBe(2); // 1 listNodes + 1 listWorkspaces
+
+    // Re-rendering with a brand-new inline request callback does not trigger refetch loops.
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled request={makeInlineRequester()}>
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(calls).toBe(2);
+
+    // 2. Disabled outer provider must NOT shadow an inner enabled provider.
+    let innerCalls = 0;
+    const innerRequest: WorkerGatewayRequester = async (path) => {
+      innerCalls += 1;
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      return jsonResponse({ workspaces: [] });
+    };
+
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider enabled={false}>
+          <PersonalWorkerCatalogProvider enabled request={innerRequest}>
+            <Probe />
+          </PersonalWorkerCatalogProvider>
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(innerCalls).toBe(2);
+    expect(latest.active).toBe(true);
+    expect(latest.supported).toBe(true);
+    expect(latest.nodes).toHaveLength(1);
+  });
+
+  it('resets cached catalog across scopeKey changes and binds App bridge strictly to page origin even when a remote daemon host is focused (C3)', async () => {
+    const scopeANode = makeWorkerNode({
+      nodeId: 'node-a',
+      displayName: 'Mac A',
+    });
+    const scopeBNode = makeWorkerNode({
+      nodeId: 'node-b',
+      displayName: 'Mac B',
+    });
+    let activeScope = 'scope-a';
+
+    let resolveScopeB: (() => void) | undefined;
+    const scopeBReady = new Promise<void>((resolve) => {
+      resolveScopeB = resolve;
+    });
+    const wsA = makePersonalWorkspace({ nodeId: 'node-a' });
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (activeScope === 'scope-b') {
+        await scopeBReady;
+      }
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({
+          nodes: [activeScope === 'scope-a' ? scopeANode : scopeBNode],
+        });
+      }
+      return jsonResponse({
+        workspaces: activeScope === 'scope-a' ? [wsA] : [],
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider
+          enabled
+          scopeKey="scope-a"
+          request={request}
+        >
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    await flushMicrotasks();
+    expect(latest.nodes.map((n) => n.nodeId)).toEqual(['node-a']);
+    expect(latest.workspaces).toHaveLength(1);
+    expect(latest.supported).toBe(true);
+
+    // Switching scopeKey clears cached nodes/workspaces/supported immediately before new data resolves (C2).
+    activeScope = 'scope-b';
+    await act(async () => {
+      root.render(
+        <PersonalWorkerCatalogProvider
+          enabled
+          scopeKey="scope-b"
+          request={request}
+        >
+          <Probe />
+        </PersonalWorkerCatalogProvider>,
+      );
+    });
+    expect(latest.supported).toBeNull();
+    expect(latest.nodes).toEqual([]);
+    expect(latest.workspaces).toEqual([]);
+
+    resolveScopeB?.();
+    await flushMicrotasks();
+    expect(latest.supported).toBe(true);
+    expect(latest.nodes.map((n) => n.nodeId)).toEqual(['node-b']);
+    expect(latest.workspaces).toEqual([]);
+
+    // Verify useAppPersonalWorkerBridge targets page origin (C3) and reloads on local token rotation (S5).
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'qwen-managed-app');
+    meta.setAttribute('content', 'true');
+    document.head.appendChild(meta);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.endsWith('/v1/personal-workers/nodes')) {
+          return jsonResponse({ nodes: [scopeANode] });
+        }
+        return jsonResponse({ workspaces: [] });
+      });
+
+    const stubProvider = {
+      storageKey: 'managed:local',
+    } as ManagedAgentProvider;
+    function BridgeProbe({
+      baseUrl,
+      token,
+    }: {
+      baseUrl: string;
+      token: string;
+    }) {
+      useAppPersonalWorkerBridge({
+        managedAgentProvider: stubProvider,
+        managedProviderKey: stubProvider.storageKey,
+        workspaceBaseUrl: baseUrl,
+        workspaceToken: token,
+        selectedLanguage: 'en',
+        managedModeLabel: 'Managed',
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <BridgeProbe
+          baseUrl="https://remote-fanout.example:4170"
+          token="remote-fanout-secret-token"
+        />,
+      );
+    });
+    await flushMicrotasks();
+
+    expect(fetchSpy).toHaveBeenCalled();
+    for (const [calledUrl, calledInit] of fetchSpy.mock.calls) {
+      expect(String(calledUrl)).not.toContain('remote-fanout.example');
+      expect(String(calledUrl)).toContain(window.location.origin);
+      const authHeader = new Headers(calledInit?.headers).get('authorization');
+      expect(authHeader ?? '').not.toContain('remote-fanout-secret-token');
+    }
+
+    // Local token rotation on page origin triggers a fresh reload with the rotated token.
+    fetchSpy.mockClear();
+    await act(async () => {
+      root.render(
+        <BridgeProbe baseUrl={window.location.origin} token="tok-v1" />,
+      );
+    });
+    await flushMicrotasks();
+    await act(async () => {
+      root.render(
+        <BridgeProbe baseUrl={window.location.origin} token="tok-v2" />,
+      );
+    });
+    await flushMicrotasks();
+    const authHeaders = fetchSpy.mock.calls.map(([, init]) =>
+      new Headers(init?.headers).get('authorization'),
+    );
+    expect(authHeaders).toContain('Bearer tok-v1');
+    expect(authHeaders).toContain('Bearer tok-v2');
+  });
+
+  it('optimistically inserts bound workspaces and notifies managed workspace subscribers', async () => {
+    const node = makeWorkerNode();
+    const initialWorkspaces: PersonalWorkspaceRecord[] = [];
+    const bound = makePersonalWorkspace({
+      workspaceId: 'pw_aaaaaaaaaaaaaaaa',
+      canonicalRoot: '/Users/wenshao/git/new-repo',
+      displayName: 'new-repo',
+    });
+
+    const request = vi.fn<WorkerGatewayRequester>(async (path) => {
+      if (path === '/v1/personal-workers/nodes') {
+        return jsonResponse({ nodes: [node] });
+      }
+      if (path === '/v1/personal-workers/workspaces') {
+        return jsonResponse({ workspaces: initialWorkspaces });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const managedRefreshSpy = vi.fn();
+    const unsubscribe = subscribeManagedWorkspaceRefresh(
+      'provider:local',
+      managedRefreshSpy,
+    );
+
+    try {
+      await act(async () => {
+        root.render(
+          <PersonalWorkerCatalogProvider
+            enabled
+            request={request}
+            managedProviderStorageKey="provider:local"
+          >
+            <Probe />
+          </PersonalWorkerCatalogProvider>,
+        );
+      });
+      await flushMicrotasks();
+
+      initialWorkspaces.push(bound);
+      await act(async () => {
+        latest.notifyWorkspaceBound(bound);
+      });
+      await flushMicrotasks();
+
+      expect(managedRefreshSpy).toHaveBeenCalledTimes(1);
+      expect(latest.getWorkspaceMeta(bound.workspaceId)).toMatchObject({
+        nodeDisplayName: 'MacBook Pro',
+        canonicalRoot: '/Users/wenshao/git/new-repo',
+      });
+    } finally {
+      unsubscribe();
+    }
+  });
+});
