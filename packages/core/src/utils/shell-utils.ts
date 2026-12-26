@@ -3154,6 +3154,9 @@ export function resolveCommandPath(command: string): {
         result = execFileSync(checkCommand, checkArgs, {
           encoding: 'utf8',
           shell: false,
+          // Keep stdout (the resolved path) but silence stderr: a failed
+          // probe must not leak where.exe's INFO line to the terminal.
+          stdio: ['ignore', 'pipe', 'ignore'],
         }).trim();
       } catch {
         return { path: null, error: undefined };

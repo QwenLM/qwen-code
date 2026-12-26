@@ -33,7 +33,11 @@ async function findVsCodeCommand(
   try {
     if (platform === 'win32') {
       const result = child_process
-        .execSync(`where.exe ${vscodeCommand}`)
+        .execSync(`where.exe ${vscodeCommand}`, {
+          // Keep stdout (the resolved path) but silence stderr so a failed
+          // probe does not leak where.exe's INFO line to the terminal.
+          stdio: ['ignore', 'pipe', 'ignore'],
+        })
         .toString()
         .trim();
       // `where.exe` can return multiple paths. Return the first one.
