@@ -91,6 +91,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     static final String STATUS_PATH = "/internal/managed-runtime/v2/status";
     static final String CANCEL_PATH = "/internal/managed-runtime/v2/cancel";
     static final String ACKNOWLEDGE_PATH = "/internal/managed-runtime/v2/acknowledge";
+    static final String FENCE_PATH = "/internal/managed-runtime/v2/fence";
     static final String V3_EXECUTE_PATH = "/internal/managed-runtime/v3/execute";
     static final String V3_STATUS_PATH = "/internal/managed-runtime/v3/status";
     static final String V3_CANCEL_PATH = "/internal/managed-runtime/v3/cancel";
@@ -139,7 +140,12 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             "sessionId", "promptId", "callId", "argsDigest", "toolName",
             "input", "payloadDigest", "publicationId");
     private static final Set<String> RESULT_FIELDS = Set.of(
-            "executionStatus", "responseParts", "error", "artifacts");
+            "executionStatus", "responseParts", "error", "artifacts", "createdPrs");
+    private static final Set<String> CREATED_PR_FIELDS = Set.of(
+            "number", "url", "state", "headRefName");
+    private static final Set<String> CREATED_PR_STATES = Set.of(
+            "open", "merged", "closed");
+    private static final int MAX_RESULT_CREATED_PRS = 10;
     private static final Set<String> ARTIFACT_FIELDS = Set.of(
             "title", "kind", "storage", "description", "workspacePath",
             "managedId", "url", "mimeType", "sizeBytes", "metadata",
@@ -153,7 +159,7 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private static final Set<String> V3_RESPONSE_FIELDS = Set.of(
             "protocolVersion", "toolResult", "state", "result", "lastSequence");
     private static final Set<String> V3_RESULT_FIELDS = Set.of(
-            "executionStatus", "responseParts", "error", "capture");
+            "executionStatus", "responseParts", "error", "capture", "createdPrs");
     private static final Set<String> V3_CAPTURE_FIELDS = Set.of(
             "captureStatus", "captureReason", "manifest", "previewTruncated",
             "deliveryStatus");
@@ -1181,6 +1187,26 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                         parseToolResponse(bytes, "status"), "status"));
     }
 
+    @Override
+    public CompletionStage<String> fence(RuntimeLease lease,
+            RuntimeSession session, Map<String, Object> reference) {
+        return post(lease, FENCE_PATH,
+                encodeToolRequest(Map.of("protocolVersion", 2, "reference", referenceIdentity(reference)),
+                        BODY_LIMIT_BYTES), BODY_LIMIT_BYTES)
+                .thenApply(bytes -> {
+                    Map<String, Object> answer = ManagedContextProtocol.parse(bytes);
+                    requireProtocol(answer, "fence");
+                    if ("unknown".equals(answer.get("state")) && answer.size() == 2) {
+                        return null;
+                    }
+                    if (!"lost".equals(answer.get("state")) || answer.size() != 3
+                            || !(answer.get("evidenceId") instanceof String evidenceId)) {
+                        throw protocol("Managed Runtime fence response is invalid.");
+                    }
+                    return BrokerValues.requireId(evidenceId, "evidenceId");
+                });
+    }
+
     /** Asks the Runtime to cancel one call by its original reference. */
     public CompletionStage<Map<String, Object>> cancel(RuntimeLease lease,
             RuntimeSession session, Map<String, Object> reference) {
@@ -1721,6 +1747,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     throw protocol("Managed Runtime " + operation
                             + " result is invalid.");
                 }
+            }
+            if (envelope.containsKey("createdPrs")) {
+                requireCreatedPrs(envelope.get("createdPrs"), operation);
             }
             Object capture = envelope.get("capture");
             if (!"not_started".equals(envelope.get("executionStatus"))) {
@@ -2390,6 +2419,38 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
         }
         if (resultMap.containsKey("artifacts")) {
             requireArtifacts(resultMap.get("artifacts"), operation);
+        }
+        if (resultMap.containsKey("createdPrs")) {
+            requireCreatedPrs(resultMap.get("createdPrs"), operation);
+        }
+    }
+
+    private static void requireCreatedPrs(Object rawCreatedPrs, String operation) {
+        if (!(rawCreatedPrs instanceof List<?> list)
+                || list.size() > MAX_RESULT_CREATED_PRS) {
+            throw protocol("Managed Runtime " + operation
+                    + " response is invalid.");
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> pr)
+                    || !CREATED_PR_FIELDS.containsAll(pr.keySet())
+                    || !(pr.get("url") instanceof String url)
+                    || url.isEmpty()
+                    || !(pr.get("state") instanceof String state)
+                    || !CREATED_PR_STATES.contains(state)) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
+            BigDecimal number = BrokerValues.exactInteger(pr.get("number"));
+            if (number == null || number.signum() <= 0) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
+            if (pr.containsKey("headRefName")
+                    && !(pr.get("headRefName") instanceof String)) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
         }
     }
 

@@ -64,6 +64,7 @@ export function findOnPath(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
   isExecutable: (file: string) => boolean = defaultIsExecutable,
+  cwd?: string,
 ): string | undefined {
   // PATHEXT first, bare name last (as cmd.exe does): npm puts an
   // extension-less `sh` script beside `claude.cmd`, and that script cannot
@@ -80,7 +81,11 @@ export function findOnPath(
   // Windows file names are case-insensitive, so PATHEXT's case is fine.
   const withExtensions = (base: string) => extensions.map((ext) => base + ext);
   if (name.includes('/') || (platform === 'win32' && name.includes('\\'))) {
-    const base = isAbsolute(name) ? name : resolve(name);
+    const base = isAbsolute(name)
+      ? name
+      : cwd
+        ? resolve(cwd, name)
+        : resolve(name);
     return withExtensions(base).find(isExecutable);
   }
   const pathKey =
@@ -91,7 +96,9 @@ export function findOnPath(
     platform === 'win32' ? ';' : delimiter,
   )) {
     if (!dir) continue;
-    const found = withExtensions(join(dir, name)).find(isExecutable);
+    const found = withExtensions(
+      join(cwd ? resolve(cwd, dir) : dir, name),
+    ).find(isExecutable);
     if (found) return found;
   }
   return undefined;
@@ -169,9 +176,21 @@ async function probeOne(
         : `${program} was not found on PATH.`,
     };
   }
+  return probeExecutable(program, () => options.runVersion(executable, env));
+}
+
+export function findCodexExecutable(env: NodeJS.ProcessEnv, cwd: string) {
+  const name = env[CODEX_PATH_ENV]?.trim() || 'codex';
+  return findOnPath(name, env, process.platform, defaultIsExecutable, cwd);
+}
+
+export async function probeExecutable(
+  program: ProbedProgram,
+  runVersion: () => Promise<string>,
+): Promise<HostProgramProbe> {
   let output: string;
   try {
-    output = await options.runVersion(executable, env);
+    output = await runVersion();
   } catch (error) {
     return {
       program,

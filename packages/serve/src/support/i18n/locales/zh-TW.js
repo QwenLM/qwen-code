@@ -9,6 +9,11 @@
 // then extensively hand-corrected for Taiwan vocabulary conventions.
 // This file is the authoritative source — do not overwrite with auto-generated output.
 export default {
+  'Media upload failed. No video generation request was sent.':
+    '媒體上傳失敗，未傳送影片生成請求。',
+  'Video submission timed out.': '影片提交逾時。',
+  'Invalid JSON response. Check the Base URL and video protocol.':
+    'JSON 回應無效，請檢查基礎 URL 和影片協定。',
   'Video service quota or balance exhausted. Check your credits and billing.':
     '影片服務額度已用完或餘額不足，請檢查剩餘額度和帳單。',
   'Reopen this session to resume tracking.':
@@ -177,6 +182,8 @@ export default {
 
   'User level': '使用者層級',
   'Project level': '專案層級',
+  'Clipboard text exceeds the {{limit}} MiB limit. Try pasting less text.':
+    '剪貼簿文字超過 {{limit}} MiB 的限制。請嘗試貼上較少的文字。',
   'Clipboard image paste is unavailable because the native clipboard module could not be loaded. Reinstall Qwen Code or use the npm installation method.':
     '剪貼簿圖片貼上功能無法使用，因為原生剪貼簿模組載入失敗。請重新安裝 Qwen Code，或改用 npm 安裝方式。',
   'Clipboard image paste is unavailable: no supported clipboard tool was reached. On Linux, install `wl-clipboard` (Wayland) or `xclip` (X11), or set DISPLAY/WAYLAND_DISPLAY if running headless.':

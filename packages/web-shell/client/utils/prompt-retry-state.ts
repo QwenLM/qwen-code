@@ -43,6 +43,8 @@ export interface FailedPrompt {
   promptLink?: PromptLinkSubmissionMeta;
   reason?: 'failed' | 'uncertain';
   owner: CancelledRetryOwner;
+  /** In-memory one-shot PR inbox commit run when a retry is admitted. */
+  prAdmissionCommit?: () => void;
 }
 
 export interface InFlightPrompt {

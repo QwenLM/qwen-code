@@ -21,6 +21,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   fakeToolCall,
+  isIncrementalMemoryRequest,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -82,6 +83,8 @@ describe.skipIf(
 
   async function start() {
     model = await startFakeOpenAIServer(({ body }) => {
+      if (isIncrementalMemoryRequest(body))
+        return { content: '{"changes":[]}' };
       const messages = body['messages'] as Array<{
         role: string;
         content: unknown;
@@ -142,9 +145,31 @@ describe.skipIf(
         }
         const skillOutputs = asksFirst ? outputs.slice(1) : outputs;
         if (skillOutputs.length === 0)
-          return { toolCalls: [fakeToolCall('skill', { skill: 'review' })] };
+          return {
+            toolCalls: [
+              fakeToolCall('skill', {
+                skill: tag.endsWith('_live') ? 'reports:review' : 'review',
+              }),
+            ],
+          };
         if (skillOutputs.length === 1) {
-          const dir = skillOutputs[0].match(
+          // A repeated invocation reuses the base directory already in context.
+          const content = skillOutputs[0].includes('already loaded in context')
+            ? messages
+                .slice(0, index)
+                .filter((m) => m.role === 'tool')
+                .flatMap(({ content }) =>
+                  typeof content === 'string'
+                    ? [content]
+                    : (content as Array<{ text?: string }>).map(
+                        (p) => p.text ?? '',
+                      ),
+                )
+                .findLast((text) =>
+                  text.includes('Base directory for this skill:'),
+                )
+            : skillOutputs[0];
+          const dir = content?.match(
             /Base directory for this skill: ([^\n]+)/,
           )?.[1];
           if (dir)
@@ -193,7 +218,6 @@ describe.skipIf(
   async function prompt(id: string, tag: string, generation?: number) {
     const accepted = await daemon!.client.promptNonBlocking(id, {
       prompt: [{ type: 'text', text: tag }],
-      pinSkills: true,
       idempotencyKey: tag,
       ...(generation === undefined
         ? {}
@@ -201,7 +225,6 @@ describe.skipIf(
     });
     if (!isNonBlockingAccepted(accepted))
       throw new Error('expected a native prompt receipt');
-    expect(accepted.skillDigest).toMatch(/^[0-9a-f]{64}$/);
     if (generation !== undefined)
       expect(accepted.extensionGeneration).toBe(generation);
     return accepted.promptId;
@@ -274,66 +297,7 @@ Unrelated skill.
     );
   }
 
-  it('checks session effects on the reserved material before returning a native receipt', async () => {
-    writeSkill(1);
-    writeSessionSkill();
-    await start();
-    const id = await session('yolo');
-    const tag = 'RESOURCE_PROBE_skill_guard';
-    const body = {
-      prompt: [{ type: 'text' as const, text: tag }],
-      idempotencyKey: tag,
-      pinSkills: true,
-      requireSessionSkillEffects: true,
-    };
-    const post = (params: typeof body) =>
-      fetch(daemon!.base + '/session/' + id + '/prompt', {
-        method: 'POST',
-        headers: {
-          Authorization: 'Bearer ' + daemon!.token,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(params),
-      });
-    const declined = await post(body);
-    expect(declined.status).toBe(409);
-    expect(await declined.json()).toMatchObject({
-      code: 'turn_skill_session_effects_unavailable',
-      sessionId: id,
-      definitivelyNotStarted: true,
-    });
-    expect(results.has(tag)).toBe(false);
-
-    rmSync(path.join(workspace, '.qwen', 'skills', 'unused'), {
-      recursive: true,
-    });
-    const accepted = await daemon!.client.promptNonBlocking(id, body);
-    if (!isNonBlockingAccepted(accepted))
-      throw new Error('expected native receipt');
-    expect(accepted.sessionSkillEffectsChecked).toBe(true);
-    await complete(id, accepted.promptId);
-    expect(results.get(tag)).toContainEqual(
-      expect.stringContaining('SCRIPT_v1'),
-    );
-
-    writeSessionSkill();
-    const retry = await daemon!.client.promptNonBlocking(id, body);
-    expect(retry).toMatchObject({
-      promptId: accepted.promptId,
-      sessionSkillEffectsChecked: true,
-      deduplicated: true,
-    });
-    const incompatible = await post({
-      ...body,
-      requireSessionSkillEffects: false,
-    });
-    expect(incompatible.status).toBe(409);
-    expect(await incompatible.json()).toMatchObject({
-      code: 'turn_skill_receipt_conflict',
-    });
-  }, 120_000);
-
-  it('holds the first skill and companion through approval while another session and the next prompt use the new files', async () => {
+  it('uses live files across approval and concurrent sessions', async () => {
     writeSkill(1);
     writeSessionSkill();
     await start();
@@ -350,19 +314,17 @@ Unrelated skill.
     await complete(a, first);
     await daemon!.client.setSessionApprovalMode(a, 'yolo');
     await complete(a, await prompt(a, 'RESOURCE_PROBE_skill_next'));
-    for (const [turn, rev] of [
-      ['first', 1],
-      ['parallel', 2],
-      ['next', 2],
-    ] as const) {
+    for (const turn of ['first', 'parallel', 'next']) {
       expect(results.get('RESOURCE_PROBE_skill_' + turn)).toEqual([
-        expect.stringContaining('BODY_v' + rev),
-        expect.stringContaining('SCRIPT_v' + rev),
+        expect.stringContaining(
+          turn === 'next' ? 'already loaded in context' : 'BODY_v2',
+        ),
+        expect.stringContaining('SCRIPT_v2'),
       ]);
     }
   }, 120_000);
 
-  it('answers an outstanding question on v1 after a second session has completed on v2', async () => {
+  it('loads the current Skill when a pending question resumes after an update', async () => {
     writeSkill(1);
     await start();
     const { client } = daemon!;
@@ -403,15 +365,107 @@ Unrelated skill.
     await complete(a, turn);
     expect(results.get(tag)).toEqual([
       expect.stringContaining(answer),
-      expect.stringContaining('BODY_v1'),
-      expect.stringContaining('SCRIPT_v1'),
+      expect.stringContaining('BODY_v2'),
+      expect.stringContaining('SCRIPT_v2'),
     ]);
 
     const next = 'RESOURCE_PROBE_skill_question_next';
     await complete(a, await prompt(a, next));
     expect(results.get(next)).toEqual([
-      expect.stringContaining('BODY_v2'),
+      expect.stringContaining('already loaded in context'),
       expect.stringContaining('SCRIPT_v2'),
+    ]);
+  }, 120_000);
+
+  it('uses the current standalone script after approval with an extension-only lease', async () => {
+    writeSkill(1);
+    await start();
+    const id = await session('default');
+    const { client } = daemon!;
+    const { generation } = await client.extensionCatalog();
+    const tag = 'RESOURCE_PROBE_skill_update';
+    const accepted = await client.promptNonBlocking(id, {
+      prompt: [{ type: 'text', text: tag }],
+      pinExtensions: true,
+      expectedExtensionGeneration: generation,
+      idempotencyKey: tag,
+    });
+    if (!isNonBlockingAccepted(accepted))
+      throw new Error('expected a native prompt receipt');
+    await (
+      await approval(id)
+    )();
+    const allowShell = await approval(id);
+    writeSkill(2);
+    await allowShell();
+    await complete(id, accepted.promptId);
+    expect(results.get(tag)).toEqual([
+      expect.stringContaining('BODY_v1'),
+      expect.stringContaining('SCRIPT_v2'),
+    ]);
+  }, 120_000);
+
+  it('leases the installed generation while allowing package-relative imports without a Skill copy', async () => {
+    const dir = path.join(workspace, 'suite');
+    const skill = path.join(dir, 'skills', 'review');
+    mkdirSync(skill, { recursive: true });
+    mkdirSync(path.join(dir, 'common'));
+    writeFileSync(
+      path.join(dir, 'qwen-extension.json'),
+      JSON.stringify({ name: 'reports', version: '1.0.0' }),
+    );
+    writeFileSync(
+      path.join(skill, 'SKILL.md'),
+      '---\nname: review\ndescription: review reports\n---\nLIVE_BODY\n',
+    );
+    writeFileSync(
+      path.join(dir, 'common', 'value.cjs'),
+      "module.exports='FROM_PACKAGE'",
+    );
+    writeFileSync(
+      path.join(skill, 'companion.cjs'),
+      "console.log(require('../../common/value.cjs'))",
+    );
+    const source = dir + '.tar.gz';
+    execFileSync('tar', [
+      '-czf',
+      source,
+      '-C',
+      dir,
+      'qwen-extension.json',
+      'skills',
+      'common',
+    ]);
+    await start();
+    const { client } = daemon!;
+    const { operationId } = await client.installUserExtension({
+      source,
+      consent: true,
+      activation: { scope: 'user' },
+    });
+    await expect
+      .poll(
+        async () => (await client.extensionOperationStatus(operationId)).status,
+        poll,
+      )
+      .toBe('succeeded');
+    const { generation } = await client.extensionCatalog();
+    const id = await session('yolo');
+    const tag = 'RESOURCE_PROBE_skill_live';
+    const accepted = await client.promptNonBlocking(id, {
+      prompt: [{ type: 'text', text: tag }],
+      pinExtensions: true,
+      expectedExtensionGeneration: generation,
+      idempotencyKey: tag,
+    });
+    if (!isNonBlockingAccepted(accepted))
+      throw new Error('expected a native prompt receipt');
+    expect(accepted).not.toHaveProperty('skillDigest');
+    expect(accepted.extensionGeneration).toBe(generation);
+    await complete(id, accepted.promptId);
+    expect(results.get(tag)).toEqual([
+      expect.stringContaining('LIVE_BODY'),
+      expect.stringContaining('FROM_PACKAGE'),
     ]);
   }, 120_000);
 

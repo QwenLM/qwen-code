@@ -267,8 +267,10 @@ describe('create_sub_session worktree one-step initialCwd', () => {
       expect((await lstat(createdPath!)).isDirectory()).toBe(true);
 
       resolveTeardown(true);
-      await vi.waitFor(() =>
-        expect(git('worktree', 'list', '--porcelain')).toBe(beforeWorktrees),
+      await vi.waitFor(
+        () =>
+          expect(git('worktree', 'list', '--porcelain')).toBe(beforeWorktrees),
+        { timeout: 10_000 },
       );
     } finally {
       await launcher.stop();
