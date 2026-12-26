@@ -221,13 +221,20 @@ describe('useCollapsedDictation gates and append behavior', () => {
       onInsertVoice,
       onSendCollapsedVoiceTranscript: vi.fn(),
     } as never;
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- plain helper, not a component hook
-    const result = useCollapsedDictation(
-      core,
-      bridge,
-      { voicePortalContainer: slot, onTranscriptInserted },
-      overrides.ordinaryMode ?? true,
-    );
+    let result!: ReturnType<typeof useCollapsedDictation>;
+    function Harness() {
+      result = useCollapsedDictation(
+        core,
+        bridge,
+        { voicePortalContainer: slot, onTranscriptInserted },
+        overrides.ordinaryMode ?? true,
+      );
+      return null;
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() => root.render(<Harness />));
     return {
       result,
       setText,
@@ -258,7 +265,7 @@ describe('useCollapsedDictation gates and append behavior', () => {
   });
 
   it('routes command-prefix final transcripts to review instead of submitting', () => {
-    for (const text of ['!pwd', '/clear']) {
+    for (const text of ['!pwd', '　！pwd', '/clear']) {
       const { result, setText, submit, onTranscriptInserted } =
         buildCollapsedDictation();
       result.onCollapsedVoiceSendTranscript?.(text);

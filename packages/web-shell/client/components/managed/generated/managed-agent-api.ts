@@ -303,6 +303,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/prs/bind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bind a GitHub pull request to a Session
+         * @description Bind a GitHub pull request to a Session by full PR URL (offline) or by number/ref resolved through the shared Node GitHub worker. Requires Session operator authority. Bindings persist in the Session Store and project onto WebShell Session summaries.
+         */
+        post: operations["bindWebShellSessionPr"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/sessions/prs/unbind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Unbind a GitHub pull request from a Session
+         * @description Remove a bound GitHub pull request from a Session by number (and optional canonical URL). Requires Session operator authority.
+         */
+        post: operations["unbindWebShellSessionPr"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/sessions/prs/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh bound GitHub pull requests for a Session
+         * @description Refresh state, checks and comment activity for the Session's bound GitHub pull requests through the shared Node GitHub worker and persist the updated snapshot. Requires Session read authority.
+         */
+        post: operations["refreshWebShellSessionPrs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/archive": {
         parameters: {
             query?: never;
@@ -810,6 +870,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspaces/github/prs/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read-only Workspace GitHub pull request list
+         * @description List GitHub pull requests for a Workspace through the shared Node GitHub worker. Requires Workspace read access and a configured Workspace GitHub token, an active same-Workspace GitHub Channel token, or the local gh fallback enabled only for local single-user deployments. Never falls back to the local daemon, and no credentials are returned.
+         */
+        post: operations["webShellWorkspaceGitHubPrsList"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/github/prs/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve a Workspace GitHub pull request reference
+         * @description Resolve a GitHub pull request number or URL in a Workspace through the shared Node GitHub worker. Requires Workspace read access and Workspace GitHub credentials or the local gh fallback.
+         */
+        post: operations["webShellWorkspaceGitHubPrResolve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/github/prs/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read-only Workspace GitHub pull request changed files
+         * @description List changed files and patches for a GitHub pull request in a Workspace through the shared Node GitHub worker. Requires Workspace read access and Workspace GitHub credentials or the local gh fallback.
+         */
+        post: operations["webShellWorkspaceGitHubPrFiles"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/github/credentials/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show Workspace GitHub credential status
+         * @description Report the Workspace GitHub credential source without exposing any token value. Requires Workspace read access.
+         */
+        post: operations["webShellWorkspaceGitHubCredentialsStatus"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/github/credentials/set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save or clear a Workspace GitHub token
+         * @description Encrypt and save an explicit Workspace GitHub token with an optional GitHub host, or clear the Workspace credential when clear is true. Requires Workspace operator access.
+         */
+        post: operations["webShellWorkspaceGitHubCredentialsSet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/files/query": {
         parameters: {
             query?: never;
@@ -841,9 +1001,29 @@ export interface paths {
         put?: never;
         /**
          * Read-only Workspace file read
-         * @description Read one selection-time snapshot of a nonempty, NUL-free UTF-8 file, at most 24 KiB, using the scope revision returned by query. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
+         * @description Read a complete, NUL-free UTF-8 snapshot using the scope revision returned by query. Default attachment reads require 1 byte to 24 KiB. With editor=true and a compatible peer, empty files and files up to 256 KiB are supported, preserving any BOM. Requires a trusted actor with current OPERATOR or OWNER access to an ACTIVE Workspace, the deployment Workspace-files opt-in, and verified LOCAL or SSH_LOCAL storage. Authorization and binding are rechecked after I/O. Paths are relative to the working directory; host paths and Runtime credentials are never returned. Unsupported storage never falls back to the local daemon, and no Session, worker or model request is created.
          */
         post: operations["webShellWorkspaceFilesRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspaces/files/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Conditionally replace an existing Workspace text file
+         * @description Requires the current operator or owner grant, enabled Workspace files and a verified target advertising maxEditBytes. Both the scope revision and original byte digest must match. Never creates a file. On workspace_upload_pending, reconcile the original uploadId through uploads/query instead of replaying the write.
+         */
+        post: operations["webShellWorkspaceFilesSave"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2279,6 +2459,23 @@ export interface components {
             lifecycleOperation?: components["schemas"]["WebShellLifecycleOperation"];
             recovery?: components["schemas"]["SessionRecovery"];
             worktree?: components["schemas"]["WebShellSessionWorktree"] | null;
+            /** @description GitHub pull requests bound to the Session, projected from durable Session records. */
+            prs?: components["schemas"]["WebShellSessionPr"][];
+        };
+        WebShellSessionPr: {
+            number: number;
+            url: string;
+            createdAt?: string | null;
+            state?: string | null;
+            headRefName?: string | null;
+            baseRefName?: string | null;
+            isDraft?: boolean | null;
+            mergeStateStatus?: string | null;
+            source?: string | null;
+            role?: string | null;
+            activity?: {
+                [key: string]: unknown;
+            } | null;
         };
         WebShellSessionCapabilities: {
             /**
@@ -2600,6 +2797,8 @@ export interface components {
             contextRevision: number;
             /** @enum {string} */
             state: "ready" | "changing" | "recovery_blocked";
+            /** @description Whether this bound Workspace storage supports Server-side Workspace file browsing and editing; external storage reports false. */
+            filesSupported?: boolean;
         };
         WebShellWorkspace: {
             workspaceId: string;
@@ -3376,22 +3575,138 @@ export interface components {
         WebShellSessionSkills: {
             skills: components["schemas"]["WebShellSkill"][];
         };
+        WebShellSessionPrBindRequest: {
+            sessionId: string;
+            ref?: string | null;
+            number?: number | null;
+            url?: string | null;
+            state?: string | null;
+            headRefName?: string | null;
+            baseRefName?: string | null;
+            isDraft?: boolean | null;
+            /** @enum {string|null} */
+            role?: "author" | "review" | "watch" | null;
+        } | unknown | unknown;
+        WebShellSessionPrUnbindRequest: {
+            sessionId: string;
+            number: number;
+            url?: string | null;
+        };
+        WebShellSessionPrRefreshRequest: {
+            sessionId: string;
+        };
+        WebShellSessionPrsResponse: {
+            sessionId: string;
+            prs: components["schemas"]["WebShellSessionPr"][];
+        };
+        WebShellWorkspaceGitHubPrListRequest: {
+            workspaceId: string;
+            cwdRelative?: string | null;
+            /** @enum {string|null} */
+            state?: "open" | "closed" | "merged" | "all" | null;
+            author?: string | null;
+            search?: string | null;
+            limit?: number | null;
+        };
+        WebShellWorkspaceGitHubPrResolveRequest: {
+            workspaceId: string;
+            cwdRelative?: string | null;
+            ref: string;
+        };
+        WebShellWorkspaceGitHubPrFilesRequest: {
+            workspaceId: string;
+            cwdRelative?: string | null;
+            number: number;
+        };
+        WebShellWorkspaceGitHubCredentialStatusRequest: {
+            workspaceId: string;
+        };
+        WebShellWorkspaceGitHubCredentialSetRequest: {
+            workspaceId: string;
+            token?: string | null;
+            host?: string | null;
+            /** @default false */
+            clear?: boolean;
+        };
+        WebShellWorkspaceGitHubCredentialStatus: {
+            workspaceId: string;
+            configured: boolean;
+            /** @enum {string} */
+            source: "workspace" | "channel" | "local_gh" | "none";
+            host?: string | null;
+            localGhFallbackEnabled: boolean;
+        };
+        WebShellWorkspaceGitHubPrListResponse: {
+            protocolVersion?: number;
+            kind: string;
+            pullRequests?: {
+                [key: string]: unknown;
+            }[];
+            truncated?: boolean;
+            limit?: number;
+            message?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        WebShellWorkspaceGitHubPrResolveResponse: {
+            protocolVersion?: number;
+            kind: string;
+            pr?: {
+                number: number;
+                url: string;
+                state: string;
+            };
+            reason?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        WebShellWorkspaceGitHubPrFilesResponse: {
+            protocolVersion?: number;
+            kind: string;
+            files?: {
+                [key: string]: unknown;
+            }[];
+            hiddenCount?: number;
+            additions?: number;
+            deletions?: number;
+            headSha?: string;
+            message?: string;
+        } & {
+            [key: string]: unknown;
+        };
         WebShellWorkspaceFileQueryRequest: {
             workspaceId?: string;
             cwdRelative?: string;
             directory: string;
             query?: string;
+            /** @description For directory browsing only. Reuse the original directory and expectedScopeRevision. */
+            cursor?: string;
             expectedScopeRevision?: string;
             /** Format: uuid */
             sessionId?: string;
         } & (unknown | unknown);
         WebShellWorkspaceFileReadRequest: {
+            /** @description Request an entire editor document rather than an attachment. */
+            editor?: boolean;
             workspaceId?: string;
             cwdRelative?: string;
             path: string;
             expectedScopeRevision: string;
             /** Format: uuid */
             sessionId?: string;
+        } & (unknown | unknown);
+        WebShellWorkspaceFileSaveRequest: {
+            /** Format: uuid */
+            sessionId?: string;
+            workspaceId?: string;
+            cwdRelative?: string;
+            path: string;
+            expectedScopeRevision: string;
+            expectedSha256: string;
+            /** Format: uuid */
+            uploadId: string;
+            /** @description Complete NUL-free UTF-8 text, at most 256 KiB including any BOM and line endings. */
+            text: string;
         } & (unknown | unknown);
         WebShellWorkspaceFileEntry: {
             path: string;
@@ -3404,6 +3719,9 @@ export interface components {
             directory: string;
             entries: components["schemas"]["WebShellWorkspaceFileEntry"][];
             truncated: boolean;
+            nextCursor?: string;
+            /** @description Present only when the selected target supports full editor snapshots and conditional saves. */
+            maxEditBytes?: number;
             /** @description Present only when the selected CLI supports durable Workspace uploads. */
             maxUploadBytes?: number;
         };
@@ -6062,6 +6380,96 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    bindWebShellSessionPr: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionPrBindRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Session PR bindings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionPrsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    unbindWebShellSessionPr: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionPrUnbindRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Session PR bindings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionPrsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    refreshWebShellSessionPrs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionPrRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Session PR bindings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionPrsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     archiveWebShellSession: {
         parameters: {
             query?: never;
@@ -7095,6 +7503,156 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    webShellWorkspaceGitHubPrsList: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitHubPrListRequest"];
+            };
+        };
+        responses: {
+            /** @description Read-only GitHub pull request list result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitHubPrListResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitHubPrResolve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitHubPrResolveRequest"];
+            };
+        };
+        responses: {
+            /** @description Resolved GitHub pull request reference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitHubPrResolveResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitHubPrFiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitHubPrFilesRequest"];
+            };
+        };
+        responses: {
+            /** @description Changed files for the GitHub pull request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitHubPrFilesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitHubCredentialsStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitHubCredentialStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description Workspace GitHub credential status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitHubCredentialStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceGitHubCredentialsSet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceGitHubCredentialSetRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Workspace GitHub credential status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceGitHubCredentialStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     webShellWorkspaceFilesQuery: {
         parameters: {
             query?: never;
@@ -7152,6 +7710,54 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellWorkspaceFilesSave: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspaceFileSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Committed byte digest and original operation identity. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspaceFileUploadResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Text exceeds 256 KiB or the encoded request exceeds 2 MiB. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Saves require unencoded application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             503: components["responses"]["Unavailable"];
         };
     };
