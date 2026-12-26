@@ -43,15 +43,21 @@ describe('serve bridge idle cleanup', () => {
     vi.useRealTimers();
   });
 
-  it('retains a quiet stream while its prompt is active', async () => {
+  it('skips the active stream and cleans up an idle sibling', async () => {
     vi.useFakeTimers();
     const { stream, state } = setup();
     const collector = createPromptCollector();
     stream.activeCollector = collector;
+    const idle = setup().stream;
+    idle.sessionId = 'idle';
+    state.eventStreams.set('idle', idle);
     const stop = startSessionCleanup(state);
     try {
       await vi.advanceTimersByTimeAsync(35 * MINUTE);
       expect(stream.abortCtrl.signal.aborted).toBe(false);
+      expect(idle.abortCtrl.signal.aborted).toBe(true);
+      expect(state.eventStreams.has('idle')).toBe(false);
+      expect(state.defaultSessionId).toBe('session');
       expect(collector.interrupted).toBeUndefined();
       expect(state.eventStreams.get('session')).toBe(stream);
     } finally {
@@ -75,26 +81,6 @@ describe('serve bridge idle cleanup', () => {
     }
   });
 
-  it('reaps a stalled bridge prompt after an hour of silence', async () => {
-    vi.useFakeTimers();
-    const { stream, state } = setup({
-      prompt: vi.fn(() => new Promise<PromptResult>(() => {})),
-    });
-    const prompt = agentTools(state).find((entry) => entry.name === 'prompt')!;
-    const stop = startSessionCleanup(state);
-    try {
-      void prompt.handler({ prompt: 'stalled' }, undefined);
-      await vi.advanceTimersByTimeAsync(60 * MINUTE);
-      expect(state.eventStreams.get('session')).toBe(stream);
-      await vi.advanceTimersByTimeAsync(5 * MINUTE);
-      expect(state.eventStreams.size).toBe(0);
-      expect(stream.abortCtrl.signal.aborted).toBe(true);
-      expect(stream.activeCollector?.interrupted).toBe(true);
-    } finally {
-      stop();
-    }
-  });
-
   it('starts a fresh idle window when a quiet prompt finishes', async () => {
     vi.useFakeTimers();
     let finish!: (result: PromptResult) => void;
@@ -106,14 +92,43 @@ describe('serve bridge idle cleanup', () => {
     const stop = startSessionCleanup(state);
     try {
       const pending = prompt.handler({ prompt: 'slow tool' }, undefined);
-      await vi.advanceTimersByTimeAsync(35 * MINUTE);
+      await vi.advanceTimersByTimeAsync(70 * MINUTE);
       expect(state.eventStreams.get('session')).toBe(stream);
+      stream.activeCollector!.texts.push('completed-result');
       stream.activeCollector!.resolve();
       finish({ stopReason: 'end_turn' });
-      await pending;
+      const result = await pending;
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        stop_reason: 'end_turn',
+        response: 'completed-result',
+      });
       await vi.advanceTimersByTimeAsync(5 * MINUTE);
       expect(state.eventStreams.get('session')).toBe(stream);
       await vi.advanceTimersByTimeAsync(30 * MINUTE);
+      expect(state.eventStreams.size).toBe(0);
+    } finally {
+      stop();
+    }
+  });
+
+  it('restarts the idle window after a rejected prompt', async () => {
+    vi.useFakeTimers();
+    const { stream, state } = setup({
+      prompt: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 70 * MINUTE));
+        throw new Error('prompt failed');
+      }),
+    });
+    const prompt = agentTools(state).find((entry) => entry.name === 'prompt')!;
+    const stop = startSessionCleanup(state);
+    try {
+      const pending = prompt.handler({ prompt: 'slow tool' }, undefined);
+      await vi.advanceTimersByTimeAsync(70 * MINUTE);
+      expect((await pending).isError).toBe(true);
+      expect(stream.activeCollector).toBeNull();
+      await vi.advanceTimersByTimeAsync(30 * MINUTE);
+      expect(state.eventStreams.get('session')).toBe(stream);
+      await vi.advanceTimersByTimeAsync(5 * MINUTE);
       expect(state.eventStreams.size).toBe(0);
     } finally {
       stop();
