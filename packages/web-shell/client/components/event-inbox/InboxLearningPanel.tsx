@@ -613,9 +613,10 @@ export function InboxLearningPanel({
           authorizedWorkspaces.includes(workspaceFilter) &&
           view.workspaceIds.includes(workspaceFilter) ? (
             <InboxKnowledgePanel
-              key={`${view.revision}:${refreshToken}:${workspaceFilter}`}
+              key={`${view.revision}:${workspaceFilter}`}
               workspaceId={workspaceFilter}
               learning={learning}
+              refreshToken={refreshToken}
             />
           ) : (
             <p className="text-muted-foreground">{label('knowledgeProject')}</p>

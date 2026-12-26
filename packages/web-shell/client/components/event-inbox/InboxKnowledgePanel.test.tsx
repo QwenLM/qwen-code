@@ -62,6 +62,7 @@ async function setup() {
     visible = ['alpha', 'beta'],
     authorized = ['alpha', 'beta'],
     revision = 1,
+    refreshToken = 0,
   ) => (
     <I18nProvider language="en">
       <InboxLearningPanel
@@ -76,6 +77,7 @@ async function setup() {
         onUnavailable={unavailable}
         onRefreshSettings={vi.fn()}
         onSettingsUpdated={vi.fn()}
+        refreshToken={refreshToken}
       />
     </I18nProvider>
   );
@@ -99,7 +101,8 @@ it('isolates an older daemon and does not expose errors or fall back to manageme
     Object.assign(new Error(token), { status: 404 }),
   );
   choose('alpha');
-  await screen.findByText('Reload preferences');
+  await screen.findByText(/does not support preference management/);
+  expect(screen.queryByText('Reload preferences')).toBeNull();
   expect(document.body.textContent).not.toContain(token);
   expect(unavailable).not.toHaveBeenCalled();
   expect(learning.askInboxAgentManager).not.toHaveBeenCalled();
@@ -107,7 +110,7 @@ it('isolates an older daemon and does not expose errors or fall back to manageme
 });
 
 it.each([
-  ['no token', { drafts: [draft] }, 'cannot save preferences'],
+  ['no token', { drafts: [draft] }, 'does not support preference management'],
   [
     'ambiguous',
     {
@@ -148,6 +151,18 @@ it.each([
   await screen.findByText(new RegExp(message));
   expect(screen.queryByText('Confirm save')).toBeNull();
   expect(learning.saveInboxKnowledge).not.toHaveBeenCalled();
+});
+
+it('keeps the draft across a refresh token update while reloading the list', async () => {
+  const { learning, update } = await setup();
+  choose('alpha');
+  await input();
+  change('维护用 Flash');
+  const before = learning.listInboxKnowledge.mock.calls.length;
+  await act(async () => update(true, undefined, undefined, 1, 1));
+  const field = (await input()) as HTMLInputElement;
+  expect(field.value).toBe('维护用 Flash');
+  expect(learning.listInboxKnowledge.mock.calls.length).toBeGreaterThan(before);
 });
 
 it('keeps drafts through failures and reload, clearing them only after save', async () => {

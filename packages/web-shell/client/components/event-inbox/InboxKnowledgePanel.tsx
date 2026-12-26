@@ -27,9 +27,11 @@ const row = 'flex min-w-0 flex-wrap items-center gap-2';
 export function InboxKnowledgePanel({
   learning,
   workspaceId,
+  refreshToken = 0,
 }: {
   learning: DaemonInboxLearningClient;
   workspaceId: string;
+  refreshToken?: number;
 }) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.learning.${key}`);
@@ -44,7 +46,7 @@ export function InboxKnowledgePanel({
   const [preview, setPreview] = useState<DaemonInboxKnowledgePreviewResponse>();
   const [revoke, setRevoke] = useState<DaemonInboxKnowledgePreference>();
   const [status, setStatus] = useState<
-    'busy' | 'ready' | 'previewing' | 'error'
+    'busy' | 'ready' | 'previewing' | 'error' | 'unsupported'
   >('busy');
   const controller = useRef<AbortController | null>(null);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
@@ -90,10 +92,15 @@ export function InboxKnowledgePanel({
           if (!signal.aborted) setList(result);
         }
         if (!signal.aborted) setStatus('ready');
-      } catch {
+      } catch (error) {
         if (signal.aborted) return;
         setList(undefined);
-        setStatus('error');
+        const missingRoute =
+          typeof error === 'object' &&
+          error !== null &&
+          'status' in error &&
+          (error as { status?: unknown }).status === 404;
+        setStatus(missingRoute ? 'unsupported' : 'error');
       }
     },
     [learning, workspaceId],
@@ -102,7 +109,7 @@ export function InboxKnowledgePanel({
   useEffect(() => {
     void run();
     return () => controller.current?.abort();
-  }, [run]);
+  }, [run, refreshToken]);
 
   const input: DaemonInboxKnowledgePreviewRequest = {
     workspaceId,
@@ -113,6 +120,8 @@ export function InboxKnowledgePanel({
   };
   const token = preview?.token;
 
+  if (status === 'unsupported')
+    return <p role="status">{label('knowledgeUnsupported')}</p>;
   if (status === 'error')
     return (
       <div className={row}>
