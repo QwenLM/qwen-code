@@ -24,11 +24,82 @@ import {
   RIGHT_PANEL_HANDLE,
   ROWS_PER_TURN,
   SESSION_START,
+  sessionUpdate,
   transcriptEvents,
   TURNS,
 } from './utils/trajectoryFixture';
 
 test.describe('trajectory panel', () => {
+  for (const width of [390, 479, 480]) {
+    test(
+      'shows the Workflow turn at list width ' + width,
+      async ({ page }, testInfo) => {
+        await page.setViewportSize({ width: 1400, height: 900 });
+        const [prompt, timing] = transcriptEvents(1);
+        const [next] = transcriptEvents(1, 2);
+        const grid = await openTrajectory(
+          page,
+          String(testInfo.project.use.baseURL),
+          {
+            transcriptPage: {
+              events: [
+                prompt!,
+                timing!,
+                sessionUpdate({
+                  sessionUpdate: 'tool_call',
+                  toolCallId: 'batch-east',
+                  title: 'Workflow',
+                  status: 'completed',
+                  _meta: { toolName: 'workflow' },
+                }),
+                next!,
+                sessionUpdate({
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: '' },
+                  _meta: {
+                    'qwen.session.recordId': 'worker',
+                    timing: {
+                      kind: 'request',
+                      durationMs: 17,
+                      subagentId: 'workflow-agent-0123456789abcdef-batch-east',
+                    },
+                  },
+                }),
+              ],
+            },
+          },
+        );
+        const row = grid.locator('[data-row-key="req:worker"]');
+        await expect(row).toBeVisible();
+        const panel = page.getByTestId('trajectory-panel');
+        const inset =
+          (await panel.boundingBox())!.width - (await row.boundingBox())!.width;
+        await resizePanel(page, Math.round(width + inset));
+        await expect
+          .poll(async () => Math.round((await row.boundingBox())!.width))
+          .toBe(width);
+        const origin = row.locator('[title*="batch-east"]');
+        await expect(origin).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        const size = await origin.evaluate((el) => ({
+          rendered: el.clientWidth,
+          required: el.scrollWidth,
+          label: (el as HTMLElement).innerText,
+        }));
+        await expect(origin).toBeInViewport({ ratio: 1 });
+        expect(size.label).toBe(width < 480 ? 'Turn 1' : 'Workflow · Turn 1');
+        expect(size.required).toBeLessThanOrEqual(size.rendered);
+        await expect(row).toHaveAccessibleName(
+          /Workflow · Turn 1 — Parent call ID: batch-east/,
+        );
+        await expect(origin).toHaveAttribute(
+          'title',
+          /Workflow · Turn 1.*batch-east/,
+        );
+      },
+    );
+  }
+
   test('preserves a paused execution anchor through live updates and collapse @smoke', async ({
     page,
   }, testInfo) => {

@@ -55,7 +55,7 @@ const INJECTED_USER_SOURCES: ReadonlySet<string> = new Set([
  * the child tool frames it splices in, so readers prefer that field and fall
  * back to the prompt id.
  */
-function subagentIdFromPromptId(promptId?: string): string | undefined {
+export function subagentIdFromPromptId(promptId?: string): string | undefined {
   if (promptId === undefined) return undefined;
   const parts = promptId.split('#');
   if (parts.length !== 3) return undefined;
@@ -347,7 +347,7 @@ export function buildTrajectory(
     }
   };
 
-  const addBlock = (block: DaemonTranscriptBlock) => {
+  const addBlock = (block: DaemonTranscriptBlock, ambiguousCallId?: true) => {
     const depth = parentToolCallIdOf(block) ? 1 : 0;
     const standalone =
       depth === 0 &&
@@ -407,6 +407,7 @@ export function buildTrajectory(
           key: uniqueKey(`tool:${tool.toolCallId}`),
           ...base,
           block: tool,
+          ...(ambiguousCallId ? { ambiguousCallId } : {}),
         });
         // First writer wins within the turn: a repeated call id in the same
         // turn is a replay of one call, while a new turn resolves its own
@@ -523,7 +524,7 @@ export function buildTrajectory(
 
   for (const entry of entries) {
     if (entry.kind === 'block') {
-      addBlock(entry.block);
+      addBlock(entry.block, entry.ambiguousCallId);
     } else if (entry.kind === 'usage') {
       // The first counts reported after a round's frame are that round's.
       const request =

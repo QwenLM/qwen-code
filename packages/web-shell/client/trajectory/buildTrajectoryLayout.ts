@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveToolCallName } from '../adapters/toolClassification';
+import { isWorkflowToolName } from '../components/messages/toolFormatting';
+import { subagentIdFromPromptId } from './buildTrajectory';
 import type {
   Trajectory,
   TrajectoryRow,
@@ -22,6 +25,7 @@ export interface TrajectoryLayout {
   groups: Set<string>;
   groupIdentities: Map<string, string>;
   unresolvedParents: Set<string>;
+  workflowOrigins: Map<string, TrajectoryToolRow>;
 }
 
 function persistentIdentity(row: TrajectoryRow): string | undefined {
@@ -55,6 +59,58 @@ function parentReferences(
   ];
 }
 
+function earlierWorkflow(
+  row: TrajectoryRow,
+  uniqueCalls: ReadonlyMap<string, TrajectoryToolRow | undefined>,
+): TrajectoryToolRow | undefined {
+  if (row.depth !== 1 || (row.kind !== 'request' && row.kind !== 'tool'))
+    return undefined;
+  const [parentId, blockId] = parentReferences(row);
+  // Accounting can abstain when two suffixes match. Only the full encoded
+  // ID can supply a missing request parent, never override a conflicting one.
+  let callId = parentId;
+  if (row.kind === 'request') {
+    // Keep the full call ID in step with core/src/agents/runtime/workflow-orchestrator.ts
+    // (producer) and core/src/agents/agent-transcript.ts (reader).
+    const encoded = /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(
+      row.subagentId ?? '',
+    )?.[1];
+    const promptAgent = subagentIdFromPromptId(row.promptId);
+    if (
+      !encoded ||
+      (parentId !== undefined && encoded !== parentId) ||
+      (promptAgent !== undefined && promptAgent !== row.subagentId)
+    )
+      return undefined;
+    callId = encoded;
+  } else if (
+    row.block.agent &&
+    (row.block.agent.kind !== 'subagent' || row.block.agent.depth !== 1)
+  ) {
+    return undefined;
+  }
+  if (!callId?.trim()) return undefined;
+  const parent = uniqueCalls.get(callId);
+  if (
+    !parent ||
+    parent.turnIndex >= row.turnIndex ||
+    parent.depth !== 0 ||
+    parent.block.parentToolCallId !== undefined ||
+    parent.block.parentBlockId !== undefined ||
+    parent.block.subagentType !== undefined ||
+    (parent.block.agent &&
+      (parent.block.agent.kind !== 'root' || parent.block.agent.depth !== 0)) ||
+    (blockId !== undefined && blockId !== parent.block.id)
+  )
+    return undefined;
+  const toolName = resolveToolCallName(
+    parent.block.toolName,
+    parent.block.rawInput,
+  );
+  if (!toolName || !isWorkflowToolName(toolName)) return undefined;
+  return parent;
+}
+
 export function buildTrajectoryLayout(
   trajectory: Trajectory,
 ): TrajectoryLayout {
@@ -63,9 +119,18 @@ export function buildTrajectoryLayout(
   const groups = new Set<string>();
   const groupIdentities = new Map<string, string>();
   const unresolvedParents = new Set<string>();
+  const workflowOrigins = new Map<string, TrajectoryToolRow>();
+  const uniqueCalls = new Map<string, TrajectoryToolRow | undefined>();
   const byKey = new Map(trajectory.rows.map((row) => [row.key, row]));
   const uniqueIdentities = new Map<string, string | undefined>();
   for (const row of trajectory.rows) {
+    if (row.kind === 'tool') {
+      const callId = row.block.toolCallId;
+      uniqueCalls.set(
+        callId,
+        row.ambiguousCallId || uniqueCalls.has(callId) ? undefined : row,
+      );
+    }
     const identity = persistentIdentity(row);
     if (identity !== undefined)
       uniqueIdentities.set(
@@ -172,7 +237,11 @@ export function buildTrajectoryLayout(
         row.kind === 'user'
           ? { group: undefined, unresolved: false }
           : resolveGroup(row);
-      if (unresolved) unresolvedParents.add(row.key);
+      if (unresolved) {
+        const origin = earlierWorkflow(row, uniqueCalls);
+        if (origin) workflowOrigins.set(row.key, origin);
+        else unresolvedParents.add(row.key);
+      }
       const parents = [turnKey];
       if (requestKey !== undefined && requestKey !== row.key) {
         parents.push(requestKey);
@@ -189,7 +258,14 @@ export function buildTrajectoryLayout(
       if (groups.has(key)) groupIdentities.set(key, identity);
     }
   }
-  return { rows, ancestors, groups, groupIdentities, unresolvedParents };
+  return {
+    rows,
+    ancestors,
+    groups,
+    groupIdentities,
+    unresolvedParents,
+    workflowOrigins,
+  };
 }
 
 /** Range context is computed before collapse, so hiding never changes a hit. */

@@ -2084,6 +2084,9 @@ export function TrajectoryPanel({
                                 layout?.unresolvedParents.has(entry.key) ??
                                 false
                               }
+                              workflowOrigin={layout?.workflowOrigins.get(
+                                entry.key,
+                              )}
                               fold={
                                 layout?.groups.has(entry.key) &&
                                 (hiddenCounts.get(entry.key) ?? 0) > 0
@@ -2285,6 +2288,7 @@ function RecordRow({
   row,
   grouped,
   unresolvedParent,
+  workflowOrigin,
   fold,
   span,
   total,
@@ -2297,6 +2301,7 @@ function RecordRow({
   row: TrajectoryRow;
   grouped: boolean;
   unresolvedParent: boolean;
+  workflowOrigin: TrajectoryToolRow | undefined;
   fold?: { collapsed: boolean; hiddenCount: number; onToggle: () => void };
   span?: TimelineSpan;
   total: number;
@@ -2327,6 +2332,12 @@ function RecordRow({
       : metrics.length;
   const Icon = row.kind === 'tool' ? toolIcon(row) : undefined;
   const toolTitle = row.kind === 'tool' ? row.block.title : undefined;
+  const originTurn = workflowOrigin
+    ? t('trajectory.turn', { index: workflowOrigin.turnIndex })
+    : undefined;
+  const originLabel = workflowOrigin
+    ? `${t('workflow.title')} · ${originTurn} — ${t('trajectory.inspector.parentCall')}: ${workflowOrigin.block.toolCallId}`
+    : undefined;
   const repeatsTool =
     row.kind === 'tool' &&
     !!row.block.toolName &&
@@ -2377,6 +2388,19 @@ function RecordRow({
       >
         {label.text}
       </span>
+      {workflowOrigin && (
+        <span
+          className={`${styles.parentNotice} ${styles.workflowOrigin}`}
+          role="note"
+          aria-label={originLabel}
+          title={originLabel}
+        >
+          <span className={styles.workflowPrefix}>
+            {t('workflow.title')} ·{' '}
+          </span>
+          {originTurn}
+        </span>
+      )}
       {unresolvedParent && (
         <span
           className={styles.parentNotice}

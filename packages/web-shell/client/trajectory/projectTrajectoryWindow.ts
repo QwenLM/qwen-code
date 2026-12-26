@@ -86,6 +86,8 @@ export function projectTrajectoryWindow(
   // event: it copies the block list on every call, and a window is thousands
   // of events but only a handful of frames.
   let pending: DaemonUiEvent[] = [];
+  const starts = new Set<string>();
+  const ambiguousCalls = new Set<string>();
   const meters: Array<{
     entry: Extract<
       TrajectoryEntry,
@@ -105,6 +107,19 @@ export function projectTrajectoryWindow(
       event.type === 'session_update' && isRecord(event.data)
         ? getSessionUpdatePayload(event.data)
         : undefined;
+    // Keep the recorded ID even if a later result omits the start metadata.
+    if (update?.['sessionUpdate'] === 'tool_call') {
+      const display = update['toolCallId'];
+      if (typeof display === 'string') {
+        const meta = update['_meta'];
+        const transcript = isRecord(meta) ? meta['qwenTranscript'] : undefined;
+        const raw = isRecord(transcript) ? transcript['rawCallId'] : undefined;
+        if (typeof raw === 'string' && raw && raw !== display) {
+          ambiguousCalls.add(raw);
+          ambiguousCalls.add(display);
+        }
+      }
+    }
     const timing = update ? extractTranscriptTiming(update) : undefined;
     if (timing && update) {
       flush();
@@ -163,6 +178,17 @@ export function projectTrajectoryWindow(
     try {
       for (const uiEvent of normalizeDaemonEvent(event)) {
         if (!keepForTranscript(event, uiEvent)) continue;
+        // Backward pages replay independently. Once a result creates a block,
+        // a later start with the same ID cannot establish its launch turn.
+        if (uiEvent.type === 'tool.update' && !uiEvent.nameOnly) {
+          const id = uiEvent.toolCallId;
+          if (update?.['sessionUpdate'] === 'tool_call') {
+            if (starts.has(id)) ambiguousCalls.add(id);
+            starts.add(id);
+          } else if (!starts.has(id)) {
+            ambiguousCalls.add(id);
+          }
+        }
         if (
           uiEvent.type === 'assistant.usage' &&
           uiEvent.parentToolCallId === undefined
@@ -208,7 +234,15 @@ export function projectTrajectoryWindow(
       entries.push(meters[next]!.entry);
       next += 1;
     }
-    entries.push({ kind: 'block', block });
+    entries.push({
+      kind: 'block',
+      block,
+      // A result alone cannot prove which turn launched the tool.
+      ...(block.kind === 'tool' &&
+      (!starts.has(block.toolCallId) || ambiguousCalls.has(block.toolCallId))
+        ? { ambiguousCallId: true as const }
+        : {}),
+    });
   }
   for (; next < meters.length; next += 1) {
     entries.push(meters[next]!.entry);
