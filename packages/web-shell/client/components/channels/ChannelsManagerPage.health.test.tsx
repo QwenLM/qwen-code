@@ -156,6 +156,12 @@ it('shares one bounded journal and displays only the newest qualifying times per
           outcome: 'accepted',
           at: '2027-02-30T00:00:00.000Z',
         },
+        {
+          channel: 'starting',
+          type: 'inbound',
+          outcome: 'accepted',
+          at: '2028-02-29T00:00:00.000Z',
+        },
         { channel: 'starting', type: 'inbound', outcome: 'skipped', at: later },
         { channel: 'partial', type: 'inbound', outcome: 'accepted', at: 'bad' },
         {
@@ -190,7 +196,9 @@ it('shares one bounded journal and displays only the newest qualifying times per
     ),
   ).toEqual(['Last sent', 'Last polled']);
   expect(card('starting').textContent).toContain('Last received');
-  expect(card('starting').querySelector('time')?.dateTime).toBe(at);
+  expect(card('starting').querySelector('time')?.dateTime).toBe(
+    '2028-02-29T00:00:00.000Z',
+  );
   expect(card('error').querySelector('time')?.dateTime).toBe(
     '2026-10-01T12:05:00.000Z',
   );
@@ -457,12 +465,14 @@ it('disables editor save on a busy workspace and re-enables it for another works
       startsWithServe: false,
     },
   };
+  const createOrUpdate = vi.fn();
   const mockChannels = (channelsValue: typeof wsA | typeof wsB) => ({
     channels: channelsValue,
     catalog,
     snapshot: { revision: '1' },
     setStartup: startup,
     start,
+    createOrUpdate,
     pairing,
     qrLogin,
     reload: vi.fn().mockResolvedValue(undefined),
@@ -520,6 +530,14 @@ it('disables editor save on a busy workspace and re-enables it for another works
   };
   await selectEditorWorkspace('a');
   expect(saveButton()?.hasAttribute('disabled')).toBe(true);
+  const form = document.querySelector<HTMLFormElement>('[role="dialog"] form');
+  expect(form).not.toBeNull();
+  await act(async () => {
+    form!.dispatchEvent(
+      new Event('submit', { bubbles: true, cancelable: true }),
+    );
+  });
+  expect(createOrUpdate).not.toHaveBeenCalled();
   await selectEditorWorkspace('b');
   expect(saveButton()?.hasAttribute('disabled')).toBe(false);
   await act(async () => {

@@ -272,7 +272,13 @@ test.describe('Channels hub (Configuration + Activity logs tabs)', () => {
       page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
     await expect.poll(activeLabel).toBe('More actions for gh-bot');
     await expect(more).toBeEnabled();
+    const reload = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        new URL(response.url()).pathname.endsWith('/channels'),
+    );
     releaseStartup();
+    await reload;
     await expect.poll(activeLabel).toBe('More actions for gh-bot');
     await page.keyboard.press('Tab');
     const next = await page.evaluate(() => ({
