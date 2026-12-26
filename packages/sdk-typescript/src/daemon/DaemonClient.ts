@@ -67,6 +67,11 @@ import {
   type DaemonSessionPrArgs,
 } from './session-pr.js';
 import {
+  fetchWorkspaceGitHubPullRequestDiscussionSummary,
+  type DaemonGitHubPullRequestDiscussionOptions,
+  type DaemonGitHubPullRequestDiscussionResult,
+} from './github-pr-discussion-summary.js';
+import {
   buildSessionArtifactsPath,
   type DaemonSessionArtifactListFilter,
 } from './session-artifacts.js';
@@ -770,6 +775,8 @@ export function isStaleBranchPointError(
 
 export interface CreateSessionRequest {
   startupConfig?: SessionStartupConfig;
+  /** Persist `startupConfig.reasoningEffort` as that model's default preference (best-effort). */
+  persistReasoningPreference?: boolean;
   /**
    * Workspace path the daemon must have registered. When
    * omitted, the SDK sends no `cwd` field and the daemon route falls
@@ -4014,6 +4021,9 @@ export class DaemonClient {
           ...(req.startupConfig !== undefined
             ? { startupConfig: req.startupConfig }
             : {}),
+          ...(req.persistReasoningPreference === true
+            ? { persistReasoningPreference: true }
+            : {}),
           ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
           ...(req.modelServiceId ? { modelServiceId: req.modelServiceId } : {}),
           // `!== undefined` (not truthy) so a buggy caller passing
@@ -4766,14 +4776,23 @@ export class DaemonClient {
 
   /**
    * Move an idle session into another registered workspace
-   * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
-   * names the source workspace of a persisted session, as for `loadSession`.
+   * (`POST /session/:id/move`, capability `session_move_v1`; worktree-bound
+   * sessions also require `session_move_worktree_v1`). `workspaceCwd` names
+   * the source workspace of a persisted session, as for `loadSession`.
    * When descendants move with the session, `movedSessionIds` lists all moved
    * IDs, including the requested session. Older daemons move only that session.
    * Live sessions are closed before moving and can then be loaded in
-   * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
-   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
-   * (`session_move_unsupported`).
+   * `targetCwd`. Worktree migrations may return `worktree`, `worktreeOutcome`
+   * (`migrated`, `detached_cleaned_source`, `detached_kept_source`, or
+   * `detached_missing_source`), and `preservedWorktreePath` when a dirty,
+   * locked, or protected source checkout was kept. Refuses a busy session
+   * (`session_busy`), archived/managed/channel/scheduled-task sessions, and
+   * worktree-bound sessions on daemons without `session_move_worktree_v1`,
+   * with an unreadable worktree binding, a missing registered branch, or a
+   * target worktree creation failure (`session_move_unsupported`, including
+   * reason `worktree`), plus worktree
+   * conflicts or occupied checkouts (`session_move_conflict` with reason
+   * `worktree_conflict` or `worktree_occupied`).
    */
   async moveSession(
     sessionId: string,
@@ -7911,7 +7930,8 @@ export class DaemonClient {
       configId === 'workflow_mode' &&
       ((value !== 'on' && value !== 'off') ||
         options?.persist !== undefined ||
-        options?.persistIfUnset !== undefined)
+        options?.persistIfUnset !== undefined ||
+        options?.persistModelPreference !== undefined)
     ) {
       throw new Error(
         'Workflow mode requires on/off and does not accept persist',
@@ -7929,6 +7949,9 @@ export class DaemonClient {
             ? { persist: options.persist }
             : {}),
           ...(options?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+          ...(options?.persistModelPreference === true
+            ? { persistModelPreference: true }
+            : {}),
         },
         clientId: options?.clientId,
       },
@@ -10326,6 +10349,18 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       );
     this.prViewedNodeIds.recordFilesRead(number, cwd, sessionId, repo, files);
     return files;
+  }
+
+  getGitHubPullRequestDiscussionSummary(
+    number: number,
+    options?: DaemonGitHubPullRequestDiscussionOptions,
+  ): Promise<DaemonGitHubPullRequestDiscussionResult> {
+    return fetchWorkspaceGitHubPullRequestDiscussionSummary(
+      this.client,
+      this.workspaceSelector,
+      number,
+      options,
+    );
   }
 
   async workspaceGitHubSetPullRequestFileViewed(

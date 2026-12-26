@@ -216,12 +216,13 @@ describe('session-dir-index-cache', () => {
 
     const readdirSpy = vi.spyOn(fs.promises, 'readdir');
 
-    // 1st lookup warms the shared cache (reads active + archived once) using a
-    // letters-containing UUID so uppercase query genuinely differs from filename.
+    // 1st lookup warms the shared cache (reads active chats, archived chats,
+    // and harness project dir once) using a letters-containing UUID so
+    // uppercase query genuinely differs from filename.
     await expect(
       service.findSessionIdIgnoringCase(SESSION_C.toUpperCase()),
     ).resolves.toBe(SESSION_C);
-    expect(readdirSpy).toHaveBeenCalledTimes(2);
+    expect(readdirSpy).toHaveBeenCalledTimes(3);
 
     // 2nd hit and a miss both reuse the settled directory index (0 extra readdirs).
     await expect(service.findSessionIdIgnoringCase(SESSION_C)).resolves.toBe(
@@ -230,7 +231,7 @@ describe('session-dir-index-cache', () => {
     await expect(
       service.findSessionIdIgnoringCase(MISSING_ID),
     ).resolves.toBeUndefined();
-    expect(readdirSpy).toHaveBeenCalledTimes(2);
+    expect(readdirSpy).toHaveBeenCalledTimes(3);
 
     // Adding a new file while the clock is settled past the new mtime/ctime
     // exercises post-settle signature invalidation (not the 50ms racily-clean

@@ -1722,7 +1722,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persistIfUnset: true },
+      { persistModelPreference: true },
     );
   });
 
@@ -1747,7 +1747,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persistIfUnset: !standalone },
+        { persistModelPreference: !standalone },
       );
     },
   );
@@ -1808,7 +1808,7 @@ describe('App session callbacks', () => {
     ['picker', 'medium'],
     ['slash', 'medium'],
   ] as const)(
-    'retains compatible Welcome %s selection %s until first-prompt persistence',
+    'clears Welcome %s selection %s when switching to another model so the target model keeps its own remembered preview',
     async (entry, selection) => {
       const targetModel = selection === 'none' ? 'qwen3.7-plus' : 'model-b';
       const tieredPreview = {
@@ -1854,8 +1854,8 @@ describe('App session callbacks', () => {
 
       expect(testState.latestChatEditorProps?.reasoning).toMatchObject(
         selection === 'none'
-          ? { enabled: false, efforts: [] }
-          : { enabled: true, effort: selection },
+          ? { enabled: true, efforts: [] }
+          : { enabled: true, effort: 'low' },
       );
       expect(mockSessionActions.createSession).not.toHaveBeenCalled();
       expect(mockSessionActions.setModel).not.toHaveBeenCalled();
@@ -1868,20 +1868,7 @@ describe('App session callbacks', () => {
         );
       });
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
-      expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
-        selection,
-        { persistIfUnset: true },
-      );
-      expect(
-        mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
-      ).toBeGreaterThan(
-        mockSessionActions.setModel.mock.invocationCallOrder[0],
-      );
-      expect(
-        mockSessionActions.sendPrompt.mock.invocationCallOrder[0],
-      ).toBeGreaterThan(
-        mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
-      );
+      expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
     },
   );
 
@@ -1922,10 +1909,8 @@ describe('App session callbacks', () => {
     [undefined, 'gpt-5.4', true, undefined, 'default'],
     [undefined, 'gpt-5.5', true, false, undefined],
   ] as const)(
-    'keeps Welcome on intent tied to its source model (%s, %s, target enabled=%s, canEnable=%s, enableValue=%s)',
+    'keeps Welcome reasoning selection tied to its source model (%s, %s, target enabled=%s, canEnable=%s, enableValue=%s)',
     async (source, targetModel, targetEnabled, canEnable, enableValue) => {
-      const carryTier =
-        source !== 'toggle' && canEnable !== false && enableValue !== 'default';
       mockConnection.sessionId = undefined;
       mockConnection.workspaceCwd = '/workspace';
       mockConnection.currentModel = 'qwen3.8-max';
@@ -1974,25 +1959,17 @@ describe('App session callbacks', () => {
       });
       act(() => testState.latestChatEditorProps?.onSelectModel?.(targetModel));
       await flush();
-      expect(testState.latestChatEditorProps?.reasoning).toMatchObject(
-        carryTier
-          ? { enabled: true, effort: 'xhigh' }
-          : { enabled: targetEnabled, effort: 'medium' },
-      );
+      expect(testState.latestChatEditorProps?.reasoning).toMatchObject({
+        enabled: targetEnabled,
+        effort: 'medium',
+      });
       await act(async () => {
         testState.latestChatEditorProps?.onSubmit('first prompt');
         await vi.waitFor(() =>
           expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce(),
         );
       });
-      if (!carryTier) {
-        expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
-      } else {
-        expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
-          'xhigh',
-          { persistIfUnset: true },
-        );
-      }
+      expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
     },
   );
 

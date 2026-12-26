@@ -145,6 +145,7 @@ import {
   invokeSlashCommandHandler,
   SLASH_COMMAND_PATTERN,
 } from '../utils/slash-command-action';
+import * as slashQuotePolicy from '../utils/slash-quote-policy';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
@@ -1349,6 +1350,15 @@ export function ChatPane({
     ],
   );
 
+  const slashPolicy = slashQuotePolicy.useSlashQuotePolicy({
+    t,
+    connectionCommands: connection.commands,
+    composerSkills: connection.skills,
+    connectionRef,
+    onSlashCommandRef,
+    reportError,
+    blockWhileLoading: true,
+  });
   const handleSubmit = useCallback(
     (
       text: string,
@@ -1376,7 +1386,12 @@ export function ChatPane({
       if (subscriptionHandled !== undefined) return subscriptionHandled;
       if (
         trimmed &&
-        invokeSlashCommandHandler(text, onSlashCommandRef.current, reportError)
+        slashQuotePolicy.hostSlashCommandHandled(
+          metadata,
+          text,
+          onSlashCommandRef,
+          reportError,
+        )
       ) {
         return true;
       }
@@ -2441,7 +2456,7 @@ export function ChatPane({
       const model = connectionRef.current.currentModel;
       try {
         await actions.setReasoningEffort(value, {
-          persistIfUnset:
+          persistModelPreference:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
         return (
@@ -3209,6 +3224,11 @@ export function ChatPane({
                         oneShotShellMode: true,
                         isRunning: isResponding || sessionHasActivePrompt,
                         skills,
+                        reservedSlashCommandNames:
+                          slashPolicy.reservedSlashCommandNames,
+                        resolveSlashCommand: onSlashCommand
+                          ? slashPolicy.resolveSlashCommand
+                          : undefined,
                         queuedMessages: queuedTexts,
                         onPopQueuedMessages: editLastQueuedPrompt,
                         onClearQueuedMessages: clearQueuedPrompts,

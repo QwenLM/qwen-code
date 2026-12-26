@@ -5,6 +5,20 @@
  */
 
 import { FALLBACK_INSTALL } from '../legacy-argv.js';
+import { isSingleFile } from './serve-host.js';
+
+const NOT_IN_SINGLE_FILE =
+  'is not supported in the single-file executable; it needs Node.js.';
+
+/**
+ * Why this worker cannot run, if it cannot. The Managed ones start further
+ * JavaScript files, which the single-file executable has no interpreter for.
+ */
+export function describeUnsupportedRole(name: string): string | undefined {
+  return isSingleFile() && name.startsWith('managed-runtime-')
+    ? `qwen ${name} ${NOT_IN_SINGLE_FILE}`
+    : undefined;
+}
 
 /** Why `qwen serve` cannot start with these options, if it cannot. */
 export function describeUnsupportedServeOption(options: {
@@ -13,7 +27,11 @@ export function describeUnsupportedServeOption(options: {
   openaiLoggingDir?: string | string[];
   experimentalPairedEngines?: boolean;
   channel?: unknown;
+  profile?: string;
 }): string | undefined {
+  if (options.profile === 'hosted-harness' && isSingleFile()) {
+    return `qwen serve: --profile hosted-harness ${NOT_IN_SINGLE_FILE}`;
+  }
   const flag = options.experimentalLsp
     ? '--experimental-lsp'
     : options.restoreAskUserQuestion

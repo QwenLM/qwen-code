@@ -135,6 +135,7 @@ class HostedAutomationFaultGatesIT {
     private boolean storeRelayed;
     private HostedLifecycleRelay storeRelay;
     private final AtomicReference<String> storeDrop = new AtomicReference<>();
+    private final AtomicReference<String> storeDropBeforeCommit = new AtomicReference<>();
     private final List<String> storeCommits = new CopyOnWriteArrayList<>();
     // Commits a crash case parks before the store sees them, then drops: the killed Harness
     // never committed that revision.
@@ -366,7 +367,7 @@ class HostedAutomationFaultGatesIT {
     @Timeout(600)
     void fg11bStoreFaultsNeverFireTwiceOnMySql() throws Exception {
         assumeTrue(anySelected("fg11b", "occurrence-insert", "occurrence-settle", "watermark", "revision-race",
-                "receipt-claim", "receipt-settle"));
+                "revision-race-timeout", "receipt-claim", "receipt-settle"));
         boot("fg11b");
         // As in FG11a, the clock-bound cases set up with the scanner parked, so each fault is in
         // place before the minute boundary its slot fires on.
@@ -376,6 +377,7 @@ class HostedAutomationFaultGatesIT {
         Clocked settle = selected("fg11b", "occurrence-settle") ? occurrenceSettle() : null;
         Clocked watermark = selected("fg11b", "watermark") ? watermark() : null;
         Clocked race = selected("fg11b", "revision-race") ? revisionRace() : null;
+        Clocked raceTimeout = selected("fg11b", "revision-race-timeout") ? revisionRaceTimeout() : null;
         scannerHold.countDown();
         if (selected("fg11b", "receipt-claim")) {
             receiptClaim();
@@ -383,7 +385,7 @@ class HostedAutomationFaultGatesIT {
         if (selected("fg11b", "receipt-settle")) {
             receiptSettle();
         }
-        for (Clocked clocked : new Clocked[] {insert, settle, watermark, race}) {
+        for (Clocked clocked : new Clocked[] {insert, settle, watermark, race, raceTimeout}) {
             if (clocked != null) {
                 clocked.settle();
             }
@@ -401,13 +403,17 @@ class HostedAutomationFaultGatesIT {
     @Timeout(600)
     void fg11bHarnessStoreFaultsNeverRunTwiceOnMySql() throws Exception {
         // The two FG11b methods share one case selector; neither boots for the other's case.
-        assumeTrue(anySelected("fg11b", "store-transport", "revision-1", "revision-2", "projection"));
+        assumeTrue(anySelected("fg11b", "store-transport", "store-transport-before-commit",
+                "revision-1", "revision-2", "projection"));
         // A restarted Harness takes a Session over once its dead writer's lease lapses.
         springExtras.add("--qwen.managed-agent.session-store.writer-lease-duration=15s");
         storeRelayed = true;
         boot("fg11b");
         if (selected("fg11b", "store-transport")) {
             storeTransport();
+        }
+        if (selected("fg11b", "store-transport-before-commit")) {
+            storeTransportBeforeCommit();
         }
         if (selected("fg11b", "revision-1")) {
             revisionRefused("revision-1", "rev1", 1);
@@ -645,6 +651,49 @@ class HostedAutomationFaultGatesIT {
         assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)).hasSize(1);
     }
 
+    // store-transport-before-commit: every attempt of a manual run's first revision drops on
+    // the store connection before the store ever sees the commit. After the store client's
+    // bounded retry exhausts, the public route answers retryable 503 with nothing committed,
+    // keeping the append unsettled instead of latching (#14570). Once the transport recovers,
+    // retrying the same key settles against the durable head (absent) and fires the run once
+    // without a restart.
+    private void storeTransportBeforeCommit() throws Exception {
+        String session = createSession("transport-before");
+        String id = create(session, "FG11B_TRANSPORT_BEFORE", "0 0 1 1 *", "transport-before-base");
+        String key = "transport-before-run";
+        String path = "/v1/agent-automations/" + id + "/runs";
+        String runId = AutomationLedgerStore.automationRunId(id, "manual:" + key);
+        storeDropBeforeCommit.set(runId + ":1");
+        try {
+            assertUnknown(send("POST", path, null, key));
+            assertThat(storeCommits).filteredOn(commit -> commit.equals(runId + ":1 dropped-before-commit"))
+                    .as("the store client's bounded retry before commit")
+                    .hasSizeGreaterThanOrEqualTo(STORE_ATTEMPTS);
+            assertThat(storeCommits).filteredOn(commit -> commit.startsWith(runId + ":1 2"))
+                    .as("no commit reached the store while transport dropped").isEmpty();
+            assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                    .as("nothing committed while transport dropped").isEmpty();
+            assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)).isEmpty();
+        } finally {
+            storeDropBeforeCommit.set(null);
+        }
+        JsonNode run = retryUntilAccepted("POST", path, null, key);
+        assertThat(run.path("id").asText()).isEqualTo(runId);
+        waiting().atMost(Duration.ofSeconds(60)).until(() -> "completed".equals(runState(runId)));
+        assertThat(commands(session, "fireRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .containsExactly(runId + ":1", runId + ":2");
+        assertThat(commands(session, "settleRun")).filteredOn(command -> command.startsWith(runId + ":"))
+                .containsExactly(runId + ":3");
+        assertThat(events(session, "input.accepted")).filteredOn(event -> event.startsWith(runId + ":"))
+                .containsExactly(runId + ":input:accepted");
+        assertThat(events(session, "turn.settled")).filteredOn(event -> event.contains(runId))
+                .containsExactly("turn:" + runId + ":input");
+        assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT outcome FROM ma_schedule_occurrence WHERE tenant_id = ? AND"
+                + " schedule_id = ? AND occurrence_key = ?", String.class, tenant, id, "manual:" + key))
+                .isEqualTo("fired");
+    }
+
     // projection: the schedule mirror's projection of an update is refused inside the journal
     // commit's own transaction, so the revision rolls back with it: neither the journal nor the
     // mirror moves past revision 1. After a restart, the retry under the same key commits
@@ -834,6 +883,70 @@ class HostedAutomationFaultGatesIT {
                     && prompt.contains("Occurrence: " + key)).singleElement()
                     .satisfies(prompt -> assertThat(prompt).contains("FG11B_RACE_TWO"));
             request("DELETE", "/v1/agent-automations/" + id, null, "race-retire", 202);
+        };
+    }
+
+    // revision-race-timeout: the scanner's first fire of revision 1 is parked past the
+    // connector's 10 s request timeout while an update commits revision 2. The timed-out
+    // fire defers and re-drives under revision 1 while the original request is still parked;
+    // the re-drive meets 409 automation_revision_stale, re-pins the occurrence to revision 2
+    // and fires once. Releasing the stale original work item afterwards leaves the settled
+    // revision-2 run untouched: one run chain, one model Turn with revision 2's prompt.
+    private Clocked revisionRaceTimeout() throws Exception {
+        String session = createSession("race-timeout");
+        String id = create(session, "FG11B_RACE_TIMEOUT_ONE", "* * * * *", "race-timeout-base");
+        Hold hold = hold("revision-race-timeout", body -> kind(body, "fire_run") && id.equals(body.path("scheduleId")
+                .asText()));
+        var interleaved = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try {
+                assertThat(hold.reached().await(150, TimeUnit.SECONDS))
+                        .as("the first fire reached the relay").isTrue();
+                long revised = request("POST", "/v1/agent-automations/" + id, Map.of("prompt",
+                        "FG11B_RACE_TIMEOUT_TWO reply with FG11_DONE."), "race-timeout-update", 202)
+                        .path("definition_revision").asLong();
+                // Keep the original revision-1 work item parked past the connector's 10 s
+                // request timeout until the scanner defers, re-drives under revision 1,
+                // re-pins to revision 2, and settles the occurrence as fired.
+                Map<String, Object> occurrence = awaitOccurrence(id, "fired");
+                assertThat(((Number) occurrence.get("attempts")).intValue())
+                        .as("the parked fire timed out and re-drove while still held")
+                        .isGreaterThanOrEqualTo(1);
+                return revised;
+            } catch (Exception error) {
+                throw new IllegalStateException(error);
+            } finally {
+                hold.release().countDown();
+            }
+        }, modelExecutor);
+        return () -> {
+            assertThat(interleaved.get(150, TimeUnit.SECONDS)).isEqualTo(2);
+            Map<String, Object> occurrence = awaitOccurrence(id, "fired");
+            String key = (String) occurrence.get("occurrence_key");
+            String runId = (String) occurrence.get("run_id");
+            int attempts = ((Number) occurrence.get("attempts")).intValue();
+            assertThat(attempts).as("timed-out fire re-drove").isGreaterThanOrEqualTo(1);
+            // Wait for the released late revision-1 work item to drain off the poll loop
+            // and be dropped by the Harness expiry guard without duplicating the run.
+            waiting().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+                assertThat(activeHolds.get()).isZero();
+                assertThat(releasedWorkItems).isEmpty();
+                assertThat(Files.readString(temporary.resolve("harness.log")).lines())
+                        .as("Harness skipped the expired original fire for %s", session)
+                        .anyMatch(line -> line.contains("skipped expired request")
+                                && line.contains("for Session " + session));
+            });
+            var fires = operations.stream().filter(operation -> id.equals(operation.scheduleId())
+                    && kind(operation, "fire_run") && key.equals(operation.occurrenceKey())).toList();
+            assertThat(fires).extracting(Operation::status).containsExactly(409, 202);
+            assertThat(fires).extracting(operation -> revisionOf(operation)).containsExactly(1L, 2L);
+            assertOneRun(session, id, runId, key, 2, 0);
+            assertThat(modelPrompts).filteredOn(prompt -> prompt.contains("Automation ID: " + id)
+                    && prompt.contains("Occurrence: " + key)).singleElement()
+                    .satisfies(prompt -> {
+                        assertThat(prompt).contains("FG11B_RACE_TIMEOUT_TWO reply with FG11_DONE.");
+                        assertThat(prompt).doesNotContain("FG11B_RACE_TIMEOUT_ONE reply with FG11_DONE.");
+                    });
+            request("DELETE", "/v1/agent-automations/" + id, null, "race-timeout-retire", 202);
         };
     }
 
@@ -2422,13 +2535,17 @@ class HostedAutomationFaultGatesIT {
         return !drop;
     }
 
-    // Parks the armed journal commit before the store sees it, then drops it: the Harness that
-    // sent it is killed while it waits, and the revision never commits.
+    // Parks or drops the armed journal commit before the store sees it.
     private boolean storeHeld(HostedLifecycleRelay.Request request) throws Exception {
         if (!"POST".equals(request.method()) || !request.path().contains("/transactions:commit")) {
             return true;
         }
         JsonNode body = json.readTree(request.body());
+        String command = body.path("commandId").asText();
+        if (command.equals(storeDropBeforeCommit.get())) {
+            storeCommits.add(command + " dropped-before-commit");
+            return false;
+        }
         for (var hold : storeHolds.entrySet()) {
             if (hold.getValue().rule().test(body) && storeHolds.remove(hold.getKey()) != null) {
                 hold.getValue().reached().countDown();
