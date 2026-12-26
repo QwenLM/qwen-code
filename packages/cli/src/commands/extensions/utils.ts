@@ -109,6 +109,9 @@ export function extensionToOutputString(
     ? ` [slot: ${extension.versionSlot}]`
     : '';
   let output = `${inline ? '' : status} ${displayLabel} (${extension.config.version})${slotTag}`;
+  if (displayLabel !== extension.config.name) {
+    output += `\n ${t('Name:')} ${extension.config.name}`;
+  }
   const desc = getExtensionDescription(extension, locale);
   if (desc) {
     output += `\n ${t('Description:')} ${stripAnsi(desc)}`;

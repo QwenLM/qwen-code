@@ -6,7 +6,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getExtensionManager, extensionToOutputString } from './utils.js';
-import { initializeI18n } from '../../i18n/index.js';
+import { getCurrentLanguage, initializeI18n, t } from '../../i18n/index.js';
 import type { Extension, ExtensionManager } from '@qwen-code/qwen-code-core';
 
 const mockRefreshCache = vi.fn();
@@ -258,6 +258,59 @@ describe('extensionToOutputString', () => {
     expect(result).toMatch(/test-extension/);
     expect(result).toContain('(1.0.0)');
   });
+
+  it('compares the resolved title with the command name in each locale', async () => {
+    const previousLanguage = getCurrentLanguage();
+    const extension = createMockExtension({
+      displayName: 'test-extension',
+      config: {
+        name: 'test-extension',
+        version: '1.0.0',
+        _rawLocalizable: {
+          displayName: { en: 'test-extension', zh: '示例工具' },
+        },
+      },
+    });
+    const render = () =>
+      extensionToOutputString(extension, mockExtensionManager, '/workspace');
+    try {
+      await initializeI18n('en');
+      expect(render()).not.toContain('Name:');
+
+      await initializeI18n('zh');
+      expect(render()).toContain(
+        `示例工具 (1.0.0)\n ${t('Name:')} test-extension\n`,
+      );
+    } finally {
+      await initializeI18n(previousLanguage);
+    }
+  });
+
+  it('shows the exact command name for a case-only display name difference', () => {
+    const result = extensionToOutputString(
+      createMockExtension({ displayName: 'Test-Extension' }),
+      mockExtensionManager,
+      '/workspace',
+    );
+
+    expect(result).toContain(
+      `Test-Extension (1.0.0)\n ${t('Name:')} test-extension\n`,
+    );
+  });
+
+  it.each([undefined, 'test-extension'])(
+    'omits a redundant name when displayName is %s',
+    (displayName) => {
+      const result = extensionToOutputString(
+        createMockExtension({ displayName }),
+        mockExtensionManager,
+        '/workspace',
+      );
+
+      expect(result).toContain('test-extension (1.0.0)');
+      expect(result).not.toContain(t('Name:'));
+    },
+  );
 
   it('should exclude status icon when inline is true', () => {
     const extension = createMockExtension();
