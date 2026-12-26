@@ -331,6 +331,16 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
     );
   }
 
+  getCompiledStaticMcpToolSchemas(
+    extensionName: string,
+    serverName: string,
+  ): ReadonlyArray<Record<string, unknown>> | undefined {
+    return this.compiledCatalog?.getStaticToolSchemas(
+      extensionName,
+      serverName,
+    );
+  }
+
   getAutoMemoryIndexSnapshot(
     key: string,
   ): WorkspaceAutoMemoryIndexSnapshot | undefined {

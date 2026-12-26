@@ -1356,6 +1356,8 @@ export async function loadCliConfig(
     executionEngine?: SessionExecutionEngine;
     /** Per-session automatic memory policy ('default' or 'off'). */
     automaticMemory?: SessionAutomaticMemoryPolicy;
+    /** Defer live MCP discovery behind the Turn-1 yield gate. */
+    deferMcpDiscovery?: boolean;
     /** Where a Managed session's tools execute; see `ConfigParameters`. */
     managedRuntimeEnvironment?: ConfigParameters['managedRuntimeEnvironment'];
     /** How the host learns an unproven worker stop; see `ConfigParameters`. */
@@ -2722,6 +2724,7 @@ export async function loadCliConfig(
     ),
     disableAllHooks:
       bareMode || safeMode ? true : (settings.disableAllHooks ?? false),
+    ...(hostPolicy?.deferMcpDiscovery ? { deferMcpDiscovery: true } : {}),
     stopHookBlockingCap:
       bareMode || safeMode ? undefined : settings.stopHookBlockingCap,
     // Synthesized ACP argv (the Hosted Harness per-turn configs) never passes

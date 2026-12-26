@@ -10,6 +10,7 @@ import type { GeneratedUiStateService } from '../services/generated-ui-state.js'
 import type { RequestLifecycleEvent } from '../telemetry/request-lifecycle.js';
 import { inheritUsageHistory } from '../telemetry/usage-history.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
+import { FirstTurnYieldGate } from '../utils/first-turn-yield-gate.js';
 import type {
   SubSessionSpawner,
   SubSessionWorkspaceResolver,
@@ -1053,6 +1054,7 @@ export interface ConfigParameters {
   sessionId?: string;
   sessionData?: ResumedSessionData;
   workflowMode?: boolean;
+  deferMcpDiscovery?: boolean;
   sessionRestoreProjection?: SessionRestoreProjection;
   sessionRestoreProjectionSource?: () => Promise<
     SessionRestoreProjection | undefined
@@ -2205,6 +2207,7 @@ export interface ConfigInitializeOptions {
    * is absent from the registry.
    */
   lenientToolWarmup?: boolean;
+  lightweightBootstrap?: boolean;
   /** Skip registering built-in local CLI tools (e.g. Hosted Harness). */
   skipBuiltinTools?: boolean;
   /** Optional workspace-level shared cache for cross-session reuse within an ACP worker. */
@@ -3199,6 +3202,8 @@ export class Config {
   private ignoredExtensionRules: string[] = [];
   private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
   private workspaceSessionCache?: WorkspaceSessionCache;
+  private readonly deferMcpDiscovery: boolean;
+  private readonly firstTurnYieldGate = new FirstTurnYieldGate();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -3390,6 +3395,7 @@ export class Config {
     );
     this.debugMode = params.debugMode;
     this.inputFormat = params.inputFormat ?? InputFormat.TEXT;
+    this.deferMcpDiscovery = params.deferMcpDiscovery === true;
     const normalizedOutputFormat = normalizeConfigOutputFormat(
       params.outputFormat ?? params.output?.format,
     );
@@ -4265,8 +4271,9 @@ export class Config {
   ): Promise<void> {
     this.debugLogger.info('Config initialization started');
     await this.proxyDispatcherReady;
+    if (this.deferMcpDiscovery) this.firstTurnYieldGate.arm();
     if (this.modelCatalogRefreshEnabled && this.usageStatisticsEnabled) {
-      void refreshModelCatalog();
+      this.firstTurnYieldGate.runAfterDispatch(refreshModelCatalog);
     }
     options?.signal?.throwIfAborted();
     // Omni multimodal support declares ffmpeg/ffprobe as hard runtime
@@ -4320,7 +4327,7 @@ export class Config {
         extensionManager: this.extensionManager,
         workspaceSessionCache,
         dimensions: {
-          cwd: this.getTargetDir(),
+          cwd: this.storage.getProjectRoot(),
           safeMode: this.isSafeMode(),
           bareMode: this.getBareMode(),
           runtimeBaseDir: this.getSessionRuntimeBaseDir(),
@@ -4412,7 +4419,7 @@ export class Config {
 
     options?.signal?.throwIfAborted();
 
-    if (!this.provisionalWorkspace) {
+    if (!this.provisionalWorkspace && !options?.lightweightBootstrap) {
       recordStartupEvent('config_initialize_hierarchical_memory_start');
       await this.refreshHierarchicalMemory('session_start', options?.signal);
       recordStartupEvent('config_initialize_hierarchical_memory_end');
@@ -4438,6 +4445,7 @@ export class Config {
       this.isSafeMode() ||
       this.provisionalWorkspace ||
       !legacyBlockingMcp ||
+      this.deferMcpDiscovery ||
       options?.skipMcpDiscovery === true;
 
     recordStartupEvent('config_initialize_tool_registry_start');
@@ -4458,6 +4466,10 @@ export class Config {
     this.debugLogger.info(
       `Tool registry initialized with ${this.toolRegistry.getAllToolNames().length} tools`,
     );
+    if (!options?.skipMcpDiscovery)
+      this.toolRegistry
+        .getMcpClientManager?.()
+        ?.registerDeferredStaticTools(this.workspaceSessionCache);
 
     if (
       !(options?.skipLlmInitialization ?? options?.skipGeminiInitialization) &&
@@ -4477,7 +4489,11 @@ export class Config {
     // read-only replay Configs pass `lenientToolWarmup` so a tool that cannot be
     // constructed under their deliberately-skipped subsystems (e.g. SkillTool without
     // a SkillManager) is logged and skipped instead of aborting initialize().
-    if (!this.provisionalWorkspace && !skipBuiltinTools) {
+    if (
+      !this.provisionalWorkspace &&
+      !skipBuiltinTools &&
+      !options?.lightweightBootstrap
+    ) {
       recordStartupEvent('config_initialize_tool_warmup_start');
       await this.toolRegistry.warmAll({
         strict: options?.lenientToolWarmup !== true,
@@ -4522,7 +4538,9 @@ export class Config {
       !this.provisionalWorkspace &&
       !options?.skipMcpDiscovery
     ) {
-      this.startMcpDiscoveryInBackground();
+      this.firstTurnYieldGate.runAfterDispatch(
+        () => !this.shutdownRequested && this.startMcpDiscoveryInBackground(),
+      );
     }
 
     if (!this.provisionalWorkspace) {
@@ -4548,11 +4566,11 @@ export class Config {
     // directly would cause launches from a monorepo subdirectory to
     // scan `<subdir>/.qwen/worktrees/` — which never exists — and the
     // sweep would silently be a no-op forever.
-    if (options?.deferBackgroundScans) {
-      this.deferredBackgroundScans = true;
-    } else {
-      scheduleStaleAgentWorktreeSweep(this);
-    }
+    if (options?.deferBackgroundScans) this.deferredBackgroundScans = true;
+    else
+      this.firstTurnYieldGate.runAfterDispatch(() =>
+        scheduleStaleAgentWorktreeSweep(this),
+      );
   }
 
   /**
@@ -5098,6 +5116,8 @@ export class Config {
    *   synchronously inside {@link initialize}), or
    * - no MCP servers are configured.
    */
+  isDeferMcpDiscoveryEnabled = (): boolean => this.deferMcpDiscovery;
+  getFirstTurnYieldGate = (): FirstTurnYieldGate => this.firstTurnYieldGate;
   async waitForMcpReady(): Promise<void> {
     if (this.mcpDiscoveryPromise) {
       await this.mcpDiscoveryPromise;
@@ -5126,6 +5146,7 @@ export class Config {
    * server settled successfully.
    */
   getFailedMcpServerNames(): string[] {
+    if (this.deferMcpDiscovery && !this.mcpDiscoveryPromise) return [];
     const servers = this.getMcpServers();
     if (!servers) {
       return [];
@@ -5138,10 +5159,12 @@ export class Config {
       if (this.isMcpServerPendingApproval(name)) {
         continue;
       }
-      const status = this.isBundledGeneratedUiServer(name)
-        ? (this.toolRegistry?.getMcpClientManager()?.getServerStatus(name) ??
-          getMCPServerStatus(name))
-        : getMCPServerStatus(name);
+      const mgr = this.toolRegistry?.getMcpClientManager?.();
+      const status =
+        this.isBundledGeneratedUiServer(name) ||
+        mgr?.isDeferredStaticServer(name)
+          ? (mgr?.getServerStatus(name) ?? getMCPServerStatus(name))
+          : getMCPServerStatus(name);
       if (status !== MCPServerStatus.CONNECTED) {
         failed.push(name);
       }
@@ -8434,6 +8457,7 @@ export class Config {
     // installs is owned and cleaned up by that profile.
     if (isDerivedConfig(this)) return;
     this.shutdownRequested = true;
+    this.firstTurnYieldGate.dispose();
     this.workflowModeEpoch++;
     this.workflowModeContext.retire();
     this.workflowModeListeners.clear();

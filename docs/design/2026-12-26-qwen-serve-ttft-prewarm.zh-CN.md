@@ -2,7 +2,7 @@
 
 [English](2026-12-26-qwen-serve-ttft-prewarm.md) | [简体中文](2026-12-26-qwen-serve-ttft-prewarm.zh-CN.md)
 
-**状态**：提案中（PR-1 至 PR-4 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
+**状态**：提案中（PR-1 至 PR-5 实施中；总控 Issue [#22491](https://github.com/QwenLM/qwen-code/issues/22491)）  
 **日期**：2026-12-26
 
 ## 问题背景
@@ -87,9 +87,16 @@
 
 ### PR-5：延迟 MCP 发现、异步 Hook/JSONL 与 2 vCPU 首轮 CPU 避让门
 
-- 将 `WorkspaceRuntimeCoordinator` 中固定 `MCP_POLL_INTERVAL_MS = 250` 替换为事件驱动/快速退避就绪机制。
-- 支持 `deferMcpDiscovery: true`：从 L1 目录注入静态 MCP 工具 schema，并在首次 `tools/call` 时按需建立连接。
-- 在 `LlmClient.startChat()` 中对 `async: true` / 非上下文注入类 `SessionStart` Hook 执行异步化；将初始会话 JSONL 建文件与写入移出 `t4` 前同步路径，并在首条 assistant chunk / tool call / turn settle / tail 读取前强制执行 flush 屏障；对首轮 `startupGitStatus` 等待设限，并通过 First-Turn CPU Yield Gate 在 `[t3, t4]` 窗口内暂挂非关键后台任务。
+- 将 `WorkspaceRuntimeCoordinator` 中固定 `MCP_POLL_INTERVAL_MS = 250` 替换为事件驱动就绪机制（支持可选 `subscribeWorkspaceMcpStatus` 监听，以及排空/停止/销毁/配置调和/变更时的即时唤醒与防丢唤醒 epoch 计数），叠加 `[10, 20, 40, 80, 150, 250] ms` 快速指数退避并在 `finally` 中保证定时器与监听器彻底清理。
+- 从 `POST /qwen/control/standby/bind` 与 `POST /workspaces/:workspace/bootstrap-and-prompt` 端到端透传 `deferMcpDiscovery`（默认 `false`）与 `modelSpec`（`{ provider?, model?, mode? }`）至 ACP `session/new`（`_meta['qwen.session.deferMcpUntilDispatch']`，与现有 worktree 延迟键 `qwen.session.deferMcpDiscovery` 严格隔离）及 `ConfigParameters.deferMcpDiscovery`：
+  - 启用时立即从 PR-2 编译态 L1 目录（`SharedCompiledExtensionCatalog.getStaticToolSchemas`）注册静态 `DiscoveredMCPTool` 代理工具，零 MCP 子进程启动；延迟期间对应服务对外状态为 `CONNECTED` / `'standby'` 且 `waitForMcpReady()` 立即返回。
+  - 首次 `tools/call` 或 `readResource` 时按服务维度去重并发连接 Promise，仅惰性拉起目标服务（复用 `McpPoolBindings.bind` 或直连 `discoverMcpToolsForServer`）；`t4` 释放后后台 MCP 发现无缝升级为活连接，并在完成时对连接失败服务执行 `reconcile` 清理。标准模式（`deferMcpDiscovery: false`）行为 100% 不变。
+- 在 `LlmClient.startChat()` 中，仅当启用 `deferMcpDiscovery`、触发源为 `Startup`、非托管且无会话级 `SessionStart` Hook 且全部命中的已启用 Hook 均为 `async: true` 命令 Hook 时，将其延迟至首轮 CPU 避让门之后异步执行；只要存在任意可注入上下文的同步 Hook，即保持原有同步 `await` 语义。
+- 为 `StartupGitStatusCoordinator.ensureApplied()` 新增可选 `options?: { maxWaitMs?: number }`（首轮启用 `deferMcpDiscovery` 时传入 `0 ms`，若已就绪则立即经 `applyIfSettled` 应用，否则零定时器直接返回并保留 `pending` 状态，使第 2 轮起在探测就绪后自动补录 git 状态）。
+- 在快速启动新会话上将 `ChatRecordingService` 初始 `chats/` 建目录、`wx` JSONL 建文件与首轮标题投影移入异步 `operationTail`（`t4` 前零同步盘写与锁文件调用），并在首条 assistant chunk 持久化/下发、工具调用执行（`nonInteractiveToolExecutor` / `acp-tool-batch`）、轮次收尾（`Session` / `LlmClient` `finally`）及 transcript 路径/链路读取前强制执行 `flush()` 屏障。
+- 将 `LlmChat` 中发包前 `structuredClone(dispatchedConfig)` 替换为浅拷贝 `{ ...dispatchedConfig }`，同时保留 `getDispatchedGenerationConfig()` 读取侧的深拷贝隔离。
+- 引入 `FirstTurnYieldGate`（`idle -> armed -> released`，带 `.unref()` 的 `2,000 ms` 安全上限及 `.unref()` 的 `15 ms` 发包后排空延迟，确保首轮 HTTP/TLS 请求先完整刷出至套接字再启动后台任务），在 `t4`（`observeRequestDispatch`）及 `finally`/关闭路径无条件释放；在 `[t3, t4]` 期间暂挂延迟 MCP 发现、异步 `SessionStart` Hook、`refreshModelCatalog`、`scheduleStaleAgentWorktreeSweep`、`sendAvailableCommandsUpdate`、`startNonInteractiveOpenAILogHousekeeping`，并跳过子进程周期探针 tick（`ActiveWorkReporter`、`startChildHeapProbe`、`IdleSessionHibernationManager`）；同时扩展子进程 standby 预建连目标解析，仅从运维/用户受控 `settings.json`（`System > User > SystemDefaults`，忽略未受信任工作区 `.qwen/settings.json`）按 `modelSpec` 解析 Provider `baseUrl` 并复用 PR-1 共享 `undici` dispatcher 连接池，确保 HTTPS 首轮复用预热 TLS Socket。
+- 消除 2 vCPU Docker 性能剖析定位到的首轮 CPU 与 RPC 热点：在 `SchemaValidator.compileStrict` 中按 `(draft2020, allowMatchingProperties)` 缓存共享严格 Ajv 编译器（最多 4 实例，编译后通过 `removeSchema` 清理，对含字符串 `$id`/`id` 的 schema 自动回退独立实例）；在 standby 停泊期预加载内置懒加载工具模块、`loadCliConfig`、`settings-cache`、`detectSystemLanguage` 及 `memoryImportProcessor`（内存中预热 `processImports` / `marked` 词法器 JIT）与 `xml-tool-call-fallback`，并通过无副作用内存 `Config` 桩预热内置工具工厂与 `openAIToolSchemaCache`；在 `llm.tsx` 的 `standby/bind` 路径改用 `loadSettingsCached` 预热设置缓存以消除首次 `session/new` 缓存未命中；在 `bootstrap-coordinator-client` 中直接使用 `node:http`（`127.0.0.1` 回环直连、不跟随重定向、有界超时与 64 KiB 响应上限）避免首轮在 daemon 进程内触发 `undici` 懒加载；修复 `Config` 扩展缓存以工作区根 `storage.getProjectRoot()`（而非子目录 `targetDir`）为键；在 `standbyOnlyLightweightBootstrap` 下通过 `lightweightBootstrap: true` 同时跳过一次性 bootstrap `refreshHierarchicalMemory` 与 `toolRegistry.warmAll()`；并在 `suppressStartup` 模式下当 `session/new` 已命中目标模型或审批模式时跳过冗余 `applyModelServiceId` / `applyApprovalMode` RPC。
 
 ## 风险与后续兼容说明
 

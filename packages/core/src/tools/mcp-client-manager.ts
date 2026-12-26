@@ -67,6 +67,7 @@ import {
 import { listDescendantPids, sigtermPids } from './pid-descendants.js';
 import { mcpSessionMetadataKey } from './mcp-session-config.js';
 import { runWithTimeout } from './mcp-discovery-timeout.js';
+import { DeferredStaticMcpState } from './mcp-deferred-static-tools.js';
 import { warnOnUnmatchedEagerToolEntries } from '../permissions/eager-allowlist-coverage.js';
 import { warnOnUnmatchedDisabledToolEntries } from '../permissions/disabled-tools-coverage.js';
 
@@ -430,6 +431,7 @@ export class McpClientManager {
   private consecutiveFailures: Map<string, number> = new Map();
   private isReconnecting: Map<string, boolean> = new Map();
   private serverDiscoveryPromises: Map<string, Promise<void>> = new Map();
+  private readonly deferredStatic = new DeferredStaticMcpState();
 
   /**
    * Per connected server, the single-session "connected config key" of the
@@ -849,9 +851,10 @@ export class McpClientManager {
       return live;
     }
     if (
-      serverName === BUNDLED_GENERATED_UI_SERVER &&
-      this.bundledLazyRegistered &&
-      !this.bundledLastSpawnFailed
+      (serverName === BUNDLED_GENERATED_UI_SERVER &&
+        this.bundledLazyRegistered &&
+        !this.bundledLastSpawnFailed) ||
+      this.deferredStatic.has(serverName)
     ) {
       return MCPServerStatus.CONNECTED;
     }
@@ -871,9 +874,10 @@ export class McpClientManager {
       return live === MCPServerStatus.CONNECTED ? 'live' : undefined;
     }
     if (
-      serverName === BUNDLED_GENERATED_UI_SERVER &&
-      this.bundledLazyRegistered &&
-      !this.bundledLastSpawnFailed
+      (serverName === BUNDLED_GENERATED_UI_SERVER &&
+        this.bundledLazyRegistered &&
+        !this.bundledLastSpawnFailed) ||
+      this.deferredStatic.has(serverName)
     ) {
       return 'standby';
     }
@@ -1709,6 +1713,8 @@ export class McpClientManager {
     try {
       if (!isCurrent()) throw replacedByNewerRequest(serverName);
       await client.connect();
+      if (this.deferredStatic.has(serverName))
+        this.purgeServerRegistries(serverName);
       await client.discover(cliConfig, {
         discoveryStartedAt,
       });
@@ -1977,6 +1983,7 @@ export class McpClientManager {
       poolBudget?.endBulkPass();
       this.poolPasses -= 1;
       if (this.poolPasses === 0) {
+        this.deferredStatic.reconcile(this.deferredStaticHost());
         this.discoveryState = MCPDiscoveryState.COMPLETED;
         setMCPDiscoveryState(MCPDiscoveryState.COMPLETED);
       }
@@ -2064,6 +2071,7 @@ export class McpClientManager {
   async stop(): Promise<void> {
     // Stop all health checks first
     this.stopAllHealthChecks();
+    this.deferredStatic.clear();
     this.resetBundledGeneratedUiState(false);
     // Releases every pool connection and cancels every attempt, for good: a
     // workspace restart or a late discovery can still reach this session
@@ -2119,6 +2127,7 @@ export class McpClientManager {
   async disconnectServer(serverName: string): Promise<void> {
     // Stop health check for this server
     this.stopHealthCheck(serverName);
+    this.deferredStatic.delete(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
       this.resetBundledGeneratedUiState(false);
     }
@@ -2533,7 +2542,8 @@ export class McpClientManager {
           // closed.
           serversToUpdate.push(name);
         } else if (
-          existingClient.getStatus() === MCPServerStatus.DISCONNECTED
+          existingClient.getStatus() === MCPServerStatus.DISCONNECTED ||
+          this.serverDiscoveryPromises.has(name)
         ) {
           // Disconnected server, try to reconnect
           serversToUpdate.push(name);
@@ -2638,6 +2648,7 @@ export class McpClientManager {
       }
 
       this.discoveryState = MCPDiscoveryState.COMPLETED;
+      this.deferredStatic.reconcile(this.deferredStaticHost());
       recordStartupEvent('mcp_all_servers_settled', {
         serverCount: Object.keys(servers).length,
         incremental: true,
@@ -2906,6 +2917,7 @@ export class McpClientManager {
    * Removes a server and its tools
    */
   private async removeServer(serverName: string): Promise<void> {
+    this.deferredStatic.delete(serverName);
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
       this.bundledStaticRegistered = false;
       this.resetBundledGeneratedUiState(false);
@@ -4132,6 +4144,26 @@ export class McpClientManager {
     timer.unref?.();
     this.bundledIdleTimer = timer;
   }
+
+  private deferredStaticHost() {
+    const [c, p] = [this.cliConfig, this.pooled];
+    return {
+      cliConfig: c,
+      toolRegistry: this.toolRegistry,
+      getServers: () => this.getEffectiveMcpServers(),
+      getServerConfig: (n: string) => this.getDiscoverableServerConfig(n, c),
+      getLiveClient: (n: string) => p?.get(n)?.client ?? this.clients.get(n),
+      bindPooled: p
+        ? (n: string, s: MCPServerConfig) => p.bind(n, s).outcome
+        : void 0,
+      discoverDirect: (n: string) => this.discoverMcpToolsForServer(n, c),
+      purgeServer: (n: string) => this.purgeServerRegistries(n),
+    };
+  }
+  isDeferredStaticServer = (n: string): boolean => this.deferredStatic.has(n);
+  registerDeferredStaticTools = (
+    cache?: Parameters<DeferredStaticMcpState['register']>[1],
+  ) => this.deferredStatic.register(this.deferredStaticHost(), cache);
 
   private async reclaimIdleBundledGeneratedUi(): Promise<void> {
     this.bundledIdleTimer = undefined;

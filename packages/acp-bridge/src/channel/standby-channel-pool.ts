@@ -111,6 +111,12 @@ export interface StandbyExtensionPin {
   readonly sha256: string;
 }
 
+export interface StandbyModelSpec {
+  readonly provider?: string;
+  readonly model?: string;
+  readonly mode?: string;
+}
+
 export interface AcpStandbyBindPayload {
   readonly [ACP_STANDBY_BIND_MARKER]: 1;
   readonly token: string;
@@ -123,6 +129,8 @@ export interface AcpStandbyBindPayload {
   readonly standbyOnlyLightweightBootstrap?: boolean;
   readonly compiledIndexPath?: string;
   readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
+  readonly deferMcpDiscovery?: boolean;
 }
 
 export interface AcpStandbyFingerprintInput {
@@ -243,6 +251,8 @@ export interface StandbyClaimRequest {
   readonly standbyOnlyLightweightBootstrap?: boolean;
   readonly compiledIndexPath?: string;
   readonly extensionPins?: readonly StandbyExtensionPin[];
+  readonly modelSpec?: StandbyModelSpec;
+  readonly deferMcpDiscovery?: boolean;
 }
 
 export interface StandbyLaunchSpec {
@@ -784,6 +794,8 @@ export class StandbyChannelPool {
         ...(request.extensionPins && request.extensionPins.length > 0
           ? { extensionPins: request.extensionPins }
           : {}),
+        ...(request.modelSpec ? { modelSpec: request.modelSpec } : {}),
+        ...(request.deferMcpDiscovery ? { deferMcpDiscovery: true } : {}),
       };
       const serializedPayload = `${JSON.stringify(payload)}\n`;
       ackWait = readSingleControlLine(slot.child.stdout, {

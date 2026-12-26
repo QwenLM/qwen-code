@@ -93,6 +93,7 @@ export class StartupGitStatusCoordinator {
   async ensureApplied(
     chat: StartupGitStatusChatLike | undefined,
     signal?: AbortSignal,
+    options?: { maxWaitMs?: number },
   ): Promise<void> {
     const pending = this.pending;
     if (!pending) return;
@@ -103,11 +104,28 @@ export class StartupGitStatusCoordinator {
       this.pending = undefined;
       return;
     }
-    const outcome = await awaitStartupGitStatusProbe(pending.probe, signal);
-    if (outcome.status === 'aborted') {
+    const ms = options?.maxWaitMs;
+    if (ms === undefined) {
+      const r = await awaitStartupGitStatusProbe(pending.probe, signal);
+      if (r.status !== 'aborted') this.commitSettled(pending, r.value);
       return;
     }
-    this.commitSettled(pending, outcome.value);
+    if (ms <= 0) return this.applyIfSettled(chat);
+    if (pending.probe.settled)
+      return this.commitSettled(pending, pending.probe.value);
+    if (signal?.aborted) return;
+    const ac = new AbortController();
+    const stop = () => ac.abort();
+    signal?.addEventListener('abort', stop, { once: true });
+    const t = setTimeout(stop, ms);
+    t.unref?.();
+    await awaitStartupGitStatusProbe(pending.probe, ac.signal)
+      .then(
+        (r) => r.status === 'settled' && this.commitSettled(pending, r.value),
+      )
+      .finally(
+        () => (clearTimeout(t), signal?.removeEventListener('abort', stop)),
+      );
   }
 
   async resolveForRefresh(

@@ -24,7 +24,11 @@ import type { WorkspaceRuntime } from './workspace-registry.js';
 const DEFAULT_ENSURE_TIMEOUT_MS = 60_000;
 export const ENSURE_KEEP_ALIVE_MS = 10 * 60_000;
 const MCP_PREPARE_TIMEOUT_MS = 2 * 60_000;
-const MCP_POLL_INTERVAL_MS = 250;
+const MCP_POLL_BACKOFF_MS = [10, 20, 40, 80, 150, 250] as const;
+
+interface McpStatusSubscribable {
+  subscribeWorkspaceMcpStatus?: (listener: () => void) => () => void;
+}
 
 export type EnsureOptions = {
   timeoutMs?: number;
@@ -102,6 +106,7 @@ export class WorkspaceRuntimeCoordinator {
     this.assertAcceptingWork();
     const token = Symbol('workspace-stop');
     this.stopping = token;
+    this.wakeMcpWaiters();
     return () => {
       if (this.stopping !== token) return false;
       this.stopping = undefined;
@@ -149,6 +154,14 @@ export class WorkspaceRuntimeCoordinator {
 
   private mcpQueuedWork = 0;
 
+  private readonly mcpWaitWakeups = new Set<() => void>();
+
+  private wakeMcpWaiters(): void {
+    for (const wake of [...this.mcpWaitWakeups]) {
+      wake();
+    }
+  }
+
   constructor(
     private readonly runtime: WorkspaceRuntime,
     private readonly bridge: LifecycleAcpSessionBridge,
@@ -169,6 +182,7 @@ export class WorkspaceRuntimeCoordinator {
 
   beginDrain(): void {
     this.draining = true;
+    this.wakeMcpWaiters();
   }
 
   cancelDrain(): void {
@@ -200,6 +214,7 @@ export class WorkspaceRuntimeCoordinator {
   dispose(): void {
     this.disposed = true;
     this.draining = true;
+    this.wakeMcpWaiters();
   }
 
   status(): ServeWorkspaceRuntimeStatus {
@@ -405,6 +420,7 @@ export class WorkspaceRuntimeCoordinator {
   reconcileMcpConfiguration(): 'deferred' | 'reconciling' {
     this.mcpRevision += 1;
     this.mcpConfigRevision += 1;
+    this.wakeMcpWaiters();
     return this.scheduleMcpReconciliation();
   }
 
@@ -513,6 +529,7 @@ export class WorkspaceRuntimeCoordinator {
   async runMcpRuntimeMutation<T>(run: () => Promise<T>): Promise<T> {
     this.assertAcceptingWork();
     const revision = ++this.mcpRevision;
+    this.wakeMcpWaiters();
     const initial = this.lifecycle();
     this.mcpStatus = {
       state: initial.runtimeLive ? 'starting' : 'not_started',
@@ -693,12 +710,35 @@ export class WorkspaceRuntimeCoordinator {
     const epoch = snapshot.runtimeEpoch;
     if (revision !== this.mcpRevision) return;
     this.mcpStatus = { state: 'starting', revision, runtimeEpoch: epoch };
+    let wakeEpoch = 0;
+    let activeWake: (() => void) | undefined;
+    const onWake = () => {
+      wakeEpoch += 1;
+      activeWake?.();
+    };
+    this.mcpWaitWakeups.add(onWake);
+    const unsubscribers: Array<() => void> = [];
+    for (const source of [
+      this.bridge as unknown as McpStatusSubscribable,
+      this.runtime.workspaceService as unknown as McpStatusSubscribable,
+    ]) {
+      if (typeof source.subscribeWorkspaceMcpStatus === 'function') {
+        try {
+          const unsub = source.subscribeWorkspaceMcpStatus(onWake);
+          if (typeof unsub === 'function') unsubscribers.push(unsub);
+        } catch {
+          // Best-effort subscription; fall back to fast exponential backoff.
+        }
+      }
+    }
     try {
+      let observedEpoch = wakeEpoch;
       let status = await this.runtime.workspaceService.getWorkspaceMcpStatus({
         route: 'workspace runtime MCP preparation',
         workspaceCwd: this.runtime.workspaceCwd,
       });
       let initializationRequested = false;
+      let pollAttempt = 0;
       while (true) {
         if (revision !== this.mcpRevision) return;
         const current = this.lifecycle();
@@ -735,13 +775,40 @@ export class WorkspaceRuntimeCoordinator {
           );
         }
         if (currentEpochStatus && status.discoveryState === 'completed') break;
-        if (Date.now() >= deadline) {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) {
           throw new WorkspaceRuntimeStillStartingError();
         }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, MCP_POLL_INTERVAL_MS);
-          timer.unref?.();
-        });
+        if (wakeEpoch !== observedEpoch) {
+          pollAttempt = 0;
+          await new Promise<void>((resolve) => {
+            const immediate = setImmediate(resolve);
+            immediate.unref?.();
+          });
+        } else {
+          const backoffMs =
+            MCP_POLL_BACKOFF_MS[
+              Math.min(pollAttempt, MCP_POLL_BACKOFF_MS.length - 1)
+            ]!;
+          pollAttempt += 1;
+          const waitMs = Math.max(1, Math.min(backoffMs, remainingMs));
+          await new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              if (activeWake === finish) activeWake = undefined;
+              resolve();
+            };
+            activeWake = finish;
+            const timer = setTimeout(finish, waitMs);
+            timer.unref?.();
+            if (wakeEpoch !== observedEpoch) finish();
+          });
+          if (wakeEpoch !== observedEpoch) pollAttempt = 0;
+        }
+        observedEpoch = wakeEpoch;
         status = await this.runtime.workspaceService.getWorkspaceMcpStatus({
           route: 'workspace runtime MCP preparation',
           workspaceCwd: this.runtime.workspaceCwd,
@@ -756,6 +823,16 @@ export class WorkspaceRuntimeCoordinator {
       this.mcpStatus = { state: 'ready', revision, runtimeEpoch: epoch };
     } catch (error) {
       this.recordMcpError(revision, epoch, error);
+    } finally {
+      activeWake = undefined;
+      this.mcpWaitWakeups.delete(onWake);
+      for (const unsub of unsubscribers) {
+        try {
+          unsub();
+        } catch {
+          // Best-effort listener cleanup.
+        }
+      }
     }
   }
 

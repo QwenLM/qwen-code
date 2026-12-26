@@ -5,6 +5,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as path from 'node:path';
 import { openSyncNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -222,38 +223,121 @@ function readTrustedWorkspaceReceiptDigest(
   };
 }
 
-async function readBoundedResponseText(
-  response: Response,
-  maxBytes: number,
-): Promise<string | null> {
-  const rawLength = response.headers.get('content-length');
-  if (rawLength !== null && /^\d+$/.test(rawLength.trim())) {
-    const declared = Number.parseInt(rawLength.trim(), 10);
-    if (declared > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      return null;
-    }
+function getLoopbackCoordinatorBody(options: {
+  readonly port: number;
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly timeoutMs: number;
+  readonly maxBytes: number;
+  readonly signal?: AbortSignal;
+}): Promise<string | null> {
+  if (options.signal?.aborted) {
+    return Promise.reject(
+      options.signal.reason ?? new DOMException('Aborted', 'AbortError'),
+    );
   }
-  if (!response.body) return '';
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString('utf8');
+  return new Promise<string | null>((resolve, reject) => {
+    let settled = false;
+    let activeRes: http.IncomingMessage | undefined;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    // Use node:http directly (already loaded by Express) to avoid Node's lazy
+    // undici initialization (~20ms) on the first Turn-1 coordinator check.
+    // Loopback-only, no redirects followed, bounded timeout and response size.
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port: options.port,
+        method: 'GET',
+        path: options.path,
+        headers: options.headers,
+        agent: false,
+      },
+      (res) => {
+        activeRes = res;
+        res.on('error', () => finish(null));
+        if (settled) {
+          res.destroy();
+          return;
+        }
+        const status = res.statusCode ?? 0;
+        if (status < 200 || status >= 300) {
+          res.resume();
+          finish(null);
+          return;
+        }
+        const rawLength = res.headers['content-length'];
+        const lengthStr = Array.isArray(rawLength) ? rawLength[0] : rawLength;
+        if (lengthStr !== undefined && /^\d+$/.test(lengthStr.trim())) {
+          const declared = Number.parseInt(lengthStr.trim(), 10);
+          if (declared > options.maxBytes) {
+            res.destroy();
+            req.destroy();
+            finish(null);
+            return;
+          }
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (chunk: Buffer | string) => {
+          if (settled) return;
+          const buf = Buffer.isBuffer(chunk)
+            ? chunk
+            : Buffer.from(chunk, 'utf8');
+          total += buf.length;
+          if (total > options.maxBytes) {
+            res.destroy();
+            req.destroy();
+            finish(null);
+            return;
+          }
+          chunks.push(buf);
+        });
+        res.on('end', () => {
+          if (!res.complete) {
+            finish(null);
+            return;
+          }
+          finish(Buffer.concat(chunks, total).toString('utf8'));
+        });
+        res.on('aborted', () => finish(null));
+        res.on('close', () => {
+          if (!settled) finish(null);
+        });
+      },
+    );
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      activeRes?.destroy();
+      req.destroy();
+      reject(
+        options.signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+      );
+    };
+    const timer = setTimeout(() => {
+      activeRes?.destroy();
+      req.destroy();
+      finish(null);
+    }, options.timeoutMs);
+    timer.unref?.();
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    req.on('error', () => finish(null));
+    req.end();
+  });
 }
 
 function evaluateDiskReceiptFallback(
@@ -290,20 +374,8 @@ export async function awaitBootstrapCoordinator(
     const token = resolveCoordinatorToken(env, input.fallbackToken);
     const boundedWaitMs = Math.min(Math.max(0, input.bootstrapWaitMs), 300);
     const httpTimeoutMs = boundedWaitMs + 250;
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => {
-      timeoutController.abort(
-        new DOMException('Coordinator timeout', 'AbortError'),
-      );
-    }, httpTimeoutMs);
-    timer.unref?.();
-
-    const combinedSignal = input.signal
-      ? AbortSignal.any([input.signal, timeoutController.signal])
-      : timeoutController.signal;
-
-    const url =
-      `http://127.0.0.1:${port}/internal/bootstrap/await` +
+    const requestPath =
+      `/internal/bootstrap/await` +
       `?workspaceCwd=${encodeURIComponent(input.workspaceCwd)}` +
       `&expectedConfigDigest=${encodeURIComponent(input.expectedConfigDigest)}` +
       `&timeoutMs=${boundedWaitMs}`;
@@ -311,41 +383,35 @@ export async function awaitBootstrapCoordinator(
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const response = await fetch(url, {
-        method: 'GET',
+      const text = await getLoopbackCoordinatorBody({
+        port,
+        path: requestPath,
         headers,
-        redirect: 'error',
-        signal: combinedSignal,
+        timeoutMs: httpTimeoutMs,
+        maxBytes: MAX_COORDINATOR_RESPONSE_BYTES,
+        signal: input.signal,
       });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => {});
-      } else {
-        const text = await readBoundedResponseText(
-          response,
-          MAX_COORDINATOR_RESPONSE_BYTES,
-        );
-        if (text !== null) {
-          const parsed: unknown = JSON.parse(text);
-          if (
-            typeof parsed === 'object' &&
-            parsed !== null &&
-            !Array.isArray(parsed)
-          ) {
-            const record = parsed as Record<string, unknown>;
-            const state = record['state'];
-            if (state === 'READY') {
-              return { ok: true, bootstrapHit: true };
-            }
-            if (state === 'MISMATCH') {
-              const actual = isValidHex64(record['actualConfigDigest'])
-                ? record['actualConfigDigest']
-                : (readTrustedWorkspaceReceiptDigest(
-                    input.workspaceRegistry,
-                    input.workspaceCwd,
-                    env,
-                  ).digest ?? ZERO_CONFIG_DIGEST);
-              return { ok: false, actualConfigDigest: actual };
-            }
+      if (text !== null) {
+        const parsed: unknown = JSON.parse(text);
+        if (
+          typeof parsed === 'object' &&
+          parsed !== null &&
+          !Array.isArray(parsed)
+        ) {
+          const record = parsed as Record<string, unknown>;
+          const state = record['state'];
+          if (state === 'READY') {
+            return { ok: true, bootstrapHit: true };
+          }
+          if (state === 'MISMATCH') {
+            const actual = isValidHex64(record['actualConfigDigest'])
+              ? record['actualConfigDigest']
+              : (readTrustedWorkspaceReceiptDigest(
+                  input.workspaceRegistry,
+                  input.workspaceCwd,
+                  env,
+                ).digest ?? ZERO_CONFIG_DIGEST);
+            return { ok: false, actualConfigDigest: actual };
           }
         }
       }
@@ -354,8 +420,6 @@ export async function awaitBootstrapCoordinator(
         throw input.signal.reason ?? new DOMException('Aborted', 'AbortError');
       }
       // Fall through to disk receipt verification.
-    } finally {
-      clearTimeout(timer);
     }
   }
 

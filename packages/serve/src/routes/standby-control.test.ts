@@ -173,7 +173,14 @@ describe('POST /qwen/control/standby/bind', () => {
     const preheat = registry.getByWorkspaceCwd(dir!)?.bridge.preheat;
     expect(preheat).toHaveBeenCalledWith({ keepAliveMs: 600_000 });
     expect(pending).toEqual([
-      { cwd: dir, req: { standbyOnlyLightweightBootstrap: true } },
+      {
+        cwd: dir,
+        req: {
+          standbyOnlyLightweightBootstrap: true,
+          modelSpec: { provider: 'openai', model: 'qwen-max', mode: 'default' },
+          deferMcpDiscovery: true,
+        },
+      },
     ]);
     const pRes = await authed(app, 'post', '/workspaces', {
       cwd: dir,
@@ -226,5 +233,20 @@ describe('POST /qwen/control/standby/bind', () => {
     expect([a.status, b.status, a.body.acpPid, b.body.acpPid]).toEqual([
       200, 200, 5555, 5555,
     ]);
+  });
+
+  it('rejects malformed modelSpec and non-boolean deferMcpDiscovery with 400', async () => {
+    const dir = makeDir('standby-val-');
+    const { app } = buildApp();
+    for (const bad of [
+      { workspaceCwd: dir, deferMcpDiscovery: 'yes' },
+      { workspaceCwd: dir, modelSpec: 'openai' },
+      { workspaceCwd: dir, modelSpec: { provider: 42 } },
+      { workspaceCwd: dir, modelSpec: { model: 'x'.repeat(257) } },
+    ]) {
+      const res = await postBind(app, bad);
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('INVALID_REQUEST');
+    }
   });
 });

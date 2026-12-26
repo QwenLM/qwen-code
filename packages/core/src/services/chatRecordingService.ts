@@ -13,6 +13,7 @@ import {
   type ChatRecordingIdleHibernationInfo,
 } from './chat-recording-idle-trim.js';
 import { recordSessionRecency, sessionRecencyPath } from './session-recency.js';
+import * as asyncInit from './chat-recording-async-init.js';
 
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
@@ -1360,6 +1361,8 @@ export class ChatRecordingService {
   private chatsDirEnsured = false;
   private cwdSidecarKey: string | undefined;
   private cachedConversationFile: string | undefined;
+  private deferredInitialWrite = false;
+  hasDeferredInitialWrite = (): boolean => this.deferredInitialWrite;
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
   private prefixHash: Hash | undefined;
@@ -1621,6 +1624,7 @@ export class ChatRecordingService {
   /** Resolve the existing local transcript without initializing a writer. */
   async getExistingTranscriptPath(): Promise<string | undefined> {
     try {
+      if (this.deferredInitialWrite) await this.flush();
       const sessionId = this.getSessionId();
       const lease = this.binding?.lease;
       if (
@@ -2440,6 +2444,19 @@ export class ChatRecordingService {
         'prompt',
       );
     };
+    const deferProjection = () => {
+      this.pendingPromptTitleProjections++;
+      return (filePath?: string) => {
+        try {
+          project(filePath);
+        } catch {
+          // Best effort: the transcript is still authoritative.
+        } finally {
+          this.pendingPromptTitleProjections--;
+        }
+      };
+    };
+    if (this.deferredInitialWrite) return deferProjection();
     try {
       // An already published title requires no lock or write.
       if (
@@ -2473,16 +2490,7 @@ export class ChatRecordingService {
     }
     // The queued append retries under the same lock. A later prompt cannot
     // bypass a deferred one and take the label first.
-    this.pendingPromptTitleProjections++;
-    return (filePath) => {
-      try {
-        project(filePath);
-      } catch {
-        // Best effort: the transcript is still authoritative.
-      } finally {
-        this.pendingPromptTitleProjections--;
-      }
-    };
+    return deferProjection();
   }
 
   /**
@@ -2912,7 +2920,7 @@ export class ChatRecordingService {
     updateActiveTail = true,
     afterWrite?: StrictRecordAppendOptions['afterWrite'],
   ): Promise<void> {
-    const generation = this.legacyArchiveGeneration;
+    let generation = this.legacyArchiveGeneration;
     const promptTime = userPromptTimestamp(record);
     const changesPromptTime =
       promptTime !== undefined || record.subtype === 'rewind';
@@ -2933,6 +2941,11 @@ export class ChatRecordingService {
           await lease.appendJsonLine(record);
           this.recordUuidForPrefixBloom(record);
         } else if (!this.writerLeaseRequired && legacyConversationFile) {
+          await asyncInit.prepDir(
+            legacyConversationFile,
+            this.cachedConversationFile,
+          );
+          generation ??= this.captureLegacyArchiveGeneration();
           const lock = await acquireSessionArchiveWriteLock(
             legacyConversationFile,
             { retryContention: true },
@@ -2953,7 +2966,7 @@ export class ChatRecordingService {
             );
             if (prep) await prep;
             if (this.cachedConversationFile !== legacyConversationFile) {
-              this.createConversationFile(legacyConversationFile);
+              await asyncInit.createFile(legacyConversationFile);
               this.cacheConversationFile(legacyConversationFile);
             }
             await jsonl.writeLine(legacyConversationFile, record);
@@ -3034,9 +3047,14 @@ export class ChatRecordingService {
       this.enqueueUiTelemetrySidecar(record);
       return;
     }
+    const d =
+      !this.cachedConversationFile && !this.lastPersistedRecordUuid
+        ? asyncInit.plan(this.config, this.getSessionId())
+        : undefined;
+    if (d) this.deferredInitialWrite = true;
     const legacyConversationFile = this.writerLeaseRequired
       ? undefined
-      : this.ensureConversationFile();
+      : (d ?? this.ensureConversationFile());
     const updateActiveTail = options?.updateActiveTail !== false;
     if (updateActiveTail) {
       this.lastRecordUuid = record.uuid;
@@ -3359,7 +3377,8 @@ export class ChatRecordingService {
    * teardown to ensure no records are dropped.
    */
   async flush(): Promise<void> {
-    await this.operationTail;
+    await asyncInit.drain(() => this.operationTail);
+    this.deferredInitialWrite = false;
     if (this.writeFailure) throw this.writeFailure;
   }
 

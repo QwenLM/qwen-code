@@ -412,6 +412,8 @@ export interface BridgeSpawnRequest {
   approvalMode?: ApprovalMode;
   /** Suppress initial startup event-bus publishes so `lastEventId` stays 0 pre-prompt. */
   suppressStartupEvents?: boolean;
+  /** Defer live MCP discovery behind the Turn-1 yield gate using L1 static proxies. */
+  deferMcpDiscovery?: boolean;
   /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
   planMode?: boolean;
   /** Per-session automatic memory policy ('default' or 'off'). */
@@ -715,6 +717,7 @@ export {
   SESSION_STARTUP_SUBSCRIPTION_MODEL_META_KEY,
   TURN_SKILL_LEASE_META_KEY,
   WORKTREE_MCP_DEFER_META_KEY,
+  SESSION_DEFER_MCP_UNTIL_DISPATCH_META_KEY,
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 
 export const LOAD_REPLAY_BULK_MODE = 'bulk';

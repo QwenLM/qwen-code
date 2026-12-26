@@ -54,6 +54,10 @@ export interface WorkspaceSessionCache {
     key: string,
     snapshot: WorkspaceAutoMemoryIndexSnapshot,
   ): void;
+  getCompiledStaticMcpToolSchemas?(
+    extensionName: string,
+    serverName: string,
+  ): ReadonlyArray<Record<string, unknown>> | undefined;
   acquireSkillWatcher?: SkillWatcherAcquirer;
 }
 

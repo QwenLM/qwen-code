@@ -31,6 +31,7 @@ import {
   ToolConfirmationOutcome,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { flushDeferredRecordingBarrier } from '@qwen-code/qwen-code-core/services/chat-recording-async-init.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   DESKTOP_PROJECT_RESULT_META_KEY,
@@ -226,6 +227,7 @@ export async function runAcpToolBatch(
   },
 ): Promise<AcpToolBatchResult> {
   const { config } = host.ctx;
+  await flushDeferredRecordingBarrier(config.getChatRecordingService());
   const batchCallIds = new Set(options.requests.map(({ callId }) => callId));
   const { signal } = options;
   let questionDeclined = false;
