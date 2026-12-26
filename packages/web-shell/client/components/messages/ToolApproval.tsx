@@ -723,6 +723,33 @@ export function ToolApproval({
             }),
     [request.content, hostOwnsEditDiffPreview],
   );
+  const diffRegion = useRef<HTMLDivElement>(null);
+  const hasDiff = diffs.length > 0;
+  useLayoutEffect(() => {
+    const region = diffRegion.current;
+    if (!region || variant !== 'floating' || !hasDiff) return;
+    const change = region.querySelector('[data-diff-change]');
+    if (!change) return;
+
+    const reveal = () => {
+      const viewport = region.getBoundingClientRect();
+      if (!viewport.height) return false;
+      const offset = change.getBoundingClientRect().top - viewport.top;
+      if (offset > viewport.height / 2) {
+        region.scrollTop += offset - viewport.height / 4;
+      }
+      return true;
+    };
+
+    // A hidden split pane can mount an approval before it has a layout.
+    if (reveal() || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (reveal()) observer.disconnect();
+    });
+    observer.observe(region);
+    return () => observer.disconnect();
+  }, [request.id, variant, hasDiff]);
+
   const filePath = diffs.length === 1 ? diffs[0].path : undefined;
   const separator = filePath?.startsWith('/') ? '/' : '\\';
   const fileName = filePath?.split(separator).at(-1) ?? '';
@@ -742,6 +769,10 @@ export function ToolApproval({
           descriptionText ===
             `Writing to ${filePath.slice(workspaceCwd.length + 1)}`)),
   );
+  const floatingWritePath =
+    variant === 'floating' && duplicateWriteTitle
+      ? sanitizeControlChars(filePath ?? '')
+      : undefined;
   const command = getCommandFromRawInput(request);
   // `rawInput.command` is model-supplied and reaches this block verbatim, so
   // neutralise the invisible controls `sanitizeControlChars` covers — C0/ANSI,
@@ -888,7 +919,11 @@ export function ToolApproval({
         {showBrowserNotifications && <BrowserNotificationControl />}
       </div>
 
-      {descriptionText && !duplicateWriteTitle && (
+      {floatingWritePath ? (
+        <div className={styles.desc} id={descId} title={floatingWritePath}>
+          <MachineText>{floatingWritePath}</MachineText>
+        </div>
+      ) : descriptionText && !duplicateWriteTitle ? (
         <div className={styles.desc} id={descId} title={descriptionDisplay}>
           {descriptionIsMachine ? (
             <MachineText>{descriptionDisplay}</MachineText>
@@ -896,7 +931,7 @@ export function ToolApproval({
             descriptionDisplay
           )}
         </div>
-      )}
+      ) : null}
 
       {isGoal ? (
         <GoalApprovalContent
@@ -939,19 +974,26 @@ export function ToolApproval({
         </pre>
       ) : null}
 
-      {diffs.length > 0 && (
+      {hasDiff && (
         // `data-plan-interactive` is the existing Escape-exempt opt-out the
         // panel's handleKeyDown already recognises: it lets Arrow/j/k/Home/End
         // reach the focused diff row for native scroll instead of moving the
         // approval selection, while Escape still bubbles up and rejects.
-        <div className={styles.content} data-plan-interactive>
+        <div
+          key={request.id}
+          ref={diffRegion}
+          className={styles.content}
+          data-plan-interactive
+        >
           {diffs.map((block, index) => (
             <div key={index}>
-              <div id={duplicateWriteTitle ? descId : undefined}>
-                <MachineText>
-                  {sanitizeControlChars(block.path ?? '')}
-                </MachineText>
-              </div>
+              {!floatingWritePath && (
+                <div id={duplicateWriteTitle ? descId : undefined}>
+                  <MachineText>
+                    {sanitizeControlChars(block.path ?? '')}
+                  </MachineText>
+                </div>
+              )}
               <DiffView
                 diff={block.diff}
                 fillScrollRegion={variant === 'floating'}
