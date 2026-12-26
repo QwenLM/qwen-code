@@ -274,11 +274,20 @@ export class ModelTurnBoundary {
     return this.start(apply);
   }
 
+  private hasNewerGuardedSwitch(pending: ModelTurnBoundaryPending) {
+    const seq = this.pendingSeq.get(pending);
+    return (
+      seq !== undefined &&
+      this.switchRecords.some((record) => record.guarded && record.seq > seq)
+    );
+  }
+
   drain(owner: ModelTurnBoundaryOwner, preemptAutomatic = false) {
     if (
       !this.pending ||
       owner.promptActive ||
-      (!preemptAutomatic && (owner.goalTurnActive || owner.backgroundTurn))
+      (!preemptAutomatic && (owner.goalTurnActive || owner.backgroundTurn)) ||
+      this.hasNewerGuardedSwitch(this.pending)
     )
       return;
     const { apply } = this.pending;
@@ -399,14 +408,19 @@ export class ModelTurnBoundary {
   ) {
     await Promise.resolve();
     let waited = false;
+    const assertAdmissible = () => {
+      assertLive(sessionId, owner);
+      if (isClosing()) throw new SessionNotFoundError(sessionId);
+    };
     for (;;) {
-      if (!owner.promptActive) this.drain(owner, true);
+      assertAdmissible();
+      if (!owner.promptActive && !abortSignal?.aborted) {
+        this.drain(owner, true);
+      }
       if (!this.hasApplyingOrHeld()) break;
       waited = true;
       await this.waitForApplying(abortSignal);
     }
-    assertLive(sessionId, owner);
-    if (isClosing()) throw new SessionNotFoundError(sessionId);
     if (abortSignal?.aborted) {
       const reason = abortSignal.reason;
       const internalCancel =

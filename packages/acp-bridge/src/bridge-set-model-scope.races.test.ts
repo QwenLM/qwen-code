@@ -10,7 +10,10 @@ import {
   SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
 } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { deferred } from './internal/bridge-test-helpers.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
 import { admitGoalStart, waitForAdmissionFence } from './admission-fence.js';
+import { PromptDeadlineExceededError } from './bridgeErrors.js';
 import {
   ModelTurnBoundary,
   type ModelTurnBoundaryOwner,
@@ -36,24 +39,22 @@ function statusPayload(params: Record<string, unknown>) {
   };
 }
 
-function guardedStatusPayload(params: Record<string, unknown>) {
+function guardedStatusPayload(
+  params: Record<string, unknown>,
+  currentModelId = 'model-a',
+  modelIds: string[] = ['model-a', 'model-b'],
+) {
   return {
     v: 1,
     sessionId: params['sessionId'],
     workspaceCwd: WS_A,
     state: {
       models: {
-        currentModelId: 'model-a',
-        availableModels: [
-          {
-            modelId: 'model-a',
-            _meta: { authType: 'openai', baseModelId: 'model-a' },
-          },
-          {
-            modelId: 'model-b',
-            _meta: { authType: 'openai', baseModelId: 'model-b' },
-          },
-        ],
+        currentModelId,
+        availableModels: modelIds.map((modelId) => ({
+          modelId,
+          _meta: { authType: 'openai', baseModelId: modelId },
+        })),
       },
     },
   };
@@ -67,16 +68,18 @@ function boundaryMeta(extra: Record<string, unknown> = {}) {
   };
 }
 
+function gate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = () => resolve();
+  });
+  return { promise, release };
+}
+
 describe('bridge session/set_model turn-boundary races', () => {
   it('blocks a queued prompt cancelled while waiting for a model switch', async () => {
-    let finishFirst!: () => void;
-    const firstTurn = new Promise<void>((resolve) => {
-      finishFirst = resolve;
-    });
-    let releaseApply!: () => void;
-    const applyGate = new Promise<void>((resolve) => {
-      releaseApply = resolve;
-    });
+    const { promise: firstTurn, release: finishFirst } = gate();
+    const { promise: applyGate, release: releaseApply } = gate();
     const setModelCalls: string[] = [];
     const handle = makeChannel({
       promptImpl: async () => {
@@ -159,69 +162,90 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it('clears a pending intent when a legacy switch is requested behind a busy model FIFO', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    const order: string[] = [];
-    let modelCalls = 0;
-    const handle = makeChannel({
-      promptImpl: async () => {
-        order.push('prompt');
-        await turn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        order.push(req.modelId);
-        modelCalls++;
-        if (modelCalls === 1) await firstGate;
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const occupying = bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'first',
+  it.each(['legacy', 'guarded'] as const)(
+    'clears a pending intent when a %s switch is requested behind a busy model FIFO',
+    async (kind) => {
+      const { promise: turn, release: finishTurn } = gate();
+      const { promise: firstGate, release: releaseFirst } = gate();
+      const order: string[] = [];
+      let modelCalls = 0;
+      const handle = makeChannel({
+        promptImpl: async () => {
+          order.push('prompt');
+          await turn;
+          return { stopReason: 'end_turn' };
+        },
+        extMethodImpl: async (_method, params) =>
+          kind === 'guarded'
+            ? guardedStatusPayload(params)
+            : statusPayload(params),
       });
-      await vi.waitFor(() => expect(order).toEqual(['first']));
-      const prompt = bridge.sendPrompt(session.sessionId, {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'test' }],
+      Object.assign(handle.agent, {
+        unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+          order.push(req.modelId);
+          modelCalls++;
+          if (modelCalls === 1) await firstGate;
+          return {};
+        },
       });
-      await vi.waitFor(() => expect(order).toEqual(['first', 'prompt']));
-      await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'queued-at-boundary',
-        _meta: boundaryMeta(),
-      });
-      const legacy = bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'legacy',
-      });
-      finishTurn();
-      await prompt;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      releaseFirst();
-      await occupying;
-      await legacy;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(order).toEqual(['first', 'prompt', 'legacy']);
-    } finally {
-      releaseFirst();
-      finishTurn();
-      await bridge.shutdown();
-    }
-  });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        let token: string | undefined;
+        if (kind === 'guarded') {
+          const status = await bridge.getSessionContextStatus(
+            session.sessionId,
+          );
+          token = (status as { modelSwitchGuard?: { token?: string } })
+            .modelSwitchGuard?.token;
+          expect(token).toBeTruthy();
+        }
+        const occupying = bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'first',
+        });
+        await vi.waitFor(() => expect(order).toEqual(['first']));
+        const prompt = bridge.sendPrompt(session.sessionId, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'test' }],
+        });
+        await vi.waitFor(() => expect(order).toEqual(['first', 'prompt']));
+        await bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: kind === 'guarded' ? 'model-b' : 'queued-at-boundary',
+          _meta: boundaryMeta(),
+        });
+        const next = bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: kind === 'guarded' ? 'model-a' : 'legacy',
+          ...(kind === 'guarded'
+            ? {
+                _meta: {
+                  [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+                  [MODEL_SWITCH_GUARD_META_KEY]: token,
+                },
+              }
+            : {}),
+        });
+        finishTurn();
+        await prompt;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        releaseFirst();
+        await occupying;
+        await next;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(order).toEqual([
+          'first',
+          'prompt',
+          kind === 'guarded' ? 'model-a' : 'legacy',
+        ]);
+      } finally {
+        releaseFirst();
+        finishTurn();
+        await bridge.shutdown();
+      }
+    },
+  );
 
   it('ignores a malformed cancelPendingModel value and still applies the model', async () => {
     const setModelCalls: string[] = [];
@@ -252,10 +276,7 @@ describe('bridge session/set_model turn-boundary races', () => {
   });
 
   it('applies the model immediately when modelAtTurnBoundary is explicitly false', async () => {
-    let finish!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+    const { promise: turn, release: finish } = gate();
     const setModelCalls: string[] = [];
     const handle = makeChannel({
       promptImpl: async () => {
@@ -297,170 +318,104 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it('blocks a queued prompt whose deadline expired while waiting for a model switch', async () => {
-    let finishFirst!: () => void;
-    const firstTurn = new Promise<void>((resolve) => {
-      finishFirst = resolve;
-    });
-    let releaseApply!: () => void;
-    const applyGate = new Promise<void>((resolve) => {
-      releaseApply = resolve;
-    });
-    const setModelCalls: string[] = [];
-    const handle = makeChannel({
-      promptImpl: async () => {
-        await firstTurn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        setModelCalls.push(req.modelId);
-        await applyGate;
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const first = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'first' }],
-        },
-        undefined,
-        { promptId: 'first' },
-      );
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'beta',
-        _meta: boundaryMeta(),
+  it.each(['deadline', 'closing'] as const)(
+    'blocks a queued prompt when the session %s interrupts the applying switch',
+    async (mode) => {
+      const { promise: firstTurn, release: finishFirst } = gate();
+      const { promise: applyGate, release: releaseApply } = gate();
+      let releaseClose!: () => void;
+      const closeGate = new Promise<Record<string, unknown>>((resolve) => {
+        releaseClose = () => resolve({ closed: true });
       });
-      const second = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'second' }],
+      const setModelCalls: string[] = [];
+      const handle = makeChannel({
+        promptImpl: async () => {
+          await firstTurn;
+          return { stopReason: 'end_turn' };
         },
-        undefined,
-        { promptId: 'second', deadlineMs: 200 },
-      );
-      finishFirst();
-      await first;
-      await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-      // The prompt's deadline rejects it while the applying switch is held.
-      await expect(second).rejects.toMatchObject({
-        name: 'PromptDeadlineExceededError',
+        extMethodImpl: async (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+            return closeGate;
+          }
+          return statusPayload(params);
+        },
       });
-      releaseApply();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(handle.agent.promptCalls).toHaveLength(1);
-    } finally {
-      releaseApply();
-      finishFirst();
-      await bridge.shutdown();
-    }
-  });
-
-  it('does not dispatch a queued prompt when its session starts closing while waiting for a model switch', async () => {
-    let finishFirst!: () => void;
-    const firstTurn = new Promise<void>((resolve) => {
-      finishFirst = resolve;
-    });
-    let releaseApply!: () => void;
-    const applyGate = new Promise<void>((resolve) => {
-      releaseApply = resolve;
-    });
-    let releaseClose!: () => void;
-    const closeGate = new Promise<Record<string, unknown>>((resolve) => {
-      releaseClose = () => resolve({ closed: true });
-    });
-    const setModelCalls: string[] = [];
-    const handle = makeChannel({
-      promptImpl: async () => {
-        await firstTurn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (method, params) => {
-        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
-          return closeGate;
+      Object.assign(handle.agent, {
+        unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+          setModelCalls.push(req.modelId);
+          await applyGate;
+          return {};
+        },
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const first = bridge.sendPrompt(
+          session.sessionId,
+          {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'first' }],
+          },
+          undefined,
+          { promptId: 'first' },
+        );
+        await vi.waitFor(() =>
+          expect(handle.agent.promptCalls).toHaveLength(1),
+        );
+        await bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'beta',
+          _meta: boundaryMeta(),
+        });
+        const second = bridge.sendPrompt(
+          session.sessionId,
+          {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'second' }],
+          },
+          undefined,
+          mode === 'deadline'
+            ? { promptId: 'second', deadlineMs: 200 }
+            : { promptId: 'second' },
+        );
+        finishFirst();
+        await first;
+        await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
+        if (mode === 'deadline') {
+          await expect(second).rejects.toMatchObject({
+            name: 'PromptDeadlineExceededError',
+          });
+          releaseApply();
+        } else {
+          const closing = bridge.closeSession(session.sessionId);
+          await vi.waitFor(() =>
+            expect(handle.agent.extMethodCalls).toContainEqual(
+              expect.objectContaining({
+                method: SERVE_CONTROL_EXT_METHODS.sessionClose,
+              }),
+            ),
+          );
+          releaseApply();
+          await expect(second).rejects.toMatchObject({
+            name: 'SessionNotFoundError',
+          });
+          releaseClose();
+          await closing;
         }
-        return statusPayload(params);
-      },
-    });
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        setModelCalls.push(req.modelId);
-        await applyGate;
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const first = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'first' }],
-        },
-        undefined,
-        { promptId: 'first' },
-      );
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'beta',
-        _meta: boundaryMeta(),
-      });
-      const second = bridge.sendPrompt(
-        session.sessionId,
-        {
-          sessionId: session.sessionId,
-          prompt: [{ type: 'text', text: 'second' }],
-        },
-        undefined,
-        { promptId: 'second' },
-      );
-      finishFirst();
-      await first;
-      await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-      const closing = bridge.closeSession(session.sessionId);
-      await vi.waitFor(() =>
-        expect(handle.agent.extMethodCalls).toContainEqual(
-          expect.objectContaining({
-            method: SERVE_CONTROL_EXT_METHODS.sessionClose,
-          }),
-        ),
-      );
-      releaseApply();
-      await expect(second).rejects.toMatchObject({
-        name: 'SessionNotFoundError',
-      });
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(handle.agent.promptCalls).toHaveLength(1);
-      releaseClose();
-      await closing;
-    } finally {
-      releaseClose();
-      releaseApply();
-      finishFirst();
-      await bridge.shutdown();
-    }
-  });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(handle.agent.promptCalls).toHaveLength(1);
+      } finally {
+        releaseClose();
+        releaseApply();
+        finishFirst();
+        await bridge.shutdown();
+      }
+    },
+  );
 
   it('clears a held intent when a guarded switch fails with a non-refusal error', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: turn, release: finishTurn } = gate();
+    const { promise: firstGate, release: releaseFirst } = gate();
     let failContext = false;
     const order: string[] = [];
     let modelCalls = 0;
@@ -533,49 +488,54 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it('restores a pending intent when a config-driven model change fails', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    const order: string[] = [];
-    const handle = makeChannel({
-      promptImpl: async () => {
-        await turn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    vi.spyOn(handle.agent, 'setSessionConfigOption').mockRejectedValueOnce(
-      new Error('config denied'),
-    );
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        order.push(req.modelId);
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const prompt = bridge.sendPrompt(session.sessionId, {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'test' }],
+  it.each(['fails', 'times out'] as const)(
+    'handles a config-driven model change that %s',
+    async (mode) => {
+      const { promise: turn, release: finishTurn } = gate();
+      const order: string[] = [];
+      const handle = makeChannel({
+        promptImpl: async () => {
+          await turn;
+          return { stopReason: 'end_turn' };
+        },
+        extMethodImpl: async (_method, params) => statusPayload(params),
       });
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'beta',
-        _meta: boundaryMeta(),
+      vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementation(
+        mode === 'fails'
+          ? () => Promise.reject(new Error('config denied'))
+          : () => new Promise(() => {}),
+      );
+      Object.assign(handle.agent, {
+        unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+          order.push(req.modelId);
+          return {};
+        },
       });
-      const before = await bridge.getSessionContextStatus(session.sessionId);
-      const pendingBefore = before.state['modelBoundary'] as {
-        id?: string;
-        modelId?: string;
-      };
-      expect(pendingBefore.modelId).toBe('beta');
-      await expect(
-        bridge.setSessionConfigOption(
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        ...(mode === 'times out' ? { initializeTimeoutMs: 60 } : {}),
+      });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const prompt = bridge.sendPrompt(session.sessionId, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'test' }],
+        });
+        await vi.waitFor(() =>
+          expect(handle.agent.promptCalls).toHaveLength(1),
+        );
+        await bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'beta',
+          _meta: boundaryMeta(),
+        });
+        const before = await bridge.getSessionContextStatus(session.sessionId);
+        const pendingBefore = before.state['modelBoundary'] as {
+          id?: string;
+          modelId?: string;
+        };
+        expect(pendingBefore.modelId).toBe('beta');
+        const config = bridge.setSessionConfigOption(
           session.sessionId,
           {
             sessionId: session.sessionId,
@@ -583,84 +543,35 @@ describe('bridge session/set_model turn-boundary races', () => {
             value: 'model-a',
           } as never,
           { clientId: session.clientId },
-        ),
-      ).rejects.toThrow();
-      const after = await bridge.getSessionContextStatus(session.sessionId);
-      const pendingAfter = after.state['modelBoundary'] as {
-        id?: string;
-        modelId?: string;
-      };
-      expect(pendingAfter.id).toBe(pendingBefore.id);
-      expect(pendingAfter.modelId).toBe('beta');
-      finishTurn();
-      await prompt;
-      await vi.waitFor(() => expect(order).toEqual(['beta']));
-    } finally {
-      finishTurn();
-      await bridge.shutdown();
-    }
-  });
-
-  it('drops a held intent when a config-driven model change times out', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    const order: string[] = [];
-    const handle = makeChannel({
-      promptImpl: async () => {
-        await turn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementation(
-      () => new Promise(() => {}),
-    );
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        order.push(req.modelId);
-        return {};
-      },
-    });
-    const bridge = makeBridge({
-      channelFactory: async () => handle.channel,
-      initializeTimeoutMs: 60,
-    });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const prompt = bridge.sendPrompt(session.sessionId, {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'test' }],
-      });
-      await vi.waitFor(() => expect(handle.agent.promptCalls).toHaveLength(1));
-      await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'beta',
-        _meta: boundaryMeta(),
-      });
-      await expect(
-        bridge.setSessionConfigOption(
-          session.sessionId,
-          {
-            sessionId: session.sessionId,
-            configId: 'model',
-            value: 'model-a',
-          } as never,
-          { clientId: session.clientId },
-        ),
-      ).rejects.toMatchObject({ name: 'BridgeTimeoutError' });
-      const after = await bridge.getSessionContextStatus(session.sessionId);
-      expect(after.state['modelBoundary']).not.toHaveProperty('id');
-      finishTurn();
-      await prompt;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(order).toEqual([]);
-    } finally {
-      finishTurn();
-      await bridge.shutdown();
-    }
-  });
+        );
+        if (mode === 'fails') {
+          await expect(config).rejects.toThrow();
+          const after = await bridge.getSessionContextStatus(session.sessionId);
+          expect(after.state['modelBoundary']).toMatchObject({
+            id: pendingBefore.id,
+            modelId: 'beta',
+          });
+        } else {
+          await expect(config).rejects.toMatchObject({
+            name: 'BridgeTimeoutError',
+          });
+          const after = await bridge.getSessionContextStatus(session.sessionId);
+          expect(after.state['modelBoundary']).not.toHaveProperty('id');
+        }
+        finishTurn();
+        await prompt;
+        if (mode === 'fails') {
+          await vi.waitFor(() => expect(order).toEqual(['beta']));
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(order).toEqual([]);
+        }
+      } finally {
+        finishTurn();
+        await bridge.shutdown();
+      }
+    },
+  );
 
   it('rejects boundary requests with an empty modelId, mixed cancel/modelId, or a switch guard', async () => {
     const handle = makeChannel({
@@ -707,87 +618,9 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
-  it('clears a pending intent for a guarded switch requested behind a busy model FIFO', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    const order: string[] = [];
-    let modelCalls = 0;
-    const handle = makeChannel({
-      promptImpl: async () => {
-        order.push('prompt');
-        await turn;
-        return { stopReason: 'end_turn' };
-      },
-      extMethodImpl: async (_method, params) => guardedStatusPayload(params),
-    });
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        order.push(req.modelId);
-        modelCalls++;
-        if (modelCalls === 1) await firstGate;
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      const status = await bridge.getSessionContextStatus(session.sessionId);
-      const guard = (status as { modelSwitchGuard?: { token?: string } })
-        .modelSwitchGuard;
-      expect(guard?.token).toBeTruthy();
-      const occupying = bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'first',
-      });
-      await vi.waitFor(() => expect(order).toEqual(['first']));
-      const prompt = bridge.sendPrompt(session.sessionId, {
-        sessionId: session.sessionId,
-        prompt: [{ type: 'text', text: 'test' }],
-      });
-      await vi.waitFor(() => expect(order).toEqual(['first', 'prompt']));
-      await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'model-b',
-        _meta: boundaryMeta(),
-      });
-      const guarded = bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'model-a',
-        _meta: {
-          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
-          [MODEL_SWITCH_GUARD_META_KEY]: guard?.token,
-        },
-      });
-      finishTurn();
-      await prompt;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      releaseFirst();
-      await occupying;
-      await guarded;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      expect(order).toEqual(['first', 'prompt', 'model-a']);
-    } finally {
-      releaseFirst();
-      finishTurn();
-      await bridge.shutdown();
-    }
-  });
-
   it('keeps a newer pending intent queued while an immediate switch applies', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: turn, release: finishTurn } = gate();
+    const { promise: firstGate, release: releaseFirst } = gate();
     const order: string[] = [];
     let modelCalls = 0;
     const handle = makeChannel({
@@ -848,10 +681,7 @@ describe('bridge session/set_model turn-boundary races', () => {
   });
 
   it('restores a pending intent when a guarded switch is refused while a turn is busy', async () => {
-    let finish!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
+    const { promise: turn, release: finish } = gate();
     const setModelCalls: string[] = [];
     const handle = makeChannel({
       promptImpl: async () => {
@@ -921,14 +751,8 @@ describe('bridge session/set_model turn-boundary races', () => {
   });
 
   it('drains a restored pending intent when a guarded switch is refused after the turn ends', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
+    const { promise: turn, release: finishTurn } = gate();
+    const { promise: firstGate, release: releaseFirst } = gate();
     let modelsAvailable = true;
     const order: string[] = [];
     let modelCalls = 0;
@@ -1001,11 +825,116 @@ describe('bridge session/set_model turn-boundary races', () => {
     }
   });
 
+  it.each(['valid', 'stale'] as const)(
+    'holds a restored pending intent for a newer guarded switch with a %s token',
+    async (secondGuard) => {
+      const turn = deferred<void>();
+      const effortGate = deferred<void>();
+      const effortStarted = deferred<void>();
+      let currentModel = 'model-a';
+      const setModelCalls: string[] = [];
+      const handle = makeChannel({
+        promptImpl: async () => {
+          await turn.promise;
+          return { stopReason: 'end_turn' };
+        },
+        extMethodImpl: async (_method, params) =>
+          guardedStatusPayload(params, currentModel, [
+            'model-a',
+            'model-b',
+            'gamma',
+          ]),
+      });
+      Object.assign(handle.agent, {
+        unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+          setModelCalls.push(req.modelId);
+          currentModel = req.modelId;
+          return {};
+        },
+      });
+      vi.spyOn(handle.agent, 'setSessionConfigOption').mockImplementationOnce(
+        async () => {
+          effortStarted.resolve(undefined);
+          await effortGate.promise;
+          return {} as never;
+        },
+      );
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        const prompt = bridge.sendPrompt(session.sessionId, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text', text: 'work' }],
+        });
+        await vi.waitFor(() =>
+          expect(handle.agent.promptCalls).toHaveLength(1),
+        );
+        const status = await bridge.getSessionContextStatus(session.sessionId);
+        const guard = (status as { modelSwitchGuard?: { token?: string } })
+          .modelSwitchGuard;
+        expect(guard?.token).toBeTruthy();
+        await bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'model-b',
+          _meta: boundaryMeta(),
+        });
+        const effort = bridge.setSessionConfigOption(
+          session.sessionId,
+          {
+            sessionId: session.sessionId,
+            configId: 'reasoning_effort',
+            value: 'high',
+          } as never,
+          { clientId: session.clientId },
+        );
+        await effortStarted.promise;
+        const guarded = (token: string | undefined) =>
+          bridge.setSessionModel(session.sessionId, {
+            sessionId: session.sessionId,
+            modelId: 'gamma',
+            _meta: {
+              [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+              [MODEL_SWITCH_GUARD_META_KEY]: token,
+            },
+          });
+        const stale = guarded('stale-token');
+        const second = guarded(
+          secondGuard === 'valid' ? guard?.token : 'stale-token',
+        );
+        void stale.catch(() => {});
+        void second.catch(() => {});
+        turn.resolve(undefined);
+        await prompt;
+        effortGate.resolve(undefined);
+        await effort;
+        await expect(stale).rejects.toMatchObject({ name: 'SessionBusyError' });
+        if (secondGuard === 'valid') {
+          await expect(second).resolves.toBeDefined();
+        } else {
+          await expect(second).rejects.toMatchObject({
+            name: 'SessionBusyError',
+          });
+        }
+        const expected = secondGuard === 'valid' ? ['gamma'] : ['model-b'];
+        await vi.waitFor(() => expect(setModelCalls).toEqual(expected));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(setModelCalls).toEqual(expected);
+        const after = await bridge.getSessionContextStatus(session.sessionId);
+        expect(after.state['modelBoundary']).not.toHaveProperty('id');
+        expect(
+          (after.state['models'] as { currentModelId?: string } | undefined)
+            ?.currentModelId,
+        ).toBe(expected[0]);
+      } finally {
+        turn.resolve(undefined);
+        effortGate.resolve(undefined);
+        await bridge.shutdown();
+      }
+    },
+  );
+
   it('clears a pending intent when the child promotes a model update', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
+    const { promise: turn, release: finishTurn } = gate();
     const setModelCalls: string[] = [];
     const handle = makeChannel({
       promptImpl: async () => {
@@ -1057,14 +986,8 @@ describe('bridge session/set_model turn-boundary races', () => {
   });
 
   it('waits for an applying boundary switch before admitting a Goal start', async () => {
-    let finishTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finishTurn = resolve;
-    });
-    let releaseApply!: () => void;
-    const applyGate = new Promise<void>((resolve) => {
-      releaseApply = resolve;
-    });
+    const { promise: turn, release: finishTurn } = gate();
+    const { promise: applyGate, release: releaseApply } = gate();
     const setModelCalls: string[] = [];
     const handle = makeChannel({
       promptImpl: async () => {
@@ -1125,10 +1048,7 @@ describe('bridge session/set_model turn-boundary races', () => {
   });
 
   it('drains a pending model switch before dispatching a prompt that preempts a Goal turn', async () => {
-    let releaseApply!: () => void;
-    const applyGate = new Promise<void>((resolve) => {
-      releaseApply = resolve;
-    });
+    const { promise: applyGate, release: releaseApply } = gate();
     const setModelCalls: string[] = [];
     const handle = makeChannel({
       promptImpl: async () => ({ stopReason: 'end_turn' }),
@@ -1174,6 +1094,123 @@ describe('bridge session/set_model turn-boundary races', () => {
       await bridge.shutdown();
     }
   });
+
+  it.each([
+    { source: 'goal', abort: 'deadline' },
+    { source: 'goal', abort: 'caller' },
+    { source: 'background', abort: 'deadline' },
+    { source: 'background', abort: 'caller' },
+  ] as const)(
+    'keeps a pending switch until an automatic $source turn ends when its prompt aborts by $abort',
+    async ({ source, abort }) => {
+      const setModelCalls: string[] = [];
+      const handle = makeChannel({
+        promptImpl: async () => ({ stopReason: 'end_turn' }),
+        extMethodImpl: async (_method, params) => statusPayload(params),
+      });
+      Object.assign(handle.agent, {
+        unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+          setModelCalls.push(req.modelId);
+          return {};
+        },
+      });
+      const resolveGate =
+        deferred<
+          Awaited<ReturnType<SessionAttachmentStore['resolveContent']>>
+        >();
+      const resolveSpy = vi
+        .spyOn(SessionAttachmentStore.prototype, 'resolveContent')
+        .mockReturnValueOnce(resolveGate.promise);
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const callerAbort = new AbortController();
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        await expect(
+          handle.agentConnection.extMethod('_qwencode/start_turn', {
+            sessionId: session.sessionId,
+            ...(source === 'goal'
+              ? { source, turnId: 'goal-1' }
+              : {
+                  source: 'background_notification',
+                  turnId: 'bg-turn-1',
+                  taskId: 'Explore-1',
+                  kind: 'agent',
+                  sourceTurnId: 'user-1',
+                  toolUseId: 'call-1',
+                  label: 'Explore',
+                  startedAt: 1000,
+                }),
+          }),
+        ).resolves.toEqual({ accepted: true });
+        await bridge.setSessionModel(session.sessionId, {
+          sessionId: session.sessionId,
+          modelId: 'beta',
+          _meta: boundaryMeta(),
+        });
+        expect(setModelCalls).toEqual([]);
+        const prompt = bridge.sendPrompt(
+          session.sessionId,
+          {
+            sessionId: session.sessionId,
+            prompt: [{ type: 'text', text: 'preempt' }],
+          },
+          abort === 'caller' ? callerAbort.signal : undefined,
+          abort === 'deadline'
+            ? { promptId: 'user-1', deadlineMs: 50 }
+            : { promptId: 'user-1' },
+        );
+        await vi.waitFor(() => expect(resolveSpy).toHaveBeenCalled());
+        if (abort === 'deadline') {
+          await vi.waitFor(() =>
+            expect(
+              bridge.getSessionSummary(session.sessionId).hasTurnError,
+            ).toBe(true),
+          );
+        } else {
+          callerAbort.abort();
+        }
+        resolveGate.resolve([{ type: 'text', text: 'preempt' }]);
+        if (abort === 'deadline') {
+          await expect(prompt).rejects.toBeInstanceOf(
+            PromptDeadlineExceededError,
+          );
+        } else {
+          await expect(prompt).rejects.toMatchObject({ name: 'AbortError' });
+        }
+        expect(handle.agent.promptCalls).toHaveLength(0);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(setModelCalls).toEqual([]);
+        const before = await bridge.getSessionContextStatus(session.sessionId);
+        expect(before.state['modelBoundary']).toMatchObject({
+          modelId: 'beta',
+        });
+        await handle.agentConnection.extNotification('_qwencode/end_turn', {
+          sessionId: session.sessionId,
+          ...(source === 'goal'
+            ? {
+                source,
+                turnId: 'goal-1',
+                promptId: 'goal-prompt-1',
+                reason: 'end_turn',
+              }
+            : {
+                source: 'background_notification',
+                turnId: 'bg-turn-1',
+                reason: 'end_turn',
+              }),
+        });
+        await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(setModelCalls).toEqual(['beta']);
+        const after = await bridge.getSessionContextStatus(session.sessionId);
+        expect(after.state['modelBoundary']).not.toHaveProperty('id');
+      } finally {
+        resolveSpy.mockRestore();
+        resolveGate.resolve([{ type: 'text', text: 'preempt' }]);
+        await bridge.shutdown();
+      }
+    },
+  );
 
   it('refuses Goal start while the session is closing', async () => {
     await expect(
@@ -1233,10 +1270,7 @@ describe('bridge session/set_model turn-boundary races', () => {
     it('keeps the applying fence when a fast-failing newer apply follows a slow one', async () => {
       const boundary = new ModelTurnBoundary();
       const owner = makeOwner(false);
-      let releaseFirst!: () => void;
-      const firstGate = new Promise<void>((resolve) => {
-        releaseFirst = resolve;
-      });
+      const { promise: firstGate, release: releaseFirst } = gate();
       const first = boundary.select(
         owner,
         {
@@ -1466,10 +1500,7 @@ describe('bridge session/set_model turn-boundary races', () => {
       const boundary = new ModelTurnBoundary();
       const owner = makeOwner(false);
       owner.goalTurnActive = true;
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: gatePromise, release } = gate();
       void Promise.resolve().then(() => {
         void boundary.select(
           owner,
@@ -1478,7 +1509,7 @@ describe('bridge session/set_model turn-boundary races', () => {
             modelId: 'beta',
             _meta: { modelAtTurnBoundary: true },
           },
-          () => gate.then(() => ({})),
+          () => gatePromise.then(() => ({})),
         );
       });
       let finished = false;
@@ -1512,14 +1543,11 @@ describe('bridge session/set_model turn-boundary races', () => {
     });
 
     it('drains a pending intent and waits for it before Goal admission starts', async () => {
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: gatePromise, release } = gate();
       let applied = false;
       const { boundary, owner } = setupBeta(async () => {
         applied = true;
-        await gate;
+        await gatePromise;
         return {};
       });
       owner.promptActive = false;

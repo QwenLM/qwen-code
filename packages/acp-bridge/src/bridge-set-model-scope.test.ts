@@ -561,102 +561,74 @@ describe('bridge session/set_model turn-boundary drain guards', () => {
     }
   });
 
-  it('queues a switch during a goal turn and applies it when the goal ends', async () => {
-    const setModelCalls: string[] = [];
-    const handle = makeChannel({
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        setModelCalls.push(req.modelId);
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      await handle.agentConnection.extNotification('_qwencode/start_turn', {
-        sessionId: session.sessionId,
-        source: 'goal',
-        turnId: 'goal-turn-1',
+  it.each(['goal', 'background'] as const)(
+    'queues a switch during a %s turn and applies it when the turn ends',
+    async (kind) => {
+      const setModelCalls: string[] = [];
+      const handle = makeChannel({
+        extMethodImpl: async (_method, params) => statusPayload(params),
       });
-      const queued = await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'beta',
-        _meta: {
-          modelAtTurnBoundary: true,
-          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+      Object.assign(handle.agent, {
+        unstable_setSessionModel: async (req: RecordedSetModelCall) => {
+          setModelCalls.push(req.modelId);
+          return {};
         },
       });
-      expect(
-        (queued._meta as Record<string, unknown> | null | undefined)?.[
-          'modelBoundary'
-        ],
-      ).toMatchObject({ modelId: 'beta' });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(setModelCalls).toEqual([]);
-
-      await handle.agentConnection.extNotification('_qwencode/end_turn', {
-        sessionId: session.sessionId,
-        source: 'goal',
-        turnId: 'goal-turn-1',
-        promptId: 'goal-prompt-1',
-        reason: 'end_turn',
-      });
-      await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-    } finally {
-      await bridge.shutdown();
-    }
-  });
-
-  it('queues a switch during an admitted background turn and applies it when the turn ends', async () => {
-    const setModelCalls: string[] = [];
-    const handle = makeChannel({
-      extMethodImpl: async (_method, params) => statusPayload(params),
-    });
-    Object.assign(handle.agent, {
-      unstable_setSessionModel: async (req: RecordedSetModelCall) => {
-        setModelCalls.push(req.modelId);
-        return {};
-      },
-    });
-    const bridge = makeBridge({ channelFactory: async () => handle.channel });
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      await expect(
-        handle.agentConnection.extMethod('_qwencode/start_turn', {
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      try {
+        const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        if (kind === 'goal') {
+          await handle.agentConnection.extNotification('_qwencode/start_turn', {
+            sessionId: session.sessionId,
+            source: 'goal',
+            turnId: 'goal-turn-1',
+          });
+        } else {
+          await expect(
+            handle.agentConnection.extMethod('_qwencode/start_turn', {
+              sessionId: session.sessionId,
+              source: 'background_notification',
+              ...admittedBackgroundTurn,
+            }),
+          ).resolves.toEqual({ accepted: true });
+        }
+        const queued = await bridge.setSessionModel(session.sessionId, {
           sessionId: session.sessionId,
-          source: 'background_notification',
-          ...admittedBackgroundTurn,
-        }),
-      ).resolves.toEqual({ accepted: true });
-      const queued = await bridge.setSessionModel(session.sessionId, {
-        sessionId: session.sessionId,
-        modelId: 'beta',
-        _meta: {
-          modelAtTurnBoundary: true,
-          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
-        },
-      });
-      expect(
-        (queued._meta as Record<string, unknown> | null | undefined)?.[
-          'modelBoundary'
-        ],
-      ).toMatchObject({ modelId: 'beta' });
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(setModelCalls).toEqual([]);
+          modelId: 'beta',
+          _meta: {
+            modelAtTurnBoundary: true,
+            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
+          },
+        });
+        expect(
+          (queued._meta as Record<string, unknown> | null | undefined)?.[
+            'modelBoundary'
+          ],
+        ).toMatchObject({ modelId: 'beta' });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(setModelCalls).toEqual([]);
 
-      await handle.agentConnection.extNotification('_qwencode/end_turn', {
-        sessionId: session.sessionId,
-        source: 'background_notification',
-        reason: 'end_turn',
-        turnId: admittedBackgroundTurn.turnId,
-      });
-      await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
-    } finally {
-      await bridge.shutdown();
-    }
-  });
+        await handle.agentConnection.extNotification('_qwencode/end_turn', {
+          sessionId: session.sessionId,
+          ...(kind === 'goal'
+            ? {
+                source: 'goal',
+                turnId: 'goal-turn-1',
+                promptId: 'goal-prompt-1',
+                reason: 'end_turn',
+              }
+            : {
+                source: 'background_notification',
+                reason: 'end_turn',
+                turnId: admittedBackgroundTurn.turnId,
+              }),
+        });
+        await vi.waitFor(() => expect(setModelCalls).toEqual(['beta']));
+      } finally {
+        await bridge.shutdown();
+      }
+    },
+  );
 
   async function startDrainingSwitch() {
     let finish!: () => void;
