@@ -3879,6 +3879,7 @@ describe('createDaemonSessionActions', () => {
         modeId: 'default',
         planMode: true,
         reasoningEffort: 'high',
+        persistWelcomeReasoning: true,
         getCurrentSessionId: () => getConnection().sessionId,
         retainAttachedSession: () => true,
       });
@@ -3918,7 +3919,7 @@ describe('createDaemonSessionActions', () => {
       expect(session.setConfigOption).toHaveBeenCalledExactlyOnceWith(
         'reasoning_effort',
         'high',
-        { persistIfUnset: true },
+        { persistModelPreference: true },
       );
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(setReasoningEffort).not.toHaveBeenCalled();
@@ -8292,9 +8293,14 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
-  it.each([false, true])(
-    'updates the default preview only when the daemon seeds it (persisted=%s)',
-    async (persisted) => {
+  it.each([
+    [{ persistIfUnset: true }, false],
+    [{ persistIfUnset: true }, true],
+    [{ persistModelPreference: true }, false],
+    [{ persistModelPreference: true }, true],
+  ] as const)(
+    'updates the default preview only when the daemon persists %j (persisted=%s)',
+    async (opts, persisted) => {
       const session = createMockSession('session-a');
       session.setConfigOption.mockResolvedValueOnce({
         configOptions: reasoningConfigOptions('medium'),
@@ -8310,7 +8316,7 @@ describe('createDaemonSessionActions', () => {
         session,
       });
 
-      await actions.setReasoningEffort('medium', { persistIfUnset: true });
+      await actions.setReasoningEffort('medium', opts);
       expect(getConnection().reasoning?.effort).toBe('medium');
       await actions.clearSession();
       expect(getConnection().models?.[0]?.reasoningPreview?.effort).toBe(

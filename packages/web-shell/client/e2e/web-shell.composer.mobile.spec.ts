@@ -533,7 +533,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet'
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await expect(sheet).toBeVisible();
   await expect(status).toHaveText('Thinking Off');
@@ -580,7 +580,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet'
   expect(daemon.configOptionRequests()[1]?.body).toEqual({
     configId: 'reasoning_effort',
     value: 'low',
-    persistIfUnset: true,
+    persistModelPreference: true,
   });
   await done.tap();
   await expect(sheet).toBeHidden();
