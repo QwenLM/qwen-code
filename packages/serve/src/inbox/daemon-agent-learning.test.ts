@@ -231,6 +231,28 @@ async function archiveAndUndo(
 }
 
 describe('daemon-agent-learning wiring', () => {
+  it('rechecks live learning opt-in and local trust on every knowledge preview', async () => {
+    const h = makeHarness();
+    const preview = () =>
+      h.http.post(`${BASE}/manage/knowledge/preview`).set(AUTH).send({
+        workspaceId: 'ws-a',
+        eventKind: 'turn_completed',
+        source: 'user_preference',
+        text: 'Prefer Flash for maintenance',
+      });
+    await h.patchSettings({ workspaceIds: ['ws-a'] });
+    await preview().expect(403);
+    await h.patchSettings({
+      learning: { ...DEFAULT_INBOX_AGENT_LEARNING, enabled: true },
+    });
+    const result = await preview().expect(200);
+    expect(result.body.drafts).toMatchObject([
+      { preference: 'flash', supportCount: 0 },
+    ]);
+    h.runtimes[0]!.trusted = false;
+    await preview().expect(403);
+  });
+
   it('enforces default-off learning: zero episode writes, 403 on backfill/mine, and auth/no-store/SSH gates', async () => {
     const h = makeHarness();
     const view = await h.patchSettings({

@@ -405,6 +405,7 @@ export function createDaemonInboxLearning(
     registerInboxAgentManageRoutes(app, {
       ...gates,
       service: {
+        previewKnowledge: manageAgent.previewKnowledge,
         manage: manageAgent.manage,
         apply: withReconcile(manageAgent.apply),
       },

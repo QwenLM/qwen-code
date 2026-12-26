@@ -17,7 +17,7 @@ export const DEFAULT_INBOX_MANAGE_TIMEOUT_MS = 60_000;
 export interface InboxAgentManageRouteDeps {
   runtimeToken?: string;
   strictGate: RequestHandler;
-  service: Pick<InboxManageAgent, 'manage' | 'apply'>;
+  service: Pick<InboxManageAgent, 'manage' | 'apply' | 'previewKnowledge'>;
   timeoutMs?: number;
 }
 
@@ -81,6 +81,18 @@ export function registerInboxAgentManageRoutes(
       res.off('close', onClientAbort);
     }
   });
+
+  app.post(
+    `${INBOX_AGENT_MANAGE_ROUTE_BASE}/knowledge/preview`,
+    ...gates,
+    (req, res) => {
+      try {
+        res.json(deps.service.previewKnowledge(req.body));
+      } catch (error) {
+        sendError(res, error);
+      }
+    },
+  );
 
   app.post(`${INBOX_AGENT_MANAGE_ROUTE_BASE}/apply`, ...gates, (req, res) => {
     try {

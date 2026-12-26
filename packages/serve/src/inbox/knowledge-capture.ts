@@ -29,6 +29,16 @@ const evidenceSchema = scopeSchema.extend({
 });
 const sourceSchema = z.enum(['user_preference', 'user_correction']);
 
+export const knowledgePreviewSchema = scopeSchema
+  .extend({
+    source: sourceSchema,
+    text: z.string().max(4096).trim().min(1),
+  })
+  .strict()
+  .refine(
+    ({ eventKind, prSignal }) => !prSignal || eventKind === 'pr_attention',
+  );
+
 type Scope = z.infer<typeof scopeSchema>;
 type Routine = z.infer<typeof routineSchema>;
 type Preference = z.infer<typeof preferenceSchema>;

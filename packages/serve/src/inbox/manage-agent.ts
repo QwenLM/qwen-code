@@ -46,6 +46,10 @@ import {
   type InboxExperienceStore,
 } from './experience-store.js';
 import {
+  captureInboxKnowledge,
+  knowledgePreviewSchema,
+} from './knowledge-capture.js';
+import {
   InboxProposalError,
   SUPPORTED_PROPOSAL_BASE_ACTIONS,
   SUPPORTED_PROPOSAL_PLAYBOOKS,
@@ -1818,6 +1822,24 @@ export function createInboxManageAgent(deps: InboxManageAgentDeps) {
   }
 
   return {
+    previewKnowledge(input: unknown) {
+      const parsed = knowledgePreviewSchema.safeParse(input);
+      bad(parsed.success, 'Invalid knowledge preview request');
+      const view = readLiveView();
+      deny(
+        resolveInboxAgentLearningSettings(view.settings).enabled,
+        'Learning disabled',
+      );
+      deny(
+        authorizedWorkspacesFor(view).includes(parsed.data.workspaceId),
+        'Workspace not authorized',
+      );
+      // Episodes record action/session choices, not explicit model preferences.
+      return {
+        drafts: captureInboxKnowledge({ ...parsed.data, evidence: [] }),
+      };
+    },
+
     async manage(
       rawRequest: unknown,
       signal?: AbortSignal,

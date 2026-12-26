@@ -5,7 +5,7 @@
  */
 
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -231,6 +231,10 @@ async function startServer(
     baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     state,
     seededCase,
+    snapshot: () =>
+      readdirSync(dir)
+        .sort()
+        .map((name) => [name, readFileSync(join(dir, name))]),
     experienceStore,
     proposalService,
     setReply(value: unknown) {
@@ -241,6 +245,95 @@ async function startServer(
 }
 
 describe('registerInboxAgentManageRoutes', () => {
+  it('keeps knowledge preview local, scoped and read-only', async ({
+    onTestFinished,
+  }) => {
+    const h = await startServer(onTestFinished);
+    const before = h.snapshot();
+    let calls = 0;
+    h.state.onModelCall = async () => {
+      calls++;
+      return h.state.modelReply;
+    };
+    const post = async (overrides = {}, headers = {}, status = 200) => {
+      const res = await fetch(`${h.baseUrl}${base}/knowledge/preview`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer primary-secret',
+          ...headers,
+        },
+        body: JSON.stringify({
+          workspaceId: 'ws-a',
+          eventKind: 'pr_attention',
+          prSignal: 'failingCi',
+          source: 'user_preference',
+          text: '维护用 Flash',
+          ...overrides,
+        }),
+      });
+      expect(res.status).toBe(status);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      const body = await res.text();
+      expect(body).not.toMatch(/维护用|Bearer|ep-[ab]-|secret/);
+      return res.ok ? (JSON.parse(body) as unknown) : body;
+    };
+    const first = await post();
+    expect(first).toMatchObject({
+      drafts: [
+        {
+          workspaceId: 'ws-a',
+          eventKind: 'pr_attention',
+          prSignal: 'failingCi',
+          source: 'user_preference',
+          status: 'draft',
+          untrusted: true,
+          grantsAuthority: false,
+          preference: 'flash',
+          supportCount: 0,
+          evidenceFingerprints: [],
+        },
+      ],
+    });
+    expect(await post()).toEqual(first);
+    for (const [text, reviewReason] of [
+      ['维护用 Flash，维护用高能力模型', 'conflict'],
+      ['Bearer secret', 'ambiguous'],
+    ]) {
+      expect(await post({ text, source: 'user_correction' })).toMatchObject({
+        drafts: [
+          {
+            source: 'user_correction',
+            preference: null,
+            reviewReason,
+            grantsAuthority: false,
+          },
+        ],
+      });
+    }
+    await post({}, { Authorization: 'Bearer wrong' }, 403);
+    await post({}, { 'x-strict': '0' }, 401);
+    for (const invalid of [
+      { evidence: [{ episodeId: 'ep-b-0' }] },
+      { eventKind: 'turn_completed' },
+      { text: ' ' },
+      { text: 'x'.repeat(4097) },
+    ])
+      await post(invalid, {}, 400);
+    h.state.settings.workspaceIds = ['ws-a'];
+    await post({ workspaceId: 'ws-b' }, {}, 403);
+    h.state.visible.delete('ws-a');
+    await post({}, {}, 403);
+    h.state.visible.add('ws-a');
+    h.state.settings.learning!.enabled = false;
+    await post({}, {}, 403);
+    h.state.offline = true;
+    await post({}, {}, 503);
+    expect(calls).toBe(0);
+    expect(h.state.revision).toBe(5);
+    expect(h.snapshot()).toEqual(before);
+  });
+
   it('passes real SDK learningValidators end-to-end for answer and all 7 operations', async ({
     onTestFinished,
   }) => {
