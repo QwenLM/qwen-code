@@ -467,6 +467,22 @@ export type {
   DaemonUsageDailyPoint,
   /** One heatmap cell: tokens (intensity) + cache-read rate. */
   DaemonUsageHeatmapDay,
+  /** Structured model failure category for usage error breakdown. */
+  DaemonUsageFailureReason,
+  /** One failure-reason bucket over the range. */
+  DaemonUsageErrorReason,
+  /** One day's failure count and failure rate. */
+  DaemonUsageErrorDay,
+  /** Per-model failure breakdown over the range. */
+  DaemonUsageErrorModel,
+  /** Aggregated model failure breakdown for the range. */
+  DaemonUsageErrors,
+  /** Severity status of a quota/rate-limit window. */
+  DaemonUsageQuotaWindowStatus,
+  /** Provenance of an observed quota/rate-limit window. */
+  DaemonUsageQuotaWindowSource,
+  /** Active observed rate-limit or quota window. */
+  DaemonUsageQuotaWindow,
   /** Full agent detail including system prompt, tools, and run config. */
   DaemonWorkspaceAgentDetail,
   /** Agent list entry: name, description, level, model, builtin flag. */

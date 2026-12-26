@@ -88,6 +88,7 @@ const evidence = z.strictObject({
 const entry = z.strictObject({
   evidence: evidence.optional(),
   verified: z.strictObject({ head: id, at: revision }).optional(),
+  proposedMode: z.enum(['assist', 'automatic']).optional(),
   diagnosedHead: id.optional(),
   diagnosedSummary: z.string().max(2048).optional(),
   diagnosedScope: z.array(id).max(32).optional(),
@@ -124,6 +125,7 @@ const entry = z.strictObject({
       head: id.optional(),
       signals: z.array(id).optional(),
       policyIds: z.array(id).optional(),
+      proposedMode: z.enum(['assist', 'automatic']).optional(),
       title: z.string().max(512).optional(),
       worktree: z.boolean().optional(),
       threads: z.array(id).optional(),
@@ -560,14 +562,33 @@ export function createInboxCaseStore(deps: Dependencies) {
     },
     list({
       state,
+      workspaceId,
+      decisionId,
       cursor,
       limit = 25,
-    }: { state?: State; cursor?: string; limit?: number } = {}) {
+      order = 'insertion',
+    }: {
+      state?: State;
+      workspaceId?: string;
+      decisionId?: string;
+      cursor?: string;
+      limit?: number;
+      order?: 'insertion' | 'recent';
+    } = {}) {
       const visible = [...rows.values()].filter(
         (r) =>
           (!state || r.case.state === state) &&
+          (workspaceId === undefined || r.case.workspaceId === workspaceId) &&
+          (decisionId === undefined || r.case.decision?.id === decisionId) &&
           deps.visible(r.case.workspaceId),
       );
+      if (order === 'recent') {
+        visible.sort(
+          (a, b) =>
+            b.case.updatedAt - a.case.updatedAt ||
+            (a.case.id < b.case.id ? -1 : a.case.id > b.case.id ? 1 : 0),
+        );
+      }
       const start = cursor
         ? visible.findIndex((r) => r.case.id === cursor) + 1
         : 0;
@@ -593,6 +614,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         review,
         evidence,
         verified,
+        proposedMode,
         diagnosedHead,
         diagnosedSummary,
         diagnosedScope,
@@ -605,6 +627,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         evidence,
         failureReviewHead,
         verified,
+        proposedMode,
         diagnosedHead,
         diagnosedSummary,
         diagnosedScope,
@@ -660,6 +683,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       row.evidence = snapshot;
       row.case.decision = d;
       row.case.policyIds = policyIds;
+      row.proposedMode = mode;
       if (d.action === 'defer') return save(row, 'deferred', 'defer');
       if (mode === 'assist' || d.action === 'escalate_human')
         return save(row, 'awaiting_user', 'proposed');
@@ -806,6 +830,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         ...(row.evidence?.head ? { head: row.evidence.head } : {}),
         signals: [...(row.evidence?.signals ?? [])],
         policyIds: [...row.case.policyIds],
+        proposedMode: row.proposedMode,
         title: row.case.title,
         worktree,
         threads: row.evidence?.threads,

@@ -35,6 +35,7 @@ import {
   resolveSessionRuntimeBaseDir,
 } from './session-runtime-base-dir.js';
 import type { ManagedLocalWebOptions } from './managed-local-web.js';
+import { MANAGED_LOCAL_TELEMETRY_DIR_ENV } from './managed-local-telemetry.js';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
 import * as path from 'node:path';
@@ -137,6 +138,7 @@ import {
   type ServeFastPathSettings,
 } from './fast-path-settings.js';
 import { recordWorkspaceSourcedEnvKeys } from '@qwen-code/settings/config/environment.js';
+import { snapshotGeneratedUiModelEnv } from './support/config/generated-ui-settings.js';
 import * as mcpProvenance from './run-qwen-serve-mcp-provenance.js';
 import {
   createRuntimeEnvironmentExclusions,
@@ -800,13 +802,23 @@ function hasChromeExtensionOrigin(origins: readonly string[] | undefined) {
   );
 }
 
-function createDaemonTelemetryRuntimeConfig(
+export function resolveDaemonLocalSessionTraceDir(
+  profile: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  return profile === 'hosted-harness'
+    ? env[MANAGED_LOCAL_TELEMETRY_DIR_ENV]?.trim() || undefined
+    : undefined;
+}
+
+export function createDaemonTelemetryRuntimeConfig(
   telemetry: TelemetrySettings,
   cliVersion: string,
   daemonSessionId: string,
   defaults: {
     otlpEndpoint: string;
     telemetryTarget: NonNullable<TelemetrySettings['target']>;
+    localSessionTraceDir?: string;
   },
 ): TelemetryRuntimeConfig {
   return {
@@ -833,6 +845,7 @@ function createDaemonTelemetryRuntimeConfig(
     getSessionId: () => daemonSessionId,
     isInteractive: () => false,
     getOutboundCorrelationPropagateTraceContext: () => false,
+    getLocalSessionTraceDir: () => defaults.localSessionTraceDir,
   };
 }
 
@@ -2686,6 +2699,9 @@ export function createBootstrapServeApp(input: {
     // this route never waits for it, so this is the only response that can
     // carry them during the cold window.
     pushChannelRestoreIssues(issues, getChannelRestoreFailures());
+    if (remoteOAuth) {
+      issues.push(...remoteOAuth.alertMonitor.toDaemonIssues());
+    }
     if (daemonLogStatus.health === 'degraded') {
       issues.push({
         code: 'daemon_log_degraded',
@@ -5456,10 +5472,11 @@ async function runQwenServeImpl(
       envFileReadFailures: [...runtimeEnvSnapshot.envFileReadFailures],
     };
     const daemonWorkspaceHash = core.hashDaemonWorkspace(boundWorkspace);
+    const telemetryEnv = process.env;
     let daemonTelemetrySettings: TelemetrySettings;
     try {
       daemonTelemetrySettings = await core.resolveTelemetrySettings({
-        env: process.env,
+        env: telemetryEnv,
         settings: runtimeBootSettings?.merged.telemetry,
       });
     } catch (err) {
@@ -5473,6 +5490,10 @@ async function runQwenServeImpl(
     // Must settle before initializeDaemonMetrics(): metrics.getMeter() caches
     // a noop meter permanently if called before the SDK registers the global
     // MeterProvider. This runs in the deferred runtime load, off the fast path.
+    const localSessionTraceDir = resolveDaemonLocalSessionTraceDir(
+      opts.profile,
+      telemetryEnv,
+    );
     await core.initializeTelemetry(
       createDaemonTelemetryRuntimeConfig(
         daemonTelemetrySettings,
@@ -5481,6 +5502,7 @@ async function runQwenServeImpl(
         {
           otlpEndpoint: core.DEFAULT_OTLP_ENDPOINT,
           telemetryTarget: core.DEFAULT_TELEMETRY_TARGET,
+          localSessionTraceDir,
         },
       ),
     );
@@ -9107,6 +9129,7 @@ async function runQwenServeImpl(
       primaryRuntimeEnv,
       daemonEnv: daemonRuntimeBaseEnv,
       modelSelectionBaseEnv: getEnvironmentBeforeLoad() ?? daemonRuntimeBaseEnv,
+      generatedUiModelEnv: snapshotGeneratedUiModelEnv(process.env),
       runtimePlatform: deps.runtimePlatform,
       daemonLog,
       getChannelWorkerSnapshot,

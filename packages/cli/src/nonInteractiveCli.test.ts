@@ -214,7 +214,7 @@ describe('runNonInteractive', () => {
   let mockBackgroundTaskRegistry: {
     setNotificationCallback: ReturnType<typeof vi.fn>;
     setRegisterCallback: ReturnType<typeof vi.fn>;
-    setInlineApprovalCallback: ReturnType<typeof vi.fn>;
+    onInlineApproval: ReturnType<typeof vi.fn>;
     getAll: ReturnType<typeof vi.fn>;
     hasUnfinalizedTasks: ReturnType<typeof vi.fn>;
     abortAll: ReturnType<typeof vi.fn>;
@@ -3387,7 +3387,9 @@ describe('runNonInteractive', () => {
     setupMetricsMock();
     const setApprovalRequestCallback =
       mockWorkflowRunRegistry.setApprovalRequestCallback;
-    const { setInlineApprovalCallback } = mockBackgroundTaskRegistry;
+    const { onInlineApproval } = mockBackgroundTaskRegistry;
+    const stopInlineApprovals = vi.fn();
+    onInlineApproval.mockReturnValue(stopInlineApprovals);
     const subagentApproval = { callId: 'sub-call' };
     const handleSubagentApproval = vi.fn().mockResolvedValue(undefined);
     const handleWorkflowApproval = vi.fn().mockResolvedValue(undefined);
@@ -3410,7 +3412,8 @@ describe('runNonInteractive', () => {
           { command: 'echo safe' },
           approvalSignal,
         );
-        setInlineApprovalCallback.mock.calls[0]?.[0]?.(subagentApproval);
+        onInlineApproval.mock.calls[0]?.[0]?.(subagentApproval);
+        expect(stopInlineApprovals).not.toHaveBeenCalled();
         yield {
           type: LlmEventType.Finished,
           value: {
@@ -3433,7 +3436,8 @@ describe('runNonInteractive', () => {
     );
     expect(setApprovalRequestCallback).toHaveBeenLastCalledWith(undefined);
     expect(handleSubagentApproval).toHaveBeenCalledWith(subagentApproval);
-    expect(setInlineApprovalCallback).toHaveBeenLastCalledWith(undefined);
+    expect(onInlineApproval).toHaveBeenCalledOnce();
+    expect(stopInlineApprovals).toHaveBeenCalledOnce();
   });
 
   it('does not register a workflow approval channel in plain headless mode', async () => {
@@ -3455,9 +3459,7 @@ describe('runNonInteractive', () => {
     await runNonInteractive(mockConfig, mockSettings, 'test', 'p-headless');
 
     expect(setApprovalRequestCallback).not.toHaveBeenCalled();
-    expect(
-      mockBackgroundTaskRegistry.setInlineApprovalCallback,
-    ).not.toHaveBeenCalled();
+    expect(mockBackgroundTaskRegistry.onInlineApproval).not.toHaveBeenCalled();
   });
 
   function deferred() {
