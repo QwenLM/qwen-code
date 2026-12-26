@@ -606,8 +606,10 @@ describe('HTTP Managed Session store commit batches', () => {
     await expect(delta('d2')).rejects.toThrow(/refused a commit batch/u);
     await expect(delta('d3')).rejects.toThrow();
     expect(store.txs).toHaveLength(before);
-    expect(authority.committedSequence).toBe(durable + 1);
-    expect(authority.durableSequence).toBe(durable);
+    expect(authority.committedSequence).toBe(durable);
+    await expect(
+      authority.readCommittedEvents({ afterSequence: durable }),
+    ).resolves.toEqual([]);
   });
 });
 
