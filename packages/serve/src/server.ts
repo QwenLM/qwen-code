@@ -5482,6 +5482,11 @@ export function createServeApp(
       );
     }
   });
+  serveAppLifecycle.addAppDrain(async () => {
+    (
+      app.locals as { stopSessionAgentOrchestrators?: () => void }
+    ).stopSessionAgentOrchestrators?.();
+  });
   if (!deps.serveAppLifecycle)
     serveAppLifecycle.addAppDrain(async () => {
       if (appDrainComplete) return;
@@ -5510,14 +5515,12 @@ export function createServeApp(
         stopScheduledTaskKeepalive?: () => void;
         stopWorkspaceGitState?: () => void;
         stopExtensionGenerationReconciler?: () => void;
-        stopSessionAgentOrchestrators?: () => void;
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
       stopAppResource(locals.stopPreviewBridge);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
-      stopAppResource(locals.stopSessionAgentOrchestrators);
       if (!drainHostedHarness) stopAppResource(locals.stopHostedMountHandbacks);
       stopAppResource(stopSubscriptionAuth);
       stopAppResource(stopWeixinAuth);
