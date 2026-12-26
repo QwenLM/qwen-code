@@ -51,7 +51,8 @@ export interface UseOverviewSessionMoveOptions {
   readonly batchBusy: boolean;
   readonly sessionByIdentity: ReadonlyMap<string, DaemonSessionSummary>;
   readonly cardHasLiveWork: (card: SessionCard) => boolean;
-  readonly isCurrentCard: (card: SessionCard) => boolean;
+  readonly currentSessionId?: string;
+  readonly currentSessionIdentity?: string | null;
   readonly moveSession?: (
     sessionId: string,
     options: { targetCwd: string; workspaceCwd?: string },
@@ -62,6 +63,9 @@ export interface UseOverviewSessionMoveOptions {
   readonly setActionError: (error: string | null) => void;
   readonly navigation?: {
     readonly historyRevision?: number;
+    holdSessionForMove?: (
+      sessionId: string,
+    ) => ((follow: boolean) => boolean) | undefined;
     trackSessionMove: (
       sessionId: string,
       sourceWorkspaceId?: string,
@@ -82,7 +86,6 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
   const {
     primaryCwd,
     batchBusy,
-    isCurrentCard,
     moveSession,
     refreshWorkspace,
     reloadData,
@@ -198,7 +201,12 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         latestRef.current.mountedRef?.current !== false &&
         latestRef.current.client === client &&
         getDaemonBaseUrl() === daemon;
-      const currentCard = target.cards.find(isCurrentCard);
+      const startingId = latestRef.current.currentSessionId;
+      const startingIdentity = latestRef.current.currentSessionIdentity;
+      const openInSource = Boolean(startingId && startingIdentity);
+      const releaseSource = openInSource
+        ? navigation?.holdSessionForMove?.(startingId!)
+        : undefined;
       const historyRevision = navigation?.historyRevision;
       inFlightRef.current = true;
       setMoveSubmitting(true);
@@ -240,6 +248,9 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               }
             }
           }
+          if (startingId && movedIds.includes(startingId)) {
+            movedCurrentCwd = workspaceCwd;
+          }
           for (const selected of target.cards) {
             if ((selected.workspaceCwd || primaryCwd) !== sourceCwd) continue;
             if (!movedIds.includes(selected.sessionId)) continue;
@@ -248,7 +259,6 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               movedIdentities.add(selectedIdentity);
               movedCount += 1;
             }
-            if (selected === currentCard) movedCurrentCwd = workspaceCwd;
           }
         };
 
@@ -329,22 +339,24 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             root,
           );
         }
+        const current = latestRef.current;
         if (
           movedCurrentCwd &&
-          currentCard &&
-          latestRef.current.isCurrentCard(currentCard) &&
-          latestRef.current.navigation?.historyRevision === historyRevision
+          openInSource &&
+          startingId &&
+          startingIdentity &&
+          !current.lockedWorkspaceCwd &&
+          current.navigation?.historyRevision === historyRevision &&
+          (current.currentSessionIdentity === startingIdentity ||
+            !current.currentSessionId) &&
+          (!releaseSource || releaseSource(true))
         ) {
-          if (navigation) {
-            onOpenSession(
-              currentCard.sessionId,
-              movedCurrentCwd,
-              undefined,
-              undefined,
-              { historyMode: 'replace' },
-            );
+          if (releaseSource) {
+            onOpenSession(startingId, movedCurrentCwd, undefined, undefined, {
+              historyMode: 'replace',
+            });
           } else {
-            onOpenSession(currentCard.sessionId, movedCurrentCwd);
+            onOpenSession(startingId, movedCurrentCwd);
           }
         }
         if (failed.size > 0) {
@@ -369,6 +381,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         setMoveTarget(null);
         setMoveError(undefined);
       } finally {
+        releaseSource?.(false);
         if (!stillActive()) setMoveTarget(null);
         inFlightRef.current = false;
         setMoveSubmitting(false);
@@ -376,7 +389,6 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
     },
     [
       batchBusy,
-      isCurrentCard,
       moveSession,
       moveSubmitting,
       moveTarget,

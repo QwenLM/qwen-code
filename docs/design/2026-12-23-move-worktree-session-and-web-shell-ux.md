@@ -36,12 +36,12 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
 
 ### 1. Capability advertisement
 
-- Add `session_move_worktree_v1` to `DAEMON_CAPABILITY_REGISTRY` (`packages/sdk-typescript/src/daemon/capabilities.ts`, automatically advertised via `SERVE_CAPABILITY_REGISTRY`), `DAEMON_CHAT_CAPABILITY_MAP` (`packages/web-shell/client/daemon/chat-capabilities.ts`), and `CAPABILITY_PARITY` (`NO_MANAGED_EQUIVALENT`).
+- Add `session_move_worktree_v1` to `SERVE_CAPABILITY_REGISTRY` (`packages/sdk-typescript/src/daemon/capabilities.ts`), `DAEMON_CHAT_CAPABILITY_MAP` (`packages/web-shell/client/daemon/chat-capabilities.ts`), and `CAPABILITY_PARITY` (`NO_MANAGED_EQUIVALENT`).
 - Web Shell keeps hiding "Move to workspace…" for worktree sessions when connected to an older daemon that advertises `session_move_v1` without `session_move_worktree_v1`.
 
 ### 2. Core storage support (`packages/core`)
 
-- Extend `SessionMoveErrorReason` with `'worktree_conflict'` and `'worktree_occupied'`.
+- Extend `SessionMoveRefusal` with `'worktree_conflict'` and `'worktree_occupied'`.
 - Extend `SessionMoveOptions` (shared by `moveSessionToProject` and the multi-session `moveSessionsToProject`) with `relocations?: ReadonlyMap<string, SessionMoveRelocation>`, where each entry is `{ cwd: string; worktreeSession: WorktreeSession | null }`:
   - `cwd` is written to the session's first transcript record and cwd sidecar (default `target.projectRoot`).
   - `worktreeSession` non-null writes the replacement `<sessionId>.worktree.json` at the target before source deletion; `null` omits the target worktree sidecar and removes the source one after publication. When the target chats directory aliases the source (shared storage), the sidecar is rewritten or removed in place.
@@ -63,7 +63,7 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
    - Before same-repository migration, check for source state that dirty-state carry cannot represent (`worktreeHasWork(..., { uncarriedOnly: true })`: non-disposable ignored entries, hidden index bits such as `assume-unchanged`/`skip-worktree`, intent-to-add entries, paused merge/rebase/cherry-pick/revert/bisect operations, populated gitlinks, and nested `.git` entries found under ancestors of tracked files), and reject any target workspace whose real path is the source worktree or lies inside it. If present, refuse with `worktree_conflict` (`409`) so removing the source checkout can never silently discard that state.
    - Classify the repository relationship between source worktree and target workspace:
      - `shared_common_dir`: resolved `git rev-parse --git-common-dir` realpaths match.
-     - `separate_clone`: both are Git repos with different common dirs, and either their root commits (`rev-list --max-parents=0 HEAD`) intersect or (when shallow) their normalized `origin` remote URLs match. Normalization retains non-default ports so distinct Git services on one host stay separate.
+     - `separate_clone`: both are Git repos with different common dirs, and either their root commits (`rev-list --max-parents=0 HEAD`) intersect or (when shallow) their normalized `origin` remote URLs match. Normalization keys include protocol, user, host, effective port (scheme default when omitted), and path, so distinct protocols, users, or ports stay separate repositories.
      - Refuse a separate-clone move with `worktree_conflict` if the source branch name starts with a dash. Git would interpret that name as an option.
      - `different_repo`: target is not a Git repo or belongs to a different repository.
    - **Same repo (`shared_common_dir`)**:
@@ -100,7 +100,7 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
 - Both bulk move entry points process selected ancestors first within each workspace, including across unselected intermediate sessions known to the UI. Skip descendants already reported in `movedSessionIds`. If an ancestor fails, keep its selected descendants with it for retry. A change of daemon or client stops further submissions. Follow a moved session only if it is still current and navigation has not changed.
 - Enhance `MoveSessionDialog`:
   - Add a search input to filter target workspaces by label or path.
-  - Support single-session and multi-session titles/summaries, optional skipped-count notice (for sessions already in the selected workspace or non-movable), and an optional worktree behavior hint.
+  - Support single-session and multi-session titles/summaries, an optional skipped-count notice for running or otherwise non-movable selected sessions, and an optional worktree behavior hint. In a multi-source bulk move, selected sessions already in the chosen target workspace are skipped as already placed.
 - Sidebar (`WebShellSidebar`):
   - Allow worktree sessions in `getMoveTargets` when `session_move_worktree_v1` is advertised, preserving the drag-to-move behavior and `movedSessionIds` tracking introduced on main.
   - Add a bulk "Move" button in the multi-select action bar that opens `MoveSessionDialog` for movable selected sessions, executes moves, keeps failed items selected, refreshes affected workspaces, and switches workspace if the active session moved (single and bulk paths share updated descendant tracking and daemon-identity guards).
@@ -118,6 +118,7 @@ In addition, the Web Shell move UX has three friction points for multi-workspace
 5. An unmerged index, uncarried source state (ignored files, hidden index bits, paused Git operations, populated gitlinks, nested `.git` under tracked directories), an unattested sidecar path (workspace mismatch, primary/out-of-root checkout), or a foreign or missing worktree marker returns `409` and leaves both workspaces untouched; a failed move rolls back any newly created target worktree.
 6. Same-repository migration preserves `sidecar.slug` when free, supports target workspaces that are repository subdirectories (worktree created under the workspace), preserves staged index content separately from unstaged working-tree content, fails closed on uncopyable/nested untracked entries, and relocates descendant sessions whose cwd is inside the migrated worktree to the new worktree path.
 7. Migration refuses a target workspace that is the source worktree or nested inside it; dirty patches apply to the exact original paths even with `diff.noprefix=true`; staging rejects when snapshot HEAD/branch diverges from the plan; source worktrees containing nested worktrees/session markers (including nested `.git` entries inside tracked directories) are refused or preserved, never deleted along with a nested checkout; cross-repo unmerged-commit checks run on the recorded worktree path rather than re-resolving by slug; branch deletion is conditional on `plan.headCommit`.
-8. Bulk move UI deduplicates group responses via `movedSessionIds`: a selected child already moved with its parent is not requested again, its selection is cleared, and current-session follow uses the group's moved IDs.
+8. Bulk move UI deduplicates group responses via `movedSessionIds`: a selected child already moved with its parent is not requested again, its selection is cleared, and a moved current session (including an unselected open descendant moved with its parent) is followed in both the sidebar and Sessions Overview.
 9. `MoveSessionDialog` filters workspaces by name or path; sidebar multi-select supports bulk move; Sessions Overview supports single and bulk move on both desktop and mobile.
 10. All i18n catalogs include the new keys and pass unit tests, build, and typecheck.
+11. Worktree migration git invocations disable hooks, fsmonitor, diff drivers, and clean/smudge filters and allow only the file protocol, so repository-local configuration cannot execute commands; untracked symlinks count as work for cross-repo cleanup; shared-directory worktree sidecars swap inside the transcript publication transaction and surviving published targets keep their sidecar; a shared-common-dir target sidecar records its branch only after finalize attaches it; partial rollbacks drop only the worktrees of moves that actually rolled back; and source checkouts are revalidated immediately before removal, preserving late changes.

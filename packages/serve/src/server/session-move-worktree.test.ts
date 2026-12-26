@@ -95,16 +95,22 @@ describe('session-move-worktree', () => {
       'different_repo',
     );
     expect(normalizeGitRemoteUrl('git@github.com:QwenLM/qwen-code.git')).toBe(
-      'github.com/QwenLM/qwen-code',
+      'ssh://git@github.com:22/QwenLM/qwen-code',
     );
     expect(normalizeGitRemoteUrl('https://github.com/QwenLM/qwen-code/')).toBe(
-      'github.com/QwenLM/qwen-code',
+      'https://github.com:443/QwenLM/qwen-code',
     );
     expect(normalizeGitRemoteUrl('ssh://git@example.org:22/a.git')).toBe(
       normalizeGitRemoteUrl('git@example.org:a.git'),
     );
     expect(normalizeGitRemoteUrl('https://example.org:8443/a.git')).toBe(
-      'example.org:8443/a',
+      'https://example.org:8443/a',
+    );
+    expect(normalizeGitRemoteUrl('alice@example.org:repo.git')).not.toBe(
+      normalizeGitRemoteUrl('bob@example.org:repo.git'),
+    );
+    expect(normalizeGitRemoteUrl('http://example.org/team/repo.git')).not.toBe(
+      normalizeGitRemoteUrl('https://example.org/team/repo.git'),
     );
   });
 
@@ -657,6 +663,10 @@ describe('session-move-worktree', () => {
         target.getWorktreeSessionPath(SESSION_ID),
       );
       expect(targetSidecar?.worktreePath).toBeDefined();
+      expect(targetSidecar?.worktreeBranch).toBe('');
+      expect(
+        git(targetSidecar!.worktreePath, ['branch', '--show-current']),
+      ).toBe('');
       expect(existsSync(targetSidecar!.worktreePath)).toBe(true);
       expect(existsSync(srcWtPath)).toBe(true);
     } finally {

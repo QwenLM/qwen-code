@@ -597,8 +597,8 @@ export type SessionMoveOptions = Omit<
    * entry keep the default worktree refusal and land at the target root.
    */
   relocations?: ReadonlyMap<string, SessionMoveRelocation>;
-  /** A target transcript is still published, including after an incomplete rollback. */
-  onPublished?: () => void;
+  /** Target transcripts still published, including after an incomplete rollback. */
+  onPublished?: (publishedSessionIds: readonly string[]) => void;
 };
 
 export interface UnarchiveSessionsResult {
@@ -5831,32 +5831,51 @@ export class SessionService {
         this.assertSessionMoveStorageCompatible(sessionId, target);
       }
       if (shared) {
+        const stagedSidecars: string[] = [];
         try {
+          for (const move of moves) {
+            const relocation = options.relocations?.get(move.sessionId);
+            if (!relocation) continue;
+            const worktreePath = target.getWorktreeSessionPath(move.sessionId);
+            if (relocation.worktreeSession) {
+              const stagedPath = `${worktreePath}.move-${randomUUID()}.tmp`;
+              await writeWorktreeSession(
+                stagedPath,
+                relocation.worktreeSession,
+              );
+              stagedSidecars.push(stagedPath);
+              move.worktreeSidecar = { targetPath: worktreePath, stagedPath };
+            } else {
+              move.worktreeSidecar = { targetPath: worktreePath };
+            }
+          }
           replaceSessionsForWorkspaceMove(moves, assertCleanupOwned);
+        } catch (error) {
+          for (const stagedPath of stagedSidecars) {
+            try {
+              this.removeFileIfExists(stagedPath);
+            } catch (cleanupError) {
+              this.warn(
+                `Failed to remove staged worktree sidecar ${stagedPath}: ${cleanupError}`,
+              );
+            }
+          }
+          throw error;
         } finally {
-          if (moves.some((move) => move.targetPublished))
-            options.onPublished?.();
+          const publishedSessionIds = moves
+            .filter((move) => move.targetPublished)
+            .map((move) => move.sessionId);
+          if (publishedSessionIds.length > 0)
+            options.onPublished?.(publishedSessionIds);
         }
         // Moving sidecars onto themselves could unlink them. Only update
         // the cwd markers once the entire group has changed ownership.
         for (const { sessionId } of moves) {
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
-          const relocation = options.relocations?.get(sessionId);
           const marker = sessionCwdSidecarPath(targetDirectory, sessionId);
           if (!writeSessionCwdSidecar(marker, targetCwdFor(sessionId))) {
             removeSessionCwdSidecar(marker);
             this.warn(`Failed to update cwd marker for ${sessionId}`);
-          }
-          if (relocation) {
-            const worktreePath = target.getWorktreeSessionPath(sessionId);
-            if (relocation.worktreeSession) {
-              await writeWorktreeSession(
-                worktreePath,
-                relocation.worktreeSession,
-              );
-            } else {
-              this.removeFileIfExists(worktreePath);
-            }
           }
         }
         await fsyncDirectoryBestEffort(targetDirectory);
@@ -5912,9 +5931,29 @@ export class SessionService {
             );
           }
         }
+        for (const move of moves) {
+          if (!move.targetPublished) continue;
+          const relocation = options.relocations?.get(move.sessionId);
+          if (!relocation?.worktreeSession) continue;
+          const worktreePath = target.getWorktreeSessionPath(move.sessionId);
+          try {
+            await writeWorktreeSession(
+              worktreePath,
+              relocation.worktreeSession,
+            );
+          } catch (sidecarError) {
+            this.warn(
+              `Failed to write worktree sidecar for published move ${move.sessionId}: ${sidecarError}`,
+            );
+          }
+        }
         throw error;
       } finally {
-        if (moves.some((move) => move.targetPublished)) options.onPublished?.();
+        const publishedSessionIds = moves
+          .filter((move) => move.targetPublished)
+          .map((move) => move.sessionId);
+        if (publishedSessionIds.length > 0)
+          options.onPublished?.(publishedSessionIds);
       }
 
       for (const { sessionId, runtimeStatus } of moves) {

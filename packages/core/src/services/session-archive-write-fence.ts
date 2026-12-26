@@ -174,10 +174,15 @@ export function replaceSessionsForWorkspaceMove(
     tempPath: string;
     runtimeStatus: string;
     targetPublished?: boolean;
+    worktreeSidecar?: { targetPath: string; stagedPath?: string };
   }>,
   assertCleanupOwned: () => void,
 ): void {
   const backups = new Map<string, string>();
+  const sidecarBackups = new Map<
+    string,
+    { backup?: string; installed: boolean }
+  >();
   const withBackup = (file: string, backup: string, apply: () => void) => {
     fs.linkSync(file, backup);
     try {
@@ -188,9 +193,35 @@ export function replaceSessionsForWorkspaceMove(
     }
     backups.set(file, backup);
   };
+  const applySidecar = (sidecar: {
+    targetPath: string;
+    stagedPath?: string;
+  }): void => {
+    const backup = `${sidecar.targetPath}.move-${randomUUID()}.original`;
+    let hasBackup = false;
+    try {
+      fs.linkSync(sidecar.targetPath, backup);
+      hasBackup = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    const record = sidecarBackups.get(sidecar.targetPath) ?? {
+      installed: false,
+    };
+    if (hasBackup) record.backup = backup;
+    sidecarBackups.set(sidecar.targetPath, record);
+    if (sidecar.stagedPath) {
+      fs.renameSync(sidecar.stagedPath, sidecar.targetPath);
+      record.installed = true;
+    } else if (hasBackup) {
+      fs.unlinkSync(sidecar.targetPath);
+      record.installed = true;
+    }
+  };
   try {
     for (const [index, move] of moves.entries()) {
       const { sourcePath, tempPath, runtimeStatus } = move;
+      if (move.worktreeSidecar) applySidecar(move.worktreeSidecar);
       advanceSessionArchiveGeneration(sourcePath);
       const last = index === moves.length - 1;
       const hasStatus = fs.existsSync(runtimeStatus);
@@ -214,19 +245,51 @@ export function replaceSessionsForWorkspaceMove(
   } catch (error) {
     assertCleanupOwned();
     for (const move of [...moves].reverse()) {
-      const { sourcePath, runtimeStatus } = move;
+      const { sourcePath, runtimeStatus, worktreeSidecar } = move;
       const original = backups.get(sourcePath);
-      if (!original) continue;
+      let restoredTranscript = !move.targetPublished;
+      if (original) {
+        try {
+          // If the old owner cannot be restored, leave the published copy
+          // readable in the target and keep both originals for recovery.
+          const status = backups.get(runtimeStatus);
+          if (status) fs.renameSync(status, runtimeStatus);
+          fs.renameSync(original, sourcePath);
+          move.targetPublished = false;
+          restoredTranscript = true;
+        } catch (rollbackError) {
+          debugLogger.warn(
+            `Failed to restore ${sourcePath} from ${original}: ${rollbackError}`,
+          );
+        }
+      }
+      if (worktreeSidecar && restoredTranscript) {
+        const record = sidecarBackups.get(worktreeSidecar.targetPath);
+        if (record) {
+          try {
+            if (record.backup) {
+              fs.renameSync(record.backup, worktreeSidecar.targetPath);
+              record.backup = undefined;
+            } else if (record.installed) {
+              fs.rmSync(worktreeSidecar.targetPath, { force: true });
+              record.installed = false;
+            }
+          } catch (sidecarRollbackError) {
+            debugLogger.warn(
+              `Failed to restore worktree sidecar ${worktreeSidecar.targetPath}: ${sidecarRollbackError}`,
+            );
+          }
+        }
+      }
+    }
+    for (const move of moves) {
+      const staged = move.worktreeSidecar?.stagedPath;
+      if (!staged) continue;
       try {
-        // If the old owner cannot be restored, leave the published copy
-        // readable in the target and keep both originals for recovery.
-        const status = backups.get(runtimeStatus);
-        if (status) fs.renameSync(status, runtimeStatus);
-        fs.renameSync(original, sourcePath);
-        move.targetPublished = false;
-      } catch (rollbackError) {
+        fs.rmSync(staged, { force: true });
+      } catch (cleanupError) {
         debugLogger.warn(
-          `Failed to restore ${sourcePath} from ${original}: ${rollbackError}`,
+          `Failed to remove staged worktree sidecar ${staged}: ${cleanupError}`,
         );
       }
     }
@@ -238,6 +301,16 @@ export function replaceSessionsForWorkspaceMove(
     } catch (error) {
       debugLogger.warn(
         `Failed to remove session move backup ${backup}: ${error}`,
+      );
+    }
+  }
+  for (const record of sidecarBackups.values()) {
+    if (!record.backup) continue;
+    try {
+      fs.unlinkSync(record.backup);
+    } catch (error) {
+      debugLogger.warn(
+        `Failed to remove worktree sidecar backup ${record.backup}: ${error}`,
       );
     }
   }

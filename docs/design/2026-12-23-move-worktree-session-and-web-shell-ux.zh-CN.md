@@ -36,12 +36,12 @@
 
 ### 1. 能力声明
 
-- 在 `DAEMON_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`，通过 `SERVE_CAPABILITY_REGISTRY` 自动广播）、`DAEMON_CHAT_CAPABILITY_MAP`（`packages/web-shell/client/daemon/chat-capabilities.ts`）和 `CAPABILITY_PARITY`（`NO_MANAGED_EQUIVALENT`）中新增 `session_move_worktree_v1`。
+- 在 `SERVE_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`）、`DAEMON_CHAT_CAPABILITY_MAP`（`packages/web-shell/client/daemon/chat-capabilities.ts`）和 `CAPABILITY_PARITY`（`NO_MANAGED_EQUIVALENT`）中新增 `session_move_worktree_v1`。
 - 连接未广播 `session_move_worktree_v1` 的旧版 daemon 时，Web Shell 继续对 worktree 会话隐藏搬迁入口，保证前后端兼容。
 
 ### 2. Core 存储层支持（`packages/core`）
 
-- 扩展 `SessionMoveErrorReason`，新增 `'worktree_conflict'` 与 `'worktree_occupied'`。
+- 扩展 `SessionMoveRefusal`，新增 `'worktree_conflict'` 与 `'worktree_occupied'`。
 - 为 `SessionMoveOptions`（`moveSessionToProject` 与多会话 `moveSessionsToProject` 共用）增加 `relocations?: ReadonlyMap<string, SessionMoveRelocation>`，每条为 `{ cwd: string; worktreeSession: WorktreeSession | null }`：
   - `cwd` 写入会话转录首条记录与 cwd sidecar（默认 `target.projectRoot`）；
   - `worktreeSession` 非空时在删除源文件前于目标端写入新的 `<sessionId>.worktree.json`；为 `null` 时不在目标端写 worktree sidecar，并在发布成功后删除源端 sidecar；当源/目标 chats 目录相同（共享存储）时原地改写或删除 sidecar；
@@ -62,7 +62,7 @@
    - 在同仓库迁移前，检查源 worktree 是否存在脏状态迁移无法携带的状态（`worktreeHasWork(..., { uncarriedOnly: true })`：非一次性 ignored 条目、`assume-unchanged`/`skip-worktree` 等隐藏索引位、intent-to-add（`git add -N`）条目、暂停中的 merge/rebase/cherry-pick/revert/bisect 操作、已初始化 gitlink，以及被跟踪文件祖先目录中隐藏的嵌套 `.git` 条目），并拒绝真实路径等于源 worktree 或位于其内部的目标 workspace。若存在则以 `worktree_conflict`（`409`）拒绝，确保移除源 checkout 不会静默丢失这些状态。
    - 判定源 worktree 与目标 workspace 的仓库关系：
      - `shared_common_dir`：两者 `git rev-parse --git-common-dir` 的 realpath 相同。
-     - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。归一化时保留非默认端口，以区分同一主机上的不同 Git 服务。
+     - `separate_clone`：两者都是 Git 仓库但 common dir 不同，且根提交（`rev-list --max-parents=0 HEAD`）存在交集，或在浅克隆场景下归一化 `origin` URL 一致。归一化键包含协议、用户、主机、有效端口（缺省时取协议默认端口）与路径，因此不同协议、用户或端口的远端保持为不同仓库。
      - 若源分支名以短横线开头，拒绝独立克隆间的迁移并返回 `worktree_conflict`，防止 Git 将分支名解析为命令选项。
      - `different_repo`：目标不是 Git 仓库或属于不同仓库。
    - **同仓库（`shared_common_dir`）**：
@@ -97,7 +97,7 @@
 - 两个批量移动入口都在各自的工作区内优先移动已选中的祖先会话。即使中间会话未选中，也会沿已加载的父子关系查找祖先。跳过 `movedSessionIds` 中已移动的后代。若祖先移动失败，保留整组选择以便重试。切换 daemon 或客户端时停止后续请求。仅当迁移的会话仍是当前会话且导航未改变时，才跟随到目标工作区。
 - 增强 `MoveSessionDialog`：
   - 顶部新增搜索输入框，按 workspace 显示名或路径实时过滤；
-  - 支持单会话与批量会话标题/计数提示、跳过数量说明（例如已在目标 workspace 的会话）以及 worktree 搬迁行为说明。
+  - 支持单会话与批量会话标题/计数提示、运行中或其他不可移动已选会话的跳过数量说明，以及 worktree 搬迁行为说明。多源批量搬迁时，已位于所选目标 workspace 的已选会话按已就位跳过。
 - 侧栏（`WebShellSidebar`）：
   - 在 `session_move_worktree_v1` 开启时对 worktree 会话放开「移动到 workspace…」，并保留 main 引入的拖拽搬迁与 `movedSessionIds` 跟踪；
   - 在多选底部栏新增批量「移动」按钮，串行执行搬迁、保留失败项、刷新受影响的源与目标 workspace，若当前会话被移走则自动切换并重载（单条与批量共享后代会话跟踪与 daemon 身份守卫）。
@@ -115,6 +115,7 @@
 5. 源 worktree 处于合并冲突、存在迁移无法携带的状态（ignored 文件、隐藏索引位、暂停中的 Git 操作、已初始化 gitlink、被跟踪目录内嵌套 `.git`）、sidecar 路径未通过归属校验（workspace 不匹配、主工作树或托管根之外）或被其他会话占用/缺少本会话 marker 时返回 `409` 且不改动两端状态；中途失败时完整回滚新建的目标 worktree。
 6. 同仓库搬迁在 slug 可用时保留 `sidecar.slug`，支持目标是仓库子目录的 workspace（worktree 创建在该 workspace 下），分别保留暂存区与工作区改动，对无法复制/嵌套的 untracked 条目 fail-closed，并将 cwd 位于迁移 worktree 内的后代会话重定位到新 worktree 路径。
 7. 目标 workspace 等于或位于源 worktree 内时拒绝搬迁；即使配置 `diff.noprefix=true` 脏补丁也写入原始精确路径；快照 HEAD/分支偏离计划时拒绝 stage；含嵌套 worktree 或会话标记（含被跟踪目录内嵌套 `.git` 条目）的源 worktree 被拒绝或保留（绝不连同嵌套 checkout 一并删除）；跨仓未合并提交检查基于会话记录的实际 worktree 路径而非按 slug 重拼路径；删除分支以 `plan.headCommit` 为条件。
-8. 批量搬迁 UI 按 `movedSessionIds` 去重组响应：已随父会话搬走的选中子会话不再重复请求，其选中状态被清理，当前会话导航使用整组已移动 ID。
+8. 批量搬迁 UI 按 `movedSessionIds` 去重组响应：已随父会话搬走的选中子会话不再重复请求，其选中状态被清理；被搬迁的当前会话（包括随父会话搬走但未选中的已打开子会话）在侧栏与 Sessions Overview 中都会跟随到目标工作区。
 9. `MoveSessionDialog` 支持按名称或路径筛选；侧栏多选支持批量搬迁；Sessions Overview 在桌面端与移动端均支持单会话和批量搬迁。
 10. 全部语言包补齐新增 i18n key，单元测试、构建与类型检查通过。
+11. worktree 搬迁的 git 调用禁用 hooks、fsmonitor、diff 驱动与 clean/smudge filter，并仅允许 file 协议，避免仓库本地配置执行命令；跨仓清理把未跟踪 symlink 视为工作内容；共享目录的 worktree sidecar 与会话发布事务一同交换与回滚，幸存的目标会话保留其 sidecar；shared common dir 的目标 sidecar 仅在 finalize 真正附加分支后记录分支；部分回滚仅清理已实际回滚 move 的目标 worktree；删除前立即重新校验源 checkout，晚到改动会被保留。

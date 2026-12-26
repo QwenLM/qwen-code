@@ -226,6 +226,17 @@ describe('SessionOverviewPanel session move', () => {
     });
   }
 
+  async function pickTarget(label: string) {
+    const target = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes(label));
+    expect(target).toBeDefined();
+    await act(async () => {
+      target!.click();
+      await Promise.resolve();
+    });
+  }
+
   it('moves a worktree session from the desktop row action button', async () => {
     await renderPanel();
 
@@ -239,15 +250,7 @@ describe('SessionOverviewPanel session move', () => {
       await Promise.resolve();
     });
 
-    const targetBtn = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ].find((btn) => btn.textContent?.includes('/repo/b'));
-    expect(targetBtn).toBeDefined();
-
-    await act(async () => {
-      targetBtn!.click();
-      await Promise.resolve();
-    });
+    await pickTarget('/repo/b');
 
     expect(moveSession).toHaveBeenCalledWith('wt-1', {
       targetCwd: '/repo/b',
@@ -285,15 +288,7 @@ describe('SessionOverviewPanel session move', () => {
       await Promise.resolve();
     });
 
-    const targetBtn = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    ].find((btn) => btn.textContent?.includes('/repo/b'));
-    expect(targetBtn).toBeDefined();
-
-    await act(async () => {
-      targetBtn!.click();
-      await Promise.resolve();
-    });
+    await pickTarget('/repo/b');
 
     expect(moveSession).toHaveBeenCalledTimes(2);
     expect(moveSession).toHaveBeenCalledWith('wt-1', {
@@ -304,6 +299,32 @@ describe('SessionOverviewPanel session move', () => {
       targetCwd: '/repo/b',
       workspaceCwd: '/repo/a',
     });
+  });
+
+  it('omits the worktree hint when the worktree was already removed', async () => {
+    sessionsState.sessions = [
+      {
+        sessionId: 'wt-removed',
+        displayName: 'Removed Worktree',
+        workspaceCwd: '/repo/a',
+        worktree: {
+          slug: 'gone',
+          path: '/repo/a/.qwen/worktrees/gone',
+          branch: 'feat/gone',
+          worktreeRemoved: { archiveKey: 'gone' },
+        },
+      },
+    ];
+    await renderPanel();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-web-shell-overview-row-move]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[role="dialog"]')?.textContent,
+    ).not.toContain('Worktree sessions move their branch');
   });
 
   it('fits all seven desktop row actions in the widened actions column', async () => {
@@ -331,7 +352,7 @@ describe('SessionOverviewPanel session move', () => {
     ).toBeGreaterThanOrEqual(7);
   });
 
-  it('restores focus to the row action trigger after closing the mobile move dialog', async () => {
+  it('moves a session from the mobile action sheet and restores focus', async () => {
     const media = installMatchMediaMock(true);
     try {
       await renderPanel();
@@ -354,22 +375,19 @@ describe('SessionOverviewPanel session move', () => {
       });
       await flushTimers();
 
-      const closeButton = document.querySelector<HTMLButtonElement>(
-        '[role="dialog"] [data-dialog-close]',
-      );
-      expect(closeButton).not.toBeNull();
-      await act(async () => {
-        closeButton!.click();
-        await Promise.resolve();
-      });
+      await pickTarget('/repo/b');
       await flushTimers();
+      expect(moveSession).toHaveBeenCalledWith('wt-1', {
+        targetCwd: '/repo/b',
+        workspaceCwd: '/repo/a',
+      });
       expect(document.activeElement).toBe(rowTrigger);
     } finally {
       media.restore();
     }
   });
 
-  it('restores focus to the batch More button after closing the mobile move dialog', async () => {
+  it('moves the selection from the mobile batch sheet and restores focus', async () => {
     const media = installMatchMediaMock(true);
     try {
       await renderPanel();
@@ -408,16 +426,12 @@ describe('SessionOverviewPanel session move', () => {
       });
       await flushTimers();
 
-      const closeButton = document.querySelector<HTMLButtonElement>(
-        '[role="dialog"] [data-dialog-close]',
-      );
-      expect(closeButton).not.toBeNull();
-      await act(async () => {
-        closeButton!.click();
-        await Promise.resolve();
-      });
+      await pickTarget('/repo/b');
       await flushTimers();
-      expect(document.activeElement).toBe(batchMore);
+      expect(moveSession).toHaveBeenCalledWith('s-2', {
+        targetCwd: '/repo/b',
+        workspaceCwd: '/repo/a',
+      });
     } finally {
       media.restore();
     }

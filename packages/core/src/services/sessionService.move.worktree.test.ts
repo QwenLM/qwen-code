@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -268,6 +268,122 @@ describe('SessionService worktree relocations', () => {
     expect(firstCwd(sharedTarget.getSessionTranscriptPath(secondId))).toBe(
       sharedTargetRoot,
     );
+  });
+
+  it('writes the relocation sidecar when rollback leaves a published target', async () => {
+    writeTranscript(source);
+    const targetWorktreeCwd = path.join(
+      targetRoot,
+      '.qwen',
+      'worktrees',
+      'dst',
+    );
+    mkdirSync(targetWorktreeCwd, { recursive: true });
+    const replacementSidecar = {
+      slug: 'dst',
+      worktreePath: targetWorktreeCwd,
+      worktreeBranch: 'feat/published',
+      originalCwd: targetRoot,
+      workspaceCwd: targetRoot,
+      originalBranch: 'main',
+      originalHeadCommit: '2222222222222222222222222222222222222222',
+    };
+    const targetTranscript = target.getSessionTranscriptPath(SESSION_ID);
+    const originalUnlink = fs.unlinkSync.bind(fs);
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((file) => {
+      if (String(file) === targetTranscript) {
+        throw new Error('simulated unlink failure');
+      }
+      return originalUnlink(file);
+    });
+    let storageChecks = 0;
+    const onPublished = vi.fn();
+    try {
+      await expect(
+        source.moveSessionToProject(SESSION_ID, target, {
+          relocations: new Map([
+            [
+              SESSION_ID,
+              { cwd: targetWorktreeCwd, worktreeSession: replacementSidecar },
+            ],
+          ]),
+          assertStorageUnchanged: async () => {
+            storageChecks += 1;
+            if (storageChecks > 1) throw new Error('sync failed');
+          },
+          onPublished,
+        }),
+      ).rejects.toThrow('sync failed');
+    } finally {
+      unlinkSpy.mockRestore();
+    }
+
+    expect(onPublished).toHaveBeenCalledWith([SESSION_ID]);
+    expect(existsSync(targetTranscript)).toBe(true);
+    expect(
+      JSON.parse(
+        readFileSync(target.getWorktreeSessionPath(SESSION_ID), 'utf8'),
+      ),
+    ).toEqual(replacementSidecar);
+  });
+
+  it('rolls back an earlier worktree sidecar when a later swap fails', async () => {
+    const sharedSourceRoot = path.join(root, 'txn', 'root');
+    const sharedTargetRoot = path.join(root, 'txn-root');
+    mkdirSync(sharedSourceRoot, { recursive: true });
+    mkdirSync(sharedTargetRoot, { recursive: true });
+    const sharedSource = new SessionService(sharedSourceRoot, {
+      runtimeBaseDir,
+    });
+    const sharedTarget = new SessionService(sharedTargetRoot, {
+      runtimeBaseDir,
+    });
+    const secondId = '550e8400-e29b-41d4-a716-4466554400ac';
+    writeTranscript(sharedSource, SESSION_ID, sharedSourceRoot);
+    writeTranscript(sharedSource, secondId, sharedSourceRoot);
+    const firstSidecar = {
+      slug: 'old',
+      worktreePath: path.join(sharedSourceRoot, '.qwen', 'worktrees', 'old'),
+      worktreeBranch: '',
+      originalCwd: sharedSourceRoot,
+      originalBranch: 'main',
+      originalHeadCommit: '1111111111111111111111111111111111111111',
+    };
+    const sidecarPath = sharedSource.getWorktreeSessionPath(SESSION_ID);
+    writeFileSync(sidecarPath, JSON.stringify(firstSidecar));
+    mkdirSync(sharedSource.getWorktreeSessionPath(secondId));
+    const targetWorktreeCwd = path.join(
+      sharedTargetRoot,
+      '.qwen',
+      'worktrees',
+      'new',
+    );
+    mkdirSync(targetWorktreeCwd, { recursive: true });
+
+    await expect(
+      sharedSource.moveSessionsToProject([SESSION_ID, secondId], sharedTarget, {
+        relocations: new Map([
+          [
+            SESSION_ID,
+            {
+              cwd: targetWorktreeCwd,
+              worktreeSession: {
+                ...firstSidecar,
+                slug: 'new',
+                worktreePath: targetWorktreeCwd,
+                workspaceCwd: sharedTargetRoot,
+              },
+            },
+          ],
+          [secondId, { cwd: sharedTargetRoot, worktreeSession: null }],
+        ]),
+      }),
+    ).rejects.toBeInstanceOf(Error);
+
+    expect(firstCwd(sharedSource.getSessionTranscriptPath(SESSION_ID))).toBe(
+      sharedSourceRoot,
+    );
+    expect(JSON.parse(readFileSync(sidecarPath, 'utf8'))).toEqual(firstSidecar);
   });
 
   it('rejects a relocation cwd outside the target project', async () => {

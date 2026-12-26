@@ -9700,7 +9700,10 @@ export function WebShellSidebar({
             targets={getMoveTargets(moveCandidate)}
             busy={moveSubmitting}
             error={moveError}
-            hasWorktreeSession={Boolean(moveCandidate.worktree)}
+            hasWorktreeSession={
+              moveCandidate.worktree !== undefined &&
+              moveCandidate.worktree.worktreeRemoved === undefined
+            }
             onSubmit={(targetCwd) => void submitMove(moveCandidate, targetCwd)}
             onClose={() => {
               if (!moveSubmitting) setMoveCandidate(null);
@@ -9714,8 +9717,10 @@ export function WebShellSidebar({
             error={bulkMove.error}
             sessionCount={bulkMove.candidate.sessions.length}
             skippedCount={bulkMove.candidate.skippedCount}
-            hasWorktreeSession={bulkMove.candidate.sessions.some((session) =>
-              Boolean(session.worktree),
+            hasWorktreeSession={bulkMove.candidate.sessions.some(
+              (session) =>
+                session.worktree !== undefined &&
+                session.worktree.worktreeRemoved === undefined,
             )}
             onSubmit={(targetCwd) => void bulkMove.confirmBulkMove(targetCwd)}
             onClose={() => {

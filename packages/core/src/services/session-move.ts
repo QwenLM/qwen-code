@@ -16,6 +16,8 @@ export interface SessionMove {
   tempPath: string;
   /** True until rollback actually removes the published transcript. */
   targetPublished?: boolean;
+  /** Shared-directory relocation sidecar applied with the transcript. */
+  worktreeSidecar?: { targetPath: string; stagedPath?: string };
 }
 
 /**

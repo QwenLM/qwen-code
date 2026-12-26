@@ -19,8 +19,11 @@ import {
 } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  GitWorktreeService,
+  createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionMoveError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 
@@ -394,5 +397,216 @@ describe('session-move-worktree hardening', () => {
         process.env['GIT_CONFIG_GLOBAL'] = previousGlobal;
       }
     }
+  });
+
+  it('blocks repository-configured ssh helpers during separate-clone fetch', async () => {
+    const repoA = path.join(root, 'fetch-guard-repo');
+    const baseCommit = initRepo(repoA, 'fetch-guard-seed');
+    const repoB = path.join(root, 'fetch-guard-clone');
+    git(root, ['clone', repoA, repoB]);
+    const sentinel = path.join(root, 'ssh-ran');
+    git(repoB, ['config', 'core.sshCommand', `touch '${sentinel}'`]);
+    git(repoB, ['config', 'protocol.ssh.allow', 'always']);
+    git(repoB, ['config', 'url.ssh://fake/repo.insteadOf', '/']);
+    const worktree = await createWorktree(repoA, 'fetch-guard-wt', baseCommit);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'fetch-guard-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const error = await runMove(source, target).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(SessionMoveError);
+    expect((error as SessionMoveError).reason).toBe('worktree_conflict');
+    expect((error as Error).message).not.toContain(root);
+    expect(existsSync(sentinel)).toBe(false);
+    expect(existsSync(worktree.path)).toBe(true);
+  });
+
+  it('does not execute repository clean or smudge filters during migration', async () => {
+    const repoA = path.join(root, 'filter-repo');
+    initRepo(repoA, 'filter-seed');
+    writeFileSync(path.join(repoA, '.gitattributes'), '*.txt filter=evil\n');
+    writeFileSync(path.join(repoA, 'note.txt'), 'initial\n');
+    git(repoA, ['add', '.gitattributes', 'note.txt']);
+    git(repoA, ['commit', '-m', 'add filter files']);
+    const baseCommit = git(repoA, ['rev-parse', 'HEAD']);
+    const repoB = path.join(root, 'filter-clone');
+    git(root, ['clone', repoA, repoB]);
+    const worktree = await createWorktree(repoA, 'filter-wt', baseCommit);
+    const cleanSentinel = path.join(root, 'filter-clean-ran');
+    const smudgeSentinel = path.join(root, 'filter-smudge-ran');
+    const cleanScript = path.join(root, 'clean.sh');
+    const smudgeScript = path.join(root, 'smudge.sh');
+    writeFileSync(cleanScript, `#!/bin/sh\ntouch '${cleanSentinel}'\ncat\n`);
+    writeFileSync(smudgeScript, `#!/bin/sh\ntouch '${smudgeSentinel}'\ncat\n`);
+    chmodSync(cleanScript, 0o755);
+    chmodSync(smudgeScript, 0o755);
+    for (const repo of [repoA, repoB]) {
+      git(repo, ['config', 'filter.evil.clean', cleanScript]);
+      git(repo, ['config', 'filter.evil.smudge', smudgeScript]);
+      git(repo, ['config', 'filter.evil.required', 'true']);
+    }
+    writeFileSync(path.join(worktree.path, 'note.txt'), 'edited\n');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'filter-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(existsSync(cleanSentinel)).toBe(false);
+    expect(existsSync(smudgeSentinel)).toBe(false);
+    expect(
+      readFileSync(path.join(result.worktree!.path, 'note.txt'), 'utf8'),
+    ).toBe('edited\n');
+  });
+
+  it('keeps a clean cross-repo source worktree containing an untracked symlink', async () => {
+    const repoA = path.join(root, 'symlink-keep-repo');
+    const baseCommit = initRepo(repoA, 'symlink-keep-seed');
+    const repoB = path.join(root, 'symlink-keep-target');
+    initRepo(repoB, 'symlink-keep-target-seed');
+    const worktree = await createWorktree(repoA, 'symlink-keep-wt', baseCommit);
+    const linkPath = path.join(worktree.path, 'mylink');
+    symlinkSync('README.md', linkPath);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'symlink-keep-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_kept_source');
+    expect(result.preservedWorktreePath).toBe(worktree.path);
+    expect(lstatSync(linkPath).isSymbolicLink()).toBe(true);
+  });
+
+  it('cleans a clean detached cross-repo worktree whose head is tag-only', async () => {
+    const repoA = path.join(root, 'tag-base-repo');
+    initRepo(repoA, 'tag-base-seed');
+    git(repoA, ['checkout', '-q', '-b', 'tag-temp']);
+    writeFileSync(path.join(repoA, 'tagged.txt'), 'tagged\n');
+    git(repoA, ['add', 'tagged.txt']);
+    git(repoA, ['commit', '-qm', 'tag-only commit']);
+    const taggedCommit = git(repoA, ['rev-parse', 'HEAD']);
+    git(repoA, ['tag', 'tag-only-base', taggedCommit]);
+    git(repoA, ['checkout', '-q', 'main']);
+    git(repoA, ['branch', '-D', 'tag-temp']);
+    const worktree = await createWorktree(
+      repoA,
+      'tag-base-wt',
+      taggedCommit,
+      true,
+    );
+    const repoB = path.join(root, 'tag-base-target');
+    initRepo(repoB, 'tag-base-target-seed');
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch ?? '',
+      taggedCommit,
+      runtimeBaseDir,
+      { slug: 'tag-base-wt' },
+    );
+    const target = new SessionService(repoB, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('detached_cleaned_source');
+    expect(existsSync(worktree.path)).toBe(false);
+  });
+
+  it('preserves a shared-branch source that changes during branch transfer', async () => {
+    const repoA = path.join(root, 'late-shared-repo');
+    const baseCommit = initRepo(repoA, 'late-shared-seed');
+    const sibling = path.join(root, 'late-shared-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(repoA, 'late-shared-wt', baseCommit);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'late-shared-wt' },
+    );
+    const target = new SessionService(sibling, { runtimeBaseDir });
+    const prototype = GitWorktreeService.prototype as unknown as {
+      detachCheckout: (
+        this: GitWorktreeService,
+        checkout: string,
+      ) => Promise<unknown>;
+    };
+    const originalDetach = prototype.detachCheckout;
+    const detachSpy = vi
+      .spyOn(prototype, 'detachCheckout')
+      .mockImplementation(async function (
+        this: GitWorktreeService,
+        checkout: string,
+      ) {
+        writeFileSync(path.join(checkout, 'late-edit.txt'), 'late\n');
+        return originalDetach.call(this, checkout);
+      });
+    try {
+      const result = await runMove(source, target);
+
+      expect(result.worktreeOutcome).toBe('migrated');
+      expect(result.preservedWorktreePath).toBe(worktree.path);
+      expect(result.worktree?.branch).toBe(worktree.branch);
+      expect(existsSync(path.join(worktree.path, 'late-edit.txt'))).toBe(true);
+    } finally {
+      detachSpy.mockRestore();
+    }
+  });
+
+  it('ignores empty legacy worktreeBase fields and records the moved head', async () => {
+    const repoA = path.join(root, 'empty-base-repo');
+    const baseCommit = initRepo(repoA, 'empty-base-seed');
+    const sibling = path.join(root, 'empty-base-sib');
+    git(repoA, ['worktree', 'add', '-b', 'sib', sibling, 'main']);
+    const worktree = await createWorktree(repoA, 'empty-base-wt', baseCommit);
+    writeFileSync(path.join(worktree.path, 'extra.txt'), 'extra\n');
+    git(worktree.path, ['add', 'extra.txt']);
+    git(worktree.path, ['commit', '-qm', 'extra commit']);
+    const movedHead = git(worktree.path, ['rev-parse', 'HEAD']);
+    const source = await seedWorktreeSession(
+      repoA,
+      worktree.path,
+      worktree.branch,
+      baseCommit,
+      runtimeBaseDir,
+      { slug: 'empty-base-wt' },
+    );
+    const sidecarPath = source.getWorktreeSessionPath(SESSION_ID);
+    const sidecar = JSON.parse(readFileSync(sidecarPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    sidecar['worktreeBase'] = '';
+    sidecar['originalHeadCommit'] = '';
+    writeFileSync(sidecarPath, JSON.stringify(sidecar));
+    const target = new SessionService(sibling, { runtimeBaseDir });
+
+    const result = await runMove(source, target);
+
+    expect(result.worktreeOutcome).toBe('migrated');
+    expect(result.worktree?.baseCommit).toBe(movedHead);
   });
 });

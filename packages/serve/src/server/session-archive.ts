@@ -1785,6 +1785,7 @@ export async function moveDaemonSession(params: {
       target,
       sourceRuntime,
       targetRuntime,
+      onWarning,
     });
     await source.assertSessionMoveSupported(stored, target, {
       allowWorktree: worktreePlan.kind !== 'none',
@@ -1804,6 +1805,7 @@ export async function moveDaemonSession(params: {
       target,
       sourceRuntime,
       targetRuntime,
+      onWarning,
     });
 
   for (const id of sessionIds) {
@@ -1846,8 +1848,9 @@ export async function moveDaemonSession(params: {
       entries: worktreeEntries,
       target,
       source,
+      onWarning,
     });
-    let published = false;
+    let publishedSessionIds: readonly string[] = [];
     try {
       await source.moveSessionsToProject(persisted, target, {
         assertStorageUnchanged: async () => {
@@ -1858,19 +1861,25 @@ export async function moveDaemonSession(params: {
           for (const writer of writers) writer.cleanup();
         },
         ...(relocations.size > 0 ? { relocations } : {}),
-        onPublished: () => {
-          published = true;
+        onPublished: (ids) => {
+          publishedSessionIds = [...ids];
         },
       });
     } catch (error) {
       // Once target transcripts are published, moved sessions point at the
       // staged worktrees; deleting those checkouts would be worse than
       // leaving the partial move for cleanup.
-      if (!published) {
-        await rollbackWorktreeSessionMoves(staged);
-      } else if (staged.length > 0) {
+      const keep = new Set(publishedSessionIds);
+      const toRollback = staged.filter(
+        (entry) =>
+          !keep.has(entry.persistedSessionId) && !keep.has(entry.sessionId),
+      );
+      if (toRollback.length > 0) {
+        await rollbackWorktreeSessionMoves(toRollback);
+      }
+      if (keep.size > 0 && staged.length > 0) {
         onWarning?.(
-          'moveSession: target sessions were published before an error; keeping staged target worktrees',
+          'moveSession: target sessions were published before an error; keeping their staged target worktrees',
         );
       }
       throw error;

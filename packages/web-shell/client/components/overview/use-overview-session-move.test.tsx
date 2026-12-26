@@ -8,55 +8,18 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonSessionSummary,
-  DaemonWorkspaceCapability,
-} from '@qwen-code/sdk/daemon';
-import type { SessionCard } from './overview-model';
+import type { DaemonSessionMoveResult } from '@qwen-code/sdk/daemon';
+import {
+  CARD,
+  makeOverviewMoveOptions as makeOptions,
+  WORKSPACES,
+} from './use-overview-session-move.test-fixtures';
 import {
   useOverviewSessionMove,
   type UseOverviewSessionMoveOptions,
 } from './use-overview-session-move';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
-const CARD = {
-  sessionId: 'session-a',
-  workspaceCwd: '/repo/a',
-  status: 'idle',
-} as unknown as SessionCard;
-
-const WORKSPACES: DaemonWorkspaceCapability[] = [
-  { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
-  { id: 'ws-b', cwd: '/repo/b', primary: false, trusted: true },
-];
-
-function makeOptions(
-  overrides: Partial<UseOverviewSessionMoveOptions> = {},
-): UseOverviewSessionMoveOptions {
-  return {
-    sessionMoveEnabled: true,
-    features: ['session_move_v1'],
-    registeredWorkspaces: WORKSPACES,
-    primaryCwd: '/repo/a',
-    batchBusy: false,
-    sessionByIdentity: new Map<string, DaemonSessionSummary>(),
-    cardHasLiveWork: () => false,
-    isCurrentCard: () => false,
-    moveSession: async (sessionId, options) => ({
-      sessionId,
-      workspaceCwd: options.targetCwd,
-    }),
-    refreshWorkspace: vi.fn(),
-    reloadData: vi.fn(async () => undefined),
-    setRowSelection: vi.fn(),
-    setActionError: vi.fn(),
-    onOpenSession: vi.fn(),
-    panelRef: { current: null },
-    t: (key) => key,
-    ...overrides,
-  };
-}
 
 describe('useOverviewSessionMove', () => {
   let container: HTMLDivElement;
@@ -66,6 +29,16 @@ describe('useOverviewSessionMove', () => {
   function Harness({ options }: { options: UseOverviewSessionMoveOptions }) {
     latest = useOverviewSessionMove(options);
     return null;
+  }
+
+  function renderRaw(options: UseOverviewSessionMoveOptions) {
+    act(() => {
+      root.render(<Harness options={options} />);
+    });
+  }
+
+  function renderWith(overrides: Partial<UseOverviewSessionMoveOptions> = {}) {
+    renderRaw(makeOptions(overrides));
   }
 
   beforeEach(() => {
@@ -80,38 +53,18 @@ describe('useOverviewSessionMove', () => {
   });
 
   it('keeps move callbacks referentially stable across session/capability refreshes', () => {
-    act(() => {
-      root.render(<Harness options={makeOptions()} />);
-    });
+    renderWith();
     const first = latest;
     expect(first.canMoveCard(CARD)).toBe(true);
     expect(first.isMoveCardRunning(CARD)).toBe(false);
 
-    act(() => {
-      root.render(
-        <Harness
-          options={makeOptions({
-            features: ['session_move_v1'],
-            registeredWorkspaces: [...WORKSPACES],
-            sessionByIdentity: new Map<string, DaemonSessionSummary>(),
-            moveSession: async (sessionId, options) => ({
-              sessionId,
-              workspaceCwd: options.targetCwd,
-            }),
-          })}
-        />,
-      );
-    });
+    renderWith({ registeredWorkspaces: [...WORKSPACES] });
     expect(latest.canMoveCard).toBe(first.canMoveCard);
     expect(latest.isMoveCardRunning).toBe(first.isMoveCardRunning);
     expect(latest.requestMoveCards).toBe(first.requestMoveCards);
     expect(latest.canMoveCard(CARD)).toBe(true);
 
-    act(() => {
-      root.render(
-        <Harness options={makeOptions({ sessionMoveEnabled: false })} />,
-      );
-    });
+    renderWith({ sessionMoveEnabled: false });
     expect(latest.canMoveCard).toBe(first.canMoveCard);
     expect(latest.canMoveCard(CARD)).toBe(false);
   });
@@ -124,13 +77,10 @@ describe('useOverviewSessionMove', () => {
       .mockResolvedValueOnce({ workspaceCwd: '/repo/b' })
       .mockRejectedValue({ body: { code: 'session_busy' } });
     const trackSessionMove = vi.fn(() => vi.fn());
-    const options = makeOptions({
+    renderWith({
       moveSession,
       navigation: { trackSessionMove },
       t: (key, counts) => (counts ? `${counts.moved}/${counts.failed}` : key),
-    });
-    act(() => {
-      root.render(<Harness options={options} />);
     });
     act(() => latest.requestMoveCards([CARD, child, parent]));
     await act(() => latest.submitMove('/repo/b'));
@@ -153,26 +103,18 @@ describe('useOverviewSessionMove', () => {
     });
     const setRowSelection = vi.fn();
     const onOpenSession = vi.fn();
-    act(() => {
-      root.render(
-        <Harness
-          options={makeOptions({
-            moveSession,
-            setRowSelection,
-            onOpenSession,
-            isCurrentCard: (card) => card.sessionId === 'child',
-          })}
-        />,
-      );
+    renderWith({
+      moveSession,
+      setRowSelection,
+      onOpenSession,
+      currentSessionId: 'child',
+      currentSessionIdentity: '/repo/a\0child',
     });
-
     act(() => {
       latest.requestMoveCards([child, parent]);
     });
     expect(latest.moveTarget).not.toBeNull();
-    await act(async () => {
-      await latest.submitMove('/repo/b');
-    });
+    await act(() => latest.submitMove('/repo/b'));
 
     expect(moveSession).toHaveBeenCalledTimes(1);
     expect(moveSession).toHaveBeenCalledWith('parent', {
@@ -193,6 +135,10 @@ describe('useOverviewSessionMove', () => {
       }),
     ).toEqual({ '/repo/a\0other': true });
     expect(onOpenSession).toHaveBeenCalledWith('child', '/repo/b');
+    onOpenSession.mockClear();
+    act(() => latest.requestMoveCards([parent]));
+    await act(() => latest.submitMove('/repo/b'));
+    expect(onOpenSession).toHaveBeenCalledWith('child', '/repo/b');
   });
 
   it('keeps moveSubmitting busy while reloadData is pending and blocks a second submit', async () => {
@@ -202,22 +148,16 @@ describe('useOverviewSessionMove', () => {
       reloadStarted.resolve();
       return reload.promise;
     });
-    const moveSession = vi.fn(
-      async (sessionId: string, options: { targetCwd: string }) => ({
-        sessionId,
-        workspaceCwd: options.targetCwd,
-      }),
-    );
+    const moveSession = vi.fn(makeOptions().moveSession!);
     const onOpenSession = vi.fn();
     const options = makeOptions({
       moveSession,
       reloadData,
       onOpenSession,
-      isCurrentCard: () => true,
+      currentSessionId: 'session-a',
+      currentSessionIdentity: '/repo/a\0session-a',
     });
-    act(() => {
-      root.render(<Harness options={options} />);
-    });
+    renderRaw(options);
     act(() => {
       latest.requestMoveCards([CARD]);
     });
@@ -228,17 +168,15 @@ describe('useOverviewSessionMove', () => {
     });
     expect(moveSession).toHaveBeenCalledTimes(1);
     expect(latest.moveSubmitting).toBe(true);
-    act(() => {
-      root.render(
-        <Harness options={{ ...options, isCurrentCard: () => false }} />,
-      );
+    renderRaw({
+      ...options,
+      currentSessionId: 'other',
+      currentSessionIdentity: '/repo/a\0other',
     });
-
     await act(async () => {
       await latest.submitMove('/repo/b');
     });
     expect(moveSession).toHaveBeenCalledTimes(1);
-
     await act(async () => {
       reload.resolve();
       await submission;
@@ -248,23 +186,16 @@ describe('useOverviewSessionMove', () => {
   });
 
   it('stops submitting after a client switch', async () => {
-    const request = Promise.withResolvers<{
-      sessionId: string;
-      workspaceCwd: string;
-    }>();
+    const request = Promise.withResolvers<DaemonSessionMoveResult>();
     const moveSession = vi.fn(() => request.promise);
     const options = makeOptions({ moveSession, client: {} });
-    act(() => {
-      root.render(<Harness options={options} />);
-    });
+    renderRaw(options);
     act(() => latest.requestMoveCards([CARD, { ...CARD, sessionId: 'other' }]));
     let submission: Promise<void> | undefined;
     act(() => {
       submission = latest.submitMove('/repo/b');
     });
-    act(() => {
-      root.render(<Harness options={{ ...options, client: {} }} />);
-    });
+    renderRaw({ ...options, client: {} });
     await act(async () => {
       request.resolve({ sessionId: CARD.sessionId, workspaceCwd: '/repo/b' });
       await submission;
@@ -276,26 +207,15 @@ describe('useOverviewSessionMove', () => {
 
   it('tracks all moved IDs and follows with history replacement', async () => {
     const fromTo = vi.fn();
+    const release = vi.fn(() => true);
     const trackSessionMove = vi.fn(() => fromTo);
+    const holdSessionForMove = vi.fn(() => release);
     const onOpenSession = vi.fn();
-    const moveSession = vi.fn(
-      async (sessionId: string, options: { targetCwd: string }) => ({
-        sessionId,
-        workspaceCwd: options.targetCwd,
-        movedSessionIds: [sessionId],
-      }),
-    );
-    act(() => {
-      root.render(
-        <Harness
-          options={makeOptions({
-            moveSession,
-            navigation: { trackSessionMove },
-            onOpenSession,
-            isCurrentCard: () => true,
-          })}
-        />,
-      );
+    renderWith({
+      navigation: { trackSessionMove, holdSessionForMove },
+      onOpenSession,
+      currentSessionId: 'session-a',
+      currentSessionIdentity: '/repo/a\0session-a',
     });
     act(() => {
       latest.requestMoveCards([CARD]);
@@ -303,9 +223,64 @@ describe('useOverviewSessionMove', () => {
     await act(async () => {
       await latest.submitMove('/repo/b');
     });
-
     expect(trackSessionMove).toHaveBeenCalledWith('session-a', undefined);
     expect(fromTo).toHaveBeenCalledWith('ws-b');
+    expect(holdSessionForMove).toHaveBeenCalledWith('session-a');
+    expect(release).toHaveBeenCalledWith(true);
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'session-a',
+      '/repo/b',
+      undefined,
+      undefined,
+      { historyMode: 'replace' },
+    );
+  });
+
+  it('skips follow when the held navigation changed', async () => {
+    const onOpenSession = vi.fn();
+    renderWith({
+      navigation: {
+        trackSessionMove: vi.fn(() => vi.fn()),
+        holdSessionForMove: vi.fn(() => () => false),
+      },
+      onOpenSession,
+      currentSessionId: 'session-a',
+      currentSessionIdentity: '/repo/a\0session-a',
+    });
+    act(() => latest.requestMoveCards([CARD]));
+    await act(() => latest.submitMove('/repo/b'));
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('follows a moved current session after the daemon clears it', async () => {
+    const request = Promise.withResolvers<DaemonSessionMoveResult>();
+    const onOpenSession = vi.fn();
+    const release = vi.fn(() => true);
+    const options = makeOptions({
+      moveSession: vi.fn(() => request.promise),
+      navigation: {
+        trackSessionMove: vi.fn(() => vi.fn()),
+        holdSessionForMove: vi.fn(() => release),
+      },
+      onOpenSession,
+      currentSessionId: 'session-a',
+      currentSessionIdentity: '/repo/a\0session-a',
+    });
+    renderRaw(options);
+    act(() => latest.requestMoveCards([CARD]));
+    let submission: Promise<void> | undefined;
+    act(() => {
+      submission = latest.submitMove('/repo/b');
+    });
+    renderRaw({
+      ...options,
+      currentSessionId: undefined,
+      currentSessionIdentity: null,
+    });
+    await act(async () => {
+      request.resolve({ sessionId: 'session-a', workspaceCwd: '/repo/b' });
+      await submission;
+    });
     expect(onOpenSession).toHaveBeenCalledWith(
       'session-a',
       '/repo/b',

@@ -21,11 +21,15 @@ import { isNodeError } from '../utils/errors.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { withExcludeMutationLock } from './git-worktree-exclude-lock.js';
 import { fileExists, isWithinRoot } from '../utils/fileUtils.js';
-import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
+import {
+  NO_EXEC_CONFIG,
+  getFilterDisabledConfigArgs,
+} from '../utils/gitUtils.js';
 import { runGit, runGitCapture } from '../utils/git-branches.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 import { gitEnv, gitRemoteEnv } from '../utils/git-branches.js';
 import { initRepositoryWithMainBranch } from './gitInit.js';
+import { addWorktreeNoExec } from './git-worktree-safe-add.js';
 import { GitRepoLayout } from './git-repo-layout.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { raceWithAbort } from '../utils/race-with-abort.js';
@@ -822,7 +826,11 @@ export async function worktreeHasPopulatedGitlink(
 export async function worktreeHasWork(
   worktreePath: string,
   carriedEntries?: readonly CarriedEntry[],
-  options?: { worktreeRoot?: string; uncarriedOnly?: boolean },
+  options?: {
+    worktreeRoot?: string;
+    uncarriedOnly?: boolean;
+    waiveSymlinks?: boolean;
+  },
 ): Promise<boolean> {
   const worktreeRoot = options?.worktreeRoot;
   // A hidden index bit (assume-unchanged / skip-worktree) hides a path's
@@ -853,8 +861,13 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
+    const filterConfig = await getFilterDisabledConfigArgs(
+      worktreePath,
+      gitEnv(),
+    );
     const { stdout, stderr } = await runGitCapture(worktreePath, [
       ...NO_EXEC_CONFIG,
+      ...filterConfig,
       '--no-optional-locks',
       'status',
       '--porcelain',
@@ -899,6 +912,7 @@ export async function worktreeHasWork(
       ) {
         waived = 'disposable-output';
       } else if (
+        options?.waiveSymlinks !== false &&
         (status === '!!' || status === '??') &&
         !(status === '!!' && options?.uncarriedOnly === true) &&
         (await isSymlinkEntry(worktreePath, entry))
@@ -1011,10 +1025,15 @@ async function hasNonCarriedWork(
     // predicate's ignored geometry, so nested ignored disposable output
     // (`packages/app/node_modules/`) is waived here exactly as capture
     // excludes it.
+    const filterConfig = await getFilterDisabledConfigArgs(
+      worktreePath,
+      gitEnv(),
+    );
     const { stdout, stderr } = await runGitCapture(
       worktreePath,
       [
         ...NO_EXEC_CONFIG,
+        ...filterConfig,
         '--no-optional-locks',
         'status',
         '--porcelain',
@@ -4126,7 +4145,8 @@ export class GitWorktreeService {
       signal?.throwIfAborted();
 
       gitAddStarted = true;
-      await git.raw(
+      await addWorktreeNoExec(
+        this.sourceRepoPath,
         detached
           ? ['worktree', 'add', '--detach', worktreePath, base]
           : ['worktree', 'add', '-b', branchName, worktreePath, base],

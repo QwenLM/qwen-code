@@ -34,6 +34,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { normalizeSessionIdForLookup } from '../support/config/session-id.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
+import { getFilterDisabledConfigArgs } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { parseWorktreeRoot } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
@@ -48,6 +49,10 @@ const GIT_NO_EXEC_CONFIG = [
   'core.fsmonitor=false',
   '-c',
   'core.hooksPath=/dev/null',
+  '-c',
+  'log.showSignature=false',
+  '-c',
+  'uploadpack.packObjectsHook=',
 ] as const;
 
 const GIT_NO_EXEC_DIFF_FLAGS = [
@@ -162,20 +167,28 @@ function workspaceGitEnvironment(): NodeJS.ProcessEnv {
       delete env[key];
     }
   }
-  return { ...env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C', LANG: 'C' };
+  return {
+    ...env,
+    GIT_ALLOW_PROTOCOL: 'file',
+    GIT_TERMINAL_PROMPT: '0',
+    LC_ALL: 'C',
+    LANG: 'C',
+  };
 }
 
 async function runGitText(
   cwd: string,
   args: readonly string[],
 ): Promise<string> {
+  const env = workspaceGitEnvironment();
+  const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
   const { stdout } = await execFileAsync(
     'git',
-    [...GIT_NO_EXEC_CONFIG, ...args],
+    [...GIT_NO_EXEC_CONFIG, ...filterConfig, ...args],
     {
       cwd,
       encoding: 'utf8',
-      env: workspaceGitEnvironment(),
+      env,
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -186,13 +199,15 @@ async function runGitBuffer(
   cwd: string,
   args: readonly string[],
 ): Promise<Buffer> {
+  const env = workspaceGitEnvironment();
+  const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
   const { stdout } = await execFileAsync(
     'git',
-    [...GIT_NO_EXEC_CONFIG, ...args],
+    [...GIT_NO_EXEC_CONFIG, ...filterConfig, ...args],
     {
       cwd,
       encoding: 'buffer',
-      env: workspaceGitEnvironment(),
+      env,
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -204,12 +219,18 @@ async function runGitWithStdin(
   args: readonly string[],
   input: Buffer,
 ): Promise<void> {
+  const env = workspaceGitEnvironment();
+  const filterConfig = await getFilterDisabledConfigArgs(cwd, env);
   await new Promise<void>((resolve, reject) => {
-    const child = spawn('git', [...GIT_NO_EXEC_CONFIG, ...args], {
-      cwd,
-      env: workspaceGitEnvironment(),
-      stdio: ['pipe', 'ignore', 'pipe'],
-    });
+    const child = spawn(
+      'git',
+      [...GIT_NO_EXEC_CONFIG, ...filterConfig, ...args],
+      {
+        cwd,
+        env,
+        stdio: ['pipe', 'ignore', 'pipe'],
+      },
+    );
     let stderr = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
@@ -268,31 +289,49 @@ async function isShallowRepository(dir: string): Promise<boolean> {
   }
 }
 
+const DEFAULT_GIT_PROTOCOL_PORTS: Record<string, string> = {
+  'ssh:': '22',
+  'git:': '9418',
+  'http:': '80',
+  'https:': '443',
+};
+
 export function normalizeGitRemoteUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  let normalized = trimmed;
-  const scpMatch = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(normalized);
-  if (scpMatch && !normalized.includes('://')) {
-    normalized = `${scpMatch[1]!.toLowerCase()}/${scpMatch[2]!}`;
+  let protocol: string;
+  let username = '';
+  let host: string;
+  let port: string;
+  let pathname: string;
+  const scpMatch = /^(?:([^@/\s]+)@)?([^:/\s]+):(.+)$/.exec(trimmed);
+  if (scpMatch && !trimmed.includes('://')) {
+    protocol = 'ssh:';
+    username = scpMatch[1] ?? '';
+    host = scpMatch[2]!.toLowerCase();
+    port = '22';
+    pathname = `/${scpMatch[3]!.replace(/^\/+/, '')}`;
   } else {
     try {
-      const parsed = new URL(normalized);
-      // URL already strips default HTTP(S) ports. Match their SSH/Git
-      // equivalents without conflating distinct services on the same host.
-      if (
-        (parsed.protocol === 'ssh:' && parsed.port === '22') ||
-        (parsed.protocol === 'git:' && parsed.port === '9418')
-      ) {
-        parsed.port = '';
-      }
-      normalized = `${parsed.host.toLowerCase()}${parsed.pathname}`;
+      const parsed = new URL(trimmed);
+      protocol = parsed.protocol.toLowerCase();
+      username = parsed.username;
+      host = parsed.hostname.toLowerCase();
+      port =
+        parsed.port ||
+        (protocol === 'file:'
+          ? ''
+          : (DEFAULT_GIT_PROTOCOL_PORTS[protocol] ?? ''));
+      pathname = parsed.pathname;
+      if (protocol === 'file:') host = '';
     } catch {
       return null;
     }
   }
-  normalized = normalized.replace(/\/+$/, '').replace(/\.git$/i, '');
-  return normalized.length > 0 ? normalized : null;
+  const normalizedPath = pathname.replace(/\/+$/, '').replace(/\.git$/i, '');
+  if (!normalizedPath) return null;
+  const userPrefix = username ? `${username}@` : '';
+  return `${protocol}//${userPrefix}${host}:${port}${normalizedPath}`;
 }
 
 async function getNormalizedOriginUrl(dir: string): Promise<string | null> {
@@ -504,12 +543,24 @@ async function hasUnmergedWorktreeCommitsAtPath(
   worktreePath: string,
   expectedHead: string,
   branchToDelete?: string,
+  baseCommit?: string,
 ): Promise<boolean> {
   try {
     const head = (
       await runGitText(worktreePath, ['rev-parse', '--verify', 'HEAD'])
     ).trim();
     if (!head || head !== expectedHead) return true;
+    if (baseCommit) {
+      if (head === baseCommit) return false;
+      const count = (
+        await runGitText(worktreePath, [
+          'rev-list',
+          '--count',
+          `${baseCommit}..HEAD`,
+        ]).catch(() => '')
+      ).trim();
+      if (count === '0') return false;
+    }
     let excludedRef: string | undefined;
     if (branchToDelete) {
       const branchTip = (
@@ -650,7 +701,10 @@ async function isLockedOrContainsWorktrees(
   for (const relDir of containerRelPaths) {
     const entries = await fs.promises
       .readdir(path.join(worktreePath, relDir), { withFileTypes: true })
-      .catch(() => []);
+      .catch((error: NodeJS.ErrnoException) => {
+        if (error?.code === 'ENOENT') return [];
+        throw error;
+      });
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const childPath = path.join(worktreePath, relDir, entry.name);
@@ -670,7 +724,20 @@ async function isLockedOrContainsWorktrees(
 async function removeWorktreeForMove(
   service: GitWorktreeService,
   checkout: string,
+  options?: { force?: boolean },
 ) {
+  if (options?.force === false) {
+    const repoTop = await service.getRepoTopLevel().catch(() => null);
+    if (!repoTop) {
+      return { success: false, error: 'worktree repository root unavailable' };
+    }
+    try {
+      await runGitText(repoTop, ['worktree', 'remove', checkout]);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: String(error) };
+    }
+  }
   return service
     .removeWorktree(checkout, undefined, { allowFilesystemFallback: false })
     .catch((error) => ({ success: false, error: String(error) }));
@@ -825,10 +892,13 @@ async function hasWorkspaceGitIgnoredEntries(
   worktreePath: string,
   worktreeRoot?: string,
 ): Promise<boolean> {
+  const env = workspaceGitEnvironment();
+  const filterConfig = await getFilterDisabledConfigArgs(worktreePath, env);
   const { stdout, stderr } = await execFileAsync(
     'git',
     [
       ...GIT_NO_EXEC_CONFIG,
+      ...filterConfig,
       '--no-optional-locks',
       'status',
       '--porcelain',
@@ -838,7 +908,7 @@ async function hasWorkspaceGitIgnoredEntries(
     {
       cwd: worktreePath,
       encoding: 'utf8',
-      env: workspaceGitEnvironment(),
+      env,
       maxBuffer: GIT_MAX_BUFFER,
     },
   );
@@ -1032,7 +1102,9 @@ function toDaemonWorktreeInfo(sidecar: WorktreeSession): DaemonWorktreeInfo {
     path: sidecar.worktreePath,
     branch: sidecar.worktreeBranch,
     ...(sidecar.worktreeBase || sidecar.originalHeadCommit
-      ? { baseCommit: sidecar.worktreeBase ?? sidecar.originalHeadCommit }
+      ? {
+          baseCommit: sidecar.worktreeBase || sidecar.originalHeadCommit,
+        }
       : {}),
     ...(sidecar.originalBranch ? { baseBranch: sidecar.originalBranch } : {}),
     ...(sidecar.dependsOnSessionIds
@@ -1041,14 +1113,33 @@ function toDaemonWorktreeInfo(sidecar: WorktreeSession): DaemonWorktreeInfo {
   };
 }
 
-export async function preflightWorktreeSessionMove(params: {
+interface PreflightWorktreeSessionMoveParams {
   sessionId: string;
   persistedSessionId: string;
   source: SessionService;
   target: SessionService;
   sourceRuntime?: WorkspaceRuntime;
   targetRuntime?: WorkspaceRuntime;
-}): Promise<WorktreeMovePlan> {
+  onWarning?: (message: string) => void;
+}
+
+export async function preflightWorktreeSessionMove(
+  params: PreflightWorktreeSessionMoveParams,
+): Promise<WorktreeMovePlan> {
+  try {
+    return await preflightWorktreeSessionMoveUnchecked(params);
+  } catch (error) {
+    if (error instanceof SessionMoveError) throw error;
+    params.onWarning?.(
+      `moveSession: worktree preflight failed for ${params.sessionId}: ${error}`,
+    );
+    throw new SessionMoveError(params.sessionId, 'worktree_conflict');
+  }
+}
+
+async function preflightWorktreeSessionMoveUnchecked(
+  params: PreflightWorktreeSessionMoveParams,
+): Promise<WorktreeMovePlan> {
   const {
     sessionId,
     persistedSessionId,
@@ -1238,8 +1329,10 @@ export async function preflightWorktreeSessionMoves(params: {
   target: SessionService;
   sourceRuntime?: WorkspaceRuntime;
   targetRuntime?: WorkspaceRuntime;
+  onWarning?: (message: string) => void;
 }): Promise<WorktreeMoveSessionEntry[]> {
-  const { sessions, source, target, sourceRuntime, targetRuntime } = params;
+  const { sessions, source, target, sourceRuntime, targetRuntime, onWarning } =
+    params;
   const entries: WorktreeMoveSessionEntry[] = [];
   for (const session of sessions) {
     const plan = await preflightWorktreeSessionMove({
@@ -1249,6 +1342,7 @@ export async function preflightWorktreeSessionMoves(params: {
       target,
       sourceRuntime,
       targetRuntime,
+      onWarning,
     });
     entries.push({
       sessionId: session.sessionId,
@@ -1263,6 +1357,7 @@ export async function stageWorktreeSessionMoves(params: {
   entries: readonly WorktreeMoveSessionEntry[];
   target: SessionService;
   source?: SessionService;
+  onWarning?: (message: string) => void;
 }): Promise<{
   staged: StagedWorktreeMoveEntry[];
   relocations: Map<
@@ -1270,7 +1365,7 @@ export async function stageWorktreeSessionMoves(params: {
     { cwd: string; worktreeSession: WorktreeSession | null }
   >;
 }> {
-  const { entries, target, source } = params;
+  const { entries, target, source, onWarning } = params;
   const staged: StagedWorktreeMoveEntry[] = [];
   const relocations = new Map<
     string,
@@ -1283,6 +1378,7 @@ export async function stageWorktreeSessionMoves(params: {
         sessionId: entry.sessionId,
         persistedSessionId: entry.persistedSessionId,
         plan: entry.plan,
+        onWarning,
       });
       staged.push({
         sessionId: entry.sessionId,
@@ -1379,11 +1475,30 @@ export async function finalizeWorktreeSessionMoves(params: {
   };
 }
 
-export async function stageWorktreeSessionMove(params: {
+interface StageWorktreeSessionMoveParams {
   sessionId: string;
   persistedSessionId: string;
   plan: WorktreeMovePlan;
-}): Promise<StagedWorktreeMove> {
+  onWarning?: (message: string) => void;
+}
+
+export async function stageWorktreeSessionMove(
+  params: StageWorktreeSessionMoveParams,
+): Promise<StagedWorktreeMove> {
+  try {
+    return await stageWorktreeSessionMoveUnchecked(params);
+  } catch (error) {
+    if (error instanceof SessionMoveError) throw error;
+    params.onWarning?.(
+      `moveSession: worktree staging failed for ${params.persistedSessionId}: ${error}`,
+    );
+    throw new SessionMoveError(params.sessionId, 'worktree_conflict');
+  }
+}
+
+async function stageWorktreeSessionMoveUnchecked(
+  params: StageWorktreeSessionMoveParams,
+): Promise<StagedWorktreeMove> {
   const { sessionId, persistedSessionId, plan } = params;
   if (plan.kind === 'none') {
     return { plan };
@@ -1468,7 +1583,9 @@ export async function stageWorktreeSessionMove(params: {
 
     let recordedBranch = '';
     if (plan.relation === 'shared_common_dir') {
-      recordedBranch = plan.sourceBranch;
+      // The target starts detached; the branch is attached and recorded only
+      // after finalize's source checks pass.
+      recordedBranch = '';
     } else if (plan.sourceBranch) {
       const existsInTarget = await plan.targetWtService.localBranchExists(
         plan.sourceBranch,
@@ -1510,8 +1627,8 @@ export async function stageWorktreeSessionMove(params: {
       originalBranch: targetOriginalBranch,
       originalHeadCommit: targetOriginalHeadCommit,
       worktreeBase:
-        plan.sidecar.worktreeBase ??
-        plan.sidecar.originalHeadCommit ??
+        plan.sidecar.worktreeBase ||
+        plan.sidecar.originalHeadCommit ||
         plan.headCommit,
       ...(plan.sidecar.dependsOnSessionIds
         ? { dependsOnSessionIds: [...plan.sidecar.dependsOnSessionIds] }
@@ -1590,12 +1707,51 @@ export async function finalizeWorktreeSessionMove(params: {
       .unlink(path.join(plan.sourceWorktreeReal, WORKTREE_SESSION_FILE))
       .catch(() => undefined);
   };
+  const cleanBeforeRemoval = async (
+    snapshot: WorktreeStateSnapshot | undefined,
+  ): Promise<boolean> => {
+    if (!snapshot) return false;
+    try {
+      const current = await captureWorktreeStateSnapshot(
+        plan.sourceWorktreeReal,
+      );
+      if (
+        current.head !== snapshot.head ||
+        current.indexDigest !== snapshot.indexDigest ||
+        current.worktreeDigest !== snapshot.worktreeDigest ||
+        current.untrackedDigest !== snapshot.untrackedDigest ||
+        (plan.kind === 'migrate_same_repo' &&
+          plan.relation !== 'shared_common_dir' &&
+          current.branch !== snapshot.branch)
+      ) {
+        return false;
+      }
+      if (
+        await isLockedOrContainsWorktrees(
+          plan.sourceWorktreeReal,
+          plan.worktreeRoot,
+        )
+      ) {
+        return false;
+      }
+      return !(await hasUncarriedWorktreeState(
+        plan.sourceWorktreeReal,
+        plan.worktreeRoot,
+      ));
+    } catch {
+      return false;
+    }
+  };
   if (plan.kind === 'detach_cross_repo') {
     const branchToDelete =
       plan.sourceBranch &&
       plan.sourceBranch === worktreeBranchForSlug(plan.sidecar.slug)
         ? plan.sourceBranch
         : undefined;
+    const protectedCheckout = await hasProtectedWorkspaceInside(
+      plan.sourceWorktreeReal,
+      protectedWorkspaceCwds,
+    );
     let clean = false;
     try {
       const [
@@ -1607,6 +1763,7 @@ export async function finalizeWorktreeSessionMove(params: {
       ] = await Promise.all([
         worktreeHasWork(plan.sourceWorktreeReal, undefined, {
           ...(plan.worktreeRoot ? { worktreeRoot: plan.worktreeRoot } : {}),
+          waiveSymlinks: false,
         }),
         hasWorkspaceGitIgnoredEntries(
           plan.sourceWorktreeReal,
@@ -1616,6 +1773,9 @@ export async function finalizeWorktreeSessionMove(params: {
           plan.sourceWorktreeReal,
           plan.headCommit,
           branchToDelete,
+          plan.sidecar.worktreeBase ||
+            plan.sidecar.originalHeadCommit ||
+            undefined,
         ),
         isLockedOrContainsWorktrees(plan.sourceWorktreeReal, plan.worktreeRoot),
         hasNestedTrackedDirGitEntry(plan.sourceWorktreeReal),
@@ -1631,14 +1791,11 @@ export async function finalizeWorktreeSessionMove(params: {
         `moveSession: failed to inspect source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${error}`,
       );
     }
-    const protectedCheckout = await hasProtectedWorkspaceInside(
-      plan.sourceWorktreeReal,
-      protectedWorkspaceCwds,
-    );
     if (clean && !protectedCheckout && stillOwned()) {
       const removal = await removeWorktreeForMove(
         plan.sourceWtService,
         plan.sourceWorktreeReal,
+        { force: false },
       );
       if (removal.success) {
         if (
@@ -1747,22 +1904,38 @@ export async function finalizeWorktreeSessionMove(params: {
         `moveSession: failed to transfer branch "${plan.sourceBranch}" for ${persistedSessionId}: ${error}`,
       );
     }
-    if (!attached) {
-      effectiveSidecar = { ...effectiveSidecar, worktreeBranch: '' };
-      await writeWorktreeSession(
-        target.getWorktreeSessionPath(persistedSessionId),
-        effectiveSidecar,
-      ).catch((error) => {
-        onWarning?.(
-          `moveSession: failed to update detached worktree sidecar for ${persistedSessionId}: ${error}`,
-        );
-      });
-    }
+    effectiveSidecar = {
+      ...effectiveSidecar,
+      worktreeBranch: attached ? plan.sourceBranch : '',
+    };
+    await writeWorktreeSession(
+      target.getWorktreeSessionPath(persistedSessionId),
+      effectiveSidecar,
+    ).catch((error) => {
+      onWarning?.(
+        `moveSession: failed to update worktree sidecar for ${persistedSessionId}: ${error}`,
+      );
+    });
   }
 
-  const removal = stillOwned()
-    ? await removeWorktreeForMove(plan.sourceWtService, plan.sourceWorktreeReal)
-    : { success: false, error: 'worktree owner changed' };
+  const unchangedBeforeRemoval = await cleanBeforeRemoval(
+    staged.sourceSnapshot,
+  );
+  if (!stillOwned() || !unchangedBeforeRemoval) {
+    onWarning?.(
+      `moveSession: source worktree "${plan.sourceWorktreeReal}" changed before removal for ${persistedSessionId}; keeping it`,
+    );
+    await releaseSourceMarker();
+    return {
+      worktree: toDaemonWorktreeInfo(effectiveSidecar),
+      worktreeOutcome: 'migrated',
+      preservedWorktreePath: plan.sourceWorktreeReal,
+    };
+  }
+  const removal = await removeWorktreeForMove(
+    plan.sourceWtService,
+    plan.sourceWorktreeReal,
+  );
   if (!removal.success) {
     onWarning?.(
       `moveSession: failed to remove source worktree "${plan.sourceWorktreeReal}" for ${persistedSessionId}: ${removal.error ?? 'unknown error'}`,

@@ -7,8 +7,8 @@
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { stripVTControlCharacters } from 'node:util';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { createDebugLogger } from './debugLogger.js';
 import { readGitBranchFast } from './git-branch-fast.js';
 
@@ -66,6 +66,81 @@ export const NO_EXEC_CONFIG = NO_EXEC_CONFIG_SETTINGS.flatMap((setting) => [
   '-c',
   setting,
 ]) as readonly string[];
+
+const execFileAsync = promisify(execFile);
+const SAFE_FILTER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Config overrides that empty every repository-configured clean/smudge/process
+ * filter. `--no-textconv` does not cover them, and `git status`, `git diff`
+ * and `git apply` all run the clean or smudge command a repo config names.
+ * Filter names that cannot be expressed safely as `-c filter.<name>...`
+ * (for example a name containing `=`) throw so callers fail closed instead of
+ * letting the configured command run.
+ */
+export async function getFilterDisabledConfigArgs(
+  cwd: string,
+  env?: NodeJS.ProcessEnv,
+): Promise<string[]> {
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(
+      'git',
+      [
+        ...NO_EXEC_CONFIG,
+        'config',
+        '--name-only',
+        '--get-regexp',
+        '^filter\\.',
+      ],
+      {
+        cwd,
+        env: env ?? process.env,
+        encoding: 'utf8',
+        maxBuffer: 1024 * 1024,
+      },
+    ));
+  } catch (error) {
+    const failure = error as {
+      code?: unknown;
+      stdout?: string;
+      stderr?: string;
+    };
+    if (
+      failure.code === 1 &&
+      !(failure.stdout ?? '').trim() &&
+      !(failure.stderr ?? '').trim()
+    ) {
+      return [];
+    }
+    throw error;
+  }
+  const names = new Set<string>();
+  for (const key of stdout.split('\n')) {
+    if (!key.startsWith('filter.')) continue;
+    const lastDot = key.lastIndexOf('.');
+    if (lastDot <= 'filter.'.length) continue;
+    const name = key.slice('filter.'.length, lastDot);
+    if (!SAFE_FILTER_NAME.test(name)) {
+      throw new Error(`Unsupported git filter name in config: ${name}`);
+    }
+    names.add(name);
+  }
+  const args: string[] = [];
+  for (const name of names) {
+    args.push(
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`,
+    );
+  }
+  return args;
+}
 
 // Bound the read: these files are one short line, never megabytes.
 const MAX_GIT_METADATA_BYTES = 4096;

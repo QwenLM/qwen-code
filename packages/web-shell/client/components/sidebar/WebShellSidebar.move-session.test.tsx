@@ -427,6 +427,19 @@ describe('WebShellSidebar move session', () => {
     },
   );
 
+  it('follows the open session after moving from a non-chat route', async () => {
+    connection.sessionId = 's1';
+    renderSidebar({}, 's1');
+    await flushSidebar();
+    window.history.replaceState(null, '', '/settings');
+    act(() => window.dispatchEvent(new PopStateEvent('popstate')));
+    const completeMove = await startPendingMove();
+    connection.sessionId = null;
+    renderSidebar({}, 's1');
+    await act(async () => completeMove());
+    expect(loadSession).toHaveBeenCalledExactlyOnceWith('s1', OTHER_CWD);
+  });
+
   it('does not follow the move while browser history navigation is still loading', async () => {
     connection.sessionId = 's1';
     renderSidebar({}, 's1');

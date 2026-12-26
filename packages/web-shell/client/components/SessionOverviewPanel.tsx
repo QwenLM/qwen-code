@@ -382,6 +382,13 @@ function SessionOverviewPanelInner({
     });
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
+  const currentSessionIdentity =
+    currentSessionId && currentContextKind !== 'standalone'
+      ? getSessionIdentity({
+          sessionId: currentSessionId,
+          workspaceCwd: currentWorkspaceCwd || '',
+        })
+      : null;
 
   // Live-state is the shared refresh path: it patches the catalog store's
   // sessions with hasActivePrompt / isWaitingForPermission /
@@ -1978,7 +1985,8 @@ function SessionOverviewPanelInner({
     batchBusy,
     sessionByIdentity,
     cardHasLiveWork,
-    isCurrentCard,
+    currentSessionId,
+    currentSessionIdentity,
     moveSession:
       typeof workspace.client.moveSession === 'function'
         ? workspace.client.moveSession.bind(workspace.client)
@@ -3949,12 +3957,14 @@ function SessionOverviewPanelInner({
           error={moveError}
           sessionCount={moveTarget.cards.length}
           skippedCount={moveTarget.skippedCount}
-          hasWorktreeSession={moveTarget.cards.some((card) =>
-            Boolean(
+          hasWorktreeSession={moveTarget.cards.some((card) => {
+            const worktree =
               sessionByIdentity.get(getSessionIdentity(card))?.worktree ??
-                card.worktree,
-            ),
-          )}
+              card.worktree;
+            return (
+              worktree !== undefined && worktree.worktreeRemoved === undefined
+            );
+          })}
           modalRestoreFocusRef={moveRestoreFocusRef}
           onSubmit={(targetCwd) => void submitMove(targetCwd)}
           onClose={closeMoveDialog}
