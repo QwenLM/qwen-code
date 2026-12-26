@@ -483,6 +483,14 @@ test('ci.yml enforces Wave 2 wiring and security boundaries', () => {
   assert.ok(ci.includes("- name: 'Record workspace test cache'"));
   assert.ok(ci.includes("- name: 'Save workspace test cache'"));
   assert.ok(ci.includes("- name: 'Select affected unit tests'"));
+  // The compare fallback must never hand the selector `[]`: an empty file list
+  // is a *successful* selection of zero tests, which resolve-affected-shard
+  // maps to skippedEmpty, so the lane exits 0 without running a suite. Hence
+  // block-scoped: classify_pr's own `else [] end` is safe and must stay.
+  const selectIdx = ci.indexOf("- name: 'Select affected unit tests'");
+  const selectBlock = ci.slice(selectIdx, ci.indexOf('- name:', selectIdx + 1));
+  assert.ok(selectBlock.includes('else error('));
+  assert.ok(!selectBlock.includes('else [] end'));
   // Save workspace test cache must be restricted to push on refs/heads/main.
   const saveIdx = ci.indexOf("- name: 'Save workspace test cache'");
   const saveBlock = ci.slice(saveIdx, saveIdx + 500);

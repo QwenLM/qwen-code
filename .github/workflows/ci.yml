@@ -1577,7 +1577,10 @@ jobs:
           if [[ "${BASE_TIP_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "${BASE_TIP_SHA}^{commit}" 2>/dev/null; then
             node scripts/ci/select-affected-tests.mjs --base "${BASE_TIP_SHA}" --head HEAD --workspaces "${AFFECTED_WORKSPACES}" --timings > "${out_file}"
           else
-            gh api "repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else [] end' |
+            # `[]` is not "no scoping" here: the selector reads an empty file
+            # list as zero affected tests, so every plain-Vitest workspace is
+            # skipped and the lane goes green having run nothing.
+            gh api "repos/${GITHUB_REPOSITORY}/compare/${SCOPE_BASE}...${SCOPE_HEAD}" --jq 'if .base_commit.sha == .merge_base_commit.sha then .files else error("compare base is not an ancestor of the PR head; refusing an empty selection") end' |
               node scripts/ci/select-affected-tests.mjs --workspaces "${AFFECTED_WORKSPACES}" --timings > "${out_file}"
           fi
           node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (!d || typeof d.workspaces !== "object") process.exit(1);' -- "${out_file}"
