@@ -244,3 +244,42 @@ describe('qwen daemon and workers', () => {
     },
   );
 });
+
+describe('Managed mode in the single-file executable', () => {
+  const run = vi.fn(async () => {});
+  const role = { skipsStartup: true, run };
+  beforeEach(() => {
+    run.mockClear();
+    mocks.tryRunServeFastPath.mockResolvedValue(false);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is refused', async () => {
+    vi.stubGlobal('__QWEN_VERSION__', '1.0.0');
+    await expect(
+      runServeEntry(['managed-runtime-bootstrap'], role),
+    ).rejects.toMatchObject({ code: 1 });
+    await expect(serve('--profile', 'hosted-harness')).rejects.toMatchObject({
+      code: 1,
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(mocks.serveHandler).not.toHaveBeenCalled();
+    expect(
+      stderr.split('is not supported in the single-file executable'),
+    ).toHaveLength(3);
+  });
+
+  it('does not affect the other workers', async () => {
+    vi.stubGlobal('__QWEN_VERSION__', '1.0.0');
+    await runServeEntry(['agents', 'session-send-mcp'], role);
+    await runServeEntry(['--workspace-recovery-worker'], role);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('still starts on Node', async () => {
+    await runServeEntry(['managed-runtime-bootstrap'], role);
+    await serve('--profile', 'hosted-harness');
+    expect(run).toHaveBeenCalledOnce();
+    expect(mocks.serveHandler).toHaveBeenCalledOnce();
+  });
+});
