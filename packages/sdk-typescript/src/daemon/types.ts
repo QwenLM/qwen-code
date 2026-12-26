@@ -4880,6 +4880,8 @@ export interface DaemonModelPreferenceRow {
 export interface DaemonModelPreferences {
   workspaceWritable: boolean;
   models: DaemonModelPreferenceRow[];
+  /** The write persisted, but live reload was unsupported: restart to apply. */
+  requiresRestart?: boolean;
 }
 
 export interface DaemonModelPreferencesPatch {

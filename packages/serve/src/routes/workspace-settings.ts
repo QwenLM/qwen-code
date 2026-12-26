@@ -26,6 +26,10 @@ import {
   restoreRedactedMcpServersSetting,
 } from '../support/config/mcp-server-secrets.js';
 import {
+  errorMessage,
+  sendAcpMethodNotFoundResponse,
+} from '../server/acp-method-not-found.js';
+import {
   getSettingsSchema,
   type SettingDefinition,
   type SettingEnumOption,
@@ -1074,7 +1078,7 @@ async function reloadLiveGeneratedUi(
       } catch (err) {
         if (err instanceof SessionNotFoundError) return false;
         writeStderrLine(
-          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${errorMessage(err)}`,
         );
         return true;
       }
@@ -1184,6 +1188,7 @@ async function updateLiveSessionWorkflow(
     return true;
   } catch (err) {
     if (err instanceof SessionNotFoundError) return true;
+    if (sendAcpMethodNotFoundResponse(res, err)) return false;
     writeStderrLine(
       `qwen serve: failed to update the live Session Workflow setting for ${workspace}: ${err instanceof Error ? err.message : String(err)}`,
     );

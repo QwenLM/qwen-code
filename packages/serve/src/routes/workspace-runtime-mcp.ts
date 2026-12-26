@@ -5,6 +5,11 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
+import {
+  createIdleWorkspaceMcpStatus,
+  STATUS_SCHEMA_VERSION,
+} from '@qwen-code/acp-bridge/status';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   createBuildWorkspaceCtx,
@@ -134,13 +139,15 @@ function registerFor(
     if (!runtime) return;
     const route = `GET ${base}/runtime/mcp`;
     try {
-      res
-        .status(200)
-        .json(
-          await runtime.workspaceService.getWorkspaceMcpStatus(
-            createBuildWorkspaceCtx(runtime.workspaceCwd)(route),
-          ),
-        );
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () =>
+            runtime.workspaceService.getWorkspaceMcpStatus(
+              createBuildWorkspaceCtx(runtime.workspaceCwd)(route),
+            ),
+          () => createIdleWorkspaceMcpStatus(runtime.workspaceCwd),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route });
     }
@@ -153,9 +160,26 @@ function registerFor(
     if (!validateRuntimeServerName(serverName, res)) return;
     const route = `GET ${base}/runtime/mcp/:server/tools`;
     try {
-      res
-        .status(200)
-        .json(await runtime.bridge.getWorkspaceMcpToolsStatus(serverName));
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () => runtime.bridge.getWorkspaceMcpToolsStatus(serverName),
+          () => ({
+            v: STATUS_SCHEMA_VERSION,
+            workspaceCwd: runtime.workspaceCwd,
+            serverName,
+            initialized: false,
+            acpChannelLive: false,
+            tools: [],
+            errors: [
+              {
+                kind: 'mcp_tools' as const,
+                status: 'not_started' as const,
+                hint: 'ACP method not supported by this engine',
+              },
+            ],
+          }),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route });
     }
@@ -168,9 +192,26 @@ function registerFor(
     if (!validateRuntimeServerName(serverName, res)) return;
     const route = `GET ${base}/runtime/mcp/:server/resources`;
     try {
-      res
-        .status(200)
-        .json(await runtime.bridge.getWorkspaceMcpResourcesStatus(serverName));
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () => runtime.bridge.getWorkspaceMcpResourcesStatus(serverName),
+          () => ({
+            v: STATUS_SCHEMA_VERSION,
+            workspaceCwd: runtime.workspaceCwd,
+            serverName,
+            initialized: false,
+            acpChannelLive: false,
+            resources: [],
+            errors: [
+              {
+                kind: 'mcp_resources' as const,
+                status: 'not_started' as const,
+                hint: 'ACP method not supported by this engine',
+              },
+            ],
+          }),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route });
     }

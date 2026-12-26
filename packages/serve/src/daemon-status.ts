@@ -23,6 +23,14 @@ import type {
   DaemonLogMode,
 } from './daemon-logger.js';
 import type { BridgeChannelQuarantineSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  createIdleWorkspaceMcpStatus,
+  STATUS_SCHEMA_VERSION,
+} from '@qwen-code/acp-bridge/status';
+import {
+  errorMessage,
+  fallbackOnAcpMethodNotFound,
+} from './server/acp-method-not-found.js';
 import type {
   AcpSessionBridge,
   BridgeDaemonStatusSnapshot,
@@ -1748,13 +1756,25 @@ async function buildFullStatus(
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
-        workspaceService.getWorkspaceMcpStatus(ctx),
+        fallbackOnAcpMethodNotFound(
+          () => workspaceService.getWorkspaceMcpStatus(ctx),
+          () => createIdleWorkspaceMcpStatus(ctx.workspaceCwd),
+        ),
       ),
       collectSection('workspace.skills', () =>
         workspaceService.getWorkspaceSkillsStatus(ctx),
       ),
       collectSection('workspace.tools', () =>
-        toolsBridge.getWorkspaceToolsStatus(),
+        fallbackOnAcpMethodNotFound(
+          () => toolsBridge.getWorkspaceToolsStatus(),
+          () => ({
+            v: STATUS_SCHEMA_VERSION,
+            workspaceCwd: ctx.workspaceCwd,
+            initialized: true as const,
+            acpChannelLive: true,
+            tools: [],
+          }),
+        ),
       ),
       collectSection('workspace.providers', () =>
         workspaceService.getWorkspaceProvidersStatus(ctx),
@@ -1842,7 +1862,7 @@ async function collectSection<T>(
       durationMs: Date.now() - startMs,
       error: {
         kind: err instanceof SectionTimeoutError ? 'timeout' : 'error',
-        message: err instanceof Error ? err.message : String(err),
+        message: errorMessage(err),
       },
     };
   }

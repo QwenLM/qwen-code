@@ -34,6 +34,13 @@ import {
 import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  extractAcpMethodNotFoundMethod,
+  fallbackOnAcpMethodNotFound,
+  isAcpMethodNotFoundError,
+} from './acp-method-not-found.js';
+import {
   AcpChildCapacityExceededError,
   BranchWhilePromptActiveError,
   BridgeChannelQuarantinedError,
@@ -1519,6 +1526,7 @@ export function sendBridgeError(
       }
     }
   }
+  if (sendAcpMethodNotFoundError(res, err, ctx, daemonLog)) return;
   // 5xx is the kind of error operators need to see in their daemon log
   // — bridge ENOMEM, agent stack trace, unexpected throw, etc. Without
   // logging here every 500 disappears once the caller consumes the
@@ -1530,24 +1538,29 @@ export function sendBridgeError(
   res.status(500).json(errorPayload(err));
 }
 
-/**
- * Coerce an arbitrary thrown value to a useful string. Plain `String(err)`
- * yields `[object Object]` for JSON-RPC-shaped errors (`{code, message,
- * data}`) which are exactly what the ACP SDK forwards from the agent. Try
- * the `message` field first, fall back to JSON-stringify, then `String`.
- */
-export function errorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (err && typeof err === 'object') {
-    const maybe = (err as { message?: unknown }).message;
-    if (typeof maybe === 'string' && maybe.length > 0) return maybe;
-    try {
-      return JSON.stringify(err);
-    } catch {
-      /* fall through */
-    }
-  }
-  return String(err);
+export {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  extractAcpMethodNotFoundMethod,
+  fallbackOnAcpMethodNotFound,
+  isAcpMethodNotFoundError,
+};
+
+export function sendAcpMethodNotFoundError(
+  res: Response,
+  err: unknown,
+  ctx?: BridgeErrorContext,
+  daemonLog?: DaemonLogger,
+): boolean {
+  if (!isAcpMethodNotFoundError(err)) return false;
+  const payload = acpMethodNotFoundPayload(err);
+  recordExpectedBridgeError(
+    err instanceof Error ? err : new Error(payload.error),
+    ctx,
+    daemonLog,
+  );
+  res.status(501).json(payload);
+  return true;
 }
 
 /**

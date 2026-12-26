@@ -37,6 +37,7 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../../workspace-registry.js';
+import { isAcpMethodNotFoundError } from '../../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../../server/error-response.js';
 import {
   assertSessionArchived,
@@ -102,13 +103,9 @@ import {
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
 
 function isIgnorableTranscriptFlushError(error: unknown): boolean {
-  if (error instanceof SessionNotFoundError) return true;
-  const check = (err: unknown): boolean => {
-    if (typeof err !== 'object' || err === null) return false;
-    const rec = err as { code?: unknown; cause?: unknown };
-    return rec.code === -32601 || (rec.cause !== undefined && check(rec.cause));
-  };
-  return check(error);
+  return (
+    error instanceof SessionNotFoundError || isAcpMethodNotFoundError(error)
+  );
 }
 
 interface TranscriptLiveSummaryState {

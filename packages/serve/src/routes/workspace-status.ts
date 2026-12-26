@@ -5,7 +5,12 @@
  */
 
 import type { Application, RequestHandler } from 'express';
+import {
+  createIdleWorkspaceMcpStatus,
+  STATUS_SCHEMA_VERSION,
+} from '@qwen-code/acp-bridge/status';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import {
   createBuildWorkspaceCtx,
@@ -67,13 +72,14 @@ export function registerWorkspaceStatusRoutes(
   app.get('/workspace/mcp', async (_req, res) => {
     try {
       const ctx = buildWorkspaceCtx('GET /workspace/mcp');
-      res
-        .status(200)
-        .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            workspace.getWorkspaceMcpStatus(ctx),
+      res.status(200).json(
+        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+          fallbackOnAcpMethodNotFound(
+            () => workspace.getWorkspaceMcpStatus(ctx),
+            () => createIdleWorkspaceMcpStatus(boundWorkspace),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/mcp' });
     }
@@ -96,13 +102,28 @@ export function registerWorkspaceStatusRoutes(
       return;
     }
     try {
-      res
-        .status(200)
-        .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            bridge.getWorkspaceMcpToolsStatus(serverName),
+      res.status(200).json(
+        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+          fallbackOnAcpMethodNotFound(
+            () => bridge.getWorkspaceMcpToolsStatus(serverName),
+            () => ({
+              v: STATUS_SCHEMA_VERSION,
+              workspaceCwd: boundWorkspace,
+              serverName,
+              initialized: false,
+              acpChannelLive: false,
+              tools: [],
+              errors: [
+                {
+                  kind: 'mcp_tools' as const,
+                  status: 'not_started' as const,
+                  hint: 'ACP method not supported by this engine',
+                },
+              ],
+            }),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/mcp/:server/tools' });
     }
@@ -125,13 +146,28 @@ export function registerWorkspaceStatusRoutes(
       return;
     }
     try {
-      res
-        .status(200)
-        .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            bridge.getWorkspaceMcpResourcesStatus(serverName),
+      res.status(200).json(
+        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+          fallbackOnAcpMethodNotFound(
+            () => bridge.getWorkspaceMcpResourcesStatus(serverName),
+            () => ({
+              v: STATUS_SCHEMA_VERSION,
+              workspaceCwd: boundWorkspace,
+              serverName,
+              initialized: false,
+              acpChannelLive: false,
+              resources: [],
+              errors: [
+                {
+                  kind: 'mcp_resources' as const,
+                  status: 'not_started' as const,
+                  hint: 'ACP method not supported by this engine',
+                },
+              ],
+            }),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, {
         route: 'GET /workspace/mcp/:server/resources',
@@ -205,13 +241,20 @@ export function registerWorkspaceStatusRoutes(
 
   app.get('/workspace/tools', async (_req, res) => {
     try {
-      res
-        .status(200)
-        .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            bridge.getWorkspaceToolsStatus(),
+      res.status(200).json(
+        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+          fallbackOnAcpMethodNotFound(
+            () => bridge.getWorkspaceToolsStatus(),
+            () => ({
+              v: STATUS_SCHEMA_VERSION,
+              workspaceCwd: boundWorkspace,
+              initialized: true as const,
+              acpChannelLive: true,
+              tools: [],
+            }),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/tools' });
     }
@@ -307,13 +350,14 @@ export function registerWorkspaceQualifiedStatusRoutes(
     const route = 'GET /workspaces/:workspace/mcp';
     const ctx = createBuildWorkspaceCtx(runtime.workspaceCwd)(route);
     try {
-      res
-        .status(200)
-        .json(
-          await runInRuntimeGeneration(runtime, () =>
-            runtime.workspaceService.getWorkspaceMcpStatus(ctx),
+      res.status(200).json(
+        await runInRuntimeGeneration(runtime, () =>
+          fallbackOnAcpMethodNotFound(
+            () => runtime.workspaceService.getWorkspaceMcpStatus(ctx),
+            () => createIdleWorkspaceMcpStatus(runtime.workspaceCwd),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route });
     }
@@ -339,13 +383,28 @@ export function registerWorkspaceQualifiedStatusRoutes(
     }
     const route = 'GET /workspaces/:workspace/mcp/:server/tools';
     try {
-      res
-        .status(200)
-        .json(
-          await runInRuntimeGeneration(runtime, () =>
-            runtime.bridge.getWorkspaceMcpToolsStatus(serverName),
+      res.status(200).json(
+        await runInRuntimeGeneration(runtime, () =>
+          fallbackOnAcpMethodNotFound(
+            () => runtime.bridge.getWorkspaceMcpToolsStatus(serverName),
+            () => ({
+              v: STATUS_SCHEMA_VERSION,
+              workspaceCwd: runtime.workspaceCwd,
+              serverName,
+              initialized: false,
+              acpChannelLive: false,
+              tools: [],
+              errors: [
+                {
+                  kind: 'mcp_tools' as const,
+                  status: 'not_started' as const,
+                  hint: 'ACP method not supported by this engine',
+                },
+              ],
+            }),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route });
     }
@@ -371,13 +430,28 @@ export function registerWorkspaceQualifiedStatusRoutes(
     }
     const route = 'GET /workspaces/:workspace/mcp/:server/resources';
     try {
-      res
-        .status(200)
-        .json(
-          await runInRuntimeGeneration(runtime, () =>
-            runtime.bridge.getWorkspaceMcpResourcesStatus(serverName),
+      res.status(200).json(
+        await runInRuntimeGeneration(runtime, () =>
+          fallbackOnAcpMethodNotFound(
+            () => runtime.bridge.getWorkspaceMcpResourcesStatus(serverName),
+            () => ({
+              v: STATUS_SCHEMA_VERSION,
+              workspaceCwd: runtime.workspaceCwd,
+              serverName,
+              initialized: false,
+              acpChannelLive: false,
+              resources: [],
+              errors: [
+                {
+                  kind: 'mcp_resources' as const,
+                  status: 'not_started' as const,
+                  hint: 'ACP method not supported by this engine',
+                },
+              ],
+            }),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route });
     }
@@ -406,13 +480,20 @@ export function registerWorkspaceQualifiedStatusRoutes(
     if (!runtime) return;
     const route = 'GET /workspaces/:workspace/tools';
     try {
-      res
-        .status(200)
-        .json(
-          await runInRuntimeGeneration(runtime, () =>
-            runtime.bridge.getWorkspaceToolsStatus(),
+      res.status(200).json(
+        await runInRuntimeGeneration(runtime, () =>
+          fallbackOnAcpMethodNotFound(
+            () => runtime.bridge.getWorkspaceToolsStatus(),
+            () => ({
+              v: STATUS_SCHEMA_VERSION,
+              workspaceCwd: runtime.workspaceCwd,
+              initialized: true as const,
+              acpChannelLive: true,
+              tools: [],
+            }),
           ),
-        );
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route });
     }

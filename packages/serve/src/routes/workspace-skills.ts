@@ -5,7 +5,10 @@
  */
 
 import type { Application, Request, RequestHandler, Response } from 'express';
-import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
+import {
+  createIdleWorkspaceSkillsStatus,
+  type ServeWorkspaceSkillsStatus,
+} from '@qwen-code/acp-bridge/status';
 import {
   evaluateDaemonWorkspaceTrust,
   type DaemonTrustPolicySnapshot,
@@ -19,6 +22,7 @@ import {
   runSkillArchiveInstall,
   sendSkillArchiveError,
 } from './skill-archive-install.js';
+import { fallbackOnAcpMethodNotFound } from '../server/acp-method-not-found.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -655,13 +659,16 @@ export function registerWorkspaceSkillsRoutes(
     if (!requireTrustedWorkspaceRuntime(deps.workspaceRuntime, res)) return;
     const runtimeRoute = 'GET /workspace/runtime/skills';
     try {
-      res
-        .status(200)
-        .json(
-          await deps.workspaceRuntime.workspaceService.getWorkspaceSkillsRuntimeStatus(
-            buildWorkspaceCtx(runtimeRoute),
-          ),
-        );
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () =>
+            deps.workspaceRuntime.workspaceService.getWorkspaceSkillsRuntimeStatus(
+              buildWorkspaceCtx(runtimeRoute),
+            ),
+          () =>
+            createIdleWorkspaceSkillsStatus(deps.workspaceRuntime.workspaceCwd),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route: runtimeRoute });
     }
@@ -1089,13 +1096,15 @@ export function registerWorkspaceQualifiedSkillsRoutes(
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     const runtimeRoute = 'GET /workspaces/:workspace/runtime/skills';
     try {
-      res
-        .status(200)
-        .json(
-          await runtime.workspaceService.getWorkspaceSkillsRuntimeStatus(
-            createBuildWorkspaceCtx(runtime.workspaceCwd)(runtimeRoute),
-          ),
-        );
+      res.status(200).json(
+        await fallbackOnAcpMethodNotFound(
+          () =>
+            runtime.workspaceService.getWorkspaceSkillsRuntimeStatus(
+              createBuildWorkspaceCtx(runtime.workspaceCwd)(runtimeRoute),
+            ),
+          () => createIdleWorkspaceSkillsStatus(runtime.workspaceCwd),
+        ),
+      );
     } catch (error) {
       deps.sendBridgeError(res, error, { route: runtimeRoute });
     }

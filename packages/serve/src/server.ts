@@ -29,7 +29,10 @@ import {
 } from './server/lazy-route.js';
 import type { mountHostedHarnessSubsystem as MountHostedHarnessSubsystemFn } from './hosted-harness-mount.js';
 import type { DaemonStatusProvider } from '@qwen-code/acp-bridge';
-import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  createIdleWorkspaceMcpStatus,
+  SERVE_CONTROL_EXT_METHODS,
+} from '@qwen-code/acp-bridge/status';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { supportsLocalExtensionTurnStore } from '@qwen-code/qwen-code-core/extension/turn-readers.js';
 import { readCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
@@ -327,6 +330,7 @@ import {
   type ServeHealthMonitorDeps,
 } from './server/health-monitors.js';
 import {
+  fallbackOnAcpMethodNotFound,
   sendBridgeError as sendBridgeErrorResponse,
   sendPermissionVoteError as sendPermissionVoteErrorResponse,
   type SendBridgeError,
@@ -4269,7 +4273,10 @@ export function createServeApp(
         captureGenerationAssertion: capturePrimaryGenerationAssertion,
         getMcpServers: async () => {
           const ctx = buildWorkspaceCtx('POST /session/:id/a2ui-action');
-          const status = await primaryWorkspace.getWorkspaceMcpStatus(ctx);
+          const status = await fallbackOnAcpMethodNotFound(
+            () => primaryWorkspace.getWorkspaceMcpStatus(ctx),
+            () => createIdleWorkspaceMcpStatus(primaryBoundWorkspace),
+          );
           return (status.servers ?? []) as Array<{
             name: string;
             mcpStatus?: string;
@@ -4735,12 +4742,20 @@ export function createServeApp(
     bridge: primaryBridge,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
+    readPersistedGoal: (sessionId) =>
+      createWorkspaceRuntimeSessionService(
+        workspaceRegistry.primary,
+      ).readPersistedSessionGoal(sessionId),
   });
   // The qualified listing lets a multi-workspace Web Shell aggregate every
   // registered project's goals, not just the primary's.
   registerWorkspaceQualifiedGoalsRoutes(app, {
     workspaceRegistry,
     conversationRuntimeActivity,
+    readPersistedGoal: (runtime, sessionId) =>
+      createWorkspaceRuntimeSessionService(runtime).readPersistedSessionGoal(
+        sessionId,
+      ),
   });
   registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 

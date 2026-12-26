@@ -55,7 +55,7 @@ type DraftRow = {
   enabled?: boolean | null;
   effort?: DaemonModelPreferenceEffort | null;
 };
-type Feedback = { error?: string; saved?: boolean };
+type Feedback = { error?: string; saved?: boolean; restartRequired?: boolean };
 
 export interface ModelDefaultsState {
   scope: DaemonModelPreferenceScope;
@@ -63,7 +63,9 @@ export interface ModelDefaultsState {
   loading?: boolean;
   error?: Error;
   onReload?: () => void;
-  onSave: (patch: DaemonModelPreferencesPatch) => Promise<void>;
+  onSave: (
+    patch: DaemonModelPreferencesPatch,
+  ) => Promise<DaemonModelPreferences | void>;
 }
 
 export interface ModelDefaultsDirtyCounts {
@@ -180,7 +182,9 @@ export function useWorkspaceModelDefaults(
   useWorkspaceEventReload(catalogVersion, reload, true, true);
   const onSave = useCallback(
     async (patch: DaemonModelPreferencesPatch) => {
-      replaceData(await target.updateModelPreferences(patch));
+      const updated = await target.updateModelPreferences(patch);
+      replaceData(updated);
+      return updated;
     },
     [replaceData, target],
   );
@@ -262,9 +266,11 @@ export function useModelDefaults(
     setSaving(scope);
     setStatus();
     try {
-      await state.onSave({ scope, changes });
+      const result = await state.onSave({ scope, changes });
       clear();
-      setStatus({ saved: true });
+      setStatus(
+        result?.requiresRestart ? { restartRequired: true } : { saved: true },
+      );
     } catch (cause) {
       if (cause instanceof DaemonHttpError && cause.status === 409) {
         setStaleData(data);
@@ -323,15 +329,17 @@ export function useModelDefaults(
           </span>
         ) : (
           <span role="status">
-            {status?.saved
-              ? t('settings.models.saved')
-              : [
-                  changes.length &&
-                    t('settings.models.modified', { count: changes.length }),
-                  t('settings.modelPreferences.appliesNextTurn'),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
+            {status?.restartRequired
+              ? t('settings.requiresRestart')
+              : status?.saved
+                ? t('settings.models.saved')
+                : [
+                    changes.length &&
+                      t('settings.models.modified', { count: changes.length }),
+                    t('settings.modelPreferences.appliesNextTurn'),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
           </span>
         )}
         <div className="flex gap-2">

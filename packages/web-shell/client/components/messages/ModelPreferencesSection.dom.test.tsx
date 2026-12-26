@@ -316,6 +316,43 @@ describe('WorkspaceModelDefaultsBridge', () => {
     expect(preferencesApi.modelPreferences).toHaveBeenCalledOnce();
   });
 
+  it('shows a restart notice instead of plain Saved when updateModelPreferences returns requiresRestart', async () => {
+    preferencesApi.modelPreferences
+      .mockReset()
+      .mockResolvedValueOnce({ workspaceWritable: true, models: [chat] });
+    preferencesApi.updateModelPreferences.mockReset().mockResolvedValueOnce({
+      workspaceWritable: true,
+      requiresRestart: true,
+      models: [
+        {
+          ...chat,
+          values: {
+            ...chat.values,
+            workspace: { contextWindow: 160_000 },
+            effective: { ...chat.values.effective, contextWindow: 160_000 },
+          },
+        },
+      ],
+    });
+    const { container } = await renderBridge();
+
+    const editor = container.querySelector<HTMLInputElement>(
+      '[aria-label="Chat · Context window"]',
+    )!;
+    input(editor, '160000');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[type="submit"]')!
+        .click(),
+    );
+
+    expect(editor.value).toBe('160000');
+    const statusText = container.querySelector('[role="status"]')?.textContent;
+    expect(statusText).toBe('This change requires a restart to take effect.');
+    expect(statusText).not.toBe('Saved');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('reloads modelPreferences when catalogVersion increments so deleted secondary models do not linger as ghost rows', async () => {
     const removedRow = {
       ...chat,

@@ -19,6 +19,7 @@ import {
   SessionNotFoundError,
   SessionConflictError,
 } from '../acp-session-bridge.js';
+import { isAcpMethodNotFoundError } from './acp-method-not-found.js';
 import { sessionAttachmentsRoots } from '../session-attachments-root.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PersistedWorkspaceHistory } from '../persisted-workspace-history.js';
@@ -76,8 +77,31 @@ export async function readWorkspaceSessionContext(
   live: boolean,
 ): Promise<WorkspaceSessionContext> {
   if (live && 'bridge' in runtime) {
-    const context = await runtime.bridge.getSessionContextStatus(sessionId);
-    return { ...context, source: 'live' };
+    try {
+      const context = await runtime.bridge.getSessionContextStatus(sessionId);
+      return { ...context, source: 'live' };
+    } catch (err) {
+      if (!isAcpMethodNotFoundError(err)) throw err;
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const persisted = await service.readPersistedSessionContext(sessionId);
+      if (persisted === 'conflict') throw new SessionConflictError(sessionId);
+      if (persisted) {
+        return {
+          v: 1,
+          source: 'persisted',
+          sessionId,
+          workspaceCwd: runtime.workspaceCwd,
+          persisted,
+        };
+      }
+      return {
+        v: 1,
+        source: 'live',
+        sessionId,
+        workspaceCwd: runtime.workspaceCwd,
+        state: { configOptions: [] },
+      };
+    }
   }
   const service = createWorkspaceRuntimeSessionService(runtime);
   const persisted = await service.readPersistedSessionContext(sessionId);
@@ -98,8 +122,22 @@ export async function readWorkspaceSessionGoal(
   live: boolean,
 ): Promise<WorkspaceSessionGoal> {
   if (live && 'bridge' in runtime) {
-    const goal = await runtime.bridge.getSessionGoal(sessionId);
-    return { source: 'live', snapshot: goal.snapshot };
+    try {
+      const goal = await runtime.bridge.getSessionGoal(sessionId);
+      return { source: 'live', snapshot: goal.snapshot };
+    } catch (err) {
+      if (!isAcpMethodNotFoundError(err)) throw err;
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const persisted = await service.readPersistedSessionGoal(sessionId);
+      if (persisted === 'conflict') throw new SessionConflictError(sessionId);
+      if (persisted) {
+        return { source: 'persisted', snapshot: persisted };
+      }
+      return {
+        source: 'live',
+        snapshot: { v: 2, goal: null, activity: 'idle' },
+      };
+    }
   }
   const service = createWorkspaceRuntimeSessionService(runtime);
   const persisted = await service.readPersistedSessionGoal(sessionId);
