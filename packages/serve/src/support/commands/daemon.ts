@@ -2076,16 +2076,9 @@ export async function runDaemonRestart(
     );
     return 1;
   }
-  if (plan.workspaces && plan.workspaces.length > 0) {
+  if (!record.managedLocal?.managedOnly && plan.workspaces?.length) {
     try {
-      if (record.managedLocal?.managedOnly) {
-        const paths = await managedOnlyWorkspaces(plan.workspaces);
-        if (plan.workspaces.some((cwd, i) => cwd !== paths[i])) {
-          throw new Error('Managed workspace paths changed since startup.');
-        }
-      } else {
-        await deps.validateWorkspaces(plan.workspaces);
-      }
+      await deps.validateWorkspaces(plan.workspaces);
     } catch (error) {
       writeStderrLine(
         `qwen daemon: cannot restart: ${
@@ -2113,6 +2106,13 @@ export async function runDaemonRestart(
         deps.validateManagedDatabase ??
         defaultRestartDeps.validateManagedDatabase!
       )(record, plan);
+      // Check replay paths last: token and database probes can take seconds.
+      if (record.managedLocal.managedOnly && plan.workspaces?.length) {
+        const paths = await managedOnlyWorkspaces(plan.workspaces);
+        if (plan.workspaces.some((cwd, i) => cwd !== paths[i])) {
+          throw new Error('Managed workspace paths changed since startup.');
+        }
+      }
     } catch (error) {
       writeStderrLine(
         `qwen daemon: cannot restart: ${

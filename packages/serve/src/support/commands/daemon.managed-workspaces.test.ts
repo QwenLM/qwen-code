@@ -55,15 +55,21 @@ it('replays only explicit Managed paths and refuses missing or redirected direct
       b,
     ]);
     const run = vi.fn(() => ({ status: 0 }));
-    const restart = () =>
+    const restart = (validateManagedDatabase?: () => Promise<void>) =>
       runDaemonRestart(record, plan, {
         run,
+        validateManagedDatabase,
         entries: () => [],
         hostedBy: () => false,
         validateWorkspaces: vi.fn(),
         rejectsToken: async () => false,
       });
-    fs.renameSync(parent, path.join(root, 'moved'));
+    expect(
+      await restart(async () => {
+        fs.renameSync(parent, path.join(root, 'moved'));
+      }),
+    ).toBe(1);
+    expect(run).not.toHaveBeenCalled();
     expect(await restart()).toBe(1);
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining(b));
     expect(run).not.toHaveBeenCalled();
