@@ -3347,11 +3347,11 @@ export default {
     'Memories are advisory context, not enforced rules. Use /permissions for rules that must be enforced.',
   'advisory context only; use /permissions for enforced rules':
     'advisory context only; use /permissions for enforced rules',
-  'toolDisplayName.Swarm': 'Swarm',
-  'toolDisplayName.SwarmPlan': 'SwarmPlan',
-  'toolDisplayName.PostMessage': 'PostMessage',
-  'toolDisplayName.ReadBoard': 'ReadBoard',
-  'toolDisplayName.SwarmWait': 'SwarmWait',
+  'toolDisplayName.Swarm': 'toolDisplayName.Swarm',
+  'toolDisplayName.SwarmPlan': 'toolDisplayName.SwarmPlan',
+  'toolDisplayName.PostMessage': 'toolDisplayName.PostMessage',
+  'toolDisplayName.ReadBoard': 'toolDisplayName.ReadBoard',
+  'toolDisplayName.SwarmWait': 'toolDisplayName.SwarmWait',
   'Start or control a Swarm multi-agent session':
     'Start or control a Swarm multi-agent session',
 };
