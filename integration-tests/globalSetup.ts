@@ -5,7 +5,7 @@
  */
 
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,6 +33,25 @@ export async function setup() {
     await mkdir(integrationTestsDir, { recursive: true });
     runDir = await mkdtemp(join(integrationTestsDir, `${Date.now()}-`));
     sdkE2eRunDir = await mkdtemp(join(integrationTestsDir, 'sdk-e2e-'));
+
+    // Playwright resolves its installed browsers from HOME in each new worker.
+    const browsers =
+      process.env['PLAYWRIGHT_BROWSERS_PATH'] ??
+      process.env['npm_config_playwright_browsers_path'] ??
+      process.env['npm_package_config_playwright_browsers_path'];
+    if (!browsers) {
+      const cache =
+        process.platform === 'darwin'
+          ? join(homedir(), 'Library', 'Caches')
+          : process.platform === 'win32'
+            ? process.env['LOCALAPPDATA'] || join(homedir(), 'AppData', 'Local')
+            : process.env['XDG_CACHE_HOME'] || join(homedir(), '.cache');
+      previousEnv.set(
+        'PLAYWRIGHT_BROWSERS_PATH',
+        process.env['PLAYWRIGHT_BROWSERS_PATH'],
+      );
+      process.env['PLAYWRIGHT_BROWSERS_PATH'] = join(cache, 'ms-playwright');
+    }
 
     // Never seed a test run from host files, even when QWEN_HOME is pinned.
     const env = {

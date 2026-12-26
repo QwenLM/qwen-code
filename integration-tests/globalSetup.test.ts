@@ -74,6 +74,36 @@ describe('globalSetup isolation', () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it.each([undefined, '0'])(
+    'keeps Playwright browser lookup stable with PLAYWRIGHT_BROWSERS_PATH=%s',
+    async (configured) => {
+      vi.stubEnv('PLAYWRIGHT_BROWSERS_PATH', configured);
+      for (const key of [
+        'XDG_CACHE_HOME',
+        'LOCALAPPDATA',
+        'npm_config_playwright_browsers_path',
+        'npm_package_config_playwright_browsers_path',
+      ]) {
+        vi.stubEnv(key, undefined);
+      }
+      const chromiumPath = () =>
+        execFileSync(
+          process.execPath,
+          [
+            '-e',
+            "process.stdout.write(require('playwright').chromium.executablePath())",
+          ],
+          { encoding: 'utf8' },
+        );
+      const before = chromiumPath();
+      await setup();
+      expect(homedir()).not.toBe(host);
+      expect(chromiumPath()).toBe(before);
+      await teardown();
+      expect(process.env['PLAYWRIGHT_BROWSERS_PATH']).toBe(configured);
+    },
+  );
+
   it('isolates inherited auto-memory in child processes and restores the override', async () => {
     const base = join(host, 'memory-base');
     await mkdir(base);
