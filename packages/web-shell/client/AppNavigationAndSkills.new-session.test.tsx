@@ -94,6 +94,50 @@ describe('App session callbacks', () => {
     });
   });
 
+  it('keeps standalone session context when receiving qwen:new-session', async () => {
+    mockConnection.sessionContext = { kind: 'standalone' };
+    mockWorkspace.capabilities = {
+      features: [],
+      workspaces: [],
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    await flush();
+    mockSessionActions.clearSession.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('qwen:new-session'));
+      await Promise.resolve();
+    });
+
+    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+    expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
+      preserveFirstPrompt: true,
+    });
+  });
+
+  it('keeps the default context when sessionContext is unset', async () => {
+    mockConnection.sessionContext = undefined;
+    mockWorkspace.capabilities = {
+      features: [],
+      workspaces: [
+        { id: 'primary', cwd: '/workspace', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    renderApp();
+    await flush();
+    mockSessionActions.clearSession.mockClear();
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('qwen:new-session'));
+      await Promise.resolve();
+    });
+
+    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+    expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
+      preserveFirstPrompt: true,
+    });
+  });
+
   it('drops Live context when qwen:new-session falls back to standalone', async () => {
     mockConnection.sessionContext = { kind: 'live' };
     mockWorkspace.capabilities = {
