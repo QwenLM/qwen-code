@@ -8,7 +8,10 @@ import type {
   Config,
   SessionModelRecordPayload,
 } from '@qwen-code/qwen-code-core';
-import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import {
+  copyModelPreferences,
+  type ModelPreferences,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { QWEN_CODE_SERVE_ENV } from '../../config/acp-channel-fallback.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
@@ -23,6 +26,7 @@ import { recordDaemonSessionModelFromConfig } from '../session-model-persistence
 
 export class SessionEffortPersistence {
   private selection?: ReasoningSelection;
+  private workspaceModelPreferences?: ModelPreferences;
 
   constructor(
     private readonly config: Config,
@@ -57,6 +61,10 @@ export class SessionEffortPersistence {
     this.selection = selection;
   }
 
+  set workspaceModel(model: LoadedSettings['merged']['model']) {
+    this.workspaceModelPreferences = copyModelPreferences(model?.preferences);
+  }
+
   get hasSessionOverride(): boolean {
     return (
       this.records &&
@@ -81,7 +89,8 @@ export class SessionEffortPersistence {
     );
     if (this.config.hasWorkspaceModelReasoningPreference?.()) {
       this.config.setModelPreferences(
-        copyModelPreferences(this.settings.merged.model?.preferences),
+        this.workspaceModelPreferences ??
+          copyModelPreferences(this.settings.merged.model?.preferences),
         'reasoning',
       );
     } else {

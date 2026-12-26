@@ -12885,6 +12885,7 @@ export class Session implements SessionContext {
   reloadWorkspaceModelPreferences(
     model: LoadedSettings['merged']['model'],
   ): boolean {
+    this.effortPersistence.workspaceModel = model;
     // A passive loop wakeup keeps the session non-idle. Leave preferences
     // pending for prompt() even when no turn is currently running.
     this.pendingWorkspaceModelPreferences = model ?? {};

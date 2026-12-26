@@ -70,7 +70,7 @@ describe('daemon session effort', () => {
     const live = {
       model,
       authType: AuthType.USE_OPENAI,
-      reasoning: { effort: 'high' as const },
+      reasoning: { effort: 'max' as const },
     };
     Object.assign(mockConfig, {
       getContentGeneratorConfig: () => live,
@@ -96,5 +96,51 @@ describe('daemon session effort', () => {
     expect(session.getSessionReasoningSelection()).toBeUndefined();
     expect(live.reasoning).toEqual({ effort: 'high' });
     expect(mockChatRecordingService.recordSessionModel).not.toHaveBeenCalled();
+  });
+
+  it('reapplies the latest workspace model preferences on /clear', async () => {
+    vi.stubEnv('QWEN_CODE_SERVE', '1');
+    const model = 'deepseek-v4-pro';
+    setTestModel(model);
+    const live = {
+      model,
+      authType: AuthType.USE_OPENAI,
+      reasoning: { effort: 'max' as const },
+    };
+    const setModelPreferences = vi.fn();
+    Object.assign(mockConfig, {
+      getContentGeneratorConfig: () => live,
+      hasWorkspaceModelReasoningPreference: vi.fn().mockReturnValue(true),
+      setModelPreferences,
+    });
+    mockSettings.merged.model = {
+      preferences: {
+        'openai/deepseek-v4-pro': { reasoning: { effort: 'high' } },
+      },
+      reasoningEffort: 'high',
+    };
+    await session.setSessionReasoningSelection('max');
+    session.reloadWorkspaceModelPreferences({
+      preferences: {
+        'openai/deepseek-v4-pro': { reasoning: { effort: 'low' } },
+      },
+    });
+    vi.mocked(handleSlashCommand).mockImplementationOnce(
+      async (_query, _abort, _config, _settings, hooks) => {
+        vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+        hooks?.startNewSession?.('new-session-id');
+        return { type: 'message', messageType: 'info', content: 'Cleared.' };
+      },
+    );
+
+    await session.prompt({
+      sessionId: 'test-session-id',
+      prompt: [{ type: 'text', text: '/clear' }],
+    });
+
+    expect(setModelPreferences).toHaveBeenCalledWith(
+      { 'openai/deepseek-v4-pro': { reasoning: { effort: 'low' } } },
+      'reasoning',
+    );
   });
 });

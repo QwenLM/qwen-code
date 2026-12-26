@@ -1404,7 +1404,7 @@ describe('QwenAgent loadSession / resumeSession', () => {
   );
 
   it.each(['load', 'resume'] as const)(
-    'cold %s restores the recorded session reasoning effort before publishing',
+    'cold %s restores the recorded session reasoning effort',
     async (action) => {
       bindRestoreMocks({
         sessionExists: true,
