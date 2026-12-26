@@ -20,6 +20,7 @@ import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SHELL_OUTPUT_UNTRUSTED_FRAMING } from '@qwen-code/qwen-code-core/tools/shell-output-framing.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { LocalShellCaptureRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
 import { formatRecordArtifactReminder } from '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js';
@@ -62,6 +63,12 @@ import {
   type ManagedToolResultPayload,
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
+
+// A regex source for the untrusted-output framing, which stands between a
+// command header and the block it introduces (#17318).
+const FRAMING_SOURCE = SHELL_OUTPUT_UNTRUSTED_FRAMING.map((line) =>
+  line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+).join('\\n');
 
 vi.mock(
   '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js',
@@ -685,7 +692,11 @@ describe.skipIf(process.platform === 'win32')(
           executionStatus: 'success',
           responseParts: [
             {
-              text: expect.stringMatching(/^Command: sleep 0\.2\nDirectory: /),
+              text: expect.stringMatching(
+                new RegExp(
+                  `^Command: sleep 0\\.2\\n${FRAMING_SOURCE}\\nDirectory: `,
+                ),
+              ),
             },
           ],
         },
@@ -2966,7 +2977,11 @@ describe.skipIf(process.platform === 'win32')(
         expect(await readFile(path.join(workspace, 'notes.md'), 'utf8')).toBe(
           'hello\n',
         );
-        expect(text).toMatch(/^Command: echo hello > notes\.md\nDirectory: /);
+        expect(text).toMatch(
+          new RegExp(
+            `^Command: echo hello > notes\\.md\\n${FRAMING_SOURCE}\\nDirectory: `,
+          ),
+        );
         expect(text).not.toContain('record_artifact');
         // The reminder was the only reason this path parsed the command, and
         // loading the parser is what grows each resident Worker.

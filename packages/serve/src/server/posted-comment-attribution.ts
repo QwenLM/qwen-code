@@ -37,6 +37,7 @@ import {
   runSessionScannerWorker,
 } from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
 import { getSessionTranscriptMaxLineBytes } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES } from '@qwen-code/qwen-code-core/tools/shell-output-framing.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 /** Canonical identifier for a conversation (issue) comment. */
@@ -50,6 +51,29 @@ export function reviewCommentKey(id: string | number): string {
 }
 
 const SHELL_TOOL_NAMES = new Set(['run_shell_command', 'shell']);
+
+/**
+ * A shell result opens its block with the shell tool's untrusted-content
+ * framing (#17318): right behind the command line when the result carries one,
+ * else at the very start. Nothing else may come ahead of the block — an anchor
+ * at a known offset is what keeps command OUTPUT from supplying a transcript of
+ * its own (#17325). Results recorded before the framing have none, so both
+ * shapes are read, and so is the framing of every release: a transcript keeps
+ * the copy its release wrote.
+ */
+const FRAMINGS = SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIXES.map((prefix) => ({
+  /** Opens the block. */
+  prefix,
+  /** As a legacy echo carries the framing: after the command's last line. */
+  afterCommand: `\n${prefix.slice(0, -1)}`,
+}));
+
+function unframed(block: string): string {
+  for (const { prefix } of FRAMINGS) {
+    if (block.startsWith(prefix)) return block.slice(prefix.length);
+  }
+  return block;
+}
 
 /**
  * A comment subcommand must sit at the COMMAND position (optionally behind a
@@ -942,7 +966,7 @@ export function extractPostedCommentIds(
     const executedPrefix = 'Executed Command: ';
     const legacyPrefix = 'Command: ';
     const legacy = rawOutput.startsWith(legacyPrefix);
-    let output = rawOutput;
+    let output = legacy ? rawOutput : unframed(rawOutput);
     let commandText = linkedCommand;
     if (output.startsWith(executedPrefix)) {
       const lineEnd = output.indexOf('\n');
@@ -955,7 +979,7 @@ export function extractPostedCommentIds(
       }
       if (typeof decoded !== 'string') continue;
       commandText = decoded;
-      output = output.slice(lineEnd + 1);
+      output = unframed(output.slice(lineEnd + 1));
     }
     const headerPattern =
       /(?:^|\n)Directory: [^\n]*(?:\n(?!Directory: |Output(?: \(stdout and stderr combined\))?: )[^\n]*)*\n(Output(?: \(stdout and stderr combined\))?): /g;
@@ -965,6 +989,13 @@ export function extractPostedCommentIds(
     if (!boundary) continue;
     if (legacy) {
       commandText = output.slice(legacyPrefix.length, boundary.index);
+      // A legacy echo carries the framing between the command and the block.
+      for (const { afterCommand } of FRAMINGS) {
+        if (commandText.endsWith(afterCommand)) {
+          commandText = commandText.slice(0, -afterCommand.length);
+          break;
+        }
+      }
     } else if (boundary.index !== 0) {
       continue;
     }
