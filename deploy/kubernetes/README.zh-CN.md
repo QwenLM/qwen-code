@@ -221,6 +221,13 @@ Turn 会在 120 秒认领截止时间后以 `hosted_harness_capacity_unavailable
   60 秒后离开；答复到达后可在任意 Pod 上继续。不打开时，一个未处理的审批就会让正在
   停止的 Pod 等满整个停止时限。默认打开所需的测量见
   [#20037](https://github.com/QwenLM/qwen-code/issues/20037)。
+- **Turn 时限**：`server.approvalTimeoutSeconds`（1 到 86400）设置
+  `QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT`，即审批或问题等待用户多久后过期。
+  `server.turnDeadlineSeconds`（1 到 2147483）设置
+  `QWEN_MANAGED_AGENT_HARNESS_TURN_DEADLINE`，即一个 Turn 总共可以运行多久。两者默认
+  为空，此时使用服务端默认的 10 分钟和 30 分钟。Turn 等待用户的时间计入其时限，因此
+  Turn 时限应明显大于审批时限。调大 Turn 时限也意味着：如果模型流卡住且无人取消，该
+  Turn 可能运行更久。Session 沿用创建时的审批时限；Turn 时限对每个新 Turn 生效。
 - **内部 CA 轮换**：服务端 Pod 通过 Spring Boot SSL bundle 文件监听（`reload-on-update=true`）
   原地热加载 `tls.crt`/`tls.key`。由于 Node.js 仅在进程启动时读取
   `NODE_EXTRA_CA_CERTS`，轮换内部 CA 需采用两步滚动：先将新旧 CA 同时写入 `ca.crt`

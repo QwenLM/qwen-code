@@ -421,7 +421,13 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
             headers: { 'content-type': 'application/json' },
           });
         if (url.endsWith('/managed/local/ops/status')) {
-          return json(makeDegradedOps());
+          return json({
+            ...makeDegradedOps(),
+            workerGateway: {
+              enabled: true,
+              publicUrl: 'http://127.0.0.1:8780',
+            },
+          });
         }
         if (url.endsWith('/v1/personal-workers/nodes')) {
           proxyCalls.push({
@@ -569,7 +575,7 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
       dialog!.querySelector('[data-testid="enrollment-command-value"]')
         ?.textContent,
     ).toBe(
-      'qwen worker connect --server http://localhost:4170 --token proxy-token-123 --root /srv/ops --start',
+      'qwen worker connect --server http://127.0.0.1:8780 --token proxy-token-123 --root /srv/ops --start',
     );
   });
 
