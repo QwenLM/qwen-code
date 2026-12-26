@@ -163,6 +163,9 @@ function activityTime(at: string): number | undefined {
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   const second = Number(match[6]);
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth =
+    month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31;
   if (
     !Number.isFinite(year) ||
     month < 1 ||
@@ -171,7 +174,7 @@ function activityTime(at: string): number | undefined {
     minute > 59 ||
     second > 59 ||
     day < 1 ||
-    day > new Date(Date.UTC(year, month, 0)).getUTCDate()
+    day > daysInMonth
   ) {
     return undefined;
   }
@@ -1009,6 +1012,7 @@ export function ChannelsManagerPage({
                                   disabled={
                                     !canManage || busy !== null || loading
                                   }
+                                  aria-label={`${t('channels.action.restart')}: ${channel.name}`}
                                   onSelect={() =>
                                     void runAction(channel, 'restart', () =>
                                       restart(channel.name),
@@ -1171,7 +1175,7 @@ export function ChannelsManagerPage({
               <Button
                 key={descriptor.type}
                 variant="outline"
-                disabled={loading}
+                disabled={!canManage || !snapshot || loading}
                 className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
                 onClick={() => {
                   setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
@@ -1281,12 +1285,12 @@ export function ChannelsManagerPage({
             </Alert>
           ) : null}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>
+            <AlertDialogCancel disabled={deleting || loading}>
               {t('channels.editor.cancel')}
             </AlertDialogCancel>
             <Button
               variant="destructive"
-              disabled={deleting}
+              disabled={deleting || loading}
               onClick={() => void deleteChannel()}
             >
               {deleting ? <Spinner /> : null}

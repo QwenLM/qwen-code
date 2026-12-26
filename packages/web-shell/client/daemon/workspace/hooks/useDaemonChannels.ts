@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DaemonChannelStartupRequest,
   DaemonChannelUpsertRequest,
@@ -56,11 +56,13 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
   );
   const enabled =
     resourceOptions.enabled !== false && workspaceCwd !== undefined;
-  const errorWorkspacesRef = useRef<WeakMap<Error, string>>(new WeakMap());
+  const [errorWorkspaces] = useState(() => new WeakMap<Error, string>());
+  const loadSeqRef = useRef(0);
   const load = useCallback(async (): Promise<WorkspaceChannelsResource> => {
     if (!workspaceCwd) {
       throw new Error('Channel management requires a workspace.');
     }
+    const seq = ++loadSeqRef.current;
     try {
       const data = workspaceClient
         ? await Promise.all([
@@ -75,10 +77,12 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
     } catch (error) {
       const normalized =
         error instanceof Error ? error : new Error(String(error));
-      errorWorkspacesRef.current.set(normalized, workspaceCwd);
+      if (seq === loadSeqRef.current) {
+        errorWorkspaces.set(normalized, workspaceCwd);
+      }
       throw normalized;
     }
-  }, [actions, workspaceClient, workspaceCwd]);
+  }, [actions, errorWorkspaces, workspaceClient, workspaceCwd]);
   const resource = useDaemonResource(load, {
     ...resourceOptions,
     autoLoad: false,
@@ -220,8 +224,7 @@ export function useDaemonChannels(options: DaemonChannelsOptions = {}) {
       : undefined,
     loading: resource.loading,
     error:
-      resource.error &&
-      errorWorkspacesRef.current.get(resource.error) === workspaceCwd
+      resource.error && errorWorkspaces.get(resource.error) === workspaceCwd
         ? resource.error
         : undefined,
     reload,

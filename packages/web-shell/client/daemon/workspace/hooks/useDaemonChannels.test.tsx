@@ -378,6 +378,7 @@ describe('useDaemonChannels', () => {
     let rejectOldA!: (reason: unknown) => void;
     let resolveNewA!: (value: ReturnType<typeof channelData>) => void;
     let resolveB!: (value: ReturnType<typeof channelData>) => void;
+    const sharedError = new Error('workspace-b unavailable');
     actions.loadChannels
       .mockImplementationOnce(
         () =>
@@ -385,7 +386,7 @@ describe('useDaemonChannels', () => {
             rejectOldA = reject;
           }),
       )
-      .mockRejectedValueOnce(new Error('workspace-b unavailable'))
+      .mockRejectedValueOnce(sharedError)
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
@@ -416,7 +417,7 @@ describe('useDaemonChannels', () => {
     expect(result?.error).toBeUndefined();
 
     await act(async () => {
-      rejectOldA(new Error('old workspace-a failure'));
+      rejectOldA(sharedError);
       await Promise.resolve();
     });
     expect(result?.error).toBeUndefined();
