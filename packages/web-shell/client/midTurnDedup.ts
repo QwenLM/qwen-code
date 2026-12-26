@@ -117,28 +117,3 @@ export function onceCallback(cb?: () => void): (() => void) | undefined {
     cb();
   };
 }
-
-export type AdmissionLifecycle = 'started' | 'removed';
-
-export function recordAdmissionLifecycle(
-  map: Map<string, AdmissionLifecycle>,
-  promptId: string,
-  state: AdmissionLifecycle,
-  outstandingRef?: { readonly current: number },
-) {
-  if (state === 'removed' && map.get(promptId) === 'started') return;
-  map.delete(promptId);
-  map.set(promptId, state);
-  while (map.size > 500 && (outstandingRef?.current ?? 0) === 0) {
-    const oldest = map.keys().next().value;
-    if (typeof oldest !== 'string') break;
-    map.delete(oldest);
-  }
-}
-
-export function removedBeforeAdmissionStart(
-  map: ReadonlyMap<string, AdmissionLifecycle>,
-  promptId: string,
-) {
-  return map.get(promptId) === 'removed';
-}
