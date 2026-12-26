@@ -577,7 +577,10 @@ describe('POST /sessions/catalog', () => {
     [new Error('private storage path'), 'session_catalog_failed', 500],
   ])('isolates member failure %s', async (error, code, status) => {
     const h = setup();
-    list.mockRejectedValueOnce(error);
+    list.mockImplementation(async (_bridge, cwd) => {
+      if (cwd === h.runtimes[0]!.workspaceCwd) throw error;
+      return { sessions: [] };
+    });
     const res = await request(h.app)
       .post('/sessions/catalog')
       .send({ workspaces: 'all' });
@@ -653,9 +656,11 @@ describe('POST /sessions/catalog', () => {
 
   it('reports oversized pages explicitly without dropping healthy members', async () => {
     const h = setup();
-    list.mockResolvedValueOnce({
-      sessions: [],
-      nextCursor: 'x'.repeat(512 * 1024),
+    list.mockImplementation(async (_bridge, cwd) => {
+      if (cwd === h.runtimes[0]!.workspaceCwd) {
+        return { sessions: [], nextCursor: 'x'.repeat(512 * 1024) };
+      }
+      return { sessions: [] };
     });
     const res = await request(h.app)
       .post('/sessions/catalog')
@@ -746,15 +751,26 @@ describe('POST /sessions/catalog', () => {
     const h = setup(9);
     let active = 0;
     let maximum = 0;
+    let release!: () => void;
+    const firstBatch = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     list.mockImplementation(async (_bridge, cwd) => {
       maximum = Math.max(maximum, ++active);
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await firstBatch;
       active--;
       return { sessions: [], nextCursor: cwd };
     });
-    const res = await request(h.app)
+    const pending = request(h.app)
       .post('/sessions/catalog')
-      .send({ workspaces: 'all' });
+      .send({ workspaces: 'all' })
+      .then();
+    try {
+      await vi.waitFor(() => expect(active).toBe(4), { timeout: 3000 });
+    } finally {
+      release();
+    }
+    const res = await pending;
     expect(maximum).toBe(4);
     expect(
       res.body.workspaces.map(
