@@ -448,13 +448,30 @@ export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
 // instead of overflowing the stack.
 const MAX_SYMLINK_HOPS = 64;
 
+function toRawAbsolutePath(candidate: string): string {
+  if (path.isAbsolute(candidate)) return candidate;
+  const cwd = process.cwd();
+  return cwd.endsWith(path.sep)
+    ? `${cwd}${candidate}`
+    : `${cwd}${path.sep}${candidate}`;
+}
+
+// Concatenate without path.join: `..` in a symlink target or a missing tail
+// must reach realpath untouched so the kernel resolves it after any symlink
+// segment that precedes it.
+function appendRawPath(base: string, tail: string): string {
+  return base.endsWith(path.sep)
+    ? `${base}${tail}`
+    : `${base}${path.sep}${tail}`;
+}
+
 function resolveCanonicalPathIfPresent(
   candidate: string,
   seen: ReadonlySet<string>,
   state: { hops: number; exceeded: boolean },
 ): string {
   const resolved = path.resolve(candidate);
-  let current = resolved;
+  let current = toRawAbsolutePath(candidate);
   const missing: string[] = [];
   for (;;) {
     try {
@@ -480,10 +497,17 @@ function resolveCanonicalPathIfPresent(
         const parent = path.dirname(current);
         const destination = path.isAbsolute(link)
           ? link
-          : path.join(resolveCanonicalPathIfPresent(parent, seen, state), link);
+          : appendRawPath(
+              resolveCanonicalPathIfPresent(parent, seen, state),
+              link,
+            );
         if (state.exceeded) return resolved;
+        const target =
+          missing.length === 0
+            ? destination
+            : appendRawPath(destination, missing.reverse().join(path.sep));
         return resolveCanonicalPathIfPresent(
-          path.join(destination, ...missing.reverse()),
+          target,
           new Set([...seen, current]),
           state,
         );
@@ -501,7 +525,7 @@ function resolveCanonicalPathIfPresent(
 export function canonicalizePathIfPresent(candidate: string): string {
   const fallback = path.resolve(candidate);
   const state = { hops: 0, exceeded: false };
-  const canonical = resolveCanonicalPathIfPresent(fallback, new Set(), state);
+  const canonical = resolveCanonicalPathIfPresent(candidate, new Set(), state);
   return state.exceeded ? fallback : canonical;
 }
 

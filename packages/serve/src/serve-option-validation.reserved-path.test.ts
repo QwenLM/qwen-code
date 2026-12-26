@@ -52,6 +52,61 @@ describe('isReservedConversationWorkspacePath', () => {
       }
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves symlinks inside a link target before applying ..',
+    async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-target-'));
+      const storeDir = path.join(tmpDir, 'store');
+      const docsConv = path.join(tmpDir, 'docs', 'conv');
+      const relativeAlias = path.join(tmpDir, 'alias');
+      const absoluteAlias = path.join(tmpDir, 'alias-abs');
+      await mkdir(path.join(storeDir, 'sub'), { recursive: true });
+      await mkdir(docsConv, { recursive: true });
+      await symlink(path.join('store', 'sub'), path.join(tmpDir, 'jump'));
+      await symlink(`jump${path.sep}..${path.sep}docs`, relativeAlias);
+      await symlink(
+        `${tmpDir}${path.sep}jump${path.sep}..${path.sep}docs`,
+        absoluteAlias,
+      );
+      const canonicalStoreConv = path.join(
+        realpathSync.native(tmpDir),
+        'store',
+        'docs',
+        'conv',
+      );
+      const assertAliases = () => {
+        for (const alias of [relativeAlias, absoluteAlias]) {
+          const configuredRoot = path.join(alias, 'conv');
+          expect(canonicalizePathIfPresent(configuredRoot)).toBe(
+            canonicalStoreConv,
+          );
+          expect(
+            isReservedConversationWorkspacePath(docsConv, configuredRoot),
+          ).toBe(false);
+          expect(
+            isReservedConversationWorkspacePath(
+              path.join(tmpDir, 'store', 'docs', 'conv'),
+              configuredRoot,
+            ),
+          ).toBe(true);
+          expect(
+            isReservedConversationWorkspacePath(
+              canonicalStoreConv,
+              configuredRoot,
+            ),
+          ).toBe(true);
+        }
+      };
+      try {
+        assertAliases();
+        await mkdir(path.join(storeDir, 'docs'));
+        assertAliases();
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 });
 
 describe('canonicalizePathIfPresent', () => {
