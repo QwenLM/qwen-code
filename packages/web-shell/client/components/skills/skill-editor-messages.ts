@@ -32,6 +32,8 @@ export const SKILL_EDITOR_MESSAGES_EN: Record<string, MessageEntry> = {
   'skills.create.error.descriptionRequired': 'Enter a skill description.',
   'skills.create.error.alreadyExists':
     'A skill with this name already exists in the selected scope.',
+  'skills.create.shadowed': (v) =>
+    `Skill “${v?.['name'] ?? ''}” was created, but it is hidden by a higher-priority skill with the same name.`,
   'skills.files.title': 'Files',
   'skills.files.readOnly': 'Read-only',
   'skills.files.loading': 'Loading files…',
@@ -70,11 +72,11 @@ export const SKILL_EDITOR_MESSAGES_EN: Record<string, MessageEntry> = {
   'skills.refresh.action': 'Refresh from source',
   'skills.refresh.title': 'Refresh skill from source',
   'skills.refresh.description':
-    'Download the latest files from the recorded GitHub source and replace matching files in this skill.',
+    'Download the latest files from the recorded GitHub source. Matching files are replaced and local-only files not present upstream are removed.',
   'skills.refresh.sourceLabel': 'Source',
   'skills.refresh.lastUpdated': 'Last updated',
   'skills.refresh.unsavedWarning':
-    'You have unsaved edits in the editor. Refreshing will overwrite files from the remote source.',
+    'You have unsaved edits in the editor. Refreshing will overwrite files and remove local-only files not present upstream.',
   'skills.refresh.submit': 'Refresh now',
   'skills.refresh.refreshing': 'Refreshing…',
   'skills.refresh.upToDate': 'Already up to date. No files changed.',
@@ -105,6 +107,8 @@ export const SKILL_EDITOR_MESSAGES_ZH: Record<string, MessageEntry> = {
   'skills.create.failed': '创建技能失败。',
   'skills.create.error.descriptionRequired': '请输入技能描述。',
   'skills.create.error.alreadyExists': '所选范围内已存在同名技能。',
+  'skills.create.shadowed': (v) =>
+    `技能“${v?.['name'] ?? ''}”已创建，但被同名的高优先级技能遮蔽。`,
   'skills.files.title': '文件',
   'skills.files.readOnly': '只读',
   'skills.files.loading': '正在加载文件…',
@@ -141,11 +145,11 @@ export const SKILL_EDITOR_MESSAGES_ZH: Record<string, MessageEntry> = {
   'skills.refresh.action': '从来源刷新',
   'skills.refresh.title': '从来源刷新技能',
   'skills.refresh.description':
-    '从已记录的 GitHub 来源拉取最新文件，并安全更新此技能中的文件。',
+    '从已记录的 GitHub 来源下载最新文件，替换匹配文件，并移除远端不存在的本地文件。',
   'skills.refresh.sourceLabel': '来源地址',
   'skills.refresh.lastUpdated': '上次更新',
   'skills.refresh.unsavedWarning':
-    '编辑器中存在未保存的修改，刷新后远端文件将覆盖本地对应内容。',
+    '编辑器中存在未保存的修改，刷新会覆盖文件并移除远端不存在的本地文件。',
   'skills.refresh.submit': '立即刷新',
   'skills.refresh.refreshing': '刷新中…',
   'skills.refresh.upToDate': '已是最新，没有文件变更。',
@@ -176,6 +180,8 @@ export const SKILL_EDITOR_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'skills.create.failed': '建立技能失敗。',
   'skills.create.error.descriptionRequired': '請輸入技能說明。',
   'skills.create.error.alreadyExists': '所選範圍內已存在同名技能。',
+  'skills.create.shadowed': (v) =>
+    `技能“${v?.['name'] ?? ''}”已建立，但被同名的高優先順序技能遮蔽。`,
   'skills.files.title': '檔案',
   'skills.files.readOnly': '唯讀',
   'skills.files.loading': '正在載入檔案…',
@@ -212,11 +218,11 @@ export const SKILL_EDITOR_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'skills.refresh.action': '從來源重新整理',
   'skills.refresh.title': '從來源重新整理技能',
   'skills.refresh.description':
-    '從已記錄的 GitHub 來源下載最新檔案，並安全更新此技能中的檔案。',
+    '從已記錄的 GitHub 來源下載最新檔案，取代符合的檔案，並移除遠端不存在的本機檔案。',
   'skills.refresh.sourceLabel': '來源網址',
   'skills.refresh.lastUpdated': '上次更新',
   'skills.refresh.unsavedWarning':
-    '編輯器中有未儲存的變更，重新整理後遠端檔案將覆蓋本機對應內容。',
+    '編輯器中有未儲存的變更，重新整理會覆蓋檔案並移除遠端不存在的本機檔案。',
   'skills.refresh.submit': '立即重新整理',
   'skills.refresh.refreshing': '重新整理中…',
   'skills.refresh.upToDate': '已是最新，沒有檔案變更。',
@@ -248,6 +254,8 @@ export const SKILL_EDITOR_MESSAGES_RU: Record<string, MessageEntry> = {
   'skills.create.error.descriptionRequired': 'Введите описание навыка.',
   'skills.create.error.alreadyExists':
     'Навык с таким именем уже существует в выбранной области.',
+  'skills.create.shadowed': (v) =>
+    `Навык «${v?.['name'] ?? ''}» создан, но скрыт более приоритетным навыком с тем же именем.`,
   'skills.files.title': 'Файлы',
   'skills.files.readOnly': 'Только чтение',
   'skills.files.loading': 'Загрузка файлов…',
@@ -286,11 +294,11 @@ export const SKILL_EDITOR_MESSAGES_RU: Record<string, MessageEntry> = {
   'skills.refresh.action': 'Обновить из источника',
   'skills.refresh.title': 'Обновить навык из источника',
   'skills.refresh.description':
-    'Загрузить актуальные файлы из записанного источника GitHub и обновить файлы навыка.',
+    'Загрузить актуальные файлы из записанного источника GitHub. Совпадающие файлы будут заменены, а локальные файлы, отсутствующие в источнике, — удалены.',
   'skills.refresh.sourceLabel': 'Источник',
   'skills.refresh.lastUpdated': 'Последнее обновление',
   'skills.refresh.unsavedWarning':
-    'В редакторе есть несохранённые правки. Обновление перезапишет файлы из удалённого источника.',
+    'В редакторе есть несохранённые правки. Обновление перезапишет файлы и удалит локальные файлы, отсутствующие в источнике.',
   'skills.refresh.submit': 'Обновить сейчас',
   'skills.refresh.refreshing': 'Обновление…',
   'skills.refresh.upToDate': 'Уже актуально. Изменений нет.',
@@ -322,6 +330,8 @@ export const SKILL_EDITOR_MESSAGES_AR: Record<string, MessageEntry> = {
   'skills.create.error.descriptionRequired': 'أدخل وصفًا للمهارة.',
   'skills.create.error.alreadyExists':
     'توجد مهارة بهذا الاسم بالفعل في النطاق المحدد.',
+  'skills.create.shadowed': (v) =>
+    `تم إنشاء المهارة "${v?.['name'] ?? ''}" لكنها مخفية بواسطة مهارة ذات أولوية أعلى تحمل الاسم نفسه.`,
   'skills.files.title': 'الملفات',
   'skills.files.readOnly': 'للقراءة فقط',
   'skills.files.loading': 'جارٍ تحميل الملفات…',
@@ -359,11 +369,11 @@ export const SKILL_EDITOR_MESSAGES_AR: Record<string, MessageEntry> = {
   'skills.refresh.action': 'تحديث من المصدر',
   'skills.refresh.title': 'تحديث المهارة من المصدر',
   'skills.refresh.description':
-    'تنزيل أحدث الملفات من مصدر GitHub المسجل وتحديث ملفات هذه المهارة بأمان.',
+    'تنزيل أحدث الملفات من مصدر GitHub المسجل. سيتم استبدال الملفات المطابقة وحذف الملفات المحلية غير الموجودة في المصدر.',
   'skills.refresh.sourceLabel': 'المصدر',
   'skills.refresh.lastUpdated': 'آخر تحديث',
   'skills.refresh.unsavedWarning':
-    'لديك تعديلات غير محفوظة في المحرر. سيؤدي التحديث إلى استبدال الملفات من المصدر البعيد.',
+    'لديك تعديلات غير محفوظة في المحرر. سيؤدي التحديث إلى استبدال الملفات وحذف الملفات المحلية غير الموجودة في المصدر.',
   'skills.refresh.submit': 'تحديث الآن',
   'skills.refresh.refreshing': 'جارٍ التحديث…',
   'skills.refresh.upToDate': 'محدّث بالفعل. لم تتغير أي ملفات.',

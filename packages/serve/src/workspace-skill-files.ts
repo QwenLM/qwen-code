@@ -11,6 +11,8 @@ import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core';
 import type { SkillLevel } from '@qwen-code/qwen-code-core/skills/types.js';
 import { SkillManager } from '@qwen-code/qwen-code-core/skills/skill-manager.js';
+import { hasSuspiciousPathPattern } from './fs/paths.js';
+import { MAX_SKILL_ARCHIVE_ENTRIES } from './skill-archive-limits.js';
 import {
   SKILL_SOURCE_METADATA_FILE,
   WorkspaceSkillManagementError,
@@ -28,7 +30,7 @@ import {
 
 export const MAX_EDITABLE_SKILL_FILE_BYTES = 1024 * 1024;
 export const MAX_EDITABLE_SKILL_TOTAL_BYTES = 16 * 1024 * 1024;
-export const MAX_SKILL_TREE_FILES = 2000;
+export const MAX_SKILL_TREE_FILES = MAX_SKILL_ARCHIVE_ENTRIES;
 export const MAX_SKILL_TREE_DEPTH = 16;
 export const MAX_SKILL_DESCRIPTION_LENGTH = 1024;
 const MAX_SKILL_RELATIVE_PATH_LENGTH = 512;
@@ -154,8 +156,10 @@ export function normalizeSkillFilePath(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (
     !trimmed ||
+    trimmed !== rawPath ||
     trimmed.length > MAX_SKILL_RELATIVE_PATH_LENGTH ||
     hasControlChars(trimmed) ||
+    hasSuspiciousPathPattern(trimmed) ||
     trimmed.includes('\\') ||
     trimmed.startsWith('/') ||
     /^[A-Za-z]:/.test(trimmed)
@@ -170,26 +174,161 @@ export function normalizeSkillFilePath(rawPath: string): string {
         !segment ||
         segment === '.' ||
         segment === '..' ||
+        segment.toLowerCase() === SKILL_SOURCE_METADATA_FILE.toLowerCase() ||
         isHiddenOrIgnoredSegment(segment),
     )
   ) {
     fileError('invalid_skill_file_path', `Invalid skill file path: ${rawPath}`);
   }
-  const normalized = segments.join('/');
-  if (normalized.toLowerCase() === SKILL_SOURCE_METADATA_FILE.toLowerCase()) {
-    fileError(
-      'invalid_skill_file_path',
-      'Skill source metadata file is managed automatically',
-      403,
-    );
-  }
-  return normalized;
+  return segments.join('/');
 }
 
 function scopeForLevel(level: SkillLevel): WorkspaceSkillScope | undefined {
   if (level === 'project') return 'workspace';
   if (level === 'user') return 'global';
   return undefined;
+}
+
+function isBuiltinSkillLevel(level: SkillLevel): boolean {
+  return level === 'bundled' || level === 'extension';
+}
+
+async function isCanonicalManagedSkillRoot(
+  workspaceCwd: string,
+  root: ResolvedSkillRoot,
+  scope: WorkspaceSkillScope,
+): Promise<boolean> {
+  const managedBaseReal = await fs
+    .realpath(workspaceSkillBaseDir(workspaceCwd, scope))
+    .catch(() => undefined);
+  return (
+    Boolean(managedBaseReal) && path.dirname(root.realRoot) === managedBaseReal
+  );
+}
+
+function skillBaseDirsForLevel(
+  workspaceCwd: string,
+  level: 'project' | 'user',
+): string[] {
+  return new SkillManager({
+    getProjectRoot: () => workspaceCwd,
+  } as Config)
+    .getSkillsBaseDirs(level)
+    .map((dir) => path.resolve(dir));
+}
+
+async function collectExistingSkillNames(
+  workspaceCwd: string,
+  level: 'project' | 'user',
+): Promise<Set<string>> {
+  const names = new Set<string>();
+  const parser = new SkillManager({} as Config);
+  for (const directory of skillBaseDirsForLevel(workspaceCwd, level)) {
+    const entries = await fs
+      .readdir(directory, { withFileTypes: true })
+      .catch((error) => {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code === 'ENOENT' ||
+          code === 'ENOTDIR' ||
+          code === 'EACCES' ||
+          code === 'ELOOP'
+        ) {
+          return [];
+        }
+        throw error;
+      });
+    for (const entry of entries) {
+      names.add(entry.name.toLowerCase());
+      if (!entry.isDirectory()) continue;
+      const manifestPath = path.join(directory, entry.name, 'SKILL.md');
+      const content = await fs
+        .readFile(manifestPath, 'utf8')
+        .catch(() => undefined);
+      if (content === undefined) continue;
+      try {
+        const parsed = parser.parseSkillContent(content, manifestPath, level);
+        names.add(parsed.name.trim().toLowerCase());
+      } catch {
+        // Invalid manifests are ignored by SkillManager discovery as well.
+      }
+    }
+  }
+  return names;
+}
+
+export async function findManagedWorkspaceSkillByLevel(
+  workspaceCwd: string,
+  level: 'project' | 'user',
+  skillName: string,
+): Promise<WorkspaceSkillDescriptor | undefined> {
+  const exact = skillName.trim();
+  const normalized = exact.toLowerCase();
+  const parser = new SkillManager({} as Config);
+  for (const directory of skillBaseDirsForLevel(workspaceCwd, level)) {
+    const entries = await fs
+      .readdir(directory, { withFileTypes: true })
+      .catch((error) => {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (
+          code === 'ENOENT' ||
+          code === 'ENOTDIR' ||
+          code === 'EACCES' ||
+          code === 'ELOOP'
+        ) {
+          return [];
+        }
+        throw error;
+      });
+    let fallback: WorkspaceSkillDescriptor | undefined;
+    for (const entry of entries) {
+      const entryPath = path.join(directory, entry.name);
+      const isDirectory = entry.isDirectory()
+        ? true
+        : entry.isSymbolicLink()
+          ? (await fs.stat(entryPath).catch(() => undefined))?.isDirectory() ===
+            true
+          : false;
+      if (!isDirectory) continue;
+      const manifestPath = path.join(entryPath, 'SKILL.md');
+      const content = await fs
+        .readFile(manifestPath, 'utf8')
+        .catch(() => undefined);
+      if (content === undefined) continue;
+      try {
+        const parsed = parser.parseSkillContent(content, manifestPath, level);
+        if (parsed.name.trim().toLowerCase() !== normalized) continue;
+        const descriptor: WorkspaceSkillDescriptor = {
+          name: parsed.name,
+          level,
+          installedPath: manifestPath,
+        };
+        if (parsed.name === exact) return descriptor;
+        fallback ??= descriptor;
+      } catch {
+        // Ignore manifests that SkillManager would not load.
+      }
+    }
+    if (fallback) return fallback;
+  }
+  return undefined;
+}
+
+async function pathWithoutSymlinksBelow(
+  directory: string,
+  ancestor: string,
+): Promise<boolean> {
+  let current = path.resolve(directory);
+  const stop = path.resolve(ancestor);
+  if (current === stop || !isWithinRoot(stop, current)) return false;
+  while (current !== stop) {
+    const stats = await fs.lstat(current).catch(() => undefined);
+    if (!stats || stats.isSymbolicLink() || !stats.isDirectory()) return false;
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  return true;
 }
 
 async function resolveSkillRoot(
@@ -221,21 +360,24 @@ async function resolveSkillRoot(
   const scope = scopeForLevel(skill.level);
   let writable = false;
   if (scope !== undefined) {
-    const allowedBaseDirs = new SkillManager({
-      getProjectRoot: () => workspaceCwd,
-    } as Config)
-      .getSkillsBaseDirs(skill.level)
-      .map((dir) => path.resolve(dir));
+    const allowedBaseDirs = skillBaseDirsForLevel(
+      workspaceCwd,
+      scope === 'workspace' ? 'project' : 'user',
+    );
     const parentDir = path.dirname(skillDir);
     if (
       allowedBaseDirs.includes(parentDir) &&
       path.basename(skillDir) === skill.name
     ) {
-      const [dirLstat, fileLstat, baseReal] = await Promise.all([
-        fs.lstat(skillDir).catch(() => undefined),
-        fs.lstat(skillFile).catch(() => undefined),
-        fs.realpath(parentDir).catch(() => undefined),
-      ]);
+      const ancestor =
+        scope === 'workspace' ? workspaceCwd : path.dirname(parentDir);
+      const [dirLstat, fileLstat, baseReal, noSymlinkComponents] =
+        await Promise.all([
+          fs.lstat(skillDir).catch(() => undefined),
+          fs.lstat(skillFile).catch(() => undefined),
+          fs.realpath(parentDir).catch(() => undefined),
+          pathWithoutSymlinksBelow(parentDir, ancestor),
+        ]);
       if (
         dirLstat &&
         !dirLstat.isSymbolicLink() &&
@@ -243,7 +385,9 @@ async function resolveSkillRoot(
         fileLstat &&
         !fileLstat.isSymbolicLink() &&
         fileLstat.isFile() &&
+        fileLstat.nlink === 1 &&
         baseReal &&
+        noSymlinkComponents &&
         path.dirname(realRoot) === baseReal
       ) {
         writable = true;
@@ -293,7 +437,7 @@ function assertWritableSkillRoot(
 async function resolveContainedFilePath(
   rootRealPath: string,
   relativePath: string,
-  options: { requireExists: boolean },
+  options: { requireExists: boolean; allowHardLinks?: boolean },
 ): Promise<{ targetPath: string; existingStats?: Stats }> {
   const segments = relativePath.split('/');
   let current = rootRealPath;
@@ -369,6 +513,12 @@ async function resolveContainedFilePath(
       409,
     );
   }
+  if (!options.allowHardLinks && leafStats.nlink !== 1) {
+    fileError(
+      'unsafe_skill_path',
+      `Refusing to access hard-linked skill file: ${relativePath}`,
+    );
+  }
   const leafReal = await fs.realpath(targetPath);
   if (!isWithinRoot(rootRealPath, leafReal)) {
     fileError(
@@ -399,7 +549,7 @@ interface ScannedSkillFiles {
 
 async function scanSkillFiles(
   rootRealPath: string,
-  options: { probeBinary: boolean },
+  options: { probeBinary: boolean; allowHardLinks?: boolean },
 ): Promise<ScannedSkillFiles> {
   const entries: WorkspaceSkillFileEntry[] = [];
   let totalBytes = 0;
@@ -409,16 +559,27 @@ async function scanSkillFiles(
     relativePrefix: string,
     depth: number,
   ): Promise<void> => {
-    if (depth > MAX_SKILL_TREE_DEPTH) return;
+    if (depth >= MAX_SKILL_TREE_DEPTH) return;
     const dirEntries = await fs.readdir(directory, { withFileTypes: true });
     for (const entry of dirEntries) {
       if (isHiddenOrIgnoredSegment(entry.name)) continue;
-      if (depth === 0 && entry.name === SKILL_SOURCE_METADATA_FILE) continue;
+      if (
+        depth === 0 &&
+        entry.isFile() &&
+        entry.name.toLowerCase() === SKILL_SOURCE_METADATA_FILE.toLowerCase()
+      ) {
+        continue;
+      }
       if (entry.isSymbolicLink()) continue;
 
       const relativePath = relativePrefix
         ? `${relativePrefix}/${entry.name}`
         : entry.name;
+      try {
+        if (normalizeSkillFilePath(relativePath) !== relativePath) continue;
+      } catch {
+        continue;
+      }
       const absolutePath = path.join(directory, entry.name);
 
       if (entry.isDirectory()) {
@@ -429,16 +590,23 @@ async function scanSkillFiles(
       }
 
       if (!entry.isFile()) continue;
+      const stats = await fs.lstat(absolutePath).catch(() => undefined);
+      if (
+        !stats ||
+        stats.isSymbolicLink() ||
+        !stats.isFile() ||
+        (!options.allowHardLinks && stats.nlink !== 1)
+      ) {
+        continue;
+      }
+      const realFile = await fs.realpath(absolutePath).catch(() => undefined);
+      if (!realFile || !isWithinRoot(rootRealPath, realFile)) continue;
       if (entries.length >= MAX_SKILL_TREE_FILES) {
         fileError(
           'skill_too_many_files',
           `Skill has too many files (max ${MAX_SKILL_TREE_FILES})`,
         );
       }
-      const stats = await fs.lstat(absolutePath).catch(() => undefined);
-      if (!stats || stats.isSymbolicLink() || !stats.isFile()) continue;
-      const realFile = await fs.realpath(absolutePath).catch(() => undefined);
-      if (!realFile || !isWithinRoot(rootRealPath, realFile)) continue;
 
       totalBytes += stats.size;
       const binary =
@@ -492,10 +660,14 @@ export async function listWorkspaceSkillFiles(
   const root = await resolveSkillRoot(workspaceCwd, skill);
   const { entries } = await scanSkillFiles(root.realRoot, {
     probeBinary: true,
+    allowHardLinks: isBuiltinSkillLevel(root.level),
   });
-  const source = root.writable
-    ? await readSkillSourceMetadata(root.realRoot)
-    : undefined;
+  const source =
+    root.writable &&
+    root.scope &&
+    (await isCanonicalManagedSkillRoot(workspaceCwd, root, root.scope))
+      ? await readSkillSourceMetadata(root.realRoot)
+      : undefined;
   return {
     skillName: root.skillName,
     level: root.level,
@@ -516,7 +688,10 @@ export async function readWorkspaceSkillFile(
   const { targetPath, existingStats } = await resolveContainedFilePath(
     root.realRoot,
     normalizedPath,
-    { requireExists: true },
+    {
+      requireExists: true,
+      allowHardLinks: isBuiltinSkillLevel(root.level),
+    },
   );
   const size = existingStats!.size;
   if (size > MAX_EDITABLE_SKILL_FILE_BYTES) {
@@ -534,10 +709,23 @@ export async function readWorkspaceSkillFile(
       415,
     );
   }
+  let content: string;
+  try {
+    content = new TextDecoder('utf-8', {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(buffer);
+  } catch {
+    fileError(
+      'skill_file_binary',
+      'Non-UTF-8 skill files cannot be opened in the text editor',
+      415,
+    );
+  }
   return {
     skillName: root.skillName,
     path: normalizedPath,
-    content: buffer.toString('utf8'),
+    content,
     size: buffer.byteLength,
     writable: root.writable,
   };
@@ -693,7 +881,13 @@ export async function writeWorkspaceSkillFile(
   );
   try {
     assertGenerationOpen?.();
-    await fs.writeFile(tempPath, contentBuffer, { flag: 'wx' });
+    await fs.writeFile(tempPath, contentBuffer, {
+      flag: 'wx',
+      ...(existingStats ? { mode: existingStats.mode & 0o777 } : {}),
+    });
+    if (existingStats) {
+      await fs.chmod(tempPath, existingStats.mode & 0o777);
+    }
     assertGenerationOpen?.();
     await fs.rename(tempPath, targetPath);
   } catch (error) {
@@ -768,7 +962,7 @@ function buildSkillManifestTemplate(
     trimmedBody && trimmedBody.length > 0
       ? trimmedBody
       : `# ${name}\n\n${description}\n`;
-  return `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${effectiveBody}\n`;
+  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${effectiveBody}\n`;
 }
 
 export async function createWorkspaceSkill(
@@ -796,8 +990,17 @@ export async function createWorkspaceSkill(
       'Skill description contains invalid control characters',
     );
   }
-  if (request.body !== undefined && typeof request.body !== 'string') {
-    fileError('invalid_skill_file_content', 'Skill body must be a string');
+  if (request.body !== undefined) {
+    if (typeof request.body !== 'string') {
+      fileError('invalid_skill_file_content', 'Skill body must be a string');
+    }
+    if (request.body.includes('\0')) {
+      fileError(
+        'skill_file_binary',
+        'Skill body cannot contain binary content',
+        415,
+      );
+    }
   }
 
   const manifestContent = buildSkillManifestTemplate(
@@ -827,10 +1030,20 @@ export async function createWorkspaceSkill(
 
   const baseDir = workspaceSkillBaseDir(workspaceCwd, request.scope);
   await ensureDirectoryWithoutSymlinks(baseDir, assertGenerationOpen);
+  if (
+    request.scope === 'workspace' &&
+    !(await pathWithoutSymlinksBelow(baseDir, workspaceCwd))
+  ) {
+    fileError(
+      'unsafe_skill_path',
+      'Refusing to create a skill through a symbolic link in the workspace',
+      403,
+    );
+  }
 
-  const existingEntries = await fs.readdir(baseDir).catch(() => []);
   const lowerName = skillName.toLowerCase();
-  if (existingEntries.some((entry) => entry.toLowerCase() === lowerName)) {
+  const existingNames = await collectExistingSkillNames(workspaceCwd, level);
+  if (existingNames.has(lowerName)) {
     fileError(
       'skill_already_exists',
       `Skill "${skillName}" already exists in this scope`,
@@ -895,6 +1108,14 @@ export async function refreshWorkspaceSkillFromSource(
   const root = await resolveSkillRoot(workspaceCwd, skill);
   assertWritableSkillRoot(root, scope);
 
+  if (!(await isCanonicalManagedSkillRoot(workspaceCwd, root, scope))) {
+    fileError(
+      'skill_not_refreshable',
+      'This skill is not installed in the managed Qwen skill directory',
+      409,
+    );
+  }
+
   const existingSource = await readSkillSourceMetadata(root.realRoot);
   if (!existingSource) {
     fileError(
@@ -911,6 +1132,7 @@ export async function refreshWorkspaceSkillFromSource(
     scope,
     source: { type: 'github', url: existingSource.url },
   });
+  assertGenerationOpen?.();
 
   const refreshedDir = installResult.installedPath
     ? path.dirname(installResult.installedPath)

@@ -13,7 +13,7 @@
 本设计补齐以下三项能力：
 
 1. Daemon 服务端新增 workspace-scoped 与 singular-global 的 Skill 多文件树查看、安全在线编辑/删除、模板新建 Skill 以及 GitHub 来源一键刷新接口。
-2. SDK 层提供强类型客户端 `DaemonSkillFilesClient`（挂载于 `DaemonClient` 与 `WorkspaceScopedClient`），并通过 `workspace_skill_files` capability 进行版本协商。
+2. SDK 层提供强类型客户端 `DaemonSkillFilesClient`（挂载于 `DaemonClient` 与 `WorkspaceDaemonClient`），并通过 `workspace_skill_files` capability 进行版本协商。
 3. Web Shell 的 Skills 管理页内嵌多文件树浏览器与在线文本编辑器、新建 Skill 弹窗与刷新来源弹窗，同时不给 Skill 列表网格增加任何常驻占屏元素。
 
 ## 架构与路由归属分类
@@ -37,7 +37,7 @@
 
 ### Selected-Runtime 路由的失败语义
 
-所有 `/workspaces/:workspace/config/skills/...` 路由均通过 `resolveWorkspaceRuntimeFromParam` 与 `requireTrustedWorkspaceRuntime` 严格隔离：
+所有 `/workspaces/:workspace/config/skills/...` 路由均通过 `resolveWorkspaceRuntimeFromParam` 严格隔离；写路由还必须通过 `requireTrustedWorkspaceRuntime`：
 
 - 未知或非法 `:workspace` 选择器：返回 `400`（`workspace_mismatch`）。
 - 处于 bootstrapping、draining 或 removed 状态的工作区：按既定 runtime-unavailable 语义返回 `409` / `503`，绝不回退到 primary runtime。
@@ -58,8 +58,8 @@
 3. **文件大小、数量与二进制限制**：
    - 单文件在线编辑上限：`1 MiB`（`413 skill_file_too_large`）。
    - Skill 在线编辑总大小上限：`16 MiB`（`413 skill_package_too_large`）。
-   - 单 Skill 最大文件数：`2000`（`400 skill_too_many_files`）。
-   - 检测到 NUL 字节的二进制文件拒绝在线读写，返回 `415 skill_file_binary`。
+   - 可编辑 Skill 文件树最大文件数：`4096`（`400 skill_too_many_files`），与归档安装器上限对齐。
+   - 检测到 NUL 字节或非法 UTF-8 的二进制文件拒绝在线读写，返回 `415 skill_file_binary`。
 4. **Manifest Frontmatter 完整性**：
    - 写入 `SKILL.md` 时复用 `SkillManager.parseSkillContent` 完整校验 YAML frontmatter，并强制要求 `parsed.name === skill.name`（不合法返回 `400 invalid_skill_manifest` / `400 skill_name_mismatch`）。
    - 禁止删除 `SKILL.md`（返回 `400 cannot_delete_skill_manifest`）。
@@ -86,7 +86,7 @@
 
 - `packages/sdk-typescript/src/daemon/skill-files-types.ts` 定义全部协议类型（并在 `types.ts`、`daemon/index.ts` 与 `src/index.ts` 中重新导出）。
 - `packages/sdk-typescript/src/daemon/skill-files.ts` 提供 `createDaemonSkillFilesClient` 与 `DaemonSkillFilesClient`（包含 `listFiles`、`readFile`、`create`、`writeFile`、`deleteFile`、`refreshFromSource`）。
-- `DaemonClient.workspaceConfigSkillFiles()`（指向 `/workspace/config/skills`）与 `WorkspaceScopedClient.workspaceConfigSkillFiles()`（指向 `/workspaces/:workspace/config/skills`）对外提供对称调用入口，且避免膨胀 `DaemonClient.ts`。
+- `DaemonClient.workspaceConfigSkillFiles()`（指向 `/workspace/config/skills`）与 `WorkspaceDaemonClient.workspaceConfigSkillFiles()`（指向 `/workspaces/:workspace/config/skills`）对外提供对称调用入口，且避免膨胀 `DaemonClient.ts`。
 
 ## Web Shell UI 设计
 

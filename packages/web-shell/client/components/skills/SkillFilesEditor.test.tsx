@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DaemonSkillFileContent,
   DaemonSkillFilesResult,
+  DaemonSkillFileWriteResult,
   DaemonSkillSourceRefreshResult,
   DaemonWorkspaceSkillStatus,
 } from '@qwen-code/sdk/daemon';
@@ -274,6 +275,217 @@ describe('SkillFilesEditor', () => {
       'references/guide.md',
       'workspace',
     );
+  });
+
+  it('does not let a stale save response overwrite the newly selected file', async () => {
+    const listFiles = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [
+        { path: 'SKILL.md', size: 30 },
+        { path: 'references/guide.md', size: 8 },
+      ],
+    } satisfies DaemonSkillFilesResult);
+    const readFile = vi
+      .fn()
+      .mockImplementation(async (_name: string, filePath: string) => ({
+        skillName: 'demo-skill',
+        path: filePath,
+        content:
+          filePath === 'SKILL.md'
+            ? '---\nname: demo-skill\ndescription: Demo\n---\n\nOld\n'
+            : '# Guide\n',
+        size: 32,
+        writable: true,
+      }));
+    let resolveWrite!: (value: DaemonSkillFileWriteResult) => void;
+    const writeFile = vi.fn(
+      () =>
+        new Promise<DaemonSkillFileWriteResult>((resolve) => {
+          resolveWrite = resolve;
+        }),
+    );
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={writeFile}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(
+        textarea,
+        '---\nname: demo-skill\ndescription: Demo\n---\n\nEdited\n',
+      );
+      findButton('Save', container)!.click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-skill-file-path="references/guide.md"]',
+        )!
+        .click();
+    });
+    const discard = Array.from(document.body.querySelectorAll('button'))
+      .filter((button) => button.textContent?.trim() === 'Discard changes')
+      .at(-1)!;
+    await act(async () => {
+      discard.click();
+    });
+    await flush();
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="skill-file-editor-textarea"]',
+      )!.value,
+    ).toBe('# Guide\n');
+
+    await act(async () => {
+      resolveWrite({
+        skillName: 'demo-skill',
+        scope: 'workspace',
+        path: 'SKILL.md',
+        size: 60,
+        created: false,
+      });
+    });
+    await flush();
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="skill-file-editor-textarea"]',
+      )!.value,
+    ).toBe('# Guide\n');
+    expect(container.textContent).not.toContain('Modified');
+    expect(findButton('Save', container)!.disabled).toBe(true);
+  });
+
+  it('guards edits made after opening the new-file form', async () => {
+    const listFiles = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 30 }],
+    } satisfies DaemonSkillFilesResult);
+    const readFile = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      path: 'SKILL.md',
+      content: '---\nname: demo-skill\ndescription: Demo\n---\n\nOld\n',
+      size: 32,
+      writable: true,
+    });
+    const writeFile = vi.fn().mockResolvedValue({
+      skillName: 'demo-skill',
+      scope: 'workspace',
+      path: 'notes.md',
+      size: 0,
+      created: true,
+    } satisfies DaemonSkillFileWriteResult);
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={readFile}
+            writeFile={writeFile}
+            deleteFile={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    await act(async () => {
+      findButton('New file', container)!.click();
+    });
+    const pathInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="New file"]',
+    )!;
+    await act(async () => {
+      setInputValue(pathInput, 'notes.md');
+      setInputValue(
+        container.querySelector<HTMLTextAreaElement>(
+          '[data-testid="skill-file-editor-textarea"]',
+        )!,
+        'edited before creating\n',
+      );
+    });
+    await act(async () => {
+      findButton('Add', container)!.click();
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    expect(writeFile).not.toHaveBeenCalled();
+    const discard = Array.from(document.body.querySelectorAll('button'))
+      .filter((button) => button.textContent?.trim() === 'Discard changes')
+      .at(-1)!;
+    await act(async () => {
+      discard.click();
+    });
+    await flush();
+    expect(writeFile).toHaveBeenCalledWith('demo-skill', {
+      scope: 'workspace',
+      path: 'notes.md',
+      content: '',
+    });
+  });
+
+  it('ignores a file-list response that arrives after unmount', async () => {
+    let resolveList!: (value: DaemonSkillFilesResult) => void;
+    const listFiles = vi.fn(
+      () =>
+        new Promise<DaemonSkillFilesResult>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const onSourceLoaded = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillFilesEditor
+            skill={writableSkill}
+            refreshNonce={0}
+            listFiles={listFiles}
+            readFile={vi.fn()}
+            writeFile={vi.fn()}
+            deleteFile={vi.fn()}
+            onSourceLoaded={onSourceLoaded}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    await act(async () => {
+      resolveList({
+        skillName: 'demo-skill',
+        level: 'project',
+        scope: 'workspace',
+        writable: true,
+        files: [{ path: 'SKILL.md', size: 20 }],
+        source: {
+          type: 'github',
+          url: 'https://raw.githubusercontent.com/o/r/main/demo/SKILL.md',
+          installedAt: '2026-12-20T00:00:00.000Z',
+        },
+      });
+    });
+    await flush();
+    expect(onSourceLoaded).not.toHaveBeenCalled();
   });
 });
 

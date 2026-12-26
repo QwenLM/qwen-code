@@ -55,6 +55,7 @@ const { connectionState, skillsState, workspaceState } = vi.hoisted(() => ({
           'workspace_skill_files',
         ],
         limits: undefined as DaemonCapabilities['limits'],
+        workspaces: undefined as DaemonCapabilities['workspaces'],
       },
     },
   },
@@ -110,6 +111,7 @@ beforeEach(() => {
     'workspace_skill_manage',
     'workspace_skill_files',
   ];
+  workspaceState.current.capabilities.workspaces = undefined;
   skillsState.current.skills = [
     {
       kind: 'skill',
@@ -225,6 +227,48 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
     ).toBeNull();
   });
 
+  it('does not open a shadowing higher-priority skill after creating a global duplicate', async () => {
+    skillsState.current.create.mockResolvedValue({
+      skillName: 'gh-skill',
+      scope: 'global',
+      installedPath: '/home/demo/.qwen/skills/gh-skill/SKILL.md',
+    });
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      findButton('New skill', container)!.click();
+    });
+    await act(async () => {
+      setInputValue(
+        document.body.querySelector<HTMLInputElement>(
+          'input[placeholder="e.g. code-review"]',
+        )!,
+        'gh-skill',
+      );
+      setInputValue(
+        document.body.querySelector<HTMLInputElement>(
+          'input[placeholder="What this skill helps the agent do"]',
+        )!,
+        'Shadowed global copy',
+      );
+    });
+    await act(async () => {
+      findButton('Create skill')!.click();
+    });
+    await flush();
+    expect(document.body.textContent).toContain(
+      'hidden by a higher-priority skill',
+    );
+    expect(
+      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
+    ).toBeNull();
+  });
+
   it('hides create and inline editor surfaces when daemon lacks workspace_skill_files', async () => {
     workspaceState.current.capabilities.features = ['workspace_skill_manage'];
 
@@ -241,5 +285,77 @@ describe('SkillsManagerPage inline editor, create, and refresh integration', () 
       container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
     });
     expect(skillsState.current.listFiles).not.toHaveBeenCalled();
+  });
+
+  it('guards dirty edits before Run and hides the editor in an untrusted workspace', async () => {
+    skillsState.current.listFiles.mockImplementation(async (name: string) => ({
+      skillName: name,
+      level: 'project',
+      scope: 'workspace',
+      writable: true,
+      files: [{ path: 'SKILL.md', size: 30 }],
+    }));
+    skillsState.current.readFile.mockResolvedValue({
+      skillName: 'gh-skill',
+      path: 'SKILL.md',
+      content: '---\nname: gh-skill\ndescription: From GitHub\n---\n',
+      size: 40,
+      writable: true,
+    });
+    const onUseSkill = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={onUseSkill} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="skill-file-editor-textarea"]',
+    )!;
+    await act(async () => {
+      setInputValue(editor, `${editor.value}\nunsaved change`);
+    });
+    await act(async () => {
+      findButton('Reference skill', container)!.click();
+    });
+    expect(document.body.textContent).toContain('Discard unsaved changes?');
+    expect(onUseSkill).not.toHaveBeenCalled();
+    await act(async () => {
+      findButton('Discard changes')!.click();
+    });
+    expect(onUseSkill).toHaveBeenCalledWith('gh-skill');
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    workspaceState.current.capabilities.workspaces = [
+      {
+        id: 'ws-demo',
+        cwd: '/workspace/demo',
+        primary: true,
+        trusted: false,
+      },
+    ];
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <SkillsManagerPage onClose={vi.fn()} onUseSkill={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[aria-label="gh-skill"]')!.click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="skill-file-editor-textarea"]'),
+    ).toBeNull();
+    expect(skillsState.current.listFiles).toHaveBeenCalledTimes(1);
   });
 });

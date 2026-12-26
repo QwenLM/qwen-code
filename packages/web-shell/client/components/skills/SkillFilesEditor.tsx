@@ -72,6 +72,7 @@ function validateNewRelativePath(
   const trimmed = raw.trim();
   if (
     !trimmed ||
+    trimmed !== raw ||
     trimmed.length > 512 ||
     trimmed.includes('\\') ||
     trimmed.startsWith('/') ||
@@ -89,6 +90,7 @@ function validateNewRelativePath(
         !segment ||
         segment === '.' ||
         segment === '..' ||
+        lower === SOURCE_METADATA_FILENAME ||
         lower === '.git' ||
         lower === '__macosx' ||
         lower === '.ds_store' ||
@@ -101,10 +103,7 @@ function validateNewRelativePath(
   }
   const normalized = segments.join('/');
   const normalizedLower = normalized.toLowerCase();
-  if (
-    normalizedLower === SOURCE_METADATA_FILENAME ||
-    normalizedLower === 'skill.md'
-  ) {
+  if (normalizedLower === 'skill.md') {
     return 'invalid';
   }
   for (const existing of existingFiles) {
@@ -147,12 +146,14 @@ export interface SkillFilesEditorProps {
     source?: DaemonSkillSourceMetadata;
   }) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onBusyChange?: (busy: boolean) => void;
   onManifestSaved?: () => void;
 }
 
 type PendingUnsavedAction =
   | { type: 'select'; path: string }
-  | { type: 'new-file' };
+  | { type: 'new-file' }
+  | { type: 'create-file' };
 
 export function SkillFilesEditor({
   skill,
@@ -163,9 +164,12 @@ export function SkillFilesEditor({
   deleteFile,
   onSourceLoaded,
   onDirtyChange,
+  onBusyChange,
   onManifestSaved,
 }: SkillFilesEditorProps) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [files, setFiles] = useState<DaemonSkillFileEntry[]>([]);
   const [writable, setWritable] = useState(false);
   const [scope, setScope] = useState<DaemonSkillScope | undefined>(undefined);
@@ -219,14 +223,20 @@ export function SkillFilesEditor({
     onDirtyChange?.(isDirty);
   }, [isDirty, onDirtyChange]);
 
+  const isBusy = saving || addingFile || deletingFile;
+  useEffect(() => {
+    onBusyChange?.(isBusy);
+  }, [isBusy, onBusyChange]);
+
   useEffect(() => {
     return () => {
       onDirtyChange?.(false);
+      onBusyChange?.(false);
       if (savedFeedbackTimerRef.current) {
         clearTimeout(savedFeedbackTimerRef.current);
       }
     };
-  }, [onDirtyChange]);
+  }, [onDirtyChange, onBusyChange]);
 
   useEffect(() => {
     if (!isDirty) return;
@@ -281,7 +291,8 @@ export function SkillFilesEditor({
           setUneditableReason('too-large');
         } else {
           setFileLoadError(
-            extractErrorDetail(error) ?? t('skills.files.error.loadFile'),
+            extractErrorDetail(error) ??
+              tRef.current('skills.files.error.loadFile'),
           );
         }
         setSavedContent('');
@@ -292,7 +303,7 @@ export function SkillFilesEditor({
         }
       }
     },
-    [readFile, skill.level, skill.name, t],
+    [readFile, skill.level, skill.name],
   );
 
   useEffect(() => {
@@ -351,7 +362,8 @@ export function SkillFilesEditor({
         setScope(undefined);
         onSourceLoaded?.({ writable: false });
         setListError(
-          extractErrorDetail(error) ?? t('skills.files.error.loadList'),
+          extractErrorDetail(error) ??
+            tRef.current('skills.files.error.loadList'),
         );
       })
       .finally(() => {
@@ -359,6 +371,9 @@ export function SkillFilesEditor({
           setListLoading(false);
         }
       });
+    return () => {
+      listSeqRef.current += 1;
+    };
   }, [
     listFiles,
     loadFileContent,
@@ -366,7 +381,6 @@ export function SkillFilesEditor({
     refreshNonce,
     skill.level,
     skill.name,
-    t,
   ]);
 
   const selectedEntry = useMemo(
@@ -405,33 +419,29 @@ export function SkillFilesEditor({
     setNewFileError(null);
   }, [isDirty]);
 
-  const confirmPendingAction = useCallback(() => {
-    const action = pendingAction;
-    setPendingAction(null);
-    if (!action) return;
-    setDraftContent(savedContent);
-    setSaveError(null);
-    if (action.type === 'select') {
-      performSelectPath(action.path);
-    } else if (action.type === 'new-file') {
-      setCreatingFile(true);
-      setNewFilePath('');
-      setNewFileError(null);
-    }
-  }, [pendingAction, performSelectPath, savedContent]);
-
   const handleSave = useCallback(async () => {
-    if (!writable || !scope || !selectedPath || !isDirty || saving) return;
+    if (
+      !writable ||
+      !scope ||
+      !selectedPath ||
+      !isDirty ||
+      saving ||
+      addingFile
+    ) {
+      return;
+    }
+    const saveSeq = fileSeqRef.current;
+    const savedPath = selectedPath;
+    const submittedContent = draftContent;
     setSaving(true);
     setSaveError(null);
     setSavedFeedback(false);
     try {
       const result = await writeFile(skill.name, {
         scope,
-        path: selectedPath,
-        content: draftContent,
+        path: savedPath,
+        content: submittedContent,
       });
-      setSavedContent(draftContent);
       setFiles((prev) =>
         prev.map((entry) =>
           entry.path === result.path
@@ -439,6 +449,16 @@ export function SkillFilesEditor({
             : entry,
         ),
       );
+      if (savedPath === 'SKILL.md') {
+        onManifestSaved?.();
+      }
+      if (
+        fileSeqRef.current !== saveSeq ||
+        selectedPathRef.current !== savedPath
+      ) {
+        return;
+      }
+      setSavedContent(submittedContent);
       setSavedFeedback(true);
       if (savedFeedbackTimerRef.current) {
         clearTimeout(savedFeedbackTimerRef.current);
@@ -446,10 +466,13 @@ export function SkillFilesEditor({
       savedFeedbackTimerRef.current = setTimeout(() => {
         setSavedFeedback(false);
       }, 2000);
-      if (selectedPath === 'SKILL.md') {
-        onManifestSaved?.();
-      }
     } catch (error) {
+      if (
+        fileSeqRef.current !== saveSeq ||
+        selectedPathRef.current !== savedPath
+      ) {
+        return;
+      }
       const code = extractErrorCode(error);
       const detail = extractErrorDetail(error);
       if (code === 'skill_read_only') {
@@ -461,6 +484,7 @@ export function SkillFilesEditor({
       setSaving(false);
     }
   }, [
+    addingFile,
     draftContent,
     isDirty,
     onManifestSaved,
@@ -473,18 +497,9 @@ export function SkillFilesEditor({
     writeFile,
   ]);
 
-  const handleCreateFile = useCallback(async () => {
-    if (!writable || !scope || addingFile) return;
-    const validation = validateNewRelativePath(newFilePath, files);
-    if (validation === 'invalid') {
-      setNewFileError(t('skills.files.error.invalidPath'));
-      return;
-    }
-    if (validation === 'exists') {
-      setNewFileError(t('skills.files.error.pathExists'));
-      return;
-    }
-    const normalizedPath = newFilePath.trim().split('/').join('/');
+  const performCreateFile = useCallback(async () => {
+    if (!writable || !scope || addingFile || saving) return;
+    const normalizedPath = newFilePath;
     setAddingFile(true);
     setNewFileError(null);
     try {
@@ -507,6 +522,7 @@ export function SkillFilesEditor({
           return a.path.localeCompare(b.path);
         }),
       );
+      fileSeqRef.current += 1;
       setCreatingFile(false);
       setNewFilePath('');
       setSelectedPath(result.path);
@@ -525,8 +541,8 @@ export function SkillFilesEditor({
     }
   }, [
     addingFile,
-    files,
     newFilePath,
+    saving,
     scope,
     skill.name,
     t,
@@ -534,8 +550,62 @@ export function SkillFilesEditor({
     writeFile,
   ]);
 
+  const handleCreateFile = useCallback(async () => {
+    if (!writable || !scope || addingFile || saving) return;
+    const validation = validateNewRelativePath(newFilePath, files);
+    if (validation === 'invalid') {
+      setNewFileError(t('skills.files.error.invalidPath'));
+      return;
+    }
+    if (validation === 'exists') {
+      setNewFileError(t('skills.files.error.pathExists'));
+      return;
+    }
+    if (isDirty) {
+      setPendingAction({ type: 'create-file' });
+      return;
+    }
+    await performCreateFile();
+  }, [
+    addingFile,
+    files,
+    isDirty,
+    newFilePath,
+    performCreateFile,
+    saving,
+    scope,
+    t,
+    writable,
+  ]);
+
+  const confirmPendingAction = useCallback(() => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (!action) return;
+    setDraftContent(savedContent);
+    setSaveError(null);
+    if (action.type === 'select') {
+      performSelectPath(action.path);
+    } else if (action.type === 'new-file') {
+      setCreatingFile(true);
+      setNewFilePath('');
+      setNewFileError(null);
+    } else if (action.type === 'create-file') {
+      void performCreateFile();
+    }
+  }, [pendingAction, performCreateFile, performSelectPath, savedContent]);
+
   const handleConfirmDeleteFile = useCallback(async () => {
-    if (!writable || !scope || !deleteTargetPath || deletingFile) return;
+    if (
+      !writable ||
+      !scope ||
+      !deleteTargetPath ||
+      deletingFile ||
+      saving ||
+      addingFile
+    ) {
+      return;
+    }
     setDeletingFile(true);
     setSaveError(null);
     try {
@@ -562,11 +632,13 @@ export function SkillFilesEditor({
       setDeletingFile(false);
     }
   }, [
+    addingFile,
     deleteFile,
     deleteTargetPath,
     deletingFile,
     files,
     loadFileContent,
+    saving,
     scope,
     selectedPath,
     skill.name,
@@ -600,7 +672,7 @@ export function SkillFilesEditor({
             type="button"
             variant="outline"
             size="sm"
-            disabled={listLoading || addingFile}
+            disabled={listLoading || addingFile || saving || deletingFile}
             onClick={handleOpenNewFile}
           >
             <FilePlus2Icon data-icon="inline-start" />
@@ -637,6 +709,7 @@ export function SkillFilesEditor({
                       setNewFileError(null);
                     }}
                     onKeyDown={(event) => {
+                      if (addingFile) return;
                       if (event.key === 'Enter') {
                         event.preventDefault();
                         void handleCreateFile();
@@ -672,7 +745,7 @@ export function SkillFilesEditor({
                     <Button
                       type="button"
                       size="sm"
-                      disabled={addingFile || !newFilePath.trim()}
+                      disabled={addingFile || saving || !newFilePath.trim()}
                       onClick={() => void handleCreateFile()}
                     >
                       {addingFile ? <Spinner data-icon="inline-start" /> : null}
@@ -689,7 +762,9 @@ export function SkillFilesEditor({
                   writable={writable}
                   onSelect={handleSelectPath}
                   onRequestDelete={
-                    writable ? (path) => setDeleteTargetPath(path) : undefined
+                    writable && !saving && !addingFile
+                      ? (path) => setDeleteTargetPath(path)
+                      : undefined
                   }
                 />
               </div>
@@ -721,7 +796,7 @@ export function SkillFilesEditor({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            disabled={saving || deletingFile}
+                            disabled={saving || deletingFile || addingFile}
                             onClick={() => setDeleteTargetPath(selectedPath)}
                           >
                             <Trash2Icon data-icon="inline-start" />
@@ -746,7 +821,7 @@ export function SkillFilesEditor({
                         <Button
                           type="button"
                           size="sm"
-                          disabled={!isDirty || saving}
+                          disabled={!isDirty || saving || addingFile}
                           onClick={() => void handleSave()}
                         >
                           {saving ? (
@@ -796,7 +871,7 @@ export function SkillFilesEditor({
                         setSavedFeedback(false);
                       }}
                       onKeyDown={handleEditorKeyDown}
-                      readOnly={!writable}
+                      readOnly={!writable || addingFile}
                       spellCheck={false}
                       aria-label={selectedEntry?.path ?? selectedPath}
                       data-testid="skill-file-editor-textarea"
@@ -837,7 +912,7 @@ export function SkillFilesEditor({
               </AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
-                disabled={deletingFile}
+                disabled={deletingFile || saving || addingFile}
                 onClick={(event) => {
                   event.preventDefault();
                   void handleConfirmDeleteFile();

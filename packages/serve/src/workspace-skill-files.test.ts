@@ -57,6 +57,10 @@ describe('workspace-skill-files', () => {
       '.DS_Store',
       SKILL_SOURCE_METADATA_FILE,
       '.QWEN-SKILL-SOURCE.JSON',
+      'references/.qwen-skill-source.json',
+      'notes.md ',
+      'notes.md.',
+      'CON.txt',
       '.GIT/config',
       'bad\x00name.md',
     ]) {
@@ -84,8 +88,23 @@ describe('workspace-skill-files', () => {
     );
 
     const manifest = await fs.readFile(created.installedPath!, 'utf8');
-    expect(manifest).toContain('name: review-bot');
+    expect(manifest).toContain('name: "review-bot"');
     expect(manifest).toContain('Follow the checklist carefully.');
+
+    const numericName = await createWorkspaceSkill(workspace, {
+      name: '123',
+      description: 'YAML-like scalar name remains a string',
+      scope: 'workspace',
+    });
+    expect(numericName.skillName).toBe('123');
+    await expect(
+      createWorkspaceSkill(workspace, {
+        name: 'nul-body',
+        description: 'Binary body is rejected',
+        body: 'hello\0world',
+        scope: 'workspace',
+      }),
+    ).rejects.toMatchObject({ code: 'skill_file_binary', statusCode: 415 });
 
     await expect(
       createWorkspaceSkill(workspace, {
@@ -125,6 +144,14 @@ describe('workspace-skill-files', () => {
       created: true,
     });
 
+    await fs.writeFile(
+      path.join(
+        path.dirname(created.installedPath!),
+        '.QWEN-SKILL-SOURCE.JSON',
+      ),
+      '{}',
+      'utf8',
+    );
     const list = await listWorkspaceSkillFiles(workspace, descriptor);
     expect(list.writable).toBe(true);
     expect(list.files.map((entry) => entry.path)).toEqual([
@@ -320,6 +347,216 @@ describe('workspace-skill-files', () => {
         'nope',
       ),
     ).rejects.toMatchObject({ code: 'unsafe_skill_path', statusCode: 403 });
+
+    const externalWorkspace = await makeTempDir('qwen-skill-external-');
+    const externalSkillDir = path.join(externalWorkspace, 'skills', 'escaped');
+    await fs.mkdir(externalSkillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(externalSkillDir, 'SKILL.md'),
+      '---\nname: escaped\ndescription: External\n---\n\nExternal\n',
+      'utf8',
+    );
+    const symlinkWorkspace = await makeTempDir('qwen-skill-base-link-');
+    await fs.mkdir(path.join(symlinkWorkspace, '.qwen'), { recursive: true });
+    await fs.symlink(
+      path.join(externalWorkspace, 'skills'),
+      path.join(symlinkWorkspace, '.qwen', 'skills'),
+    );
+    const escapedDescriptor = {
+      name: 'escaped',
+      level: 'project' as const,
+      installedPath: path.join(
+        symlinkWorkspace,
+        '.qwen',
+        'skills',
+        'escaped',
+        'SKILL.md',
+      ),
+    };
+    expect(
+      (await listWorkspaceSkillFiles(symlinkWorkspace, escapedDescriptor))
+        .writable,
+    ).toBe(false);
+    await expect(
+      writeWorkspaceSkillFile(
+        symlinkWorkspace,
+        escapedDescriptor,
+        'workspace',
+        'extra.md',
+        'nope',
+      ),
+    ).rejects.toMatchObject({ code: 'unsafe_skill_path', statusCode: 403 });
+  });
+
+  it('rejects non-UTF-8 files and hard-linked files outside the skill', async () => {
+    const workspace = await makeTempDir('qwen-skill-encoding-');
+    const created = await createWorkspaceSkill(workspace, {
+      name: 'encoding-skill',
+      description: 'Encoding checks',
+      scope: 'workspace',
+    });
+    const skillDir = path.dirname(created.installedPath!);
+    const descriptor = {
+      name: 'encoding-skill',
+      level: 'project' as const,
+      installedPath: created.installedPath,
+    };
+    await fs.writeFile(
+      path.join(skillDir, 'gbk.txt'),
+      Buffer.from([0xc3, 0x28, 0x0a]),
+    );
+    await expect(
+      readWorkspaceSkillFile(workspace, descriptor, 'gbk.txt'),
+    ).rejects.toMatchObject({ code: 'skill_file_binary', statusCode: 415 });
+    await fs.writeFile(
+      path.join(skillDir, 'nul-utf8.txt'),
+      Buffer.concat([Buffer.alloc(600, 0x41), Buffer.from([0x00])]),
+    );
+    await expect(
+      readWorkspaceSkillFile(workspace, descriptor, 'nul-utf8.txt'),
+    ).rejects.toMatchObject({ code: 'skill_file_binary', statusCode: 415 });
+
+    if (process.platform !== 'win32') {
+      const outside = await makeTempDir('qwen-skill-hardlink-');
+      const secret = path.join(outside, 'secret.txt');
+      await fs.writeFile(secret, 'outside secret', 'utf8');
+      await fs.link(secret, path.join(skillDir, 'linked.txt'));
+      await expect(
+        readWorkspaceSkillFile(workspace, descriptor, 'linked.txt'),
+      ).rejects.toMatchObject({ code: 'unsafe_skill_path' });
+      const list = await listWorkspaceSkillFiles(workspace, descriptor);
+      expect(list.files.some((entry) => entry.path === 'linked.txt')).toBe(
+        false,
+      );
+
+      const bundledDir = await makeTempDir('qwen-skill-bundled-');
+      await fs.writeFile(
+        path.join(bundledDir, 'SKILL.md'),
+        '---\nname: bundled-hard\ndescription: Bundled\n---\n\nBundled\n',
+        'utf8',
+      );
+      const linkedBundled = path.join(bundledDir, 'resource.txt');
+      await fs.writeFile(linkedBundled, 'bundled resource', 'utf8');
+      await fs.link(linkedBundled, path.join(bundledDir, 'linked.txt'));
+      const bundledDescriptor = {
+        name: 'bundled-hard',
+        level: 'bundled' as const,
+        installedPath: path.join(bundledDir, 'SKILL.md'),
+      };
+      const bundledList = await listWorkspaceSkillFiles(
+        workspace,
+        bundledDescriptor,
+      );
+      expect(
+        bundledList.files.some((entry) => entry.path === 'linked.txt'),
+      ).toBe(true);
+      await expect(
+        readWorkspaceSkillFile(workspace, bundledDescriptor, 'linked.txt'),
+      ).resolves.toMatchObject({ content: 'bundled resource' });
+    }
+  });
+
+  it('rejects creating a name that exists in a legacy provider directory', async () => {
+    const workspace = await makeTempDir('qwen-skill-provider-');
+    const agentsSkillDir = path.join(workspace, '.agents', 'skills', 'shared');
+    await fs.mkdir(agentsSkillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(agentsSkillDir, 'SKILL.md'),
+      '---\nname: shared\ndescription: Legacy\n---\n\nLegacy\n',
+      'utf8',
+    );
+    await expect(
+      createWorkspaceSkill(workspace, {
+        name: 'shared',
+        description: 'Duplicate across providers',
+        scope: 'workspace',
+      }),
+    ).rejects.toMatchObject({
+      code: 'skill_already_exists',
+      statusCode: 409,
+    });
+
+    const customDir = path.join(workspace, '.qwen', 'skills', 'custom-dir');
+    await fs.mkdir(customDir, { recursive: true });
+    await fs.writeFile(
+      path.join(customDir, 'SKILL.md'),
+      '---\nname: frontmatter-name\ndescription: Custom directory\n---\n\nBody\n',
+      'utf8',
+    );
+    await expect(
+      createWorkspaceSkill(workspace, {
+        name: 'frontmatter-name',
+        description: 'Duplicate from manifest name',
+        scope: 'workspace',
+      }),
+    ).rejects.toMatchObject({
+      code: 'skill_already_exists',
+      statusCode: 409,
+    });
+  });
+
+  it('rejects creating through a symlinked workspace provider directory', async () => {
+    const external = await makeTempDir('qwen-skill-external-qwen-');
+    await fs.mkdir(path.join(external, '.qwen', 'skills'), {
+      recursive: true,
+    });
+    const workspace = await makeTempDir('qwen-skill-linked-qwen-');
+    await fs.symlink(
+      path.join(external, '.qwen'),
+      path.join(workspace, '.qwen'),
+    );
+    await expect(
+      createWorkspaceSkill(workspace, {
+        name: 'escaped-create',
+        description: 'Should not escape workspace',
+        scope: 'workspace',
+      }),
+    ).rejects.toMatchObject({ code: 'unsafe_skill_path', statusCode: 403 });
+    expect(
+      await fs
+        .stat(path.join(external, '.qwen', 'skills', 'escaped-create'))
+        .catch(() => undefined),
+    ).toBeUndefined();
+  });
+
+  it('rejects refreshing a skill installed outside the managed Qwen base', async () => {
+    const workspace = await makeTempDir('qwen-skill-refresh-legacy-');
+    const agentsSkillDir = path.join(workspace, '.agents', 'skills', 'legacy');
+    await fs.mkdir(agentsSkillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(agentsSkillDir, 'SKILL.md'),
+      '---\nname: legacy\ndescription: Legacy\n---\n\nLegacy\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(agentsSkillDir, '.qwen-skill-source.json'),
+      JSON.stringify({
+        type: 'github',
+        url: 'https://raw.githubusercontent.com/example/skills/main/demo/SKILL.md',
+        installedAt: '2026-12-22T00:00:00.000Z',
+      }),
+      'utf8',
+    );
+    const install = vi.fn();
+    const descriptor = {
+      name: 'legacy',
+      level: 'project' as const,
+      installedPath: path.join(agentsSkillDir, 'SKILL.md'),
+    };
+    const listed = await listWorkspaceSkillFiles(workspace, descriptor);
+    expect(listed.source).toBeUndefined();
+    await expect(
+      refreshWorkspaceSkillFromSource(
+        workspace,
+        descriptor,
+        'workspace',
+        install,
+      ),
+    ).rejects.toMatchObject({
+      code: 'skill_not_refreshable',
+      statusCode: 409,
+    });
+    expect(install).not.toHaveBeenCalled();
   });
 
   it('rejects binary files and files exceeding 1 MiB', async () => {
@@ -365,6 +602,77 @@ describe('workspace-skill-files', () => {
       ),
     ).rejects.toMatchObject({ code: 'skill_file_too_large', statusCode: 413 });
   });
+
+  it('keeps the listed tree within the editable depth limit', async () => {
+    const workspace = await makeTempDir('qwen-skill-depth-');
+    const created = await createWorkspaceSkill(workspace, {
+      name: 'deep-skill',
+      description: 'Depth boundary test',
+      scope: 'workspace',
+    });
+    const skillDir = path.dirname(created.installedPath!);
+    const allowedSegments = [
+      ...Array.from({ length: 15 }, (_, index) => `d${index + 1}`),
+      'allowed.txt',
+    ];
+    const allowedPath = path.join(skillDir, ...allowedSegments);
+    await fs.mkdir(path.dirname(allowedPath), { recursive: true });
+    await fs.writeFile(allowedPath, 'allowed', 'utf8');
+    const rejectedPath = path.join(
+      skillDir,
+      ...Array.from({ length: 16 }, (_, index) => `e${index + 1}`),
+      'rejected.txt',
+    );
+    await fs.mkdir(path.dirname(rejectedPath), { recursive: true });
+    await fs.writeFile(rejectedPath, 'rejected', 'utf8');
+
+    const list = await listWorkspaceSkillFiles(workspace, {
+      name: 'deep-skill',
+      level: 'project',
+      installedPath: created.installedPath,
+    });
+    const paths = list.files.map((entry) => entry.path);
+    expect(paths).toContain(allowedSegments.join('/'));
+    expect(paths).not.toContain(
+      [
+        ...Array.from({ length: 16 }, (_, index) => `e${index + 1}`),
+        'rejected.txt',
+      ].join('/'),
+    );
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'preserves an existing file mode when rewriting it',
+    async () => {
+      const workspace = await makeTempDir('qwen-skill-mode-');
+      const created = await createWorkspaceSkill(workspace, {
+        name: 'mode-skill',
+        description: 'Mode preservation test',
+        scope: 'workspace',
+      });
+      const scriptPath = path.join(
+        path.dirname(created.installedPath!),
+        'scripts',
+        'run.sh',
+      );
+      await fs.mkdir(path.dirname(scriptPath), { recursive: true });
+      await fs.writeFile(scriptPath, '#!/bin/sh\necho old\n', { mode: 0o755 });
+      await fs.chmod(scriptPath, 0o755);
+
+      await writeWorkspaceSkillFile(
+        workspace,
+        {
+          name: 'mode-skill',
+          level: 'project',
+          installedPath: created.installedPath,
+        },
+        'workspace',
+        'scripts/run.sh',
+        '#!/bin/sh\necho new\n',
+      );
+      expect((await fs.stat(scriptPath)).mode & 0o777).toBe(0o755);
+    },
+  );
 
   it('records GitHub source metadata on install and computes diff summary on refresh', async () => {
     const workspace = await makeTempDir('qwen-skill-refresh-');
@@ -423,5 +731,49 @@ describe('workspace-skill-files', () => {
     });
     expect(refreshed.source.installedAt).toBe(meta?.installedAt);
     expect(refreshed.source.refreshedAt).toBeTruthy();
+  });
+
+  it('fails refresh when the workspace generation closes during install', async () => {
+    const workspace = await makeTempDir('qwen-skill-refresh-closed-');
+    const rawUrl =
+      'https://raw.githubusercontent.com/example/skills/main/demo/SKILL.md';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(
+          '---\nname: remote-demo\ndescription: Initial\n---\n\nBody\n',
+          { status: 200 },
+        ),
+    );
+    const installed = await installWorkspaceSkill(workspace, {
+      name: 'remote-demo',
+      scope: 'workspace',
+      source: { type: 'github', url: rawUrl },
+    });
+    let closed = false;
+    await expect(
+      refreshWorkspaceSkillFromSource(
+        workspace,
+        {
+          name: 'remote-demo',
+          level: 'project',
+          installedPath: installed.installedPath,
+        },
+        'workspace',
+        async (req) => {
+          const result = await installWorkspaceSkill(workspace, req);
+          closed = true;
+          return result;
+        },
+        () => {
+          if (closed) {
+            throw new WorkspaceSkillManagementError(
+              'workspace_generation_closed',
+              'generation closed',
+              409,
+            );
+          }
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'workspace_generation_closed' });
   });
 });

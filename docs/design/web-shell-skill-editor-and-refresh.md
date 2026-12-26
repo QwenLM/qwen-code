@@ -13,7 +13,7 @@ Web Shell previously supported listing, enabling/disabling, uploading (GitHub UR
 This design adds:
 
 1. Workspace-scoped and singular-global daemon APIs for Skill file browsing, safe inline editing/deletion, creating a new Skill from a starter template, and refreshing GitHub-installed Skills from their recorded source.
-2. Typed SDK client support (`DaemonSkillFilesClient`) exposed on `DaemonClient` and `WorkspaceScopedClient`, gated behind the `workspace_skill_files` capability.
+2. Typed SDK client support (`DaemonSkillFilesClient`) exposed on `DaemonClient` and `WorkspaceDaemonClient`, gated behind the `workspace_skill_files` capability.
 3. Inline multi-file tree browser/editor, a Create Skill dialog, and a Refresh Source dialog inside Web Shell's Skills manager, without adding persistent clutter to the Skills list grid.
 
 ## Architecture & Route Ownership
@@ -37,7 +37,7 @@ All endpoints sit under the existing lazy-mounted Skill config route groups and 
 
 ### Failure Semantics for Selected-Runtime Routes
 
-Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam` and `requireTrustedWorkspaceRuntime`:
+Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam`; write routes additionally require `requireTrustedWorkspaceRuntime`:
 
 - Unknown or malformed `:workspace` selector: `400` (`workspace_mismatch`).
 - Bootstrapping, draining, or removed workspace entry: declared runtime-unavailable error (`409` / `503`), never falling back to the primary runtime.
@@ -58,8 +58,8 @@ Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam`
 3. **Size, count, and binary limits**:
    - Inline editor file limit: `1 MiB` per file (`413 skill_file_too_large`).
    - Total editable Skill directory size limit: `16 MiB` (`413 skill_package_too_large`).
-   - Maximum file count per Skill: `2000` (`400 skill_too_many_files`).
-   - NUL-byte binary detection rejects binary reads/writes with `415 skill_file_binary`.
+   - Maximum file count per editable Skill tree: `4096` (`400 skill_too_many_files`), aligned with the archive installer limit.
+   - NUL-byte and invalid UTF-8 detection rejects binary reads/writes with `415 skill_file_binary`.
 4. **Manifest frontmatter integrity**:
    - Writing `SKILL.md` validates content with `SkillManager.parseSkillContent` and requires `parsed.name === skill.name` (`400 invalid_skill_manifest` / `400 skill_name_mismatch`).
    - Deleting `SKILL.md` is rejected with `400 cannot_delete_skill_manifest`.
@@ -86,7 +86,7 @@ Workspace-qualified routes delegate lookup to `resolveWorkspaceRuntimeFromParam`
 
 - `packages/sdk-typescript/src/daemon/skill-files-types.ts` defines wire request/response types (re-exported from `types.ts`, `daemon/index.ts`, and `src/index.ts`).
 - `packages/sdk-typescript/src/daemon/skill-files.ts` provides `createDaemonSkillFilesClient` returning `DaemonSkillFilesClient` (`listFiles`, `readFile`, `create`, `writeFile`, `deleteFile`, `refreshFromSource`).
-- Both `DaemonClient.workspaceConfigSkillFiles()` (bound to `/workspace/config/skills`) and `WorkspaceScopedClient.workspaceConfigSkillFiles()` (bound to `/workspaces/:workspace/config/skills`) expose this client cleanly without bloating `DaemonClient.ts`.
+- Both `DaemonClient.workspaceConfigSkillFiles()` (bound to `/workspace/config/skills`) and `WorkspaceDaemonClient.workspaceConfigSkillFiles()` (bound to `/workspaces/:workspace/config/skills`) expose this client cleanly without bloating `DaemonClient.ts`.
 
 ## Web Shell UI Design
 

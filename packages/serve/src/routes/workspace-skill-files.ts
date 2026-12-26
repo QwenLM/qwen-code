@@ -61,6 +61,7 @@ import {
 import {
   createWorkspaceSkill,
   deleteWorkspaceSkillFile,
+  findManagedWorkspaceSkillByLevel,
   listWorkspaceSkillFiles,
   readWorkspaceSkillFile,
   refreshWorkspaceSkillFromSource,
@@ -284,9 +285,44 @@ async function resolveConfiguredSkill(
   }
   const exact = skillName.trim();
   const normalized = exact.toLowerCase();
-  const matches = status.skills.filter(
-    (candidate) => candidate.name.trim().toLowerCase() === normalized,
+  let matches = status.skills.filter(
+    (candidate) =>
+      candidate.name.trim().toLowerCase() === normalized &&
+      (trusted || candidate.level === 'bundled'),
   );
+  const fallbackLevel: ServeSkillLevel | undefined = options.writeScope
+    ? options.writeScope === 'workspace'
+      ? 'project'
+      : 'user'
+    : options.level;
+  if (
+    trusted &&
+    matches.length > 0 &&
+    fallbackLevel === 'user' &&
+    !matches.some((candidate) => candidate.level === 'user')
+  ) {
+    const fallback = await findManagedWorkspaceSkillByLevel(
+      workspaceCwd,
+      'user',
+      exact,
+    );
+    if (fallback) {
+      matches = [
+        ...matches,
+        {
+          kind: 'skill',
+          status: 'ok',
+          name: fallback.name,
+          description: '',
+          level: fallback.level,
+          modelInvocable: true,
+          ...(fallback.installedPath
+            ? { installedPath: fallback.installedPath }
+            : {}),
+        } as ServeWorkspaceSkillStatus,
+      ];
+    }
+  }
   if (matches.length === 0) {
     throw new WorkspaceSkillManagementError(
       'skill_not_found',
@@ -592,7 +628,10 @@ export function registerWorkspaceSkillFilesRoutes(
               owner.workspaceCwd,
               skill,
               'global',
-              (request) => deps.installSkillConfig(owner.workspaceCwd, request),
+              (request) =>
+                deps.installSkillConfig(owner.workspaceCwd, request, {
+                  beforePublish: assertOpen,
+                }),
               assertOpen,
             );
           },
@@ -912,7 +951,7 @@ export function registerWorkspaceQualifiedSkillFilesRoutes(
                   runtime.workspaceService.installWorkspaceSkill(
                     createBuildWorkspaceCtx(runtime.workspaceCwd)(route),
                     request,
-                    { refreshRuntime: false },
+                    { refreshRuntime: false, beforePublish: assertOpen },
                   ),
                 assertOpen,
               );

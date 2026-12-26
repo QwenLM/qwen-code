@@ -208,6 +208,13 @@ export function SkillsManagerPage({
     deleteFile,
     refreshFromSource,
   } = useSkills({ autoLoad: true, workspaceCwd });
+  const targetWorkspaceCwd = workspaceCwd ?? workspace.workspaceCwd;
+  const listedWorkspaces = workspace.capabilities?.workspaces;
+  const targetWorkspaceTrusted =
+    listedWorkspaces && listedWorkspaces.length > 0
+      ? listedWorkspaces.find((entry) => entry.cwd === targetWorkspaceCwd)
+          ?.trusted === true
+      : true;
   const canToggleSkills =
     workspace.capabilities?.features.includes(
       'workspace_skill_settings_toggle',
@@ -215,8 +222,9 @@ export function SkillsManagerPage({
   const canManageSkills =
     workspace.capabilities?.features.includes('workspace_skill_manage') ===
     true;
-  const canEditSkillFiles =
+  const hasSkillFilesSurface =
     workspace.capabilities?.features.includes('workspace_skill_files') === true;
+  const canEditSkillFiles = hasSkillFilesSurface && targetWorkspaceTrusted;
   const [query, setQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<SkillLevelFilter>('all');
   const [statusFilter, setStatusFilter] =
@@ -228,6 +236,7 @@ export function SkillsManagerPage({
   const [refreshOpen, setRefreshOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [editorBusy, setEditorBusy] = useState(false);
   const [editorRefreshNonce, setEditorRefreshNonce] = useState(0);
   const [skillSourceInfo, setSkillSourceInfo] = useState<{
     writable: boolean;
@@ -235,9 +244,12 @@ export function SkillsManagerPage({
     source?: DaemonSkillSourceMetadata;
   } | null>(null);
   const [pendingLeaveAction, setPendingLeaveAction] = useState<
-    'list' | 'close' | 'embedded-back' | null
+    'list' | 'close' | 'embedded-back' | 'run' | null
   >(null);
-  const pendingCreatedSkillRef = useRef<string | null>(null);
+  const pendingCreatedSkillRef = useRef<{
+    name: string;
+    level: 'project' | 'user';
+  } | null>(null);
   const [listNotice, setListNotice] = useState<string | null>(null);
   const [installWarning, setInstallWarning] = useState<string | null>(null);
   const [notice, setNotice] = useState<{
@@ -250,7 +262,6 @@ export function SkillsManagerPage({
     () => displayedSkills.find((skill) => skill.name === selectedName),
     [displayedSkills, selectedName],
   );
-  const targetWorkspaceCwd = workspaceCwd ?? workspace.workspaceCwd;
   const toggleScopeEpoch = useRef(0);
   const archiveScope = useMemo(
     () => ({ active: true }),
@@ -265,6 +276,7 @@ export function SkillsManagerPage({
     setListNotice(null);
     setInstallWarning(null);
     setEditorDirty(false);
+    setEditorBusy(false);
     setSkillSourceInfo(null);
     setCreateOpen(false);
     setRefreshOpen(false);
@@ -301,21 +313,33 @@ export function SkillsManagerPage({
 
   useEffect(() => {
     const pendingCreated = pendingCreatedSkillRef.current;
-    if (
-      pendingCreated &&
-      displayedSkills.some((skill) => skill.name === pendingCreated)
-    ) {
-      pendingCreatedSkillRef.current = null;
-      setSelectedName(pendingCreated);
-      return;
+    if (pendingCreated) {
+      if (
+        displayedSkills.some(
+          (skill) =>
+            skill.name === pendingCreated.name &&
+            skill.level === pendingCreated.level,
+        )
+      ) {
+        pendingCreatedSkillRef.current = null;
+        setSelectedName(pendingCreated.name);
+        return;
+      }
+      if (displayedSkills.some((skill) => skill.name === pendingCreated.name)) {
+        pendingCreatedSkillRef.current = null;
+        setListNotice(
+          t('skills.create.shadowed', { name: pendingCreated.name }),
+        );
+      }
     }
     setSelectedName((name) => preserveSkillSelection(name, displayedSkills));
-  }, [displayedSkills]);
+  }, [displayedSkills, t]);
 
   useEffect(() => {
     setSkillSourceInfo(null);
     setRefreshOpen(false);
     setEditorDirty(false);
+    setEditorBusy(false);
     setPendingLeaveAction(null);
   }, [selectedSkill?.name, selectedSkill?.level]);
 
@@ -401,12 +425,28 @@ export function SkillsManagerPage({
     setListNotice(null);
     setInstallWarning(null);
     const result = await create(request);
-    pendingCreatedSkillRef.current = result.skillName;
+    const createdLevel = result.scope === 'workspace' ? 'project' : 'user';
+    pendingCreatedSkillRef.current = {
+      name: result.skillName,
+      level: createdLevel,
+    };
     setListNotice(t('skills.create.succeeded', { name: result.skillName }));
     const refreshed = await reloadConfig().catch(() => undefined);
-    if (refreshed?.skills.some((skill) => skill.name === result.skillName)) {
-      pendingCreatedSkillRef.current = null;
-      setSelectedName(result.skillName);
+    if (refreshed) {
+      if (
+        refreshed.skills.some(
+          (skill) =>
+            skill.name === result.skillName && skill.level === createdLevel,
+        )
+      ) {
+        pendingCreatedSkillRef.current = null;
+        setSelectedName(result.skillName);
+      } else if (
+        refreshed.skills.some((skill) => skill.name === result.skillName)
+      ) {
+        pendingCreatedSkillRef.current = null;
+        setListNotice(t('skills.create.shadowed', { name: result.skillName }));
+      }
     }
     return result;
   }
@@ -478,7 +518,10 @@ export function SkillsManagerPage({
     void reload();
   }
 
-  function requestNavigation(action: 'list' | 'close' | 'embedded-back'): void {
+  function requestNavigation(
+    action: 'list' | 'close' | 'embedded-back' | 'run',
+  ): void {
+    if (selectedSkill && editorBusy) return;
     if (selectedSkill && editorDirty) {
       setPendingLeaveAction(action);
       return;
@@ -486,7 +529,9 @@ export function SkillsManagerPage({
     executeNavigation(action);
   }
 
-  function executeNavigation(action: 'list' | 'close' | 'embedded-back'): void {
+  function executeNavigation(
+    action: 'list' | 'close' | 'embedded-back' | 'run',
+  ): void {
     setEditorDirty(false);
     if (action === 'list') {
       returnToList();
@@ -495,6 +540,8 @@ export function SkillsManagerPage({
       onClose();
     } else if (action === 'embedded-back') {
       embedded?.onBack?.();
+    } else if (action === 'run' && selectedSkill) {
+      onUseSkill(selectedSkill.name);
     }
   }
 
@@ -587,109 +634,115 @@ export function SkillsManagerPage({
       <div className="flex w-full flex-col gap-6 pb-8">
         {navigation}
         <div className="flex w-full flex-col gap-6">
-          <div className="flex items-center gap-4">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-muted">
-              <SparklesIcon />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="break-words text-xl font-semibold text-balance">
-                  {selectedSkill.name}
-                </h1>
-                <Badge variant="outline">
-                  {skillLevelLabel(selectedSkill, t)}
-                </Badge>
-                <Badge
-                  variant="secondary"
-                  className={skillStatusBadgeClass(selectedSkill)}
-                >
-                  {skillStatusLabel(selectedSkill, t)}
-                </Badge>
-                {!selectedSkill.modelInvocable ? (
-                  <ManualReferenceBadge />
-                ) : null}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+            <div className="flex min-w-[12rem] flex-1 items-center gap-4">
+              <div className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-muted">
+                <SparklesIcon />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="break-words text-xl font-semibold text-balance">
+                    {selectedSkill.name}
+                  </h1>
+                  <Badge variant="outline">
+                    {skillLevelLabel(selectedSkill, t)}
+                  </Badge>
+                  <Badge
+                    variant="secondary"
+                    className={skillStatusBadgeClass(selectedSkill)}
+                  >
+                    {skillStatusLabel(selectedSkill, t)}
+                  </Badge>
+                  {!selectedSkill.modelInvocable ? (
+                    <ManualReferenceBadge />
+                  ) : null}
+                </div>
               </div>
             </div>
-            {canEditSkillFiles &&
-            skillSourceInfo?.writable &&
-            skillSourceInfo.source?.type === 'github' ? (
-              <Button
-                variant="outline"
-                disabled={busySkill !== null}
-                onClick={() => setRefreshOpen(true)}
-              >
-                <RefreshCwIcon data-icon="inline-start" />
-                {t('skills.refresh.action')}
-              </Button>
-            ) : null}
-            <Button
-              disabled={
-                selectedSkill.status === 'disabled' || !targetsActiveWorkspace
-              }
-              onClick={() => onUseSkill(selectedSkill.name)}
-            >
-              <PlayIcon data-icon="inline-start" />
-              {t('skills.run')}
-            </Button>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
+              {canEditSkillFiles &&
+              skillSourceInfo?.writable &&
+              skillSourceInfo.source?.type === 'github' ? (
                 <Button
-                  variant="ghost"
-                  size="icon"
-                  disabled={busySkill !== null}
-                  aria-label={t('skills.actions')}
-                  data-testid="skill-actions"
+                  variant="outline"
+                  disabled={busySkill !== null || editorBusy}
+                  onClick={() => setRefreshOpen(true)}
                 >
-                  {busySkill === selectedSkill.name ? (
-                    <Spinner />
-                  ) : (
-                    <EllipsisVerticalIcon />
-                  )}
+                  <RefreshCwIcon data-icon="inline-start" />
+                  {t('skills.refresh.action')}
                 </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                onCloseAutoFocus={(event) => event.preventDefault()}
+              ) : null}
+              <Button
+                disabled={
+                  selectedSkill.status === 'disabled' ||
+                  !targetsActiveWorkspace ||
+                  editorBusy
+                }
+                onClick={() => requestNavigation('run')}
               >
-                <DropdownMenuGroup>
-                  <DropdownMenuItem
-                    disabled={busySkill !== null || !canToggleSkills}
-                    title={
-                      !canToggleSkills
-                        ? t('skills.toggleUnsupported')
-                        : undefined
-                    }
-                    onSelect={() => void toggleSkill(selectedSkill)}
+                <PlayIcon data-icon="inline-start" />
+                {t('skills.run')}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    disabled={busySkill !== null}
+                    aria-label={t('skills.actions')}
+                    data-testid="skill-actions"
                   >
-                    {t(
-                      selectedSkill.status === 'disabled'
-                        ? 'skills.enable'
-                        : 'skills.disable',
+                    {busySkill === selectedSkill.name ? (
+                      <Spinner />
+                    ) : (
+                      <EllipsisVerticalIcon />
                     )}
-                  </DropdownMenuItem>
-                  {selectedSkill.status === 'disabled' &&
-                  selectedSkill.lockedScope ? (
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  onCloseAutoFocus={(event) => event.preventDefault()}
+                >
+                  <DropdownMenuGroup>
                     <DropdownMenuItem
                       disabled={busySkill !== null || !canToggleSkills}
-                      onSelect={() => void toggleSkill(selectedSkill, false)}
+                      title={
+                        !canToggleSkills
+                          ? t('skills.toggleUnsupported')
+                          : undefined
+                      }
+                      onSelect={() => void toggleSkill(selectedSkill)}
                     >
-                      {t('skills.disableInWorkspace')}
+                      {t(
+                        selectedSkill.status === 'disabled'
+                          ? 'skills.enable'
+                          : 'skills.disable',
+                      )}
                     </DropdownMenuItem>
-                  ) : null}
-                  {canManageSkills &&
-                  (selectedSkill.level === 'project' ||
-                    selectedSkill.level === 'user') ? (
-                    <DropdownMenuItem
-                      variant="destructive"
-                      disabled={busySkill !== null}
-                      onSelect={() => setDeleteOpen(true)}
-                    >
-                      {t('skills.delete.action')}
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
+                    {selectedSkill.status === 'disabled' &&
+                    selectedSkill.lockedScope ? (
+                      <DropdownMenuItem
+                        disabled={busySkill !== null || !canToggleSkills}
+                        onSelect={() => void toggleSkill(selectedSkill, false)}
+                      >
+                        {t('skills.disableInWorkspace')}
+                      </DropdownMenuItem>
+                    ) : null}
+                    {canManageSkills &&
+                    (selectedSkill.level === 'project' ||
+                      selectedSkill.level === 'user') ? (
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={busySkill !== null || editorBusy}
+                        onSelect={() => setDeleteOpen(true)}
+                      >
+                        {t('skills.delete.action')}
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
 
           {toggleNotice}
@@ -743,7 +796,8 @@ export function SkillsManagerPage({
             </CardContent>
           </Card>
 
-          {canEditSkillFiles ? (
+          {hasSkillFilesSurface &&
+          (targetWorkspaceTrusted || selectedSkill.level === 'bundled') ? (
             <SkillFilesEditor
               skill={selectedSkill}
               refreshNonce={editorRefreshNonce}
@@ -753,6 +807,7 @@ export function SkillsManagerPage({
               deleteFile={deleteFile}
               onSourceLoaded={handleSourceLoaded}
               onDirtyChange={setEditorDirty}
+              onBusyChange={setEditorBusy}
               onManifestSaved={handleManifestSaved}
             />
           ) : null}
@@ -824,7 +879,7 @@ export function SkillsManagerPage({
                 </AlertDialogCancel>
                 <AlertDialogAction
                   variant="destructive"
-                  disabled={busySkill !== null}
+                  disabled={busySkill !== null || editorBusy}
                   onClick={(event) => {
                     event.preventDefault();
                     void deleteSkill();
@@ -845,7 +900,7 @@ export function SkillsManagerPage({
     <div className="flex w-full flex-col gap-6 pb-8">
       {navigation}
       <div className="flex w-full flex-col gap-6">
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-xl font-semibold text-balance">
               {t('skills.title')}
@@ -858,7 +913,7 @@ export function SkillsManagerPage({
               })}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex max-w-full flex-wrap gap-2">
             <Button
               variant="outline"
               disabled={loading}

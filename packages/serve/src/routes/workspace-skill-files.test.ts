@@ -91,6 +91,7 @@ function createRouteHarness(options: {
   secondaryCwd: string;
   primaryTrusted?: boolean;
   secondaryTrusted?: boolean;
+  exposeUntrustedSkillsInStatus?: boolean;
   skillsByCwd: Record<string, ServeWorkspaceSkillsStatus['skills']>;
 }) {
   const primaryInstall = vi.fn(
@@ -98,8 +99,11 @@ function createRouteHarness(options: {
       installWorkspaceSkill(cwd, req),
   );
   const secondaryInstall = vi.fn(
-    (_ctx: unknown, req: WorkspaceSkillInstallRequest) =>
-      installWorkspaceSkill(options.secondaryCwd, req),
+    (
+      _ctx: unknown,
+      req: WorkspaceSkillInstallRequest,
+      _options?: { beforePublish?: () => void },
+    ) => installWorkspaceSkill(options.secondaryCwd, req),
   );
 
   const primaryRuntime = buildRuntime(
@@ -123,9 +127,10 @@ function createRouteHarness(options: {
         v: 1 as const,
         workspaceCwd,
         initialized: true,
-        skills: trusted
-          ? all
-          : all.filter((skill) => skill.level === 'bundled'),
+        skills:
+          trusted || options.exposeUntrustedSkillsInStatus
+            ? all
+            : all.filter((skill) => skill.level === 'bundled'),
       };
     },
   );
@@ -328,10 +333,23 @@ describe('workspace-skill-files routes & ownership', () => {
     expect(unknownFiles.body.code).toBe('workspace_mismatch');
 
     // Untrusted secondary workspace fails closed on write and hides project skills.
+    const projectSkillDir = path.join(
+      secondaryCwd,
+      '.qwen',
+      'skills',
+      'proj-only',
+    );
+    await fs.mkdir(projectSkillDir, { recursive: true });
+    await fs.writeFile(
+      path.join(projectSkillDir, 'SKILL.md'),
+      '---\nname: proj-only\ndescription: Hidden when untrusted\n---\n\nBody\n',
+      'utf8',
+    );
     const untrustedHarness = createRouteHarness({
       primaryCwd,
       secondaryCwd,
       secondaryTrusted: false,
+      exposeUntrustedSkillsInStatus: true,
       skillsByCwd: {
         [primaryCwd]: [],
         [secondaryCwd]: [
@@ -342,13 +360,7 @@ describe('workspace-skill-files routes & ownership', () => {
             description: 'Hidden when untrusted',
             level: 'project',
             modelInvocable: true,
-            installedPath: path.join(
-              secondaryCwd,
-              '.qwen',
-              'skills',
-              'proj-only',
-              'SKILL.md',
-            ),
+            installedPath: path.join(projectSkillDir, 'SKILL.md'),
           },
         ],
       },
@@ -357,6 +369,10 @@ describe('workspace-skill-files routes & ownership', () => {
       `/workspaces/${encodedSecondary}/config/skills/proj-only/files`,
     );
     expect(untrustedRead.status).toBe(404);
+    const untrustedFileRead = await request(untrustedHarness.app).get(
+      `/workspaces/${encodedSecondary}/config/skills/proj-only/file?path=SKILL.md`,
+    );
+    expect(untrustedFileRead.status).toBe(404);
     const untrustedCreate = await request(untrustedHarness.app)
       .post(`/workspaces/${encodedSecondary}/config/skills/create`)
       .send({ name: 'new-one', description: 'desc', scope: 'workspace' });
@@ -427,6 +443,9 @@ describe('workspace-skill-files routes & ownership', () => {
       unchanged: 0,
     });
     expect(harness.secondaryInstall).toHaveBeenCalledTimes(1);
+    expect(
+      typeof harness.secondaryInstall.mock.calls[0]?.[2]?.beforePublish,
+    ).toBe('function');
     expect(harness.primaryInstall).not.toHaveBeenCalled();
   });
 });

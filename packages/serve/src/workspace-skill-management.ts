@@ -1277,6 +1277,7 @@ export async function readSkillSourceMetadata(
   if (
     stats.isSymbolicLink() ||
     !stats.isFile() ||
+    stats.nlink !== 1 ||
     stats.size > MAX_SKILL_SOURCE_METADATA_BYTES
   ) {
     return undefined;

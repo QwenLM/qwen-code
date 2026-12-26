@@ -112,7 +112,7 @@ describe('workspace Skill install recovery', () => {
     ).toBe('guide');
     expect(
       (await fs.readdir(path.join(workspace, '.qwen/skills/foo'))).sort(),
-    ).toEqual(['SKILL.md', 'references']);
+    ).toEqual(['.qwen-skill-source.json', 'SKILL.md', 'references']);
     expect(await fs.readdir(path.join(workspace, '.qwen'))).toEqual(['skills']);
   });
 
@@ -261,7 +261,7 @@ describe('workspace Skill install recovery', () => {
     expect(execFileMock).toHaveBeenCalled();
     expect(
       (await fs.readdir(path.join(workspace, '.qwen/skills/foo'))).sort(),
-    ).toEqual(['SKILL.md', 'a.txt']);
+    ).toEqual(['.qwen-skill-source.json', 'SKILL.md', 'a.txt']);
     expect(
       await fs.readFile(path.join(workspace, '.qwen/skills/foo/a.txt'), 'utf8'),
     ).toBe('must survive');
