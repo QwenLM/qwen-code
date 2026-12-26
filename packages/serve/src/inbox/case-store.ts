@@ -563,12 +563,14 @@ export function createInboxCaseStore(deps: Dependencies) {
     list({
       state,
       workspaceId,
+      decisionId,
       cursor,
       limit = 25,
       order = 'insertion',
     }: {
       state?: State;
       workspaceId?: string;
+      decisionId?: string;
       cursor?: string;
       limit?: number;
       order?: 'insertion' | 'recent';
@@ -577,6 +579,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         (r) =>
           (!state || r.case.state === state) &&
           (workspaceId === undefined || r.case.workspaceId === workspaceId) &&
+          (decisionId === undefined || r.case.decision?.id === decisionId) &&
           deps.visible(r.case.workspaceId),
       );
       if (order === 'recent') {

@@ -38,7 +38,7 @@ S8 使用 `listAllEntries()` 判定目录归属，不用于授权。隐藏工作
 学习默认关闭。新增路由不启动后台扫描，也不改变手动规划和旧版 Autopilot 的权限。管理请求优先使用指定的 Inbox 模型；未指定时沿用 `fastModel` 的端点绑定，绑定失效或有歧义时拒绝请求。仅当两者都未配置时才选用首个可用 Inbox 渠道。以下回调将第一阶段执行模块连接到学习存储：
 
 1. **人工案例决策（`routes/inbox-agent-cases.ts`）**：`POST /daemon/inbox/agent/cases/:id/decision` 在调用 `store.decide(...)` 前读取案例和 PR 信号，仅成功后调用 `captureDecision`，保证 `redirect` 清空计划后仍能采集原决策、策略 ID 和证据。事件查找同时匹配工作区、ID 和版本，不能只凭 ID 关联。`retry` 和没有决策的取消不作为学习样本。采集失败时原有 `onDecision` 仍会唤醒调度器。
-2. **确认撤销归档（`inbox/executor.ts`）**：`InboxAgentExecutor` 暴露可选 `onUndo(listener) => unsubscribe`，仅在 `commitConfirmedUndo` 完成磁盘持久化后触发；监听器异常会被捕获，绝不回滚或中断撤销操作。
+2. **确认撤销归档（`inbox/executor.ts`）**。`InboxAgentExecutor` 仅在 `commitConfirmedUndo` 完成持久化后触发 `onUndo` 监听器。监听器异常不会回滚撤销操作。为确认撤销归属，采集时先按工作区和决策 ID 筛选，再检查案例可见性并核对归档回执。无关案例无需读取设置。
 3. **任务结果落定与受控经验注入（`inbox/case-execution.ts` 与 `inbox/case-plan.ts`）**：
    - 当 `execute`（`complete_case`）或 `reconcile`（`archive_session`、`readonly_diagnosis_ready` 或核验通过 `completed`）落定时，通过 `onCaseOutcome` 采集 S8 实时结果样本（写盘失败捕获不抛）。
    - `decide` 规划阶段仅当 `resolveInboxAgentLearningSettings(settings).enabled === true` 且工作区已授权时读取该工作区的 `active` 经验条目。

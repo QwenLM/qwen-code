@@ -390,28 +390,24 @@ export function createDaemonInboxLearning(
     safe(() => deps.caseStore.journal(id), undefined);
   const findCaseForUndo = (entry: InboxAuditEntry) =>
     safe(() => {
-      let cursor: string | undefined;
-      do {
-        const page = deps.caseStore.list({
-          workspaceId: entry.workspaceId,
-          limit: 100,
-          cursor,
-        });
-        const hit = page.items.find(
-          (item) =>
-            item.workspaceId === entry.workspaceId &&
-            item.decision?.id === entry.actionId &&
-            safeJournal(item.id)?.intents.some(
-              (i) =>
-                i.action === 'archive_session' &&
-                i.decisionId === entry.actionId &&
-                (!i.receipt || i.receipt.id === entry.executionId),
-            ),
-        );
-        if (hit) return hit;
-        cursor = page.nextCursor;
-      } while (cursor);
-      return undefined;
+      const [item] = deps.caseStore.list({
+        workspaceId: entry.workspaceId,
+        decisionId: entry.actionId,
+        limit: 1,
+      }).items;
+      if (
+        item?.workspaceId !== entry.workspaceId ||
+        item.decision?.id !== entry.actionId
+      )
+        return undefined;
+      const journal = deps.caseStore.journal(item.id);
+      const matches = journal.intents.some(
+        (i) =>
+          i.action === 'archive_session' &&
+          i.decisionId === entry.actionId &&
+          (!i.receipt || i.receipt.id === entry.executionId),
+      );
+      return matches ? { item, journal } : undefined;
     }, undefined);
 
   const capture = (fn: () => void) =>
@@ -484,8 +480,7 @@ export function createDaemonInboxLearning(
     recordUndo: (entry) =>
       capture(() => {
         if (!isAuthorized(entry.workspaceId)) return;
-        const matched = findCaseForUndo(entry);
-        const journal = matched ? safeJournal(matched.id) : undefined;
+        const { item: matched, journal } = findCaseForUndo(entry) ?? {};
         recorder.recordExecutorAction({
           workspaceId: entry.workspaceId,
           correlationKey: inboxEpisodeUndoCorrelationKey(

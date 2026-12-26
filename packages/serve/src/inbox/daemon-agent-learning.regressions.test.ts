@@ -27,14 +27,13 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { createInboxAgentSettingsService } from './agent-settings.js';
-import type { InboxCase } from './case-store.js';
+import { createInboxCaseStore, type InboxCase } from './case-store.js';
 import {
   createDaemonInboxLearning,
   type DaemonInboxLearningDeps,
 } from './daemon-agent-learning.js';
 import {
   createInboxEpisodeStore,
-  inboxEpisodeUndoCorrelationKey,
   resolveInboxEpisodesFilePath,
   type InboxEpisodeInput,
 } from './episode-store.js';
@@ -108,7 +107,10 @@ function makeRuntime(workspaceId = 'ws-a', sshWorkspace = false) {
   };
 }
 
-function makeLearning(settings: InboxAgentSettings) {
+function makeLearning(
+  settings: InboxAgentSettings,
+  caseStore?: DaemonInboxLearningDeps['caseStore'],
+) {
   const feedback: Array<{ decisionId: string; feedback: string }> = [];
   replaceUserInboxAgentSettings(settings, () => {});
   const app = express();
@@ -134,10 +136,12 @@ function makeLearning(settings: InboxAgentSettings) {
     caseFilePath: `${auditFilePath}.cases`,
     registry,
     service,
-    caseStore: {
-      list: () => ({ items: [] }),
-      journal: () => ({ proposedMode: 'assist', intents: [], feedback }),
-    } as unknown as DaemonInboxLearningDeps['caseStore'],
+    caseStore:
+      caseStore ??
+      ({
+        list: () => ({ items: [] }),
+        journal: () => ({ proposedMode: 'assist', intents: [], feedback }),
+      } as unknown as DaemonInboxLearningDeps['caseStore']),
     inbox: { current: () => [] },
     gate: (_req, _res, next) => next(),
     models: () => [],
@@ -332,27 +336,93 @@ describe('daemon inbox learning regressions', () => {
     });
   });
 
-  it('records live undo under the shared workspace and execution identity', () => {
-    const h = makeLearning(makeSettings());
-    h.handle.recordUndo({
+  it('checks visibility only for matching undo decisions and verifies their receipts', () => {
+    const visible = vi.fn(() => true);
+    const cases = createInboxCaseStore({
+      file: `${auditFilePath}.cases`,
+      visible,
+      settingsRevision: () => 1,
+      canRedirect: () => true,
+    });
+    const h = makeLearning(makeSettings(), cases);
+    const ingest = (pr: number) =>
+      cases.ingest({
+        workspaceId: 'ws-a',
+        source: { repository: 'github.com/org/repo', pr },
+        event: { id: `ev-${pr}`, version: 'v1' },
+        title: 'PR merged',
+        summary: 'Cleanup',
+      }).case;
+    for (let pr = 1; pr < 10; pr++) ingest(pr);
+    let item = ingest(10);
+    item = cases.analyze(item.id, item.revision);
+    item = cases.propose(
+      item.id,
+      item.revision,
+      {
+        action: 'archive_session',
+        settingsRevision: 1,
+        targetSessionId: 'dev-session-1',
+        reason: 'PR merged',
+        expectedOutcome: 'Archived',
+      },
+      ['p-ci'],
+      'automatic',
+    );
+    const actionId = item.decision!.id;
+    const { key } = cases.reserve(
+      item.id,
+      item.revision,
+      actionId,
+      'dev-session-1',
+    );
+    cases.acknowledge(item.id, key, {
+      id: 'exec-undo-1',
+      sessionId: 'dev-session-1',
+    });
+    const undo: InboxAuditEntry = {
       executionId: 'exec-undo-1',
-      actionId: 'dec-undo-1',
+      actionId,
       kind: 'archive_session',
       workspaceId: 'ws-a',
       sessionId: 'dev-session-1',
-      eventId: 'ev-1',
+      eventId: 'ev-10',
       eventVersion: 'v1',
       title: 'Archived session',
+      status: 'undone',
+      canUndo: false,
+      executedAt: NOW - 600,
       undoneAt: NOW - 500,
-    } as unknown as InboxAuditEntry);
-    const episodes = readEpisodes();
-    expect(episodes).toHaveLength(1);
-    expect(episodes[0]).toMatchObject({
-      source: 'live',
-      humanAction: 'undo',
-      summary: 'Archived session',
-      correlationKey: inboxEpisodeUndoCorrelationKey('ws-a', 'exec-undo-1'),
+    };
+    visible.mockClear();
+    h.handle.recordUndo(undo);
+    expect(readEpisodes()).toMatchObject([
+      {
+        caseId: item.id,
+        source: 'live',
+        humanAction: 'undo',
+        summary: 'Archived session',
+        correlationKey: '["ws-a","undo","exec-undo-1"]',
+      },
+    ]);
+    expect(visible).toHaveBeenCalledTimes(2);
+    visible.mockClear();
+    h.handle.recordUndo({
+      ...undo,
+      executionId: 'unrelated',
+      actionId: 'other',
     });
+    expect(visible).not.toHaveBeenCalled();
+    h.handle.recordUndo({ ...undo, executionId: 'wrong-receipt' });
+    visible.mockClear().mockReturnValue(false);
+    h.handle.recordUndo({ ...undo, executionId: 'revoked' });
+    expect(visible).toHaveBeenCalledTimes(1);
+    expect(readEpisodes().map((ep) => ep.caseId)).toEqual([
+      item.id,
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 
   it('keeps replay scoped to the remaining trusted workspace after revocation', async () => {
