@@ -43,7 +43,10 @@ const mocks = vi.hoisted(() => ({
   loadModels: vi.fn(),
 }));
 
-vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('node:child_process', () => ({
+  spawn: mocks.spawn,
+  spawnSync: () => ({ status: 0 }),
+}));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
   readManagedLocalRuntimeMetadata: async () => ({}),
@@ -73,7 +76,7 @@ vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
 // The gateway reaches managed-local-process-rss, which promisifies execFile at
-// module scope — unavailable under the spawn-only child_process mock above.
+// module scope — unavailable under the child_process mock above.
 vi.mock('./managed-local-gateway.js', () => ({
   startManagedLocalGateway: vi.fn(),
 }));
@@ -1617,27 +1620,40 @@ describe('runManagedLocalServe front-door parity', () => {
     }
   });
 
-  const spawnCases = ['official', 'custom', 'no-token'];
+  const spawnCases = [
+    'official',
+    'official-default',
+    'custom',
+    'custom-no-token',
+  ];
   it.each(spawnCases)('wires %s spawn worker-gateway', async (scenario) => {
     vi.stubEnv('NODE_OPTIONS', '--trace-warnings');
-    const entry =
-      scenario === 'custom'
-        ? process.execPath
-        : path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js');
+    const officialEntry = await realpath(
+      path.resolve(import.meta.dirname, '../../worker-gateway/dist/cli.js'),
+    );
+    const isOfficial =
+      scenario === 'official' || scenario === 'official-default';
     const directory = await realpath(
       await mkdtemp(path.join(os.tmpdir(), 'managed-local-gw-spawn-')),
     );
     await mkdir(path.join(directory, 'logs'));
     stubWorkerGatewayEnv({
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY: 'true',
-      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY: entry,
+      QWEN_MANAGED_LOCAL_WORKER_GATEWAY_ENTRY:
+        scenario === 'official-default'
+          ? ''
+          : isOfficial
+            ? officialEntry
+            : process.execPath,
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PUBLIC_PORT: '18780',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_PORT: '18781',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROXY_PORT: '18782',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_PROVIDER_TOKEN:
         'provider-token-valid-1234567890',
       QWEN_MANAGED_LOCAL_WORKER_GATEWAY_MANAGEMENT_TOKEN:
-        scenario === 'no-token' ? '' : 'management-token-123456',
+        scenario === 'official-default' || scenario === 'custom-no-token'
+          ? ''
+          : 'management-token-123456',
     });
     const release = vi.fn(async () => {});
     const close = vi.fn(async () => {});
@@ -1722,7 +1738,7 @@ describe('runManagedLocalServe front-door parity', () => {
         (call) => call[2].env.WORKER_GATEWAY_PUBLIC_PORT,
       )!;
       const web = mocks.startWeb.mock.calls[0]![1].managedLocalWeb;
-      if (scenario === 'official') {
+      if (isOfficial) {
         expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBe(
           'http://127.0.0.1:5011',
         );
@@ -1730,18 +1746,27 @@ describe('runManagedLocalServe front-door parity', () => {
           sampleState().brokerToken,
         );
         expect(gateway[2].env.NODE_OPTIONS).toBeUndefined();
-        expect(gateway[2].env.SystemRoot).toBe('C:\\Windows-upper-probe');
-        expect(gateway[1]).toEqual([entry]);
+        if (scenario === 'official') {
+          expect(gateway[2].env.SystemRoot).toBe('C:\\Windows-upper-probe');
+        }
+        expect(gateway[1]).toEqual([officialEntry]);
+        const expectedManagementToken =
+          scenario === 'official'
+            ? 'management-token-123456'
+            : gateway[2].env.WORKER_GATEWAY_MANAGEMENT_TOKEN;
+        if (scenario === 'official-default') {
+          expect(expectedManagementToken).toMatch(/^wg_mgmt_[0-9a-f]{48}$/);
+        }
         const authorized = (token: string) =>
           web.workerManagement.authorized({
             socket: {},
             headers: { authorization: `Bearer ${token}` },
           });
         expect(authorized(handle.resolvedToken)).toBe(true);
-        expect(authorized('management-token-123456')).toBe(false);
+        expect(authorized(expectedManagementToken)).toBe(false);
         expect(web.workerManagement).toEqual({
           publicUrl: 'http://127.0.0.1:18780',
-          managementToken: 'management-token-123456',
+          managementToken: expectedManagementToken,
           tenantId: 'local-id',
           actorId: 'local-user',
           authorized: expect.any(Function),
@@ -1752,11 +1777,23 @@ describe('runManagedLocalServe front-door parity', () => {
             operatorToken: 'private-broker-token',
           },
         });
+        const warnings = vi
+          .mocked(writeStderrLine)
+          .mock.calls.map(([message]) => message)
+          .join('');
+        expect(warnings).not.toContain(
+          'same-origin Worker management is disabled',
+        );
       } else {
         expect(
           gateway[2].env.WORKER_GATEWAY_JAVA_OPERATOR_TOKEN,
         ).toBeUndefined();
         expect(gateway[2].env.WORKER_GATEWAY_JAVA_API_URL).toBeUndefined();
+        if (scenario === 'custom-no-token') {
+          expect(
+            gateway[2].env.WORKER_GATEWAY_MANAGEMENT_TOKEN,
+          ).toBeUndefined();
+        }
         expect(web.workerManagement).toBeUndefined();
         const warnings = vi
           .mocked(writeStderrLine)

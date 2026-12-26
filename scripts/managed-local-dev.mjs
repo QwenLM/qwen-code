@@ -1009,6 +1009,7 @@ export function collectCliSourceWatchPaths(repoRoot) {
   for (const extra of [
     'packages/node-repl',
     'packages/channels/plugin-example',
+    'packages/worker-gateway',
     'integrations/generated-ui',
   ]) {
     const extraDir = path.join(root, extra);
