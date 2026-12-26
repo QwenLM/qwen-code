@@ -18,64 +18,80 @@ import { HeatmapView } from './StatsHeatmapView.js';
 import type { StatsData } from '../utils/statsDataService.js';
 import {
   clipToWidth,
-  cpSlice,
-  getCachedStringWidth,
+  getCachedStringWidth as widthOf,
+  sanitizeTerminalLine,
 } from '../utils/textUtils.js';
 import type { TimeRange } from '@qwen-code/qwen-code-core';
 import { t } from '../../i18n/index.js';
 
 const PROJECT_LABEL_WIDTH = 18;
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+// A shared prefix can hide the only difference between two project names.
+function shortenProjectPart(text: string, width: number): string {
+  if (widthOf(text) <= width) return text;
+
+  let tail = '';
+  for (const { segment } of Array.from(graphemes.segment(text)).reverse()) {
+    if (widthOf(segment + tail) > width / 2) break;
+    tail = segment + tail;
+  }
+  return clipToWidth(text, width - widthOf(tail) - 1) + '…' + tail;
+}
 
 function projectLabels(projects: StatsData['report']['projects']): string[] {
   const entries = projects.map(({ path }, index) => {
     const paths = posix.isAbsolute(path) ? posix : win32;
-    const name = clipToWidth(paths.basename(path) || path, PROJECT_LABEL_WIDTH);
+    const name = sanitizeTerminalLine(paths.basename(path) || path) || '…';
+    const label = clipToWidth(name, PROJECT_LABEL_WIDTH);
     const parts = path.split(paths === posix ? '/' : /[\\/]/).filter(Boolean);
-    return { path, index, name, sep: paths.sep, parents: parts.slice(0, -1) };
+    const parents = parts
+      .slice(0, -1)
+      .map((part) => sanitizeTerminalLine(part) || '…');
+    return { path, index, name, label, sep: paths.sep, parents };
   });
-  const labels = entries.map(({ name }) => name);
-  const used = new Set(labels);
+  const labels = entries.map(({ label }) => label);
+  const used = new Set(
+    labels.filter(
+      (label) => labels.indexOf(label) === labels.lastIndexOf(label),
+    ),
+  );
 
-  // Allocate any fallback labels in path order, independent of usage rank.
-  for (const entry of entries.sort((a, b) => a.path.localeCompare(b.path))) {
+  // Compare raw paths so even names that sanitize to the same text have a stable order.
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (const entry of entries) {
     const { name, sep, parents } = entry;
-    let peers = entries.filter((p) => p !== entry && p.name === name);
+    let peers = entries.filter((p) => p !== entry && p.label === entry.label);
     if (!peers.length) continue;
 
-    // Only extend the suffix while another visible project still shares it.
-    let depth = 0;
-    while (peers.length && depth < parents.length) {
-      depth++;
-      peers = peers.filter(
-        (p) => p.sep === sep && p.parents.at(-depth) === parents.at(-depth),
-      );
-    }
-    let prefix = parents.slice(-depth).join(sep);
-    const budget = PROJECT_LABEL_WIDTH - 1;
-    // Reserve half the column for the project name when both parts are long.
-    const leaf = clipToWidth(
-      name,
-      Math.max(PROJECT_LABEL_WIDTH / 2, budget - getCachedStringWidth(prefix)),
+    let label = shortenProjectPart(name, PROJECT_LABEL_WIDTH);
+    peers = peers.filter(
+      (p) => shortenProjectPart(p.name, PROJECT_LABEL_WIDTH) === label,
     );
-    const width = budget - getCachedStringWidth(leaf);
-    if (getCachedStringWidth(prefix) > width) {
-      // Keep both ends of the distinguishing ancestor, e.g. team-frontend-001.
+    let depth = 0;
+    while (depth < parents.length && (peers.length || used.has(label))) {
+      depth++;
       const ancestor = parents.at(-depth)!;
-      const remaining = width - getCachedStringWidth(ancestor);
-      if (remaining >= 0) {
-        prefix = remaining >= 2 ? ancestor + sep + '…' : ancestor;
-      } else {
-        const tail = cpSlice(ancestor, -Math.floor(width / 3));
-        const head = clipToWidth(
-          ancestor,
-          width - getCachedStringWidth(tail) - 1,
-        );
-        prefix = head + '…' + tail;
-      }
-    }
-    let label = prefix + sep + leaf;
+      peers = peers.filter(
+        (p) => p.sep === sep && p.parents.at(-depth) === ancestor,
+      );
+      if (peers.length && depth < parents.length) continue;
 
-    // Clipping a long parent can hide the only distinguishing characters.
+      let prefix = parents.slice(-depth).join(sep);
+      const budget = PROJECT_LABEL_WIDTH - 1;
+      const leaf = shortenProjectPart(
+        name,
+        Math.max(PROJECT_LABEL_WIDTH / 2, budget - widthOf(prefix)),
+      );
+      const width = budget - widthOf(leaf);
+      if (widthOf(prefix) > width) {
+        const gap = depth > 1 ? sep + '…' : '';
+        prefix = shortenProjectPart(ancestor, width - widthOf(gap)) + gap;
+      }
+      label = prefix + sep + leaf;
+    }
+
+    // Number only if every available suffix still collides.
     for (let n = 2; used.has(label); n++) {
       label = clipToWidth(name, PROJECT_LABEL_WIDTH - 2) + '#' + n;
     }
