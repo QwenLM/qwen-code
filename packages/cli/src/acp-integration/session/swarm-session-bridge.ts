@@ -102,7 +102,10 @@ function formatSwarmWakeTexts(meta: SwarmWakeNotificationMeta): {
   modelText: string;
   description: string;
 } {
-  const taskId = `swarm:${meta.swarmId}:${meta.latestSeq}`;
+  // The reason is part of the delivery identity: a stall wake can carry the same
+  // board head as an already-delivered mention wake, and the queue dedupes on
+  // taskId, so omitting it would silently drop the stall.
+  const taskId = `swarm:${meta.swarmId}:${meta.latestSeq}:${meta.reason}`;
   const fromList = meta.fromAgents.join(', ');
   const summaryText =
     meta.summary.trim() || `New swarm board activity at #${meta.latestSeq}`;
@@ -238,7 +241,7 @@ export interface SwarmApprovalRouteDeps {
     response: RequestPermissionResponse,
     options: RequestPermissionRequest['options'],
     details: ToolCallConfirmationDetails,
-  ) => { outcome: ToolConfirmationOutcome };
+  ) => { outcome: ToolConfirmationOutcome; answers?: Record<string, string> };
   requestPermissionQueued: (
     params: RequestPermissionRequest,
     signal: AbortSignal,
@@ -332,12 +335,12 @@ export async function routeSwarmApprovalRequest(
       deps.signal,
       event.agentId,
     );
-    const { outcome } = deps.resolvePermissionOutcome(
+    const { outcome, answers } = deps.resolvePermissionOutcome(
       response,
       offeredPermissionOptions,
       confirmationDetails,
     );
-    await Promise.resolve(event.respond(outcome));
+    await Promise.resolve(event.respond(outcome, { answers }));
     const approved = outcome !== ToolConfirmationOutcome.Cancel;
     await deps.finishApprovalToolCall(params.toolCall, approved);
   } catch (error) {
@@ -405,11 +408,13 @@ export function bindSwarmManagerToSession(
     },
   );
 
+  // No `isDisposed` guard here: `closing` is set before the session unbinds, and
+  // an approval dropped in that window would never be answered. The controller's
+  // `#requestApproval` observes the same predicate and responds Cancel instead.
   const unsubApproval = subscribeManagerEvent(
     manager,
     SwarmEventType.SWARM_APPROVAL_REQUEST,
     (event) => {
-      if (handlers.isDisposed()) return;
       handlers.onApprovalRequest(event);
     },
   );
