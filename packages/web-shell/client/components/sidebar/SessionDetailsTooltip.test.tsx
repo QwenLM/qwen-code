@@ -2358,6 +2358,8 @@ describe('SessionDetailsTooltip', () => {
       prompt: '/autofix-pr https://github.com/o/r/pull/9501 --in-place --watch',
       sessionId: 'session-1',
       workspaceCwd: '/work/qwen-code',
+      surfaceFailure: true,
+      failureFallback: expect.any(String),
     });
     expect(startInNewSession).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
