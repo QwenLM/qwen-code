@@ -1568,7 +1568,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const refreshModelsRef = useRef<
     DaemonSessionActions['refreshModels'] | undefined
   >(undefined);
-  const refreshSessionConfigRef = useRef<(() => void) | undefined>(undefined);
   const tryLiveJournalRepairRef = useRef<(() => void) | undefined>(undefined);
   const passiveAssistantDoneTimerRef = useRef<
     ReturnType<typeof setTimeout> | undefined
@@ -4377,7 +4376,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               },
             );
           };
-          refreshSessionConfigRef.current = refreshConfig;
           if (refreshConfigAfterReplay) refreshConfig();
           const requestInitialConfigRead = () => {
             if (
