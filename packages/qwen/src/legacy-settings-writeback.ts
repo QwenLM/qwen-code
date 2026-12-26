@@ -25,11 +25,13 @@ import {
   storeModelName,
   storePreferences,
   type LegacyMigrationScope,
+  type ModelLookup,
   type SettingsRoot,
 } from './legacy-settings-keys.js';
-import { createFileModelLookup } from './legacy-settings-migration.js';
 
 type Path = readonly string[];
+/** Builds the lookup from the raw content of the file being written. */
+type CreateLookup = (disk: SettingsRoot) => ModelLookup;
 
 const segments = (path: CommentJsonPath): Path =>
   typeof path === 'string' ? path.split('.') : path;
@@ -70,11 +72,11 @@ function removeNewKey(
 function rewrite(
   disk: SettingsRoot,
   scope: LegacyMigrationScope,
-  user: SettingsRoot | undefined,
+  createLookup: CreateLookup,
   mutate: (view: SettingsRoot) => boolean,
   touched: readonly Path[],
 ): SettingsRoot | undefined {
-  const lookup = createFileModelLookup(disk, user);
+  const lookup = createLookup(disk);
   const before = structuredClone(disk);
   addNewKeys(before, scope, lookup);
   let result = structuredClone(before);
@@ -89,7 +91,7 @@ function rewrite(
     if (
       value !== undefined &&
       isDeepStrictEqual(value, previous) &&
-      setting.present(disk) &&
+      setting.present(result) &&
       !isDeepStrictEqual(value, legacy) &&
       !touched.some((path) => overlaps(path, next))
     ) {
@@ -130,10 +132,7 @@ function rewrite(
     } else {
       setCommentJsonProperty(result, ['model', 'name'], diskName);
       // A bare id names another model once the auth type changed.
-      if (
-        hasRoute(name) &&
-        restoreModelName(result['model'], current) !== name
-      ) {
+      if (restoreModelName(result['model'], current) !== name) {
         setCommentJsonProperty(result, ['model', 'name'], name);
         deleteCommentJsonProperty(result, ['model', 'baseUrl']);
       }
@@ -200,11 +199,11 @@ const editorFor = (root: SettingsRoot): SettingsMutationEditor => ({
 export function writeBackMutation(
   mutation: SettingsFileMutation,
   scope: LegacyMigrationScope,
-  user?: SettingsRoot,
+  createLookup: CreateLookup,
 ): SettingsFileMutation {
   return (latest) => {
     const disk = toPlainJsonValue<SettingsRoot>(latest);
-    const result = rewrite(disk, scope, user, mutation, []);
+    const result = rewrite(disk, scope, createLookup, mutation, []);
     return result !== undefined && applyDiff(editorFor(latest), disk, result);
   };
 }
@@ -213,7 +212,7 @@ export function writeBackMutation(
 export function writeBackEdit(
   mutation: (editor: SettingsMutationEditor) => void,
   scope: LegacyMigrationScope,
-  user?: SettingsRoot,
+  createLookup: CreateLookup,
 ): (editor: SettingsMutationEditor) => void {
   return (editor) => {
     const disk = editor.get([]) as SettingsRoot;
@@ -221,7 +220,7 @@ export function writeBackEdit(
     const result = rewrite(
       disk,
       scope,
-      user,
+      createLookup,
       (view) => {
         const inner = editorFor(view);
         const touch = (path: CommentJsonPath) => touched.push(segments(path));

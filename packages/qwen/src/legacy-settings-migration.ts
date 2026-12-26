@@ -230,11 +230,11 @@ function migrateModelProviders(
 
         const route = resolveLegacyEntryRoute(target, bucketId, entry);
         if (!route) continue;
-        const { protocol: effectiveProtocol, baseUrl } = route;
+        const { protocol: effectiveProtocol, baseUrl, usesAuth } = route;
 
         const apiKey = entry.envKey
           ? `\${${entry.envKey}}`
-          : bucketId === 'openai' && legacyAuthApiKey
+          : usesAuth && legacyAuthApiKey
             ? legacyAuthApiKey
             : DEFAULT_API_KEY_ENV_BY_PROTOCOL[effectiveProtocol];
 
@@ -474,21 +474,46 @@ function addEnvOpenAIProvider(
   return true;
 }
 
-/** A copy of raw settings with the providers their 0.28 keys declare. */
-function withDerivedProviders(settings: SettingsRoot): SettingsRoot {
-  const copy = structuredClone(settings);
-  migrateModelProviders(copy);
-  return copy;
+type EnvAuthOptions = Pick<LegacyMigrationOptions, 'env' | 'envAuth'>;
+
+/** 0.28 treats OPENAI_BASE_URL like security.auth.baseUrl. */
+function withEnvEndpoint(settings: SettingsRoot): SettingsRoot {
+  const openai = (settings['providers'] as SettingsRoot)['openai'];
+  const security = isRecord(settings['security']) ? settings['security'] : {};
+  const auth = isRecord(security['auth']) ? security['auth'] : {};
+  return {
+    ...settings,
+    modelProviders: undefined,
+    security: {
+      ...security,
+      auth: { ...auth, baseUrl: (openai as SettingsRoot)['baseUrl'] },
+    },
+  };
 }
 
-/** {@link createModelLookup} for the raw content of a settings file. */
+/** A copy of raw settings with the providers their 0.28 keys declare. */
+function withDerivedProviders(
+  settings: SettingsRoot,
+  { envAuth, env }: EnvAuthOptions,
+): SettingsRoot {
+  const copy = structuredClone(settings);
+  migrateModelProviders(copy);
+  return envAuth && addEnvOpenAIProvider(copy, env ?? process.env)
+    ? withEnvEndpoint(copy)
+    : copy;
+}
+
+/**
+ * {@link createModelLookup} for the raw content of a settings file. Providers
+ * from the environment only serve to match names and never leave the lookup.
+ */
 export function createFileModelLookup(
   settings: SettingsRoot,
-  user?: SettingsRoot,
+  { user, ...envAuth }: Pick<LegacyMigrationOptions, 'user'> & EnvAuthOptions,
 ): ModelLookup {
   return createModelLookup(
-    withDerivedProviders(settings),
-    user && withDerivedProviders(user),
+    withDerivedProviders(settings, user ? {} : envAuth),
+    user && withDerivedProviders(user, envAuth),
   );
 }
 
@@ -520,12 +545,12 @@ export function applyLegacySettingsMigration(
 
   // 1b. OPENAI_* environment auth (user, in memory, opt-in): before routing
   // and before step 4 resolves the apiKey placeholder.
-  if (
+  const usesEnvAuth =
     options.mode === 'memory' &&
     allowSecurityMigrations &&
-    options.envAuth &&
-    addEnvOpenAIProvider(target, options.env ?? process.env)
-  ) {
+    options.envAuth === true &&
+    addEnvOpenAIProvider(target, options.env ?? process.env);
+  if (usesEnvAuth) {
     changed = true;
   }
 
@@ -535,8 +560,8 @@ export function applyLegacySettingsMigration(
   }
 
   const lookup = createModelLookup(
-    target,
-    options.user && withDerivedProviders(options.user),
+    usesEnvAuth ? withEnvEndpoint(target) : target,
+    options.user && withDerivedProviders(options.user, options),
   );
   if (options.mode === 'persist') {
     // 3. Copies of 0.28 values that earlier versions wrote under the new keys

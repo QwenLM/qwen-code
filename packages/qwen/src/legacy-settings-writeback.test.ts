@@ -99,6 +99,7 @@ const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 const URL_A = 'https://a.example/v1';
 const URL_B = 'https://b.example/v1';
+const SUBSCRIPTION_URL = 'https://api.qwen.ai/compatible-mode/v1';
 const providers = {
   modelProviders: {
     openai: [
@@ -272,6 +273,15 @@ describe('write-back of moved settings', () => {
       tools: { approvalMode: 'yolo', custom: [1, 2] },
       serve: { maxSessions: 4 },
     });
+
+    session.settings.setValue(
+      'user',
+      'general.defaultPermissionMode',
+      undefined,
+    );
+    expect(session.text()).toContain('// before tools');
+    expect(session.text()).toContain('// the mode');
+    expect(session.disk()['tools']).toEqual({ custom: [1, 2] });
   });
 
   it('leaves the file alone when nothing changes', () => {
@@ -345,6 +355,40 @@ describe('write-back of moved settings', () => {
     expect(session.disk()).toEqual(user);
   });
 
+  it('keeps a 0.28 value it cannot show when the new key is deleted', () => {
+    const ui = { statusLine: { type: 'preset', items: ['model'] } };
+    const session = open({
+      user: { ui, statusLine: { type: 'command', command: 'x' } },
+    });
+    session.settings.setValue('user', 'statusLine', undefined);
+    expect(session.disk()).toEqual({ ui });
+  });
+
+  it('resets both keys even when they differ', () => {
+    const session = open({
+      user: {
+        tools: { approvalMode: 'yolo' },
+        general: { defaultPermissionMode: 'plan' },
+      },
+    });
+    const path = 'general.defaultPermissionMode';
+    session.settings.setValue('user', path, undefined);
+    // Showing yolo after a reset would widen the permissions.
+    expect(inMemory(session.settings, path, 'user')).toBeUndefined();
+    expect(session.disk()).toEqual({ tools: {}, general: {} });
+  });
+
+  it('restores a 0.28 key that the edit of its container removed', () => {
+    const session = open({ user: { general: { outputStyle: 'Concise' } } });
+    session.settings.setValue('user', 'general', {
+      defaultPermissionMode: 'accept_edits',
+    });
+    expect(session.disk()).toEqual({
+      general: { outputStyle: 'Concise' },
+      tools: { approvalMode: 'auto-edit' },
+    });
+  });
+
   it('turns cross-session messaging on with a policy and off its switch on reset', () => {
     const session = open({
       user: { agents: { crossSessionMessaging: false } },
@@ -375,6 +419,10 @@ describe('write-back of moved settings', () => {
       builtin: { exploreModel: 'openai:qwen-max' },
     });
 
+    settings.setValue('user', [...path, 'model'], undefined);
+    expect(at(session.disk(), 'agents')).toEqual({ builtin: {} });
+
+    settings.setValue('user', [...path, 'model'], 'openai/qwen-max');
     settings.setValue('user', [...path, 'temperature'], 1);
     expect(at(session.disk(), 'agents')).toEqual({
       builtin: { exploreModel: 'openai:qwen-max' },
@@ -420,6 +468,19 @@ describe('write-back of moved settings', () => {
       ),
     ).toBe(true);
     expect(session.disk()).toEqual({ mcpServers: {} });
+  });
+
+  it('keeps an Explore model 0.28 cannot name under the new key', () => {
+    const session = open({
+      user: {
+        providers: { mine: { baseUrl: 'https://m.example', model: 'm' } },
+      },
+    });
+    const path = 'agents.overrides.Explore.modelConfig';
+    session.settings.setValue('user', path, { model: 'mine/m' });
+    expect(at(session.disk(), 'agents')).toEqual({
+      overrides: { Explore: { modelConfig: { model: 'mine/m' } } },
+    });
   });
 
   describe('files that have both keys', () => {
@@ -568,7 +629,11 @@ describe('write-back of model.name', () => {
     expect(authType()).toBe('openai');
     select(session.service, name);
     expect(authType()).toBe('qwen-subscription');
-    expect(session.disk()['model']).toEqual({ name });
+    // As 0.28 stores it.
+    expect(session.disk()['model']).toEqual({
+      name: 'qwen3.8-max',
+      baseUrl: SUBSCRIPTION_URL,
+    });
     expect(selected(session.service)).toBe(name);
   });
 
@@ -610,16 +675,92 @@ describe('write-back of model.name', () => {
     expect(selected(session.service)).toBe('mine/m');
   });
 
-  it('leaves an account model of 0.28 alone', () => {
+  it('names an account model of 0.28 and leaves the file alone', () => {
     const user = {
       ...providers,
       security: { auth: { selectedType: 'qwen-subscription' } },
       model: { name: 'qwen-max', baseUrl: '' },
     };
     const session = open({ user });
-    expect(selected(session.service)).toBe('qwen-max');
+    expect(selected(session.service)).toBe('qwen-subscription/qwen-max');
     session.settings.setValue('user', 'serve.maxSessions', 1);
     expect(session.disk()['model']).toEqual(user.model);
+  });
+
+  it('keeps a Qoder sign-in whichever model is chosen', () => {
+    const security = { auth: { selectedType: 'qoder-oauth' } };
+    const session = open({
+      user: { ...providers, security, model: { name: 'auto' } },
+    });
+    for (const name of ['openai/qwen-max', 'qwen-max']) {
+      select(session.service, name);
+      expect(session.disk()['model']).toEqual({ name });
+      expect(session.disk()['security']).toEqual(security);
+      // `qwen-max` is the account's own, not the one of `openai`.
+      expect(selected(session.start().service)).toBe(name);
+    }
+  });
+
+  it('prefers the selected type among providers of one endpoint', () => {
+    const entry = [{ id: 'x', baseUrl: URL_A, envKey: 'KEY_A' }];
+    const session = open({
+      user: {
+        modelProviders: { anthropic: entry, openai: entry },
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'x', baseUrl: URL_A },
+      },
+    });
+    expect(selected(session.service)).toBe('openai/x');
+    select(session.service, 'anthropic/x');
+    expect(at(session.disk(), 'security.auth.selectedType')).toBe('anthropic');
+    expect(selected(session.service)).toBe('anthropic/x');
+  });
+
+  it('keeps a kernel name that is also an id of another provider', () => {
+    const session = open({
+      user: {
+        providers: {
+          other: { baseUrl: URL_B, model: 'openai/gpt-4o' },
+          openai: { baseUrl: URL_A, model: 'gpt-4o' },
+        },
+        model: { name: 'openai/gpt-4o' },
+      },
+    });
+    expect(selected(session.service)).toBe('openai/gpt-4o');
+  });
+
+  it('moves a kernel name to the 0.28 form at the next write', () => {
+    const session = open({
+      user: { ...providers, model: { name: 'openai/qwen-max' } },
+    });
+    session.settings.setValue('user', 'serve.maxSessions', 1);
+    expect(session.disk()['model']).toEqual({
+      name: 'qwen-max',
+      baseUrl: URL_A,
+    });
+    expect(selected(session.service)).toBe('openai/qwen-max');
+  });
+
+  it('finds user models from a project file with its own providers', () => {
+    const session = open({
+      user: {
+        modelProviders: {
+          openai: [
+            { id: 'm', baseUrl: URL_A, envKey: 'KEY_A' },
+            { id: 'm', envKey: 'KEY_B' },
+          ],
+        },
+      },
+      project: {
+        modelProviders: {
+          anthropic: [{ id: 'x', baseUrl: URL_A, envKey: 'KEY_C' }],
+        },
+        model: { name: 'm', baseUrl: '' },
+      },
+    });
+    expect(inMemory(session.settings, 'model.name', 'project')).toBe(
+      'openai-2/m',
+    );
   });
 
   it('uses the user providers for a project file', () => {
@@ -749,6 +890,87 @@ describe('write-back of model.preferences', () => {
     });
   });
 
+  it('converts those of the Qwen subscription', () => {
+    const key = `qwen-subscription/qwen3.8-max#${sha(SUBSCRIPTION_URL)}`;
+    const session = open({
+      user: {
+        security: { auth: { selectedType: 'qwen-subscription' } },
+        model: { preferences: { [key]: { contextWindow: 5 } } },
+      },
+    });
+    expect(loaded(session.service)).toEqual({
+      'qwen-subscription/qwen3.8-max': { contextWindow: 5 },
+    });
+    save(session.service, 'qwen-subscription/qwen3.8-max', {
+      contextWindow: 6,
+    });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [key]: { contextWindow: 6 },
+    });
+  });
+
+  it.each([
+    ['', 'openai/m'],
+    [URL_A, `openai/m#${sha(URL_A)}`],
+  ])('uses the key of a file with only security.auth (%j)', (baseUrl, key) => {
+    const session = open({
+      user: {
+        security: { auth: { selectedType: 'openai', apiKey: 'k', baseUrl } },
+        model: { name: 'm', preferences: { [key]: { contextWindow: 5 } } },
+      },
+    });
+    expect(loaded(session.service)).toEqual({
+      'openai/m': { contextWindow: 5 },
+    });
+    save(session.service, 'openai/m', { contextWindow: 6 });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [key]: { contextWindow: 6 },
+    });
+  });
+
+  it('drops a repeated kernel entry at startup', () => {
+    const session = open({
+      user: withPreferences({
+        [legacyKey]: { contextWindow: 5 },
+        'openai/qwen-max': { contextWindow: 5 },
+      }),
+    });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      [legacyKey]: { contextWindow: 5 },
+    });
+  });
+
+  it('leaves a differing pair alone when another entry is written', () => {
+    const pair = {
+      [legacyKey]: { contextWindow: 5 },
+      'openai/qwen-max': { contextWindow: 7 },
+    };
+    const session = open({ user: withPreferences(pair) });
+    save(session.service, 'mine/m', { contextWindow: 6 });
+    expect(at(session.disk(), 'model.preferences')).toEqual({
+      ...pair,
+      'mine/m': { contextWindow: 6 },
+    });
+  });
+
+  it.each(['project', 'local'] as const)(
+    'uses the user providers for the %s file',
+    (scope) => {
+      const session = open({ user: providers });
+      session.service
+        .getProjectSettingsSources(session.paths.project, session.paths.local)
+        [scope].mutate((latest) => {
+          latest['model'] = {
+            preferences: { 'openai/qwen-max': { contextWindow: 6 } },
+          };
+          return true;
+        });
+      expect(at(session.disk(scope), 'model.preferences')).toEqual({
+        [legacyKey]: { contextWindow: 6 },
+      });
+    },
+  );
+
   it('keeps providers apart that differ only in their credentials', () => {
     const entry = { id: 'qwen-max', baseUrl: URL_A };
     const session = open({
@@ -800,13 +1022,21 @@ describe('write-back of model.preferences', () => {
 
 describe('values that exist only in memory', () => {
   it('never reach the disk', () => {
-    const env = { KEY_A: 'sk-secret', OPENAI_API_KEY: 'sk-env' };
     const session = open(
-      { user: { ...providers, general: { outputStyle: '${STYLE}' } } },
-      { cliModel: 'undeclared', envAuth: true, env },
+      {
+        user: {
+          ...providers,
+          general: { outputStyle: '${STYLE}' },
+          model: { name: 'qwen-max', baseUrl: URL_A },
+        },
+      },
+      { cliModel: 'undeclared', envAuth: true, env: { KEY_A: 'sk-secret' } },
     );
+    // The kernel does see them.
+    const read = session.service.peekUserSettingsSource()!.read();
+    expect(read).toContain('undeclared');
     session.service.peekUserSettingsSource()!.mutate((latest) => {
-      (latest as Json)['model'] = { name: 'openai/qwen-max' };
+      (latest as Json)['model'] = { name: 'openai/openai/gpt-4o' };
       return true;
     });
     session.settings.setValue('user', 'ui.language', 'en');

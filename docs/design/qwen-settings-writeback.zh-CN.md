@@ -12,7 +12,7 @@
 
 - 有对应 0.28 键的设置只以该键存储，新键只存在于内存中。
 - 0.28 无法表达的值（例如权限模式 `dont_ask`）写在新键下，读取时新键优先，0.28 键保持不变。当值重新可以表达时，写入 0.28 键并删除新键。
-- 删除新键时同时删除 0.28 键，除非其中保存的是内核从未展示过的值，例如预设状态栏。
+- 删除新键时同时删除 0.28 键，即使两者的值不同：重置不能让 `yolo` 这类被隐藏的值重新生效。只有内核无法表示的 0.28 值会保留，例如预设状态栏。
 - 文件中两个键同时存在且值相同时，在启动时（用户文件）或下次写入时删除新键；值不同时，保留新键，直到该设置被写入。
 - 项目文件和本地文件遵循相同规则，但有一个例外：权限模式、HTTP hook URL 和跨会话入站消息只从用户文件迁移，因此在另外两个文件中保留新键。如果写在 0.28 键下，新 CLI 将读不回自己的设置。
 - 只存在于内存中的值（`${VAR}`、环境变量认证、`-m`）绝不写入磁盘。
@@ -34,7 +34,13 @@
 | `model.name`，形式为 `provider/model`      | `model.name` 与 `model.baseUrl`           | 同时设置 `security.auth.selectedType`，与 0.28 的模型选择器一致              |
 | `model.preferences`，键为 `provider/model` | 键为 `authType/id#sha256(endpoint)`       | `reasoning.thinking` 与 `reasoning.enabled` 保持同步；未知字段保留           |
 
-模型名按已声明的 provider 匹配，绝不按第一个斜杠拆分，因为 `openai/gpt-4o` 这类 id 本身含有斜杠。多个 provider 声明同一 id 时，先按 `selectedType`、再按 `model.baseUrl` 选择；`model.baseUrl` 为空表示未配置端点的条目。`modelProviders` 中未声明的模型在磁盘上保留内核名称。选择 Qwen 账号的模型时，`selectedType` 会恢复为 `qwen-subscription`。选中账号期间，当前模型若属于其他 provider，也保留内核名称，因为 0.28 会把不带前缀的 id 当作该账号的模型。
+模型名按已声明的 provider 匹配，绝不按第一个斜杠拆分，因为 `openai/gpt-4o` 这类 id 本身含有斜杠。多个 provider 声明同一 id 时，先按 `selectedType`、再按 `model.baseUrl` 选择；`model.baseUrl` 为空表示未配置端点的条目。`modelProviders` 中未声明的模型在磁盘上保留内核名称。
+
+账号是特殊情况：
+
+- Qwen 账号的模型在内核中是 `qwen-subscription/<id>`，在 0.28 中是裸 id 加 `selectedType: qwen-subscription`。选择这类模型时会设置该类型。
+- 选中该账号期间，当前模型若属于其他 provider，则保留内核名称，因为 0.28 会把裸 id 当作该账号的模型。
+- 选中 Qoder 账号期间，`selectedType` 不会改变，模型名保持内核形式。内核只在该类型下提供账号的模型，而 0.28 在该类型下本来就无法启动。
 
 ## 工作方式
 
@@ -55,6 +61,9 @@
 - 0.28 不读取 `.qwen/settings.local.json`，因此看不到保存在其中的设置，包括 `/output-style`。
 - 内核的状态栏 agent 以文本方式编辑 `settings.json`。如果没有不同的 0.28 值，其 `statusLine` 会在下次写入时移到 0.28 键。
 - 当两个键的值已经不同时，文件无法说明哪一侧更新，因此保留新键。
+
+- `selectedType` 为 Qoder 账号时 0.28 无法启动，该值由内核在登录时写入。
+- 0.28 的 `fast` Explore 模型在内核中没有对应项。它保留在文件中，内核使用默认值。
 
 ## 验收标准
 

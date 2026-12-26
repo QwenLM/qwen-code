@@ -33,11 +33,13 @@ import { isLegacyFolderTrusted } from './legacy-folder-trust.js';
 import {
   isRecord,
   type LegacyMigrationScope,
+  type ModelLookup,
   type SettingsRoot,
 } from './legacy-settings-keys.js';
 import {
   adaptLegacySettingsText,
   applyLegacySettingsMigration,
+  createFileModelLookup,
   stripJsonc,
 } from './legacy-settings-migration.js';
 import {
@@ -407,21 +409,39 @@ export class QwenSettingsService extends SettingsService {
     }
   }
 
+  /** What names the models of a file, besides the file itself. */
+  private lookupOptions(scope: LegacyMigrationScope) {
+    const { envAuth, env } = this.options;
+    const userPath = super.peekUserSettingsSource()?.path;
+    return {
+      user: this.userSettingsFor(scope),
+      envAuth,
+      ...(envAuth
+        ? {
+            env: {
+              ...(userPath ? readUserEnvFile(userPath) : {}),
+              ...(env ?? process.env),
+            },
+          }
+        : {}),
+    };
+  }
+
+  private createLookup(
+    scope: LegacyMigrationScope,
+  ): (disk: SettingsRoot) => ModelLookup {
+    return (disk) => createFileModelLookup(disk, this.lookupOptions(scope));
+  }
+
   /** What the kernel reads for the text of a settings file. */
   private adaptText(
     text: string | undefined,
     scope: LegacyMigrationScope,
-    path: string,
   ): string | undefined {
-    const { cliModel, envAuth, env } = this.options;
-    const userEnvAuth = scope === 'user' && envAuth;
+    const { cliModel } = this.options;
     const adapted = adaptLegacySettingsText(text, {
       scope,
-      user: this.userSettingsFor(scope),
-      envAuth: userEnvAuth,
-      ...(userEnvAuth
-        ? { env: { ...readUserEnvFile(path), ...(env ?? process.env) } }
-        : {}),
+      ...this.lookupOptions(scope),
     });
     return scope === 'user' && cliModel
       ? addCliModelToSettingsText(adapted, cliModel)
@@ -442,7 +462,6 @@ export class QwenSettingsService extends SettingsService {
           this.adaptText(
             JSON.stringify(original),
             isProject ? 'project' : 'user',
-            settings.user.path,
           )!,
         ),
         isProject,
@@ -458,7 +477,7 @@ export class QwenSettingsService extends SettingsService {
         ? mutateScope(scope, mutation)
         : mutateScope(
             scope,
-            writeBackEdit(mutation, layer, this.userSettingsFor(layer)),
+            writeBackEdit(mutation, layer, this.createLookup(layer)),
           );
     };
   }
@@ -472,11 +491,11 @@ export class QwenSettingsService extends SettingsService {
       return existing as T;
     }
     const adaptText = this.adaptText.bind(this);
-    const userSettingsFor = this.userSettingsFor.bind(this);
+    const createLookup = this.createLookup(scope);
     const proxy = new Proxy(source, {
       get(target, prop) {
         if (prop === 'read') {
-          return () => adaptText(target.read(), scope, target.path);
+          return () => adaptText(target.read(), scope);
         }
         if (prop === 'mutate') {
           return (
@@ -484,7 +503,7 @@ export class QwenSettingsService extends SettingsService {
             options?: SettingsMutationOptions,
           ) =>
             target.mutate(
-              writeBackMutation(mutation, scope, userSettingsFor(scope)),
+              writeBackMutation(mutation, scope, createLookup),
               options,
             );
         }
