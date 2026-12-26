@@ -6,15 +6,7 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
-import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
-import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
-import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
-import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artifact.js';
-import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
-import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
-import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
-import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import {
   registerSessionProjectDir,
   sessionIdContext,
@@ -25,54 +17,18 @@ import {
   isPathWithinRoot,
   resolveWorkspacePath,
 } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
-import { ManagedAutomationGateTool } from './managed-automation-gate-tool.js';
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
-import { ManagedWorkerToolConfig } from './managed-runtime-toolset.js';
+import {
+  ALL_MANAGED_TOOL_NAMES,
+  LazyManagedToolMap,
+  loadManagedToolFactory,
+  MANAGED_WORKER_MODEL,
+  ManagedWorkerToolConfig,
+  RESIDENT_MANAGED_TOOL_NAMES,
+  SHELL_CAPABLE_MANAGED_TOOL_NAMES,
+} from './managed-worker-tool-config.js';
 
-type ManagedToolFactory = (
-  config: Config,
-  directory: string,
-) => AnyDeclarativeTool;
-
-const MANAGED_TOOL_FACTORIES: ReadonlyMap<string, ManagedToolFactory> = new Map<
-  string,
-  ManagedToolFactory
->([
-  [ReadFileTool.Name, (config) => new ReadFileTool(config)],
-  [WriteFileTool.Name, (config) => new WriteFileTool(config)],
-  [EditTool.Name, (config) => new EditTool(config)],
-  [WebFetchTool.Name, (config) => new WebFetchTool(config, 'managed')],
-  [
-    GlobTool.Name,
-    (config, directory) =>
-      new GlobTool(config, {
-        containmentRoot: directory,
-        executionTimeoutMs: 5_000,
-      }),
-  ],
-  [ShellTool.Name, (config) => new ShellTool(config)],
-  [TodoWriteTool.Name, (config) => new TodoWriteTool(config)],
-  [RecordArtifactTool.Name, (config) => new RecordArtifactTool(config)],
-  [
-    ManagedAutomationGateTool.Name,
-    (config) => new ManagedAutomationGateTool(config),
-  ],
-]);
-
-const ALL_MANAGED_TOOL_NAMES: readonly string[] = [
-  ...MANAGED_TOOL_FACTORIES.keys(),
-];
-
-const SHELL_CAPABLE_MANAGED_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ShellTool.Name,
-  ManagedAutomationGateTool.Name,
-]);
-
-export const RESIDENT_MANAGED_TOOL_NAMES: readonly string[] = [
-  ReadFileTool.Name,
-  WriteFileTool.Name,
-  EditTool.Name,
-];
+export { RESIDENT_MANAGED_TOOL_NAMES } from './managed-worker-tool-config.js';
 
 const RESIDENT_MANAGED_TOOL_NAME_SET: ReadonlySet<string> = new Set(
   RESIDENT_MANAGED_TOOL_NAMES,
@@ -110,67 +66,6 @@ export function createAssetKeyPruner(
   };
 }
 
-class LazyManagedToolMap implements ReadonlyMap<string, AnyDeclarativeTool> {
-  private readonly allowedSet: ReadonlySet<string>;
-
-  constructor(
-    private readonly allowedNames: readonly string[],
-    private readonly resolveTool: (
-      toolName: string,
-    ) => AnyDeclarativeTool | undefined,
-  ) {
-    this.allowedSet = new Set(allowedNames);
-  }
-
-  get size(): number {
-    return this.allowedNames.length;
-  }
-
-  has(key: string): boolean {
-    return this.allowedSet.has(key);
-  }
-
-  get(key: string): AnyDeclarativeTool | undefined {
-    if (!this.allowedSet.has(key)) return undefined;
-    return this.resolveTool(key);
-  }
-
-  keys(): MapIterator<string> {
-    return this.allowedNames.values();
-  }
-
-  *values(): MapIterator<AnyDeclarativeTool> {
-    for (const name of this.allowedNames) {
-      const tool = this.resolveTool(name);
-      if (tool !== undefined) yield tool;
-    }
-  }
-
-  *entries(): MapIterator<[string, AnyDeclarativeTool]> {
-    for (const name of this.allowedNames) {
-      const tool = this.resolveTool(name);
-      if (tool !== undefined) yield [name, tool];
-    }
-  }
-
-  [Symbol.iterator](): MapIterator<[string, AnyDeclarativeTool]> {
-    return this.entries();
-  }
-
-  forEach(
-    callbackfn: (
-      value: AnyDeclarativeTool,
-      key: string,
-      map: ReadonlyMap<string, AnyDeclarativeTool>,
-    ) => void,
-    thisArg?: unknown,
-  ): void {
-    for (const [key, value] of this.entries()) {
-      callbackfn.call(thisArg, value, key, this);
-    }
-  }
-}
-
 /**
  * Returns a lazy map view containing only `toolName` when admitted by `tools`,
  * avoiding eager instantiation of every other tool in `tools`.
@@ -202,6 +97,49 @@ export function restrictManagedToolMapToResident(
   return new LazyManagedToolMap(allowed, (name) => tools.get(name));
 }
 
+/**
+ * Restricts a `ManagedToolSet` (both `tools` map and async `resolveTool`) to a
+ * single admitted tool name without eagerly loading or instantiating others.
+ */
+export function pickManagedToolSet(
+  toolSet: ManagedToolSet,
+  toolName: string,
+): ManagedToolSet {
+  const pickedTools = pickManagedToolMap(toolSet.tools, toolName);
+  const baseResolve = toolSet.resolveTool;
+  return {
+    ...toolSet,
+    tools: pickedTools,
+    resolveTool: baseResolve
+      ? async (name) =>
+          name === toolName && pickedTools.has(name)
+            ? baseResolve(name)
+            : undefined
+      : undefined,
+  };
+}
+
+/**
+ * Restricts a `ManagedToolSet` (both `tools` map and async `resolveTool`) to
+ * the resident file-only subset without loading non-resident tools.
+ */
+export function restrictManagedToolSetToResident(
+  toolSet: ManagedToolSet,
+): ManagedToolSet {
+  const restrictedTools = restrictManagedToolMapToResident(toolSet.tools);
+  const baseResolve = toolSet.resolveTool;
+  return {
+    ...toolSet,
+    tools: restrictedTools,
+    resolveTool: baseResolve
+      ? async (name) =>
+          RESIDENT_MANAGED_TOOL_NAME_SET.has(name) && restrictedTools.has(name)
+            ? baseResolve(name)
+            : undefined
+      : undefined,
+  };
+}
+
 interface CachedToolSetEntry {
   readonly directory: string;
   readonly workspaceRoot: string;
@@ -212,10 +150,11 @@ interface CachedToolSetEntry {
 }
 
 /**
- * Caches per-session managed worker `Config` instances and lazily instantiates
- * each admitted tool on first use. Callers must still verify the live session
- * directory before consulting the cache; a changed `directory`, `workspaceRoot`,
- * or `resident` flag automatically evicts the stale entry and rebuilds it.
+ * Caches per-session managed worker `Config` instances and dynamically loads
+ * and instantiates each admitted tool only on first use. Callers must still
+ * verify the live session directory before consulting the cache; a changed
+ * `directory`, `workspaceRoot`, or `resident` flag automatically evicts the
+ * stale entry and rebuilds it.
  */
 export class ManagedToolSetCache {
   private readonly maxEntries: number;
@@ -331,18 +270,32 @@ export class ManagedToolSetCache {
             (name) => !SHELL_CAPABLE_MANAGED_TOOL_NAMES.has(name),
           )
         : ALL_MANAGED_TOOL_NAMES;
+    const allowedSet = new Set(allowedNames);
 
-    const tools = new LazyManagedToolMap(allowedNames, (toolName) => {
+    // `tools.has`/`keys`/`size` expose the admitted tool names synchronously,
+    // while `tools.get()` only returns tools already materialized by
+    // `resolveTool()` — callers must use `resolveTool()` to load a tool on
+    // first invocation rather than assuming `get()` is eager.
+    const tools = new LazyManagedToolMap(allowedNames, (toolName) =>
+      instantiatedTools.get(toolName),
+    );
+
+    const resolveTool = async (
+      toolName: string,
+    ): Promise<AnyDeclarativeTool | undefined> => {
+      if (!allowedSet.has(toolName)) return undefined;
       const cached = instantiatedTools.get(toolName);
       if (cached !== undefined) return cached;
-      const factory = MANAGED_TOOL_FACTORIES.get(toolName);
+      const factory = await loadManagedToolFactory(toolName);
       if (factory === undefined) return undefined;
+      const again = instantiatedTools.get(toolName);
+      if (again !== undefined) return again;
       const created = sessionIdContext.run(sessionId, () =>
         factory(config, directory),
       );
       instantiatedTools.set(toolName, created);
       return created;
-    });
+    };
 
     const admittedRoots = config.getWorkspaceContext().getDirectories();
     const projectDir = config.storage.getProjectDir();
@@ -352,6 +305,10 @@ export class ManagedToolSetCache {
       directory,
       workspaceRoot,
       projectDir,
+      sessionModel: {
+        model: MANAGED_WORKER_MODEL,
+        identity: MANAGED_WORKER_MODEL,
+      },
       // Resolve live rather than via WorkspaceContext.isPathWithinWorkspace(),
       // whose resolvedPathCache would stay stale if a directory is replaced by
       // an out-of-workspace symlink between calls in the same cached session.
@@ -364,6 +321,7 @@ export class ManagedToolSetCache {
         }
       },
       tools,
+      resolveTool,
     };
 
     return {
