@@ -72,6 +72,7 @@ import {
   ASK_USER_OPTION_PARAM_LABEL,
   ASK_USER_OPTION_PARAM_DESCRIPTION,
   ASK_USER_OPTION_PARAM_PREVIEW,
+  ASK_USER_OPTION_PARAM_RECOMMENDED,
   PLAN_MODE_PARAM_REASON,
 } from '../base-declarations.js';
 import {
@@ -144,6 +145,11 @@ const ASK_USER_QUESTIONS_SCHEMA = {
               description:
                 'Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format.',
             },
+            [ASK_USER_OPTION_PARAM_RECOMMENDED]: {
+              type: 'boolean',
+              description:
+                'Set true on the recommended option; the UI renders a localized badge.',
+            },
           },
         },
       },
@@ -171,12 +177,16 @@ export const CORE_TOOL_SET: CoreToolSet = {
         [READ_FILE_PARAM_OFFSET]: {
           description:
             'The line number to start reading from. Only provide if the file is too large to read at once',
-          type: 'number',
+          type: 'integer',
+          minimum: 0,
+          maximum: Number.MAX_SAFE_INTEGER,
         },
         [READ_FILE_PARAM_LIMIT]: {
           description:
             'The number of lines to read. Only provide if the file is too large to read at once.',
-          type: 'number',
+          type: 'integer',
+          minimum: 1,
+          maximum: Number.MAX_SAFE_INTEGER,
         },
         [READ_FILE_PARAM_PAGES]: {
           description:

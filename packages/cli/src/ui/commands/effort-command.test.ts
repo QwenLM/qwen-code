@@ -5,13 +5,14 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { tokenPlanProvider, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { tokenPlanProvider } from '@qwen-code/qwen-code-core/providers/all-providers.js';
 import { type CommandContext } from './types.js';
 import { effortCommand } from './effort-command.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
 // t() returns the key verbatim so assertions can match on the key text.
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 
@@ -127,6 +128,78 @@ describe('effortCommand', () => {
           ? 'using the model/provider default'
           : 'Current reasoning effort:',
       );
+      expect(setValue).not.toHaveBeenCalled();
+      expect(setReasoningEffort).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps an ACP tier selection available over a flat provider field', async () => {
+    Object.assign(context.services.config!, {
+      getModel: () => 'alias',
+      getContentGeneratorConfig: () => ({
+        model: 'alias',
+        authType: 'openai',
+        baseUrl: 'https://proxy.example/v1',
+        extra_body: { reasoning_effort: 'low' },
+      }),
+      getResolvedModelConfig: () => ({
+        capabilities: {
+          reasoning: {
+            thinking: true,
+            disableField: 'enable_thinking',
+            efforts: ['low', 'high'],
+          },
+        },
+      }),
+    });
+    const setSessionEffort = vi.fn();
+    context.session.setReasoningEffort = setSessionEffort;
+    await effortCommand.action!(context, 'high');
+    expect(setSessionEffort).toHaveBeenCalledWith('high');
+    expect(setValue).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, undefined, 'Thinking is off.'],
+    [undefined, { enabled: false }, 'Thinking is off.'],
+    [undefined, undefined, 'Using the model default ({{effort}}).'],
+    [undefined, { effort: 'low' }, 'Current reasoning effort:'],
+  ] as const)(
+    'reports reasoning %j with override %j without saving',
+    async (reasoning, override, expected) => {
+      Object.assign(context.services.config!, {
+        getModel: () => 'qwen3-27b',
+        getContentGeneratorConfig: () => ({
+          model: 'qwen3-27b',
+          authType: 'openai',
+          baseUrl: 'https://proxy.example/v1',
+          reasoning,
+          extra_body: { reasoning: override },
+        }),
+        getResolvedModelConfig: () => ({
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              disableField: 'enable_thinking',
+              efforts: ['low', 'high'],
+              defaultEffort: 'high',
+            },
+          },
+        }),
+      });
+      const result = await effortCommand.action!(
+        { ...context, executionMode: 'non_interactive' },
+        '',
+      );
+      expect(result).toMatchObject({
+        content: expect.stringContaining(expected),
+      });
+      if (override) {
+        expect(await effortCommand.action!(context, 'high')).toMatchObject({
+          messageType: 'error',
+          content: expect.stringContaining('extra_body'),
+        });
+      }
       expect(setValue).not.toHaveBeenCalled();
       expect(setReasoningEffort).not.toHaveBeenCalled();
     },

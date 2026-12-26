@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityD
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.IsolatedManagedSchemaMySqlTestDatabase;
@@ -24,10 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -108,7 +111,7 @@ class ManagedSessionConcurrencyMySqlIT {
 
         List<MaterializationResult> firstRound = paused.beforeUpdate("INSERT INTO ma_message (",
                 List.of("ma_message", "ma_resource", "ma_resource_ref"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "materializeNextBatch", 3,
+                session -> withoutTransaction(ManagedAgentStore.class, "materializeNextBatch", 3,
                         () -> store.materializeNextBatch(tenant, session, 200)));
 
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_message").isEmpty();
@@ -133,7 +136,7 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.rangeLocks.clear();
         List<MaterializationResult> secondRound = paused.beforeUpdate("INSERT INTO ma_resource_ref (",
                 List.of("ma_message", "ma_resource", "ma_resource_ref"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "materializeNextBatch", 3,
+                session -> withoutTransaction(ManagedAgentStore.class, "materializeNextBatch", 3,
                         () -> store.materializeNextBatch(tenant, session, 200)));
 
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_resource_ref in flushParts").isEmpty();
@@ -170,9 +173,12 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.beforeUpdate("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
                         + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)",
                 List.of("ma_resource", "ma_resource_ref", "ma_session_record"), sessions,
-                session -> inTransactionOf(JdbcManagedSessionStore.class, "commit", 5,
+                session -> withoutTransaction(JdbcManagedSessionStore.class, "commit", 5,
                         () -> sessionsStore.commit(tenant, session, ExtensionRecordJournal.TOKEN,
                                 firstRequests.get(session), null)));
+        assertThat(paused.transactionIsolations).as("commit transaction isolations before INSERT INTO ma_resource")
+                .hasSize(sessions.size())
+                .containsOnly(TransactionDefinition.ISOLATION_READ_COMMITTED);
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_resource").isEmpty();
         for (String session : sessions) {
             journals.get(session).committed(firstRequests.get(session));
@@ -187,10 +193,13 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.beforeUpdate("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id,"
                         + " workspace_id, session_id, resource_id, gmt_create) VALUES ('SESSION_RECORD'",
                 List.of("ma_resource", "ma_resource_ref", "ma_session_record"), sessions,
-                session -> inTransactionOf(JdbcManagedSessionStore.class, "commit", 5,
+                session -> withoutTransaction(JdbcManagedSessionStore.class, "commit", 5,
                         () -> sessionsStore.commit(tenant, session, ExtensionRecordJournal.TOKEN,
                                 secondRequests.get(session), null)));
 
+        assertThat(paused.transactionIsolations).as("commit transaction isolations before INSERT INTO ma_resource_ref")
+                .hasSize(sessions.size())
+                .containsOnly(TransactionDefinition.ISOLATION_READ_COMMITTED);
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_resource_ref").isEmpty();
         assertThat(MySqlLockProbe.innodbDeadlocks(adminJdbc) - deadlocks).as("InnoDB deadlocks").isZero();
         for (String session : sessions) {
@@ -233,7 +242,7 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.rangeLocks.clear();
         List<Boolean> renewed = paused.afterUpdate("UPDATE ma_turn SET",
                 List.of("ma_turn"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "renewTurn", 5,
+                session -> withoutTransaction(ManagedAgentStore.class, "renewTurn", 5,
                         () -> store.renewTurn(tenant, session, "turn-" + session,
                                 "owner-" + session, Duration.ofSeconds(30))));
         assertThat(paused.rangeLocks).as("range locks held after UPDATE ma_turn in renewTurn").isEmpty();
@@ -242,11 +251,79 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.rangeLocks.clear();
         paused.afterUpdate("UPDATE ma_turn SET",
                 List.of("ma_turn"), sessions,
-                session -> inTransactionOf(ManagedAgentStore.class, "releaseTurnLease", 4, () -> {
+                session -> withoutTransaction(ManagedAgentStore.class, "releaseTurnLease", 4, () -> {
                     store.releaseTurnLease(tenant, session, "turn-" + session, "owner-" + session);
                     return Boolean.TRUE;
                 }));
         assertThat(paused.rangeLocks).as("range locks held after UPDATE ma_turn in releaseTurnLease").isEmpty();
+        assertThat(MySqlLockProbe.innodbDeadlocks(adminJdbc) - deadlocks).as("InnoDB deadlocks").isZero();
+    }
+
+    @Test
+    void materializationRunsWhileSessionLockedAndCursorOnlyIngestRunsWhileStreamLocked() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = "decoupled-locks";
+        String turnId = "turn-decoupled";
+        String owner = "harness:boot-1";
+        String epoch = "epoch-1";
+        setupTransactions.executeWithoutResult(tx -> {
+            adminJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, harness_boot_id,"
+                            + " harness_event_epoch, gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', 'ACTIVE',"
+                            + " 'boot-1', ?, 1, 1)", tenant, session, epoch);
+            adminJdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
+                    + " last_sequence, covered_sequence, gmt_modified) VALUES (?, ?, 'SESSION', '', 2, 0, 1)",
+                    tenant, session);
+            adminJdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                            + " payload_digest, status, is_submission_attempted, harness_event_epoch,"
+                            + " harness_last_event_id, dispatch_owner, dispatch_lease_until, gmt_create, gmt_modified)"
+                            + " VALUES (?, ?, ?, 'prompt-decoupled', '[]', ?, 'RUNNING', TRUE, ?, 0, ?,"
+                            + " UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 + 60000, 1, 1)",
+                    tenant, session, turnId, EMPTY_DIGEST, epoch, owner);
+            insertPublicEvent(tenant, session, 1, turnId, "turn.accepted",
+                    "{\"input\":[{\"type\":\"text\",\"text\":\"hello\"}]}");
+            insertPublicEvent(tenant, session, 2, turnId, "item.output_text.delta",
+                    "{\"text\":\"world\"}");
+        });
+        var store = VerificationFixtures.managedAgentStore(adminJdbc, JSON, Clock.systemUTC(),
+                ignored -> {}, new JdbcManagedWorkspaceRegistry(adminJdbc), new ManagedAgentProperties(),
+                new SdkHarnessRules());
+        long deadlocks = MySqlLockProbe.innodbDeadlocks(adminJdbc);
+        try (Connection blocker = database.source().getConnection();
+                var executor = Executors.newSingleThreadExecutor()) {
+            blocker.setAutoCommit(false);
+            try (var lockSession = blocker.prepareStatement(
+                    "SELECT version FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE")) {
+                lockSession.setString(1, tenant);
+                lockSession.setString(2, session);
+                lockSession.executeQuery();
+            }
+            MaterializationResult materialized = executor.submit(() -> withoutTransaction(
+                    ManagedAgentStore.class, "materializeNextBatch", 3,
+                    () -> store.materializeNextBatch(tenant, session, 200)))
+                    .get(5, TimeUnit.SECONDS);
+            blocker.rollback();
+            assertThat(materialized.advanced()).isTrue();
+            assertThat(materialized.coveredSequence()).isEqualTo(2L);
+
+            try (var lockStream = blocker.prepareStatement(
+                    "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                            + " AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE")) {
+                lockStream.setString(1, tenant);
+                lockStream.setString(2, session);
+                lockStream.executeQuery();
+            }
+            executor.submit(() -> withoutTransaction(ManagedAgentStore.class, "recordHarnessEvents", 6, () -> {
+                store.recordHarnessEvents(tenant, session, turnId, owner, epoch,
+                        List.of(new HarnessEvent(1, "boot-1:" + epoch + ":1", null)));
+                return null;
+            })).get(5, TimeUnit.SECONDS);
+            blocker.rollback();
+        }
+        assertThat(adminJdbc.queryForObject("SELECT harness_last_event_id FROM ma_turn WHERE tenant_id = ?"
+                + " AND session_id = ? AND turn_id = ?", Long.class, tenant, session, turnId)).isEqualTo(1L);
+        assertThat(adminJdbc.queryForObject("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ?"
+                + " AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
+                Long.class, tenant, session)).isEqualTo(2L);
         assertThat(MySqlLockProbe.innodbDeadlocks(adminJdbc) - deadlocks).as("InnoDB deadlocks").isZero();
     }
 
@@ -328,12 +405,24 @@ class ManagedSessionConcurrencyMySqlIT {
                 .execute(status -> body.get());
     }
 
+    // Verifies no declarative @Transactional wraps the method (auto-committed or programmatically transactional).
+    private <T> T withoutTransaction(Class<?> type, String method, int parameterCount, Supplier<T> body) {
+        var target = Arrays.stream(type.getMethods())
+                .filter(candidate -> candidate.getName().equals(method)
+                        && candidate.getParameterCount() == parameterCount)
+                .findFirst().orElseThrow();
+        assertThat(new AnnotationTransactionAttributeSource().getTransactionAttribute(target, type))
+                .as("%s.%s/%d transaction", type.getSimpleName(), method, parameterCount).isNull();
+        return body.get();
+    }
+
     /**
      * Synchronizes concurrent operations at a chosen SQL prefix and records any
      * non-record (gap / next-key) InnoDB locks held by each transaction.
      */
     private final class PausingJdbc extends ManagedSchemaJdbcTemplate {
         private final List<String> rangeLocks = new CopyOnWriteArrayList<>();
+        private final List<Integer> transactionIsolations = new CopyOnWriteArrayList<>();
         private final Set<Thread> pausedThreads = ConcurrentHashMap.newKeySet();
         private volatile String pauseOn;
         private volatile boolean pauseAfter;
@@ -361,6 +450,10 @@ class ManagedSessionConcurrencyMySqlIT {
         }
 
         private void recordRangeLocksAndAwait() {
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+                transactionIsolations.add(isolation == null ? TransactionDefinition.ISOLATION_DEFAULT : isolation);
+            }
             String placeholders = String.join(", ", observedTables.stream().map(ignored -> "?").toList());
             rangeLocks.addAll(super.queryForList("SELECT CONCAT_WS(' ', OBJECT_NAME, INDEX_NAME, LOCK_MODE, LOCK_DATA)"
                             + " FROM performance_schema.data_locks WHERE THREAD_ID = PS_CURRENT_THREAD_ID()"
@@ -387,6 +480,7 @@ class ManagedSessionConcurrencyMySqlIT {
         private <T> List<T> runAtOnce(String statement, boolean after, List<String> tables, List<String> sessions,
                 Function<String, T> operation) throws Exception {
             pausedThreads.clear();
+            transactionIsolations.clear();
             observedTables = tables;
             pauseAfter = after;
             together = new CyclicBarrier(sessions.size());

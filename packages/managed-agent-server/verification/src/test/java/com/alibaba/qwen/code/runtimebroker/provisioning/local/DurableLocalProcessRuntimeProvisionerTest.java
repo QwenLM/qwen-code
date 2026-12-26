@@ -707,7 +707,7 @@ class DurableLocalProcessRuntimeProvisionerTest {
             assertTrue(receipt.matches(binding));
             assertTrue(registration(store, request, handle).processAbsent());
             assertEquals(LocalRuntimeStore.State.RETIRED, registration(store, request, handle).state());
-            assertFalse(worker.isAlive());
+            assertFalse(worker.onExit().get(5, TimeUnit.SECONDS).isAlive());
             assertTrue(await(provider.stopDrained(binding)).matches(binding));
             assertThrows(Exception.class, () -> await(provider.provision(request, SEED)));
         }
@@ -790,6 +790,47 @@ class DurableLocalProcessRuntimeProvisionerTest {
             assertNotEquals(LocalRuntimeStore.State.RETIRED, registration(store, request, handle).state());
             assertNotNull(registration(store, request, handle).process());
             assertFalse(registration(store, request, handle).processAbsent());
+        }
+    }
+
+    @Test
+    void durableReadyPollUsesShortExponentialBackoff() {
+        assertEquals(5L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(0));
+        assertEquals(10L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(1));
+        assertEquals(20L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(2));
+        assertEquals(50L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(3));
+        assertEquals(50L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(4));
+        assertEquals(50L, LocalProcessRuntimeProvisioner.durableReadyPollMillis(100));
+    }
+
+    @Test
+    void durableBrokerWarmAttestsWorkerExactlyOnce() throws Exception {
+        Path hits = directory.resolve("durable-attest-hits.log");
+        var store = store();
+        var scope = new RuntimeScope("tenant", "workspace", "1",
+                directory.toAbsolutePath().toString(), WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
+        var source = new org.h2.jdbcx.JdbcDataSource();
+        source.setURL("jdbc:h2:mem:durable-attest-dedup-" + java.util.UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        try (var provider = provisioner(store, "--probe=" + hits);
+                var service = new RuntimeBrokerService(
+                        ignored -> CompletableFuture.completedFuture(scope),
+                        provider, TRANSPORT,
+                        new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32])),
+                        new JdbcRuntimeSessionRepository(source),
+                        new JdbcToolExecutionRepository(source),
+                        "broker", Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+            RuntimeBindingRecord ready = await(service.warm("harness-durable"));
+            assertEquals(RuntimeBindingRecord.State.READY, ready.getState());
+            var process = store.locked(ready.getRequest(), ready.getProvisionSeed(),
+                    ready.getResourceHandle(), false, (resource, registration) -> registration.process());
+            if (process != null) {
+                workers.add(process);
+            }
+            List<String> lines = Files.readAllLines(hits);
+            assertEquals(1, lines.size(),
+                    "Durable warm must send exactly one HTTP attest request to the worker, saw: " + lines);
         }
     }
 

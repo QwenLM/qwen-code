@@ -189,7 +189,7 @@ function segmentTokens(segment) {
     out.push(tok);
     if (tok.startsWith('mk') && tok.length >= 4) {
       out.push('mk', tok.slice(2));
-    } else if (tok.startsWith('un') && tok.length >= 6) {
+    } else if (tok.startsWith('un') && tok.length >= 5) {
       out.push('un', tok.slice(2));
     }
   }
@@ -217,6 +217,7 @@ const FIDELITY_TRIGGER_TOKENS = new Set([
   'qcow2',
   'tar',
   'tarball',
+  'unzip',
   'appimage',
 ]);
 const FIDELITY_IMAGE_VERBS = new Set([
@@ -225,6 +226,7 @@ const FIDELITY_IMAGE_VERBS = new Set([
   'pack',
   'repack',
   'unpack',
+  'extract',
   'expand',
   'resize',
   'grow',

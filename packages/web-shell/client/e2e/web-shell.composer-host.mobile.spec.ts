@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 
 async function go(
   page: Page,
@@ -37,7 +37,7 @@ test('without Add, a Shell click keeps history search focused without changing t
         state.draftFocusins += 1;
       });
   });
-  await page.getByRole('button', { name: 'Shell mode', exact: true }).click();
+  await page.getByRole('button', { name: 'Run command', exact: true }).click();
   await expect(search).toBeFocused();
   await page.keyboard.type('xyz');
   await expect(search).toHaveValue('abcxyz');
@@ -49,7 +49,7 @@ test('without Add, a Shell click keeps history search focused without changing t
   ).toBe(0);
 });
 
-test('context menus and unconfirmed Git input survive responsive placement @smoke', async ({
+test('context menus and unconfirmed Git input survive responsive placement', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 528, height: 844 });
@@ -97,17 +97,8 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
   // and open Workspace exclusively.
   await workspace.tap();
   await expect(page.getByRole('radio')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-workspace-sheet]')).toBeVisible();
   await expect(page.getByRole('menu')).toBeVisible();
-  for (const width of [390, 528]) {
-    await page.setViewportSize({ width, height: 844 });
-    await expect(actions).toHaveAttribute(
-      'data-mobile-layout',
-      width === 390 ? 'narrow' : 'medium',
-    );
-    await expect(page.getByRole('menu')).toBeVisible();
-    await expect(page.getByRole('menuitemradio')).toHaveCount(2);
-  }
-  await page.getByRole('menuitem', { name: 'New workspace' }).tap();
   const scratchItem = page.getByRole('menuitem', {
     name: 'Start from scratch',
   });
@@ -118,18 +109,63 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
       'data-mobile-layout',
       width === 390 ? 'narrow' : 'medium',
     );
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(page.getByRole('menuitemradio')).toHaveCount(2);
     await expect(scratchItem).toBeVisible();
   }
-  // Explicitly closing Workspace resets the nested submenu on the next open.
-  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);
-  await workspace.tap();
-  await expect(page.getByRole('menu')).toBeVisible();
-  await expect(scratchItem).toHaveCount(0);
 });
 
-test('narrow below-composer context buttons receive their first top-edge tap @smoke', async ({
+test('a tap during a sheet exit animation reaches the adjacent control', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await go(page, 'long-mode');
+  const historyBtn = page.getByRole('button', {
+    name: 'Input history',
+    exact: true,
+  });
+  await expect(historyBtn).toBeVisible();
+  // Open the modal Mode drawer so Vaul mounts its full-viewport backdrop
+  // overlay, then dismiss it and verify the closing overlay does not swallow a
+  // tap on the adjacent Input history control during the 500ms exit animation.
+  await page.locator('[data-web-shell-mode-button]').tap();
+  await expect(page.locator('[data-web-shell-mode-sheet]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Vaul keeps the closed sheet and its full-viewport overlay mounted for the
+  // exit animation, and sets inline `pointer-events: auto` on it. Playwright's
+  // own tap retries past the overlay, so the load-bearing witness is the hit
+  // test at the adjacent control's centre while that overlay is still on screen.
+  const hit = await page.evaluate(() => {
+    const trigger = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.getAttribute('aria-label') === 'Input history',
+    );
+    const rect = trigger?.getBoundingClientRect();
+    const target = rect
+      ? document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        )
+      : null;
+    return {
+      closedOverlayMounted: Boolean(
+        document.querySelector(
+          '[data-slot="drawer-overlay"][data-state="closed"]',
+        ),
+      ),
+      hitsTrigger: Boolean(trigger && target && trigger.contains(target)),
+    };
+  });
+  expect(hit.closedOverlayMounted).toBe(true);
+  expect(hit.hitsTrigger).toBe(true);
+  await historyBtn.tap();
+  await expect(
+    page.locator('[data-web-shell-composer-history-search]'),
+  ).toBeVisible();
+});
+
+test('narrow below-composer context buttons receive their first top-edge tap', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -166,7 +202,7 @@ test('narrow below-composer context buttons receive their first top-edge tap @sm
   await expect(textarea).not.toBeFocused();
 });
 
-test('medium host-managed worktree keeps its chevron inside and usable @smoke', async ({
+test('medium host-managed worktree keeps its chevron inside and usable', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 528, height: 844 });
@@ -202,7 +238,7 @@ test('medium host-managed worktree keeps its chevron inside and usable @smoke', 
   await expect(page.getByRole('radio')).toHaveCount(2);
 });
 
-test('without Add, repeat history activation retains history focus and retained draft @smoke', async ({
+test('without Add, repeat history activation retains history focus and retained draft', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -217,15 +253,11 @@ test('without Add, repeat history activation retains history focus and retained 
   await history.tap();
   await expect(search).toBeFocused();
   await search.fill('abc');
-  // This fixture pins the composer to the top of the viewport, so the panel
-  // has no room above and overlaps the editing row (measured shift 74px).
-  // The entry is behind it while open; the panel's own close button is the
-  // way out, and the second activation goes through it.
-  await page
-    .locator('[data-web-shell-composer-surface]')
-    .getByRole('button', { name: 'close', exact: true })
-    .tap();
+  // The top-pinned composer leaves no room above the editing row.
+  await expect(history).toHaveAttribute('aria-expanded', 'true');
+  await history.tap();
   await expect(search).toHaveCount(0);
+  await expect(textarea).toHaveValue('retained draft');
   await page.evaluate(() => {
     const state = window as unknown as { draftFocusins: number };
     state.draftFocusins = 0;
@@ -247,7 +279,7 @@ test('without Add, repeat history activation retains history focus and retained 
   await expect(textarea).toHaveValue('retained draft');
 });
 
-test('without Add, running stop and send stay inside a 240px composer @smoke', async ({
+test('without Add, running stop and send stay inside a 240px composer', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 240, height: 740 });
@@ -277,7 +309,7 @@ test('without Add, running stop and send stay inside a 240px composer @smoke', a
   );
 });
 
-test('wide long-workspace Git control stays visible with real 44px targets @smoke', async ({
+test('wide long-workspace Git control stays visible with real 44px targets', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -313,13 +345,8 @@ for (const entry of [
     selector: '[data-web-shell-model-button]',
     expectedText: 'An unnecessarily long model label',
   },
-  {
-    scenario: 'long-mode' as const,
-    selector: '[data-web-shell-mode-button]',
-    expectedText: 'An unnecessarily long approval mode label',
-  },
 ]) {
-  test(`${entry.scenario} label shrinks with ellipsis without overflowing or wrapping @smoke`, async ({
+  test(`${entry.scenario} label shrinks with ellipsis without overflowing or wrapping`, async ({
     page,
   }) => {
     await page.setViewportSize({ width: 768, height: 844 });

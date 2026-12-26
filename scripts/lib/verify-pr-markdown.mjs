@@ -16,56 +16,275 @@ const FULLWIDTH_MAP = (s) =>
     .replace(/［/g, '[')
     .replace(/］/g, ']');
 
-const DETAILS_TAG_RE = /<details(?:\s[^>]*)?>|<\/details\s*>/gi;
-
 // Elements whose content GitHub renders as raw text (or not at all).
-const RAW_TEXT_ELEMENT_RE =
-  /^\s*<(?:script|style|textarea|title|xmp|iframe|noscript|template|head)\b/i;
-const HTML_TAG_RE = /<[^>]*>/g;
-const stripHtmlTags = (html) => html.replace(HTML_TAG_RE, ' ');
+const RAW_TEXT_ELEMENTS = new Set([
+  'script',
+  'style',
+  'textarea',
+  'title',
+  'xmp',
+  'iframe',
+  'noscript',
+  'template',
+  'head',
+]);
 
-function updateFold(fold, html) {
-  let depth = fold;
-  for (const m of html.matchAll(DETAILS_TAG_RE)) {
-    depth = m[0].startsWith('</') ? Math.max(0, depth - 1) : depth + 1;
+const isAsciiAlpha = (ch) =>
+  (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+const isTagNameChar = (ch) => /[A-Za-z0-9:-]/.test(ch);
+const countNewlines = (text) => {
+  let n = 0;
+  for (let i = 0; i < text.length; i += 1) if (text[i] === '\n') n += 1;
+  return n;
+};
+
+// Fold state shared across an entire parsed document: a stack of <details>
+// elements. A closed fold keeps its <summary> and the text on its opening-tag
+// line visible (GitHub labels every fold) and hides the rest of its body; an
+// `open` fold hides nothing.
+function createHtmlState() {
+  return { details: [] };
+}
+
+function isHtmlHidden(state, line) {
+  for (const frame of state.details) {
+    if (frame.open || frame.inSummary) continue;
+    if (!frame.summarySeen && line === frame.openLine) continue;
+    return true;
   }
-  return depth;
+  return false;
 }
 
 /**
- * Splits an `html_block` that contains `<details>` / `</details>` tags into
- * its final fold depth and any visible (fold === 0) text fragments that sit
- * outside `<details>...</details>` on the same CommonMark type-6 HTML block
- * (e.g. `<details>x</details> [P1] real` or `<details>x</details> [ref](url)`).
+ * Walks raw HTML with a small HTML tokenizer instead of regexes: quoted
+ * attribute values are opaque (a `<details>` inside `title="..."` is text, not
+ * a tag), raw-text elements hide their content, comments are skipped, and
+ * `<details>` state is tracked per element. Text is reported one source line
+ * at a time with its visibility so callers can attribute fold depth to the
+ * exact interior line. Emits `onText(segment, line, hidden)` for text and
+ * `onBoundary(line, hidden)` at each tag so visible runs keep word boundaries.
  */
-function splitHtmlBlockDetails(content, foldStart) {
-  let depth = foldStart;
-  DETAILS_TAG_RE.lastIndex = 0;
-  if (!DETAILS_TAG_RE.test(content)) {
-    DETAILS_TAG_RE.lastIndex = 0;
-    // GitHub passes a raw HTML block through, so its text is visible: a
-    // severity label wrapped in <div>/<p>/<table>/<h3> must still be read.
-    // Raw-text elements (script/style/...) render nothing and stay invisible.
-    if (RAW_TEXT_ELEMENT_RE.test(content)) {
-      return { fold: depth, visibleFragments: [] };
+function scanHtml(
+  html,
+  startLine,
+  state,
+  { onText = () => {}, onBoundary = () => {} } = {},
+) {
+  const lineStarts = [0];
+  for (let i = 0; i < html.length; i += 1) {
+    if (html[i] === '\n') lineStarts.push(i + 1);
+  }
+  const lineAt = (pos) => {
+    let lo = 0;
+    let hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
     }
-    const text = stripHtmlTags(content).trim();
-    return { fold: depth, visibleFragments: text === '' ? [] : [text] };
-  }
-  DETAILS_TAG_RE.lastIndex = 0;
-  const visibleFragments = [];
-  const push = (raw) => {
-    const seg = stripHtmlTags(raw).trim();
-    if (seg !== '') visibleFragments.push(seg);
+    return startLine + lo;
   };
-  let cursor = 0;
-  for (const m of content.matchAll(DETAILS_TAG_RE)) {
-    if (depth === 0 && m.index > cursor) push(content.slice(cursor, m.index));
-    depth = m[0].startsWith('</') ? Math.max(0, depth - 1) : depth + 1;
-    cursor = m.index + m[0].length;
+  const emitText = (from, to, forcedHidden = null) => {
+    let cursor = from;
+    while (cursor < to) {
+      const nl = html.indexOf('\n', cursor);
+      const lineEnd = nl === -1 || nl >= to ? to : nl;
+      const seg = html.slice(cursor, lineEnd);
+      const line = lineAt(cursor);
+      if (seg !== '') {
+        onText(seg, line, forcedHidden ?? isHtmlHidden(state, line));
+      }
+      if (nl === -1 || nl >= to) break;
+      cursor = nl + 1;
+    }
+  };
+  const boundary = (line, forcedHidden = null) => {
+    onBoundary(line, forcedHidden ?? isHtmlHidden(state, line));
+  };
+
+  let i = 0;
+  let textStart = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) break;
+    const after = html[lt + 1] ?? '';
+    if (html.startsWith('<!--', lt)) {
+      emitText(textStart, lt);
+      let end;
+      if (html.startsWith('<!-->', lt)) end = lt + 5;
+      else if (html.startsWith('<!--->', lt)) end = lt + 6;
+      else {
+        const close = html.indexOf('-->', lt + 4);
+        end = close === -1 ? html.length : close + 3;
+      }
+      i = end;
+      textStart = end;
+      boundary(lineAt(lt));
+      continue;
+    }
+    if (after === '!' || after === '?') {
+      emitText(textStart, lt);
+      const close = html.indexOf('>', lt + 2);
+      i = close === -1 ? html.length : close + 1;
+      textStart = i;
+      boundary(lineAt(lt));
+      continue;
+    }
+    if (after === '/' && isAsciiAlpha(html[lt + 2] ?? '')) {
+      let j = lt + 2;
+      while (j < html.length && isTagNameChar(html[j])) j += 1;
+      const name = html.slice(lt + 2, j).toLowerCase();
+      const close = html.indexOf('>', j);
+      emitText(textStart, lt);
+      if (close === -1) {
+        i = html.length;
+        textStart = html.length;
+        break;
+      }
+      if (name === 'summary') {
+        const frame = state.details[state.details.length - 1];
+        if (frame && frame.inSummary) {
+          frame.inSummary = false;
+          frame.summarySeen = true;
+        }
+      } else if (name === 'details') {
+        state.details.pop();
+      }
+      i = close + 1;
+      textStart = i;
+      boundary(lineAt(lt));
+      continue;
+    }
+    if (!isAsciiAlpha(after)) {
+      i = lt + 1;
+      continue;
+    }
+    let j = lt + 1;
+    while (j < html.length && isTagNameChar(html[j])) j += 1;
+    const name = html.slice(lt + 1, j).toLowerCase();
+    const attrs = new Set();
+    let selfClosing = false;
+    let tagClosed = false;
+    while (j < html.length) {
+      const ch = html[j];
+      if (ch === '>') {
+        j += 1;
+        tagClosed = true;
+        break;
+      }
+      if (ch === '/') {
+        if (html[j + 1] === '>') {
+          selfClosing = true;
+          j += 2;
+          tagClosed = true;
+          break;
+        }
+        j += 1;
+        continue;
+      }
+      if (/\s/.test(ch)) {
+        j += 1;
+        continue;
+      }
+      let nameEnd = j;
+      while (nameEnd < html.length && !/[\s=/>]/.test(html[nameEnd])) {
+        nameEnd += 1;
+      }
+      const attrName = html.slice(j, nameEnd).toLowerCase();
+      if (attrName !== '') attrs.add(attrName);
+      j = nameEnd;
+      while (j < html.length && /\s/.test(html[j])) j += 1;
+      if (html[j] === '=') {
+        j += 1;
+        while (j < html.length && /\s/.test(html[j])) j += 1;
+        if (html[j] === '"' || html[j] === "'") {
+          const quote = html[j];
+          j += 1;
+          const close = html.indexOf(quote, j);
+          j = close === -1 ? html.length : close + 1;
+        } else {
+          while (j < html.length && !/[\s>]/.test(html[j])) j += 1;
+        }
+      }
+    }
+    emitText(textStart, lt);
+    if (!tagClosed) {
+      i = html.length;
+      textStart = html.length;
+      break;
+    }
+    const tagLine = lineAt(lt);
+    if (name === 'details') {
+      // A single-line `<details>...</details>` is a true inline fold (its body
+      // stays hidden); text on the opening line of a multi-line fold is the
+      // only label GitHub gives before the synthesized summary, so keep it
+      // visible rather than dropping a blocker it carries.
+      const lineEnd = html.indexOf('\n', j);
+      const restOfLine = html.slice(j, lineEnd === -1 ? html.length : lineEnd);
+      const closesSameLine = /<\/details\s*>/i.test(restOfLine);
+      state.details.push({
+        open: attrs.has('open'),
+        summarySeen: false,
+        inSummary: false,
+        openLine: closesSameLine ? -1 : tagLine,
+      });
+    } else if (name === 'summary') {
+      const frame = state.details[state.details.length - 1];
+      if (frame && !frame.inSummary && !frame.summarySeen) {
+        frame.inSummary = true;
+      }
+    }
+    i = j;
+    textStart = j;
+    boundary(tagLine);
+    if (RAW_TEXT_ELEMENTS.has(name) && !selfClosing) {
+      const closeMatch = new RegExp(`</${name}\\s*>`, 'i').exec(html.slice(j));
+      const contentEnd = closeMatch ? j + closeMatch.index : html.length;
+      emitText(j, contentEnd, true);
+      i = closeMatch
+        ? j + closeMatch.index + closeMatch[0].length
+        : html.length;
+      textStart = i;
+    }
   }
-  if (depth === 0 && cursor < content.length) push(content.slice(cursor));
-  return { fold: depth, visibleFragments };
+  emitText(textStart, html.length);
+}
+
+function collectHtmlFragments(
+  content,
+  startLine,
+  state,
+  { onLineContent = null } = {},
+) {
+  const fragments = [];
+  let buffer = '';
+  let bufferLine = null;
+  const cut = () => {
+    const trimmed = buffer.trim();
+    if (trimmed !== '') fragments.push(trimmed);
+    buffer = '';
+    bufferLine = null;
+  };
+  scanHtml(content, startLine, state, {
+    onText: (seg, line, hidden) => {
+      if (onLineContent && seg.trim() !== '') onLineContent(line, hidden);
+      if (hidden) {
+        cut();
+        return;
+      }
+      if (bufferLine !== null && line > bufferLine) {
+        buffer += '\n'.repeat(line - bufferLine);
+      }
+      buffer += seg;
+      bufferLine = line;
+    },
+    onBoundary: (_line, hidden) => {
+      if (hidden) cut();
+      else buffer += ' ';
+    },
+  });
+  cut();
+  return fragments;
 }
 
 /**
@@ -196,36 +415,51 @@ export function htmlBlocks(src) {
 const ANCHOR_HREF_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
 
 /**
- * Projects an inline token's children while advancing the live `<details>`
- * fold depth from `html_inline` tokens only (never `code_inline` or `text`).
+ * Projects an inline token's children while advancing the shared `<details>`
+ * state from `html_inline` tokens only (never `code_inline` or `text`). Text
+ * visibility is decided per source line so a fold's interior lines are hidden
+ * while its opening-line label and closing-line tail stay visible.
  */
 function projectInlineChildren(
   children,
-  foldStart,
+  state,
+  startLine,
   {
     includeLinks = false,
     includeCodeInline = false,
     markStrongClose = false,
     keepTransformEmphasis = false,
+    onLineContent = null,
   } = {},
 ) {
-  let fold = foldStart;
+  let line = startLine;
   let out = '';
   let linkDepth = 0;
+  const mark = (l, hidden, segment) => {
+    if (!onLineContent || segment.trim() === '') return;
+    onLineContent(l, hidden);
+  };
   for (let i = 0; i < children.length; i++) {
     const c = children[i];
     if (c.type === 'html_inline') {
-      fold = updateFold(fold, c.content);
-      if (fold === 0 && includeLinks && /^<a\b/i.test(c.content)) {
+      const visibleAtTag = !isHtmlHidden(state, line);
+      if (visibleAtTag && includeLinks && /^<a\b/i.test(c.content)) {
         const hrefMatch = ANCHOR_HREF_RE.exec(c.content);
         const href = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? '') : '';
         if (href) out += ` ${href} `;
       }
+      scanHtml(c.content, line, state, {
+        onText: (seg, l, hidden) => {
+          if (!hidden) out += seg;
+          mark(l, hidden, seg);
+        },
+      });
+      line += countNewlines(c.content);
       continue;
     }
     if (c.type === 'link_open') {
-      linkDepth++;
-      if (fold === 0 && includeLinks) {
+      linkDepth += 1;
+      if (!isHtmlHidden(state, line) && includeLinks) {
         const href = c.attrGet('href');
         if (href) out += ` ${href} `;
       }
@@ -235,22 +469,42 @@ function projectInlineChildren(
       linkDepth = Math.max(0, linkDepth - 1);
       continue;
     }
-    if (fold > 0) continue;
-    if (!includeLinks && linkDepth > 0) continue;
-
+    if (c.type === 'softbreak' || c.type === 'hardbreak') {
+      if (includeLinks || linkDepth === 0) {
+        if (!isHtmlHidden(state, line)) out += '\n';
+      }
+      line += 1;
+      continue;
+    }
     if (c.type === 'text') {
-      out += c.content;
-    } else if (c.type === 'softbreak' || c.type === 'hardbreak') {
-      out += '\n';
-    } else if (c.type === 'code_inline') {
-      if (includeCodeInline) {
+      const parts = c.content.split('\n');
+      for (let k = 0; k < parts.length; k += 1) {
+        const l = line + k;
+        const hidden = isHtmlHidden(state, l);
+        const seg = parts[k];
+        if (seg !== '' && !hidden && (includeLinks || linkDepth === 0)) {
+          out += seg;
+        }
+        mark(l, hidden, seg);
+      }
+      line += parts.length - 1;
+      continue;
+    }
+    if (c.type === 'code_inline') {
+      const hidden = isHtmlHidden(state, line);
+      mark(line, hidden, c.content);
+      if (!hidden && (includeLinks || linkDepth === 0) && includeCodeInline) {
         if (keepTransformEmphasis && /\*\*Transform/i.test(c.content)) {
           out += ' ';
         } else {
           out += c.content;
         }
       }
-    } else if (c.type === 'strong_open' || c.type === 'strong_close') {
+      continue;
+    }
+    if (isHtmlHidden(state, line)) continue;
+    if (!includeLinks && linkDepth > 0) continue;
+    if (c.type === 'strong_open' || c.type === 'strong_close') {
       if (keepTransformEmphasis) {
         out += '**';
       } else if (c.type === 'strong_close' && markStrongClose) {
@@ -262,7 +516,7 @@ function projectInlineChildren(
       }
     }
   }
-  return { text: out, fold };
+  return { text: out };
 }
 
 /**
@@ -281,7 +535,7 @@ export function renderedBlocks(
   const headings = [];
   const paragraphs = [];
   const tables = [];
-  let fold = 0;
+  const state = createHtmlState();
   let inHeading = false;
   let inTable = false;
   let tableHeader = false;
@@ -290,10 +544,10 @@ export function renderedBlocks(
 
   for (const t of tokens) {
     if (t.type === 'html_block') {
-      const split = splitHtmlBlockDetails(t.content, fold);
-      fold = split.fold;
+      const startLine = t.map ? t.map[0] : 0;
+      const fragments = collectHtmlFragments(t.content, startLine, state);
       if (!_fromHtmlTail) {
-        for (const frag of split.visibleFragments) {
+        for (const frag of fragments) {
           const sub = renderedBlocks(frag, {
             includeCodeInline,
             _fromHtmlTail: true,
@@ -321,12 +575,16 @@ export function renderedBlocks(
       if (row.some((cell) => cell !== '')) table.push(row);
       row = null;
     } else if (t.type === 'inline') {
-      const projected = projectInlineChildren(t.children ?? [], fold, {
-        includeLinks: false,
-        includeCodeInline,
-        markStrongClose: true,
-      });
-      fold = projected.fold;
+      const projected = projectInlineChildren(
+        t.children ?? [],
+        state,
+        t.map ? t.map[0] : 0,
+        {
+          includeLinks: false,
+          includeCodeInline,
+          markStrongClose: true,
+        },
+      );
       const text = projected.text;
       if (inTable && row) row.push(text.trim());
       else if (inHeading && text.trim() !== '') headings.push(text.trim());
@@ -363,13 +621,13 @@ export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
   if (typeof src !== 'string' || src === '') return '';
   const tokens = md.parse(_fromHtmlTail ? src : stripComments(src), {});
   const out = [];
-  let fold = 0;
+  const state = createHtmlState();
   for (const t of tokens) {
     if (t.type === 'html_block') {
-      const split = splitHtmlBlockDetails(t.content, fold);
-      fold = split.fold;
+      const startLine = t.map ? t.map[0] : 0;
+      const fragments = collectHtmlFragments(t.content, startLine, state);
       if (!_fromHtmlTail) {
-        for (const frag of split.visibleFragments) {
+        for (const frag of fragments) {
           const sub = visibleTextWithLinks(frag, { _fromHtmlTail: true });
           if (sub.trim() !== '') out.push(sub);
         }
@@ -377,12 +635,16 @@ export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
       continue;
     }
     if (t.type === 'inline') {
-      const projected = projectInlineChildren(t.children ?? [], fold, {
-        includeLinks: true,
-        includeCodeInline: true,
-        markStrongClose: false,
-      });
-      fold = projected.fold;
+      const projected = projectInlineChildren(
+        t.children ?? [],
+        state,
+        t.map ? t.map[0] : 0,
+        {
+          includeLinks: true,
+          includeCodeInline: true,
+          markStrongClose: false,
+        },
+      );
       if (projected.text.trim() !== '') out.push(projected.text);
     }
   }
@@ -396,8 +658,9 @@ export function visibleTextWithLinks(src, { _fromHtmlTail = false } = {}) {
  * - `rawHtml[i]`: raw `html_block` line
  * - `heading[i]`: rendered heading level (1-6) only when outside `<details>`
  *   and outside blockquotes
- * - `fold[i]`: `<details>` nesting depth entering line `i` (updated only by
- *   `html_block` and `html_inline` tokens, never by `code_inline` or `fence`)
+ * - `fold[i]`: 1 when line `i`'s text is hidden inside a closed `<details>`
+ *   body (and carries no visible text), else 0 — attributed per source line
+ *   by the HTML-aware scanner, never by regex on raw lines
  * - `visibleBlocks`: array of `{ startLine, endLine, inQuote, headingLevel, text }`
  *   for each top-level visible inline token (with `<details>` and code spans
  *   wrapping `**Transform` already stripped accurately at the token level).
@@ -409,16 +672,18 @@ export function lineMap(src) {
   const rawHtml = new Array(lines.length).fill(false);
   const heading = new Array(lines.length).fill(0);
   const fold = new Array(lines.length).fill(0);
+  const visibleContent = new Array(lines.length).fill(false);
+  const hiddenContent = new Array(lines.length).fill(false);
   const visibleBlocks = [];
   const tokens = md.parse(cleaned, {});
-
-  // Compute per-line entering fold depth from token stream events rather than
-  // raw-line regex scans so inline code spans like `` `<details>` `` never
-  // open a phantom fold and inline `</details>` properly closes one.
-  const foldDeltaAfterLine = new Array(lines.length).fill(0);
-  let curFold = 0;
+  const state = createHtmlState();
   let quoteDepth = 0;
   let currentHeadingLevel = 0;
+  const markContent = (line, hidden) => {
+    if (line < 0 || line >= lines.length) return;
+    if (hidden) hiddenContent[line] = true;
+    else visibleContent[line] = true;
+  };
 
   for (const t of tokens) {
     if (t.type === 'blockquote_open') {
@@ -442,20 +707,24 @@ export function lineMap(src) {
       const start = t.map ? t.map[0] : 0;
       const end = t.map ? t.map[1] : start;
       for (let i = start; i < end; i++) rawHtml[i] = true;
-      const split = splitHtmlBlockDetails(t.content, curFold);
-      if (end > start && split.fold !== curFold) {
-        foldDeltaAfterLine[Math.min(end - 1, lines.length - 1)] +=
-          split.fold - curFold;
-      }
-      for (const frag of split.visibleFragments) {
+      const fragments = collectHtmlFragments(t.content, start, state, {
+        onLineContent: (line, hidden) => markContent(line, hidden),
+      });
+      for (const frag of fragments) {
         const subTokens = md.parseInline(frag, {});
+        const subState = createHtmlState();
         for (const st of subTokens) {
           if (st.type !== 'inline') continue;
-          const projected = projectInlineChildren(st.children ?? [], 0, {
-            includeLinks: true,
-            includeCodeInline: true,
-            keepTransformEmphasis: true,
-          });
+          const projected = projectInlineChildren(
+            st.children ?? [],
+            subState,
+            start,
+            {
+              includeLinks: true,
+              includeCodeInline: true,
+              keepTransformEmphasis: true,
+            },
+          );
           if (projected.text.trim() !== '') {
             visibleBlocks.push({
               startLine: start,
@@ -467,12 +736,11 @@ export function lineMap(src) {
           }
         }
       }
-      curFold = split.fold;
       continue;
     }
     if (t.type === 'heading_open') {
       currentHeadingLevel = Number(t.tag.slice(1)) || 0;
-      if (curFold === 0 && quoteDepth === 0 && t.map) {
+      if (quoteDepth === 0 && t.map && !isHtmlHidden(state, t.map[0])) {
         heading[t.map[0]] = currentHeadingLevel;
       }
       continue;
@@ -484,15 +752,12 @@ export function lineMap(src) {
     if (t.type === 'inline') {
       const start = t.map ? t.map[0] : 0;
       const end = t.map ? t.map[1] : start + 1;
-      const projected = projectInlineChildren(t.children ?? [], curFold, {
+      const projected = projectInlineChildren(t.children ?? [], state, start, {
         includeLinks: true,
         includeCodeInline: true,
         keepTransformEmphasis: true,
+        onLineContent: (line, hidden) => markContent(line, hidden),
       });
-      if (projected.fold !== curFold && end > start) {
-        foldDeltaAfterLine[Math.min(end - 1, lines.length - 1)] +=
-          projected.fold - curFold;
-      }
       if (projected.text.trim() !== '') {
         visibleBlocks.push({
           startLine: start,
@@ -502,14 +767,10 @@ export function lineMap(src) {
           text: projected.text,
         });
       }
-      curFold = projected.fold;
     }
   }
-
-  let runningFold = 0;
   for (let i = 0; i < lines.length; i++) {
-    fold[i] = runningFold;
-    runningFold = Math.max(0, runningFold + foldDeltaAfterLine[i]);
+    fold[i] = hiddenContent[i] && !visibleContent[i] ? 1 : 0;
   }
   return { lines, code, rawHtml, heading, fold, visibleBlocks };
 }
@@ -657,22 +918,46 @@ export function hasBlockingLabel(src) {
   if (headings.some((h) => lineHasBlockingLabel(h, { isHeading: true }))) {
     return true;
   }
-  for (const p of paragraphs) {
+  const standaloneLabel = (line) => {
+    const clean = STRIP_EDGE_DECORATION(FULLWIDTH_MAP(line));
+    return STANDALONE_LABEL_RE.test(clean);
+  };
+  const describesDefect = (rawNext) => {
+    const next = STRIP_EDGE_DECORATION(FULLWIDTH_MAP(rawNext));
+    return (
+      next !== '' &&
+      !STANDALONE_LABEL_RE.test(next) &&
+      !LINE_LABEL_RE.test(next) &&
+      !isDischarged(next)
+    );
+  };
+  for (let pi = 0; pi < paragraphs.length; pi += 1) {
+    const p = paragraphs[pi];
     const lines = p.split('\n');
-    for (let i = 0; i < lines.length; i++) {
+    for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
       if (lineHasBlockingLabel(line)) return true;
-      const clean = STRIP_EDGE_DECORATION(FULLWIDTH_MAP(line));
-      if (STANDALONE_LABEL_RE.test(clean) && i + 1 < lines.length) {
-        const next = STRIP_EDGE_DECORATION(FULLWIDTH_MAP(lines[i + 1]));
-        if (
-          next !== '' &&
-          !STANDALONE_LABEL_RE.test(next) &&
-          !LINE_LABEL_RE.test(next) &&
-          !isDischarged(next)
-        ) {
-          return true;
-        }
+      if (
+        standaloneLabel(line) &&
+        i + 1 < lines.length &&
+        describesDefect(lines[i + 1])
+      ) {
+        return true;
+      }
+    }
+    // A paragraph that is only a bare label (`**Critical:**`, `P1:`) labels
+    // the next visible paragraph even across a blank line, matching GitHub's
+    // rendered label-then-description layout.
+    const contentLines = lines.filter(
+      (l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '',
+    );
+    if (contentLines.length === 1 && pi + 1 < paragraphs.length) {
+      if (standaloneLabel(contentLines[0])) {
+        const nextLines = paragraphs[pi + 1].split('\n');
+        const nextLine = nextLines.find(
+          (l) => STRIP_EDGE_DECORATION(FULLWIDTH_MAP(l)) !== '',
+        );
+        if (nextLine !== undefined && describesDefect(nextLine)) return true;
       }
     }
   }

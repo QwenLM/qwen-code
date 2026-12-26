@@ -2577,15 +2577,22 @@ function checkReviewCoverage(
           // commit abc1234"). A bare mention ("Reviewed commit 1234567",
           // "Reverted in commit 1234567; the race is back") substantiates
           // nothing, and a negated assertion ("not fixed by commit …") is
-          // refused. An explicit open/revert admission vetoes both sources so
-          // a contradictory reason cannot ride on `resolvedBy`.
+          // refused. A resolution assertion contradicted in the same clause
+          // ("fixed in commit …; does not cover …", "… leaves … broken",
+          // "… unrelated … remains") yields no OID, and an explicit
+          // open/revert admission vetoes every source — including a published
+          // report citation — so a contradictory reason cannot ride on
+          // `resolvedBy` or on `report.md` merely quoting the URL.
           const REASON_OPEN_ADMISSION_RE =
             /(?:\b(?:not\s+(?:fixed|resolved|addressed)|unfixed|unresolved|does\s+not\s+fix|doesn't\s+fix|did\s+not\s+fix|didn't\s+fix|failed\s+to\s+fix|still\s+(?:broken|fails?|failing|leaks?|crashes?|open|reproduces?)|only\s+touched\s+unrelated|reverted|rolled\s+back|reintroduced|regressed|is\s+back)\b|未(?:修复|解决)|没有(?:修复|解决)|仍(?:崩溃|失败|存在)|已(?:回滚|还原))/i;
           const RESOLVING_COMMIT_RE =
             /\b(?:fixed|resolved|addressed|closed|corrected|mitigated|repaired)\s+(?:(?:in|by|at|via|on|with|as\s+of)\s+)?(?:(?:commit|commits|revision|sha|rev)\s+)?([0-9a-f]{7,40})\b|(?:修复|解决)(?:于|在)?\s*(?:commit\s+)?([0-9a-f]{7,40})\b/gi;
           const COMMIT_NEGATION_BEFORE_RE =
             /(?:\b(?:not|never|unfixed|unresolved|unverified|wasn't|isn't|didn't|without|no\s+longer|fail(?:s|ed)?\s+to)\b|未(?:修复|解决|合入)|没有(?:修复|解决))/i;
-          if (!REASON_OPEN_ADMISSION_RE.test(reasonText)) {
+          const COMMIT_UNRELATED_AFTER_RE =
+            /^\s*[,;:]?\s*(?:only\s+touched|did\s+not|didn't|does\s+not|doesn't|failed\s+to|leaves?|still|unrelated|未修复|未解决|仅修改了无关)/i;
+          const reasonOpenAdmission = REASON_OPEN_ADMISSION_RE.test(reasonText);
+          if (!reasonOpenAdmission) {
             if (
               typeof entry.resolvedBy === 'string' &&
               OID.test(entry.resolvedBy.trim().toLowerCase())
@@ -2596,16 +2603,23 @@ function checkReviewCoverage(
               const oid = (m[1] ?? m[2] ?? '').toLowerCase();
               if (!oid) continue;
               const matchStart = m.index ?? 0;
+              const matchEnd = matchStart + m[0].length;
               const clauseStart = Math.max(
                 0,
                 reasonText.lastIndexOf('\n', matchStart - 1) + 1,
                 reasonText.lastIndexOf('.', matchStart - 1) + 1,
                 reasonText.lastIndexOf(';', matchStart - 1) + 1,
               );
+              const afterSep = reasonText.slice(matchEnd).search(/[\n.]/);
+              const afterClause =
+                afterSep === -1
+                  ? reasonText.slice(matchEnd)
+                  : reasonText.slice(matchEnd, matchEnd + afterSep);
               if (
                 COMMIT_NEGATION_BEFORE_RE.test(
                   reasonText.slice(clauseStart, matchStart),
-                )
+                ) ||
+                COMMIT_UNRELATED_AFTER_RE.test(afterClause)
               ) {
                 continue;
               }
@@ -2622,15 +2636,18 @@ function checkReviewCoverage(
                 )
               : !hasHostContext);
           const citedInReport = reportMentionsReviewUrl(reportText, item.url);
-          if (!hasValidCommitOid && !citedInReport) {
+          if (reasonOpenAdmission || (!hasValidCommitOid && !citedInReport)) {
             const prHint =
               citedOids.length > 0 && hasHostCommitList
                 ? ` (cited OID ${JSON.stringify(citedOids[0])} does not match any commit in host --context)`
                 : citedOids.length > 0 && hasHostContext
                   ? ' (host --context carries no PR commits list to verify the cited OID)'
                   : '';
+            const admissionHint = reasonOpenAdmission
+              ? ' (reason admits the defect is still open or reverted: neither a resolving-commit OID nor a report citation can substantiate a self-contradictory no-defect-claimed row)'
+              : '';
             errors.push(
-              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url} as no-defect-claimed without a resolving-commit OID (resolvedBy or commit <7-40 hex> / 40-hex SHA) in reason or a published citation in report.md${prHint}`,
+              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url} as no-defect-claimed without a resolving-commit OID (resolvedBy or commit <7-40 hex> / 40-hex SHA) in reason or a published citation in report.md${prHint}${admissionHint}`,
             );
           }
         } else if (entry.status === 'not-reproduced') {

@@ -55,7 +55,11 @@ import {
   isFilesystemRoot,
   reportMentionsReviewUrl,
 } from '../../scripts/verify-pr-check.mjs';
-import { stripComments } from '../lib/verify-pr-markdown.mjs';
+import {
+  hasBlockingLabel,
+  lineMap,
+  stripComments,
+} from '../lib/verify-pr-markdown.mjs';
 
 const SCRIPT = fileURLToPath(
   new URL('../../scripts/verify-pr-check.mjs', import.meta.url),
@@ -10723,6 +10727,71 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
     expect(hasBlockingSeverityTag('<details>x</details> [P1] real')).toBe(true);
   });
 
+  it('R19-1: HTML-structure fold classification keeps visible blockers and hides genuine folds', () => {
+    // A multi-line <details> fold keeps the label on its opening line visible.
+    expect(
+      hasBlockingSeverityTag(
+        '<details> Critical: retry loop leaks fd \n\nAll fine.\n</details>',
+      ),
+    ).toBe(true);
+    // A bare severity label in its own paragraph labels the next paragraph.
+    expect(
+      hasBlockingLabel('**Critical**\n\nData loss in the writer path.'),
+    ).toBe(true);
+    // Multi-line raw HTML keeps its line breaks when building fragments.
+    expect(
+      hasBlockingSeverityTag(
+        '<div>\n**Critical**\nData loss in the writer.\n</div>',
+      ),
+    ).toBe(true);
+    // <details> inside a quoted attribute is text, not a tag.
+    expect(
+      hasBlockingLabel(
+        '<div title="<details>">[P1] unresolved: socket leak in transport.ts</div>',
+      ),
+    ).toBe(true);
+    // Fold depth is attributed to the interior line it belongs to.
+    expect(
+      lineMap('Summary <details>\nP1 hidden here\n</details> tail\n').fold,
+    ).toEqual([0, 1, 0, 0]);
+    // The same label-then-blank-line body produces a blocking review item.
+    const url =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-4242';
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewBodies: [],
+        issueComments: [
+          {
+            author: 'maint',
+            association: 'MEMBER',
+            url,
+            body: '**Critical:**\n\nThe writer never closes the fd.',
+          },
+        ],
+      }).items,
+    ).toHaveLength(1);
+    // A <summary> is the label GitHub always displays, and `open` shows body.
+    expect(
+      hasBlockingSeverityTag(
+        '<details><summary>[P1] in summary</summary>\n\nbody\n\n</details>',
+      ),
+    ).toBe(true);
+    expect(
+      hasBlockingSeverityTag('<details open>\n\n[P1] visible\n\n</details>'),
+    ).toBe(true);
+    // Genuinely hidden fold bodies and inline folds stay non-blocking.
+    expect(
+      hasBlockingSeverityTag(
+        '<details><summary>s</summary>\n\n[P1] hidden\n\n</details>',
+      ),
+    ).toBe(false);
+    expect(
+      hasBlockingSeverityTag('<details>[P1] hidden inline</details>'),
+    ).toBe(false);
+  });
+
   it('R18-3: an inline label is discharged only by an anchored resolution assertion, not by a verb anywhere', () => {
     for (const body of [
       'The P1 is in the closed-socket path.',
@@ -10767,9 +10836,9 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
       reviewBodies: [],
       issueComments: [],
     });
-    const runWith = (entry) =>
+    const runWith = (entry, report = plainReport) =>
       checkArtifacts({
-        files: filesFor(plainReport, { reviewCoverage: [entry] }),
+        files: filesFor(report, { reviewCoverage: [entry] }),
         expectedBase: BASE,
         expectedHead: HEAD,
         coordinates: COORDS18,
@@ -10788,6 +10857,11 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
       'Reviewed commit 1234567',
       'not fixed by commit 1234567',
       'Rolled back in commit 1234567',
+      // R19-3: a resolution assertion contradicted in the same clause yields
+      // no resolving OID.
+      'fixed in commit 1234567; does not cover the bwrap lane',
+      'fixed in commit 1234567 leaves the parser path broken',
+      'fixed in commit 1234567; unrelated socket leak remains',
     ]) {
       expect(
         runWith({ url, status: 'no-defect-claimed', reason }).errors.join('\n'),
@@ -10818,6 +10892,31 @@ describe('PR #18609 Round-18 root-cause regressions', () => {
     ]) {
       expect(runWith(entry).errors, JSON.stringify(entry)).toEqual([]);
     }
+    // R19-2: a reason admitting the defect is still open vetoes the
+    // report-citation arm too — a published URL cannot substantiate a
+    // self-contradictory no-defect-claimed row.
+    const citedReport = `${plainReport}\nBlocking item ${url} remains open.\n`;
+    expect(
+      runWith(
+        {
+          url,
+          status: 'no-defect-claimed',
+          reason: 'not fixed by commit 1234567; still leaks fd',
+        },
+        citedReport,
+      ).errors.join('\n'),
+    ).toMatch(oidError);
+    // A genuine denial still discharges through the published citation.
+    expect(
+      runWith(
+        {
+          url,
+          status: 'no-defect-claimed',
+          reason: 'addressed on head',
+        },
+        citedReport,
+      ).errors,
+    ).toEqual([]);
   });
 
   it('deferred R18: a single-emphasis *Methodology* opening still hosts the Transform declaration', () => {

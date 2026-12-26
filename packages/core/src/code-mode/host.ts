@@ -15,6 +15,7 @@ import {
   type QuickJSHandle,
 } from 'quickjs-emscripten-core';
 import {
+  CODE_MODE_MAX_FRAME_BYTES,
   CODE_MODE_MAX_MEDIA_BYTES,
   CODE_MODE_MAX_MEDIA_ITEMS,
   CODE_MODE_MAX_OUTPUT_CHARS,
@@ -28,6 +29,7 @@ import {
   type ExecuteMessage,
   type HostMessage,
   type ParentMessage,
+  type ToolCallMessage,
   type ToolResultMessage,
 } from './protocol.js';
 
@@ -36,8 +38,66 @@ const STACK_LIMIT_BYTES = 1024 * 1024;
 const MAX_LIVE_TIMERS = 1024;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
+interface PendingWrite {
+  message: HostMessage;
+  frame: Buffer;
+}
+
+let pendingWrites: PendingWrite[] = [];
+let flushScheduled = false;
+
+function flushWrites(): void {
+  flushScheduled = false;
+  if (pendingWrites.length === 0) return;
+  const entries = pendingWrites;
+  pendingWrites = [];
+  const frames: Buffer[] = [];
+  let calls: Array<{ message: ToolCallMessage; frame: Buffer }> = [];
+  let callBytes = 0;
+  const flushCalls = () => {
+    if (calls.length === 1) {
+      frames.push(calls[0]!.frame);
+    } else if (calls.length > 1) {
+      frames.push(
+        encodeFrame({
+          type: 'tool_call_batch',
+          calls: calls.map(({ message: { id, name, args } }) => ({
+            id,
+            name,
+            args,
+          })),
+        }),
+      );
+    }
+    calls = [];
+    callBytes = 0;
+  };
+  for (const entry of entries) {
+    if (entry.message.type === 'tool_call') {
+      if (callBytes + entry.frame.byteLength > CODE_MODE_MAX_FRAME_BYTES) {
+        flushCalls();
+      }
+      calls.push({ message: entry.message, frame: entry.frame });
+      callBytes += entry.frame.byteLength;
+    } else {
+      flushCalls();
+      frames.push(entry.frame);
+    }
+  }
+  flushCalls();
+  process.stdout.write(
+    frames.length === 1 ? frames[0]! : Buffer.concat(frames),
+  );
+}
+
 function write(message: HostMessage): void {
-  process.stdout.write(encodeFrame(message));
+  // Frames emitted during one synchronous guest turn travel as one atomic
+  // protocol frame so the scheduler sees them in the same batch.
+  const frame = encodeFrame(message);
+  pendingWrites.push({ message, frame });
+  if (flushScheduled) return;
+  flushScheduled = true;
+  queueMicrotask(flushWrites);
 }
 
 function errorMessage(value: unknown): string {
@@ -205,6 +265,9 @@ function normalizeGeneratedImage(value: unknown): {
 // accepts native flags but does not name the async global-script flag.
 const ASYNC_GLOBAL_SCRIPT = 1 << 7;
 const RESET_NOTICE = '\nThe runtime was reset; session bindings were lost.';
+const REDECLARATION_PREFIX = "redeclaration of '";
+const REDECLARATION_HINT =
+  'Top-level bindings persist across cells. Assign to an initialized let, wrap temporary declarations in { ... }, or submit .reset as the entire cell to clear bindings. Use var from the start for declarations you may retry.';
 
 async function createGuest(persistent: boolean) {
   const quickjs = await newQuickJSWASMModuleFromVariant(variant);
@@ -262,11 +325,22 @@ async function createGuest(persistent: boolean) {
   );
   install.dispose();
   const parse = vm.unwrapResult(vm.evalCode('JSON.parse'));
+  let reservedGlobalNames: Set<string> | undefined;
+  if (persistent) {
+    const names = vm.unwrapResult(
+      vm.evalCode(`Object.getOwnPropertyNames(globalThis).filter(
+        (name) => !Object.getOwnPropertyDescriptor(globalThis, name).configurable
+      )`),
+    );
+    reservedGlobalNames = new Set(vm.dump(names) as string[]);
+    names.dispose();
+  }
   return {
     vm,
     bridge,
     refresh,
     parse,
+    reservedGlobalNames,
     nextTimerId: 1,
     inventory: persistent ? createBindingInventory(vm) : undefined,
   };
@@ -543,7 +617,21 @@ async function execute(message: ExecuteMessage): Promise<void> {
     if (evaluated.error) {
       const dumped = vm.dump(evaluated.error);
       evaluated.error.dispose();
-      throw new Error(errorMessage(dumped));
+      const reason = errorMessage(dumped);
+      if (
+        message.persistent === true &&
+        isRecord(dumped) &&
+        dumped['name'] === 'SyntaxError' &&
+        typeof dumped['message'] === 'string' &&
+        dumped['message'].startsWith(REDECLARATION_PREFIX)
+      ) {
+        const name = dumped['message'].slice(REDECLARATION_PREFIX.length, -1);
+        const hint = guest.reservedGlobalNames?.has(name)
+          ? `'${name}' is reserved by the REPL. Choose a different name.`
+          : REDECLARATION_HINT;
+        throw new Error(`${reason.trimEnd()}\n\n${hint}`);
+      }
+      throw new Error(reason);
     }
     const promiseHandle = evaluated.value;
     const nativePromise = vm.resolvePromise(promiseHandle);

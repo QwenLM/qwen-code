@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
 const SESSION_ID = 'managed-attach-session';
@@ -159,6 +159,10 @@ async function mockManagedRoutes(
           hasMore: false,
         },
       });
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     if (path.endsWith('/events/stream'))
       return route.fulfill({ contentType: 'text/event-stream', body: '' });
     if (path.endsWith('/turns/submit')) {
@@ -239,7 +243,7 @@ test('Managed composer encodes an attached text file into the submitted input @s
   expect(errors).toEqual([]);
 });
 
-test('Managed composer encodes an attached PNG into the submitted input @smoke', async ({
+test('Managed composer encodes an attached PNG into the submitted input', async ({
   page,
 }) => {
   const captured = await mockManagedRoutes(page, {
@@ -276,7 +280,7 @@ test('Managed composer encodes an attached PNG into the submitted input @smoke',
   expect(errors).toEqual([]);
 });
 
-test('Managed composer encodes an attached text file on an unbound Session @smoke', async ({
+test('Managed composer encodes an attached text file on an unbound Session', async ({
   page,
 }) => {
   const captured = await mockManagedRoutes(page, {
@@ -310,7 +314,7 @@ test('Managed composer encodes an attached text file on an unbound Session @smok
   expect(errors).toEqual([]);
 });
 
-test('Managed composer uploads a picked file to the Workspace and references its path @smoke', async ({
+test('Managed composer uploads a picked file to the Workspace and references its path', async ({
   page,
 }) => {
   const captured = await mockManagedRoutes(page, {
@@ -347,7 +351,7 @@ test('Managed composer uploads a picked file to the Workspace and references its
   expect(errors).toEqual([]);
 });
 
-test('Managed composer hides attachment affordances without the inputAttachments capability @smoke', async ({
+test('Managed composer hides attachment affordances without the inputAttachments capability', async ({
   page,
 }) => {
   const captured = await mockManagedRoutes(page, { inputAttachments: false });

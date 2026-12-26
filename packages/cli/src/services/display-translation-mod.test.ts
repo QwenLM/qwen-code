@@ -30,14 +30,31 @@ const settings = (general: unknown, experimental: unknown = {}) =>
   ({ merged: { general, experimental } }) as unknown as LoadedSettings;
 
 describe('display translation settings', () => {
-  it('reads the two targets and nothing else', () => {
+  it('reads the five targets and nothing else', () => {
     expect(
       displayTranslationTarget(settings({ displayLanguage: 'zh-CN' })),
     ).toBe('zh-CN');
     expect(displayTranslationTarget(settings({ displayLanguage: 'en' }))).toBe(
       'en',
     );
-    for (const displayLanguage of ['off', 'fr', 'zh', undefined]) {
+    expect(displayTranslationTarget(settings({ displayLanguage: 'ru' }))).toBe(
+      'ru',
+    );
+    expect(displayTranslationTarget(settings({ displayLanguage: 'ja' }))).toBe(
+      'ja',
+    );
+    expect(displayTranslationTarget(settings({ displayLanguage: 'ko' }))).toBe(
+      'ko',
+    );
+    for (const displayLanguage of [
+      'off',
+      'fr',
+      'zh',
+      'ru-RU',
+      'ja-JP',
+      'ko-KR',
+      undefined,
+    ]) {
       expect(
         displayTranslationTarget(settings({ displayLanguage })),
       ).toBeUndefined();
@@ -303,6 +320,72 @@ describe('translateDisplayText', () => {
         signal,
       ),
     ).resolves.toBe('Run the tests.');
+  });
+
+  it('translates English into Russian and leaves Russian alone', async () => {
+    const complete = answer('Запустите тесты.');
+    await expect(
+      translateDisplayText('Run the tests.', 'ru', complete, signal),
+    ).resolves.toBe('Запустите тесты.');
+    await expect(
+      translateDisplayText('Запустите тесты.', 'ru', complete, signal),
+    ).resolves.toBeUndefined();
+    await expect(
+      translateDisplayText('先看看这个文件。', 'ru', complete, signal),
+    ).resolves.toBe('Запустите тесты.');
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[0][0].system).toContain('into Russian');
+  });
+
+  it('translates English into Japanese and leaves Japanese alone', async () => {
+    const complete = answer('テストを実行してください。');
+    await expect(
+      translateDisplayText('Run the tests.', 'ja', complete, signal),
+    ).resolves.toBe('テストを実行してください。');
+    await expect(
+      translateDisplayText(
+        'テストを実行してください。',
+        'ja',
+        complete,
+        signal,
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      translateDisplayText('先看看这个文件。', 'ja', complete, signal),
+    ).resolves.toBe('テストを実行してください。');
+    await expect(
+      translateDisplayText(
+        '```ts\nconst answer = 42;\n```\n`npm test`',
+        'ja',
+        complete,
+        signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[0][0].system).toContain('into Japanese');
+  });
+
+  it('translates English into Korean and leaves Korean alone', async () => {
+    const complete = answer('테스트를 실행하세요.');
+    await expect(
+      translateDisplayText('Run the tests.', 'ko', complete, signal),
+    ).resolves.toBe('테스트를 실행하세요.');
+    await expect(
+      translateDisplayText('테스트를 실행하세요.', 'ko', complete, signal),
+    ).resolves.toBeUndefined();
+    await expect(
+      translateDisplayText('先看看这个文件。', 'ko', complete, signal),
+    ).resolves.toBe('테스트를 실행하세요.');
+    await expect(
+      translateDisplayText(
+        '```ts\nconst answer = 42;\n```\n`npm test`',
+        'ko',
+        complete,
+        signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[0][0].system).toContain('into Korean');
   });
 
   it.each([

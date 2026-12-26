@@ -1,4 +1,8 @@
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
+import type {
+  WebShellLinkedSourceArtifact,
+  WebShellLinkedSourceState,
+  WebShellSessionArtifact,
+} from './session-artifact-contract';
 import type { ACPToolCall, Message } from '../../adapters/types';
 import { parseUnifiedDiff } from '../../utils/unifiedDiff';
 import type {
@@ -6,7 +10,153 @@ import type {
   TurnOutputScheduledTask,
 } from './TurnOutputs';
 import { scheduledTaskRuntimeKey } from '../dialogs/scheduledTasksSchedule';
-import { isSamePath, normalizePath, stripWorkspacePath } from './artifactUtils';
+import {
+  isSamePath,
+  isWebPreviewSnapshotArtifact,
+  normalizePath,
+  stripWorkspacePath,
+} from './artifactUtils';
+
+const WORKSPACE_CONTENT_SHA256_METADATA_KEY = 'qwen.workspace.sha256';
+const PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY =
+  'qwen.published.sourceWorkspacePath';
+const PUBLISHED_SOURCE_SHA256_METADATA_KEY = 'qwen.published.sourceSha256';
+const PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY =
+  'qwen.published.sourceArtifactId';
+const PUBLISHED_SOURCE_REVISION_METADATA_KEY = 'qwen.published.sourceRevision';
+
+type SnapshotSourceLink = Omit<
+  WebShellLinkedSourceArtifact,
+  'artifact' | 'state'
+>;
+
+function isTrustedWebPreviewSnapshot(
+  artifact: WebShellSessionArtifact,
+): boolean {
+  return (
+    artifact.storage === 'published' &&
+    (artifact.source === undefined || artifact.source === 'tool') &&
+    (artifact.kind === undefined || artifact.kind === 'html') &&
+    (artifact.toolName === undefined ||
+      artifact.toolName.toLowerCase() === 'artifact') &&
+    isWebPreviewSnapshotArtifact(artifact)
+  );
+}
+
+function getSnapshotPublishedUrl(
+  artifact: WebShellSessionArtifact,
+): string | undefined {
+  if (!isTrustedWebPreviewSnapshot(artifact)) return undefined;
+  const publishedUrl = artifact.metadata?.['publishedUrl'];
+  return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
+    ? publishedUrl
+    : undefined;
+}
+
+function isSafeRelativeWorkspacePath(value: string): boolean {
+  if (
+    !value ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('\\') ||
+    /^[A-Za-z]:/.test(value)
+  ) {
+    return false;
+  }
+  return !value
+    .split('/')
+    .some((segment) => segment === '' || segment === '.' || segment === '..');
+}
+
+function getSnapshotSourceLink(
+  artifact: WebShellSessionArtifact,
+): SnapshotSourceLink | undefined {
+  const metadata = artifact.metadata;
+  if (
+    !metadata ||
+    artifact.kind !== 'html' ||
+    artifact.source !== 'tool' ||
+    artifact.toolName !== 'artifact' ||
+    !getSnapshotPublishedUrl(artifact)?.startsWith('file:')
+  ) {
+    return undefined;
+  }
+  const workspacePath = metadata[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
+  const sourceArtifactId = metadata[PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY];
+  const sourceSha256 = metadata[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+  const sourceRevision = metadata[PUBLISHED_SOURCE_REVISION_METADATA_KEY];
+  if (
+    typeof workspacePath !== 'string' ||
+    !isSafeRelativeWorkspacePath(workspacePath) ||
+    !/\.html?$/i.test(workspacePath) ||
+    typeof sourceArtifactId !== 'string' ||
+    !sourceArtifactId.trim() ||
+    typeof sourceSha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(sourceSha256) ||
+    typeof sourceRevision !== 'number' ||
+    !Number.isSafeInteger(sourceRevision) ||
+    sourceRevision < 1
+  ) {
+    return undefined;
+  }
+  return { workspacePath, sourceArtifactId, sourceSha256, sourceRevision };
+}
+
+function computeLinkedSourceState(
+  source: WebShellSessionArtifact | undefined,
+  link: SnapshotSourceLink,
+): WebShellLinkedSourceState {
+  if (!source || source.status === 'missing') return 'missing';
+  const hash = source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
+  if (
+    source.status === 'changed' ||
+    (source.revision !== undefined &&
+      source.revision !== link.sourceRevision) ||
+    (hash !== undefined && hash !== link.sourceSha256)
+  ) {
+    return 'changed';
+  }
+  return 'current';
+}
+
+function getArtifactTimestampMs(artifact: WebShellSessionArtifact): number {
+  const updated = artifact.updatedAt
+    ? Date.parse(artifact.updatedAt)
+    : Number.NaN;
+  if (Number.isFinite(updated)) return updated;
+  return artifact.createdAt ? Date.parse(artifact.createdAt) : Number.NaN;
+}
+
+function isNewerSameTurnSnapshot(
+  candidate: WebShellSessionArtifact,
+  current: WebShellSessionArtifact,
+  toolCallOrder: ReadonlyMap<string, number>,
+): boolean {
+  const candidateTs = getArtifactTimestampMs(candidate);
+  const currentTs = getArtifactTimestampMs(current);
+  const candidateHasTs = Number.isFinite(candidateTs);
+  const currentHasTs = Number.isFinite(currentTs);
+  if (candidateHasTs && currentHasTs && candidateTs !== currentTs) {
+    return candidateTs > currentTs;
+  }
+  const candidateOrder = candidate.toolCallId
+    ? toolCallOrder.get(candidate.toolCallId)
+    : undefined;
+  const currentOrder = current.toolCallId
+    ? toolCallOrder.get(current.toolCallId)
+    : undefined;
+  if (
+    candidateOrder !== undefined &&
+    currentOrder !== undefined &&
+    candidateOrder !== currentOrder
+  ) {
+    return candidateOrder > currentOrder;
+  }
+  if (candidateHasTs !== currentHasTs) {
+    return candidateHasTs;
+  }
+  return true;
+}
 
 function getToolCallIds(tool: ACPToolCall): string[] {
   const ids = new Set<string>();
@@ -28,18 +178,34 @@ interface RecordArtifactReference {
 
 export function getArtifactsByTurn(
   messages: readonly Message[],
-  artifacts: readonly DaemonSessionArtifact[],
+  artifacts: readonly WebShellSessionArtifact[],
   workspaceCwd?: string,
-): ReadonlyMap<string, readonly DaemonSessionArtifact[]> {
+): ReadonlyMap<string, readonly WebShellSessionArtifact[]> {
   const toolCallTurn = new Map<string, string>();
+  const toolCallOrder = new Map<string, number>();
+  let nextToolCallOrder = 0;
+  const turnKeyByPromptId = new Map<string, string>();
+  const knownTurnKeys = new Set<string>();
   const recordArtifactReferences: RecordArtifactReference[] = [];
   let currentTurnId: string | null = null;
   for (const message of messages) {
     if (message.role === 'user' || message.role === 'user_shell') {
       currentTurnId = message.id;
+      knownTurnKeys.add(currentTurnId);
+      const promptId = message.promptId?.trim();
+      if (promptId) {
+        turnKeyByPromptId.set(promptId, currentTurnId);
+      }
       continue;
     }
-    if (!currentTurnId) currentTurnId = message.id;
+    if (!currentTurnId) {
+      currentTurnId = message.id;
+      knownTurnKeys.add(currentTurnId);
+    }
+    const promptId = message.promptId?.trim();
+    if (promptId && !turnKeyByPromptId.has(promptId)) {
+      turnKeyByPromptId.set(promptId, currentTurnId);
+    }
     if (message.role === 'assistant') {
       for (const artifact of message.reportedArtifacts ?? []) {
         recordArtifactReferences.push({
@@ -52,6 +218,7 @@ export function getArtifactsByTurn(
     for (const tool of message.tools) {
       for (const id of getToolCallIds(tool)) {
         toolCallTurn.set(id, currentTurnId);
+        if (!toolCallOrder.has(id)) toolCallOrder.set(id, nextToolCallOrder++);
       }
       collectRecordArtifactReferences(
         tool,
@@ -61,22 +228,55 @@ export function getArtifactsByTurn(
     }
   }
 
-  const byTurn = new Map<string, DaemonSessionArtifact[]>();
-  for (const artifact of artifacts) {
-    const turnIds = getRecordArtifactTurnIds(
-      recordArtifactReferences,
-      artifact,
-      workspaceCwd,
+  const resolveAuthoritativeTurnKey = (
+    serverTurnId: string | undefined,
+  ): string | undefined => {
+    const trimmed = serverTurnId?.trim();
+    if (!trimmed) return undefined;
+    return (
+      turnKeyByPromptId.get(trimmed) ??
+      (knownTurnKeys.has(trimmed) ? trimmed : undefined)
     );
-    // A workspace file's toolCallId follows its latest agent write, so it
-    // joins that turn as well as the turns that recorded it.
-    if (
-      artifact.toolCallId &&
-      (turnIds.size === 0 || artifact.storage === 'workspace')
-    ) {
-      const turnId = toolCallTurn.get(artifact.toolCallId);
-      if (turnId) turnIds.add(turnId);
+  };
+
+  const byTurn = new Map<string, WebShellSessionArtifact[]>();
+  for (const artifact of artifacts) {
+    const turnIds = new Set<string>();
+    const hasAuthoritativeAttributions =
+      Array.isArray(artifact.turnAttributions) &&
+      artifact.turnAttributions.length > 0;
+    const hasAuthoritativeTurnId =
+      typeof artifact.turnId === 'string' && artifact.turnId.trim().length > 0;
+
+    if (hasAuthoritativeAttributions) {
+      for (const entry of artifact.turnAttributions!) {
+        if (entry.action === 'removed') continue;
+        const turnKey = resolveAuthoritativeTurnKey(entry.turnId);
+        if (turnKey) turnIds.add(turnKey);
+      }
+    } else if (hasAuthoritativeTurnId) {
+      const turnKey = resolveAuthoritativeTurnKey(artifact.turnId);
+      if (turnKey) turnIds.add(turnKey);
+    } else {
+      // Legacy fallback for daemon artifacts without server turn attribution.
+      for (const id of getRecordArtifactTurnIds(
+        recordArtifactReferences,
+        artifact,
+        workspaceCwd,
+      )) {
+        turnIds.add(id);
+      }
+      // A workspace file's toolCallId follows its latest agent write, so it
+      // joins that turn as well as the turns that recorded it.
+      if (
+        artifact.toolCallId &&
+        (turnIds.size === 0 || artifact.storage === 'workspace')
+      ) {
+        const turnId = toolCallTurn.get(artifact.toolCallId);
+        if (turnId) turnIds.add(turnId);
+      }
     }
+
     for (const turnId of turnIds) {
       const list = byTurn.get(turnId);
       if (list) {
@@ -86,29 +286,100 @@ export function getArtifactsByTurn(
       }
     }
   }
+  const artifactsById = new Map(
+    artifacts.map((artifact) => [artifact.id, artifact]),
+  );
+
   for (const [turnId, list] of byTurn) {
-    const savedUrls = new Set(
-      list
-        .filter(
-          (artifact) =>
-            artifact.metadata?.['artifactType'] === 'web_preview_snapshot',
-        )
-        .map((artifact) => artifact.metadata?.['publishedUrl']),
-    );
-    byTurn.set(
-      turnId,
-      list.filter(
-        (artifact) =>
-          artifact.metadata?.['artifactType'] === 'web_preview_snapshot' ||
-          artifact.storage !== 'published' ||
-          !artifact.url ||
-          // Only a file:// publication is indistinguishable from its saved
-          // twin: the preview cannot frame it either way. A browser-openable
-          // live card opens the hosted page, so it is not a duplicate.
-          /^https?:/i.test(artifact.url) ||
-          !savedUrls.has(artifact.url),
-      ),
-    );
+    const savedUrls = new Set<string>();
+    const latestSnapshotByPublishedUrl = new Map<
+      string,
+      WebShellSessionArtifact
+    >();
+    for (const artifact of list) {
+      const publishedUrl = getSnapshotPublishedUrl(artifact);
+      if (!publishedUrl) continue;
+      savedUrls.add(publishedUrl);
+      if (artifact.clientRetained) continue;
+      const current = latestSnapshotByPublishedUrl.get(publishedUrl);
+      if (
+        !current ||
+        isNewerSameTurnSnapshot(artifact, current, toolCallOrder)
+      ) {
+        latestSnapshotByPublishedUrl.set(publishedUrl, artifact);
+      }
+    }
+    const filteredList = list.filter((artifact) => {
+      const publishedUrl = getSnapshotPublishedUrl(artifact);
+      if (publishedUrl) {
+        return (
+          artifact.clientRetained === true ||
+          latestSnapshotByPublishedUrl.get(publishedUrl)?.id === artifact.id
+        );
+      }
+      return (
+        isTrustedWebPreviewSnapshot(artifact) ||
+        artifact.storage !== 'published' ||
+        !artifact.url ||
+        // Only a file:// publication is indistinguishable from its saved
+        // twin: the preview cannot frame it either way. A browser-openable
+        // live card opens the hosted page, so it is not a duplicate.
+        /^https?:/i.test(artifact.url) ||
+        !savedUrls.has(artifact.url)
+      );
+    });
+
+    const candidates = new Map<string, WebShellLinkedSourceArtifact>();
+    const sourceCounts = new Map<string, number>();
+    for (const snapshot of filteredList) {
+      const link = getSnapshotSourceLink(snapshot);
+      if (!link) continue;
+      const source = artifactsById.get(link.sourceArtifactId);
+      // A genuinely missing source keeps its disabled download. A source from
+      // another turn or session must never be pulled into this turn.
+      if (
+        source &&
+        (!filteredList.includes(source) ||
+          source.storage !== 'workspace' ||
+          source.kind !== 'html' ||
+          source.workspacePath !== link.workspacePath ||
+          source.sessionId !== snapshot.sessionId)
+      ) {
+        continue;
+      }
+      candidates.set(snapshot.id, {
+        ...link,
+        artifact: source,
+        state: computeLinkedSourceState(source, link),
+      });
+      sourceCounts.set(
+        link.sourceArtifactId,
+        (sourceCounts.get(link.sourceArtifactId) ?? 0) + 1,
+      );
+    }
+
+    if (!candidates.size) {
+      byTurn.set(turnId, filteredList);
+      continue;
+    }
+    const grouped: WebShellSessionArtifact[] = [];
+    for (const artifact of filteredList) {
+      // Multiple retained previews for one source are ambiguous. Leave all
+      // of their cards, including the workspace file, independently usable.
+      if (
+        artifact.storage === 'workspace' &&
+        sourceCounts.get(artifact.id) === 1
+      ) {
+        continue;
+      }
+      const linkedSource = candidates.get(artifact.id);
+      grouped.push(
+        linkedSource && sourceCounts.get(linkedSource.sourceArtifactId) === 1
+          ? { ...artifact, linkedSource }
+          : artifact,
+      );
+    }
+    byTurn.set(turnId, grouped);
   }
   return byTurn;
 }
@@ -137,7 +408,7 @@ function collectRecordArtifactReferences(
 
 function getRecordArtifactTurnIds(
   references: readonly RecordArtifactReference[],
-  artifact: DaemonSessionArtifact,
+  artifact: WebShellSessionArtifact,
   workspaceCwd?: string,
 ) {
   const turnIds = new Set<string>();
@@ -178,7 +449,7 @@ function getRecordArtifactTurnIds(
 
 export function getFileChangesByTurn(
   messages: readonly Message[],
-  artifactsByTurn: ReadonlyMap<string, readonly DaemonSessionArtifact[]>,
+  artifactsByTurn: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
   workspaceCwd?: string,
 ): ReadonlyMap<string, readonly TurnOutputFileChange[]> {
   const byTurn = new Map<string, TurnOutputFileChange[]>();
@@ -192,7 +463,10 @@ export function getFileChangesByTurn(
     if (message.role !== 'tool_group') continue;
     const artifactPaths = new Set(
       (artifactsByTurn.get(currentTurnId) ?? [])
-        .map((artifact) => normalizePath(artifact.workspacePath))
+        .flatMap((artifact) => [
+          normalizePath(artifact.workspacePath),
+          normalizePath(artifact.linkedSource?.workspacePath),
+        ])
         .filter((path): path is string => Boolean(path)),
     );
     for (const tool of message.tools) {

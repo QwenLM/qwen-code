@@ -202,8 +202,10 @@
       并读取原样透传的 HTML 块可见文本（`<div>[P1] …</div>`、`<p>`、
       `<table>`、`<h3>`）。注释掩码改由解析器自身的 CommonMark 分类给出而非
       手写扫描器：只有块首未闭合的 `<!--` 才隐藏其后内容，行中或反引号内的
-      起始符都是字面文本；`<details>` 折叠区与 raw-text 元素（`script`、
-      `style` 等）仍不可见。强调符串强调符串由单一线性字符类匹配而非嵌套量词（星号套
+      起始符都是字面文本；`<details>` 的闭合折叠体与 raw-text 元素（`script`、
+      `style` 等）保持不可见，折叠的 `<summary>`（以及多行折叠首行标签）与
+      `open` 折叠仍可见，引号属性值内的 `<details>` 只是文本而非标签，折叠深度由
+      HTML 感知扫描器按源码行归属。强调符串由单一线性字符类匹配而非嵌套量词（星号套
       星号会指数回溯，36 字符的 `## P1 ` 加 30 个星号即可挂死 publish 车道判定）。
       标签只有在完整且锚定行尾的零计数或已解决断言下才予豁免
       （`**Critical:** 0`、`**P0:** none`、`Blocker: 无`、`## Critical (0)`、
@@ -259,7 +261,9 @@
         `no-defect-claimed` 并提供结构化 `resolvedBy`，或 `reason` 中作为
         明确修复断言宾语的 7-40 位十六进制 OID（如 `fixed in commit <oid>`），
         并经宿主 `context.json` `commits` 校验；亦可在 `report.md` 中公开引用
-        该 URL/锚点。仅提及提交、否定断言或自述已回滚均不构成佐证。
+        该 URL/锚点。仅提及提交、否定断言、同子句中被否定的修复断言
+        （`fixed in commit …; does not cover …`）或自述已回滚均不构成佐证；
+        `reason` 自认缺陷仍存在或已回滚时否决所有来源（包括报告引用）。
 
 - **`scripts/verify-pr-vm-runner.mjs` 与 `scripts/verify-pr-vm-local.mjs`**：
   两者均接收并透传 `--fidelity-probe` + `--fidelity-probe-sha256`，使本地

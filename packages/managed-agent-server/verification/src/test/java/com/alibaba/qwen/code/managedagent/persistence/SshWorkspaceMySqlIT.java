@@ -27,7 +27,7 @@ class SshWorkspaceMySqlIT extends SshWorkspaceStoreTest {
         database = new IsolatedManagedSchemaMySqlTestDatabase();
         var source = database.source();
         Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
-        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(1);
+        assertThat(ManagedSchema.schemaVersion(source)).isEqualTo(13);
         return source;
     }
 

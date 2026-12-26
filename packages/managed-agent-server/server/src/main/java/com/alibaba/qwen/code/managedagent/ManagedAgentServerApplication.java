@@ -10,17 +10,29 @@ import com.alibaba.qwen.code.managedagent.preflight.ManagedAgentPreflight;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
+import org.springframework.boot.actuate.autoconfigure.opentelemetry.OpenTelemetryAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.tracing.MicrometerTracingAutoConfiguration;
+import org.springframework.boot.actuate.autoconfigure.tracing.OpenTelemetryTracingAutoConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy;
-import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.context.ApplicationEvent;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.aot.AbstractAotProcessor;
+import org.springframework.context.event.SmartApplicationListener;
+import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.StandardEnvironment;
 
 import javax.sql.DataSource;
 
@@ -28,9 +40,29 @@ import java.util.Arrays;
 
 @SpringBootConfiguration
 @EnableConfigurationProperties(DataSourceProperties.class)
-@EnableAutoConfiguration(exclude = DataSourceAutoConfiguration.class)
-@Import({ManagedAgentConfiguration.class, ManagedAgentWebConfiguration.class, ManagedLocalConfiguration.class})
+@EnableAutoConfiguration(excludeName = {
+        "org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.opentelemetry.OpenTelemetryAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.logging.OpenTelemetryLoggingAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.logging.otlp.OtlpLoggingAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.tracing.OpenTelemetryTracingAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.tracing.MicrometerTracingAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.tracing.NoopTracerAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.tracing.otlp.OtlpTracingAutoConfiguration"
+})
+@Import({ManagedAgentConfiguration.class, ManagedAgentWebConfiguration.class, ManagedLocalConfiguration.class,
+        ManagedAgentServerApplication.StandaloneTracingAutoConfigurationBridge.class})
 public class ManagedAgentServerApplication {
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = {
+            "io.opentelemetry.sdk.OpenTelemetrySdk",
+            "io.micrometer.tracing.otel.bridge.OtelTracer"
+    })
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.telemetry", name = "enabled", havingValue = "true")
+    @Import({OpenTelemetryAutoConfiguration.class, OpenTelemetryTracingAutoConfiguration.class,
+            MicrometerTracingAutoConfiguration.class})
+    static class StandaloneTracingAutoConfigurationBridge {
+    }
     @Bean
     FlywayMigrationStrategy freshManagedSchema(
             @Qualifier("managedAgentDataSource") DataSource source) {
@@ -58,6 +90,34 @@ public class ManagedAgentServerApplication {
         if (Arrays.asList(args).contains("--check")) {
             System.exit(ManagedAgentPreflight.run(args));
         }
-        SpringApplication.run(ManagedAgentServerApplication.class, args);
+        createApplication().run(args);
+    }
+
+    static SpringApplication createApplication() {
+        var application = new SpringApplication(ManagedAgentServerApplication.class);
+        if (Boolean.getBoolean(AbstractAotProcessor.AOT_PROCESSING)) {
+            application.addListeners(new AotEnvironmentIsolationListener());
+        }
+        return application;
+    }
+
+    private static final class AotEnvironmentIsolationListener implements SmartApplicationListener {
+        @Override
+        public boolean supportsEventType(Class<? extends ApplicationEvent> eventType) {
+            return ApplicationEnvironmentPreparedEvent.class.isAssignableFrom(eventType);
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.HIGHEST_PRECEDENCE;
+        }
+
+        @Override
+        public void onApplicationEvent(ApplicationEvent event) {
+            var environment = ((ApplicationEnvironmentPreparedEvent) event).getEnvironment();
+            environment.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+            environment.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+            ConfigurationPropertySources.attach(environment);
+        }
     }
 }

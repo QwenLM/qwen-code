@@ -5,18 +5,25 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.ConcurrentReferenceHashMap;
+
+import javax.sql.DataSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -39,28 +46,38 @@ public class JdbcSessionWorktreeStore
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Map<DataSource, TransactionTemplate> BLOCK_TRANSACTIONS = new ConcurrentReferenceHashMap<>();
     private static final String SELECT = "SELECT w.*, o.claim_owner, o.claim_generation, o.claim_until, o.phase, o.attempt_count"
             + " FROM ma_session_worktree w JOIN ma_operation o ON o.operation_kind = 'SESSION_WORKTREE'"
             + " AND o.tenant_id = w.tenant_id AND o.operation_id = w.operation_id";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final TransactionTemplate readTransaction;
+    private final TransactionTemplate requiresNewTransaction;
     private final JdbcManagedWorkspaceRegistry registry;
     private final WorkspaceStorageGuard guard;
     private String resumeAfter = "";
 
-    @Autowired
-    public JdbcSessionWorktreeStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+    public JdbcSessionWorktreeStore(JdbcTemplate jdbc,
             JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard) {
         this(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), registry, guard);
     }
 
-    public JdbcSessionWorktreeStore(JdbcTemplate jdbc, PlatformTransactionManager manager,
+    @Autowired
+    public JdbcSessionWorktreeStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager,
             JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard) {
+        PlatformTransactionManager resolved = manager != null
+                ? manager : new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource()));
         this.jdbc = jdbc;
-        this.transaction = new TransactionTemplate(manager);
-        this.readTransaction = new TransactionTemplate(manager);
+        this.transaction = new TransactionTemplate(resolved);
+        this.readTransaction = new TransactionTemplate(resolved);
         this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.requiresNewTransaction = new TransactionTemplate(resolved);
+        this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        if (jdbc.getDataSource() != null) {
+            BLOCK_TRANSACTIONS.put(jdbc.getDataSource(), this.requiresNewTransaction);
+        }
         this.registry = registry;
         this.guard = guard;
     }
@@ -77,9 +94,41 @@ public class JdbcSessionWorktreeStore
     private SourceLocation readSource(String tenant, String actor, WorkspaceSelection selection) {
         return readTransaction.execute(status -> {
             ResolvedBinding source = registry.resolveForRead(tenant, actor, selection);
+            List<Map<String, Object>> storageRows = jdbc.queryForList(
+                    "SELECT storage_kind, registration_json, fence_operation_id FROM ma_storage"
+                            + " WHERE tenant_id = ? AND storage_id = ?",
+                    tenant, source.binding().getStorageId());
+            if (storageRows.size() == 1 && "SSH_LOCAL".equals(storageRows.getFirst().get("storage_kind"))) {
+                return readSshSource(source, storageRows.getFirst());
+            }
             Path root = guard.verifiedRootForRead(source.binding());
             return new SourceLocation(source, root, storageIdentity(source.binding(), false));
         });
+    }
+
+    private SourceLocation readSshSource(ResolvedBinding source, Map<String, Object> storageRow) {
+        if (storageRow.get("fence_operation_id") != null) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        String raw = Objects.toString(storageRow.get("registration_json"), "");
+        try {
+            JsonNode reg = JSON.readTree(raw);
+            String nodeId = reg.path("nodeId").asText("");
+            JsonNode identity = reg.path("identity");
+            String root = identity.path("root").asText("");
+            String platform = reg.path("platform").asText("");
+            String rootIdentity = identity.path("device").asText("") + ":"
+                    + identity.path("inode").asText("") + ":"
+                    + identity.path("birthTime").asText("");
+            if (nodeId.isBlank() || root.isBlank() || identity.path("device").asText("").isBlank()
+                    || identity.path("inode").asText("").isBlank()) {
+                throw SessionWorktreeStore.error("worktree_unsupported");
+            }
+            return new SourceLocation(source, Path.of(root), storageIdentity(source.binding(), false),
+                    nodeId, platform, rootIdentity);
+        } catch (IOException error) {
+            throw SessionWorktreeStore.error("worktree_unsupported");
+        }
     }
 
     public void authorizeOptions(String tenant, String actor, String workspace) {
@@ -103,10 +152,17 @@ public class JdbcSessionWorktreeStore
 
     public void admit(String tenant, String actor, String session, Plan plan, ResolvedBinding source) {
         plan.target(source);
-        if (!tenant.equals(plan.tenantId()) || !guard.verifiedRoot(source.binding()).toString().equals(plan.root())) {
+        if (!tenant.equals(plan.tenantId())) {
             throw SessionWorktreeStore.error("worktree_source_changed");
         }
-        worktreeFiles.requireRoot(plan);
+        if (plan.isSsh()) {
+            verifySshSource(tenant, plan, source);
+        } else {
+            if (!guard.verifiedRoot(source.binding()).toString().equals(plan.root())) {
+                throw SessionWorktreeStore.error("worktree_source_changed");
+            }
+            worktreeFiles.requireRoot(plan);
+        }
         if (plan.storageIdentity() != null && !plan.storageIdentity().equals(storageIdentity(source.binding(), true))) {
             throw SessionWorktreeStore.error("worktree_source_changed");
         }
@@ -132,16 +188,62 @@ public class JdbcSessionWorktreeStore
     }
 
     private static Descriptor verifiedDescriptor(WorktreeFiles worktreeFiles, JdbcTemplate jdbc, Row row) {
-        if (row != null && "READY".equals(row.state())) {
+        for (int attempt = 0; attempt < 2 && row != null && "READY".equals(row.state()); attempt++) {
             try {
-                return row.descriptor(worktreeFiles.currentBranch(worktreeFiles.verify(row.plan(), row.identityJson())));
+                String verified = worktreeFiles.verify(row.plan(), row.identityJson());
+                if (row.plan().isSsh()
+                        && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                    // Remote verification runs outside any SQL transaction and
+                    // may take time; re-read the row before use so a concurrent
+                    // state or revision change is never ignored.
+                    Row current = find(jdbc, row.tenantId(), row.sessionId());
+                    if (current == null) {
+                        return null;
+                    }
+                    if (!"READY".equals(current.state()) || current.revision() != row.revision()) {
+                        row = current;
+                        continue;
+                    }
+                }
+                return row.descriptor(worktreeFiles.currentBranch(verified));
             } catch (ManagedAgentException exception) {
                 long revision = blockIdentity(jdbc, row, exception.getCode());
                 return new Descriptor(row.worktreeId(), row.sessionId(), row.workspaceId(), "blocked", row.plan().branch(),
                         row.plan().baseCommit(), row.plan().cwdRelative(), row.operationId(), revision, exception.getCode());
             }
         }
-        return row == null ? null : row.descriptor();
+        if (row == null) {
+            return null;
+        }
+        if (!"READY".equals(row.state())) {
+            return row.descriptor();
+        }
+        // Both attempts lost to concurrent revisions: verify the final row once
+        // more and report a blocked descriptor rather than an unverified READY.
+        try {
+            String verified = worktreeFiles.verify(row.plan(), row.identityJson());
+            if (row.plan().isSsh()
+                    && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                Row current = find(jdbc, row.tenantId(), row.sessionId());
+                if (current == null) {
+                    return null;
+                }
+                if (!"READY".equals(current.state())) {
+                    return current.descriptor();
+                }
+                if (current.revision() != row.revision()) {
+                    return new Descriptor(row.worktreeId(), row.sessionId(), row.workspaceId(), "blocked",
+                            row.plan().branch(), row.plan().baseCommit(), row.plan().cwdRelative(), row.operationId(),
+                            current.revision(), "worktree_verification_conflict");
+                }
+            }
+            return row.descriptor(worktreeFiles.currentBranch(verified));
+        } catch (ManagedAgentException exception) {
+            long revision = blockIdentity(jdbc, row, exception.getCode());
+            return new Descriptor(row.worktreeId(), row.sessionId(), row.workspaceId(), "blocked", row.plan().branch(),
+                    row.plan().baseCommit(), row.plan().cwdRelative(), row.operationId(), revision,
+                    exception.getCode());
+        }
     }
 
     public static boolean isReady(WorktreeFiles worktreeFiles, JdbcTemplate jdbc, String tenant, String session) {
@@ -168,7 +270,10 @@ public class JdbcSessionWorktreeStore
     }
 
     public static void requireReady(WorktreeFiles worktreeFiles, JdbcTemplate jdbc, String tenant, String session) {
-        Descriptor descriptor = descriptor(worktreeFiles, jdbc, tenant, session);
+        requireReady(descriptor(worktreeFiles, jdbc, tenant, session));
+    }
+
+    public static void requireReady(Descriptor descriptor) {
         if (descriptor != null && !"ready".equals(descriptor.state())) {
             throw SessionWorktreeStore.error(descriptor.errorCode() == null ? "worktree_" + descriptor.state() : descriptor.errorCode());
         }
@@ -220,10 +325,9 @@ public class JdbcSessionWorktreeStore
     }
 
     public List<Row> due() {
-        long now = System.currentTimeMillis();
         return jdbc.query(SELECT + " WHERE w.state IN ('PREPARING', 'REMOVING') AND o.delivery_state = 'PENDING'"
-                + " AND o.available_at <= ? AND (o.claim_until IS NULL OR o.claim_until <= ?) ORDER BY o.available_at LIMIT 20",
-                JdbcSessionWorktreeStore::row, now, now);
+                + " AND o.available_at <= " + ManagedSchemaTime.SQL_NOW + " AND (o.claim_until IS NULL OR o.claim_until <= " + ManagedSchemaTime.SQL_NOW + ") ORDER BY o.available_at LIMIT 20",
+                JdbcSessionWorktreeStore::row);
     }
 
     public List<String[]> failedInitialSessions() {
@@ -236,10 +340,9 @@ public class JdbcSessionWorktreeStore
     public Row claim(Row row, String owner, long leaseMillis) {
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, row.tenantId());
-            long now = System.currentTimeMillis();
             if (jdbc.queryForList("SELECT 1 FROM ma_operation WHERE operation_ref = ? AND delivery_state = 'PENDING'"
-                            + " AND (claim_until IS NULL OR claim_until <= ?) FOR UPDATE", Integer.class,
-                    ManagedSchemaKeys.identity(key(row)), now).isEmpty()) {
+                            + " AND (claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + ") FOR UPDATE", Integer.class,
+                    ManagedSchemaKeys.identity(key(row))).isEmpty()) {
                 return null;
             }
             String physical = JdbcWorkspaceExecutionStore.storageKey(jdbc, SessionWorktreeStore.storageBinding(row.plan()));
@@ -250,9 +353,9 @@ public class JdbcSessionWorktreeStore
                         + " revision = revision + 1 WHERE tenant_id = ? AND worktree_id = ?", row.tenantId(), row.worktreeId());
                 return null;
             }
-            if (jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = ?, claim_generation = claim_generation + 1"
-                            + " WHERE operation_ref = ? AND delivery_state = 'PENDING' AND (claim_until IS NULL OR claim_until <= ?)",
-                    owner, now + leaseMillis, ManagedSchemaKeys.identity(key(row)), now) != 1) {
+            if (jdbc.update("UPDATE ma_operation SET claim_owner = ?, claim_until = " + ManagedSchemaTime.SQL_NOW + " + ?, claim_generation = claim_generation + 1"
+                            + " WHERE operation_ref = ? AND delivery_state = 'PENDING' AND (claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + ")",
+                    owner, leaseMillis, ManagedSchemaKeys.identity(key(row))) != 1) {
                 return null;
             }
             return find(jdbc, row.tenantId(), row.sessionId());
@@ -260,9 +363,9 @@ public class JdbcSessionWorktreeStore
     }
 
     public boolean renew(Row row, String owner, long leaseMillis) {
-        return jdbc.update("UPDATE ma_operation SET claim_until = ? WHERE operation_ref = ? AND claim_owner = ?"
-                        + " AND claim_generation = ? AND claim_until > ?", System.currentTimeMillis() + leaseMillis,
-                ManagedSchemaKeys.identity(key(row)), owner, row.generation(), System.currentTimeMillis()) == 1;
+        return jdbc.update("UPDATE ma_operation SET claim_until = " + ManagedSchemaTime.SQL_NOW + " + ? WHERE operation_ref = ? AND claim_owner = ?"
+                        + " AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW, leaseMillis,
+                ManagedSchemaKeys.identity(key(row)), owner, row.generation()) == 1;
     }
 
     public boolean complete(Row row, String owner, String state, String identity, String error) {
@@ -292,9 +395,9 @@ public class JdbcSessionWorktreeStore
         transaction.executeWithoutResult(status -> {
             if (lockClaim(row, owner)) {
                 long delay = failure ? Math.min(60000, 1000L << Math.min(row.attempts(), 6)) : 1000;
-                jdbc.update("UPDATE ma_operation SET available_at = ?, attempt_count = attempt_count + ?,"
+                jdbc.update("UPDATE ma_operation SET available_at = " + ManagedSchemaTime.SQL_NOW + " + ?, attempt_count = attempt_count + ?,"
                                 + " claim_owner = NULL, claim_until = NULL WHERE operation_ref = ?",
-                        System.currentTimeMillis() + delay, failure ? 1 : 0, ManagedSchemaKeys.identity(key(row)));
+                        delay, failure ? 1 : 0, ManagedSchemaKeys.identity(key(row)));
                 jdbc.update("UPDATE ma_session_worktree SET failure_code = ? WHERE tenant_id = ? AND session_id = ?",
                         error, row.tenantId(), row.sessionId());
             }
@@ -392,15 +495,18 @@ public class JdbcSessionWorktreeStore
 
     private boolean lockClaim(Row row, String owner) {
         return !jdbc.queryForList("SELECT 1 FROM ma_operation WHERE operation_ref = ? AND claim_owner = ?"
-                        + " AND claim_generation = ? AND claim_until > ? FOR UPDATE", Integer.class,
-                ManagedSchemaKeys.identity(key(row)), owner, row.generation(), System.currentTimeMillis()).isEmpty();
+                        + " AND claim_generation = ? AND claim_until > " + ManagedSchemaTime.SQL_NOW + " FOR UPDATE", Integer.class,
+                ManagedSchemaKeys.identity(key(row)), owner, row.generation()).isEmpty();
     }
 
     private static long blockIdentity(JdbcTemplate jdbc, Row row, String code) {
         // The refused caller may roll back its own admission transaction.
-        var update = new TransactionTemplate(new DataSourceTransactionManager(
-                Objects.requireNonNull(jdbc.getDataSource())));
-        update.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        DataSource dataSource = Objects.requireNonNull(jdbc.getDataSource());
+        TransactionTemplate update = BLOCK_TRANSACTIONS.computeIfAbsent(dataSource, ds -> {
+            TransactionTemplate template = new TransactionTemplate(new DataSourceTransactionManager(ds));
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            return template;
+        });
         return Objects.requireNonNull(update.execute(status -> {
             jdbc.update("UPDATE ma_session_worktree SET state = 'BLOCKED', failure_code = ?, revision = revision + 1"
                             + " WHERE tenant_id = ? AND session_id = ? AND state = 'READY'", code, row.tenantId(), row.sessionId());
@@ -409,14 +515,43 @@ public class JdbcSessionWorktreeStore
         }));
     }
 
+    private void verifySshSource(String tenant, Plan plan, ResolvedBinding source) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT storage_kind, registration_json, fence_operation_id FROM ma_storage"
+                        + " WHERE tenant_id = ? AND storage_id = ? FOR UPDATE",
+                tenant, source.binding().getStorageId());
+        if (rows.size() != 1 || !"SSH_LOCAL".equals(rows.getFirst().get("storage_kind"))
+                || rows.getFirst().get("fence_operation_id") != null) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        try {
+            JsonNode reg = JSON.readTree(Objects.toString(rows.getFirst().get("registration_json"), ""));
+            JsonNode identity = reg.path("identity");
+            String nodeId = reg.path("nodeId").asText("");
+            String root = identity.path("root").asText("");
+            String rootIdentity = identity.path("device").asText("") + ":"
+                    + identity.path("inode").asText("") + ":"
+                    + identity.path("birthTime").asText("");
+            if (!nodeId.equals(plan.sshNodeId()) || !root.equals(plan.root())
+                    || !rootIdentity.equals(plan.rootIdentity())) {
+                throw SessionWorktreeStore.error("worktree_source_changed");
+            }
+        } catch (IOException error) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
+        worktreeFiles.requireRoot(plan);
+    }
+
     private String storageIdentity(ContextBinding binding, boolean lock) {
         var alias = jdbc.queryForList("SELECT physical_id, registration_revision, mount_revision, fence_operation_id"
                         + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?" + (lock ? " FOR UPDATE" : ""),
                 binding.getTenantId(), binding.getStorageId());
+        if (alias.size() != 1 || alias.getFirst().get("physical_id") == null) {
+            throw SessionWorktreeStore.error("worktree_source_changed");
+        }
         var owner = jdbc.queryForList("SELECT mount_revision, mount_registration_id, mount_state, mount_operation_id"
                         + " FROM ma_storage_owner WHERE physical_id = ?" + (lock ? " FOR UPDATE" : ""),
-                ManagedSchemaKeys.identity(lock ? JdbcWorkspaceExecutionStore.storageKey(jdbc, binding)
-                        : LocalStorageOwners.key(jdbc, binding.getTenantId(), binding.getStorageId(), false)));
+                alias.getFirst().get("physical_id"));
         return DigestUtils.sha256Hex(json(List.of(alias, owner)));
     }
 

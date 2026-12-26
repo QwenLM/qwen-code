@@ -1,5 +1,5 @@
 .root {
-  margin: 8px 0 12px;
+  margin: 24px 0 12px;
   display: grid;
   gap: 8px;
 }
@@ -230,6 +230,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sourceNotice {
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
 }
 
 @container (max-width: 420px) {

@@ -252,8 +252,12 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       passes through. Comment masking comes from the parser's own
       CommonMark classification rather than a hand-rolled scanner: only a
       block-start unterminated `<!--` hides the remainder, while a
-      mid-sentence or backticked opener is literal text. `<details>` folds
-      and raw-text elements (`script`, `style`, …) stay invisible.
+      mid-sentence or backticked opener is literal text. A closed `<details>`
+      fold body and raw-text elements (`script`, `style`, …) stay invisible;
+      the fold's `<summary>` (and the opening-line label of a multi-line fold)
+      and an `open` fold remain visible, `<details>` inside a quoted attribute
+      value is text rather than a tag, and fold depth is attributed per source
+      line by an HTML-aware tokenizer.
       Emphasis runs are
       matched by a single linear character class rather than a nested
       quantifier (a star-of-stars backtracks exponentially, so a
@@ -337,8 +341,10 @@ the certified head `2490bb3f` using real `e2fsprogs`:
         (`resolvedBy`, or a 7-40 hex OID that is the object of an explicit
         resolution assertion like `fixed in commit abc1234`) verified against
         host `context.json` `commits` when present, or a published URL/anchor
-        citation in `report.md`. A bare mention or a negated assertion
-        substantiates nothing.
+        citation in `report.md`. A bare mention, a negated assertion, or a
+        resolution assertion contradicted in the same clause substantiates
+        nothing, and a `reason` admitting the defect is still open or reverted
+        vetoes every source — including the report citation.
 - **`scripts/verify-pr-vm-runner.mjs` and `scripts/verify-pr-vm-local.mjs`**:
   Both accept and forward `--fidelity-probe` + `--fidelity-probe-sha256` so a
   transform round can certify in the local microVM flow exactly as in the

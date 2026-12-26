@@ -50,6 +50,39 @@ class SessionResourceGcConfigurationTest {
                         "Session resource GC MQ requires endpoints, topic and consumer-group"));
     }
 
+    @Test
+    void rejectsDedicatedTopicCollisionEvenWithWhitespacePadding() {
+        context.withPropertyValues(
+                PREFIX + "enabled=true",
+                PREFIX + "worker-enabled=false",
+                PREFIX + "endpoints=127.0.0.1:8081",
+                PREFIX + "topic=qwen-events",
+                PREFIX + "consumer-group=gc-workers",
+                "qwen.managed-agent.event-transport.enabled=true",
+                "qwen.managed-agent.event-transport.topic=qwen-events ")
+                .run(app -> assertThat(app).getFailure().hasRootCauseMessage(
+                        "Session resource GC MQ requires a dedicated delay topic"));
+        context.withPropertyValues(
+                PREFIX + "enabled=true",
+                PREFIX + "worker-enabled=false",
+                PREFIX + "endpoints=127.0.0.1:8081",
+                PREFIX + "topic=qwen-events ",
+                PREFIX + "consumer-group=gc-workers",
+                "qwen.managed-agent.event-transport.enabled=true",
+                "qwen.managed-agent.event-transport.topic=qwen-events")
+                .run(app -> assertThat(app).getFailure().hasRootCauseMessage(
+                        "Session resource GC MQ requires a dedicated delay topic"));
+        context.withPropertyValues(
+                PREFIX + "enabled=true",
+                PREFIX + "worker-enabled=false",
+                PREFIX + "endpoints=127.0.0.1:8081",
+                PREFIX + "topic=qwen-gc-delay",
+                PREFIX + "consumer-group=gc-workers",
+                "qwen.managed-agent.event-transport.enabled=true",
+                "qwen.managed-agent.event-transport.topic=qwen-events")
+                .run(app -> assertThat(app).hasNotFailed());
+    }
+
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(ManagedAgentProperties.class)
     static class BindSettings {}

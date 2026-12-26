@@ -27,8 +27,14 @@ import type {
   ReadResourceResult,
   Resource,
 } from '@modelcontextprotocol/client';
-import type { MCPServerConfig } from './mcpServerConfig.js';
-import { withoutMcpRuntimeMetadata } from './mcpServerConfig.js';
+import {
+  MCP_PROCESS_ENV,
+  type MCPServerConfig,
+  type RuntimeMcpServerConfig,
+  withoutMcpRuntimeMetadata,
+} from './mcpServerConfig.js';
+import { normalizeMcpServerType } from '../config/mcpServerTypeNormalization.js';
+import { stopStdioOrphanGuard } from './connector/stdioOrphanGuard.js';
 import type { EnvironmentSanitizationConfig } from '../services/environmentSanitization.js';
 import type { DiscoveredMCPTool } from './tools/mcp-tool.js';
 import { mcpModelContext } from './tools/mcp-model-context.js';
@@ -67,7 +73,9 @@ import { mcpServerKeyId, type McpServerKey } from './server-key.js';
 /** One server a session (or the startup prewarm) asks the pool to hold. */
 export interface McpServerRegistration {
   readonly key: McpServerKey;
-  readonly config: MCPServerConfig;
+  readonly config: RuntimeMcpServerConfig;
+  /** Original file source when the pool key also carries a config fingerprint. */
+  readonly stdioSource?: McpServerKey['source'];
   /**
    * Directory of this server's config source; it becomes the connection's MCP
    * `roots`. User-scope servers root at the user config dir, project-scope at the
@@ -171,20 +179,35 @@ function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
  * Whether two registrations describe the same connection. `scope` is
  * runtime-only source metadata: the prewarm reads the raw user config while the
  * session reads the same server after scope tagging, so it must not make the
- * manager tear down the pooled client or reset its failure state.
+ * manager tear down the pooled client or reset its failure state. The transport
+ * `type` is canonicalized the same way: an explicit `stdio` (inferable from
+ * `command`) and its omission describe one connection, so a prewarm that kept
+ * the raw spelling and a session that normalized it must still share park state.
  */
+function canonicalConnectionConfig(
+  config: MCPServerConfig,
+): Record<string, unknown> {
+  const { scope: _scope, ...rest } = withoutMcpRuntimeMetadata(config);
+  const type = (rest as { type?: string }).type;
+  if (type === undefined) return rest;
+  const canonicalType = normalizeMcpServerType(type);
+  if (canonicalType === 'stdio') {
+    const { type: _type, ...withoutType } = rest;
+    return withoutType;
+  }
+  return { ...rest, type: canonicalType };
+}
+
 function connectionConfigsEqual(
   left: Pick<McpServerRegistration, 'rootsDir' | 'config'>,
   right: Pick<McpServerRegistration, 'rootsDir' | 'config'>,
 ): boolean {
-  const { scope: _leftScope, ...leftConfig } = withoutMcpRuntimeMetadata(
-    left.config,
-  );
-  const { scope: _rightScope, ...rightConfig } = withoutMcpRuntimeMetadata(
-    right.config,
-  );
   return (
-    left.rootsDir === right.rootsDir && isDeepStrictEqual(leftConfig, rightConfig)
+    left.rootsDir === right.rootsDir &&
+    isDeepStrictEqual(
+      canonicalConnectionConfig(left.config),
+      canonicalConnectionConfig(right.config),
+    )
   );
 }
 
@@ -205,6 +228,11 @@ export class McpManager {
   private readonly debugMode: boolean;
   private readonly sanitizationConfig: EnvironmentSanitizationConfig;
   private readonly sessionRegistry = new Map<string, Set<string>>();
+  /** A dial is cancelled only after both pending and registered owners leave. */
+  private readonly pendingRegistrations = new Map<
+    string,
+    { waiters: number; controller: AbortController }
+  >();
   private userRegistrations: readonly McpServerRegistration[] = [];
   private readonly userAttempts = new Map<
     string,
@@ -217,13 +245,8 @@ export class McpManager {
     McpManagerListener,
     Promise<void>
   >();
-  private disposed = false;
-  /**
-   * Set as soon as shutdown starts, including the prewarm signal abort that
-   * happens before dispose(). Queued session registrations must not dial a new
-   * transport after this point.
-   */
-  private stopping = false;
+  /** Shared by every dial, including session registrations and lazy reconnects. */
+  private readonly shutdown = new AbortController();
   /** Process-level `_meta` contributor applied to every pooled connection. */
   private callMetadataProvider: McpClientCallMetadataProvider | undefined;
   /** Per-session request `_meta`, resolved from the active tool-call context. */
@@ -252,6 +275,7 @@ export class McpManager {
     {
       readonly promise: Promise<PoolEntry>;
       readonly allowAuthentication: boolean;
+      readonly signal?: AbortSignal;
     }
   >();
   /**
@@ -291,6 +315,15 @@ export class McpManager {
    */
   init(options: McpManagerInitOptions = {}): Promise<void> {
     if (!this.initPromise) {
+      const signal = options.signal;
+      if (signal?.aborted) {
+        this.shutdown.abort(signal.reason);
+      } else {
+        signal?.addEventListener('abort', () => this.shutdown.abort(signal.reason), {
+          once: true,
+          signal: this.shutdown.signal,
+        });
+      }
       this.initPromise = this.initImpl(options);
       void this.initPromise.then(
         () => markStartupMilestone('mcp_manager_ready'),
@@ -302,25 +335,17 @@ export class McpManager {
 
   /** Override to install product auth wiring before the pool starts. */
   protected async initImpl(options: McpManagerInitOptions): Promise<void> {
-    this.startUserPrewarm(options.userServers ?? [], options.signal);
+    this.startUserPrewarm(options.userServers ?? []);
   }
 
   private startUserPrewarm(
     servers: readonly McpServerRegistration[],
-    signal?: AbortSignal,
   ): void {
     if (this.prewarmPromise) return;
-    if (signal) {
-      const markStopping = () => {
-        this.stopping = true;
-      };
-      if (signal.aborted) markStopping();
-      else signal.addEventListener('abort', markStopping, { once: true });
-    }
     const startedAt = Date.now();
     const userServerCount = servers.length;
     runLogger.log(`[mcp-manager] init started userServers=${userServerCount}`);
-    this.prewarmPromise = this.reloadUserMcpServers(servers, signal).then(
+    this.prewarmPromise = this.reloadUserMcpServers(servers, this.shutdown.signal).then(
       (results) => {
         runLogger.log(
           `[mcp-manager] init completed userServers=${userServerCount} durationMs=${Date.now() - startedAt}`,
@@ -424,8 +449,14 @@ export class McpManager {
     }
   }
 
-  getClient(key: McpServerKey): McpClient | undefined {
-    return this.clients.get(mcpServerKeyId(key))?.client;
+  getClient(
+    key: McpServerKey,
+    expected?: McpServerRegistration,
+  ): McpClient | undefined {
+    const entry = this.clients.get(mcpServerKeyId(key));
+    if (expected && entry && !registrationsEqual(entry.registration, expected))
+      return undefined;
+    return entry?.client;
   }
 
   getStatus(key: McpServerKey): MCPServerStatus {
@@ -498,13 +529,15 @@ export class McpManager {
       }
       // Preserve argument boundaries and ignore env key order. Absent and
       // empty env both inherit the same environment.
+      const provider = config[MCP_PROCESS_ENV];
       const signature = stableStringify([
-        key.source,
+        server.stdioSource ?? key.source,
         rootsDir,
         config.cwd ?? null,
         config.command,
         config.args ?? [],
         config.env ?? {},
+        typeof provider === 'object' ? provider.project() : undefined,
       ])!;
       const winner = winners.get(signature);
       if (winner !== undefined && winner !== key.name) {
@@ -668,9 +701,14 @@ export class McpManager {
        * must not recreate the binding or bump the refcount.
        */
       readonly isCurrent?: (key: McpServerKey) => boolean;
+      /** Cancel this registration without cancelling other owners' waits. */
+      readonly signal?: AbortSignal;
     } = {},
   ): Promise<McpRegistrationStats> {
     const startedAt = Date.now();
+    if (options.signal?.aborted) {
+      return { serverCount: 0, newConnectionCount: 0, reusedConnectionCount: 0 };
+    }
     runLogger.log(
       `[mcp-manager] session register started session=${sessionId} servers=${servers.length}`,
     );
@@ -689,18 +727,29 @@ export class McpManager {
     // twice.
     await Promise.all(
       uniqueServers.map(async (server) => {
+        if (options.signal?.aborted) return;
         const id = mcpServerKeyId(server.key);
+        let pending = this.pendingRegistrations.get(id);
+        if (!pending) {
+          pending = { waiters: 0, controller: new AbortController() };
+          this.pendingRegistrations.set(id, pending);
+        }
+        pending.waiters += 1;
         const serverStartedAt = Date.now();
         const existing = this.clients.get(id);
         const reused = existing?.client.isConnected() === true;
         try {
-          const entry = await this.ensureConnected(
-            server,
-            false,
-            undefined,
-            allowAuthentication,
+          const entry = await awaitWithAbort(
+            this.ensureConnected(
+              server,
+              false,
+              pending.controller.signal,
+              allowAuthentication,
+            ),
+            options.signal,
           );
           if (
+            options.signal?.aborted ||
             (options.isCurrent && !options.isCurrent(server.key)) ||
             this.sessionRegistry.get(sessionId) !== owned
           ) {
@@ -721,6 +770,7 @@ export class McpManager {
             `[mcp-manager] session server registered session=${sessionId} name=${server.key.name} transport=${inferMcpTransportTelemetryType(server.config)} status=${entry.client.getStatus()} reused=${reused} durationMs=${Date.now() - serverStartedAt}`,
           );
         } catch (error) {
+          if (options.signal?.aborted) return;
           this.emitDiagnostic(
             'error',
             `Failed to register MCP server '${server.key.name}'`,
@@ -730,6 +780,22 @@ export class McpManager {
           runLogger.log(
             `[mcp-manager] session server registration failed session=${sessionId} name=${server.key.name} transport=${inferMcpTransportTelemetryType(server.config)} durationMs=${Date.now() - serverStartedAt}`,
           );
+        } finally {
+          pending.waiters -= 1;
+          if (pending.waiters === 0) {
+            this.pendingRegistrations.delete(id);
+            const entry = this.clients.get(id);
+            const attempt = this.connectAttempts.get(id);
+            if (
+              !entry?.userLevel &&
+              !entry?.refCount &&
+              attempt?.signal === pending.controller.signal
+            ) {
+              this.connectAttempts.delete(id);
+              pending.controller.abort();
+            }
+            await this.closeUnused(id);
+          }
         }
       }),
     );
@@ -761,7 +827,7 @@ export class McpManager {
     }
     for (const key of keys) {
       const id = mcpServerKeyId(key);
-      registered.delete(id);
+      if (!registered.delete(id)) continue;
       await this.releaseSubscriberResources(id, `session:${sessionId}`);
       await this.release(id);
     }
@@ -924,11 +990,13 @@ export class McpManager {
     const startedAt = Date.now();
     const count = this.clients.size;
     runLogger.log(`[mcp-manager] dispose started clients=${count}`);
-    this.stopping = true;
-    this.disposed = true;
+    this.shutdown.abort();
     for (const attempt of this.userAttempts.values())
       attempt.controller.abort();
     this.userAttempts.clear();
+    for (const pending of this.pendingRegistrations.values())
+      pending.controller.abort();
+    this.pendingRegistrations.clear();
     await this.initPromise?.catch(() => {});
     await this.prewarmPromise?.catch(() => {});
     const entries = [...this.clients.values()];
@@ -942,6 +1010,7 @@ export class McpManager {
     runLogger.log(
       `[mcp-manager] dispose completed clients=${count} durationMs=${Date.now() - startedAt}`,
     );
+    stopStdioOrphanGuard();
   }
 
   /** In-flight connection and discovery, without starting or retrying it. */
@@ -980,7 +1049,9 @@ export class McpManager {
     const staysAlive =
       entry !== undefined &&
       entry.client.isConnected() &&
-      (entry.refCount > 1 || entry.userLevel);
+      (entry.refCount > 1 ||
+        entry.userLevel ||
+        this.pendingRegistrations.has(id));
     for (const [uri, subscribers] of [...byUri.entries()]) {
       if (!subscribers.delete(subscriberId)) continue;
       if (subscribers.size > 0) continue;
@@ -998,16 +1069,25 @@ export class McpManager {
     const entry = this.clients.get(id);
     if (!entry) return;
     entry.refCount = Math.max(0, entry.refCount - 1);
-    if (entry.refCount > 0 || entry.userLevel) return;
+    await this.closeUnused(id);
+  }
+
+  private async closeUnused(id: string): Promise<void> {
+    const entry = this.clients.get(id);
+    if (
+      !entry || entry.refCount > 0 || entry.userLevel ||
+      this.pendingRegistrations.has(id)
+    ) return;
     this.clients.delete(id);
     this.resourceSubscriptions.delete(id);
-    try {
-      await entry.client.disconnect();
-    } catch (error) {
+    const closing = entry.client.disconnect().catch((error: unknown) => {
       runLogger.debug(
         `[mcp-manager] disconnect failed for '${entry.key.name}': ${getMcpErrorMessage(error)}`,
       );
-    }
+    });
+    // This key must finish closing before a new owner starts another transport.
+    void this.runInitializationExclusive(id, () => closing).catch(() => {});
+    await closing;
   }
 
   /**
@@ -1049,6 +1129,7 @@ export class McpManager {
       clientVersion: this.clientVersion,
       debugMode: this.debugMode,
       hostContext: this.buildHostContext(registration),
+      poolShutdownSignal: this.shutdown.signal,
       elicitationHandler: registration.elicitationHandler,
       callMetadataProvider: this.callMetadataProvider,
       requestMetaProvider: () => this.requestMetaForActiveSession(),
@@ -1094,7 +1175,11 @@ export class McpManager {
         allowAuthentication,
       ),
     );
-    this.connectAttempts.set(id, { promise: attempt, allowAuthentication });
+    this.connectAttempts.set(id, {
+      promise: attempt,
+      allowAuthentication,
+      ...(signal ? { signal } : {}),
+    });
     void attempt
       .finally(() => {
         if (this.connectAttempts.get(id)?.promise === attempt) {
@@ -1148,7 +1233,7 @@ export class McpManager {
     signal?.throwIfAborted();
     const id = mcpServerKeyId(registration.key);
     let entry = this.clients.get(id);
-    if (this.disposed || this.stopping) {
+    if (this.shutdown.signal.aborted) {
       // A session registration can be queued behind the prewarm lock and run
       // after shutdown aborts the prewarm. Do not start another transport; the
       // pooled entry (if any) is disconnected by dispose().
@@ -1230,8 +1315,7 @@ export class McpManager {
       // server failure: recording it would park the next owner of this key.
       if (
         !signal?.aborted &&
-        !this.disposed &&
-        !this.stopping &&
+        !this.shutdown.signal.aborted &&
         this.clients.get(id) === entry
       ) {
         this.recordConnectFailure(registration, error);

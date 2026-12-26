@@ -6,6 +6,7 @@
 
 import { realpathSync } from 'node:fs';
 import type { Config } from '../config/config.js';
+import { isAsyncHookContextPartText } from '../hooks/async-hook-context.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { runForkedAgent, getCacheSafeParams } from '../agents/forkedAgent.js';
 import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
@@ -25,6 +26,7 @@ import {
   type ProjectMemoryOwner,
 } from './paths.js';
 import { AUTO_MEMORY_TYPES, type AutoMemoryType } from './types.js';
+import { EXTRACT_TAIL_ENTRIES } from './extract-cadence.js';
 import {
   scanAutoMemoryTopicDocuments,
   scanUserAutoMemoryTopicDocuments,
@@ -97,7 +99,7 @@ export interface AutoMemoryExtractionExecutionResult {
 }
 
 /**
- * Drop runtime reminders and hidden reasoning while preserving tool traffic,
+ * Drop runtime reminders, async hook output and reasoning while preserving tool traffic,
  * which tells the extractor when the turn only read existing memory.
  * The resulting history must end with a model text message.
  */
@@ -106,6 +108,9 @@ function buildAgentHistory(history: Content[]): Content[] {
     const parts = (message.parts ?? []).flatMap((part) => {
       if (part.thought) return [];
       if (typeof part.text !== 'string') return [part];
+      if (message.role === 'user' && isAsyncHookContextPartText(part.text)) {
+        return [];
+      }
       const text = stripSystemReminderBlocks(part.text).trim();
       return text ? [{ ...part, text }] : [];
     });
@@ -226,7 +231,7 @@ function buildTaskPrompt(
     '- You MUST only use content from the recent conversation history in your context plus the current managed memory files.',
     '- Do not inspect repository code, git history, or unrelated files.',
     `- Treat files under the top-level \`${AUTO_MEMORY_PINNED_DIRNAME}/\` directory in either managed memory root as protected read-only records. You may read them to avoid duplicates, but never modify, overwrite, rename, merge into, or delete them.`,
-    '- Prefer updating an existing writable memory file over creating a duplicate. Check both directories for an existing entry before creating a new one.',
+    '- Prefer updating an existing writable memory file in place over creating a duplicate or a dated/versioned sibling file (e.g., `project/*_YYYYMMDD.md`) when an ongoing initiative or decision advances. Check both directories for an existing entry before creating a new one.',
     '- When the user explicitly corrects a durable fact in a writable entry, update that entry before finishing.',
     '- Keep one durable memory per file under `user/`, `feedback/`, `project/`, or `reference/` inside the chosen directory.',
     '',
@@ -329,7 +334,7 @@ function touchedTopicsFromFilePaths(
  * When neither proof holds (curation dropped an invalid model turn inside the
  * slice), the slice passes through whole — a duplicate, never a loss.
  */
-function uncoveredParkedPrefix(
+export function uncoveredParkedPrefix(
   skippedHistory: Content[],
   capturedTail: Content[],
 ): Content[] {
@@ -420,9 +425,10 @@ export async function runAutoMemoryExtractionByAgent(
     skippedHistory,
     config.getEffectiveInputModalities(),
   ).slimmedHistory;
+  const tail = cacheSafe.history.slice(-EXTRACT_TAIL_ENTRIES);
   const extraHistory = buildAgentHistory([
-    ...uncoveredParkedPrefix(parked, cacheSafe.history),
-    ...cacheSafe.history,
+    ...uncoveredParkedPrefix(parked, tail),
+    ...tail,
   ]);
 
   const { topicSummaries, keywordVocabularySnapshot } =

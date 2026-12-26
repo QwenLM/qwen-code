@@ -31,7 +31,8 @@ import type {
   ContentGeneratorConfig,
   ProviderModelConfig,
 } from '@qwen-code/qwen-code-core';
-import { AuthType, ModelsConfig } from '@qwen-code/qwen-code-core';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 
 import { SettingScope } from '../../config/settings.js';
 
@@ -87,8 +88,8 @@ describe('Session', () => {
       );
     });
 
-    it.each(['default', 'session-only', 'managed'] as const)(
-      'persists selected subscription configuration for %s without changing unrelated defaults',
+    it.each(['default', 'session-only', 'managed', 'sandboxed'] as const)(
+      'respects subscription model persistence rules for %s switches',
       async (mode) => {
         const model = {
           id: 'qwen-selected',
@@ -104,6 +105,15 @@ describe('Session', () => {
           authType: AuthType.QWEN_SUBSCRIPTION,
           model: model.id,
         } as ReturnType<Config['getContentGeneratorConfig']>);
+        if (mode === 'sandboxed') {
+          vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+            workspace: '/project',
+            installation: '/usr/lib/qwen',
+            state: '/tmp/qwen-state',
+            filesystem: 'workspace-write',
+            network: 'closed',
+          });
+        }
         if (mode === 'managed') {
           session.dispose();
           vi.mocked(mockConfig.getSessionSourceType).mockReturnValue(
@@ -123,8 +133,13 @@ describe('Session', () => {
             sessionId: 'test-session-id',
             modelId: `${model.id}(${AuthType.QWEN_SUBSCRIPTION})`,
           },
-          { persistDefault: mode === 'default' },
+          { persistDefault: mode === 'default' || mode === 'sandboxed' },
         );
+        if (mode === 'sandboxed') {
+          expect(mockConfig.switchModel).toHaveBeenCalled();
+          expect(mockSettings.setValue).not.toHaveBeenCalled();
+          return;
+        }
         expect(mockSettings.setValue).toHaveBeenCalledWith(
           SettingScope.User,
           'modelProviders.qwen-subscription',
@@ -906,8 +921,7 @@ describe('Session', () => {
       },
     );
 
-    it('reconciles a GPT preference against explicit configured capabilities', async () => {
-      const state = installReasoningPreference('max', { trusted: true });
+    function installTieredCapabilities() {
       Object.assign(mockConfig, {
         getResolvedModelConfig: vi.fn(() => ({
           generationConfig: {},
@@ -921,6 +935,11 @@ describe('Session', () => {
           },
         })),
       });
+    }
+
+    it('reconciles a GPT preference against explicit configured capabilities', async () => {
+      const state = installReasoningPreference('max', { trusted: true });
+      installTieredCapabilities();
       await session.setModel({
         sessionId: 'test-session-id',
         modelId: `gpt-5.6-sol(${AuthType.USE_OPENAI})`,
@@ -1108,6 +1127,29 @@ describe('Session', () => {
           selection === 'max' ? 'max' : undefined,
         );
         expect(state.live.extra_body).toEqual({ model: 'deepseek-v4-pro' });
+      },
+    );
+
+    it.each([{ effort: 'low' }, { enabled: false }])(
+      'keeps a session tier out of a fixed route %j and restores it on return',
+      async (reasoning) => {
+        const state = installReasoningPreference('low');
+        session.setSessionReasoningSelection('high');
+        Object.assign(state.live, {
+          authType: AuthType.USE_OPENAI,
+          baseUrl: 'https://gateway.example/v1',
+          extra_body: { reasoning },
+        });
+        installTieredCapabilities();
+        const sessionId = 'test-session-id';
+        await session.setModel({ sessionId, modelId: 'qwen3-27b(openai)' });
+        expect(state.live.reasoning).toBeUndefined();
+        expect(state.rebuildable.reasoning).toBeUndefined();
+        expect(state.live.extra_body).toEqual({ reasoning });
+        delete state.live.extra_body;
+        await session.setModel({ sessionId, modelId: 'qwen3-32b(openai)' });
+        expect(state.live.reasoning).toEqual({ effort: 'high' });
+        expect(state.user.settings.model.reasoningEffort).toBe('low');
       },
     );
 
@@ -1622,13 +1664,13 @@ describe('Session', () => {
         ).toEqual({ sessionUpdate: 'available_commands_update', ...snapshot });
       });
 
-      it('sends skill body changes and retains only a fixed-size wire hash', async () => {
+      it('sends skill metadata changes and retains only a fixed-size wire hash', async () => {
         const skill = {
           name: 'review',
           description: 'Review code changes',
-          body: 'x'.repeat(2_550_000),
           filePath: '/skills/review/SKILL.md',
           level: 'user',
+          modelInvocable: true,
         };
         const snapshot = {
           ...initialSnapshot,
@@ -1639,7 +1681,9 @@ describe('Session', () => {
         await session.sendAvailableCommandsUpdate();
         buildSnapshot.mockResolvedValue({
           ...snapshot,
-          availableSkillDetails: [{ ...skill, body: `${skill.body}y` }],
+          availableSkillDetails: [
+            { ...skill, description: 'Review code changes thoroughly' },
+          ],
         });
         await session.sendAvailableCommandsUpdate();
         await session.sendAvailableCommandsUpdate();
@@ -1660,7 +1704,9 @@ describe('Session', () => {
           ...updates[0],
           _meta: {
             availableSkills: snapshot.availableSkills,
-            availableSkillDetails: [{ ...skill, body: `${skill.body}y` }],
+            availableSkillDetails: [
+              { ...skill, description: 'Review code changes thoroughly' },
+            ],
           },
         });
         const hash = createHash('sha256')
@@ -1898,6 +1944,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '[path]',
                 source: 'builtin-command',
+                isSkill: false,
                 sourceLabel: 'Built-in',
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: ['visible'],
@@ -1994,6 +2041,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: 'skill-dir-command',
+                isSkill: true,
                 sourceLabel: '用户',
                 supportedModes: ['acp'],
                 subcommands: [],
@@ -2079,6 +2127,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: ['md'],
@@ -2197,6 +2246,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: undefined,
                 source: undefined,
+                isSkill: false,
                 sourceLabel: undefined,
                 supportedModes: ['interactive'],
                 subcommands: [],
@@ -2210,7 +2260,6 @@ describe('Session', () => {
               {
                 name: 'code-review-expert',
                 description: 'Review code changes',
-                body: 'Review instructions',
                 filePath: '/skills/code-review-expert/SKILL.md',
                 level: 'user',
                 modelInvocable: true,
@@ -2218,7 +2267,6 @@ describe('Session', () => {
               {
                 name: 'verification-pack',
                 description: 'Verify changes',
-                body: 'Verification instructions',
                 filePath: '/skills/verification-pack/SKILL.md',
                 level: 'project',
                 modelInvocable: true,
@@ -2229,7 +2277,7 @@ describe('Session', () => {
       });
     });
 
-    it('derives skill details from skill slash commands', async () => {
+    it('derives compact skill details from skill slash commands', async () => {
       getAvailableCommandsSpy.mockResolvedValueOnce([
         {
           name: 'batch',
@@ -2239,7 +2287,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2260,6 +2307,7 @@ describe('Session', () => {
               _meta: {
                 argumentHint: '<operation> <file-pattern>',
                 source: undefined,
+                isSkill: true,
                 sourceLabel: undefined,
                 supportedModes: ['interactive', 'non_interactive', 'acp'],
                 subcommands: [],
@@ -2273,7 +2321,6 @@ describe('Session', () => {
               {
                 name: 'batch',
                 description: 'Run a batch operation',
-                body: 'Batch instructions',
                 level: 'bundled',
                 modelInvocable: false,
               },
@@ -2281,6 +2328,72 @@ describe('Session', () => {
           },
         },
       });
+    });
+
+    it('omits large skill bodies from skillManager and suppresses body-only changes', async () => {
+      let currentBody = 'x'.repeat(250_000);
+      getAvailableCommandsSpy.mockImplementation(async () => [
+        {
+          name: 'review',
+          description: 'Review code changes',
+          kind: 'skill',
+          modelInvocable: true,
+          skillDetail: {
+            name: 'review',
+            description: 'Review code changes',
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+          },
+        },
+      ]);
+      mockConfig.getSkillManager = vi.fn().mockReturnValue({
+        listSkills: vi.fn().mockImplementation(async () => [
+          {
+            name: 'model-only-skill',
+            description: 'Skill present only in skillManager',
+            body: currentBody,
+            filePath: '/skills/model-only-skill/SKILL.md',
+            level: 'user',
+          },
+          {
+            name: 'review',
+            description: 'Review code changes',
+            body: currentBody,
+            filePath: '/skills/review/SKILL.md',
+            level: 'project',
+          },
+        ]),
+      });
+
+      await session.sendAvailableCommandsUpdate();
+      currentBody = 'y'.repeat(250_000);
+      await session.sendAvailableCommandsUpdate();
+
+      expect(mockClient.sessionUpdate).toHaveBeenCalledTimes(1);
+      const sentUpdate = vi.mocked(mockClient.sessionUpdate).mock.calls[0]![0]
+        .update as {
+        _meta?: { availableSkillDetails?: Array<Record<string, unknown>> };
+      };
+      expect(sentUpdate._meta?.availableSkillDetails).toEqual([
+        {
+          name: 'model-only-skill',
+          description: 'Skill present only in skillManager',
+          filePath: '/skills/model-only-skill/SKILL.md',
+          level: 'user',
+          modelInvocable: true,
+        },
+        {
+          name: 'review',
+          description: 'Review code changes',
+          filePath: '/skills/review/SKILL.md',
+          level: 'project',
+          modelInvocable: true,
+        },
+      ]);
+      for (const detail of sentUpdate._meta?.availableSkillDetails ?? []) {
+        expect(detail).not.toHaveProperty('body');
+      }
+      expect(JSON.stringify(sentUpdate)).not.toContain('xxxx');
     });
 
     it('derives availableSkills from skillManager and skill slash commands combined', async () => {
@@ -2295,7 +2408,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'batch',
             description: 'Run a batch operation',
-            body: 'Batch instructions',
             level: 'bundled',
           },
         },
@@ -2343,7 +2455,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-command',
             description: 'Disabled slash skill',
-            body: 'Hidden instructions',
             level: 'project',
           },
         },
@@ -2479,7 +2590,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'disabled-extension-skill',
             description: 'Disabled extension skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2551,7 +2661,6 @@ describe('Session', () => {
             name: 'disabled-ext:pdf',
             authoredName: 'pdf',
             description: 'Inactive skill',
-            body: 'Hidden instructions',
             level: 'extension',
             extensionName: 'disabled-ext',
           },
@@ -2595,7 +2704,6 @@ describe('Session', () => {
           skillDetail: {
             name: 'review',
             description: 'Active review skill',
-            body: 'Visible instructions',
             level: 'extension',
             extensionName: 'active-ext',
           },

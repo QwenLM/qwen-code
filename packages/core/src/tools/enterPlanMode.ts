@@ -31,16 +31,13 @@ export interface EnterPlanModeParams {
   userRequested?: boolean;
 }
 
-const enterPlanModeToolDescription = `Use this tool only after the user explicitly asks to switch into plan mode or confirms they want plan mode. Entering plan mode is a privilege reduction, so it does not require user confirmation at execution time.
+const enterPlanModeToolDescription = `Enter read-only plan mode to agree on an approach before making changes. Present the plan for approval with ${ToolNames.EXIT_PLAN_MODE}.
 
-## When to Use This Tool
-Use this tool when the user has opted into plan mode for a task that should be read-only while the plan is formed, such as multi-file changes, design choices, or ambiguous requirements.
+In default, auto-edit and auto, enter proactively when unresolved scope or competing approaches could cause substantial rework. If repeated questions reveal such a decision mid-task, pause further changes and plan the remaining work together.
 
-## When NOT to Use This Tool
-Do not use this tool just because a task involves planning, is complex, or requires investigation. In the current mode, you can still think, inspect files, ask clarifying questions, and present a plan without switching modes.
+Stay in the current mode for research, a request for a written plan alone, or a clear implementation path. Ask directly about a single missing detail. Respect a user's decision to skip or leave plan mode.
 
-## Important
-If plan mode seems helpful but the user has not asked for it, ask first. Do NOT use this tool if the user has explicitly asked you not to use plan mode.`;
+In any mode, honor an explicit request to switch to plan mode. In YOLO, only enter if the user explicitly requests or confirms the switch this turn.`;
 
 const enterPlanModeToolSchemaData: FunctionDeclaration = {
   name: 'enter_plan_mode',
@@ -122,7 +119,8 @@ class EnterPlanModeToolInvocation extends BaseToolInvocation<
     // exit paths require user interaction that cannot be fulfilled.
     const isAcpMode =
       this.config.getExperimentalZedIntegration?.() ||
-      this.config.getInputFormat?.() === InputFormat.STREAM_JSON;
+      (this.config.getInputFormat?.() === InputFormat.STREAM_JSON &&
+        this.config.getSdkMode());
 
     if (!this.config.isInteractive() && !isAcpMode) {
       return {

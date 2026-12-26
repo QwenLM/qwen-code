@@ -69,6 +69,7 @@ describe('User Dream agent planner', () => {
   it('does not include project transcripts in its task', () => {
     const prompt = buildUserConsolidationTaskPrompt(getUserAutoMemoryRoot());
     expect(prompt).toContain('Do not read any project memory');
+    expect(prompt).toContain('top-level `archive/` directory');
     expect(prompt).toContain('description`, `category`, `usage_scenarios`');
     expect(prompt).toContain('2-6 discriminative retrieval terms');
     expect(prompt).toContain('at most 64 characters');

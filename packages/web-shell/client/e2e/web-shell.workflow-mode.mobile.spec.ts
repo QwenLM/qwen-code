@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -15,7 +15,7 @@ for (const { language, theme } of [
   { language: 'en', theme: 'light' },
   { language: 'zh-CN', theme: 'dark' },
 ]) {
-  test(`touch Workflow control keeps unavailable-on reversible at 390px ${language} ${theme} @smoke`, async ({
+  test(`touch Workflow control keeps unavailable-on reversible at 390px ${language} ${theme}`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });

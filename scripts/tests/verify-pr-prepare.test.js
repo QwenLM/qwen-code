@@ -8,6 +8,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -25,7 +26,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { executionApprovalErrors } from '../../scripts/verify-pr-check.mjs';
 import {
   FORCE_HARDWARE_ENV,
@@ -130,9 +131,29 @@ function makeTmpDir() {
   return dir;
 }
 
-/** A clone with one commit per side, so both OIDs exist locally. */
+// Keep the seed out of per-test cleanup. Copy .git too so tests can change
+// refs, hooks and repository settings without touching another case.
+let seed;
+afterAll(() => {
+  if (seed) rmSync(seed.dir, { recursive: true, force: true });
+});
+
 function makeRepo() {
+  if (!seed) {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-pr-seed-'));
+    try {
+      seed = createSeed(dir);
+    } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
+      throw error;
+    }
+  }
   const dir = makeTmpDir();
+  cpSync(seed.dir, dir, { recursive: true });
+  return { dir, base: seed.base, head: seed.head };
+}
+
+function createSeed(dir) {
   const git = (...args) =>
     execFileSync('git', args, { cwd: dir, env: gitEnv, encoding: 'utf8' });
   git('init', '-q');
@@ -6990,6 +7011,30 @@ describe('PR #18609 Round-18 detector and diff-range regressions', () => {
         '.github/workflows/ci.yml',
         '.github/workflows/release.yml',
         'packages/cli/src/startup/startup-prefetch.ts',
+        'packages/core/src/omni/policy/tools/convert-image.ts',
+      ]),
+    ).toEqual([]);
+  });
+
+  it('R19-4: untar/unzip/extract-image scripts trigger, while unrelated extract and zip utilities stay untriggered', () => {
+    expect(
+      detectFidelityTriggerPaths([
+        'scripts/untar.sh',
+        'scripts/untar-image.sh',
+        'scripts/unzip.sh',
+        'scripts/extract-image.sh',
+      ]),
+    ).toEqual([
+      'scripts/extract-image.sh',
+      'scripts/untar-image.sh',
+      'scripts/untar.sh',
+      'scripts/unzip.sh',
+    ]);
+    expect(
+      detectFidelityTriggerPaths([
+        'packages/core/src/memory/extract.ts',
+        'packages/core/src/extension/zip-extraction.ts',
+        'packages/harness/core/src/hooks/imagePrepare.ts',
         'packages/core/src/omni/policy/tools/convert-image.ts',
       ]),
     ).toEqual([]);
