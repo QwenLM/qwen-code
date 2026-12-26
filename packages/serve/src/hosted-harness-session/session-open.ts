@@ -3203,19 +3203,38 @@ export function registerHostedSessionOpenRoutes({
         | undefined;
       let resumeModel: HostedModelRequest | undefined;
       let committedModelOutput: { promptId: string } | undefined;
+      let hookBlockedModelResume = false;
+      const noteHookAfterRequest =
+        (target: string) => (operationId: string) => {
+          hookBlockedModelResume = true;
+          writeStderrLineSafe(
+            `qwen serve: Hosted Session ${sessionId} model resume skipped (hook_after_request): prompt=${sanitizeDaemonLogLine(target)} operation=${sanitizeDaemonLogLine(operationId)}`,
+          );
+        };
       if (
-        takeover &&
+        !lifecycle &&
+        takeoverFlags &&
         unsettled &&
-        body?.['cancellationTakeover'] !== true &&
-        !session.hooks &&
-        !session.mcp
+        body?.['cancellationTakeover'] !== true
       ) {
-        committedModelOutput = await findHostedCommittedModelOutput(
-          managed,
-          unsettled,
-        );
-        if (!committedModelOutput)
-          resumeModel = await findHostedModelRequest(managed, unsettled);
+        committedModelOutput = session.hooks?.hasPendingOperations
+          ? undefined
+          : await findHostedCommittedModelOutput(managed, unsettled);
+        if (!committedModelOutput) {
+          const candidate = await findHostedModelRequest(
+            managed,
+            unsettled,
+            noteHookAfterRequest(unsettled),
+          );
+          if (candidate && session.hooks?.hasPendingOperations) {
+            hookBlockedModelResume = true;
+            writeStderrLineSafe(
+              `qwen serve: Hosted Session ${sessionId} model resume skipped (pending_hooks): prompt=${sanitizeDaemonLogLine(unsettled)} pending_hooks=true`,
+            );
+          } else {
+            resumeModel = candidate;
+          }
+        }
         if (resumeModel) {
           const text = await hostedOriginalPromptText(managed, unsettled);
           if (text === undefined)
@@ -3223,7 +3242,12 @@ export function registerHostedSessionOpenRoutes({
               'Original model Prompt is missing.',
             );
           resume = { promptId: unsettled, text, parts: [] };
-        } else if (!committedModelOutput && driveRecovery) {
+        } else if (
+          !committedModelOutput &&
+          driveRecovery &&
+          !session.hooks &&
+          !session.mcp
+        ) {
           const text = await findHostedUnstartedPrompt(managed, unsettled);
           if (text !== undefined) resume = { promptId: unsettled, text };
         }
@@ -3579,15 +3603,23 @@ export function registerHostedSessionOpenRoutes({
           (item) => item.type === 'assistant',
         );
         const tail = current.slice(lastAssistant + 1);
-        if (promptId)
-          resume =
-            (await savedToolResults(
+        if (promptId && !resume && !hookBlockedModelResume) {
+          if (session.hooks && !takeoverFlags)
+            await findHostedModelRequest(
               managed,
               promptId,
-              authorization,
-              current,
-              fileHistory,
-            )) ?? resume;
+              noteHookAfterRequest(promptId),
+            );
+          if (!hookBlockedModelResume)
+            resume =
+              (await savedToolResults(
+                managed,
+                promptId,
+                authorization,
+                current,
+                fileHistory,
+              )) ?? resume;
+        }
         if (
           promptId &&
           authorization.status === 'runnable' &&
