@@ -136,12 +136,15 @@ export function useComposerEffort({
     scope.workspaceCwd || scope.workspaceId
       ? `qwen:composer-effort:${JSON.stringify([scope.daemonBaseUrl, scope.workspaceId, scope.workspaceCwd])}`
       : '';
+  const sessionId = scope.sessionId;
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<{
     id: string;
     sourceModel: string;
     effort?: ReasoningSelection;
     token: symbol;
+    key: string;
+    sessionId?: string | null;
   }>();
   const request = useRef<symbol | null>(null);
   useLayoutEffect(() => {
@@ -150,7 +153,7 @@ export function useComposerEffort({
     return () => {
       request.current = null;
     };
-  }, [key, scope.sessionId]);
+  }, [key, sessionId]);
 
   const selectEffort = useCallback(
     async (
@@ -214,7 +217,14 @@ export function useComposerEffort({
         return;
       }
       if (success !== false) {
-        setPending({ id, sourceModel: currentModel, effort, token });
+        setPending({
+          id,
+          sourceModel: currentModel,
+          effort,
+          token,
+          key,
+          sessionId,
+        });
         return;
       }
     } catch {
@@ -227,6 +237,12 @@ export function useComposerEffort({
   // Read the committed target's controls and callback, never the previous render's.
   useLayoutEffect(() => {
     if (!pending) return;
+    if (pending.key !== key || pending.sessionId !== sessionId) {
+      request.current = null;
+      setBusy(false);
+      setPending(undefined);
+      return;
+    }
     if (request.current !== null && pending.token !== request.current) return;
     if (currentModel !== pending.id) {
       if (request.current === null) {
@@ -266,7 +282,16 @@ export function useComposerEffort({
       return;
     }
     void selectEffort(pending.effort);
-  }, [pending, currentModel, reasoning, disabled, selectEffort, key, close]);
+  }, [
+    pending,
+    currentModel,
+    reasoning,
+    disabled,
+    selectEffort,
+    key,
+    sessionId,
+    close,
+  ]);
 
   useEffect(() => {
     if (!pending || pending.token !== request.current) return;

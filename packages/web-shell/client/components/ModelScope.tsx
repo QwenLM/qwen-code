@@ -12,18 +12,6 @@ export type ModelSelection = NonNullable<
   Parameters<DaemonSessionActions['setModel']>[1]
 >;
 
-export function isQueuedModelSwitch(result: unknown): boolean {
-  if (!result || typeof result !== 'object') return false;
-  const meta = (result as { _meta?: unknown })._meta;
-  if (!meta || typeof meta !== 'object') return false;
-  const boundary = (meta as { modelBoundary?: unknown }).modelBoundary;
-  return Boolean(
-    boundary &&
-      typeof boundary === 'object' &&
-      typeof (boundary as { id?: unknown }).id === 'string',
-  );
-}
-
 export function guardModelItems<T extends { id: string; disabled?: boolean }>(
   items: T[],
   disabled: boolean,
