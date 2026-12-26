@@ -165,6 +165,72 @@ test('resolveAffectedWorkspacesForShard fails closed on path traversal or wrong 
   );
 });
 
+test('resolveAffectedWorkspacesForShard fails closed to FULL when files is empty and test:ci has non-Vitest preamble', () => {
+  // Real repo check: packages/sdk-typescript runs typecheck:public-surface &&
+  // vitest run, whereas packages/settings runs plain vitest run.
+  const realPlan = resolveAffectedWorkspacesForShard({
+    data: {
+      mode: 'scoped',
+      workspaces: {
+        'packages/sdk-typescript': { mode: 'selected', files: [] },
+        'packages/settings': { mode: 'selected', files: [] },
+      },
+    },
+    workspaceTokens: ['packages/sdk-typescript', 'packages/settings'],
+    suiteArgs: ['--shard=1/2'],
+    root: repoRoot,
+  });
+  assert.deepEqual(
+    realPlan.full.map((f) => f.token),
+    ['packages/sdk-typescript'],
+  );
+  assert.deepEqual(realPlan.skippedEmpty, [
+    { token: 'packages/settings', dir: 'packages/settings' },
+  ]);
+
+  // Fixture check covering chained vs plain vitest test:ci scripts.
+  const dir = mkdtempSync(join(tmpdir(), 'resolve-affected-preamble-'));
+  try {
+    mkdirSync(join(dir, 'packages/plain'), { recursive: true });
+    mkdirSync(join(dir, 'packages/chained'), { recursive: true });
+    writeFileSync(
+      join(dir, 'packages/plain/package.json'),
+      JSON.stringify({
+        name: '@test/plain',
+        scripts: { 'test:ci': 'vitest run --config vitest.config.ts' },
+      }),
+    );
+    writeFileSync(
+      join(dir, 'packages/chained/package.json'),
+      JSON.stringify({
+        name: '@test/chained',
+        scripts: { 'test:ci': 'npm run build && vitest run' },
+      }),
+    );
+    const fixturePlan = resolveAffectedWorkspacesForShard({
+      data: {
+        mode: 'scoped',
+        workspaces: {
+          'packages/plain': { mode: 'selected', files: [] },
+          'packages/chained': { mode: 'selected', files: [] },
+        },
+      },
+      workspaceTokens: ['packages/plain', 'packages/chained'],
+      suiteArgs: ['--shard=1/2'],
+      root: dir,
+    });
+    assert.deepEqual(fixturePlan.skippedEmpty, [
+      { token: 'packages/plain', dir: 'packages/plain' },
+    ]);
+    assert.deepEqual(
+      fixturePlan.full.map((f) => f.token),
+      ['packages/chained'],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test(
   'run-unit-test-lanes.sh handles cache hit/miss, push never-skip, affected-tests sharding, fail-closed fallback, and extra_tests',
   { skip: process.platform === 'win32' },

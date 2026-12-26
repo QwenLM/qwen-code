@@ -295,12 +295,27 @@ export function provisionLightweightLintTools({
           `Lightweight install did not produce prettier@${prettierVersion} and yaml@${yamlVersion}`,
         );
       }
-      rmSync(toolDir, { recursive: true, force: true });
       try {
         renameSync(stageDir, toolDir);
-      } catch (err) {
+      } catch {
         if (!hasValidToolDir(toolDir, prettierVersion, yamlVersion)) {
-          throw err;
+          // Only corrupt/partial residue (never a valid live cache) is moved
+          // aside so a concurrent slot's live symlinks are never deleted.
+          const corruptAside = `${toolDir}.corrupt-${process.pid}-${Date.now()}`;
+          try {
+            renameSync(toolDir, corruptAside);
+          } catch {
+            // Another writer may have already moved or replaced it.
+          } finally {
+            rmSync(corruptAside, { recursive: true, force: true });
+          }
+          try {
+            renameSync(stageDir, toolDir);
+          } catch (retryErr) {
+            if (!hasValidToolDir(toolDir, prettierVersion, yamlVersion)) {
+              throw retryErr;
+            }
+          }
         }
       }
     } finally {

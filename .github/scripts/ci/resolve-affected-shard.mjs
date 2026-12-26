@@ -68,6 +68,20 @@ function loadWorkspaceNameToDir(root) {
   return map;
 }
 
+function isPlainVitestTestCi(root, wsDir) {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(join(root, wsDir, 'package.json'), 'utf8'),
+    );
+    const script = pkg?.scripts?.['test:ci'];
+    if (typeof script !== 'string') return false;
+    const trimmed = script.trim();
+    return /^vitest\b/.test(trimmed) && !/(?:&&|\|\||[;|`\r\n])/.test(trimmed);
+  } catch {
+    return false;
+  }
+}
+
 function toSafeWorkspaceRelPath(rawPath, wsDir) {
   if (typeof rawPath !== 'string' || !rawPath) return null;
   if (/[\0\r\n\t]/.test(rawPath)) return null;
@@ -177,6 +191,16 @@ export function resolveAffectedWorkspacesForShard({
 
     const uniqueSorted = [...new Set(relFiles)].sort();
     if (uniqueSorted.length === 0) {
+      // Do not skip a workspace whose `test:ci` runs a non-Vitest preamble
+      // (e.g. `npm run typecheck:public-surface && vitest run` in sdk-typescript
+      // or `npm run build && vitest run` in integrations/*).
+      if (!isPlainVitestTestCi(root, wsDir)) {
+        full.push({
+          token,
+          reason: 'test:ci has non-vitest preamble; refusing empty skip',
+        });
+        continue;
+      }
       skippedEmpty.push({ token, dir: wsDir });
       continue;
     }

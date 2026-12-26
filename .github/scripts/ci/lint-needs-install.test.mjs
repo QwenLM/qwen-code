@@ -220,6 +220,86 @@ test('provisionLightweightLintTools caches under XDG_DATA_HOME and cleans node_m
   }
 });
 
+test('provisionLightweightLintTools preserves a concurrent valid toolDir untouched and replaces corrupt residue', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lint-lightweight-race-'));
+  try {
+    const cwd = join(root, 'repo');
+    const xdgData = join(root, 'xdg-data');
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(xdgData, { recursive: true });
+
+    const populateValid = (dir, marker) => {
+      mkdirSync(join(dir, 'node_modules/prettier'), { recursive: true });
+      mkdirSync(join(dir, 'node_modules/yaml'), { recursive: true });
+      mkdirSync(join(dir, 'node_modules/.bin'), { recursive: true });
+      writeFileSync(
+        join(dir, 'node_modules/prettier/package.json'),
+        JSON.stringify({ name: 'prettier', version: '3.6.1' }),
+      );
+      writeFileSync(
+        join(dir, 'node_modules/yaml/package.json'),
+        JSON.stringify({ name: 'yaml', version: '2.9.0' }),
+      );
+      writeFileSync(join(dir, 'node_modules/.bin/prettier'), '#!/bin/sh\n');
+      if (marker) {
+        writeFileSync(join(dir, 'winner-marker'), marker);
+      }
+    };
+
+    const sharedToolDir = join(
+      xdgData,
+      'qwen-lint-tools',
+      'v1-prettier-3.6.1-yaml-2.9.0',
+    );
+    const result = provisionLightweightLintTools({
+      cwd,
+      env: { XDG_DATA_HOME: xdgData },
+      prettierVersion: '3.6.1',
+      yamlVersion: '2.9.0',
+      runNpm: (_args, { cwd: stageDir }) => {
+        // Simulate another concurrent runner slot publishing a valid toolDir
+        // before our stageDir rename runs.
+        populateValid(sharedToolDir, 'job-a-live');
+        populateValid(stageDir, 'job-b-loser');
+      },
+      verifyImports: () => {},
+    });
+    assert.equal(result.toolDir, sharedToolDir);
+    assert.equal(
+      readFileSync(join(sharedToolDir, 'winner-marker'), 'utf8'),
+      'job-a-live',
+      'concurrent live cache entry must remain untouched',
+    );
+
+    // Corrupt/partial residue (missing yaml) must be moved aside and replaced.
+    const corruptRoot = join(root, 'xdg-corrupt');
+    const corruptDir = join(
+      corruptRoot,
+      'qwen-lint-tools',
+      'v1-prettier-3.6.1-yaml-2.9.0',
+    );
+    mkdirSync(join(corruptDir, 'node_modules/prettier'), { recursive: true });
+    writeFileSync(join(corruptDir, 'stale-corrupt'), 'broken');
+    provisionLightweightLintTools({
+      cwd,
+      env: { XDG_DATA_HOME: corruptRoot },
+      prettierVersion: '3.6.1',
+      yamlVersion: '2.9.0',
+      runNpm: (_args, { cwd: stageDir }) => {
+        populateValid(stageDir, 'rebuilt');
+      },
+      verifyImports: () => {},
+    });
+    assert.equal(existsSync(join(corruptDir, 'stale-corrupt')), false);
+    assert.equal(
+      readFileSync(join(corruptDir, 'winner-marker'), 'utf8'),
+      'rebuilt',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('ci.yml wires demand-driven lint install fail-closed and registers this suite', () => {
   const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
   assert.ok(ci.includes("id: 'lint_install_mode'"));
