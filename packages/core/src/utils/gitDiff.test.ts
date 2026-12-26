@@ -558,6 +558,18 @@ describe('fetchGitDiffHunksForFile', () => {
     expect(lines).not.toContain('+one');
   });
 
+  it('treats brackets in an untracked path literally', async () => {
+    await commit(repo, { 'u.tsx': 'original\n' });
+    await write(repo, {
+      'u.tsx': 'modified\n',
+      '[user].tsx': 'new file\n',
+    });
+
+    const result = await hunksFor(repo, '[user].tsx');
+    expect(result.hunks).toHaveLength(1);
+    expect(result.hunks[0].lines).toEqual(['+new file']);
+  });
+
   it('synthesizes an all-added hunk for an untracked file', async () => {
     await commit(repo, { 'a.txt': 'a\n' });
     await write(repo, { 'new.txt': 'x\ny\n' });
@@ -622,6 +634,12 @@ describe('fetchGitDiffHunksForFile', () => {
     await commit(repo, { 'a.txt': 'a\n', '.gitignore': 'ignored.log\n' });
     await write(repo, { 'ignored.log': 'secret\n' });
     expect(await fetchGitDiffHunksForFile(repo, 'ignored.log')).toBeNull();
+  });
+
+  it('returns null for an ignored path that also matches an untracked file', async () => {
+    await commit(repo, { '.gitignore': '\\[user].tsx\n' });
+    await write(repo, { '[user].tsx': 'secret\n', 'u.tsx': 'sibling\n' });
+    expect(await fetchGitDiffHunksForFile(repo, '[user].tsx')).toBeNull();
   });
 
   it('rejects unsafe relative paths (traversal / empty)', async () => {
