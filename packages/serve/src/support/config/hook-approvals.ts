@@ -228,9 +228,10 @@ function stripPerHookEnabledFlag(eventDefinitions: unknown): unknown {
           const clonedHook: Record<string, unknown> = Object.create(null);
           for (const [hk, hv] of Object.entries(hook)) {
             // `summarizeProjectHooks` displays every runnable hook regardless
-            // of `enabled`, so toggling `enabled` on a reviewed hook never
-            // introduces an unreviewed command and must keep approval intact.
-            if (hk !== 'enabled') {
+            // of `enabled` or `requiresCheckout`, so toggling either on a
+            // reviewed hook never introduces an unreviewed command and must
+            // keep approval intact.
+            if (hk !== 'enabled' && hk !== 'requiresCheckout') {
               clonedHook[hk] = hv;
             }
           }

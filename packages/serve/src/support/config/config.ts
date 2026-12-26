@@ -2169,6 +2169,18 @@ export async function loadCliConfig(
   // Top tier = bundled Mem0, session-injected (ACP/IDE), and `--mcp-config`.
   // CLI wins over the session source. All sit above settings/`.mcp.json`
   // and are never gated (#4615).
+  let lazyWorktreeMaterializedForMcp = false;
+  if (
+    !agentHostReadOnly &&
+    argv.mcpConfig &&
+    (await isLazyWorktree(workingDir))
+  ) {
+    lazyWorktreeMaterializedForMcp = true;
+    const { materializeLazyWorktree } = await import(
+      '@qwen-code/qwen-code-core/services/lazy-worktree.js'
+    );
+    await materializeLazyWorktree(workingDir);
+  }
   const cliMcpServers = agentHostReadOnly
     ? undefined
     : parseMcpConfig(argv.mcpConfig);
@@ -2233,7 +2245,7 @@ export async function loadCliConfig(
       ? undefined
       : getPendingGatedMcpServers(mcpServers, cwd);
   let checkoutDecision: string | undefined;
-  if (await isLazyWorktree(workingDir)) {
+  if (lazyWorktreeMaterializedForMcp || (await isLazyWorktree(workingDir))) {
     const reasons: string[] = [];
     if (workingDir === cwd) reasons.push('standalone-workspace');
     if (lspEnabled) reasons.push('lsp');

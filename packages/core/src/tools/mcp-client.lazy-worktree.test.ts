@@ -58,7 +58,9 @@ describe('MCP stdio transport lazy worktree materialization', () => {
         () => true,
       );
       expect(order).toEqual(['materialize', 'spawn']);
-      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(worktree);
+      expect(materializeLazyWorktreeMock).toHaveBeenCalledWith(
+        await fsp.realpath(worktree),
+      );
     } finally {
       stdioSpy.mockRestore();
       await fsp.rm(root, { recursive: true, force: true });

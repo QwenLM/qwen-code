@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
@@ -18,6 +20,7 @@ import {
   needsStartupHooks,
   needsStartupMcpCheckout,
 } from './lazy-startup.js';
+import { loadCliConfig, type CliArgs } from './config.js';
 
 const command = {
   type: HookType.Command as const,
@@ -73,37 +76,54 @@ describe('extension checkout dependencies', () => {
   it.each([
     'an extension store transaction is in progress or awaits recovery',
     'an extension install or removal is in progress or was interrupted',
-  ])('retries the concurrent-store reason %s', async (reason) => {
+    'the extension store could not be read (EACCES)',
+  ])('retries the transient reason %s', async (reason) => {
+    const starts: number[] = [];
     const spy = vi
       .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
-      .mockResolvedValueOnce({ status: 'unknown', reason })
-      .mockResolvedValueOnce({ status: 'empty' });
+      .mockImplementation(async () => {
+        starts.push(Date.now());
+        return starts.length === 1
+          ? { status: 'unknown', reason }
+          : { status: 'empty' };
+      });
     try {
       expect(
         await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
       ).toBe(false);
       expect(spy).toHaveBeenCalledTimes(2);
+      expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(15);
     } finally {
       spy.mockRestore();
     }
   });
 
-  it('requires checkout immediately for a non-transient unknown store', async () => {
-    const spy = vi
-      .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
-      .mockResolvedValue({
-        status: 'unknown',
-        reason: 'the extension store state is corrupt',
-      });
-    try {
-      expect(
-        await needsExtensionCheckout('/nonexistent/ext', '/nonexistent/store'),
-      ).toBe(true);
-      expect(spy).toHaveBeenCalledTimes(1);
-    } finally {
-      spy.mockRestore();
-    }
-  });
+  it.each([
+    {
+      name: 'non-transient',
+      reason: 'the extension store state is corrupt',
+      attempts: 1,
+    },
+    { name: 'exhausted', reason: 'the extension store is locked', attempts: 5 },
+  ])(
+    'requires checkout for a $name unknown store',
+    async ({ reason, attempts }) => {
+      const spy = vi
+        .spyOn(ExtensionStore.prototype, 'inspectEmptiness')
+        .mockResolvedValue({ status: 'unknown', reason });
+      try {
+        expect(
+          await needsExtensionCheckout(
+            '/nonexistent/ext',
+            '/nonexistent/store',
+          ),
+        ).toBe(true);
+        expect(spy).toHaveBeenCalledTimes(attempts);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 });
 
 describe('startup dependencies', () => {
@@ -236,48 +256,75 @@ describe('startup dependencies', () => {
   });
   it('classifies only servers discovery would connect at startup', () => {
     const local = { command: 'fixture' };
-    expect(needsStartupMcpCheckout({ servers: { local } })).toBe(true);
+    const check = (
+      options: Partial<Parameters<typeof needsStartupMcpCheckout>[0]> = {},
+    ) => needsStartupMcpCheckout({ servers: { local }, ...options });
+    expect(check()).toBe(true);
+    expect(check({ excluded: new Set(['local']) })).toBe(false);
+    expect(check({ excluded: new Set(['*']) })).toBe(false);
+    expect(check({ excluded: new Set(['other']) })).toBe(true);
+    expect(check({ allowed: new Set(['other']) })).toBe(false);
+    expect(check({ allowed: new Set(['loc*']) })).toBe(true);
+    expect(check({ pending: ['local'] })).toBe(false);
+    expect(check({ pending: ['other'] })).toBe(true);
     expect(
-      needsStartupMcpCheckout({
-        servers: { local },
-        excluded: new Set(['local']),
-      }),
-    ).toBe(false);
-    expect(
-      needsStartupMcpCheckout({
-        servers: { local },
-        excluded: new Set(['*']),
-      }),
-    ).toBe(false);
-    expect(
-      needsStartupMcpCheckout({
-        servers: { local },
-        excluded: new Set(['other']),
-      }),
-    ).toBe(true);
-    expect(
-      needsStartupMcpCheckout({
-        servers: { local },
-        allowed: new Set(['other']),
-      }),
-    ).toBe(false);
-    expect(
-      needsStartupMcpCheckout({
-        servers: { local },
-        allowed: new Set(['loc*']),
-      }),
-    ).toBe(true);
-    expect(
-      needsStartupMcpCheckout({ servers: { local }, pending: ['local'] }),
-    ).toBe(false);
-    expect(
-      needsStartupMcpCheckout({ servers: { local }, pending: ['other'] }),
-    ).toBe(true);
-    expect(
-      needsStartupMcpCheckout({
+      check({
         servers: { remote: { httpUrl: 'https://example.invalid/mcp' } },
       }),
     ).toBe(false);
     expect(needsStartupMcpCheckout({ servers: undefined })).toBe(false);
+  });
+});
+
+describe.runIf(process.platform === 'linux')('lazy startup MCP config', () => {
+  it('materializes before reading --mcp-config from a lazy worktree', async () => {
+    const originalCwd = process.cwd();
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), 'qwen-lazy-mcp-config-')),
+    );
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    try {
+      vi.stubEnv('HOME', root);
+      vi.stubEnv('QWEN_HOME', join(root, 'qwen'));
+      git('init', '-q', '-b', 'main');
+      git('config', 'core.hooksPath', join(root, '.git/hooks'));
+      git('config', 'user.name', 'Test');
+      git('config', 'user.email', 'test@example.invalid');
+      await writeFile(
+        join(root, 'mcp.json'),
+        JSON.stringify({
+          mcpServers: { 'from-file': { command: 'echo', args: ['hi'] } },
+        }),
+      );
+      await mkdir(join(root, 'src'));
+      await writeFile(join(root, 'src/deferred.txt'), 'later');
+      git('add', '.');
+      git('commit', '-qm', 'initial');
+      const base = git('rev-parse', 'HEAD');
+      const result = await new GitWorktreeService(root).createUserWorktree(
+        'lazy',
+        base,
+        { detached: true, lazy: true },
+      );
+      expect(result.success).toBe(true);
+      const worktree = result.worktree!.path;
+      process.chdir(worktree);
+      const config = await loadCliConfig(
+        {},
+        {
+          mcpConfig: './mcp.json',
+          acp: true,
+          sessionId: 'lazy-mcp-config',
+          sessionIdGenerated: true,
+        } as CliArgs,
+        worktree,
+      );
+      expect(config.getMcpServers()?.['from-file']).toBeDefined();
+    } finally {
+      process.chdir(originalCwd);
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -10,11 +10,7 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import type { WorkspaceChangeResult } from '@qwen-code/acp-protocol/child/families/lifecycle.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { expandHomeDir } from '@qwen-code/qwen-code-core/utils/paths.js';
-import { loadTrustedFolders } from '@qwen-code/settings/config/trustedFolders.js';
-import {
-  isTrustedLazyCdTarget,
-  materializeLazyCdTarget,
-} from './acp-agent-lazy-cd.js';
+import { statTrustedSessionCdTarget } from './acp-agent-lazy-cd.js';
 
 export interface WorkspaceRuntimeConfigOwner {
   getConfig(): Config;
@@ -104,19 +100,13 @@ async function resolveDirectoryMutation(
     : path.resolve(cwd, expanded);
   let canonicalPath = absolute;
   if (action === 'add') {
-    let stat = await fs.stat(absolute).catch(() => undefined);
-    if (!stat?.isDirectory()) {
-      const canMaterialize =
-        !folderTrustEnabled ||
-        (await isTrustedLazyCdTarget(
-          absolute,
-          (candidate) => loadTrustedFolders().isPathTrusted(candidate) === true,
-        ));
-      if (canMaterialize) {
-        await materializeLazyCdTarget(cwd, absolute);
-        stat = await fs.stat(absolute).catch(() => undefined);
-      }
-    }
+    const stat = await statTrustedSessionCdTarget(
+      absolute,
+      cwd,
+      undefined,
+      true,
+      folderTrustEnabled,
+    );
     if (!stat?.isDirectory()) {
       throw RequestError.invalidParams(
         undefined,

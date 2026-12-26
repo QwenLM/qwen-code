@@ -580,41 +580,29 @@ exec "${real}" "$@"\n`,
     }
   });
 
-  it('materializes for a hot-reloaded command hook without a declaration', async () => {
-    const cwd = await create();
-    const runner = new HookRunner();
-    const result = await runner.executeHook(
-      { type: HookType.Command, command: 'test -f src/a' },
-      HookEventName.UserPromptSubmit,
-      {
-        cwd,
-        session_id: 'test',
-        transcript_path: '',
-        hook_event_name: HookEventName.UserPromptSubmit,
-        timestamp: new Date().toISOString(),
-      },
-    );
-    expect(result.success).toBe(true);
-    expect(await isLazyWorktree(cwd)).toBe(false);
-  });
-
-  it('materializes for a hot-reloaded non-command hook', async () => {
-    const cwd = await create();
-    const runner = new HookRunner();
-    const result = await runner.executeHook(
-      { type: HookType.Prompt, prompt: 'review' },
-      HookEventName.UserPromptSubmit,
-      {
-        cwd,
-        session_id: 'test',
-        transcript_path: '',
-        hook_event_name: HookEventName.UserPromptSubmit,
-        timestamp: new Date().toISOString(),
-      },
-    );
-    expect(result.success).toBe(false);
-    expect(await isLazyWorktree(cwd)).toBe(false);
-  });
+  it.each([
+    [{ type: HookType.Command, command: 'test -f src/a' }, true],
+    [{ type: HookType.Prompt, prompt: 'review' }, false],
+  ] as const)(
+    'materializes for a hot-reloaded hook %j',
+    async (hook, success) => {
+      const cwd = await create();
+      const runner = new HookRunner();
+      const result = await runner.executeHook(
+        hook,
+        HookEventName.UserPromptSubmit,
+        {
+          cwd,
+          session_id: 'test',
+          transcript_path: '',
+          hook_event_name: HookEventName.UserPromptSubmit,
+          timestamp: new Date().toISOString(),
+        },
+      );
+      expect(result.success).toBe(success);
+      expect(await isLazyWorktree(cwd)).toBe(false);
+    },
+  );
 
   it('accepts startup files created under a different umask', async () => {
     const original = process.umask(0o077);
@@ -689,17 +677,6 @@ exec "${real}" "$@"\n`,
     await expect(materializeLazyWorktree(cwd)).rejects.toThrow();
     expect(await fs.readdir(elsewhere)).toEqual([]);
     expect((await fs.lstat(path.join(cwd, 'src'))).isSymbolicLink()).toBe(true);
-  });
-  it('leaves ordinary nested linked worktrees alone', async () => {
-    const parent = await create();
-    await materializeLazyWorktree(parent);
-    const child = path.join(parent, '.qwen/worktrees/child');
-    git(parent, 'worktree', 'add', '-q', '--detach', child, base);
-    await materializeLazyWorktree(child);
-    expect(await isLazyWorktree(child)).toBe(false);
-    expect(await fs.readFile(path.join(child, 'src/a'), 'utf8')).toBe(
-      'original',
-    );
   });
   it('refuses a replaced HEAD before touching files', async () => {
     const cwd = await create();

@@ -160,45 +160,43 @@ describe.runIf(process.platform === 'linux')(
       }
     });
 
-    it('materializes before createDirectory can poison a deferred path', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      const fs = request(h);
-      await expect(
-        fs.createDirectory!(path.join(h.worktreeRel, 'README.md')),
-      ).rejects.toMatchObject({ kind: 'file_already_exists' });
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      expect(
-        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
-      ).toBe('readme');
-    });
-
-    it('materializes before deleting a deferred file', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      const fs = request(h);
-      await fs.deleteFile!(path.join(h.worktreeRel, 'src/a'));
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      await expect(
-        fsp.stat(path.join(h.worktree, 'src/a')),
-      ).rejects.toMatchObject({ code: 'ENOENT' });
-    });
-
-    it('materializes before same-host tool writes', async () => {
-      const h = await createLazyHarness();
-      scratch = h.scratch;
-      await h.factory.writeSameHostToolText?.(
-        { originatorClientId: 'client', sessionId: 'session', route: 'TEST' },
-        {
-          path: path.join(h.worktreeRel, 'README.md'),
-          content: 'updated',
-        },
-      );
-      expect(await isLazyWorktree(h.worktree)).toBe(false);
-      expect(
-        await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
-      ).toBe('updated');
-    });
+    it.each(['createDirectory', 'deleteFile', 'sameHostWrite'] as const)(
+      'materializes before %s touches a deferred path',
+      async (operation) => {
+        const h = await createLazyHarness();
+        scratch = h.scratch;
+        const fs = request(h);
+        if (operation === 'createDirectory') {
+          await expect(
+            fs.createDirectory!(path.join(h.worktreeRel, 'README.md')),
+          ).rejects.toMatchObject({ kind: 'file_already_exists' });
+        } else if (operation === 'deleteFile') {
+          await fs.deleteFile!(path.join(h.worktreeRel, 'src/a'));
+        } else {
+          await h.factory.writeSameHostToolText?.(
+            {
+              originatorClientId: 'client',
+              sessionId: 'session',
+              route: 'TEST',
+            },
+            {
+              path: path.join(h.worktreeRel, 'README.md'),
+              content: 'updated',
+            },
+          );
+        }
+        expect(await isLazyWorktree(h.worktree)).toBe(false);
+        if (operation === 'deleteFile') {
+          await expect(
+            fsp.stat(path.join(h.worktree, 'src/a')),
+          ).rejects.toMatchObject({ code: 'ENOENT' });
+        } else {
+          expect(
+            await fsp.readFile(path.join(h.worktree, 'README.md'), 'utf8'),
+          ).toBe(operation === 'sameHostWrite' ? 'updated' : 'readme');
+        }
+      },
+    );
 
     it.each(['resolve', 'glob'] as const)(
       'materializes when fileScope uses the worktree itself as root for %s',

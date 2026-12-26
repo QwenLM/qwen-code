@@ -25,8 +25,7 @@ const EXTENSION_EMPTINESS_RETRY_DELAYS_MS = [20, 50, 100, 200] as const;
 function isTransientExtensionStoreUnknown(reason: string): boolean {
   return (
     reason === 'the extension store changed while it was read' ||
-    reason === 'the extension store could not be read (ENOENT)' ||
-    reason === 'the extension store could not be read (ENOTDIR)' ||
+    reason.startsWith('the extension store could not be read (') ||
     reason === 'extension enablement exists without a store state' ||
     reason === 'the extension store state was replaced incompletely' ||
     reason === 'the extension store is locked' ||

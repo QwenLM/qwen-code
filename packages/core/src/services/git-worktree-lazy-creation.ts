@@ -91,6 +91,7 @@ export async function prepareAndAddWorktree({
   signal,
   rawAdd,
   onBeforeAdd,
+  onAdded,
 }: {
   requested: boolean;
   detached: boolean;
@@ -104,6 +105,7 @@ export async function prepareAndAddWorktree({
   signal?: AbortSignal;
   rawAdd: (args: string[]) => Promise<unknown>;
   onBeforeAdd: () => void;
+  onAdded?: () => void;
 }): Promise<LazyWorktreeCreation> {
   const lazyCheckout = await prepareLazyWorktreeCreation({
     requested,
@@ -126,6 +128,7 @@ export async function prepareAndAddWorktree({
   } else {
     await rawAdd(worktreeAddArgs);
   }
+  onAdded?.();
   await lazyCheckout.initializeCheckout(worktreePath, base);
   return lazyCheckout;
 }

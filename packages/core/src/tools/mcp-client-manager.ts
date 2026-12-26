@@ -3465,7 +3465,6 @@ export class McpClientManager {
     const viaPool = this.pooled !== undefined && !isSdkMcpServerConfig(config);
     const pool = this.pool;
     const budget = pool?.getBudget();
-    let reservedPoolBudgetSlot = false;
     let reservedStandaloneSlot = false;
     if (pool && budget) {
       if (budget.getMode() === 'warn' && !pool.tryMakeRoomFor(name)) {
@@ -3481,7 +3480,6 @@ export class McpClientManager {
         if (held === 'refused') {
           throw new McpBudgetWouldExceedError(name);
         }
-        reservedPoolBudgetSlot = held === 'reserved';
       }
     } else if (this.budgetMode !== 'off') {
       // Standalone mode: use manager-level budget
@@ -3517,9 +3515,7 @@ export class McpClientManager {
           );
           await materializeLazyWorktree(workingDir);
         } catch (error) {
-          if (reservedPoolBudgetSlot) {
-            pool?.getBudget()?.drop(name, this);
-          } else if (reservedStandaloneSlot) {
+          if (reservedStandaloneSlot) {
             this.releaseSlotName(name);
           }
           throw error;

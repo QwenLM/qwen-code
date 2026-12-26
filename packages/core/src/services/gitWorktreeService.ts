@@ -358,9 +358,8 @@ export async function carriedOverlayStillHeldBySource(
  * an assume-unchanged (lowercase tag) or skip-worktree (`S`) bit. Such a bit
  * lets a session edit read clean, so a predicate gating a destructive sink
  * must refuse it — except for paths legitimately omitted by
- * a verified pending lazy index or `git sparse-checkout`. Sparse omissions
- * are verified against Git's own
- * current rules, not inferred from core.sparseCheckout=true alone: an
+ * `git sparse-checkout` or a verified pending lazy index. Those omissions
+ * follow Git's own rules, not core.sparseCheckout=true alone: an
  * unexpected S on an included path can hide a tracked deletion. An exempt
  * path must also be genuinely absent, so a materialized S path is never
  * waived. Refusing every S would instead strand legitimate sparse omissions.
@@ -555,8 +554,7 @@ export async function hasHiddenIndexBit(
       ])
         .then(({ stdout: out }) => out.trim())
         .catch(() => 'false');
-      const lazy =
-        sparse !== 'true' && (await matchesLazyIndex(worktreePath, stdout));
+      const lazy = await matchesLazyIndex(worktreePath, stdout);
       if (!lazy && sparse !== 'true') return true;
       // A materialized S path is never a legitimate omission, even when
       // sparse.expectFilesOutsideOfPatterns=true keeps it out of status.
@@ -861,14 +859,18 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runWorktreeStatusProbe(worktreePath, [
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      '--untracked-files=normal',
-      '--ignored=matching',
-      '-z',
-    ]);
+    const { stdout, stderr } = await runWorktreeStatusProbe(
+      worktreePath,
+      [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '--untracked-files=normal',
+        '--ignored=matching',
+        '-z',
+      ],
+      64 * 1024 * 1024,
+    );
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -4167,8 +4169,10 @@ export class GitWorktreeService {
         onBeforeAdd: () => {
           gitAddStarted = true;
         },
+        onAdded: () => {
+          checkoutCreatedByThisCall = true;
+        },
       });
-      checkoutCreatedByThisCall = true;
 
       // Configure core.hooksPath so commits inside the worktree run the
       // main repo's hooks (the new worktree's .git directory has no hooks
