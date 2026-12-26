@@ -443,11 +443,15 @@ export function isMissingOrNotDirectoryWorkspaceError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
-// Resolves symlinked ancestors of paths that do not exist yet, so an
-// unmaterialized reserved root can still be compared with canonical candidates.
-export function canonicalizePathIfPresent(
+// Kernel symlink resolution gives up around 40 hops on POSIX and 63 on
+// Windows; cap the walker so a crafted chain falls back to the lexical path
+// instead of overflowing the stack.
+const MAX_SYMLINK_HOPS = 64;
+
+function resolveCanonicalPathIfPresent(
   candidate: string,
-  seen: ReadonlySet<string> = new Set(),
+  seen: ReadonlySet<string>,
+  state: { hops: number; exceeded: boolean },
 ): string {
   const resolved = path.resolve(candidate);
   let current = resolved;
@@ -459,20 +463,30 @@ export function canonicalizePathIfPresent(
         ? canonical
         : path.join(canonical, ...missing.reverse());
     } catch {
+      let link: string | undefined;
       try {
         if (!seen.has(current) && fs.lstatSync(current).isSymbolicLink()) {
-          const link = fs.readlinkSync(current);
-          const parent = path.dirname(current);
-          const destination = path.isAbsolute(link)
-            ? link
-            : path.join(canonicalizePathIfPresent(parent, seen), link);
-          return canonicalizePathIfPresent(
-            path.join(destination, ...missing.reverse()),
-            new Set([...seen, current]),
-          );
+          link = fs.readlinkSync(current);
         }
       } catch {
         // Not a symlink (or unreadable); walk to the parent below.
+      }
+      if (link !== undefined) {
+        if (state.hops >= MAX_SYMLINK_HOPS) {
+          state.exceeded = true;
+          return resolved;
+        }
+        state.hops += 1;
+        const parent = path.dirname(current);
+        const destination = path.isAbsolute(link)
+          ? link
+          : path.join(resolveCanonicalPathIfPresent(parent, seen, state), link);
+        if (state.exceeded) return resolved;
+        return resolveCanonicalPathIfPresent(
+          path.join(destination, ...missing.reverse()),
+          new Set([...seen, current]),
+          state,
+        );
       }
       const parent = path.dirname(current);
       if (parent === current) return resolved;
@@ -480,6 +494,15 @@ export function canonicalizePathIfPresent(
       current = parent;
     }
   }
+}
+
+// Resolves symlinked ancestors of paths that do not exist yet, so an
+// unmaterialized reserved root can still be compared with canonical candidates.
+export function canonicalizePathIfPresent(candidate: string): string {
+  const fallback = path.resolve(candidate);
+  const state = { hops: 0, exceeded: false };
+  const canonical = resolveCanonicalPathIfPresent(fallback, new Set(), state);
+  return state.exceeded ? fallback : canonical;
 }
 
 export function isReservedConversationWorkspacePath(

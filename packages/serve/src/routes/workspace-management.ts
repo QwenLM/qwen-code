@@ -23,7 +23,10 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { writeStderrLine } from '../support/utils/stdioHelpers.js';
-import { canonicalizePathIfPresent as canonicalizeIfPresent } from '../serve-option-validation.js';
+import {
+  canonicalizePathIfPresent as canonicalizeIfPresent,
+  isReservedConversationWorkspacePath,
+} from '../serve-option-validation.js';
 import { MAX_REGISTERED_WORKSPACES } from '../workspace-inputs.js';
 import {
   DesktopProjectProposalError,
@@ -413,20 +416,10 @@ export function registerWorkspaceManagementRoutes(
     isWithinRoot(child, parent) ||
     child.toLowerCase() === parent.toLowerCase() ||
     isWithinRoot(child.toLowerCase(), parent.toLowerCase());
-  const isReservedWorkspacePath = (candidate: string): boolean => {
-    const resolvedCandidate = resolve(candidate);
-    const canonicalCandidate = canonicalizeIfPresent(candidate);
-    return reservedWorkspaceRoots.some((configuredRoot) => {
-      const resolvedRoot = resolve(configuredRoot);
-      const canonicalRoot = canonicalizeIfPresent(configuredRoot);
-      return (
-        resolvedCandidate === resolvedRoot ||
-        isWithinRoot(resolvedCandidate, resolvedRoot) ||
-        canonicalCandidate === canonicalRoot ||
-        isWithinRoot(canonicalCandidate, canonicalRoot)
-      );
-    });
-  };
+  const isReservedWorkspacePath = (candidate: string): boolean =>
+    reservedWorkspaceRoots.some((configuredRoot) =>
+      isReservedConversationWorkspacePath(candidate, configuredRoot),
+    );
   // A clone target that contains a reserved root is just as unsafe: the
   // clone's cancel/failure cleanup deletes the target recursively, and a
   // reserved root created inside it while the job runs would go with it.

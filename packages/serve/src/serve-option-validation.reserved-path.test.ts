@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isReservedConversationWorkspacePath } from './serve-option-validation.js';
+import {
+  canonicalizePathIfPresent,
+  isReservedConversationWorkspacePath,
+} from './serve-option-validation.js';
 
 describe('isReservedConversationWorkspacePath', () => {
   it.skipIf(process.platform === 'win32')(
@@ -43,6 +47,48 @@ describe('isReservedConversationWorkspacePath', () => {
             configuredRoot,
           ),
         ).toBe(false);
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('canonicalizePathIfPresent', () => {
+  it.skipIf(process.platform === 'win32')(
+    'returns a finite fallback for a cyclic symlink',
+    async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-cycle-'));
+      const realDir = path.join(tmpDir, 'real');
+      const aliasDir = path.join(tmpDir, 'alias');
+      const first = path.join(realDir, 'first');
+      const second = path.join(realDir, 'second');
+      await mkdir(realDir);
+      await symlink(realDir, aliasDir);
+      await symlink(second, first);
+      await symlink(first, second);
+      try {
+        expect(canonicalizePathIfPresent(path.join(aliasDir, 'first'))).toBe(
+          path.join(realpathSync.native(realDir), 'second'),
+        );
+      } finally {
+        await rm(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'falls back to the lexical path when a symlink chain exceeds the hop budget',
+    async () => {
+      const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'qws-chain-'));
+      const links = Array.from({ length: 300 }, (_, index) =>
+        path.join(tmpDir, `link-${index}`),
+      );
+      for (let index = 0; index < links.length - 1; index += 1) {
+        await symlink(links[index + 1]!, links[index]!);
+      }
+      try {
+        expect(canonicalizePathIfPresent(links[0]!)).toBe(links[0]!);
       } finally {
         await rm(tmpDir, { recursive: true, force: true });
       }
