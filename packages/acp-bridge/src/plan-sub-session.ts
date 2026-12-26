@@ -14,7 +14,10 @@ import {
   MAX_SUB_SESSION_PROMPT_CHARS,
   type CreateSubSessionInfo,
 } from './bridgeOptions.js';
+import type { PermissionResolution } from './permission/permission.js';
 import { isReservedStandaloneSessionSourceType } from './session/session-source.js';
+
+export const PLAN_SUB_SESSION_OPTION_ID = 'execute_in_sub_session';
 
 export interface PlanSubSession {
   requestId: string;
@@ -108,4 +111,77 @@ export function consumePlanSubSession(
     prompt: `Implement the following approved plan:\n\n${plan.text}`,
     completion: 'sent',
   };
+}
+
+export class PlanSubSessionApprovals {
+  readonly #approved = new WeakMap<BridgeClientSessionEntry, PlanSubSession>();
+
+  constructor(
+    private readonly resolve: (
+      sessionId?: string,
+    ) => BridgeClientSessionEntry | undefined,
+  ) {}
+
+  offer<T extends { optionId?: string }>(
+    options: T[],
+    enabled: boolean,
+    tool: RequestPermissionRequest['toolCall'],
+    entry: BridgeClientSessionEntry,
+    promptId: string | undefined,
+    requestId: string,
+  ): { options: T[]; plan?: PlanSubSession } {
+    if (
+      !options.some((option) => option.optionId === PLAN_SUB_SESSION_OPTION_ID)
+    ) {
+      return { options };
+    }
+    const plan =
+      enabled && promptId
+        ? preparePlanSubSession(tool, entry, promptId, requestId, this.resolve)
+        : undefined;
+    return {
+      plan,
+      options: plan
+        ? options
+        : options.filter(
+            (option) => option.optionId !== PLAN_SUB_SESSION_OPTION_ID,
+          ),
+    };
+  }
+
+  finish(
+    entry: BridgeClientSessionEntry,
+    plan: PlanSubSession | undefined,
+    resolution: PermissionResolution,
+    requestId: string,
+  ): 'skip' | 'cancel' | { planApprovalId: string } {
+    if (
+      resolution.kind !== 'option' ||
+      resolution.optionId !== PLAN_SUB_SESSION_OPTION_ID
+    ) {
+      return 'skip';
+    }
+    if (
+      !plan ||
+      resolution.metadata?.['expectedPlanExecutionMode'] !==
+        plan.approvedPlan.mode
+    ) {
+      return 'cancel';
+    }
+    plan.approvedPlan.assertCurrent();
+    this.#approved.set(entry, plan);
+    return { planApprovalId: requestId };
+  }
+
+  consume(
+    params: Record<string, unknown>,
+    callerSessionId: string,
+  ): CreateSubSessionInfo | undefined {
+    if (params['planApprovalId'] === undefined) return;
+    return consumePlanSubSession(
+      this.#approved,
+      this.resolve(callerSessionId),
+      params,
+    );
+  }
 }

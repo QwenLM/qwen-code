@@ -109,11 +109,7 @@ import {
 } from './session/workflow-ancestor-trust.js';
 import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
 import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
-import {
-  consumePlanSubSession,
-  preparePlanSubSession,
-  type PlanSubSession,
-} from './plan-sub-session.js';
+import { PlanSubSessionApprovals } from './plan-sub-session.js';
 import {
   isActiveDesktopProjectPrompt,
   prepareDesktopProjectPermission,
@@ -1148,10 +1144,9 @@ export class BridgeClient implements Client {
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
-  private readonly approvedPlans = new WeakMap<
-    BridgeClientSessionEntry,
-    PlanSubSession
-  >();
+  private readonly planApprovals = new PlanSubSessionApprovals((id) =>
+    this.resolveEntry(id),
+  );
 
   async requestPermission(
     params: RequestPermissionRequest,
@@ -1281,31 +1276,21 @@ export class BridgeClient implements Client {
       );
       params = desktopProject.params;
     }
-    let options = Array.isArray(params.options) ? params.options : [];
     const requestId = randomUUID();
-    const subSessionOptionId = 'execute_in_sub_session';
-    let plan: PlanSubSession | undefined;
-    if (options.some((option) => option.optionId === subSessionOptionId)) {
-      if (
+    const { options, plan } = this.planApprovals.offer(
+      Array.isArray(params.options) ? params.options : [],
+      !!(
         this.onCreateSubSession &&
         this.mediator.policy !== 'consensus' &&
         !goalTurnId &&
         !backgroundTurn &&
         permissionPromptId
-      ) {
-        plan = preparePlanSubSession(
-          params.toolCall,
-          entry,
-          permissionPromptId,
-          requestId,
-          this.resolveEntry,
-        );
-      }
-      if (!plan)
-        options = options.filter(
-          (option) => option.optionId !== subSessionOptionId,
-        );
-    }
+      ),
+      params.toolCall,
+      entry,
+      permissionPromptId,
+      requestId,
+    );
     const allowedOptionIds = new Set(
       options.map((o: { optionId?: unknown }) => String(o.optionId ?? '')),
     );
@@ -1382,23 +1367,17 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
-      if (
-        resolution.kind === 'option' &&
-        resolution.optionId === subSessionOptionId
-      ) {
-        if (
-          !plan ||
-          resolution.metadata?.['expectedPlanExecutionMode'] !==
-            plan.approvedPlan.mode
-        ) {
-          return { outcome: { outcome: 'cancelled' } };
-        }
-        plan.approvedPlan.assertCurrent();
-        this.approvedPlans.set(entry, plan);
-        return {
-          ...resolutionToAcpResponse(resolution),
-          _meta: { planApprovalId: requestId },
-        };
+      const vote = this.planApprovals.finish(
+        entry,
+        plan,
+        resolution,
+        requestId,
+      );
+      if (vote === 'cancel') {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      if (vote !== 'skip') {
+        return { ...resolutionToAcpResponse(resolution), _meta: vote };
       }
       if (
         desktopProject &&
@@ -2750,14 +2729,8 @@ export class BridgeClient implements Client {
       );
     }
     const callerSessionId = this.requireCallerSessionId(params);
-    if (params['planApprovalId'] !== undefined) {
-      const launch = consumePlanSubSession(
-        this.approvedPlans,
-        this.resolveEntry(callerSessionId),
-        params,
-      );
-      return { ...(await this.onCreateSubSession(launch)) };
-    }
+    const launch = this.planApprovals.consume(params, callerSessionId);
+    if (launch) return { ...(await this.onCreateSubSession(launch)) };
     const workspace = params['workspace'];
     const workspaceGeneration = params['workspaceGeneration'];
     const requiresYolo = params['requiresYolo'];
