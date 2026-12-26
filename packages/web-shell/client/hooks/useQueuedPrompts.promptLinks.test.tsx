@@ -784,21 +784,27 @@ describe('useQueuedPrompts prompt-link attribution', () => {
     },
   );
 
-  it('keeps pre-start removal after the display history rolls over', async () => {
-    const post = deferredPromise<PromptIdReply>();
-    sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
-    await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
-      await actPump(() => send(harness.result(), onAdmitted));
-      expect(sdkMock.actions.submitPrompt).toHaveBeenCalledOnce();
-      await actPump(() => sdkMock.publishPendingEvents([removedEvent('p')]));
-      const later = Array.from({ length: 200 }, (_, i) =>
-        removedEvent(`p-${i}`),
-      );
-      await actPump(() => sdkMock.publishPendingEvents(later));
-      await actPump(() => post.resolve({ promptId: 'p' }));
-      expect(onAdmitted).not.toHaveBeenCalled();
-    });
-  });
+  it.each([499, 500] as const)(
+    'keeps pre-start removal across %s rollover events while outstanding',
+    async (count) => {
+      const post = deferredPromise<PromptIdReply>();
+      sdkMock.actions.submitPrompt.mockReturnValueOnce(post.promise);
+      await withAdmissionHarness(IDLE_OPTS, async (harness, onAdmitted) => {
+        await actPump(() => send(harness.result(), onAdmitted));
+        expect(sdkMock.actions.submitPrompt).toHaveBeenCalledOnce();
+        await actPump(() => sdkMock.publishPendingEvents([removedEvent('p')]));
+        for (let i = 0; i < count; i += 50) {
+          const size = Math.min(50, count - i);
+          const later = Array.from({ length: size }, (_, j) =>
+            removedEvent(`p-${i + j}`),
+          );
+          await actPump(() => sdkMock.publishPendingEvents(later));
+        }
+        await actPump(() => post.resolve({ promptId: 'p' }));
+        expect(onAdmitted).not.toHaveBeenCalled();
+      });
+    },
+  );
 
   it.each([
     ['direct', true],

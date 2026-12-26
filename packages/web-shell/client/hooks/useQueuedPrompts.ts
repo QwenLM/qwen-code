@@ -665,6 +665,7 @@ export function useQueuedPrompts({
   const admissionLifecycleRef = useRef(
     new Map<string, 'started' | 'removed'>(),
   );
+  const outstandingAdmissionsRef = useRef(0);
   const midTurnAdmissionCallbacksRef = useRef(new Map<string, () => void>());
   const fireMidTurnAdmission = useCallback((messageId: string) => {
     const cb = midTurnAdmissionCallbacksRef.current.get(messageId);
@@ -2124,6 +2125,7 @@ export function useQueuedPrompts({
           admissionLifecycleRef.current,
           promptId,
           'started',
+          outstandingAdmissionsRef,
         );
         const shouldAppendLocalUserMessage =
           event.originatorClientId === undefined ||
@@ -2321,6 +2323,7 @@ export function useQueuedPrompts({
           admissionLifecycleRef.current,
           promptId,
           'removed',
+          outstandingAdmissionsRef,
         );
         if (
           removedBeforeAdmissionStart(admissionLifecycleRef.current, promptId)
@@ -2369,6 +2372,7 @@ export function useQueuedPrompts({
   const submitPendingPrompt = useCallback(
     (prompt: QueuedPrompt): Promise<void> => {
       const runAdmitted = onceCallback(prompt.onAdmitted);
+      outstandingAdmissionsRef.current += 1;
       const { id: localId, sessionId: targetSessionId } = prompt;
       const ownerToken = ownerTokenRef.current;
       const submitAbort = new AbortController();
@@ -2437,6 +2441,7 @@ export function useQueuedPrompts({
             reportError(error, t('queue.queueFailed'));
           })
           .finally(() => {
+            outstandingAdmissionsRef.current -= 1;
             if (
               submitAbortControllersRef.current.get(localId) === submitAbort
             ) {
@@ -3143,6 +3148,7 @@ export function useQueuedPrompts({
           }
         })
         .finally(() => {
+          outstandingAdmissionsRef.current -= 1;
           if (
             !refreshedInBody &&
             isCurrentOwnerTokenRef.current(ownerToken) &&
@@ -3372,6 +3378,7 @@ export function useQueuedPrompts({
         const abort = midTurnEnqueueAbortRef.current ?? new AbortController();
         midTurnEnqueueAbortRef.current = abort;
         let enqueueStarted = false;
+        outstandingAdmissionsRef.current += 1;
         let enqueueDispatched = false;
         let uploadedAttachmentReferences: DaemonSessionAttachmentReference[] =
           [];
@@ -3704,6 +3711,9 @@ export function useQueuedPrompts({
             queuedPromptsRef.current = next;
             setQueuedPrompts(next);
             reportError(error, t('queue.queueFailed'));
+          })
+          .finally(() => {
+            outstandingAdmissionsRef.current -= 1;
           });
         return true;
       }
