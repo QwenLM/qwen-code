@@ -19,6 +19,7 @@
 
 import { promises as fs } from 'node:fs';
 import { resolve } from 'node:path';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { canUseRipgrep } from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
@@ -34,6 +35,7 @@ import {
 } from './support/utils/version-probes.js';
 import { buildEnvStatusFromEnv, snapshotProcessEnv } from './env-snapshot.js';
 
+const debugLogger = createDebugLogger('DAEMON_PREFLIGHT');
 const REQUIRED_NODE_MAJOR = 22;
 
 /**
@@ -315,10 +317,19 @@ async function safeCheck(
     // is `() => safeCheck(...)`, because `safeCheck` always resolves
     // (its own try/catch swallows). So this is the only place to tag.
     const errorKind = mapDomainErrorToErrorKind(err);
+    // A failed rg probe can include the full command and multi-line stderr.
+    // Keep those diagnostics in the daemon log, not in the preflight response.
+    if (kind === 'ripgrep')
+      debugLogger.debug('Ripgrep availability check failed', err);
     return {
       kind,
       status: 'error',
-      error: err instanceof Error ? err.message : String(err),
+      ...(kind === 'ripgrep'
+        ? {
+            error: 'Ripgrep could not run.',
+            hint: 'Install a working rg on PATH. See the daemon debug log for details.',
+          }
+        : { error: err instanceof Error ? err.message : String(err) }),
       locality: 'daemon',
       ...(errorKind ? { errorKind } : {}),
     };

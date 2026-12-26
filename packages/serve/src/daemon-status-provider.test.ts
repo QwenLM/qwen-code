@@ -17,6 +17,7 @@
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
+import * as ripgrep from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
 import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createDaemonWorkspaceService } from './workspace-service/index.js';
@@ -170,6 +171,34 @@ describe('DaemonWorkspaceService — daemon-host status provider integration', (
     expect(live.cells.length).toBeGreaterThan(0);
     // Still no ACP query — env is always daemon-local.
     expect(queryCount).toBe(0);
+  });
+
+  it('keeps ripgrep probe stderr out of preflight while preserving the error kind', async () => {
+    const error = Object.assign(
+      new Error('Command failed: /private/bin/rg\nprobe stderr'),
+      { code: 'EACCES' },
+    );
+    const probe = vi
+      .spyOn(ripgrep, 'canUseRipgrep')
+      .mockRejectedValueOnce(error);
+    try {
+      const status =
+        await makeWorkspaceServiceWithProvider().getWorkspacePreflightStatus(
+          CTX,
+        );
+      expect(probe).toHaveBeenCalledWith(true);
+      expect(status.cells.find((cell) => cell.kind === 'ripgrep')).toEqual({
+        kind: 'ripgrep',
+        status: 'error',
+        errorKind: 'missing_file',
+        locality: 'daemon',
+        error: 'Ripgrep could not run.',
+        hint: 'Install a working rg on PATH. See the daemon debug log for details.',
+      });
+      expect(JSON.stringify(status)).not.toContain('probe stderr');
+    } finally {
+      probe.mockRestore();
+    }
   });
 
   it('returns daemon preflight cells with not_started ACP cells when idle', async () => {
