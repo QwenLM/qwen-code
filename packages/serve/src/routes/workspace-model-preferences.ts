@@ -25,6 +25,7 @@ import {
   writeStderrLine,
 } from '../support/utils/stdioHelpers.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
+import { isAcpMethodNotFoundError } from '../server/error-response.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
 import type {
   WorkspaceRegistry,
@@ -315,7 +316,8 @@ async function notifyPreferencesChanged(
   } catch (error) {
     if (
       !(error instanceof SessionNotFoundError) &&
-      !isGenerationClosedError(error)
+      !isGenerationClosedError(error) &&
+      !isAcpMethodNotFoundError(error)
     ) {
       refreshed = false;
       logPreferenceError('Model preferences refresh failed', error);

@@ -17,6 +17,7 @@ import type {
   BridgeWorkspaceMemoryRememberResult,
 } from './acp-session-bridge.js';
 import { WorkspaceDrainingError } from './acp-session-bridge.js';
+import { sendAcpMethodNotFoundError } from './server/error-response.js';
 import {
   createWorkspaceMemoryExtractionErrorLogger,
   shouldSuppressRememberErrorDetails,
@@ -724,6 +725,7 @@ async function validateManagedMemoryAvailable(
     return true;
   } catch (err) {
     if (!requireOpenGeneration(assertGenerationOpen, res)) return false;
+    if (sendAcpMethodNotFoundError(res, err)) return false;
     debugLogger.error('Availability check failed:', err);
     const code = `${kind}_failed`;
     res.status(500).json({

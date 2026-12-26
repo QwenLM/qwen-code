@@ -19,6 +19,7 @@ import { writeStderrLine } from '../support/utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';
 import { WorkspacePermissionRulesSessionRequiredError } from '../workspace-service/types.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import { sendAcpMethodNotFoundError } from '../server/error-response.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -174,6 +175,13 @@ export function registerWorkspacePermissionsRoutes(
           });
           return;
         }
+        if (
+          sendAcpMethodNotFoundError(res, err, {
+            route: 'POST /workspace/permissions',
+          })
+        ) {
+          return;
+        }
 
         writeStderrLine(
           `qwen serve: POST /workspace/permissions ACP error (key=${key}, scope=${permissionScope}, workspace=${boundWorkspace}): ${
@@ -306,6 +314,13 @@ export function registerWorkspaceQualifiedPermissionsRoutes(
               'A live ACP session is required to update active permission rules.',
             code: 'permission_session_required',
           });
+          return;
+        }
+        if (
+          sendAcpMethodNotFoundError(res, err, {
+            route: 'POST /workspaces/:workspace/permissions',
+          })
+        ) {
           return;
         }
         writeStderrLine(

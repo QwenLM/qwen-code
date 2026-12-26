@@ -25,7 +25,11 @@ import {
   ghRepoArgHost,
   isSafeGhRepoArg,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
-import type { SendBridgeError } from '../server/error-response.js';
+import {
+  acpMethodNotFoundPayload,
+  isAcpMethodNotFoundError,
+  type SendBridgeError,
+} from '../server/error-response.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
 import {
@@ -124,7 +128,7 @@ type GenerationOutcome =
     }
   | {
       kind: 'generation_error';
-      status: 409 | 502 | 503;
+      status: 409 | 501 | 502 | 503;
       code: string;
       message: string;
       retryable: boolean;
@@ -716,6 +720,15 @@ export function registerWorkspaceGitHubPrReviewGuideRoutes(
             } catch (err) {
               if (err instanceof WorkspaceGenerationClosedError) {
                 return { kind: 'generation_closed', error: err };
+              }
+              if (isAcpMethodNotFoundError(err)) {
+                return {
+                  kind: 'generation_error',
+                  status: 501,
+                  code: 'not_implemented',
+                  message: acpMethodNotFoundPayload(err).error,
+                  retryable: false,
+                };
               }
               debugLogger.debug('PR review guide generation failed', {
                 workspaceId: runtime.workspaceId,

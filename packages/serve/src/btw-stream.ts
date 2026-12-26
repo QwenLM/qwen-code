@@ -7,6 +7,10 @@
 import type { AcpSessionBridge } from './acp-session-bridge.js';
 import type { Response } from 'express';
 import { ArtifactLibraryStream } from './server/artifact-library-stream.js';
+import {
+  acpMethodNotFoundPayload,
+  isAcpMethodNotFoundError,
+} from './server/error-response.js';
 
 const RETENTION_MS = 60_000;
 const MAX_REQUESTS = 32;
@@ -121,12 +125,16 @@ class BtwStreamRequest {
         }
       }
       throw new Error('Side question stream ended before completion');
-    } catch {
+    } catch (error) {
       this.update({
         type: 'error',
         requestId: this.snapshot.requestId,
-        code: 'btw_failed',
-        message: 'Side question failed',
+        code: isAcpMethodNotFoundError(error)
+          ? 'not_implemented'
+          : 'btw_failed',
+        message: isAcpMethodNotFoundError(error)
+          ? acpMethodNotFoundPayload(error).error
+          : 'Side question failed',
       });
       this.abort.abort();
     }

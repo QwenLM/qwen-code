@@ -20,6 +20,7 @@ import {
   resolveTrustedRuntime,
   sendGenerationClosedError,
 } from './workspace-route-runtime.js';
+import { sendAcpMethodNotFoundError } from './server/error-response.js';
 import { WorkspaceGenerationClosedError } from './workspace-registry.js';
 import type {
   WorkspaceRegistry,
@@ -263,6 +264,7 @@ function sendError(res: Response, error: unknown): void {
     });
     return;
   }
+  if (sendAcpMethodNotFoundError(res, error)) return;
   debugLogger.warn('Workspace memory import request failed.', error);
   res.status(500).json({
     code: 'memory_import_failed',

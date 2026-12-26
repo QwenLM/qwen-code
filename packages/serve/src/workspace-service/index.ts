@@ -100,6 +100,11 @@ import {
   enrichWorkspaceHooksStatus,
   sanitizeChildHooksStatus,
 } from '../workspace-hooks-status.js';
+import {
+  errorMessage,
+  fallbackOnAcpMethodNotFound,
+  isAcpMethodNotFoundError,
+} from '../server/error-response.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -667,8 +672,12 @@ export function createDaemonWorkspaceService(
         }
         return { ...local, providers };
       }
-      return queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceProviders,
+      return fallbackOnAcpMethodNotFound(
+        () =>
+          queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceProviders,
+            () => createIdleWorkspaceProvidersStatus(boundWorkspace),
+          ),
         () => createIdleWorkspaceProvidersStatus(boundWorkspace),
       );
     },
@@ -818,17 +827,24 @@ export function createDaemonWorkspaceService(
             errors = result.errors;
           }
         } catch (err) {
-          // ACP query failed — fall back to idle placeholders and report error.
-          acpCells = idleCells;
-          const errorKind = mapDomainErrorToErrorKind(err);
-          errors = [
-            {
-              kind: 'preflight',
-              status: 'error',
-              error: err instanceof Error ? err.message : String(err),
-              ...(errorKind ? { errorKind } : {}),
-            },
-          ];
+          if (isAcpMethodNotFoundError(err)) {
+            acpCells = idleCells.map((cell) => ({
+              ...cell,
+              hint: 'not supported by this ACP engine',
+            }));
+          } else {
+            // ACP query failed — fall back to idle placeholders and report error.
+            acpCells = idleCells;
+            const errorKind = mapDomainErrorToErrorKind(err);
+            errors = [
+              {
+                kind: 'preflight',
+                status: 'error',
+                error: errorMessage(err),
+                ...(errorKind ? { errorKind } : {}),
+              },
+            ];
+          }
         }
       }
 
@@ -844,10 +860,14 @@ export function createDaemonWorkspaceService(
 
     async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext, options) {
       const { includeHealth, environment } = options ?? {};
-      let status = await queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceHooks,
+      let status = await fallbackOnAcpMethodNotFound(
+        () =>
+          queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceHooks,
+            () => createIdleWorkspaceHooksStatus(boundWorkspace),
+            includeHealth !== undefined ? { includeHealth } : undefined,
+          ),
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
-        includeHealth !== undefined ? { includeHealth } : undefined,
       );
       // Project child data before any fallback that could return it directly.
       status = sanitizeChildHooksStatus(status);
@@ -908,8 +928,12 @@ export function createDaemonWorkspaceService(
     },
 
     async getWorkspaceExtensionsStatus(_ctx: WorkspaceRequestContext) {
-      return queryWorkspaceStatus(
-        SERVE_STATUS_EXT_METHODS.workspaceExtensions,
+      return fallbackOnAcpMethodNotFound(
+        () =>
+          queryWorkspaceStatus(
+            SERVE_STATUS_EXT_METHODS.workspaceExtensions,
+            () => createIdleWorkspaceExtensionsStatus(boundWorkspace),
+          ),
         () => createIdleWorkspaceExtensionsStatus(boundWorkspace),
       );
     },

@@ -31,6 +31,7 @@ import {
   type AcpSessionBridge,
 } from './acp-session-bridge.js';
 import { safeLogValue } from './server/request-helpers.js';
+import { sendAcpMethodNotFoundError } from './server/error-response.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -416,6 +417,13 @@ export function mountWorkspaceAgentsRoutes(
         res.status(200).json(generated);
       } catch (err) {
         if (sendGenerationClosedError(res, err)) return;
+        if (
+          sendAcpMethodNotFoundError(res, err, {
+            route: 'POST /workspace/agents/generate',
+          })
+        ) {
+          return;
+        }
         writeStderrLine(
           `qwen serve: POST /workspace/agents/generate failed: ${
             err instanceof Error ? (err.stack ?? err.message) : String(err)

@@ -19,6 +19,11 @@ import {
   AcpChildCapacityExceededError,
   WorkspaceDrainingError,
 } from './acp-session-bridge.js';
+import {
+  acpMethodNotFoundPayload,
+  errorMessage,
+  isAcpMethodNotFoundError,
+} from './server/error-response.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
 const DEFAULT_ENSURE_TIMEOUT_MS = 60_000;
@@ -778,10 +783,15 @@ export class WorkspaceRuntimeCoordinator {
       state: 'error',
       revision,
       runtimeEpoch,
-      error: {
-        code: 'skills_prepare_failed',
-        message: error instanceof Error ? error.message : String(error),
-      },
+      error: isAcpMethodNotFoundError(error)
+        ? {
+            code: 'not_implemented',
+            message: acpMethodNotFoundPayload(error).error,
+          }
+        : {
+            code: 'skills_prepare_failed',
+            message: errorMessage(error),
+          },
     };
   }
 
@@ -804,13 +814,18 @@ export class WorkspaceRuntimeCoordinator {
       state: 'error',
       revision,
       runtimeEpoch,
-      error: {
-        code:
-          error instanceof WorkspaceRuntimeStillStartingError
-            ? 'mcp_prepare_timed_out'
-            : 'mcp_prepare_failed',
-        message: error instanceof Error ? error.message : String(error),
-      },
+      error: isAcpMethodNotFoundError(error)
+        ? {
+            code: 'not_implemented',
+            message: acpMethodNotFoundPayload(error).error,
+          }
+        : {
+            code:
+              error instanceof WorkspaceRuntimeStillStartingError
+                ? 'mcp_prepare_timed_out'
+                : 'mcp_prepare_failed',
+            message: errorMessage(error),
+          },
     };
   }
 

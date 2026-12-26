@@ -37,7 +37,10 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../../workspace-registry.js';
-import type { SendBridgeError } from '../../server/error-response.js';
+import {
+  isAcpMethodNotFoundError,
+  type SendBridgeError,
+} from '../../server/error-response.js';
 import {
   assertSessionArchived,
   assertSessionLoadable,
@@ -740,7 +743,12 @@ export function registerSessionTranscriptRoutes(
             },
           );
         } catch (error) {
-          if (!(error instanceof SessionNotFoundError)) throw error;
+          if (
+            !(error instanceof SessionNotFoundError) &&
+            !isAcpMethodNotFoundError(error)
+          ) {
+            throw error;
+          }
         }
         signal?.throwIfAborted();
       }
@@ -902,7 +910,12 @@ export function registerSessionTranscriptRoutes(
                     },
                   );
                 } catch (error) {
-                  if (!(error instanceof SessionNotFoundError)) throw error;
+                  if (
+                    !(error instanceof SessionNotFoundError) &&
+                    !isAcpMethodNotFoundError(error)
+                  ) {
+                    throw error;
+                  }
                 }
                 signal.throwIfAborted();
                 liveStateAfterFlush = readLiveSummaryState(runtime, id);
@@ -1131,7 +1144,12 @@ export function registerSessionTranscriptRoutes(
                       },
                     );
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (
+                      !(error instanceof SessionNotFoundError) &&
+                      !isAcpMethodNotFoundError(error)
+                    ) {
+                      throw error;
+                    }
                   }
                   signal.throwIfAborted();
                 }
@@ -1716,7 +1734,12 @@ export function registerSessionTranscriptRoutes(
                   });
                 }
               } catch (error) {
-                if (!(error instanceof SessionNotFoundError)) throw error;
+                if (
+                  !(error instanceof SessionNotFoundError) &&
+                  !isAcpMethodNotFoundError(error)
+                ) {
+                  throw error;
+                }
               }
               signal.throwIfAborted();
               const codec = await getTranscriptCursorCodec(runtime);
@@ -1887,7 +1910,12 @@ export function registerSessionTranscriptRoutes(
                         limit: 1,
                       });
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (
+                      !(error instanceof SessionNotFoundError) &&
+                      !isAcpMethodNotFoundError(error)
+                    ) {
+                      throw error;
+                    }
                   }
                   signal.throwIfAborted();
                   assertOpen?.();
@@ -2127,7 +2155,12 @@ export function registerSessionTranscriptRoutes(
                   try {
                     await runtime.bridge.flushSessionTranscript?.(sessionId);
                   } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
+                    if (
+                      !(error instanceof SessionNotFoundError) &&
+                      !isAcpMethodNotFoundError(error)
+                    ) {
+                      throw error;
+                    }
                   }
                 }
                 signal.throwIfAborted();
