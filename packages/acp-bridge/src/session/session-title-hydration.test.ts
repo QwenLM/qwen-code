@@ -96,18 +96,20 @@ describe('hydrateRestoredTitle', () => {
     }
   });
 
-  it('leaves the entry unnamed when the title read throws', () => {
+  it('treats legacy titles without a recorded source as manual', () => {
     const spy = vi
       .spyOn(SessionService.prototype, 'getSessionTitleInfo')
-      .mockImplementation(() => {
-        throw new Error('unreadable transcript');
-      });
+      .mockReturnValue({ title: 'Legacy custom title', source: undefined });
     try {
-      const entry: { displayName?: string } = {};
-      expect(() =>
-        hydrateRestoredTitle(WORKSPACE, 'sid', {}, entry),
-      ).not.toThrow();
-      expect(entry.displayName).toBeUndefined();
+      const entry: {
+        displayName?: string;
+        displayNameSource?: 'auto' | 'manual';
+      } = {};
+      hydrateRestoredTitle(WORKSPACE, 'legacy-sid', {}, entry);
+      expect(entry).toEqual({
+        displayName: 'Legacy custom title',
+        displayNameSource: 'manual',
+      });
     } finally {
       spy.mockRestore();
     }

@@ -89,12 +89,16 @@ export function makeFakeBridge(opts?: {
   resumedAs?: Readonly<Record<string, string>>;
   /** Live `displayName` by session. */
   titles?: Readonly<Record<string, string>>;
+  /** Live `titleSource` by session. */
+  titleSources?: Readonly<Record<string, 'manual' | 'auto'>>;
   /** What spawning a child with a parent reports about the marker write. */
   parentSessionPersisted?: boolean;
   /** Extra fields merged into a live session summary (worktree/prs/branch). */
   sessionSummaries?: Readonly<Record<string, Partial<BridgeSessionSummary>>>;
 }) {
   const closedSessions = new Set<string>();
+  const overrideTitles: Record<string, string> = {};
+  const overrideSources: Record<string, 'manual' | 'auto'> = {};
   const spawns: Array<{
     workspaceCwd: string;
     sessionScope?: string;
@@ -214,7 +218,14 @@ export function makeFakeBridge(opts?: {
         parentSessionId: opts?.restoredCallerParents?.[sessionId],
         sourceType: opts?.callerSourceTypes?.[sessionId],
         sourceId: opts?.sourceIds?.[sessionId],
-        displayName: opts?.titles?.[sessionId],
+        displayName: opts?.titles?.[sessionId] ?? overrideTitles[sessionId],
+        ...((overrideSources[sessionId] ?? opts?.titleSources?.[sessionId]) !==
+        undefined
+          ? {
+              titleSource: (overrideSources[sessionId] ??
+                opts?.titleSources?.[sessionId]) as 'manual' | 'auto',
+            }
+          : {}),
         ...opts?.sessionSummaries?.[sessionId],
       };
     },
@@ -258,6 +269,13 @@ export function makeFakeBridge(opts?: {
       },
     ) => {
       names.push({ sessionId, ...metadata });
+      if (metadata.displayName !== undefined) {
+        overrideTitles[sessionId] = metadata.displayName;
+        overrideSources[sessionId] = metadata.titleSource ?? 'manual';
+        if (opts?.titles) {
+          Object.assign(opts.titles, { [sessionId]: metadata.displayName });
+        }
+      }
       return metadata;
     },
     getSessionLastEventId: () => 0,

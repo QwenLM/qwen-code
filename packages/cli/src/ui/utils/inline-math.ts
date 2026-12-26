@@ -44,6 +44,10 @@ export function unescapeMarkdownDollars(text: string): string {
   );
 }
 
+export function unescapeMarkdownLinkLabel(text: string): string {
+  return text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\]\\^_`{|}~])/g, '$1');
+}
+
 export function unescapeMarkdownBeforeMath(text: string): string {
   return unescapeMarkdownDollars(`${text}$`).slice(0, -1);
 }

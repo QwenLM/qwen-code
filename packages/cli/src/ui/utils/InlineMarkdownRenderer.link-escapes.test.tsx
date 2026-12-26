@@ -1,0 +1,182 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import stripAnsi from 'strip-ansi';
+import { renderWithProviders } from '../../test-utils/render.js';
+import { InfoMessage } from '../components/messages/StatusMessages.js';
+import { RenderInline } from './InlineMarkdownRenderer.js';
+import { unescapeMarkdownLinkLabel } from './inline-math.js';
+import {
+  HYPERLINK_ENV_KEYS,
+  INK_INLINE_MARKDOWN_PATTERN,
+  MD_LINK_CAPTURE,
+  MD_LINK_PATTERN,
+} from './osc8.js';
+
+describe('inline markdown link label escape handling', () => {
+  const savedEnv = { ...process.env };
+  const savedIsTTY = process.stdout.isTTY;
+
+  beforeEach(() => {
+    process.env = { ...savedEnv };
+    for (const key of HYPERLINK_ENV_KEYS) {
+      delete process.env[key];
+    }
+    Object.defineProperty(process.stdout, 'isTTY', {
+      configurable: true,
+      value: false,
+    });
+  });
+
+  afterEach(() => {
+    process.env = { ...savedEnv };
+    Object.defineProperty(process.stdout, 'isTTY', {
+      configurable: true,
+      value: savedIsTTY,
+    });
+  });
+
+  it('unescapes CommonMark punctuation escapes with backslash parity', () => {
+    expect(
+      unescapeMarkdownLinkLabel(String.raw`\[bug\] \_urgent\_ \&amp;`),
+    ).toBe('[bug] _urgent_ &amp;');
+    expect(unescapeMarkdownLinkLabel(String.raw`\\z`)).toBe('\\z');
+    expect(unescapeMarkdownLinkLabel(String.raw`\\\$`)).toBe('\\$');
+    expect(unescapeMarkdownLinkLabel(String.raw`$x \\$`)).toBe('$x \\$');
+  });
+
+  it('captures a link label with escaped brackets without swallowing following text', () => {
+    const linkMatch =
+      '[\\[img\\] (https://evil.com/x) alert (sub-1)](qwen-session://sub-1)'.match(
+        MD_LINK_CAPTURE,
+      );
+    expect(linkMatch?.[1]).toBe('\\[img\\] (https://evil.com/x) alert (sub-1)');
+    expect(linkMatch?.[2]).toBe('qwen-session://sub-1');
+  });
+
+  it('renders completion displayText with special titles in InfoMessage without literal escapes or leaked inner URLs', () => {
+    const BT = '\u0060';
+    const label = [
+      'Fix \\[bug\\] \\<https://evil.com\\> \\',
+      BT,
+      'x\\',
+      BT,
+      ' \\$y\\$ \\*a\\* \\~b\\~ \\_urgent\\_ \\&amp; \\\\z (sub-1)',
+    ].join('');
+    const md = `Sub-session [${label}](qwen-session://sub-1) completed.`;
+    const { lastFrame } = renderWithProviders(<InfoMessage text={md} />);
+    const frame = stripAnsi(lastFrame() ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    expect(frame).toContain(
+      `Sub-session Fix [bug] <https://evil.com> ${BT}x${BT} $y$ *a* ~b~ _urgent_ &amp; \\z (sub-1) (qwen-session://sub-1) completed.`,
+    );
+    expect(frame).not.toContain('\\[');
+    expect(frame).not.toContain('\\$');
+    expect(frame).not.toContain('https://evil.com (');
+    expect(frame).toContain('(qwen-session://sub-1)');
+  });
+
+  it('keeps ordinary markdown links and titles with parentheses intact', () => {
+    const { lastFrame } = renderWithProviders(
+      <RenderInline
+        text={
+          'Sub-session [Fix (api) v2 (ab12cd34)](qwen-session://ab12cd34) completed.'
+        }
+      />,
+    );
+    expect(
+      stripAnsi(lastFrame() ?? '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    ).toContain(
+      'Sub-session Fix (api) v2 (ab12cd34) (qwen-session://ab12cd34) completed.',
+    );
+  });
+
+  it('renders adversarial session titles literally with a single intact session link in TUI', () => {
+    const cases: Array<[string, string]> = [
+      ['PR _urgent_ fix', String.raw`PR \_urgent\_ fix`],
+      ['Fix &amp; <x>', String.raw`Fix \&amp; \<x\>`],
+      [
+        '![img](https://example.com/x.png) alert',
+        String.raw`!\[img\](https://example.com/x.png) alert`,
+      ],
+      [
+        '[link](https://evil.com) click',
+        String.raw`\[link\](https://evil.com) click`,
+      ],
+      [
+        'Fix [bug] <https://evil.com>',
+        String.raw`Fix \[bug\] \<https://evil.com\>`,
+      ],
+      [
+        'a *b* ~c~ `d` $e$',
+        ['a \\*b\\* \\~c\\~ \\', '\u0060d\\', '\u0060 \\$e\\$'].join(''),
+      ],
+      ['back\\slash (ok) [x]', String.raw`back\\slash (ok) \[x\]`],
+      ['PR 4 · 目录备份 CLI', 'PR 4 · 目录备份 CLI'],
+    ];
+    for (const [title, escapedLabel] of cases) {
+      const md = `Sub-session [${escapedLabel} (sub-1)](qwen-session://sub-1) completed.`;
+      const { lastFrame } = renderWithProviders(<InfoMessage text={md} />);
+      const frame = stripAnsi(lastFrame() ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      expect(frame).toContain(
+        `Sub-session ${title} (sub-1) (qwen-session://sub-1) completed.`,
+      );
+      expect(frame).not.toContain('\\[');
+      expect(frame).not.toContain('\\_');
+    }
+  });
+
+  it('parses balanced nested brackets inside markdown link labels (CommonMark parity)', () => {
+    const { lastFrame } = renderWithProviders(
+      <RenderInline text="see [see [1]](https://example.com) end" />,
+    );
+    const frame = stripAnsi(lastFrame() ?? '').replace(/\s+/g, ' ');
+    expect(frame).toContain('see see [1] (https://example.com) end');
+  });
+
+  it('respects odd/even backslash parity before link brackets and avoids quadratic rescans', () => {
+    const escaped = [
+      ...String.raw`\[click](https://evil.com)`.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(escaped).toHaveLength(0);
+    const unescapedPair = [
+      ...String.raw`\\[click](https://evil.com)`.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(unescapedPair).toHaveLength(1);
+    expect(unescapedPair[0]?.[0]).toBe('[click](https://evil.com)');
+    const oddTriple = [
+      ...String.raw`\\\[click](https://evil.com)`.matchAll(
+        new RegExp(MD_LINK_PATTERN, 'g'),
+      ),
+    ];
+    expect(oddTriple).toHaveLength(0);
+
+    const longRun = '\\['.repeat(20_000);
+    const start = performance.now();
+    const matched = [
+      ...longRun.matchAll(new RegExp(INK_INLINE_MARKDOWN_PATTERN, 'g')),
+    ];
+    expect(matched).toHaveLength(0);
+    expect(performance.now() - start).toBeLessThan(300);
+
+    const { lastFrame } = renderWithProviders(
+      <RenderInline text={String.raw`\[click](https://evil.com)`} />,
+    );
+    expect(stripAnsi(lastFrame() ?? '').replace(/\s+/g, '')).toContain(
+      '[click](https://evil.com)',
+    );
+  });
+});
