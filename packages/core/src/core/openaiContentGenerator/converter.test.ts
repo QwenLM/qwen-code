@@ -37,6 +37,11 @@ import { convertGeminiContentsToResponsesInput } from '../openaiResponsesContent
 import type { ResponsesTextPart } from '../../utils/responses-message.js';
 import { appendAutoMemoryContext } from '../../memory/request-context.js';
 import {
+  memoryDocument,
+  legacyRecall,
+  expectLegacyReminder,
+} from '../../test-utils/legacy-memory.js';
+import {
   content,
   fnCall,
   fnResponse,
@@ -2038,6 +2043,30 @@ describe('OpenAIContentConverter', () => {
         ...toolReply('call_1'),
         content: '',
       });
+    });
+
+    it('preserves recalled legacy context after the adjacent tool response', () => {
+      const { prompt } = legacyRecall([
+        memoryDocument('/tmp/feedback.md', '- Do not invent URLs.'),
+      ]);
+      const messages = toMessages(
+        content('model', fnCall('read_file', { path: 'a.txt' }, 'call_a')),
+        content('user', fnResponse('read_file', { output: 'A' }, 'call_a'), {
+          text: prompt,
+        }),
+      );
+
+      expect(messages.map((message) => message.role)).toEqual([
+        'assistant',
+        'tool',
+        'user',
+      ]);
+      expect(callIdsOf(messages[0])).toEqual(['call_a']);
+      expect(messages[1]).toMatchObject(toolReply('call_a'));
+      expect(messages[2]?.content).toEqual([{ type: 'text', text: prompt }]);
+      const memory = textsOf(wireParts(messages[2])).join('');
+      expectLegacyReminder(memory);
+      expect(memory).toContain('- Do not invent URLs.');
     });
 
     it('should drop tool responses that are not adjacent to their assistant tool call', () => {
