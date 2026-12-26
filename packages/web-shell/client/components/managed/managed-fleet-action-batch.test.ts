@@ -15,6 +15,7 @@ const action = {
   functionCallId: 'call-approve',
   inputRevision: 1,
   policyRevision: 'policy-1',
+  source: { kind: 'tool_call', id: 'call-approve' },
   createdAt: 1,
   expiresAt: Date.now() + 60000,
   options: [],
@@ -371,7 +372,15 @@ it.each([
     },
     'Invalid Action',
   ],
+  [
+    {
+      data: [{ ...action, options: [{ id: 'allow', label: 42 }] }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
   [{ data: [{ ...action, toolName: 42 }], hasMore: false }, 'Invalid Action'],
+  [{ data: [{ ...action, sessionId: 42 }], hasMore: false }, 'Invalid Action'],
   [
     {
       data: [{ ...action, inputPreview: { text: 42 } }],
@@ -417,6 +426,13 @@ it.each([
   [
     {
       data: [{ ...action, inputPreview: [] }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, inputPreview: null }],
       hasMore: false,
     },
     'Invalid Action',
@@ -484,6 +500,28 @@ it.each([
               multiple: false,
               allowText: false,
               options: [{ id: 'o1', label: 42 }],
+            },
+          ],
+        },
+      ],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [
+        {
+          ...action,
+          kind: 'question',
+          questions: [
+            {
+              id: 'q1',
+              prompt: 'Choose',
+              required: true,
+              multiple: false,
+              allowText: false,
+              options: [{ id: 42, label: 'OK' }],
             },
           ],
         },
