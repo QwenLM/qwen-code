@@ -151,10 +151,9 @@ export class WorkerService {
   readonly #syncedNodeShellCapability = new Map<string, boolean>();
   readonly #activeNodeCapabilitySync = new Map<
     string,
-    { token: symbol; readonly promise: Promise<void>; desired: boolean }
+    { token: symbol; readonly promise: Promise<boolean>; desired: boolean }
   >();
   readonly #dirtyNodeCapabilitySync = new Set<string>();
-  readonly #lastNodeCapabilitySyncOk = new Map<string, boolean>();
   #workspaceUpsertGeneration = 0;
 
   constructor(options: WorkerServiceOptions) {
@@ -721,23 +720,21 @@ export class WorkerService {
    * burst heartbeats coalesce and shutdown after `store.close()` never emits
    * an unhandled rejection.
    */
-  syncNodeShellCapabilities(tenantId: string, nodeId: string): Promise<void> {
-    const key = `${tenantId}\0${nodeId}`;
-    const active = this.#activeNodeCapabilitySync.get(key);
-    if (active) {
-      return active.promise;
-    }
-    return this.#scheduleNodeShellCapabilitySync(tenantId, nodeId);
+  async syncNodeShellCapabilities(
+    tenantId: string,
+    nodeId: string,
+  ): Promise<void> {
+    await this.#scheduleNodeShellCapabilitySync(tenantId, nodeId);
   }
 
   #scheduleNodeShellCapabilitySync(
     tenantId: string,
     nodeId: string,
     options?: { readonly force?: boolean },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const updater = this.#javaClient?.updateExternalStorageCapabilities;
     if (!updater) {
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
     const key = `${tenantId}\0${nodeId}`;
     const force = options?.force === true;
@@ -747,13 +744,13 @@ export class WorkerService {
       if (!current || current.status === 'REVOKED') {
         this.#syncedNodeShellCapability.delete(key);
         this.#dirtyNodeCapabilitySync.delete(key);
-        return Promise.resolve();
+        return Promise.resolve(false);
       }
       initialDesired = current.capabilities.includes('fg-shell/1');
     } catch {
       this.#syncedNodeShellCapability.delete(key);
       this.#dirtyNodeCapabilitySync.delete(key);
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
 
     const active = this.#activeNodeCapabilitySync.get(key);
@@ -766,7 +763,7 @@ export class WorkerService {
     }
 
     if (!force && this.#syncedNodeShellCapability.get(key) === initialDesired) {
-      return Promise.resolve();
+      return Promise.resolve(true);
     }
 
     this.#dirtyNodeCapabilitySync.add(key);
@@ -790,7 +787,7 @@ export class WorkerService {
       JavaWorkspaceRegistrationClient['updateExternalStorageCapabilities']
     >,
     token: symbol,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let lastRunOk = false;
     try {
       while (this.#dirtyNodeCapabilitySync.delete(key)) {
@@ -810,6 +807,7 @@ export class WorkerService {
             activeEntry.desired = desired;
           }
           if (this.#syncedNodeShellCapability.get(key) === desired) {
+            lastRunOk = true;
             continue;
           }
           passGeneration = this.#workspaceUpsertGeneration;
@@ -871,8 +869,8 @@ export class WorkerService {
           }
         }
       }
+      return lastRunOk;
     } finally {
-      this.#lastNodeCapabilitySyncOk.set(key, lastRunOk);
       if (this.#activeNodeCapabilitySync.get(key)?.token === token) {
         this.#activeNodeCapabilitySync.delete(key);
       }
@@ -1190,13 +1188,12 @@ export class WorkerService {
     );
     if (existing) {
       if (this.#javaClient?.updateExternalStorageCapabilities) {
-        const key = `${params.tenantId}\0${node.nodeId}`;
-        await this.#scheduleNodeShellCapabilitySync(
+        const syncedOk = await this.#scheduleNodeShellCapabilitySync(
           params.tenantId,
           node.nodeId,
           { force: true },
         );
-        if (this.#lastNodeCapabilitySyncOk.get(key) !== true) {
+        if (!syncedOk) {
           throw new GatewayError(
             502,
             'capability_sync_failed',
@@ -1279,14 +1276,14 @@ export class WorkerService {
     if (this.#javaClient?.updateExternalStorageCapabilities) {
       const key = `${params.tenantId}\0${node.nodeId}`;
       this.#syncedNodeShellCapability.delete(key);
-      await this.#scheduleNodeShellCapabilitySync(
+      const syncedOk = await this.#scheduleNodeShellCapabilitySync(
         params.tenantId,
         node.nodeId,
         {
           force: true,
         },
       );
-      if (this.#lastNodeCapabilitySyncOk.get(key) !== true) {
+      if (!syncedOk) {
         throw new GatewayError(
           502,
           'capability_sync_failed',

@@ -487,4 +487,68 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
     expect(bound.workspaceId).toBeTruthy();
     expect(javaShellFlag).toBe(false);
   });
+
+  it('resolves idempotent existing re-bind on an already-synced healthy node for both shell and no-shell', async () => {
+    for (const nodeCaps of [['files/1', 'fg-shell/1'], ['files/1']]) {
+      const store = new SqliteGatewayStore(':memory:');
+      cleanups.push(() => store.close());
+      const relay = {
+        send: async () => ({
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            allowed: true,
+            canonicalRoot: '/Users/alice/projects/healthy-rebind',
+            markerId: 'm-hr',
+          }),
+        }),
+      } as unknown as RelayCoordinator;
+      let updateCalls = 0;
+      const javaClient: JavaWorkspaceRegistrationClient = {
+        registerExternalStorage: async () => ({}),
+        materializeExternalWorkspace: async () => ({}),
+        updateExternalStorageCapabilities: async () => {
+          updateCalls += 1;
+          return { updated: true };
+        },
+      };
+      const service = new WorkerService({
+        store,
+        relay,
+        hasActiveStream: () => true,
+        javaClient,
+        providerId: 'worker-gateway',
+      });
+      const token = service.createEnrollmentToken(
+        'tenant-1',
+        'actor-alice',
+        'Healthy Node',
+      );
+      const enrolled = service.enrollWithToken({
+        enrollmentToken: token.enrollmentToken,
+        platform: 'darwin',
+      });
+      const auth = service.authenticateBearerToken(enrolled.deviceToken)!;
+      service.recordHeartbeat(auth, {
+        connectionId: 'c-hr',
+        capabilities: nodeCaps,
+        allowedRoots: ['/Users/alice/projects'],
+      });
+      const params = {
+        tenantId: 'tenant-1',
+        actorId: 'actor-alice',
+        nodeId: enrolled.nodeId,
+        path: '/Users/alice/projects/healthy-rebind',
+        displayName: 'Healthy Rebind',
+        isolationClass: 'session' as const,
+      };
+      const first = await service.registerWorkspace(params);
+      // Flush any in-flight background pass and ensure cache settled.
+      await service.syncNodeShellCapabilities('tenant-1', enrolled.nodeId);
+      const callsAfterFirst = updateCalls;
+      const second = await service.registerWorkspace(params);
+      expect(second.workspaceId).toBe(first.workspaceId);
+      expect(updateCalls).toBe(callsAfterFirst);
+    }
+  });
 });
