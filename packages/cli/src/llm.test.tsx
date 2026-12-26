@@ -4810,7 +4810,7 @@ describe('startInteractiveUI', () => {
   vi.mock('./ui/utils/kittyProtocolDetector.js', () => ({
     detectAndEnableKittyProtocol: vi.fn(() => Promise.resolve(true)),
     disableKittyProtocol: vi.fn(),
-    pushKittyProtocolFlags: vi.fn(),
+    isKittyProtocolEnabled: vi.fn(() => true),
   }));
 
   vi.mock('./utils/cleanup.js', () => ({
@@ -4910,6 +4910,7 @@ describe('startInteractiveUI', () => {
       exitOnCtrlC: false,
       isScreenReaderEnabled: false,
       alternateScreen: true,
+      kittyKeyboard: { mode: 'enabled' },
       maxFps: 60,
     });
 
@@ -4948,6 +4949,7 @@ describe('startInteractiveUI', () => {
 
     const [, options] = renderSpy.mock.calls[0];
     expect(options).toMatchObject({ alternateScreen: false });
+    expect(options).not.toHaveProperty('kittyKeyboard.mode');
     expect(options).not.toHaveProperty('maxFps');
   });
 

@@ -47,7 +47,7 @@ import { BackgroundTaskViewProvider } from './contexts/BackgroundTaskViewContext
 import { useKittyKeyboardProtocol } from './hooks/useKittyKeyboardProtocol.js';
 import {
   disableKittyProtocol,
-  pushKittyProtocolFlags,
+  isKittyProtocolEnabled,
 } from './utils/kittyProtocolDetector.js';
 import { installTerminalRedrawOptimizer } from './utils/terminalRedrawOptimizer.js';
 import { installTerminalResizeReflow } from './utils/terminal-resize-reflow.js';
@@ -338,6 +338,9 @@ export async function startInteractiveUI(
       <AppWrapper />
     </ErrorBoundary>
   );
+  // Ink pushes the flags after entering the alternate screen and pops them
+  // before leaving it. The startup detector owns only the main-screen push.
+  const useKittyOnAlternateScreen = useVP && isKittyProtocolEnabled();
   const instance = render(
     process.env['DEBUG'] ? (
       <React.StrictMode>{appTree}</React.StrictMode>
@@ -348,19 +351,21 @@ export async function startInteractiveUI(
       exitOnCtrlC: false,
       isScreenReaderEnabled: config.getScreenReader(),
       alternateScreen: useVP,
+      kittyKeyboard: useKittyOnAlternateScreen
+        ? { mode: 'enabled' }
+        : undefined,
       ...(useVP ? { maxFps: 60 } : {}),
     },
   );
-  if (useVP) {
-    // Ink entered the alternate screen synchronously inside render() above.
-    // The Kitty keyboard flags were pushed at startup on the main screen, and
-    // the spec tracks them per screen, so re-push them onto the alternate
-    // screen now — otherwise Shift+Enter (and other modified keys) arrive
-    // without their modifier and degrade to a bare Enter or an orphaned Escape.
-    // The push is ordered after Ink's enter-alternate-screen write, and Ink
-    // discards the alternate screen (and its flag stack) on unmount, so the
-    // startup main-screen push remains balanced by disableKittyProtocol() below.
-    pushKittyProtocolFlags();
+  const unmount =
+    typeof instance?.unmount === 'function'
+      ? () => instance.unmount()
+      : undefined;
+  const unmountKittyScreen = useKittyOnAlternateScreen ? unmount : undefined;
+  if (unmountKittyScreen) {
+    // A direct process.exit() bypasses the cleanup chain. Unmount before
+    // the detector's exit listener pops the main-screen flags.
+    process.prependOnceListener('exit', unmountKittyScreen);
   }
   // Records the moment Ink's `render()` call has returned, which is
   // synchronous and happens before React reconciliation actually pushes
@@ -407,14 +412,8 @@ export async function startInteractiveUI(
     }
     remoteInputWatcher?.shutdown();
     await dualOutputBridge?.shutdown();
-    instance.unmount();
-    // Pop the Kitty keyboard protocol only after Ink has unmounted. The
-    // protocol was enabled on the main screen before render, and the kitty
-    // spec tracks keyboard flags per screen: with alternateScreen enabled, a
-    // pop written before unmount lands on the alternate screen's (empty)
-    // stack, unmount then leaves the alternate screen, and the main screen's
-    // flags stay set — the user's shell keeps receiving kitty escape codes
-    // (e.g. "9;5u" on Ctrl-C) after exit.
+    if (unmountKittyScreen) process.off('exit', unmountKittyScreen);
+    unmount?.();
     disableKittyProtocol();
     if (useVP) {
       process.stdout.setMaxListeners(stdoutMaxListeners);
@@ -552,6 +551,7 @@ export async function startInteractiveUI(
   // inside Config's serial registry queue before unregister removes the
   // record. With messaging disabled this remains the next cleanup entry.
   registerCleanup(() => config.unregisterSessionRegistry());
+  return unmountKittyScreen;
 }
 
 function setWindowTitle(settings: LoadedSettings, folderName?: string) {
