@@ -8,7 +8,7 @@
 
 会话可以比写入者存续更久。连接、恢复和替换写入者时，会话所属租户及适用的工作区保持不变。当前写入者能否提交要单独判断。这两项判断都不授予用户操作权限。
 
-沿用 S0 的共享拉取式 Harness 池。注册租户不预留工作进程。不设租户独占池，不为每个会话启动独立进程，不做容量采样，不新增常驻资源。此契约不提供 Runtime 隔离，也不替代 [Runtime Broker](../../packages/managed-agent-server/docs/runtime-broker.md) 的绑定校验。
+沿用 [S0 多租安全基线](2026-12-26-managed-multi-tenant-security.zh-CN.md)，保留共享拉取式 Harness 池。注册租户不预留工作进程。不设租户独占池，不为每个会话启动独立进程，不做容量采样，不新增常驻资源。此契约不提供 Runtime 隔离，也不替代 [Runtime Broker](../../packages/managed-agent-server/docs/runtime-broker.md) 的绑定校验。S0–S5 切片编号属于本安全提案系列，区别于 [2026-12-19 状态设计的切片](2026-12-19-managed-multi-tenant-status.zh-CN.md)。
 
 ## 既有契约（`a44af87b62482`）
 

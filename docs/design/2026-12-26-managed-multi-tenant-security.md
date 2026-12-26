@@ -10,6 +10,8 @@ A workspace grant authorizes an operation. It does not constrain the operating s
 
 Keep the existing workspace roles and database layout. No new tenant administrator, mandatory container platform, Legacy Daemon change or extra local dependency. S0 changes no API, schema or runtime behavior.
 
+The S0–S5 labels in this series are separate from the S1–S6 slices of the [2026-12-19 multi-tenant status design](2026-12-19-managed-multi-tenant-status.md). Only S0, S3 and S4 have standalone documents in this set; S1, S2 and S5 are milestones defined here.
+
 Keep the shared Harness pool. Size capacity for active workload, not registered tenants. Registering an idle tenant must not reserve a resident Harness process. S3 checks session ownership within the shared pool; it does not introduce dedicated tenant pools or per-session processes. Sharing the Harness does not relax Runtime isolation requirements.
 
 ## Current boundaries
@@ -26,6 +28,8 @@ The proposed `qwen.managed-agent.security.profile` (`QWEN_MANAGED_AGENT_SECURITY
 - `trusted-local`: the operator declares one trusted host and trust domain. The Node launcher checks the external listener and passes its decision to Java. Java requires that declaration and independently checks its own listener and authentication settings. A loopback Java listener alone says nothing about the external gateway. Operators remain responsible for external forwarding. This profile does not isolate mutually untrusted users.
 - `enterprise`: require authenticated users and services, workspace authorization, isolated processes, files and credentials, enforced network policy and resource limits, verified cleanup and audit. Require a strong sandbox for mutually untrusted workloads.
 - `untrusted-saas`: all enterprise requirements plus a strong sandbox for every execution. A separate process or directory is insufficient.
+
+Existing `qwen.managed-agent.runtime-broker.isolation-class` and `qwen.managed-agent.runtime-broker.bound-session-isolation-class` select whether Runtime workers are shared per Session or per Workspace for unbound and bound Sessions respectively. They control worker sharing, not security-profile qualification. A `session` worker still needs the evidence required by the selected profile; `workspace` sharing is allowed only where that evidence covers the shared scope and does not join mutually untrusted workloads. No profile changes either setting.
 
 Check static prerequisites before accepting traffic. Reject an incomplete requested profile even if a later slice is planned to implement the missing control. At allocation, reuse and recovery, require current evidence for the selected provider and workload. If evidence is missing, stale or inconsistent, block new dispatch and retain safe stop and cleanup operations. Never fall back to a weaker provider. A provider declaration alone is insufficient.
 

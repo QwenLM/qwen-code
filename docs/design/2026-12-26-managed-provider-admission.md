@@ -1,8 +1,8 @@
-# S4: Runtime Broker provider admission
+# Runtime Broker provider admission
 
 [English](2026-12-26-managed-provider-admission.md) | [简体中文](2026-12-26-managed-provider-admission.zh-CN.md)
 
-**Phase 1 proposal · 2026-12-26.** This standalone refinement of the S0 multi-tenant security proposal specifies decisions, not deployed controls or certification. It adds no interface, configuration, schema or runtime behavior.
+**S4 phase 1 proposal · 2026-12-26.** This standalone refinement of the [S0 multi-tenant security proposal](2026-12-26-managed-multi-tenant-security.md) specifies decisions, not deployed controls or certification. It adds no interface, configuration, schema or runtime behavior. Slice labels S0–S5 belong to this series, separate from the [2026-12-19 status slices](2026-12-19-managed-multi-tenant-status.md).
 
 ## What the existing contracts establish
 
@@ -16,6 +16,8 @@ Baseline `a44af87b62482`. The [Broker contract](../../packages/managed-agent-ser
 ## Proposed responsibility and evidence scope
 
 S1 checks static prerequisites before serving traffic. An unset profile preserves existing behavior without a compliance claim; `trusted-local` assumes one trust domain. For `enterprise`, require process, file and credential isolation, network policy, resource limits, verifiable cleanup and audit, with a strong sandbox for mutually untrusted workloads. `untrusted-saas` additionally requires a strong sandbox for every execution. Unknown workload trust cannot justify weaker isolation. Unsupported shared profiles must not start.
+
+Existing `qwen.managed-agent.runtime-broker.isolation-class` and `qwen.managed-agent.runtime-broker.bound-session-isolation-class` select worker-sharing topology, not admission. An S4 decision applies independently of either value: `session` does not substitute for provider evidence, and `workspace` sharing must be covered by evidence for its scope and satisfy the selected profile.
 
 S2 supplies authenticated subjects and current authorization; S3 preserves Session ownership and writer generation. The deployment enforces isolation and supplies independently verifiable evidence. The Broker decides whether the selected placement may execute. Neither caller input, provider self-report, profile selection nor a successful Runtime handshake can substitute for that evidence.
 

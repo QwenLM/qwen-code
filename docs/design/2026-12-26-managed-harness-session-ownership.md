@@ -8,7 +8,7 @@
 
 A Session can outlive its writer. Keep its tenant and applicable Workspace fixed across attachment, recovery and writer replacement. Decide separately whether the current writer may commit. Neither decision grants a user permission to act.
 
-Following S0, keep the shared pull-based Harness pool. Registration reserves no worker. No dedicated tenant pools, per-Session processes, capacity sampling or additional resident resources. This contract neither provides Runtime isolation nor replaces [Runtime Broker](../../packages/managed-agent-server/docs/runtime-broker.md) binding checks.
+Following the [S0 multi-tenant security baseline](2026-12-26-managed-multi-tenant-security.md), keep the shared pull-based Harness pool. Registration reserves no worker. No dedicated tenant pools, per-Session processes, capacity sampling or additional resident resources. This contract neither provides Runtime isolation nor replaces [Runtime Broker](../../packages/managed-agent-server/docs/runtime-broker.md) binding checks. Slice labels S0–S5 belong to this security proposal series, separate from the [2026-12-19 status slices](2026-12-19-managed-multi-tenant-status.md).
 
 ## Current contracts at `a44af87b62482`
 
