@@ -35,6 +35,8 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
+import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { parseGitHubPrUrl, usePrLinkOpener } from '../pr-panel/pr-link';
 import { relativeTimeLabels } from '../../utils/formatRelativeTime';
 import {
@@ -240,6 +242,7 @@ function SessionPrDetailGroup({
   ) => void;
 }) {
   const { t } = useI18n();
+  const workspaceRuntime = useOptionalWorkspaceRuntime();
   const openExternalLink = useExternalLinkOpener();
   const openPrLink = usePrLinkOpener();
   const attention = derivePrAttention(session.sessionId, pr);
@@ -282,6 +285,18 @@ function SessionPrDetailGroup({
     actionTabIndex,
     resetSignal,
     onPrUpdated,
+    onPrActionCompleted: (action, context) => {
+      if (action === 'auto_merge_disabled') return;
+      void syncSessionPrHandledInEventInbox({
+        session,
+        prUrl: context?.prUrl ?? pr.url,
+        expectedHeadSha: context?.headSha ?? pr.activity?.headSha,
+        includeMergeReady:
+          action === 'merged' || action === 'auto_merge_enabled',
+        client: workspaceRuntime?.client,
+        workspaces: workspaceRuntime?.capabilities?.workspaces,
+      });
+    },
   });
 
   return (
@@ -493,6 +508,15 @@ function SessionPrDetailGroup({
             compact={!isSheet}
             tabIndex={actionTabIndex}
             onTriggered={onActionTriggered}
+            onStarted={() => {
+              void syncSessionPrHandledInEventInbox({
+                session,
+                prUrl: pr.url,
+                expectedHeadSha: pr.activity?.headSha,
+                client: workspaceRuntime?.client,
+                workspaces: workspaceRuntime?.capabilities?.workspaces,
+              });
+            }}
           />
         )}
       </div>

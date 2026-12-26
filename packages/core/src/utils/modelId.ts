@@ -175,3 +175,58 @@ function resolveModelIdSelector(
     fastModel: undefined,
   });
 }
+
+export const MAX_BARE_MODEL_ID_LENGTH = 256;
+
+export type BareModelIdValidationError =
+  | 'required'
+  | 'too_long'
+  | 'control_char'
+  | 'not_bare';
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Model ids are written back into bare-id consumers (`model.name`,
+ * `modelFallbacks`, bare aux selectors), so they must round-trip through
+ * `resolveModelId` as a bare id. Reserved keywords (`fast`/`inherit`),
+ * `<AuthType>:`-qualified strings, comma delimiters, and prototype-chain
+ * names that record maps cannot safely store are rejected.
+ */
+export function isBareModelIdSelector(value: string): boolean {
+  if (
+    value === '__proto__' ||
+    value === 'constructor' ||
+    value === 'prototype'
+  ) {
+    return false;
+  }
+  if (value.includes(',')) return false;
+  try {
+    const parsed = resolveModelId(value);
+    return (
+      parsed !== undefined &&
+      parsed.authType === undefined &&
+      parsed.modelId === value
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function validateBareModelId(
+  value: string,
+): BareModelIdValidationError | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) return 'required';
+  if (trimmed.length > MAX_BARE_MODEL_ID_LENGTH) return 'too_long';
+  if (hasAsciiControlChar(trimmed)) return 'control_char';
+  if (!isBareModelIdSelector(trimmed)) return 'not_bare';
+  return undefined;
+}

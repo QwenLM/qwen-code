@@ -372,6 +372,15 @@ export async function createWorkerGateway(
   );
   streamRegistryRef = streamRegistry;
 
+  const publicNode = (node: WorkerNodeRecord) =>
+    toPublicWorkerNode(
+      node,
+      workerService.isNodeOnline(
+        node,
+        streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
+      ),
+    );
+
   const unsubRevoke = workerService.onRevoked((tenantId, nodeId) => {
     streamRegistry.evictRevoked(tenantId, nodeId);
   });
@@ -800,21 +809,24 @@ export async function createWorkerGateway(
       return;
     }
 
+    const pairingNodeMatch =
+      /^\/v1\/personal-workers\/pairings\/([^/]+)\/node$/.exec(pathname);
+    if (method === 'GET' && pairingNodeMatch) {
+      const { tenantId, actorId } = requireActorHeaders(req);
+      const node = workerService.getPairingNode(
+        tenantId,
+        actorId,
+        decodePathSegment(pairingNodeMatch[1]!),
+      );
+      writeJson(res, 200, { node: node ? publicNode(node) : null });
+      return;
+    }
+
     if (method === 'GET' && pathname === '/v1/personal-workers/nodes') {
       const { tenantId, actorId } = requireActorHeaders(req);
       const includeRevoked = url.searchParams.get('includeRevoked') === 'true';
       const nodes = workerService.listNodes(tenantId, actorId, includeRevoked);
-      writeJson(res, 200, {
-        nodes: nodes.map((node) =>
-          toPublicWorkerNode(
-            node,
-            workerService.isNodeOnline(
-              node,
-              streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
-            ),
-          ),
-        ),
-      });
+      writeJson(res, 200, { nodes: nodes.map(publicNode) });
       return;
     }
 
@@ -884,17 +896,7 @@ export async function createWorkerGateway(
 
       if (action === '' && method === 'GET') {
         const node = workerService.requireOwnedNode(tenantId, actorId, nodeId);
-        writeJson(
-          res,
-          200,
-          toPublicWorkerNode(
-            node,
-            workerService.isNodeOnline(
-              node,
-              streamRegistry.hasActiveStream(node.tenantId, node.nodeId),
-            ),
-          ),
-        );
+        writeJson(res, 200, publicNode(node));
         return;
       }
 
@@ -906,17 +908,7 @@ export async function createWorkerGateway(
           nodeId,
           asString(body['displayName']),
         );
-        writeJson(
-          res,
-          200,
-          toPublicWorkerNode(
-            updated,
-            workerService.isNodeOnline(
-              updated,
-              streamRegistry.hasActiveStream(updated.tenantId, updated.nodeId),
-            ),
-          ),
-        );
+        writeJson(res, 200, publicNode(updated));
         return;
       }
 
