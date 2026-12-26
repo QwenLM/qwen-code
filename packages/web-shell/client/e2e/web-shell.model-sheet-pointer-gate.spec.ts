@@ -28,9 +28,7 @@ async function installScenario(
   });
 }
 
-// Tagged @smoke on purpose: the pull-request lane runs --grep @smoke, so an
-// untagged negative control would only ever run after merge.
-test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', async ({
+test('a narrow mouse-driven window gets the sheet without touch sizing', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 600, height: 800 });
@@ -136,6 +134,9 @@ test('a narrow mouse-driven window gets the sheet without touch sizing @smoke', 
   await expect(offStop).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(slider).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  const manageModels = sheet.getByRole('button', { name: 'Manage models' });
+  await expect(manageModels).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   const lastModel = list.locator('[data-model-id]:visible').last();
   const lastModelStar = lastModel

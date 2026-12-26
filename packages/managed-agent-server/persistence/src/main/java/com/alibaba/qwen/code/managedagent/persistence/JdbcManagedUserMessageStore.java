@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -126,7 +127,6 @@ public class JdbcManagedUserMessageStore
         return receipts.getFirst();
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot command(String tenant, String actor, String session, String key, Command command) {
         agents.authorizeUserMessageActor(tenant, actor, session);
         if (key == null || key.isBlank()) {
@@ -137,6 +137,46 @@ public class JdbcManagedUserMessageStore
         } catch (IllegalArgumentException invalid) {
             throw refusal("invalid_request", "A bounded Idempotency-Key is required.");
         }
+        boolean gated = command != null
+                && ("submit".equals(command.action()) || "resume".equals(command.action()));
+        Long verifiedRevision = null;
+        if (gated && newCommand(tenant, actor, session, key)) {
+            var descriptor = JdbcSessionWorktreeStore.descriptor(worktreeFiles, jdbc, tenant, session);
+            if (descriptor != null) {
+                if (!"ready".equals(descriptor.state())) {
+                    throw SessionWorktreeStore.error(descriptor.errorCode() == null
+                            ? "worktree_" + descriptor.state() : descriptor.errorCode());
+                }
+                verifiedRevision = descriptor.revision();
+            }
+        }
+        Long revision = verifiedRevision;
+        return lockedQuery.execute(status -> commandLocked(tenant, actor, session, key, command,
+                gated ? revision : null));
+    }
+
+    private boolean newCommand(String tenant, String actor, String session, String key) {
+        return jdbc.queryForList("SELECT request_digest FROM ma_user_message_command"
+                        + " WHERE tenant_id = ? AND session_id = ? AND actor_id = ? AND idempotency_key = ?",
+                String.class, tenant, session, actor, key).isEmpty();
+    }
+
+    private void requireWorktreeReady(String tenant, String session, Long verifiedRevision) {
+        var row = JdbcSessionWorktreeStore.find(jdbc, tenant, session);
+        if (row == null) {
+            if (verifiedRevision != null) {
+                throw SessionWorktreeStore.error("worktree_identity_conflict");
+            }
+            return;
+        }
+        if (!"READY".equals(row.state()) || verifiedRevision == null
+                || row.revision() != verifiedRevision) {
+            throw SessionWorktreeStore.error("worktree_identity_conflict");
+        }
+    }
+
+    private Snapshot commandLocked(String tenant, String actor, String session, String key, Command command,
+            Long verifiedRevision) {
         LockedSession locked = lockSessionRow(tenant, session);
         String status = locked.status();
         if (command == null || command.action() == null) {
@@ -162,7 +202,7 @@ public class JdbcManagedUserMessageStore
         reconcile(tenant, session);
         switch (command.action()) {
             case "submit" -> {
-                JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, session);
+                requireWorktreeReady(tenant, session, verifiedRevision);
                 List<Map<String, Object>> input = input(locked.toolProfile(), command.input());
                 Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND state IN ('queued', 'claimed', 'recovery_blocked')", Integer.class, tenant, session);
@@ -204,7 +244,7 @@ public class JdbcManagedUserMessageStore
                 bumpQueueRevision(tenant, session);
             }
             case "resume" -> {
-                JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenant, session);
+                requireWorktreeReady(tenant, session, verifiedRevision);
                 if ("RECOVERY_BLOCKED".equals(latestTurn(tenant, session).get("status"))) {
                     throw conflict("user_message_recovery_blocked");
                 }
@@ -293,14 +333,19 @@ public class JdbcManagedUserMessageStore
     }
 
     public List<Map<String, String>> readySessions() {
-        return jdbc.query("SELECT q.tenant_id, q.session_id, q.last_dispatch_at FROM ma_user_message_queue q JOIN ma_session s"
+        // Half of the page takes tenants in turn, so one backlog cannot keep another tenant out of it. The other half
+        // takes the Sessions tried longest ago, so those whose dispatch keeps failing cannot fill it as their tenants' first.
+        return jdbc.query("SELECT r.tenant_id, r.session_id FROM (SELECT q.tenant_id, q.session_id, q.last_dispatch_at, q.id,"
+                + " ROW_NUMBER() OVER (PARTITION BY q.tenant_id ORDER BY q.last_dispatch_at, q.id) AS tenant_turn"
+                + " FROM ma_user_message_queue q JOIN ma_session s"
                 + " ON s.tenant_id = q.tenant_id AND s.session_id = q.session_id WHERE s.status = 'ACTIVE'"
                 + " AND q.is_paused = FALSE AND EXISTS (SELECT 1 FROM ma_user_message m WHERE m.tenant_id = q.tenant_id"
                 + " AND m.session_id = q.session_id AND m.state = 'queued') AND NOT EXISTS (SELECT 1 FROM ma_turn t"
                 + " WHERE t.tenant_id = q.tenant_id AND t.session_id = q.session_id AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED'))"
                 + " AND NOT EXISTS (SELECT 1 FROM ma_user_message blocked WHERE blocked.tenant_id = q.tenant_id"
                 + " AND blocked.session_id = q.session_id AND blocked.state IN ('claimed', 'recovery_blocked'))"
-                + " ORDER BY q.last_dispatch_at, q.tenant_id, q.session_id LIMIT 32", (row, index) -> Map.of("tenant", row.getString(1), "session", row.getString(2)));
+                + ") r ORDER BY LEAST(ROW_NUMBER() OVER (ORDER BY r.tenant_turn, r.last_dispatch_at, r.id),"
+                + " ROW_NUMBER() OVER (ORDER BY r.last_dispatch_at, r.id)), r.id LIMIT 32", (row, index) -> Map.of("tenant", row.getString(1), "session", row.getString(2)));
     }
 
     public void attempted(String tenant, String session) {

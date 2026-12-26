@@ -63,4 +63,24 @@ final class JdbcToolExecutionObservations {
                             ? resolved : null;
                 });
     }
+
+    static ToolExecutionRecord abandonFenced(DataSource dataSource, ToolExecutionRecord expected,
+            String evidenceId, Instant time) {
+        return JdbcRepositorySupport.transaction(
+                dataSource,
+                connection -> {
+                    ToolExecutionRecord current =
+                            selectByExecutionId(connection, expected.getExecutionCallId(), false);
+                    if (current == null
+                            || !current.sameIdentity(expected)
+                            || current.getVersion() != expected.getVersion()
+                            || current.getState() != ToolExecutionRecord.State.UNKNOWN) {
+                        return null;
+                    }
+                    ToolExecutionRecord abandoned = current.abandonFenced(evidenceId, time)
+                            .withVersion(current.getVersion() + 1);
+                    return updateExecutionIfVersion(connection, abandoned, expected.getVersion())
+                            ? abandoned : null;
+                });
+    }
 }

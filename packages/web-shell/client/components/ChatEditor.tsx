@@ -31,6 +31,7 @@ import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import { EXECUTION_APPROVAL_MODES } from '../utils/planMode';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+import type { PromptImage } from '../adapters/promptTypes';
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonSessionGroupPresetColor,
@@ -49,6 +50,7 @@ import {
 } from './ComposerReasoningControls';
 import { useModelHoverCard } from './ModelHoverCard';
 import { useComposerHover, useDesktopModelReveal } from './use-composer-hover';
+import { useMobileEditingFocus } from './use-mobile-editing-focus';
 import { useComposerEffort, type SelectionResult } from './use-composer-effort';
 import type {
   DaemonReasoningControls,
@@ -100,9 +102,19 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { TablePasteDialog } from './composer/TablePasteDialog';
+import {
+  DataFileHint,
+  DropFileDetails,
+  formatAttachmentSize,
+} from './composer/DataFileHint';
 import { ShellModeChip } from './composer/ShellModeChip';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
+import {
+  DraftImagePreview,
+  DraftImageThumbnail,
+} from './ChatEditor-draft-image-preview';
 import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
@@ -123,12 +135,18 @@ import {
 } from '../utils/composerTag';
 import { isSafeImageSrc } from './messages/Markdown';
 import { ModeIcon } from './ModeIcon';
+import {
+  ApprovalModeContent,
+  ApprovalModeMeasurements,
+} from './ChatEditor-approval-mode';
 import { getWorkflowModeControlState } from './workflow-mode-control-state';
 import { planSlashSectionRows } from '../utils/slashSectionPlan';
 import { getModelDisplayName } from '../utils/modelDisplay';
 import type { ComposerModelHint } from '../utils/composerModels';
+import type { PromptLinkFillMarker } from '../utils/prompt-link-fill';
 import { pastedTextTitle } from '../utils/largePaste';
 import type { ContextCompressionControls } from '../hooks/useContextUsageControls';
+import { isPastedTable, type TablePaste } from '../utils/largePaste';
 import { ContextUsagePopover } from './ContextUsagePopover';
 import { ContextUsageRingButton } from './composer/ContextUsageRingButton';
 import { isComposerCompressionHighWatermarkUsage } from './composer/composer-compression-strip-policy';
@@ -163,7 +181,10 @@ import {
   type SessionGitIntent,
 } from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
-import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
+import {
+  type CollapsedComposerVoiceBridge,
+  useCollapsedDictation,
+} from './composer/CollapsedComposerBar';
 import {
   ComposerVoiceControls,
   useComposerVoiceBridge,
@@ -181,6 +202,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
+  SettingsIcon,
   Settings2Icon,
   FolderClosedIcon,
   HistoryIcon,
@@ -212,7 +234,6 @@ import {
   Dialog,
   DialogClose,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -243,8 +264,6 @@ import {
 import { ToolbarPopoverTooltip } from './ToolbarPopoverTooltip';
 import styles from './ChatEditor.module.css';
 import popoverStyles from './GitModePopover.module.css';
-
-const MAX_DROP_DIALOG_ROWS = 100;
 
 export type ComposerToolbarAction =
   | 'approvalMode'
@@ -303,6 +322,8 @@ interface ChatEditorProps {
     metadata?: ComposerSubmitMetadata,
   ) => boolean | void;
   onInputTextChange?: (text: string) => void;
+  onPromptLinkFillMarkers?: (markers: readonly PromptLinkFillMarker[]) => void;
+  onDraftReplaced?: () => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   btwEnabled?: boolean;
   onCycleMode?: () => void;
@@ -420,6 +441,8 @@ interface ChatEditorProps {
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+  /** Optional Welcome-draft policy provenance line appended to the model trigger tooltip. */
+  modelPolicyHint?: string;
   onRefreshModelHealth?: () => void | Promise<void>;
   modelShortcutsKey?: string;
   modelRoutes?: ReadonlyMap<string, string>;
@@ -478,6 +501,7 @@ interface ChatEditorProps {
   };
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
+  textAttachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
   /** Notifies the host when the composer's content-independent submit gate changes. */
@@ -504,6 +528,7 @@ interface ChatEditorProps {
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
+  draftImagePreviewInComposer?: boolean;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
   onCollapseComposer?: () => void;
@@ -562,12 +587,6 @@ const CHAT_EDITOR_THEME = {
     borderLeftWidth: '2px',
   },
 };
-
-function formatAttachmentSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function TopComposerTag({
   tag,
@@ -927,7 +946,13 @@ function ToolbarPopover({
     pickerContext?.workspaceCwd,
     pickerContext?.daemonBaseUrl,
   ]);
-  const overlayRoot = useModelPickerOverlays(Boolean(modelPicker) && open);
+  const hasPickerContent = Boolean(
+    modelPicker?.mountHeader ||
+      modelPicker?.displayContentByModelId ||
+      modelPicker?.mountItemDetails,
+  );
+  const overlayRoot = useModelPickerOverlays(hasPickerContent && open);
+  const manageModels = modelPicker?.onManageModels;
   const isHostOverlayEvent = (event: Event) =>
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems =
@@ -981,7 +1006,7 @@ function ToolbarPopover({
       context={pickerContext}
       overlayRoot={overlayRoot}
       revision={modelPicker}
-      className={styles.modelPickerContent}
+      className={`${styles.modelPickerContent} shrink-0`}
     />
   );
   const positioned = useRef(false);
@@ -1075,7 +1100,7 @@ function ToolbarPopover({
           </Button>
         </div>
       )}
-      {pickerHeader}
+      {mobileSheet && pickerHeader}
       <ModelShortcutRows
         items={visibleItems}
         recentChoices={
@@ -1115,6 +1140,7 @@ function ToolbarPopover({
   const touchSearchField = touchSizing;
   const list = (
     <>
+      {!mobileSheet && pickerHeader}
       <ModelPickerHeaderBar
         searchable={searchable}
         searchInputRef={searchInputRef}
@@ -1129,6 +1155,24 @@ function ToolbarPopover({
         onToggleSort={toggleSortMode}
       />
       {dropdownItems}
+      {pickerContext && manageModels && (
+        <div className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full justify-start gap-2 px-2 text-xs font-normal text-muted-foreground pointer-coarse:min-h-11"
+            onClick={() => {
+              handoffRef.current = true;
+              hoverCard.dismissHoverCard();
+              onOpenChange(false);
+              manageModels(pickerContext);
+            }}
+          >
+            <SettingsIcon className="size-3.5" aria-hidden="true" />
+            {t('model.manage')}
+          </Button>
+        </div>
+      )}
     </>
   );
 
@@ -1137,7 +1181,7 @@ function ToolbarPopover({
       <Drawer
         open={open}
         onOpenChange={(nextOpen) => {
-          if (nextOpen) selectionRef.current = false;
+          if (nextOpen) selectionRef.current = handoffRef.current = false;
           onOpenChange(nextOpen);
         }}
         shouldScaleBackground={false}
@@ -1157,6 +1201,10 @@ function ToolbarPopover({
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (handoffRef.current) {
+              handoffRef.current = false;
+              return;
+            }
             if (modePopover && selectionRef.current) {
               selectionRef.current = false;
               onSelectCloseAutoFocus?.();
@@ -1898,6 +1946,8 @@ export const ChatEditor = memo(
     const {
       onSubmit,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onAttachmentsChange,
       btwEnabled = false,
       onCycleMode,
@@ -1969,6 +2019,7 @@ export const ChatEditor = memo(
       contextUsageControls,
       modelRefresh,
       modelHealthById,
+      modelPolicyHint,
       onRefreshModelHealth,
       modelPickerScope,
       modelShortcutsKey,
@@ -2012,6 +2063,7 @@ export const ChatEditor = memo(
       fileUploadTarget,
       persistFileReferences,
       attachmentsEnabled = workspaceFeaturesEnabled,
+      textAttachmentsEnabled = attachmentsEnabled,
       onChatWidthModeChange,
       onFocusFooter,
       onSubmitBlockedChange,
@@ -2034,6 +2086,7 @@ export const ChatEditor = memo(
       onImageIngestionNotice,
       preparePastedImage,
       onImagePreview,
+      draftImagePreviewInComposer,
       onAttachmentPreview,
       compactOverlays = false,
       onCollapseComposer,
@@ -2128,6 +2181,7 @@ export const ChatEditor = memo(
     const uploadTargetKey = `${sessionId ?? '<no-session>'}:${
       uploadTarget?.targetKey ?? '<none>'
     }`;
+    const [tablePaste, setTablePaste] = useState<TablePaste>();
     const [pendingDropFiles, setPendingDropFiles] = useState<File[] | null>(
       null,
     );
@@ -2186,7 +2240,20 @@ export const ChatEditor = memo(
     // Assigned below once insertVoiceText exists; useComposerCore awaits it
     // before a user-initiated submit so dictation lands in the sent message.
     const prepareVoiceSubmitRef = useRef<() => Promise<void>>(async () => {});
+    const preparedInsertRef = useRef<((text: string) => void) | null>(null);
+    const workflowSignature = [
+      workflowMode?.requested,
+      workflowMode?.effective,
+      workflowMode?.available,
+      workflowModePending,
+      modeControlsDisabled,
+      planControlsDisabled,
+    ].join(':');
     const core = useComposerCore({
+      preparedInsertRef,
+      planMode,
+      workflowSignature,
+      collapsedVoice,
       continuationDraft: props.continuationDraft,
       onSubmit,
       // Only install the finalizer while a capture is active (voiceActive
@@ -2196,11 +2263,14 @@ export const ChatEditor = memo(
         ? () => prepareVoiceSubmitRef.current()
         : undefined,
       onInputTextChange,
+      onPromptLinkFillMarkers,
+      onDraftReplaced,
       onCycleMode,
       cycleModeOnTab,
       onToggleShortcuts,
       disabled,
-      submitDisabled,
+      submitDisabled: submitDisabled || !!tablePaste,
+      onTablePaste: setTablePaste,
       fileDragEnabled: attachmentsEnabled,
       placeholderText,
       commands,
@@ -2215,7 +2285,7 @@ export const ChatEditor = memo(
       onPopQueuedMessages,
       currentMode,
       onFocusFooter,
-      dialogOpen: dialogOpen || pendingDropFiles !== null,
+      dialogOpen: dialogOpen || pendingDropFiles !== null || !!tablePaste,
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
@@ -2234,6 +2304,7 @@ export const ChatEditor = memo(
       shellModeEnabled,
       oneShotShellMode,
       attachmentsEnabled,
+      textAttachmentsEnabled,
       workspaceFeaturesEnabled,
       fileReferenceActions,
       persistFileReferences,
@@ -2249,6 +2320,20 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    useLayoutEffect(() => {
+      setTablePaste(undefined);
+    }, [
+      sessionId,
+      composerScopeKey,
+      atWorkspaceCwd,
+      props.continuationDraft,
+      disabled,
+      attachmentsEnabled,
+      textAttachmentsEnabled,
+      core.shellMode,
+      dialogOpen,
+    ]);
 
     useLayoutEffect(() => {
       if (!core.shellMode) return;
@@ -2300,8 +2385,17 @@ export const ChatEditor = memo(
     const addComposerTags = core.addTags;
     const clearImageDragState = core.clearImageDragState;
     const focusComposer = core.focus;
+    const [previewImage, setPreviewImage] = useState<PromptImage | null>(null);
+    if (previewImage && !core.pastedImages.includes(previewImage)) {
+      setPreviewImage(null);
+    }
+    const draftImagePreviewId = useId();
     const getComposerText = core.getText;
-    const insertComposerText = core.insertText;
+    const { insertText } = core;
+    const insertComposerText = useCallback(
+      (text: string) => (preparedInsertRef.current ?? insertText)(text),
+      [insertText],
+    );
     const ingestFiles = core.ingestFiles;
     const insertUploadReference = useCallback(
       (path: string) => {
@@ -2826,6 +2920,7 @@ export const ChatEditor = memo(
       },
     };
     const [mobileFocused, setMobileFocused] = useState(false);
+    const mobileFocus = useMobileEditingFocus();
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
     const BranchPickerPopoverComponent =
@@ -2856,6 +2951,7 @@ export const ChatEditor = memo(
       workspace: false,
       gitBranchDetails: false,
       gitBranch: false,
+      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -3439,7 +3535,7 @@ export const ChatEditor = memo(
     // One renderer per chip so the toolbar, the row under the composer, and the
     // mobile row share them: the toolbar drops a label when its width budget is
     // tight, while the rows have a budget of their own and always keep it.
-    const renderWorkspaceSelector = (compact: boolean) =>
+    const renderWorkspaceSelector = (compact: boolean, paired = false) =>
       workspaces && onSelectWorkspace ? (
         <WorkspaceSelector
           workspaces={workspaces}
@@ -3454,7 +3550,7 @@ export const ChatEditor = memo(
           selectedStandalone={selectedStandaloneTarget}
           className={`${styles.toolBtn} ${styles.workspaceSelectTrigger} ${
             compact ? styles.workspaceSelectTriggerCompact : ''
-          }`}
+          }${paired ? ` ${styles.workspaceSelectTriggerPaired}` : ''}`}
           onSelectWorkspace={onSelectWorkspace}
           onSelectHostedWorkspace={onSelectHostedWorkspace}
           contentSide={core.mobileComposer ? 'bottom' : 'top'}
@@ -3504,6 +3600,8 @@ export const ChatEditor = memo(
               type="button"
               className={styles.gitBranchChipButton}
               data-web-shell-context-picker-trigger
+              data-web-shell-git-branch-wrap
+              data-web-shell-git-branch-builtin
               aria-label={gitBranchAriaLabel(gitBranch, gitStatus, t)}
               {...touchDownGuard}
             >
@@ -3746,6 +3844,9 @@ export const ChatEditor = memo(
                 },
               ]
             : []),
+          ...(showModeAction
+            ? [{ id: 'mode', expansionWidth: expansionWidth('mode') }]
+            : []),
           ...(showPlanToolbarControl
             ? [{ id: 'plan', expansionWidth: expansionWidth('plan') }]
             : []),
@@ -3814,6 +3915,7 @@ export const ChatEditor = memo(
           workspace: itemVisibility.workspace ?? false,
           gitBranchDetails: itemVisibility.gitBranchDetails ?? false,
           gitBranch: itemVisibility.gitBranch ?? false,
+          mode: itemVisibility.mode ?? false,
           plan: itemVisibility.plan ?? false,
           workflow: itemVisibility.workflow ?? false,
           model: itemVisibility.model ?? false,
@@ -3885,6 +3987,7 @@ export const ChatEditor = memo(
       isSimple,
       isMobile,
       showMobileControlsRow,
+      modeLabel,
       planLabel,
       normalizedModelChipLabel,
       sessionName,
@@ -3909,19 +4012,31 @@ export const ChatEditor = memo(
       options?: { compactGit?: boolean; includeWorkspace?: boolean },
     ) => {
       const includeWorkspace = options?.includeWorkspace ?? true;
+      const indicatorName =
+        includeWorkspace && workspaceIndicatorVisible
+          ? workspaceName
+          : undefined;
+      const paired =
+        Boolean(indicatorName) ||
+        ((inToolbar ? gitChipInToolbar : gitBranchVisible) &&
+          Boolean(gitBranch && hasGitBranchControl)) ||
+        Boolean(!inToolbar && gitContextControl);
       return (
         <>
           {includeWorkspace &&
             (inToolbar ? workspaceChipInToolbar : workspaceSelectVisible) &&
-            renderWorkspaceSelector(inToolbar && !showWorkspaceSelectLabel)}
-          {includeWorkspace && workspaceIndicatorVisible && workspaceName && (
+            renderWorkspaceSelector(
+              inToolbar && !showWorkspaceSelectLabel,
+              paired,
+            )}
+          {indicatorName && (
             <WorkspaceIndicator
-              name={workspaceName}
-              title={workspaceTitle ?? workspaceName}
+              name={indicatorName}
+              title={workspaceTitle ?? indicatorName}
               color={workspaceColor}
               compact={!showWorkspaceLabel}
               ariaLabel={t('workspace.paneLabel', {
-                name: workspaceName,
+                name: indicatorName,
               })}
             />
           )}
@@ -3990,7 +4105,9 @@ export const ChatEditor = memo(
           ])}
           workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
+          imagesOnly={attachmentsEnabled && !textAttachmentsEnabled}
           uploadAvailable={uploadEnabled}
+          uploadLimit={maxUploadBytes}
           onAddFiles={handleAddMenuFiles}
           onFilePickerCancel={focusComposer}
           onInsertReference={handleAddMenuInsertReference}
@@ -4046,11 +4163,14 @@ export const ChatEditor = memo(
         />
       );
 
+    const showModeLabel = !showMobileControlsRow && toolbarLabelVisibility.mode;
     const sessionControls = (
       <>
         {showModeAction && (
           <div
-            className={`${styles.dropdownWrapper} ${styles.dropdownWrapperCompact}`}
+            className={`${styles.dropdownWrapper} ${
+              showModeLabel ? '' : styles.dropdownWrapperCompact
+            }`}
             onFocus={(event) => {
               modeControlHadFocusRef.current = true;
               if (event.target instanceof HTMLElement) {
@@ -4084,7 +4204,9 @@ export const ChatEditor = memo(
               tooltip={modeLabel}
               trigger={
                 <button
-                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${styles.toolBtnCompact} ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
+                    showModeLabel ? '' : styles.toolBtnCompact
+                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
                   {...touchDownGuard}
                   disabled={modeControlGone}
@@ -4097,9 +4219,10 @@ export const ChatEditor = memo(
                   aria-label={t('status.mode')}
                   aria-description={modeLabel}
                 >
-                  <span className={styles.toolBtnModeIcon}>
-                    <ModeIcon mode={currentMode} />
-                  </span>
+                  <ApprovalModeContent
+                    mode={currentMode}
+                    label={showModeLabel ? modeLabel : undefined}
+                  />
                 </button>
               }
             />
@@ -4331,11 +4454,16 @@ export const ChatEditor = memo(
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
               pickerContext={pickerContext}
-              tooltip={buildModelTriggerTooltip(
-                modelLabel,
-                modelHealthById?.get(currentModel),
-                language,
-              )}
+              tooltip={(() => {
+                const baseTooltip = buildModelTriggerTooltip(
+                  modelLabel,
+                  modelHealthById?.get(currentModel),
+                  language,
+                );
+                return modelPolicyHint
+                  ? `${baseTooltip}\n${modelPolicyHint}`
+                  : baseTooltip;
+              })()}
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
@@ -4368,6 +4496,7 @@ export const ChatEditor = memo(
                   icon={<ModelIcon />}
                   health={modelHealthById?.get(currentModel)}
                   language={language}
+                  policyHint={modelPolicyHint}
                 />
               }
             />
@@ -4580,6 +4709,12 @@ export const ChatEditor = memo(
         {sessionControls}
       </div>
     );
+    const dictation = useCollapsedDictation(
+      core,
+      voiceBridge,
+      collapsedVoice,
+      currentMode === 'default' && !planMode && !workflowMode?.requested,
+    );
     const primaryInput = (
       <>
         <div
@@ -4732,14 +4867,11 @@ export const ChatEditor = memo(
                   voiceTarget={voiceTarget}
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
+                  composerScopeKey={composerScopeKey}
                   sessionKey={sessionId}
-                  onCollapsedVoiceSend={core.submitText}
-                  onCollapsedVoiceSendTranscript={
-                    voiceBridge.onSendCollapsedVoiceTranscript
-                  }
+                  {...dictation}
                   submitBlocked={core.submitBlocked}
                   submitLoading={submitLoading}
-                  onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
             {showMobileStopButton && (
@@ -4844,6 +4976,16 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
+        {previewImage && (
+          <DraftImagePreview
+            id={draftImagePreviewId}
+            image={previewImage}
+            onClose={() => {
+              setPreviewImage(null);
+              focusComposer();
+            }}
+          />
+        )}
         {renderFirstTasks &&
           welcomeComposer &&
           !disabled &&
@@ -5013,7 +5155,9 @@ export const ChatEditor = memo(
             <HistorySearchPanel
               isMobile={isMobile}
               disabled={disabled}
-              sendDisabled={core.submitBlocked}
+              sendDisabled={
+                core.submitBlocked || core.pastedFiles.some(isPastedTable)
+              }
               searchQuery={searchQuery}
               searchMatches={searchMatches}
               searchItems={searchItems}
@@ -5038,19 +5182,28 @@ export const ChatEditor = memo(
               onDelete={deleteHistoryEntry}
             />
           )}
-          <div className={styles.content} data-web-shell-composer-content>
+          <div
+            className={styles.content}
+            data-web-shell-composer-content
+            data-mobile-editing-active={
+              mobileFocused || mobileFocus.keysFocused ? 'true' : undefined
+            }
+          >
             {core.pastedImages.length > 0 && (
               <div className={styles.images} data-web-shell-composer-images>
                 {core.pastedImages.map((img, i) => {
-                  const src = `data:${img.media_type};base64,${img.data}`;
                   return (
                     <div key={i} className={styles.imageThumb}>
-                      <img
-                        src={src}
-                        alt=""
-                        onClick={
-                          onImagePreview ? () => onImagePreview(src) : undefined
+                      <DraftImageThumbnail
+                        image={img}
+                        previewId={draftImagePreviewId}
+                        expanded={previewImage === img}
+                        onPreview={
+                          draftImagePreviewInComposer || previewImage
+                            ? setPreviewImage
+                            : undefined
                         }
+                        onDockPreview={onImagePreview}
                       />
                       <PastedImageUploadStatus image={img} />
                       <button
@@ -5149,7 +5302,7 @@ export const ChatEditor = memo(
                       // card renders that title; the name is the fallback for a
                       // paste with nothing to derive one from.
                       const title =
-                        foldedText === undefined
+                        foldedText === undefined || isPastedTable(file)
                           ? file.name
                           : pastedTextTitle(foldedText, file.name);
                       const openPreview = () =>
@@ -5269,6 +5422,14 @@ export const ChatEditor = memo(
                     })}
                   </div>
                 )}
+                {core.pastedFiles.some((file) =>
+                  /\.xls[xmb]?$/i.test(file.name),
+                ) && (
+                  <DataFileHint
+                    attach
+                    uploadLimit={uploadEnabled ? maxUploadBytes : undefined}
+                  />
+                )}
               </div>
             )}
             {uploadDragActive && (
@@ -5334,7 +5495,14 @@ export const ChatEditor = memo(
                   !mobileFollowupSuggestion &&
                   core.mobileComposer.value === ''
                 }
+                data-has-collapse-composer={
+                  !mobileFocused && onCollapseComposer ? 'true' : undefined
+                }
+                data-has-context-row={
+                  mobileContextRowVisible ? 'true' : undefined
+                }
                 data-mobile-layout={mobileLayoutTier}
+                {...mobileFocus.actionsProps}
               >
                 {mobileContextRowVisible && (
                   <div
@@ -5352,6 +5520,7 @@ export const ChatEditor = memo(
                 <div
                   className={styles.mobileEditingKeys}
                   data-web-shell-mobile-editing-keys
+                  {...mobileFocus.keysProps}
                 >
                   <button
                     type="button"
@@ -5629,6 +5798,12 @@ export const ChatEditor = memo(
                   {renderGitBranchMeasure(false, true, 'gitBranch:expanded')}
                 </>
               )}
+              {showModeAction && (
+                <ApprovalModeMeasurements
+                  mode={currentMode}
+                  label={modeLabel}
+                />
+              )}
               {showPlanChip && (
                 <>
                   <span
@@ -5889,6 +6064,13 @@ export const ChatEditor = memo(
             </DialogContent>
           </Dialog>
         )}
+        {tablePaste && (
+          <TablePasteDialog
+            paste={tablePaste}
+            core={core}
+            close={() => setTablePaste(undefined)}
+          />
+        )}
         <Dialog
           open={pendingDropFiles !== null}
           onOpenChange={(open) => {
@@ -5897,6 +6079,7 @@ export const ChatEditor = memo(
         >
           <DialogContent
             data-web-shell-drop-choice-dialog
+            className="grid-cols-1 sm:max-w-lg"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               core.focus();
@@ -5908,34 +6091,12 @@ export const ChatEditor = memo(
                   count: pendingDropFiles?.length ?? 0,
                 })}
               </DialogTitle>
-              <DialogDescription>
-                {t('composer.dropChoice.description')}
-              </DialogDescription>
+              <DropFileDetails
+                files={pendingDropFiles ?? []}
+                uploadLimit={maxUploadBytes}
+              />
             </DialogHeader>
-            <div className="max-h-32 overflow-auto rounded-lg border bg-background/70 px-3 py-2 text-xs">
-              {pendingDropFiles
-                ?.slice(0, MAX_DROP_DIALOG_ROWS)
-                .map((file, index) => (
-                  <div
-                    key={`${file.name}:${file.size}:${index}`}
-                    className="flex items-center justify-between gap-3"
-                  >
-                    <span className="min-w-0 truncate">{file.name}</span>
-                    <span className="shrink-0 text-muted-foreground">
-                      {formatAttachmentSize(file.size)}
-                    </span>
-                  </div>
-                ))}
-              {(pendingDropFiles?.length ?? 0) > MAX_DROP_DIALOG_ROWS && (
-                <div className="pt-1 text-muted-foreground">
-                  {t('composer.dropChoice.moreFiles', {
-                    count:
-                      (pendingDropFiles?.length ?? 0) - MAX_DROP_DIALOG_ROWS,
-                  })}
-                </div>
-              )}
-            </div>
-            <DialogFooter>
+            <DialogFooter className="sm:flex-wrap">
               <DialogClose asChild>
                 <Button variant="outline" data-drop-action="cancel">
                   {t('composer.dropChoice.cancel')}

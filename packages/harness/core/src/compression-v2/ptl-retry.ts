@@ -276,6 +276,7 @@ export function truncateHeadForPtlRetry(
  */
 export interface PtlRetryOptions {
   config?: Config;
+  rootSessionId?: string;
   beforeTokenCount?: number;
   /** Observer failures must never change truncation or retry decisions. */
   onRecovery?: (observation: PtlRecoveryObservation) => void;
@@ -363,6 +364,7 @@ export async function withPtlRetry(
 
       if (options?.config) {
         publishQueryFact(EVENT_NAMES.COMPACTION_RETRY, {}, options.config);
+
       }
 
       runLogger.debug(

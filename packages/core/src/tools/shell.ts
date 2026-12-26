@@ -12,6 +12,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
 import type { Config } from '../config/config.js';
+import { goalTurnContext } from '../goals/goal-turn-context.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
@@ -60,6 +61,7 @@ import {
   extractGhPrCreateInvocations,
   mayRunGhPrCreate,
   snapshotGhPrCreateHeads,
+  type CreatedSessionPr,
   type GhPrCreateInvocation,
 } from './shell-pr-binding.js';
 import { findGitRoot } from '../utils/gitUtils.js';
@@ -99,6 +101,7 @@ import {
   type ShellType,
   splitCommands,
   stripShellWrapper,
+  unwrapPlainShell,
 } from '../utils/shell-utils.js';
 import { parse, type ControlOperator } from 'shell-quote';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -3310,8 +3313,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
   /**
    * AST-based permission check for the shell command.
    * - An explicit `directory` outside the workspace → 'ask'
-   * - Substitution-bearing commands (any form, including inside an
-   *   env-prefix wrapper that `stripShellWrapper` would discard) → 'ask'
+   * - Substitution-bearing commands → 'ask'
    * - Read-only commands (via AST analysis) → 'allow'
    * - All other commands → 'ask'
    */
@@ -3320,18 +3322,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // Like read_file outside the workspace: ask rather than reject at build
     // time, so an approval (or YOLO) can let it run.
     if (this.isDirectoryOutsideWorkspace()) return 'ask';
-    // Gate on the RAW command before `stripShellWrapper` runs.
-    // `stripShellWrapper` drops leading env-assignment tokens AND
-    // unwraps `bash -c '...'` to its inner script — so for
-    // `FOO=$(curl evil) bash -c 'echo ok'` the stripped form is just
-    // `echo ok`, which the AST classifies as read-only. Without this
-    // gate the command auto-executes silently with no confirmation
-    // dialog and no warning. See PR #4386 R6 (cid 3298521039).
     if (hasShellSubstitution(this.params.command)) {
       return 'ask';
     }
 
-    const command = stripShellWrapper(this.params.command);
+    // Not `stripShellWrapper`: it drops leading assignments and everything
+    // after the script, so `bash -c 'ls' && rm x` would be judged as `ls`.
+    const command = unwrapPlainShell(this.params.command);
 
     // AST-based read-only detection
     try {
@@ -3509,7 +3506,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ) => void,
     canPromoteForegroundShell?: () => boolean,
     rawCapture?: ShellRawCaptureSink,
-    options: { originalCommand?: string | null; legacyCommandEcho?: true } = {},
+    options: {
+      originalCommand?: string | null;
+      legacyCommandEcho?: true;
+      onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void;
+    } = {},
   ): Promise<ToolResult> {
     const strippedCommand = stripShellWrapper(this.params.command);
 
@@ -4146,7 +4147,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
       result.aborted &&
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
     if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
-      this.bindGhPrCreate(
+      const bindPromise = this.bindGhPrCreate(
         result.output,
         attributionDir,
         preRunPrSnapshot,
@@ -4155,7 +4156,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
         preRunGhEnv,
         ghPrCreateInvocations,
         preRunHeadSnapshots,
+        options.onSessionPrCreated,
       );
+      if (options.onSessionPrCreated) {
+        await bindPromise;
+      }
     }
 
     const abortReasonName = getAbortReasonName(combinedSignal);
@@ -4704,15 +4709,17 @@ export class ShellToolInvocation extends BaseToolInvocation<
     ghCreateEnv: Readonly<Record<string, string | undefined>> | undefined,
     invocations: readonly GhPrCreateInvocation[],
     preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
-  ): void {
-    if (this.config.getShellExecutionSandbox?.()) return;
-    void (async () => {
+    onSessionPrCreated?: (pr: CreatedSessionPr) => Promise<void> | void,
+  ): Promise<void> {
+    if (this.config.getShellExecutionSandbox?.()) return Promise.resolve();
+    return (async () => {
       try {
         await bindGhPrCreateOutcomes({
           output,
           cwd,
           sessionId: this.config.getSessionId(),
           sessionService: this.config.getSessionService(),
+          onPrCreated: onSessionPrCreated,
           preRunPrSnapshot,
           preRunBranch,
           preRunRepoKeys,
@@ -5491,7 +5498,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
       `id: ${shellId}\n` +
       pidLine +
       `output file: ${outputPath}\n` +
-      `${statusFileGuidance(statusPath)}\n` +
+      (goalTurnContext.getStore() && this.config.isInteractive()
+        ? `status file: ${statusPath}\nIf nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${shellId}" and a reason. This is how to wait for the completion notification. A plain reply triggers another Goal turn. Do not poll. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.\n`
+        : `${statusFileGuidance(statusPath)}\n`) +
       `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
     return {
       llmContent,

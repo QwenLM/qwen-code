@@ -3533,6 +3533,21 @@ describe('loadCliConfig', () => {
     );
   });
 
+  it('keeps Goal Stages disabled by default and propagates opt-in', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+
+    await loadCliConfig({}, argv);
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({ goalStagesEnabled: false }),
+    );
+
+    await loadCliConfig({ experimental: { goalStages: true } }, argv);
+    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
+      expect.objectContaining({ goalStagesEnabled: true }),
+    );
+  });
+
   it('propagates the model availability tracking opt-in and opt-out', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -4416,7 +4431,7 @@ describe('loadCliConfig', () => {
     expect(nativeLspServiceMock).not.toHaveBeenCalled();
   });
 
-  it('passes a host refusal of local tools to Config', async () => {
+  it('passes the host tool, stream and saved-turn policies to Config', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
     const params = () => mockConfigConstructorParams.mock.lastCall?.[0];
@@ -4431,11 +4446,19 @@ describe('loadCliConfig', () => {
       undefined,
       undefined,
       false,
-      { localToolsDisabled: true },
+      {
+        localToolsDisabled: true,
+        streamReadBatching: true,
+        cacheSafeParamsCaptureDisabled: true,
+      },
     );
     expect(params().localToolsDisabled).toBe(true);
+    expect(params().streamReadBatching).toBe(true);
+    expect(params().cacheSafeParamsCaptureDisabled).toBe(true);
     await loadCliConfig({}, argv);
     expect(params().localToolsDisabled).toBe(false);
+    expect(params().streamReadBatching).toBe(false);
+    expect(params().cacheSafeParamsCaptureDisabled).toBe(false);
   });
 
   it('should keep LSP off in safe mode even when the setting opts in', async () => {
@@ -6949,6 +6972,7 @@ describe('loadCliConfig with includeDirectories', () => {
       experimental: {
         cron: true,
         sessionWorkflow: true,
+        goalStages: true,
         artifact: true,
       },
       omni: { enabled: true },
@@ -6982,6 +7006,7 @@ describe('loadCliConfig with includeDirectories', () => {
         overrideExtensions: [],
         workflowsEnabled: false,
         sessionWorkflowEnabled: false,
+        goalStagesEnabled: false,
         fileCheckpointingEnabled: false,
         cronEnabled: false,
         artifactEnabled: false,
