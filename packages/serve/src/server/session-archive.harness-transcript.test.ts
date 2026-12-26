@@ -440,17 +440,26 @@ describe('serve lifecycle (archive, unarchive, rename, delete, search) for Harne
     expect(initial.sessions).toHaveLength(1);
     expect(initial.sessions[0]?.displayName).toBe('Archived stamp init');
 
-    // Confirm the archived cache is fresh before mutating disk so dropping the
-    // `archiveState === 'archived'` branch in getHarnessDirForScope fails this test.
+    // Confirm the archived cache reaches fresh state before mutating disk so
+    // dropping the `archiveState === 'archived'` branch in getHarnessDirForScope
+    // fails this test. Poll briefly after the initial list so Linux's
+    // lightweight watcher settles past `installedAt + COARSE_FS_CLOCK_TICK_MS`.
     const archivedScope = {
       runtimeBaseDir,
       workspaceCwd,
       archiveState: 'archived' as const,
     };
-    const freshBeforeMutation = await peekFreshPersistedSessionListVersions(
+    let freshBeforeMutation = await peekFreshPersistedSessionListVersions(
       archivedScope,
       archivedChatsDir,
     );
+    for (let i = 0; i < 40 && freshBeforeMutation === undefined; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      freshBeforeMutation = await peekFreshPersistedSessionListVersions(
+        archivedScope,
+        archivedChatsDir,
+      );
+    }
     expect(freshBeforeMutation).toBeDefined();
 
     // Mutate the archived Harness transcript directly on disk without calling
