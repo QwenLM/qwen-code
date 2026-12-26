@@ -252,6 +252,16 @@ describe('quotaErrorDetection', () => {
         const error = { message: 'test error' };
         expect(isApiError(error)).toBe(false);
       });
+
+      it('should not detect an API error whose message is not a string', () => {
+        // Provider bodies are untrusted JSON: a numeric message passed the
+        // guard and then crashed every detector calling .includes on it.
+        const error = { error: { code: 429, message: 429 } };
+        expect(isApiError(error)).toBe(false);
+        expect(isProQuotaExceededError(error)).toBe(false);
+        expect(isGenericQuotaExceededError(error)).toBe(false);
+        expect(isQuotaExhaustedError(error)).toBe(false);
+      });
     });
 
     describe('isStructuredError', () => {

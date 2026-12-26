@@ -22,7 +22,9 @@ export function isApiError(error: unknown): error is ApiError {
     'error' in error &&
     typeof (error as ApiError).error === 'object' &&
     (error as ApiError).error !== null &&
-    'message' in (error as ApiError).error
+    // Provider bodies are untrusted JSON: a non-string message must fail
+    // the guard, or every detector calling .includes on it throws.
+    typeof (error as ApiError).error.message === 'string'
   );
 }
 
@@ -77,7 +79,8 @@ export function isProQuotaExceededError(error: unknown): boolean {
         const errorData = gaxiosError.response.data as {
           error?: { message?: string };
         };
-        return checkMessage(errorData.error?.message || '');
+        const nested = errorData.error?.message;
+        return checkMessage(typeof nested === 'string' ? nested : '');
       }
     }
   }
