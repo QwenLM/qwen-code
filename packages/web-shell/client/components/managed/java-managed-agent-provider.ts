@@ -59,6 +59,21 @@ export interface JavaManagedAgentProviderOptions
   saveArtifact?: ManagedArtifactSave;
 }
 
+function rethrowGitHubPrError(err: unknown): never {
+  if (err instanceof JavaManagedAgentHttpError) {
+    const message = err.serverMessage || err.message;
+    throw Object.assign(new Error(message, { cause: err }), {
+      status: err.status,
+      code: err.code,
+      body: {
+        code: err.code,
+        ...(err.serverMessage ? { error: err.serverMessage } : {}),
+      },
+    });
+  }
+  throw err;
+}
+
 function requireDiagnosticSnapshot<
   T extends { schemaVersion: 1; sessionId: string },
 >(snapshot: T, sessionId: string): T {
@@ -1415,17 +1430,22 @@ export function createJavaManagedAgentProvider(
       refreshSessionPrs: (sessionId, options) =>
         client.refreshSessionPrs(sessionId, options.signal),
       async listWorkspacePrs(workspaceId, query, cwdRelative) {
-        const raw = await client.listWorkspaceGitHubPrs(
-          {
-            workspaceId,
-            ...(cwdRelative ? { cwdRelative } : {}),
-            ...(query?.state ? { state: query.state } : {}),
-            ...(query?.author ? { author: query.author } : {}),
-            ...(query?.search ? { search: query.search } : {}),
-            ...(query?.limit ? { limit: query.limit } : {}),
-          },
-          query?.signal,
-        );
+        let raw;
+        try {
+          raw = await client.listWorkspaceGitHubPrs(
+            {
+              workspaceId,
+              ...(cwdRelative ? { cwdRelative } : {}),
+              ...(query?.state ? { state: query.state } : {}),
+              ...(query?.author ? { author: query.author } : {}),
+              ...(query?.search ? { search: query.search } : {}),
+              ...(query?.limit ? { limit: query.limit } : {}),
+            },
+            query?.signal,
+          );
+        } catch (err) {
+          rethrowGitHubPrError(err);
+        }
         if (raw.kind === 'ok') {
           return {
             v: 1,
@@ -1459,14 +1479,19 @@ export function createJavaManagedAgentProvider(
         throw error;
       },
       async listWorkspacePrFiles(workspaceId, prNumber, options, cwdRelative) {
-        const raw = await client.listWorkspaceGitHubPrFiles(
-          {
-            workspaceId,
-            ...(cwdRelative ? { cwdRelative } : {}),
-            number: prNumber,
-          },
-          options?.signal,
-        );
+        let raw;
+        try {
+          raw = await client.listWorkspaceGitHubPrFiles(
+            {
+              workspaceId,
+              ...(cwdRelative ? { cwdRelative } : {}),
+              number: prNumber,
+            },
+            options?.signal,
+          );
+        } catch (err) {
+          rethrowGitHubPrError(err);
+        }
         if (raw.kind === 'ok') {
           return {
             v: 1,

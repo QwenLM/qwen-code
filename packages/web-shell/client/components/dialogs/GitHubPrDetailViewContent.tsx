@@ -111,14 +111,6 @@ type FilesLoadState =
   | { kind: 'error'; cliUnavailable: boolean; detail: string | null }
   | { kind: 'ready'; data: DaemonGitHubPullRequestFiles };
 
-export interface GitHubPrDetailAdapter {
-  listFiles: (
-    prNumber: number,
-    repo?: string,
-  ) => Promise<DaemonGitHubPullRequestFiles>;
-  readOnly?: boolean;
-}
-
 /** Arguments handed to the Daemon-supplied PR decision console renderer. */
 export interface PrDecisionConsoleRenderArgs {
   pr: DaemonGitHubPullRequest;
@@ -137,28 +129,10 @@ export interface GitHubPrDetailViewProps {
   onBack: () => void;
   onActionTriggered?: () => void;
   onDecisionMutated?: () => void;
-  /** PR file loader. Daemon builds it from `useWorkspace`, Managed from its client. */
-  adapter: GitHubPrDetailAdapter;
   /** Extension slot reserved for follow-up PR mutation actions (e.g. #20346). */
   extraActions?: ReactNode;
   /** Extension slot reserved for follow-up detail panels (e.g. #20282). */
   extraSections?: ReactNode;
-}
-
-/**
- * Adapter-driven PR detail view. Daemon-free: the decision console (a Daemon
- * workspace mutation surface) is injected by the Daemon container; Managed
- * renders read-only without it.
- */
-export function GitHubPrDetailView(props: GitHubPrDetailViewProps) {
-  return (
-    <GitHubPrDetailViewContent
-      {...props}
-      listFiles={props.adapter.listFiles}
-      decisionSupported={false}
-      readOnly={props.adapter.readOnly ?? true}
-    />
-  );
 }
 
 export function GitHubPrDetailViewContent({
@@ -175,7 +149,7 @@ export function GitHubPrDetailViewContent({
   readOnly,
   extraActions,
   extraSections,
-}: Omit<GitHubPrDetailViewProps, 'adapter'> & {
+}: GitHubPrDetailViewProps & {
   listFiles: (
     prNumber: number,
     repo?: string,

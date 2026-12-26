@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
@@ -18,6 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -35,7 +37,24 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     public static final String DOMAIN = "session_pr";
     public static final String RECORD_ID = "bindings";
     public static final String RESOURCE_KIND = "managed-session-pr-bindings";
-    private static final int MAX_PAYLOAD_BYTES = 131_072;
+    private static final List<String> COMMENT_ACTIVITY_FIELDS = List.of(
+            "commentsObservedAt",
+            "latestComment",
+            "verification",
+            "reviewDecision",
+            "approvedBy",
+            "approvedByTotal",
+            "changesRequestedBy",
+            "changesRequestedByTotal",
+            "unresolvedReviewThreads",
+            "unresolvedReviewThreadsTruncated",
+            "unresolvedReviewThreadAuthors",
+            "unresolvedReviewThreadAuthorsTotal");
+    // Approval attribution belongs to a commit; never carry it onto a new head.
+    private static final List<String> HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS = List.of(
+            "reviewDecision",
+            "approvedBy",
+            "approvedByTotal");
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -78,9 +97,10 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         args.addAll(distinct);
         Map<String, List<WebShellSessionPr>> result = new LinkedHashMap<>();
         jdbc.query(
-                "SELECT r.session_id, res.inline_bytes"
+                "SELECT r.session_id, res.kind, res.state, res.storage_kind,"
+                        + " res.byte_length, res.sha256, res.inline_bytes"
                         + " FROM ma_session_record r"
-                        + " JOIN ma_resource res ON res.tenant_id = r.tenant_id"
+                        + " LEFT JOIN ma_resource res ON res.tenant_id = r.tenant_id"
                         + " AND res.session_id = r.session_id"
                         + " AND res.resource_id = r.record_resource_id"
                         + " WHERE r.tenant_id = ? AND r.domain = ? AND r.record_id = ?"
@@ -88,8 +108,23 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                         + " AND r.session_id IN (" + placeholders + ")",
                 row -> {
                     String sessionId = row.getString(1);
-                    byte[] bytes = row.getBytes(2);
-                    List<WebShellSessionPr> prs = decodePayload(bytes);
+                    String kind = row.getString(2);
+                    String state = row.getString(3);
+                    String storageKind = row.getString(4);
+                    long byteLength = row.getLong(5);
+                    String sha256 = row.getString(6);
+                    byte[] bytes = row.getBytes(7);
+                    if (!RESOURCE_KIND.equals(kind)
+                            || !"REFERENCED".equals(state)
+                            || !"MYSQL_INLINE".equals(storageKind)
+                            || bytes == null
+                            || byteLength != bytes.length
+                            || sha256 == null
+                            || !sha256.equals(DigestUtils.sha256Hex(bytes))) {
+                        throw new IllegalStateException(
+                                "Stored session PR bindings failed integrity verification for session " + sessionId);
+                    }
+                    List<WebShellSessionPr> prs = decodePayload(sessionId, bytes);
                     if (!prs.isEmpty()) {
                         result.put(sessionId, prs);
                     }
@@ -243,8 +278,12 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     private void writeRecord(String tenantId, String sessionId, String workspaceId,
             List<WebShellSessionPr> prs) {
         byte[] bytes = encodePayload(prs);
-        if (bytes.length > MAX_PAYLOAD_BYTES) {
-            throw new IllegalStateException("Session PR bindings payload exceeds 128 KiB.");
+        if (bytes.length > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES) {
+            Long previousLength = storedPayloadLength(tenantId, sessionId);
+            if (previousLength == null || bytes.length > previousLength) {
+                throw new ManagedAgentException(413, "payload_too_large",
+                        "Session PR bindings payload exceeds maximum inline resource size.");
+            }
         }
         String digest = DigestUtils.sha256Hex(bytes);
         String resourceId = RESOURCE_KIND + ":" + digest;
@@ -302,6 +341,21 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         }
     }
 
+    private Long storedPayloadLength(String tenantId, String sessionId) {
+        List<Long> rows = jdbc.query(
+                "SELECT res.byte_length FROM ma_session_record r"
+                        + " LEFT JOIN ma_resource res ON res.tenant_id = r.tenant_id"
+                        + " AND res.session_id = r.session_id"
+                        + " AND res.resource_id = r.record_resource_id"
+                        + " WHERE r.tenant_id = ? AND r.session_id = ? AND r.domain = ? AND r.record_id = ?",
+                (rs, index) -> {
+                    long value = rs.getLong(1);
+                    return rs.wasNull() ? null : value;
+                },
+                tenantId, sessionId, DOMAIN, RECORD_ID);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
     private byte[] encodePayload(List<WebShellSessionPr> prs) {
         ObjectNode root = json.createObjectNode();
         root.put("version", 1);
@@ -312,16 +366,18 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         return root.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private List<WebShellSessionPr> decodePayload(byte[] bytes) {
+    private List<WebShellSessionPr> decodePayload(String sessionId, byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
-            return List.of();
+            throw new IllegalStateException(
+                    "Stored session PR bindings payload is empty for session " + sessionId);
         }
         try {
             JsonNode root = json.readTree(bytes);
-            JsonNode array = root.path("prs");
-            if (!array.isArray()) {
-                return List.of();
+            if (root == null || !root.isObject() || !root.path("prs").isArray()) {
+                throw new IllegalStateException(
+                        "Malformed stored session PR bindings for session " + sessionId);
             }
+            JsonNode array = root.path("prs");
             List<WebShellSessionPr> prs = new ArrayList<>(array.size());
             for (JsonNode item : array) {
                 WebShellSessionPr parsed = json.treeToValue(item, WebShellSessionPr.class);
@@ -331,8 +387,9 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
                 }
             }
             return List.copyOf(prs);
-        } catch (IOException ignored) {
-            return List.of();
+        } catch (IOException error) {
+            throw new IllegalStateException(
+                    "Malformed stored session PR bindings for session " + sessionId, error);
         }
     }
 
@@ -379,18 +436,120 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
     }
 
     private static WebShellSessionPr mergeRefresh(WebShellSessionPr existing, WebShellSessionPr update) {
+        boolean staleView = isOlderField(existing.activity(), update.activity(), "observedAt");
+        WebShellSessionPr viewSource = staleView ? existing : update;
         return new WebShellSessionPr(
                 existing.number(),
                 update.url() != null && !update.url().isBlank() ? update.url() : existing.url(),
                 existing.createdAt(),
-                update.state() != null ? update.state() : existing.state(),
-                update.headRefName() != null ? update.headRefName() : existing.headRefName(),
-                update.baseRefName() != null ? update.baseRefName() : existing.baseRefName(),
-                update.isDraft() != null ? update.isDraft() : existing.isDraft(),
-                update.mergeStateStatus() != null ? update.mergeStateStatus() : existing.mergeStateStatus(),
+                viewSource.state() != null ? viewSource.state() : existing.state(),
+                viewSource.headRefName() != null ? viewSource.headRefName() : existing.headRefName(),
+                viewSource.baseRefName() != null ? viewSource.baseRefName() : existing.baseRefName(),
+                viewSource.isDraft() != null ? viewSource.isDraft() : existing.isDraft(),
+                viewSource.mergeStateStatus() != null ? viewSource.mergeStateStatus() : existing.mergeStateStatus(),
                 existing.source(),
                 existing.role(),
-                update.activity() != null ? update.activity() : existing.activity());
+                mergeRefreshActivity(existing.activity(), update.activity()));
+    }
+
+    private static JsonNode mergeRefreshActivity(JsonNode existing, JsonNode incoming) {
+        if (incoming == null || incoming.isNull()) {
+            return existing;
+        }
+        if (existing == null || existing.isNull() || !existing.isObject() || !incoming.isObject()) {
+            return incoming;
+        }
+        JsonNode incomingCommentsAt = incoming.get("commentsObservedAt");
+        boolean incomingHasComments = isNonBlankText(incomingCommentsAt);
+        boolean staleView = isOlderField(existing, incoming, "observedAt");
+        boolean staleComments = incomingHasComments
+                && isOlderField(existing, incoming, "commentsObservedAt");
+        boolean headMoved = headChanged(existing, incoming);
+        if (incomingHasComments && !staleComments && !staleView) {
+            return incoming;
+        }
+        ObjectNode merged;
+        if (staleView) {
+            merged = ((ObjectNode) existing).deepCopy();
+            if (incomingHasComments && !staleComments) {
+                for (String field : COMMENT_ACTIVITY_FIELDS) {
+                    if (incoming.has(field) && !incoming.get(field).isNull()) {
+                        merged.set(field, incoming.get(field).deepCopy());
+                    } else {
+                        merged.remove(field);
+                    }
+                }
+            }
+        } else {
+            merged = ((ObjectNode) incoming).deepCopy();
+            if (incomingHasComments) {
+                for (String field : COMMENT_ACTIVITY_FIELDS) {
+                    if (headMoved && HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS.contains(field)) {
+                        continue;
+                    }
+                    if (existing.has(field) && !existing.get(field).isNull()) {
+                        merged.set(field, existing.get(field).deepCopy());
+                    } else {
+                        merged.remove(field);
+                    }
+                }
+            } else {
+                for (String field : COMMENT_ACTIVITY_FIELDS) {
+                    if (headMoved && HEAD_SCOPED_REVIEW_ACTIVITY_FIELDS.contains(field)) {
+                        continue;
+                    }
+                    if ((!merged.has(field) || merged.get(field).isNull())
+                            && existing.has(field) && !existing.get(field).isNull()) {
+                        merged.set(field, existing.get(field).deepCopy());
+                    }
+                }
+            }
+        }
+        if (headMoved) {
+            merged.remove("approvedBy");
+            merged.remove("approvedByTotal");
+            if (staleView) {
+                JsonNode decision = merged.get("reviewDecision");
+                if (decision == null || decision.isNull()
+                        || "approved".equals(decision.asText())) {
+                    merged.put("reviewDecision", "review_required");
+                }
+            }
+        }
+        return merged;
+    }
+
+    private static boolean isOlderField(JsonNode existing, JsonNode incoming, String field) {
+        if (existing == null || existing.isNull() || incoming == null || incoming.isNull()) {
+            return false;
+        }
+        JsonNode existingValue = existing.get(field);
+        JsonNode incomingValue = incoming.get(field);
+        return isNonBlankText(existingValue)
+                && isNonBlankText(incomingValue)
+                && isOlderObservation(incomingValue.asText(), existingValue.asText());
+    }
+
+    private static boolean isNonBlankText(JsonNode node) {
+        return node != null && node.isTextual() && !node.asText().isBlank();
+    }
+
+    private static boolean isOlderObservation(String incoming, String existing) {
+        int comparison;
+        try {
+            comparison = Instant.parse(incoming).compareTo(Instant.parse(existing));
+        } catch (DateTimeParseException ignored) {
+            comparison = incoming.compareTo(existing);
+        }
+        return comparison < 0;
+    }
+
+    private static boolean headChanged(JsonNode existing, JsonNode incoming) {
+        JsonNode previousHead = existing.get("headSha");
+        JsonNode nextHead = incoming.get("headSha");
+        return isNonBlankText(previousHead)
+                && isNonBlankText(nextHead)
+                && !previousHead.asText().equals(nextHead.asText());
     }
 
     private static WebShellSessionPr merge(WebShellSessionPr existing, WebShellSessionPr incoming) {

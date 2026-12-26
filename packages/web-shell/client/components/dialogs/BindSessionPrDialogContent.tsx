@@ -142,6 +142,7 @@ export function useSessionPrBindController<
         if (mutation.kind === 'bind') setSubmitting(true);
         else setUnbindingPrNumber(mutation.pr.number);
         setError(undefined);
+        let succeeded = false;
         try {
           const result = await runSessionPrMetadataUpdate({
             isCurrentSession: isCurrentSession(target),
@@ -151,6 +152,7 @@ export function useSessionPrBindController<
             actions,
             mutation,
           });
+          succeeded = true;
           if (requestRef.current === request) {
             if (mutation.kind === 'bind') {
               setCandidate(null);
@@ -166,7 +168,6 @@ export function useSessionPrBindController<
               setUnbindingPrNumber(null);
             }
           }
-          await onSuccessRefresh(workspaceCwd);
         } catch (err: unknown) {
           onErrorRefresh(workspaceCwd);
           const base =
@@ -182,6 +183,11 @@ export function useSessionPrBindController<
           } else {
             onSupersededError?.(message);
           }
+        }
+        if (succeeded) {
+          await Promise.resolve()
+            .then(() => onSuccessRefresh(workspaceCwd))
+            .catch(() => undefined);
         }
       };
       if (wrapMutation) {

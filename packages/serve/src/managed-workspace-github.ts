@@ -32,6 +32,9 @@ import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import {
   isValidSessionPrUrl,
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
   SESSION_PR_LIST_LIMIT,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
@@ -105,9 +108,9 @@ function parseConfiguredHost(raw: string): string {
       refuse('invalid_auth');
     }
   }
-  const canonical = canonicalGhRepoHost(trimmed);
+  const canonical = canonicalGhRepoHost(stripTrailingDotHost(trimmed));
   if (!canonical) refuse('invalid_auth');
-  return stripTrailingDotHost(canonical);
+  return canonical;
 }
 
 function stripTrailingDotHost(host: string): string {
@@ -118,7 +121,13 @@ function stripTrailingDotHost(host: string): string {
   return `${hostname.endsWith('.') ? hostname.slice(0, -1) : hostname}${port}`;
 }
 
-function urlEndpointHost(url: string): string | undefined {
+interface EndpointHost {
+  host: string;
+  effectivePort: string;
+  defaultPort: boolean;
+}
+
+function parseEndpointHost(url: string): EndpointHost | undefined {
   try {
     const parsed = new URL(url);
     if (
@@ -128,14 +137,57 @@ function urlEndpointHost(url: string): string | undefined {
     ) {
       return undefined;
     }
-    if (parsed.protocol === 'http:') {
-      const port = parsed.port || '80';
-      return stripTrailingDotHost(`${parsed.hostname.toLowerCase()}:${port}`);
-    }
-    return stripTrailingDotHost(canonicalGhRepoHost(parsed.host) || '');
+    const normalized = stripTrailingDotHost(parsed.host);
+    const canonical = canonicalGhRepoHost(normalized);
+    if (!canonical) return undefined;
+    return {
+      host: canonical,
+      effectivePort:
+        parsed.port || (parsed.protocol === 'http:' ? '80' : '443'),
+      defaultPort: parsed.port === '',
+    };
   } catch {
     return undefined;
   }
+}
+
+function endpointHostFromCanonical(host: string): EndpointHost {
+  try {
+    const parsed = new URL(`https://${host}`);
+    return {
+      host,
+      effectivePort: parsed.port || '443',
+      defaultPort: parsed.port === '',
+    };
+  } catch {
+    return { host, effectivePort: '443', defaultPort: true };
+  }
+}
+
+function splitHostPort(host: string): { hostname: string; port: string } {
+  try {
+    const parsed = new URL(`https://${host}`);
+    return { hostname: parsed.hostname.toLowerCase(), port: parsed.port };
+  } catch {
+    return { hostname: host.toLowerCase(), port: '' };
+  }
+}
+
+function endpointMatchesBoundHost(
+  endpoint: EndpointHost,
+  boundHost: string,
+): boolean {
+  const bound = splitHostPort(boundHost);
+  const target = splitHostPort(endpoint.host);
+  if (bound.hostname !== target.hostname) return false;
+  if (bound.port) return endpoint.effectivePort === bound.port;
+  return endpoint.defaultPort;
+}
+
+function endpointRepositoryHost(endpoint: EndpointHost): string {
+  if (splitHostPort(endpoint.host).port) return endpoint.host;
+  if (endpoint.effectivePort === '443') return endpoint.host;
+  return `${endpoint.host}:${endpoint.effectivePort}`;
 }
 
 function parseAuth(raw: unknown): ManagedGitHubAuth {
@@ -381,18 +433,18 @@ function findGitRootWithin(
 }
 
 async function isAllowedTargetHost(
-  endpointHost: string | undefined,
+  endpoint: EndpointHost | undefined,
   auth: ManagedGitHubAuth,
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
   options: { allowWorkspaceRemote: boolean },
 ): Promise<boolean> {
-  if (!endpointHost) return false;
+  if (!endpoint) return false;
   if (auth.mode === 'token') {
     const boundHost = auth.host ? canonicalGhRepoHost(auth.host) : 'github.com';
-    return endpointHost === boundHost;
+    return endpointMatchesBoundHost(endpoint, boundHost ?? 'github.com');
   }
-  return isAllowedPrSelectorHost(endpointHost, cwd, env, options);
+  return isAllowedPrSelectorHost(endpoint.host, cwd, env, options);
 }
 
 type VerifiedWorkspaceRepo =
@@ -404,6 +456,7 @@ type VerifiedWorkspaceRepo =
 interface ParsedRemoteTarget {
   host: string;
   repo: string;
+  endpoint: EndpointHost;
 }
 
 function parseRemoteTargetFromUrl(
@@ -411,8 +464,8 @@ function parseRemoteTargetFromUrl(
 ): ParsedRemoteTarget | undefined {
   const webUrl = normalizeRemoteToWebUrl(rawUrl);
   if (!webUrl) return undefined;
-  const endpointHost = urlEndpointHost(webUrl);
-  if (!endpointHost) return undefined;
+  const endpoint = parseEndpointHost(webUrl);
+  if (!endpoint) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(webUrl);
@@ -428,9 +481,10 @@ function parseRemoteTargetFromUrl(
   }
   // Always host-qualify the slug: gh resolves a hostless OWNER/REPO against
   // its default host (GH_HOST), which can point somewhere else entirely.
-  const repo = `${endpointHost}/${owner}/${name}`;
+  const ghHost = endpointRepositoryHost(endpoint);
+  const repo = `${ghHost}/${owner}/${name}`;
   if (!isSafeGhRepoArg(repo)) return undefined;
-  return { host: endpointHost, repo };
+  return { host: ghHost, repo, endpoint };
 }
 
 function parseGhResolvedTarget(
@@ -448,13 +502,20 @@ function parseGhResolvedTarget(
     const slash = trimmed.indexOf('/');
     const rest = trimmed.slice(slash + 1);
     const repo = `${explicitHost}/${rest}`;
-    return isSafeGhRepoArg(repo) ? { host: explicitHost, repo } : undefined;
+    if (!isSafeGhRepoArg(repo)) return undefined;
+    return {
+      host: explicitHost,
+      repo,
+      endpoint: endpointHostFromCanonical(explicitHost),
+    };
   }
-  // Hostless OWNER/REPO in gh-resolved inherits the remote's host when present.
+  // Hostless OWNER/REPO in gh-resolved requires a parseable remote URL to inherit its host.
   const fromUrl = remoteUrl ? parseRemoteTargetFromUrl(remoteUrl) : undefined;
-  const host = fromUrl?.host ?? 'github.com';
-  const repo = `${host}/${trimmed}`;
-  return isSafeGhRepoArg(repo) ? { host, repo } : undefined;
+  if (!fromUrl) return undefined;
+  const repo = `${fromUrl.host}/${trimmed}`;
+  return isSafeGhRepoArg(repo)
+    ? { host: fromUrl.host, repo, endpoint: fromUrl.endpoint }
+    : undefined;
 }
 
 async function readLocalGitRemotes(
@@ -601,7 +662,7 @@ async function resolveVerifiedWorkspaceRepo(
     return { kind: 'unresolved' };
   }
 
-  const allowed = await isAllowedTargetHost(selected.host, auth, cwd, env, {
+  const allowed = await isAllowedTargetHost(selected.endpoint, auth, cwd, env, {
     allowWorkspaceRemote: false,
   });
   if (!allowed) {
@@ -778,9 +839,9 @@ export async function runManagedWorkspaceGitHub(
     const reference = parseReference(request['ref']);
     let resolvedRepo: string | undefined;
     if (/^https?:\/\//i.test(reference)) {
-      const targetHost = urlEndpointHost(reference);
+      const targetEndpoint = parseEndpointHost(reference);
       if (
-        !(await isAllowedTargetHost(targetHost, auth, cwd, env, {
+        !(await isAllowedTargetHost(targetEndpoint, auth, cwd, env, {
           allowWorkspaceRemote: !gitRootCheck.escaped,
         }))
       ) {
@@ -917,10 +978,16 @@ export async function runManagedWorkspaceGitHub(
     const allowedUrls: string[] = [];
     const disallowedUrls = new Set<string>();
     for (const url of urls) {
-      const targetHost = urlEndpointHost(url);
-      const allowed = await isAllowedTargetHost(targetHost, auth, cwd, env, {
-        allowWorkspaceRemote: false,
-      });
+      const targetEndpoint = parseEndpointHost(url);
+      const allowed = await isAllowedTargetHost(
+        targetEndpoint,
+        auth,
+        cwd,
+        env,
+        {
+          allowWorkspaceRemote: false,
+        },
+      );
       if (allowed) {
         allowedUrls.push(url);
       } else {
@@ -987,9 +1054,29 @@ export async function runManagedWorkspaceGitHub(
           if (activityResult.verification) {
             activity['verification'] = activityResult.verification;
           }
-          if (activityResult.unresolvedReviewThreads !== undefined) {
+          if (
+            typeof activityResult.unresolvedReviewThreads === 'number' &&
+            activityResult.unresolvedReviewThreads > 0
+          ) {
             activity['unresolvedReviewThreads'] =
               activityResult.unresolvedReviewThreads;
+            if (
+              activityResult.unresolvedReviewThreadAuthors &&
+              activityResult.unresolvedReviewThreadAuthors.length > 0
+            ) {
+              activity['unresolvedReviewThreadAuthors'] =
+                activityResult.unresolvedReviewThreadAuthors.slice(
+                  0,
+                  SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT,
+                );
+              if (
+                activityResult.unresolvedReviewThreadAuthors.length >
+                SESSION_PR_ACTIVITY_UNRESOLVED_THREAD_AUTHORS_LIMIT
+              ) {
+                activity['unresolvedReviewThreadAuthorsTotal'] =
+                  activityResult.unresolvedReviewThreadAuthors.length;
+              }
+            }
           }
           if (activityResult.unresolvedReviewThreadsTruncated) {
             activity['unresolvedReviewThreadsTruncated'] = true;
@@ -998,8 +1085,30 @@ export async function runManagedWorkspaceGitHub(
             activityResult.approvedBy &&
             activityResult.approvedBy.length > 0
           ) {
-            activity['approvedBy'] = activityResult.approvedBy;
-            activity['approvedByTotal'] = activityResult.approvedBy.length;
+            activity['approvedBy'] = activityResult.approvedBy.slice(
+              0,
+              SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+            );
+            if (
+              activityResult.approvedBy.length >
+              SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT
+            ) {
+              activity['approvedByTotal'] = activityResult.approvedBy.length;
+            }
+          }
+          if (activityResult.changesRequestedBy !== undefined) {
+            activity['changesRequestedBy'] =
+              activityResult.changesRequestedBy.slice(
+                0,
+                SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT,
+              );
+            if (
+              activityResult.changesRequestedBy.length >
+              SESSION_PR_ACTIVITY_CHANGES_REQUESTED_BY_LIMIT
+            ) {
+              activity['changesRequestedByTotal'] =
+                activityResult.changesRequestedBy.length;
+            }
           }
         }
         results.push({

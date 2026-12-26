@@ -57,6 +57,19 @@ const huskyTestEnv = {
   GIT_CONFIG_KEY_0: 'core.hooksPath',
   GIT_CONFIG_VALUE_0: '.husky/_',
 };
+// The lane script scopes workspaces from these CI job variables; the lane
+// fixtures pin full-lane behavior, so no spawn may inherit them.
+const ciSelectionEnv = {
+  GITHUB_EVENT_NAME: '',
+  QWEN_CI_WORKSPACE: '',
+  QWEN_CI_AFFECTED_WORKSPACES: '',
+  QWEN_CI_EXTRA_TESTS: '',
+  QWEN_CI_SKIP_UNIT_TESTS: '',
+  QWEN_CI_SKIP_WORKFLOW_TESTS: '',
+  QWEN_CI_UNIT_TEST_ONLY: '',
+  QWEN_CI_TEST_CACHE_FILE: '',
+  QWEN_CI_AFFECTED_TESTS_FILE: '',
+};
 
 function readPackageJson() {
   return JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -1634,15 +1647,10 @@ describe('package scripts', () => {
               // ci.yml names here: never write to it.
               SIDE_LANE_LOG: sideLog,
               GITHUB_STEP_SUMMARY: '',
-              QWEN_CI_WORKSPACE: '',
-              QWEN_CI_AFFECTED_WORKSPACES: '',
-              QWEN_CI_SKIP_UNIT_TESTS: '',
-              QWEN_CI_SKIP_WORKFLOW_TESTS: '',
-              QWEN_CI_TEST_CACHE_FILE: '',
-              QWEN_CI_AFFECTED_TESTS_FILE: '',
               // ci.yml sets it on every shard but the first, this suite's
               // own run included: the passing case needs it unset.
               QWEN_CI_SKIP_STANDALONE_RUNTIMES: skipStandalone,
+              ...ciSelectionEnv,
               LANES: lanes,
               STUB_CALLS: calls,
               STUB_WORKSPACES: pkgGet,
@@ -2042,13 +2050,8 @@ describe('package scripts', () => {
           VITEST_MAX_THREADS: '6',
           SIDE_LANE_LOG: '',
           GITHUB_STEP_SUMMARY: '',
-          QWEN_CI_WORKSPACE: '',
-          QWEN_CI_AFFECTED_WORKSPACES: '',
-          QWEN_CI_SKIP_UNIT_TESTS: '',
-          QWEN_CI_SKIP_WORKFLOW_TESTS: '',
-          QWEN_CI_TEST_CACHE_FILE: '',
-          QWEN_CI_AFFECTED_TESTS_FILE: '',
           QWEN_CI_SKIP_STANDALONE_RUNTIMES: '',
+          ...ciSelectionEnv,
           STUB_CALLS: calls,
           STUB_WORKSPACES: JSON.stringify(allWorkspaces),
           STUB_FAIL: fail,

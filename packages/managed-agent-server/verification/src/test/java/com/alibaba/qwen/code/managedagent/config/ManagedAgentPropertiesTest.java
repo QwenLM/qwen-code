@@ -1564,6 +1564,24 @@ public class ManagedAgentPropertiesTest {
         assertThatThrownBy(brokerOff::validateWorkspaceFiles)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Local GitHub auth fallback");
+
+        ManagedAgentProperties sshEnabled = new ManagedAgentProperties();
+        sshEnabled.getHarness().setEnabled(true);
+        sshEnabled.getHarness().setWorkspaceFilesEnabled(true);
+        sshEnabled.getSessionStore().setEnabled(true);
+        sshEnabled.getRuntimeBroker().setEnabled(true);
+        sshEnabled.getRuntimeBroker().setProvisioner("local-process");
+        sshEnabled.getRuntimeBroker().setIsolationClass("session");
+        sshEnabled.getRuntimeBroker().setCredentialKeyId("k1");
+        sshEnabled.getRuntimeBroker().setCredentialKey("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+        sshEnabled.getRuntimeBroker().setLocalGithubAuthEnabled(true);
+        sshEnabled.getRuntimeBroker().getSsh().setEnabled(true);
+        sshEnabled.getRuntimeBroker().getSsh().setNodes(List.of(new SshRuntimeSettings.Node(
+                "remote", "Remote", "remote-host", "/node", "/cli.js", "/state",
+                List.of("/work"), 41270, "0.25.1", List.of())));
+        assertThatThrownBy(sshEnabled::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Local GitHub auth fallback");
     }
 
     @Test
