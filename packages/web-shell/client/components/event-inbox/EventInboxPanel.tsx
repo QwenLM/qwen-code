@@ -107,6 +107,7 @@ import {
   formatEventDetailChip,
   formatEventHeadline,
 } from './event-inbox-presentation';
+import { cancelMatchingInboxAgentPrCases } from './event-inbox-pr-sync';
 import {
   EventInboxSidePane,
   type SidePaneLiveSessionReport,
@@ -918,10 +919,6 @@ export function EventInboxPanel({
       : !notReadyCwds.includes(selectedCard.workspaceCwd))
       ? sessionsByIdentity.get(getSessionIdentity(selectedCard))
       : undefined;
-  const prProps = {
-    prOwner,
-    onPrChange: sessionCatalogController.refreshWorkspace,
-  };
 
   const navigation = useMemo(
     () => resolveInboxNavigation(visibleItems, selectedEventId),
@@ -973,8 +970,9 @@ export function EventInboxPanel({
       const ackedIds = Object.keys(ackPatch);
       if (ackedIds.length === 0) return;
 
+      const ackedIdSet = new Set(ackedIds);
       const { advanced, nextSelectionId } = resolveNextSelection(
-        new Set(ackedIds),
+        ackedIdSet,
         advanceSelected,
       );
       if (advanced) {
@@ -1006,6 +1004,30 @@ export function EventInboxPanel({
       t,
     ],
   );
+
+  const handlePrActionHandled = useCallback(
+    (item: EventInboxItem, meta?: { headSha?: string }) => {
+      mark([item]);
+      const workspaceCwd = item.card?.workspaceCwd;
+      const prUrl = item.card?.prSummary?.prUrl;
+      const expectedHead = meta?.headSha ?? item.card?.prSummary?.headSha;
+      if (!workspaceCwd || !prUrl || !expectedHead) return;
+      void cancelMatchingInboxAgentPrCases({
+        client: workspace.client,
+        workspaceCwd,
+        prUrl,
+        expectedHead,
+        workspaces: registeredWorkspaces,
+      });
+    },
+    [mark, registeredWorkspaces, workspace.client],
+  );
+
+  const prProps = {
+    prOwner,
+    onPrChange: sessionCatalogController.refreshWorkspace,
+    onPrHandled: handlePrActionHandled,
+  };
 
   const handleAckSingle = useCallback(
     (item: EventInboxItem) => {

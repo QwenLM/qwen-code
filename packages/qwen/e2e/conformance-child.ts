@@ -13,11 +13,10 @@ import {
 } from '@qwen-code/acp-protocol/child/meta-keys.js';
 import {
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  CHILD_NOTIFICATIONS,
   SERVE_CONTROL_EXT_METHODS,
 } from '@qwen-code/acp-protocol/child/methods.js';
 import type { ChildUnderTest } from '@qwen-code/acp-protocol/conformance/child-under-test.js';
-import { CLI, fakeProviderSettings } from './helpers/run-qwen.js';
+import { fakeProviderSettings, qwen } from './helpers/run-qwen.js';
 
 const NOT_YET = 'not ported yet';
 
@@ -32,8 +31,7 @@ const child: ChildUnderTest = {
       JSON.stringify(fakeProviderSettings(modelBaseUrl)),
     );
     return {
-      command: process.execPath,
-      args: [CLI, '--acp'],
+      ...qwen('--acp'),
       env: { ...env, QWEN_TELEMETRY_DISABLED: '1' },
     };
   },
@@ -56,7 +54,6 @@ const child: ChildUnderTest = {
     },
     childToDaemonNotifications: {
       [ACTIVE_WORK_NOTIFICATION_METHOD]: NOT_YET,
-      [CHILD_NOTIFICATIONS.lastUserPrompt]: NOT_YET,
     },
   },
 };
