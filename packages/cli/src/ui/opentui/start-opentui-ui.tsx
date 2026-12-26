@@ -20,7 +20,7 @@
  */
 
 import { stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { modsWanted } from '../../services/display-translation-mod.js';
 import {
   createElement,
@@ -52,6 +52,7 @@ import type { PartListUnion } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
 import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { registerSession } from '@qwen-code/qwen-code-core/services/session-registry.js';
+import { manualSessionDisplayName } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
   createDebugLogger,
@@ -855,11 +856,20 @@ export async function startOpenTuiUI(
     // Announce this session only after the teardown cleanup above is armed
     // (ink startInteractiveUI ordering).
     const storageProjectRoot = config.storage?.getProjectRoot?.();
+    // A manual rename is the handle peers address this session by; re-apply
+    // it on restart so `--resume` does not re-register the directory name.
+    const manualName = config.storage?.getProjectDir
+      ? manualSessionDisplayName(
+          join(config.storage.getProjectDir(), 'chats'),
+          config.getSessionId(),
+        )
+      : undefined;
     config.trackSessionRegistration(
       registerSession({
         sessionId: config.getSessionId(),
         cwd: config.getTargetDir(),
         ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
+        ...(manualName ? { name: manualName } : {}),
         qwenVersion: version,
         kind: 'tui',
       }),

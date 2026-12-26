@@ -381,6 +381,7 @@ import {
 import {
   deriveSessionName,
   patchSessionRecord,
+  sanitizeSessionName,
   SHARED_RECORD_SLOT,
   type SessionRecordSlot,
   type SessionRegistration,
@@ -6764,6 +6765,23 @@ export class Config {
       // A failed earlier write is reported by the flag, not by throwing.
     });
     return this.sessionRegistered;
+  }
+
+  /**
+   * Queue a registry name patch for a session rename, serialized behind
+   * registration like every other registry patch. A display name that
+   * flattens to nothing keeps the current handle: an unaddressable record
+   * helps no peer. Best-effort — the rename itself already landed in the
+   * title sidecar and the UI.
+   */
+  updateSessionRegistryName(displayName: string): void {
+    if (!this.sessionRegistryActive) return;
+    const name = sanitizeSessionName(displayName);
+    if (name === undefined) return;
+    this.queueRetriedSessionRegistryPatch(
+      { name },
+      'session registry record still advertises the pre-rename name; peers cannot address this session by its new name until it is re-asserted',
+    );
   }
 
   /** Serialize the peer inbox address with every other registry patch. */

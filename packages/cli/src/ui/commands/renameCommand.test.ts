@@ -179,6 +179,7 @@ describe('renameCommand', () => {
       getSessionService: vi.fn().mockReturnValue({
         renameSession: vi.fn().mockResolvedValue(true),
       }),
+      updateSessionRegistryName: vi.fn(),
     };
 
     mockContext = createMockCommandContext({
@@ -188,6 +189,10 @@ describe('renameCommand', () => {
     const result = await renameCommand.action!(mockContext, 'my-feature');
 
     expect(mockRecordCustomTitle).toHaveBeenCalledWith('my-feature', 'manual');
+    // Peers address the session by the registry record, not the sidecar.
+    expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
+      'my-feature',
+    );
     expect(result).toEqual({
       type: 'message',
       messageType: 'info',
@@ -206,6 +211,7 @@ describe('renameCommand', () => {
     const setSessionName = vi.fn();
     const mockConfig = {
       getChatRecordingService: vi.fn().mockReturnValue({ recordCustomTitle }),
+      updateSessionRegistryName: vi.fn(),
     };
     mockContext = createMockCommandContext({
       services: { config: mockConfig as never },
@@ -227,6 +233,7 @@ describe('renameCommand', () => {
       getChatRecordingService: vi.fn().mockReturnValue({
         recordCustomTitle: vi.fn().mockResolvedValue(false),
       }),
+      updateSessionRegistryName: vi.fn(),
     };
     mockContext = createMockCommandContext({
       services: { config: mockConfig as never },
@@ -241,6 +248,8 @@ describe('renameCommand', () => {
       content: 'Failed to rename session.',
     });
     expect(setSessionName).not.toHaveBeenCalled();
+    // A rename that never landed must not rename the addressable handle.
+    expect(mockConfig.updateSessionRegistryName).not.toHaveBeenCalled();
   });
 
   it('should fall back to SessionService when ChatRecordingService is unavailable', async () => {
@@ -251,6 +260,7 @@ describe('renameCommand', () => {
       getSessionService: vi.fn().mockReturnValue({
         renameSession: mockRenameSession,
       }),
+      updateSessionRegistryName: vi.fn(),
     };
 
     mockContext = createMockCommandContext({
@@ -263,6 +273,9 @@ describe('renameCommand', () => {
       'test-session-id',
       'my-feature',
       'manual',
+    );
+    expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
+      'my-feature',
     );
     expect(result).toEqual({
       type: 'message',
@@ -308,6 +321,7 @@ describe('renameCommand', () => {
         getChatRecordingService: vi.fn().mockReturnValue({
           recordCustomTitle: vi.fn().mockResolvedValue(true),
         }),
+        updateSessionRegistryName: vi.fn(),
       };
       mockContext = createMockCommandContext({
         services: { config: mockConfig as never },
@@ -331,6 +345,7 @@ describe('renameCommand', () => {
         getChatRecordingService: vi.fn().mockReturnValue({
           recordCustomTitle: mockRecordCustomTitle,
         }),
+        updateSessionRegistryName: vi.fn(),
       };
       mockContext = createMockCommandContext({
         services: { config: mockConfig as never },
@@ -341,6 +356,9 @@ describe('renameCommand', () => {
       expect(mockRecordCustomTitle).toHaveBeenCalledWith(
         'Refactor auth middleware',
         'auto',
+      );
+      expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
+        'Refactor auth middleware',
       );
     });
 
@@ -458,6 +476,7 @@ describe('renameCommand', () => {
           recordCustomTitle: mockRecordCustomTitle,
         }),
         getFastModel: vi.fn().mockReturnValue('qwen-turbo'),
+        updateSessionRegistryName: vi.fn(),
       };
       mockContext = createMockCommandContext({
         services: { config: mockConfig as never },
@@ -469,6 +488,9 @@ describe('renameCommand', () => {
       expect(mockRecordCustomTitle).toHaveBeenCalledWith(
         'Fix login button on mobile',
         'auto',
+      );
+      expect(mockConfig.updateSessionRegistryName).toHaveBeenCalledWith(
+        'Fix login button on mobile',
       );
       expect(result).toEqual({
         type: 'message',
@@ -588,6 +610,7 @@ describe('renameCommand', () => {
           renameSession: mockRenameSession,
         }),
         getFastModel: vi.fn().mockReturnValue('qwen-turbo'),
+        updateSessionRegistryName: vi.fn(),
       };
       mockContext = createMockCommandContext({
         services: { config: mockConfig as never },

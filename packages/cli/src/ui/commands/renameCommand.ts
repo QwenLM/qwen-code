@@ -272,6 +272,10 @@ export const renameCommand: SlashCommand = {
     // Update the UI tag in the input prompt
     context.ui.setSessionName(name);
 
+    // Keep the cross-session registry in step: peers address this session
+    // by the record's name, not by the title sidecar.
+    config.updateSessionRegistryName(name);
+
     return {
       type: 'message',
       messageType: 'info',

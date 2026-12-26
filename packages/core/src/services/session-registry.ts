@@ -296,20 +296,31 @@ export interface SessionRegistration {
 }
 
 /**
- * The name to record: an explicit one, flattened and bounded, or the one
- * derived from the working directory.
+ * The registry handle for an explicit display name: flattened and bounded
+ * exactly as registration treats an explicit `name`. Undefined when nothing
+ * addressable survives, so a caller keeps the current handle rather than
+ * recording a session nobody can address.
  */
-function resolveSessionName(fields: RegisterSessionFields): string {
-  const explicit = flattenPeerLabel(fields.name ?? '');
-  if (explicit.length === 0) {
-    return deriveSessionName(fields.cwd, fields.sessionId);
-  }
+export function sanitizeSessionName(displayName: string): string | undefined {
+  const explicit = flattenPeerLabel(displayName);
+  if (explicit.length === 0) return undefined;
   // Counted in code points, like `deriveSessionName`'s own cap: slicing
   // UTF-16 units can cut an astral character into a lone surrogate.
   const points = Array.from(explicit);
   return points.length > MAX_SESSION_NAME_CHARS
     ? `${points.slice(0, MAX_SESSION_NAME_CHARS - 1).join('')}…`
     : explicit;
+}
+
+/**
+ * The name to record: an explicit one, flattened and bounded, or the one
+ * derived from the working directory.
+ */
+function resolveSessionName(fields: RegisterSessionFields): string {
+  return (
+    sanitizeSessionName(fields.name ?? '') ??
+    deriveSessionName(fields.cwd, fields.sessionId)
+  );
 }
 
 /**
