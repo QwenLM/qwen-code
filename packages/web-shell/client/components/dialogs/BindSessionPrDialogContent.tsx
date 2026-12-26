@@ -185,9 +185,9 @@ export function useSessionPrBindController<
           }
         }
         if (succeeded) {
-          await Promise.resolve(onSuccessRefresh(workspaceCwd)).catch(
-            () => undefined,
-          );
+          await Promise.resolve()
+            .then(() => onSuccessRefresh(workspaceCwd))
+            .catch(() => undefined);
         }
       };
       if (wrapMutation) {

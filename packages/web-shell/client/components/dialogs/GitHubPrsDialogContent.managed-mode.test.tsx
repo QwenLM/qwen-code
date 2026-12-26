@@ -264,6 +264,69 @@ describe('GitHubPrsContent read-only & shared dialog behaviors', () => {
     expect(result.current.candidate).toBeNull();
   });
 
+  it('contains a synchronous throw from onSuccessRefresh after a successful bind', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const onSuccessRefresh = vi.fn(() => {
+        throw new Error('sync refresh outage');
+      });
+      const onErrorRefresh = vi.fn();
+      const updateSessionMetadata = vi.fn().mockResolvedValue({
+        prs: [
+          {
+            number: 77,
+            url: 'https://github.com/org/repo/pull/77',
+            state: 'open',
+          },
+        ],
+      });
+      const { result } = renderHook(() =>
+        useSessionPrBindController({
+          client: {
+            workspaceByCwd: () => ({ updateSessionMetadata }),
+          } as unknown as Parameters<
+            typeof useSessionPrBindController
+          >[0]['client'],
+          actions: undefined,
+          getWorkspaceCwd: (target) => target.workspaceCwd,
+          isCurrentSession: () => false,
+          onSuccessRefresh,
+          onErrorRefresh,
+          t: (key) => key,
+        }),
+      );
+
+      act(() => {
+        result.current.open({
+          sessionId: 'sess-1',
+          workspaceCwd: '/repo',
+          prs: [],
+        });
+      });
+      await act(async () => {
+        result.current.submitBind({
+          number: 77,
+          url: 'https://github.com/org/repo/pull/77',
+          state: 'open',
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(updateSessionMetadata).toHaveBeenCalledOnce();
+      expect(onSuccessRefresh).toHaveBeenCalledWith('/repo');
+      expect(onErrorRefresh).not.toHaveBeenCalled();
+      expect(unhandled).toEqual([]);
+      expect(result.current.error).toBeUndefined();
+      expect(result.current.candidate).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('useWorkspacePrSessionLinks optimistically records and deduplicates bound sessions', async () => {
     daemonMocks.useWorkspace.mockReturnValue({
       client: {
