@@ -101,6 +101,22 @@ class ConsolidatedActionStoreTest {
     }
 
     @Test
+    void attentionFallsBackToCreatorOnlyForLivePublicWorkspaceSessions() {
+        var ids = List.of("session");
+        jdbc.update("UPDATE ma_session SET creator_actor_key='creator'");
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+
+        bindOwner();
+        jdbc.update("UPDATE ma_session SET owner_actor_key=NULL");
+        assertThat(actions.attention("tenant", "creator", ids, 10))
+                .containsEntry("session", new ManagedActionStore.Attention(true, false));
+        jdbc.update("UPDATE ma_session SET session_kind='CONTROL'");
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+        jdbc.update("UPDATE ma_session SET session_kind='PUBLIC', deleted_at=10");
+        assertThat(actions.attention("tenant", "creator", ids, 10)).isEmpty();
+    }
+
+    @Test
     void attentionRejectsForeignRowsChildrenAndReservedDecisions() {
         admit("key", "request", response("allow"));
         bindOwner();
