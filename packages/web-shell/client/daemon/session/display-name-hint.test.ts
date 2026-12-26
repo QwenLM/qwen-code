@@ -196,6 +196,7 @@ describe('displayName hydration and hint lifecycle', () => {
       createDetachedSession: vi.fn(),
       createDetachedStandaloneSession: vi.fn(),
       restoreDetachedWorktreeSession: vi.fn(),
+      loadDetachedSession: vi.fn(),
       getDefaultSessionContext: () => ({ kind: 'workspace', cwd: '/ws-a' }),
       getClient: () => client,
       getConnection: () => connection,

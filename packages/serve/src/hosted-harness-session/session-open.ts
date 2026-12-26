@@ -236,6 +236,11 @@ import {
   settleCancelledHookTurn,
   settleProjectablePromptId,
 } from './turn-cancellation.js';
+import {
+  parkedOnRuntime,
+  savedToolResults,
+  startHostedToolRecovery,
+} from './tool-recovery.js';
 import { hostedOriginalPromptText, startHostedRecoveredTurn } from './turn.js';
 import {
   hasUnsettledInput,
@@ -252,6 +257,7 @@ import {
 } from './workspace-restore.js';
 
 const debugLogger = createDebugLogger('HOSTED_HARNESS_SESSION');
+const HOOK_RECHECK_BUDGET_MS = 5_000;
 
 function sessionOpenFailed(res: Response, cause: unknown): void {
   // A busy Store guard can be acquired by a later load. Writer fencing,
@@ -403,7 +409,19 @@ export function registerHostedSessionOpenRoutes({
         ? { recoveryRequired: true }
         : {}),
       ...(recovery
-        ? { _meta: { 'qwen.daemon.managedRuntimeRecovery': recovery } }
+        ? {
+            _meta: {
+              'qwen.daemon.managedRuntimeRecovery': {
+                ...recovery,
+                // The control plane keeps published text up to here (#22430).
+                savedReplySequence: session.managed.authority.findLastEvent(
+                  (event) =>
+                    event.kind === 'message.committed' &&
+                    event.payload['role'] === 'assistant',
+                )?.sequence,
+              },
+            },
+          }
         : {}),
     });
   };
@@ -1325,8 +1343,9 @@ export function registerHostedSessionOpenRoutes({
         return;
       }
       if (resident.childAgents) {
+        const attached = resident;
         await resident.childAgents.serialized(async () => {
-          resident.publicChildLaunchEnabled =
+          attached.publicChildLaunchEnabled =
             body?.['suppressChildAgents'] !== true;
         });
       } else {
@@ -1446,6 +1465,33 @@ export function registerHostedSessionOpenRoutes({
       error(res, 409, 'hosted_session_already_attached');
       return;
     }
+    // The control plane rechecks a blocked Turn with the takeover load.
+    if (resident?.blocked && driveRecovery && !passiveRecovery) {
+      const recheck = await recheckBlockedTurn(resident);
+      if (sessions.get(sessionId) !== resident)
+        return error(res, 404, 'hosted_session_not_found');
+      // Another recheck began to rebuild the Session meanwhile.
+      if (openings.inFlight.has(sessionId))
+        return error(res, 409, 'hosted_session_already_attached');
+      if (recheck === 'blocked') {
+        if (stopMessages) resident.messagesStopped = true;
+        refusedAdoptions.delete(sessionId);
+        sendAttachment(res, sessionId, resident);
+        return;
+      }
+      if (recheck === 'rebuild') {
+        if (resident.poolAccepting?.() === false)
+          return error(res, 409, 'hosted_harness_quiescing');
+        const eviction = await evictSupersededResident(
+          sessionId,
+          resident,
+          'blocked-turn-recheck',
+        );
+        if (eviction !== 'evicted')
+          return error(res, 409, 'hosted_session_closing');
+        resident = undefined;
+      }
+    }
     // A continuation load redriven after a lost reply is answered from the
     // Session it already attached: the writer fence above proves this load
     // targets this generation, and no continue/cancel can have been admitted
@@ -1555,6 +1601,7 @@ export function registerHostedSessionOpenRoutes({
               noteOwedAdoption(resident, sessionId);
               return error(res, 409, 'hosted_session_closing');
             }
+            const progress = await turnProgress(resident, parked);
             await startHostedRecoveredTurn(
               resident,
               sessionId,
@@ -1564,6 +1611,7 @@ export function registerHostedSessionOpenRoutes({
               approval,
               model,
             );
+            resident.recheckedProgress = progress;
             if (sessions.get(sessionId) !== resident) {
               noteOwedAdoption(resident, sessionId);
               return error(res, 404, 'hosted_session_not_found');
@@ -1607,6 +1655,14 @@ export function registerHostedSessionOpenRoutes({
           resident.mcpRecovering -= 1;
         }
       }
+      // A decline ends the Turn, and a stopped writer cannot prove one.
+      if (resident.managed.authority.writesStopped)
+        return error(
+          res,
+          409,
+          'hosted_turn_recovery_required',
+          'writes_stopped',
+        );
       if (resident.toolProfile === undefined || !brokerOptions) {
         recoveryDeclined(res, 'model_start');
         return;
@@ -1847,6 +1903,18 @@ export function registerHostedSessionOpenRoutes({
           error(res, 409, 'hosted_session_closing');
           return;
         }
+        // Every pending execution reads known, so the cancel this load answers
+        // may settle the parked Turn past the block its live run left behind.
+        if (
+          parked &&
+          (recovery?.phase === 'await_runtime' ||
+            recovery?.phase === 'results_ready') &&
+          body?.['cancellationTakeover'] === true &&
+          resident.recoveredTurn === parked &&
+          !resident.cleanupBlocked &&
+          !resident.managed.authority.writesStopped
+        )
+          resident.recoveryCancelPromptId = parked;
         // A marker whose parked Turn left the unsettled set has no route left
         // to discharge it, so this answer discharges it — the drive redrive's
         // restatement does the same.
@@ -2905,6 +2973,21 @@ export function registerHostedSessionOpenRoutes({
         hostedApprovalResumeShapeRefusal(session, brokerOptions) === undefined;
       const hooksNativeTakeover =
         takeoverFlags && !lifecycle && hooksNativePark;
+      // A tool of the dead Harness was running: its execution is settled
+      // under its own id, and the Hook resume below takes over from there.
+      const hooksToolPark =
+        !!session.hooks &&
+        !session.publication &&
+        !lifecycle &&
+        !pendingContinuation &&
+        brokerOptions !== undefined &&
+        unsettled !== undefined &&
+        (await parkedOnRuntime(managed, unsettled));
+      const hooksToolTakeover =
+        hooksToolPark &&
+        driveRecovery &&
+        !passiveRecovery &&
+        body?.['cancellationTakeover'] !== true;
       // A parked command-step or Hooks native round must never be answered by
       // a cold load: answering writes a durable tool_result for one of the
       // plan's own calls, which permanently destroys the continuation. Both
@@ -2996,6 +3079,7 @@ export function registerHostedSessionOpenRoutes({
           ? (takeover ||
               extensionsCommandStepTakeover ||
               hooksNativeTakeover ||
+              hooksToolTakeover ||
               typeof cancellationPromptId === 'string') &&
             unsettled !== undefined
             ? fileHistory.pendingTurn === unsettled
@@ -3195,23 +3279,12 @@ export function registerHostedSessionOpenRoutes({
         body?.['cancellationTakeover'] !== true &&
         (await parkNeedsNoRuntimeSettlement(managed))
       ) {
-        const current = (await managed.sink.project()).filter(
-          (record) => record.daemonPromptId === unsettled,
-        );
-        const assistant = current.findLast(
-          (record) => record.type === 'assistant',
-        );
-        const calls = assistant?.message?.parts?.flatMap((part) =>
-          part.functionCall ? [part.functionCall] : [],
-        );
         const memoryResults = session.memory
           ? await findHostedMemoryResults(managed, unsettled)
           : undefined;
         if (
           memoryResults ||
-          (session.skills &&
-            calls?.length &&
-            calls.every((call) => call.name === 'skill'))
+          (session.skills && (await waitsForSkillsOnly(managed, unsettled)))
         ) {
           if (!memoryResults)
             await answerResumedTurnCalls({
@@ -3446,6 +3519,7 @@ export function registerHostedSessionOpenRoutes({
           }
         }
       } else if (
+        !hooksToolTakeover &&
         !lifecycle &&
         restore.recoveryStatus === 'ok' &&
         (session.publication || session.hooks || fileHistory) &&
@@ -3505,33 +3579,15 @@ export function registerHostedSessionOpenRoutes({
           (item) => item.type === 'assistant',
         );
         const tail = current.slice(lastAssistant + 1);
-        const user = current.find((item) => item.type === 'user');
-        const prompt = user?.message?.parts
-          ?.filter((part) => typeof part.text === 'string')
-          .map((part) => part.text)
-          .join('\n');
-        const parts = tail.flatMap((item) => item.message?.parts ?? []);
-        if (
-          promptId &&
-          authorization.status === 'runnable' &&
-          authorization.checkpoint.continuation.phase === 'results_ready' &&
-          authorization.checkpoint.tools?.items.every(
-            (item) => item.state === 'settled',
-          ) &&
-          lastAssistant >= 0 &&
-          tail.length > 0 &&
-          tail.every((item) => item.type === 'tool_result') &&
-          typeof prompt === 'string' &&
-          prompt.length > 0 &&
-          parts.length > 0 &&
-          (!fileHistory ||
-            (await canSettleHostedFileHistory(managed, {
-              ...fileHistory,
-              pendingTurn: promptId,
-              pendingMessageId: current[lastAssistant].uuid,
-            })) === null)
-        )
-          resume = { promptId, text: prompt, parts };
+        if (promptId)
+          resume =
+            (await savedToolResults(
+              managed,
+              promptId,
+              authorization,
+              current,
+              fileHistory,
+            )) ?? resume;
         if (
           promptId &&
           authorization.status === 'runnable' &&
@@ -3565,7 +3621,11 @@ export function registerHostedSessionOpenRoutes({
           !settlePromptId &&
           // A Hooks Session otherwise recovers through this load, but only a
           // takeover may resume a parked command step or native batch (R9-1).
-          (!session.hooks || continuationPark) &&
+          (!session.hooks ||
+            continuationPark ||
+            (hooksToolPark &&
+              !hooksToolTakeover &&
+              body?.['cancellationTakeover'] !== true)) &&
           !recovery &&
           !inapplicableAnswer)
       ) {
@@ -3619,9 +3679,12 @@ export function registerHostedSessionOpenRoutes({
         !resume &&
         !settlePromptId &&
         !recovery &&
-        !inapplicableAnswer
+        !inapplicableAnswer &&
+        !hooksToolTakeover
       )
         session.blocked = true;
+      if (unsettled && takeoverFlags)
+        session.recheckedProgress = await turnProgress(session, unsettled);
       if (!session.lifecycle) await settleCancelledHookTurn(session);
       if (resume)
         await startHostedRecoveredTurn(
@@ -3633,6 +3696,15 @@ export function registerHostedSessionOpenRoutes({
           resumeApproval,
           resumeModel,
           body?.['cancellationTakeover'] === true,
+        );
+      else if (hooksToolTakeover)
+        startHostedToolRecovery(
+          session,
+          sessionId,
+          cwd,
+          unsettled!,
+          brokerOptions!,
+          fileHistory,
         );
       const deliveryRecoveryLane = session.backgroundLane ?? session.shell;
       // A resumed approval can share its park with a background hold. Restore
@@ -4018,6 +4090,93 @@ export function registerHostedSessionOpenRoutes({
   return {
     freeColdOpenSlots: () => Math.max(0, coldOpenLimit - coldOpensInFlight),
   };
+}
+
+/**
+ * What the journal holds of a Turn. A repeated model request adds nothing.
+ * Every Hook counts, because an unknown one blocks the whole Session.
+ */
+async function turnProgress(
+  { managed }: HostedSession,
+  promptId: string,
+): Promise<number> {
+  const records = (await managed.sink.project()).filter(
+    (record) =>
+      record.daemonPromptId === promptId &&
+      (record.type === 'assistant' || record.type === 'tool_result'),
+  );
+  const hooks = managed.authority
+    .extensionRecordsInDomain('hook_execution')
+    .filter(({ run }) => run.execution === 'settled');
+  return records.length + hooks.length;
+}
+
+async function waitsForSkillsOnly(
+  managed: ManagedSession,
+  promptId: string,
+): Promise<boolean> {
+  const assistant = (await managed.sink.project()).findLast(
+    (record) =>
+      record.daemonPromptId === promptId && record.type === 'assistant',
+  );
+  const calls = assistant?.message?.parts?.flatMap((part) =>
+    part.functionCall ? [part.functionCall] : [],
+  );
+  return !!calls?.length && calls.every((call) => call.name === 'skill');
+}
+
+/**
+ * Looks for new evidence about the blocked Turn of a resident Session.
+ * `drive` leaves it to the resident recovery, and `rebuild` asks for a cold
+ * load, as after a crash. A Turn that made no progress since it was last taken
+ * up stays blocked, so a block that comes back cannot repeat model calls.
+ */
+async function recheckBlockedTurn(
+  session: HostedSession,
+): Promise<'blocked' | 'drive' | 'rebuild'> {
+  const { hooks, managed } = session;
+  const promptId = unsettledPromptId(session);
+  const parked = () =>
+    session.blocked &&
+    session.active === undefined &&
+    unsettledPromptId(session) === promptId;
+  if (promptId === undefined || !parked()) return 'drive';
+  const progressed = async () =>
+    (await turnProgress(session, promptId)) > (session.recheckedProgress ?? -1);
+  if (!hooks) {
+    if (session.mcp || managed.authority.writesStopped) return 'drive';
+    if (await findHostedModelRequest(managed, promptId))
+      return (await progressed()) ? 'drive' : 'blocked';
+    // The resident recovery would decline these, and a decline ends the Turn.
+    const coldOnly =
+      (await findHostedUnstartedPrompt(managed, promptId)) !== undefined ||
+      (session.skills !== undefined &&
+        (await parkNeedsNoRuntimeSettlement(managed)) &&
+        (await waitsForSkillsOnly(managed, promptId)));
+    return coldOnly && parked() ? 'rebuild' : 'drive';
+  }
+  if (
+    managed.authority.writesStopped ||
+    session.recoveryCancelPromptId === promptId ||
+    session.hooksBusy
+  )
+    return 'blocked';
+  if (hooks.hasPendingOperations) {
+    session.hooksBusy = true;
+    try {
+      await hooks.reconcileUnsettled(
+        AbortSignal.timeout(HOOK_RECHECK_BUDGET_MS),
+      );
+    } catch (cause) {
+      writeStderrLineSafe(
+        `qwen serve: Hosted Hooks of a blocked Turn could not be rechecked: ${sanitizeDaemonLogLine(String(cause))}`,
+      );
+    } finally {
+      session.hooksBusy = false;
+    }
+    if (hooks.hasPendingOperations) return 'blocked';
+  }
+  return (await progressed()) && parked() ? 'rebuild' : 'blocked';
 }
 
 /**

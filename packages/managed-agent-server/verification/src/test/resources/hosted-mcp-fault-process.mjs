@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import { closeSync, existsSync, fsyncSync, openSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 const [mode, evidence, revision] = process.argv.slice(2);
 
@@ -28,11 +30,19 @@ function respond(id, result) {
 
 // Only a promise that never settles suspends the branch. A bare keep-alive
 // timer would let the handler fall through and answer the held request.
-async function waitForRelease(file) {
+async function waitForRelease(file, timeoutMs = Number.POSITIVE_INFINITY) {
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (existsSync(file)) return;
+    if (existsSync(file) || Date.now() >= deadline) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+if (mode === 'stdout-holder') {
+  record('mcp.stdout_holder');
+  await waitForRelease(`${evidence}.release-stdout`, 120_000);
+  record('mcp.stdout_holder_exit');
+  process.exit(0);
 }
 
 if (mode !== 'mcp') throw new Error(`Unknown fixture mode: ${mode}`);
@@ -76,6 +86,7 @@ lines.on('line', async (line) => {
           { uri: 'ext://big', name: 'big' },
           { uri: 'ext://notify', name: 'notify' },
           { uri: 'ext://late', name: 'late' },
+          { uri: 'ext://hold-stdout', name: 'hold-stdout' },
         ],
       };
       break;
@@ -136,6 +147,27 @@ lines.on('line', async (line) => {
         record('mcp.effect', { kind: 'resource_read', value: uri });
         result = {
           contents: [{ uri, mimeType: 'text/plain', text: 'EXT_HELD' }],
+        };
+        break;
+      }
+      if (uri === 'ext://hold-stdout') {
+        // Spawn a detached grandchild in its own process group that inherits
+        // stdout without writing to it. Even after the stdio server exits,
+        // the open pipe write-end keeps StdioClientTransport from closing
+        // until the test writes the release marker.
+        const holder = spawn(
+          process.execPath,
+          [fileURLToPath(import.meta.url), 'stdout-holder', evidence, revision],
+          { detached: true, stdio: ['ignore', 'inherit', 'ignore'] },
+        );
+        holder.unref();
+        record('mcp.effect', {
+          kind: 'resource_read',
+          value: uri,
+          holderPid: holder.pid,
+        });
+        result = {
+          contents: [{ uri, mimeType: 'text/plain', text: 'EXT_STDOUT_HELD' }],
         };
         break;
       }

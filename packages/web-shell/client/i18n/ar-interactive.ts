@@ -4325,6 +4325,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sources.attachmentsLoadFailed': (v) =>
     `فشل تحميل الملفات المرفوعة: ${v?.['error'] ?? 'خطأ غير معروف'}`,
   'sources.openOriginal': 'فتح الأصل',
+  'sources.openSession': 'فتح الجلسة',
+  'sources.displayOnly': 'للعرض فقط',
+  'sources.details': 'تفاصيل المصدر',
   'sources.unavailable': 'لم يعد هذا المرجع متاحًا في مساحة العمل هذه.',
   'environment.attachments': 'المرفقات',
   'environment.artifacts': 'المخرجات',
@@ -5383,6 +5386,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.install.editMcp': 'تعديل تكوين الاتصال',
   'managed.install.files': 'ملفات الحزمة',
   'managed.install.truncated': 'قائمة الملفات مقتطعة.',
+  'managed.install.workflowsNotRun':
+    'تحتوي هذه الحزمة على سير عمل لا يشغّله Managed Agent. لا تتأثر المكوّنات الأخرى.',
   'managed.install.review': 'مراجعة الحزمة',
   'managed.install.reviewed':
     'تم تحميل التحديد الحالي. أكّد التثبيت الأصلي مرة أخرى لتطبيق حزمته المحفوظة.',

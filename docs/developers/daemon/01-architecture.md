@@ -263,7 +263,7 @@ sequenceDiagram
     alt cached inflight
         SIF-->>P: existing promise
     else cold start
-        P->>BDG: tryReserve(name)
+        P->>BDG: hold(name, entry)
         BDG-->>P: ok / refused
         alt refused
             P-->>S: BudgetExhaustedError
@@ -274,13 +274,13 @@ sequenceDiagram
             E-->>P: connected
         end
     end
-    P->>P: sessionToEntries.add(sessionId, id)
-    P-->>S: PooledConnection
+    P->>P: sessionLeases.add(sessionId, lease)
+    P-->>S: PooledConnection (lease)
+    S->>E: lease.project() registers the tools
 
     Note over S,P: Session uses entry, then…
 
-    S->>P: release(id, sessionId)
-    P->>E: detach session
+    S->>E: lease.release()
     E->>E: arm drain timer (default 30s)
     Note over E: refs==0 → drain timer fires → close transport<br/>(MAX_IDLE_MS 5min hard cap survives attach/detach churn)
 
@@ -293,7 +293,7 @@ sequenceDiagram
     P-->>S: single result or {entries: RestartResult[]}
 ```
 
-`releaseSession(sessionId)` uses the reverse `sessionToEntries` index to release every entry the session holds in O(refs). On daemon shutdown, `drainAll()` sets the `draining` flag (refusing new acquires) and waits for every entry to close under a configurable timeout.
+`releaseSession(sessionId)` releases every lease the session holds and ends the acquires it is still waiting on. On daemon shutdown, `drainAll()` sets the `draining` flag (refusing new acquires), ends the acquires that are still waiting, and waits for running connection attempts and for every entry to close under a configurable timeout.
 
 ## Workflow 5: Lifecycle — startup and graceful shutdown
 

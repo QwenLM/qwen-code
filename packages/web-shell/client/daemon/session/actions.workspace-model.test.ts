@@ -54,6 +54,7 @@ function createWorkspaceModelHarness(
     createDetachedSession,
     createDetachedStandaloneSession,
     restoreDetachedWorktreeSession: vi.fn(),
+    loadDetachedSession: vi.fn(),
     getDefaultSessionContext: () => undefined,
     getConnection: () => connection,
     getPromptStatus: () => 'idle',

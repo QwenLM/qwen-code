@@ -7,7 +7,7 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -88,6 +88,9 @@ vi.mock('./managed-local-gateway.js', () => ({
 vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync, realpathSync } = await import('node:fs');
   const nodePath = await import('node:path');
+  const { WorkspaceDirectoryUnavailableError } = await import(
+    './serve-option-validation.js'
+  );
   return {
     prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
@@ -96,7 +99,9 @@ vi.mock('./run-qwen-serve.js', async () => {
         throw new Error(`Invalid --workspace "${raw}"`);
       }
       if (!existsSync(raw)) {
-        throw new Error(`Invalid --workspace "${raw}"`);
+        throw new WorkspaceDirectoryUnavailableError(
+          `Invalid --workspace "${raw}": directory does not exist.`,
+        );
       }
       return realpathSync.native(raw);
     },
@@ -622,6 +627,48 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(readDaemonToken(4174, process.pid, discoveryDir)).toBeUndefined();
   });
 
+  it('replays boot --workspace argv verbatim for --managed-only update restart when the directory is deleted', async () => {
+    const workspaceDir = path.join(tempDir, 'managed-only-ws');
+    mkdirSync(workspaceDir, { recursive: true });
+    await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--managed-only',
+          '--workspace',
+          workspaceDir,
+          '--port',
+          '0',
+        ],
+      },
+    );
+    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    await rm(workspaceDir, { recursive: true, force: true });
+    mocks.execve.mockReturnValue(undefined as never);
+
+    await expect(
+      gwOpts.restartForUpdate!(launcherFile),
+    ).resolves.toBeUndefined();
+
+    expect(mocks.execve).toHaveBeenCalledTimes(1);
+    const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
+    const workspaceIndex = execArgs.indexOf('--workspace');
+    expect(execArgs.slice(workspaceIndex, workspaceIndex + 2)).toEqual([
+      '--workspace',
+      workspaceDir,
+    ]);
+    expect(frontDoorClose).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['colocated', 'explicit'] as const)(
     'passes manualOnlyInstructions when runtime source is %s',
     async (source) => {
@@ -761,6 +808,175 @@ describe('runManagedLocalServe update restart wiring', () => {
     await handle.close();
     expect(await handle.finished).toBe(0);
   });
+
+  it('rebuilds dual-track --managed --workspace argv from live frontDoor startup workspaces and drops deleted secondaries', async () => {
+    const primaryWs = path.join(tempDir, 'ws-primary');
+    const removedWs = path.join(tempDir, 'ws-removed');
+    const deletedWs = path.join(tempDir, 'ws-deleted');
+    mkdirSync(primaryWs, { recursive: true });
+    mkdirSync(removedWs, { recursive: true });
+    mkdirSync(deletedWs, { recursive: true });
+
+    let liveStartup = [primaryWs, removedWs, deletedWs];
+    mocks.startWeb.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:4173',
+      port: 4173,
+      server: Object.assign(new EventEmitter(), {
+        listening: true,
+        address: () => ({
+          port: 4173,
+          address: '127.0.0.1',
+          family: 'IPv4',
+        }),
+      }),
+      getStartupWorkspaces: () => liveStartup,
+      close: frontDoorClose,
+    });
+
+    await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        workspace: [primaryWs, removedWs, deletedWs],
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--workspace',
+          primaryWs,
+          '--workspace',
+          removedWs,
+          '--workspace',
+          deletedWs,
+          '--port',
+          '0',
+        ],
+      },
+    );
+
+    const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    liveStartup = [primaryWs, deletedWs];
+    await rm(removedWs, { recursive: true, force: true });
+    await rm(deletedWs, { recursive: true, force: true });
+
+    mocks.execve.mockReturnValue(undefined as never);
+    await serveDeps.restartForUpdate!(launcherFile);
+
+    expect(mocks.execve).toHaveBeenCalledTimes(1);
+    const [, execArgs] = mocks.execve.mock.calls[0] as [string, string[]];
+    expect(execArgs).not.toContain(removedWs);
+    expect(execArgs).not.toContain(deletedWs);
+    expect(execArgs.filter((a) => a === '--workspace')).toHaveLength(1);
+    expect(execArgs[execArgs.indexOf('--workspace') + 1]).toBe(
+      await realpath(primaryWs),
+    );
+  });
+
+  it('aborts dual-track --managed update restart before shutdown when primary workspace disappears', async () => {
+    const primaryWs = path.join(tempDir, 'ws-primary-gone');
+    mkdirSync(primaryWs, { recursive: true });
+
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        workspace: [primaryWs],
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--workspace',
+          primaryWs,
+          '--port',
+          '0',
+        ],
+      },
+    );
+
+    const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    await rm(primaryWs, { recursive: true, force: true });
+
+    await expect(serveDeps.restartForUpdate!(launcherFile)).rejects.toThrow(
+      'directory does not exist',
+    );
+    expect(frontDoorClose).not.toHaveBeenCalled();
+    expect(releaseLock).not.toHaveBeenCalled();
+    expect(mocks.execve).not.toHaveBeenCalled();
+
+    await handle.close();
+    expect(await handle.finished).toBe(0);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'aborts dual-track --managed update restart before shutdown when a secondary workspace resolves to the reserved Conversations root',
+    async () => {
+      const primaryWs = path.join(tempDir, 'ws-primary-reserved');
+      const secondaryWs = path.join(tempDir, 'ws-secondary-reserved');
+      const conversationsRoot = path.join(tempDir, 'conversations');
+      mkdirSync(primaryWs, { recursive: true });
+      mkdirSync(secondaryWs, { recursive: true });
+      mkdirSync(conversationsRoot, { recursive: true });
+      mocks.startWeb.mockResolvedValueOnce({
+        url: 'http://127.0.0.1:4173',
+        port: 4173,
+        server: Object.assign(new EventEmitter(), {
+          listening: true,
+          address: () => ({
+            port: 4173,
+            address: '127.0.0.1',
+            family: 'IPv4',
+          }),
+        }),
+        getConversationsRootPath: () => conversationsRoot,
+        close: frontDoorClose,
+      });
+
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          workspace: [primaryWs, secondaryWs],
+        },
+        {
+          updateRestartArgv: [
+            'serve',
+            '--managed',
+            '--workspace',
+            primaryWs,
+            '--workspace',
+            secondaryWs,
+            '--port',
+            '0',
+          ],
+        },
+      );
+
+      const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+        restartForUpdate?: (launcher: string) => Promise<void>;
+      };
+      await rm(secondaryWs, { recursive: true, force: true });
+      await symlink(conversationsRoot, secondaryWs);
+
+      await expect(serveDeps.restartForUpdate!(launcherFile)).rejects.toThrow(
+        'is reserved for Conversations',
+      );
+      expect(frontDoorClose).not.toHaveBeenCalled();
+      expect(releaseLock).not.toHaveBeenCalled();
+      expect(mocks.execve).not.toHaveBeenCalled();
+
+      await handle.close();
+      expect(await handle.finished).toBe(0);
+    },
+  );
 
   it.each([
     ['linux', 'x64', 'qwen-code-managed-local-linux-x64.tar.gz'],

@@ -258,6 +258,194 @@ describe('WebShellSidebar session tree enhancements', () => {
     ).toBeTruthy();
   });
 
+  it('previews a large family, keeps live children and resets full disclosure', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 54 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+          hasActivePrompt: i >= 52,
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    const toggle = () => toggleOf('Parent session')!;
+    const more = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-child-preview]',
+      )!;
+    const children = () =>
+      container.querySelectorAll('[data-session-tree-depth="1"]');
+    expect(toggle().textContent).toBe('2/54');
+    act(() => click(toggle()));
+    expect(children()).toHaveLength(5);
+    expect(rowOf('Task 52')).toBeDefined();
+    expect(rowOf('Task 53')).toBeDefined();
+    expect(more().textContent).toContain('49');
+    act(() => more().focus());
+    act(() => click(more()));
+    expect(children()).toHaveLength(54);
+    expect(document.activeElement).toBe(more());
+    act(() => click(more()));
+    expect(children()).toHaveLength(5);
+    expect(document.activeElement).toBe(more());
+    act(() => click(more()));
+    act(() => click(toggle()));
+    act(() => click(toggle()));
+    expect(children()).toHaveLength(5);
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps a focused child mounted when a background update changes preview membership', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const children = () =>
+      container.querySelectorAll('[data-session-tree-depth="1"]');
+    const labels = Array.from({ length: 6 }, (_, i) => `Task ${i}`);
+    const focusedLabel = labels.filter((label) => rowOf(label)).at(-1)!;
+    const hiddenLabel = labels.find((label) => !rowOf(label))!;
+    const focused = rowOf(focusedLabel)!;
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    const hiddenId = active.sessions.find(
+      (session) => session.displayName === hiddenLabel,
+    )!.sessionId;
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === hiddenId
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(children()).toHaveLength(5);
+    expect(rowOf(focusedLabel)).toBeDefined();
+    expect(rowOf(hiddenLabel)).toBeDefined();
+    expect(document.activeElement).toBe(focused);
+
+    act(() => focused.blur());
+    renderSidebar();
+    await flushSidebar();
+    expect(children()).toHaveLength(5);
+    expect(rowOf(focusedLabel)).toBeUndefined();
+  });
+
+  it('keeps a mouse-opened row menu anchor mounted across preview updates', async () => {
+    connection.capabilities = flatCapabilities;
+    workspace.capabilities = flatCapabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const row = rowOf('Task 4')!;
+    const trigger = row.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    await act(async () => {
+      click(trigger, true);
+      await flushSidebar();
+    });
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.activeElement).not.toBe(row);
+
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === 'child-4'
+        ? session
+        : { ...session, hasActivePrompt: true },
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(rowOf('Task 4')).toBeDefined();
+  });
+
+  it('keeps a focused selection child when a background update changes preview', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    active.sessions = [
+      makeSession('parent', { displayName: 'Parent session' }),
+      ...Array.from({ length: 6 }, (_, i) =>
+        makeSession(`child-${i}`, {
+          displayName: `Task ${i}`,
+          parentSessionId: 'parent',
+        }),
+      ),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    act(() => click(toggleOf('Parent session')!));
+    const selectButton = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find(
+      (button) => button.getAttribute('aria-label') === 'Select sessions',
+    )!;
+    act(() => click(selectButton));
+    await flushSidebar();
+    const checkbox = (label: string) =>
+      container.querySelector<HTMLButtonElement>(
+        `[role="checkbox"][aria-label="Select ${label}"]`,
+      );
+    const labels = Array.from({ length: 6 }, (_, i) => `Task ${i}`);
+    const focusedLabel = labels.filter((label) => checkbox(label)).at(-1)!;
+    const hiddenLabel = labels.find((label) => !checkbox(label))!;
+    const focused = checkbox(focusedLabel)!;
+    act(() => focused.focus());
+    expect(document.activeElement).toBe(focused);
+
+    const hiddenId = active.sessions.find(
+      (session) => session.displayName === hiddenLabel,
+    )!.sessionId;
+    active.sessions = active.sessions.map((session) =>
+      session.sessionId === hiddenId
+        ? { ...session, hasActivePrompt: true }
+        : session,
+    );
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    expect(labels.filter((label) => checkbox(label))).toHaveLength(5);
+    expect(checkbox(focusedLabel)).not.toBeNull();
+    expect(checkbox(hiddenLabel)).not.toBeNull();
+    expect(document.activeElement).toBe(focused);
+  });
+
   it('shows a visible child count badge and rolls up collapsed child status until expanded', async () => {
     connection.capabilities = flatCapabilities;
     workspace.capabilities = flatCapabilities;
@@ -283,10 +471,10 @@ describe('WebShellSidebar session tree enhancements', () => {
       '[data-web-shell-session-tree-count]',
     );
     expect(badge?.tagName).toBe('BUTTON');
-    expect(badge?.textContent).toBe('2');
+    expect(badge?.textContent).toBe('1/2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
-      '2 sub-sessions · Waiting for approval',
+      '2 sub-sessions · Waiting for approval: 1',
     );
     // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
     // and reserve hover-action width so the inline toggle pill never shifts on hover.
