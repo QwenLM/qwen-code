@@ -160,7 +160,7 @@ it('backs up complete transcript records only on explicit request', async () => 
     '--to',
     to,
   );
-  expect(result.excluded).not.toContain('sessions');
+  expect(result.sources).toContain('sessions');
   expect(await fs.readFile(path.join(to, file), 'utf8')).toBe(record);
 });
 
@@ -352,7 +352,9 @@ it('round trips indexed nested and imported memories and excludes Managed transc
     '--to',
     to,
   );
-  expect(restored.excluded).toEqual(['Managed']);
+  expect(restored.sources).toEqual(
+    expect.arrayContaining(['global', 'sessions']),
+  );
   expect(await fs.readFile(path.join(to, ordinaryRel), 'utf8')).toBe(
     record(ordinaryId),
   );
@@ -384,4 +386,111 @@ it('round trips indexed nested and imported memories and excludes Managed transc
   expect(isManagedExecutionTranscriptSync(path.join(to, ordinaryRel))).toBe(
     false,
   );
+});
+
+it.runIf(process.platform !== 'win32')(
+  'refuses a group- or world-readable private key file',
+  async () => {
+    await run('init', '--to', target);
+    await fs.chmod(key, 0o644);
+    await expect(run('create', '--to', target)).rejects.toThrow('key file');
+    await fs.chmod(key, 0o600);
+    await expect(run('create', '--to', target)).resolves.toBeDefined();
+  },
+);
+
+it('canonicalizes symlinked data roots and follows a symlinked user memory root', async () => {
+  const realHome = path.join(root, 'real-qwen');
+  const realRuntime = path.join(root, 'real-runtime');
+  const dotfiles = path.join(root, 'dotfiles-memories');
+  await fs.mkdir(realHome);
+  await fs.mkdir(path.join(dotfiles, 'sub'), { recursive: true });
+  await fs.writeFile(path.join(dotfiles, 'style.md'), 'style from dotfiles');
+  await fs.writeFile(path.join(dotfiles, 'sub', 'kept.md'), 'nested kept');
+  const outsideDir = path.join(root, 'outside-mem');
+  await fs.mkdir(outsideDir);
+  await fs.writeFile(path.join(outsideDir, 'secret.md'), 'outside secret');
+  await fs.symlink(
+    path.join(outsideDir, 'secret.md'),
+    path.join(dotfiles, 'sub', 'inner-link.md'),
+  );
+  await fs.mkdir(realRuntime, { recursive: true });
+  await fs.symlink(dotfiles, path.join(realRuntime, 'memories'), 'dir');
+  await fs.rename(path.join(home, 'QWEN.md'), path.join(realHome, 'QWEN.md'));
+  await fs.rm(home, { recursive: true, force: true });
+  await fs.rm(runtime, { recursive: true, force: true });
+  const linkHome = path.join(root, 'link-qwen');
+  const linkRuntime = path.join(root, 'link-runtime');
+  await fs.symlink(realHome, linkHome, 'dir');
+  await fs.symlink(realRuntime, linkRuntime, 'dir');
+  vi.stubEnv('QWEN_HOME', linkHome);
+  vi.stubEnv('QWEN_RUNTIME_DIR', linkRuntime);
+
+  await run('init', '--to', target);
+  const created = await run('create', '--to', target);
+  expect(created.sources).toEqual(
+    expect.arrayContaining(['global', 'user-memory']),
+  );
+  const to = path.join(root, 'restored-links');
+  await run('restore', created.snapshotId, '--from', target, '--to', to);
+  expect(await fs.readFile(path.join(to, 'QWEN.md'), 'utf8')).toBe('original');
+  expect(await fs.readFile(path.join(to, 'memories', 'style.md'), 'utf8')).toBe(
+    'style from dotfiles',
+  );
+  expect(
+    await fs.readFile(path.join(to, 'memories', 'sub', 'kept.md'), 'utf8'),
+  ).toBe('nested kept');
+  await expect(
+    fs.stat(path.join(to, 'memories', 'sub', 'inner-link.md')),
+  ).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('reports actual restored sources without claiming Managed exclusion on older snapshots', async () => {
+  const sessionId = '0'.repeat(32);
+  const managedRecord =
+    JSON.stringify({
+      sessionId,
+      uuid: 'm-1',
+      parentUuid: null,
+      timestamp: '2026-12-26T00:00:00Z',
+      cwd: '/demo',
+      version: '1',
+      type: 'system',
+      subtype: 'session_execution_engine',
+      systemPayload: { engine: 'managed', version: 1 },
+    }) + '\n';
+  await run('init', '--to', target);
+  const storage = await DirectoryBackupStorage.open({
+    directory: target,
+    repositoryId: repository,
+    protectedRoots: [home, runtime],
+  });
+  const service = await BackupService.open(
+    storage,
+    repository,
+    await fs.readFile(key),
+  );
+  const { snapshotId } = await service.create([
+    { source: 'global', path: 'QWEN.md', data: Buffer.from('context') },
+    {
+      source: 'sessions',
+      path: `projects/demo/chats/${sessionId}.jsonl`,
+      data: Buffer.from(managedRecord),
+    },
+  ]);
+  const to = path.join(root, 'restored-legacy');
+  const result = await run('restore', snapshotId, '--from', target, '--to', to);
+  expect(result.sources).toEqual(['global', 'sessions']);
+  expect(result).not.toHaveProperty('excluded');
+  expect(
+    await fs.readFile(
+      path.join(to, 'projects', 'demo', 'chats', `${sessionId}.jsonl`),
+      'utf8',
+    ),
+  ).toBe(managedRecord);
+  expect(
+    isManagedExecutionTranscriptSync(
+      path.join(to, 'projects', 'demo', 'chats', `${sessionId}.jsonl`),
+    ),
+  ).toBe(true);
 });

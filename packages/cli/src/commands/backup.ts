@@ -5,7 +5,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { Argv, CommandModule } from 'yargs';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -22,7 +22,7 @@ import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { restoreBackup, restoreAdvice } from './backup-restore.js';
 import { commandMetadata } from './command-metadata.js';
 
-function sourceRoots() {
+async function sourceRoots() {
   const cwd = process.cwd();
   const settings = process.env['QWEN_RUNTIME_DIR']
     ? undefined
@@ -30,16 +30,21 @@ function sourceRoots() {
         environment: process.env,
         workspaceTrusted: false,
       });
-  const runtimeRoot = resolvePersistedHistoryRuntimeBaseDir(
+  const runtimeDir = resolvePersistedHistoryRuntimeBaseDir(
     cwd,
     settings,
     process.env,
   );
-  if (!runtimeRoot) throw new Error();
+  if (!runtimeDir) throw new Error();
+  const canonical = (dir: string) =>
+    realpath(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return path.resolve(dir);
+    });
   return {
-    qwenHome: Storage.getGlobalQwenDir(),
-    runtimeRoot,
-    memoryRoot: getMemoryBaseDir(runtimeRoot, process.env, cwd),
+    qwenHome: await canonical(Storage.getGlobalQwenDir()),
+    runtimeRoot: await canonical(runtimeDir),
+    memoryRoot: await canonical(getMemoryBaseDir(runtimeDir, process.env, cwd)),
   };
 }
 
@@ -89,6 +94,8 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
   if (!process.geteuid || path.resolve(file) !== file) throw new Error();
   await outsideRoots(file, roots);
   const handle = await open(file, 'wx', 0o600);
+  const created = await handle.stat();
+  let written = false;
   try {
     await handle.chmod(0o600);
     const stat = await handle.stat();
@@ -111,8 +118,19 @@ async function generateKey(file: string, roots: string[], key: Buffer) {
       saved.mode !== stat.mode
     )
       throw new Error();
+    written = true;
   } finally {
     await handle.close();
+    if (!written) {
+      const current = await lstat(file).catch(() => undefined);
+      if (
+        current &&
+        current.dev === created.dev &&
+        current.ino === created.ino &&
+        current.size === 0
+      )
+        await unlink(file).catch(() => {});
+    }
   }
 }
 
@@ -156,7 +174,7 @@ async function run(options: Options) {
       throw new Error();
     if (!path.isAbsolute(target)) throw new Error();
     step = 'resolve Qwen data roots (set QWEN_RUNTIME_DIR if needed)';
-    const sources = sourceRoots();
+    const sources = await sourceRoots();
     const protectedRoots = Object.values(sources);
     const excluded = [...protectedRoots, target];
     if (action === 'restore') {
@@ -225,7 +243,7 @@ async function run(options: Options) {
         break;
       case 'restore': {
         let fileCount = 0;
-        let sessions = false;
+        const restoredSources = new Set<string>();
         step = `verify snapshot sources and restore to a new directory. ${restoreAdvice}`;
         const stream = service.restoreStream(options.id);
         async function* ordinaryFiles() {
@@ -243,7 +261,7 @@ async function run(options: Options) {
             )
               throw new Error();
             fileCount++;
-            sessions ||= source === 'sessions';
+            restoredSources.add(source);
             yield file;
           }
         }
@@ -252,7 +270,7 @@ async function run(options: Options) {
           publication,
           snapshotId: options.id,
           fileCount,
-          excluded: sessions ? ['Managed'] : ['Managed', 'sessions'],
+          sources: [...restoredSources].sort(),
         };
         break;
       }
@@ -266,7 +284,9 @@ async function run(options: Options) {
       ),
     );
   } catch (cause) {
-    throw new Error(`Backup failed to ${step}.`, { cause });
+    const detail =
+      cause instanceof Error && cause.message ? ` (${cause.message})` : '';
+    throw new Error(`Backup failed to ${step}.${detail}`);
   }
 }
 

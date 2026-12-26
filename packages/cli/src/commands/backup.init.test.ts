@@ -12,6 +12,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import yargs from 'yargs';
 import { backupCommand } from './backup.js';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
+
 let root: string;
 let target: string;
 let key: string;
@@ -141,5 +146,28 @@ it.skipIf(!process.geteuid)(
     expect(stderr).toContain('Keep the recovery key');
     expect(stderr).toContain(id);
     expect(stdout).toBe('');
+  },
+);
+
+it.skipIf(!process.geteuid)(
+  'removes an empty key file when post-create checks fail and allows retry',
+  async () => {
+    const realOpen = (
+      await vi.importActual<typeof import('node:fs/promises')>(
+        'node:fs/promises',
+      )
+    ).open;
+    vi.mocked(fs.open).mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...(args as Parameters<typeof fs.open>));
+      vi.spyOn(handle, 'chmod').mockRejectedValueOnce(
+        new Error('chmod unsupported'),
+      );
+      return handle;
+    });
+    await expect(generate()).rejects.toThrow('create a new private');
+    await expect(fs.stat(key)).rejects.toMatchObject({ code: 'ENOENT' });
+    const result = await generate();
+    expect(result.repositoryId).toMatch(/^[a-f0-9]{32}$/);
+    expect((await fs.stat(key)).size).toBe(32);
   },
 );

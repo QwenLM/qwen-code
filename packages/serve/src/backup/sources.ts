@@ -15,6 +15,7 @@ import {
 } from 'node:fs/promises';
 import { isAbsolute, join, parse, resolve } from 'node:path';
 import { isManagedFirstRecord } from '@qwen-code/qwen-code-core/utils/sessionStorageUtils.js';
+import { hasVerifiableInode } from '@qwen-code/qwen-code-core/utils/file-identity.js';
 import type { BackupFile, BackupStreamFile } from './engine.js';
 import { isSessionBackupPath, sessionValidator } from './session-snapshot.js';
 
@@ -37,6 +38,8 @@ function checkIdentity(
   allowGrowth = false,
 ) {
   if (
+    !hasVerifiableInode(before.ino) ||
+    !hasVerifiableInode(after.ino) ||
     before.dev !== after.dev ||
     before.ino !== after.ino ||
     before.mode !== after.mode ||
@@ -119,19 +122,22 @@ async function* scan(
       throw new Error('Invalid backup source root');
     }
     const stat = await lstat(root, statOptions);
-    if (!stat.isDirectory() || (await realpath(root)) !== resolve(root)) {
+    if (
+      !stat.isDirectory() ||
+      !hasVerifiableInode(stat.ino) ||
+      (await realpath(root)) !== resolve(root)
+    ) {
       throw new Error('Expected canonical backup source directory');
     }
     roots.set(root, stat);
   }
 
   async function* add(
-    root: string,
     path: string,
     source: 'global' | 'user-memory' | 'project-memory' | 'sessions',
+    absolute: string,
     initial?: BigIntStats,
   ): AsyncGenerator<BackupStreamFile> {
-    const absolute = join(root, path);
     const stat = initial ?? (await lstat(absolute, statOptions));
     if (!stat.isFile() || stat.nlink !== 1n) return;
     for (const part of path.split('/')) {
@@ -146,17 +152,20 @@ async function* scan(
     }
     const key = path.normalize('NFC').toUpperCase();
     if (names.has(key)) throw new Error('Conflicting backup paths');
-    names.add(key);
-    remaining -= stat.size;
-    // Reserve space for the engine's fixed-size object ID, digest and fields.
-    manifestBudget -= Buffer.byteLength(JSON.stringify(path)) + 256;
-    if (remaining < 0n || names.size > 10000 || manifestBudget < 0) {
-      throw new Error('Backup source exceeds snapshot limits');
-    }
+    const session = source === 'sessions';
+    const reserve = () => {
+      names.add(key);
+      remaining -= stat.size;
+      // Reserve space for the engine's fixed-size object ID, digest and fields.
+      manifestBudget -= Buffer.byteLength(JSON.stringify(path)) + 256;
+      if (remaining < 0n || names.size > 10000 || manifestBudget < 0) {
+        throw new Error('Backup source exceeds snapshot limits');
+      }
+    };
+    if (!session) reserve();
     if ((await realpath(absolute)) !== absolute) {
       throw new Error('Backup source path changed');
     }
-    const session = source === 'sessions';
     const file = await open(
       absolute,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -173,7 +182,9 @@ async function* scan(
       if (first) {
         size = 0;
         let offset = 0;
-        let pending = Buffer.alloc(0);
+        let parts: Buffer[] = [];
+        let pendingLength = 0;
+        let discarding = false;
         let managed = false;
         for await (const chunk of readChunks(file, length)) {
           first.update(chunk);
@@ -182,13 +193,31 @@ async function* scan(
           offset += chunk.length;
           for (let start = 0; start < chunk.length; ) {
             const end = chunk.indexOf(10, start);
+            if (discarding) {
+              if (end < 0) break;
+              discarding = false;
+              parts = [];
+              pendingLength = 0;
+              start = end + 1;
+              continue;
+            }
             const part = chunk.subarray(start, end < 0 ? chunk.length : end);
-            const line = pending.length ? Buffer.concat([pending, part]) : part;
+            parts.push(part);
+            pendingLength += part.length;
             if (end < 0) {
-              pending = line.length <= 8 * 1024 * 1024 ? line : Buffer.alloc(0);
+              if (pendingLength > 8 * 1024 * 1024) {
+                discarding = true;
+                parts = [];
+                pendingLength = 0;
+              }
               break;
             }
-            pending = Buffer.alloc(0);
+            const line =
+              parts.length === 1
+                ? parts[0]
+                : Buffer.concat(parts, pendingLength);
+            parts = [];
+            pendingLength = 0;
             try {
               if (isManagedFirstRecord(JSON.parse(line.toString('utf8'))))
                 managed = true;
@@ -200,15 +229,11 @@ async function* scan(
           }
           if (managed) break;
         }
-        if (managed) {
-          names.delete(key);
-          remaining += stat.size;
-          manifestBudget += Buffer.byteLength(JSON.stringify(path)) + 256;
-          return;
-        }
+        if (managed) return;
         stable = await file.stat(statOptions);
         checkIdentity(opened, stable);
         if (!size) throw new Error('No complete session records');
+        reserve();
       }
       let complete = false;
       async function* chunks() {
@@ -246,6 +271,7 @@ async function* scan(
   const directories = new Map<string, BigIntStats>();
   const sources: Array<{
     root: string;
+    physical: string;
     path: string;
     kind: 'memory' | 'chats';
   }> = [];
@@ -256,28 +282,38 @@ async function* scan(
     kind: 'memory' | 'chats',
   ) {
     const directory = join(root, path);
-    const stat = await optionalStat(directory);
-    if (!stat?.isDirectory()) return;
-    directories.set(directory, stat);
-    sources.push({ root, path, kind });
+    let stat = await optionalStat(directory);
+    let physical = directory;
+    if (kind === 'memory' && path === 'memories' && stat?.isSymbolicLink()) {
+      // Core's user-scope scan explicitly follows a symlinked user root
+      // (dotfiles layout); entries inside the root never follow links.
+      physical = await realpath(directory);
+      stat = await optionalStat(physical);
+    }
+    if (!stat?.isDirectory() || !hasVerifiableInode(stat.ino)) return;
+    directories.set(physical, stat);
+    sources.push({ root, physical, path, kind });
   }
 
   async function* visit(
-    root: string,
+    directory: string,
     path: string,
     kind: 'memory' | 'chats' | 'archive',
     relative = '',
   ): AsyncGenerator<BackupStreamFile> {
-    const directory = join(root, path);
     const before = await lstat(directory, statOptions);
     const initial = directories.get(directory);
     if (initial) checkIdentity(initial, before);
     else directories.set(directory, before);
-    if ((await realpath(directory)) !== directory) {
+    if (
+      !hasVerifiableInode(before.ino) ||
+      (await realpath(directory)) !== directory
+    ) {
       throw new Error('Backup directory changed');
     }
     for await (const entry of await opendir(directory)) {
       const child = `${path}/${entry.name}`;
+      const childPhysical = join(directory, entry.name);
       const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
       if (kind === 'chats' || kind === 'archive') {
         if (
@@ -285,27 +321,22 @@ async function* scan(
           entry.isDirectory() &&
           entry.name === 'archive'
         ) {
-          yield* visit(root, child, 'archive');
+          yield* visit(childPhysical, child, 'archive');
         } else if (entry.isFile() && isSessionBackupPath(child)) {
-          yield* add(root, child, 'sessions');
+          yield* add(child, 'sessions', childPhysical);
         }
       } else if (
         entry.isDirectory() &&
-        !entry.name.startsWith('.') &&
         !(relative === '' && entry.name.toLowerCase() === 'archive')
       ) {
-        yield* visit(root, child, kind, childRelative);
-      } else if (
-        entry.isFile() &&
-        !entry.name.startsWith('.') &&
-        entry.name.endsWith('.md')
-      ) {
+        yield* visit(childPhysical, child, kind, childRelative);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
         yield* add(
-          root,
           child,
           path.startsWith('memories/') || path === 'memories'
             ? 'user-memory'
             : 'project-memory',
+          childPhysical,
         );
       }
     }
@@ -354,14 +385,25 @@ async function* scan(
     }
   }
 
-  if (context) yield* add(qwenHome, 'QWEN.md', 'global', context);
-  for (const { root, path, kind } of sources) yield* visit(root, path, kind);
+  if (context) {
+    yield* add('QWEN.md', 'global', join(qwenHome, 'QWEN.md'), context);
+  }
+  for (const { root, physical, path, kind } of sources) {
+    yield* visit(physical, path, kind);
+    if (
+      physical !== join(root, path) &&
+      (await realpath(join(root, path))) !== physical
+    ) {
+      throw new Error('Backup directory changed');
+    }
+  }
   for (const [directory, before] of directories) {
     checkIdentity(before, await lstat(directory, statOptions));
   }
   for (const [root, before] of roots) {
     const after = await lstat(root, statOptions);
     if (
+      !hasVerifiableInode(after.ino) ||
       before.dev !== after.dev ||
       before.ino !== after.ino ||
       (await realpath(root)) !== resolve(root)

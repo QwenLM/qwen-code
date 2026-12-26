@@ -5,11 +5,13 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import { DirectoryBackupStorage } from './directory.js';
 import { BackupService } from './engine.js';
 import {
   appendFile,
   link,
+  lstat,
   mkdir,
   mkdtemp,
   open,
@@ -33,7 +35,7 @@ import {
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, open: vi.fn(fs.open) };
+  return { ...fs, open: vi.fn(fs.open), lstat: vi.fn(fs.lstat) };
 });
 
 let base: string;
@@ -50,6 +52,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.mocked(open).mockReset();
+  vi.mocked(lstat).mockReset();
   await rm(base, { recursive: true, force: true });
 });
 
@@ -64,12 +67,14 @@ function collect() {
   return collectBackupFiles({ qwenHome, runtimeRoot });
 }
 
-it('copies only global context and standard runtime memory topics byte for byte', async () => {
+it('copies global context and memory markdown topics byte for byte', async () => {
   const project = 'projects/-work-923873c3d1a2b7df/memory';
   const expected = [
     ['global', 'QWEN.md', 'global\r\n'],
     ['user-memory', 'memories/MEMORY.md', 'index'],
     ['user-memory', 'memories/feedback/偏好.md', '偏好'],
+    ['user-memory', 'memories/.dotfile.md', 'dot file'],
+    ['user-memory', 'memories/.hidden/note.md', 'dot dir'],
     ['project-memory', `${project}/pinned/keep.md`, 'pinned'],
     ['project-memory', 'projects/-legacy/memory/project.md', 'legacy'],
   ];
@@ -88,7 +93,6 @@ it('copies only global context and standard runtime memory topics byte for byte'
       'cache/topic.md',
       'projects/-work/QWEN.md',
       'projects/-work/src/README.md',
-      'memories/.secret.md',
       'memories/user/credentials.json',
       'memories/archive/old.md',
       `${project}/archive/secret.md`,
@@ -104,7 +108,7 @@ it('copies only global context and standard runtime memory topics byte for byte'
   expect(open).toHaveBeenCalledTimes(expected.length);
 });
 
-it('never treats a settled turn or an archived transcript as a closed session', async () => {
+it('collects settled turn and archive transcripts only when sessions are requested', async () => {
   runtimeRoot = qwenHome;
   await put(qwenHome, 'QWEN.md', 'global');
   const chats = 'projects/-work-923873c3d1a2b7df/chats';
@@ -136,6 +140,15 @@ it('never treats a settled turn or an archived transcript as a closed session', 
   }
   expect((await collect()).map((file) => file.path)).toEqual(['QWEN.md']);
   expect(open).toHaveBeenCalledTimes(1);
+  const optedIn = await withSessions();
+  expect(optedIn.map((file) => file.path).sort()).toEqual(
+    [
+      'QWEN.md',
+      `${chats}/01111111-1111-4111-8111-111111111111.jsonl`,
+      `${chats}/archive/02222222-2222-4222-8222-222222222222.jsonl`,
+    ].sort(),
+  );
+  expect(open).toHaveBeenCalledTimes(4);
 });
 
 it('rejects a sessions-only snapshot without opening active chats or links', async () => {
@@ -588,8 +601,12 @@ it('collects every indexer-linked memory body including imports and imported pro
   const topics = [
     'memories/imported/batch-1/0.md',
     'memories/custom/nested/topic.md',
+    'memories/.dotfile.md',
+    'memories/.hidden/note.md',
     `${projectRel}/project/subtopic/note.md`,
+    `${projectRel}/.project-hidden/topic.md`,
     `${importedRel}/imported/batch-2/0.md`,
+    `${importedRel}/.imported-hidden/topic.md`,
   ];
   const bodies = new Map<string, string>();
   for (const rel of topics) {
@@ -604,7 +621,6 @@ it('collects every indexer-linked memory body including imports and imported pro
       await rebuildAutoMemoryIndexAtRoot(join(runtimeRoot, dir), scope),
     );
     await put(runtimeRoot, `${dir}/archive/ignored.md`, 'archived');
-    await put(runtimeRoot, `${dir}/.hidden/secret.md`, 'hidden');
     await put(runtimeRoot, `${dir}/meta.json`, '{}');
   }
   await put(qwenHome, 'QWEN.md', 'global');
@@ -689,3 +705,162 @@ it('excludes Managed transcripts from active and archive chats while keeping ord
     markerLine,
   );
 });
+
+it('preserves trailing blank lines and accepts records without version', async () => {
+  const withoutVersion = JSON.stringify({
+    sessionId,
+    uuid: 'no-version-uuid',
+    parentUuid: null,
+    timestamp: '2026-01-01T00:00:00.000Z',
+    cwd: '/work',
+    type: 'user',
+  });
+  const content = `${line}${withoutVersion}\n\n  \n`;
+  await put(runtimeRoot, transcript, content);
+  const files = await withSessions();
+  expect(files).toEqual([
+    {
+      source: 'sessions',
+      path: transcript,
+      data: Buffer.from(content),
+    },
+  ]);
+});
+
+it('does not drop non-Managed system records with engine subtypes', async () => {
+  const subtypeRecord = `${JSON.stringify({
+    sessionId,
+    uuid: 'engine-record-1',
+    parentUuid: null,
+    timestamp: '2026-01-01T00:00:00.000Z',
+    cwd: '/work',
+    version: '1',
+    type: 'system',
+    subtype: 'session_execution_engine',
+    systemPayload: { engine: 'legacy', version: 1 },
+  })}\n`;
+  await put(runtimeRoot, transcript, subtypeRecord);
+  const files = await withSessions();
+  expect(files[0].data.toString()).toBe(subtypeRecord);
+});
+
+it('concatenates a cross-chunk record once per pass instead of per chunk', async () => {
+  const bigLine =
+    JSON.stringify({
+      sessionId,
+      uuid: 'big-record',
+      parentUuid: null,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      cwd: '/work',
+      version: '1',
+      type: 'user',
+      padding: 'x'.repeat(1024 * 1024),
+    }) + '\n';
+  await put(runtimeRoot, transcript, bigLine);
+  const realConcat = Buffer.concat;
+  const concat = vi
+    .spyOn(Buffer, 'concat')
+    .mockImplementation((...args) => realConcat(...args));
+  try {
+    const files = await withSessions();
+    expect(files[0].data.byteLength).toBe(Buffer.byteLength(bigLine));
+    expect(concat.mock.calls.length).toBeLessThanOrEqual(4);
+  } finally {
+    concat.mockRestore();
+  }
+});
+
+it('never copies an unterminated 8 MiB+ oversized line into managed records', async () => {
+  const huge = `${JSON.stringify({
+    sessionId,
+    uuid: 'huge',
+    parentUuid: null,
+    timestamp: '2026-01-01T00:00:00.000Z',
+    cwd: '/work',
+    version: '1',
+    type: 'user',
+    padding: 'z'.repeat(8 * 1024 * 1024),
+  })}\n${line}`;
+  await put(runtimeRoot, transcript, huge);
+  await expect(withSessions()).rejects.toThrow('Oversized session record');
+});
+
+it('rejects source identity checks when the filesystem reports inode zero', async () => {
+  const target = join(runtimeRoot, 'memories/topic.md');
+  await put(runtimeRoot, 'memories/topic.md', 'topic');
+  const realLstat = (
+    await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  ).lstat;
+  vi.mocked(lstat).mockImplementation(async (file) => {
+    const st = await realLstat(file, { bigint: true });
+    return {
+      dev: st.dev,
+      ino: String(file) === target ? 0n : st.ino,
+      mode: st.mode,
+      nlink: st.nlink,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      isDirectory: () => st.isDirectory(),
+      isFile: () => st.isFile(),
+      isSymbolicLink: () => st.isSymbolicLink(),
+    } as BigIntStats;
+  });
+  await expect(collect()).rejects.toThrow('Backup source changed');
+});
+
+it('follows a symlinked user memory root like core while rejecting inner links', async () => {
+  const dotfiles = join(base, 'dotfiles');
+  await mkdir(dotfiles);
+  await writeFile(join(dotfiles, 'style.md'), 'user style');
+  await mkdir(join(dotfiles, 'sub'));
+  await symlink(join(dotfiles, 'style.md'), join(dotfiles, 'sub', 'linked.md'));
+  await symlink(dotfiles, join(runtimeRoot, 'memories'), 'dir');
+  await put(qwenHome, 'QWEN.md', 'global');
+  const files = await collect();
+  expect(files.map((f) => [f.source, f.path])).toEqual([
+    ['global', 'QWEN.md'],
+    ['user-memory', 'memories/style.md'],
+  ]);
+  expect(files[1].data.toString()).toBe('user style');
+}, 10000);
+
+it('does not let excluded Managed transcripts consume the file-count budget', async () => {
+  const count = 10_000;
+  await mkdir(join(runtimeRoot, 'memories'));
+  await Promise.all(
+    Array.from({ length: count }, (_, i) =>
+      writeFile(join(runtimeRoot, 'memories', `t${i}.md`), 'x'),
+    ),
+  );
+  const fixture = JSON.parse(
+    await readFile(
+      new URL(
+        '../../../core/src/managed-runtime/contracts/managed-session-store-v1.fixtures.json',
+        import.meta.url,
+      ),
+      'utf8',
+    ),
+  ) as { genesisTransaction: { records: Array<Record<string, unknown>> } };
+  const managedId = fixture.genesisTransaction.records[0][
+    'sessionId'
+  ] as string;
+  await put(
+    runtimeRoot,
+    `projects/-demo/chats/${managedId}.jsonl`,
+    fixture.genesisTransaction.records
+      .map((record) => JSON.stringify(record))
+      .join('\n') + '\n',
+  );
+  const paths: string[] = [];
+  for await (const file of streamBackupFiles({
+    qwenHome,
+    runtimeRoot,
+    includeSessions: true,
+  })) {
+    for await (const chunk of file.chunks) void chunk;
+    paths.push(file.path);
+  }
+  expect(paths).toHaveLength(count);
+  expect(paths).not.toContain(`projects/-demo/chats/${managedId}.jsonl`);
+}, 20000);

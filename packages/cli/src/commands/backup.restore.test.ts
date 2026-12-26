@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, statSync } from 'node:fs';
+import { mkdirSync, statSync, type BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +20,7 @@ vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    lstat: vi.fn(actual.lstat),
     writeFile: vi.fn(actual.writeFile),
     rmdir: vi.fn(actual.rmdir),
   };
@@ -180,5 +181,79 @@ it('reports a published restore even if staging cleanup fails', async () => {
   );
   expect(warning).toHaveBeenCalledWith(
     expect.stringContaining('cleanup failed'),
+  );
+});
+
+function spawnResult(
+  status: number | null,
+  error?: NodeJS.ErrnoException,
+  signal: NodeJS.Signals | null = null,
+) {
+  return {
+    status,
+    signal,
+    pid: 1,
+    output: [],
+    stdout: Buffer.alloc(0),
+    stderr: Buffer.alloc(0),
+    ...(error ? { error } : {}),
+  };
+}
+
+it.runIf(process.platform === 'linux')(
+  'publishes via renameat2 on Linux and reports atomic-no-replace',
+  async () => {
+    expect(await restoreBackup(target, files)).toBe('atomic-no-replace');
+    expect(await fs.readFile(path.join(target, files[0].path), 'utf8')).toBe(
+      'first',
+    );
+    expect(await fs.readFile(path.join(target, files[1].path), 'utf8')).toBe(
+      'second',
+    );
+  },
+);
+
+it.each(['ENOENT', 'EACCES', 'ENOEXEC'])(
+  'falls back to exclusive-non-atomic when python3 cannot run (%s)',
+  async (code) => {
+    const warning = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    vi.mocked(spawnSync).mockReturnValue(
+      spawnResult(null, Object.assign(new Error(`spawn ${code}`), { code })),
+    );
+    expect(await restoreBackup(target, files)).toBe('exclusive-non-atomic');
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('Non-atomic'));
+    for (const file of files) {
+      expect(await fs.readFile(path.join(target, file.path), 'utf8')).toBe(
+        file.data.toString(),
+      );
+    }
+    expect(await fs.readdir(root)).toEqual(['new']);
+  },
+);
+
+it('refuses fallback after an ambiguous child exit or signal', async () => {
+  for (const result of [
+    spawnResult(1),
+    spawnResult(null, undefined, 'SIGKILL'),
+  ]) {
+    vi.mocked(spawnSync).mockReturnValueOnce(result);
+    await expect(restoreBackup(target, files)).rejects.toThrow(
+      'Exclusive publication failed',
+    );
+    expect(await fs.readdir(root)).toEqual([]);
+  }
+});
+
+it('refuses restore on volumes that report inode zero', async () => {
+  vi.mocked(fs.lstat).mockImplementation(
+    async () =>
+      ({
+        dev: 1n,
+        ino: 0n,
+        isDirectory: () => true,
+      }) as unknown as BigIntStats,
+  );
+  await expect(restoreBackup(target, files)).rejects.toThrow(
+    'verifiable directory',
   );
 });

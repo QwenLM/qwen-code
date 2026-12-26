@@ -37,7 +37,12 @@ export function sessionValidator(path: string) {
       length = 0;
       let record: Record<string, unknown> | null;
       try {
-        record = JSON.parse(decoder.decode(line));
+        const text = decoder.decode(line);
+        if (!/\S/.test(text)) {
+          start = newline + 1;
+          continue;
+        }
+        record = JSON.parse(text);
       } catch {
         throw new Error('Invalid session record');
       }
@@ -50,7 +55,8 @@ export function sessionValidator(path: string) {
         typeof record['timestamp'] !== 'string' ||
         !Number.isFinite(Date.parse(record['timestamp'])) ||
         typeof record['cwd'] !== 'string' ||
-        typeof record['version'] !== 'string' ||
+        (record['version'] !== undefined &&
+          typeof record['version'] !== 'string') ||
         typeof record['type'] !== 'string' ||
         !['user', 'assistant', 'tool_result', 'system'].includes(record['type'])
       ) {

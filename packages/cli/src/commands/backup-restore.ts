@@ -16,6 +16,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
+import { hasVerifiableInode } from '@qwen-code/qwen-code-core/utils/file-identity.js';
 import type {
   BackupFile,
   BackupStreamFile,
@@ -26,7 +27,8 @@ export const restoreAdvice =
   'If interrupted, do not use the destination or .qwen-restore-* staging directories. Retry into a new directory and inspect leftovers before manual removal';
 
 // Node rename can replace an empty directory. Only a known unsupported
-// operation permits fallback; an ambiguous child exit may mean it committed.
+// operation or a spawn error before the child ran permits fallback; an
+// ambiguous child exit may mean it committed.
 function publish(staged: string, target: string) {
   if (process.platform !== 'linux') return false;
   const result = spawnSync(
@@ -46,21 +48,22 @@ if rename(-100, os.fsencode(sys.argv[1]), -100, os.fsencode(sys.argv[2]), 1):
     ],
     { env: {}, cwd: '/', stdio: 'ignore' },
   );
-  if (
-    result.status === 77 ||
-    (result.error as NodeJS.ErrnoException)?.code === 'ENOENT'
-  )
-    return false;
+  if (result.error || result.status === 77) return false;
   if (result.status !== 0) throw new Error('Exclusive publication failed');
   return true;
 }
 
 async function directoryGuard(dir: string) {
   const identity = await lstat(dir, { bigint: true });
-  if (!identity.isDirectory()) throw new Error('Expected a directory');
+  if (!identity.isDirectory() || !hasVerifiableInode(identity.ino))
+    throw new Error('Expected a verifiable directory');
   return async () => {
     const stat = await lstat(dir, { bigint: true });
-    if (stat.dev !== identity.dev || stat.ino !== identity.ino)
+    if (
+      !hasVerifiableInode(stat.ino) ||
+      stat.dev !== identity.dev ||
+      stat.ino !== identity.ino
+    )
       throw new Error('Restore directory changed');
   };
 }
