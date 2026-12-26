@@ -9,7 +9,10 @@ import type { ServeArgs } from '@qwen-code/serve/types.js';
 import type { WorkerRole } from '@qwen-code/serve/worker-roles.js';
 import type { Argv, CommandModule } from 'yargs';
 import { qwenServeHost } from './serve-host.js';
-import { describeUnsupportedServeOption } from './unsupported-options.js';
+import {
+  describeUnsupportedRole,
+  describeUnsupportedServeOption,
+} from './unsupported-options.js';
 
 /** Runs `qwen serve`, `qwen daemon` or a worker the daemon started. */
 export async function runServeEntry(
@@ -18,6 +21,7 @@ export async function runServeEntry(
 ): Promise<void> {
   try {
     setServeHost(qwenServeHost);
+    if (role) rejectUnsupported(describeUnsupportedRole(argv[0]!));
     if (role?.skipsStartup) {
       await role.run();
       return;
