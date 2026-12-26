@@ -18,7 +18,6 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   CopyIcon,
-  MessageSquareIcon,
   RefreshCwIcon,
 } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
@@ -55,6 +54,7 @@ import {
 } from '../ui/select';
 import { Spinner } from '../ui/spinner';
 import { githubEventNumber, githubEventWebUrl } from './channel-platform';
+import { ChannelSessionButton } from './ChannelSessionNavigation';
 import styles from './ChannelEventsPage.module.css';
 
 interface ChannelEventsPageProps {
@@ -272,8 +272,11 @@ export function ChannelEventsPage({
   >(() => controlledWorkspaceCwd);
   const effectiveWorkspaceCwd = controlledWorkspaceCwd ?? selectedWorkspaceCwd;
   const activeWorkspace =
-    registeredWorkspaces.find((entry) => entry.cwd === effectiveWorkspaceCwd) ??
-    defaultWorkspace;
+    effectiveWorkspaceCwd === undefined
+      ? defaultWorkspace
+      : registeredWorkspaces.find(
+          (entry) => entry.cwd === effectiveWorkspaceCwd,
+        );
   const workspaceCwd = activeWorkspace?.cwd;
   const [channel, setChannel] = useState<string>(
     () => initialChannel || ALL_CHANNELS,
@@ -345,12 +348,15 @@ export function ChannelEventsPage({
     limit: CHANNEL_EVENTS_LIMIT,
   });
   const { channels } = useChannels({
-    autoLoad: supportsChannelEvents,
-    enabled: supportsChannelEvents,
+    autoLoad: supportsChannelEvents && Boolean(workspaceCwd),
+    enabled: supportsChannelEvents && Boolean(workspaceCwd),
     workspaceCwd,
   });
 
-  const events = useMemo(() => data?.events ?? [], [data?.events]);
+  const events = useMemo(
+    () => (workspaceCwd ? (data?.events ?? []) : []),
+    [data?.events, workspaceCwd],
+  );
   const visibleEvents =
     result === 'all'
       ? events
@@ -512,7 +518,7 @@ export function ChannelEventsPage({
               <Button
                 variant="outline"
                 className={styles.refreshButton}
-                disabled={loading}
+                disabled={loading || !workspaceCwd}
                 onClick={() => void reload()}
               >
                 {loading ? <Spinner /> : <RefreshCwIcon />}
@@ -777,34 +783,13 @@ export function ChannelEventsPage({
                               ) : null}
                             </>
                           ) : null}
-                          {event.sessionId ? (
-                            <Button
-                              variant="ghost"
-                              size="icon"
+                          {event.sessionId && !error ? (
+                            <ChannelSessionButton
+                              event={event}
+                              loading={loading}
+                              workspaceCwd={workspaceCwd}
                               className={styles.sessionButton}
-                              aria-label={t('channelEvents.openSession')}
-                              title={t('channelEvents.openSession')}
-                              onClick={() => {
-                                // Same navigation path as markdown session
-                                // links and turn notifications. Older
-                                // records lack the owner workspace; the
-                                // journal's own workspace is the fallback
-                                // (correct for the Channel's own reply
-                                // session).
-                                window.dispatchEvent(
-                                  new CustomEvent('qwen:open-session', {
-                                    detail: {
-                                      sessionId: event.sessionId,
-                                      workspaceCwd:
-                                        event.sessionWorkspaceCwd ??
-                                        workspaceCwd,
-                                    },
-                                  }),
-                                );
-                              }}
-                            >
-                              <MessageSquareIcon />
-                            </Button>
+                            />
                           ) : null}
                         </span>
                         {rowCopyState === 'failed' && deniedActor ? (

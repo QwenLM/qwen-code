@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useState, type Ref } from 'react';
+import { useCallback, useContext, useEffect, useState, type Ref } from 'react';
+import { ChannelSessionNavigation } from './ChannelSessionNavigation';
 import { ArrowLeftIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -21,6 +22,7 @@ export interface ChannelsHubPageProps {
   initialFocusRef?: Ref<HTMLHeadingElement>;
   activeTab: ChannelsHubTab;
   onTabChange: (tab: ChannelsHubTab) => void;
+  initialChannel?: string;
   initialWorkspaceCwd?: string;
   navigationRequest?: number;
 }
@@ -32,18 +34,22 @@ export function ChannelsHubPage({
   activeTab,
   onTabChange,
   initialWorkspaceCwd,
+  initialChannel,
   navigationRequest,
 }: ChannelsHubPageProps) {
   const { t } = useI18n();
+  const navigation = useContext(ChannelSessionNavigation);
+  const [sessionReturn, setSessionReturn] = useState(Boolean(initialChannel));
   const [selectedWorkspaceCwd, setSelectedWorkspaceCwd] = useState<
     string | undefined
   >(() => initialWorkspaceCwd);
-  const [logChannelFilter, setLogChannelFilter] = useState<
-    string | undefined
-  >();
+  const [logChannelFilter, setLogChannelFilter] = useState<string | undefined>(
+    initialChannel,
+  );
 
   useEffect(() => {
     if (navigationRequest === undefined) return;
+    setSessionReturn(false);
     if (initialWorkspaceCwd !== undefined) {
       setSelectedWorkspaceCwd(initialWorkspaceCwd);
     }
@@ -107,30 +113,44 @@ export function ChannelsHubPage({
         </TabsList>
       </header>
 
-      <TabsContent value="settings" className={styles.tabContent}>
-        {activeTab === 'settings' ? (
-          <ChannelsManagerPage
-            embedded
-            channelSetupTypes={channelSetupTypes}
-            initialWorkspaceCwd={initialWorkspaceCwd}
-            navigationRequest={navigationRequest}
-            workspaceCwd={selectedWorkspaceCwd}
-            onWorkspaceCwdChange={setSelectedWorkspaceCwd}
-            onInspectLogs={handleInspectLogs}
-          />
-        ) : null}
-      </TabsContent>
+      {sessionReturn &&
+      selectedWorkspaceCwd &&
+      navigation &&
+      !navigation.workspaces.includes(selectedWorkspaceCwd) ? (
+        <p role="alert" className="p-4">
+          {t('capacityChoice.blocked.runtime_unavailable')}
+        </p>
+      ) : (
+        <>
+          <TabsContent value="settings" className={styles.tabContent}>
+            {activeTab === 'settings' ? (
+              <ChannelsManagerPage
+                embedded
+                channelSetupTypes={channelSetupTypes}
+                initialWorkspaceCwd={initialWorkspaceCwd}
+                navigationRequest={navigationRequest}
+                workspaceCwd={selectedWorkspaceCwd}
+                onWorkspaceCwdChange={setSelectedWorkspaceCwd}
+                onInspectLogs={handleInspectLogs}
+              />
+            ) : null}
+          </TabsContent>
 
-      <TabsContent value="logs" className={styles.tabContent}>
-        {activeTab === 'logs' ? (
-          <ChannelEventsPage
-            embedded
-            workspaceCwd={selectedWorkspaceCwd}
-            onWorkspaceCwdChange={setSelectedWorkspaceCwd}
-            initialChannel={logChannelFilter}
-          />
-        ) : null}
-      </TabsContent>
+          <TabsContent value="logs" className={styles.tabContent}>
+            {activeTab === 'logs' ? (
+              <ChannelEventsPage
+                embedded
+                workspaceCwd={selectedWorkspaceCwd}
+                onWorkspaceCwdChange={(cwd) => {
+                  setSelectedWorkspaceCwd(cwd);
+                  setLogChannelFilter(undefined);
+                }}
+                initialChannel={logChannelFilter}
+              />
+            ) : null}
+          </TabsContent>
+        </>
+      )}
     </Tabs>
   );
 }

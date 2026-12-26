@@ -115,11 +115,21 @@ afterEach(() => {
   container.remove();
 });
 
+const { ChannelSessionNavigation } = await import('./ChannelSessionNavigation');
+const openSession = vi.fn();
+
 async function renderPage(language: 'en' | 'zh-CN' = 'en') {
   await act(async () => {
     root.render(
       <I18nProvider language={language}>
-        <ChannelEventsPage onClose={vi.fn()} />
+        <ChannelSessionNavigation.Provider
+          value={{
+            workspaces: ['/workspace/demo', '/work/other'],
+            open: openSession,
+          }}
+        >
+          <ChannelEventsPage onClose={vi.fn()} />
+        </ChannelSessionNavigation.Provider>
       </I18nProvider>,
     );
   });
@@ -585,28 +595,32 @@ describe('ChannelEventsPage', () => {
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Open session"]',
     );
-    expect(button).toBeTruthy();
-    let detail: unknown;
-    const listener = (event: Event) => {
-      detail = (event as CustomEvent).detail;
-    };
-    window.addEventListener('qwen:open-session', listener);
-    try {
-      await act(async () => {
-        button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-    } finally {
-      window.removeEventListener('qwen:open-session', listener);
-    }
-    expect(detail).toEqual({
+    act(() => button!.click());
+    expect(openSession).toHaveBeenCalledWith({
+      channel: 'gh-bot',
+      channelCwd: '/workspace/demo',
       sessionId: 'session-bound',
-      workspaceCwd: '/work/other',
+      owner: '/work/other',
     });
   });
 
-  it('falls back to the selected workspace for records without an owner', async () => {
-    // Outbound rows written before sessionWorkspaceCwd existed carry only
-    // the sessionId; the reply session lives in the journal's workspace.
+  it('does not load the primary journal for a removed return address', async () => {
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ChannelEventsPage workspaceCwd="/removed" initialChannel="gh-bot" />
+        </I18nProvider>,
+      );
+    });
+    expect(eventsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
+    expect(useChannelsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false, autoLoad: false }),
+    );
+  });
+
+  it('does not guess the owner for old records', async () => {
     eventsState.current.data = {
       truncated: false,
       events: [
@@ -627,23 +641,7 @@ describe('ChannelEventsPage', () => {
     const button = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Open session"]',
     );
-    expect(button).toBeTruthy();
-    let detail: unknown;
-    const listener = (event: Event) => {
-      detail = (event as CustomEvent).detail;
-    };
-    window.addEventListener('qwen:open-session', listener);
-    try {
-      await act(async () => {
-        button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-    } finally {
-      window.removeEventListener('qwen:open-session', listener);
-    }
-    expect(detail).toEqual({
-      sessionId: 'session-reply',
-      workspaceCwd: '/workspace/demo',
-    });
+    expect(button).toBeNull();
   });
 
   it('does not offer a session jump for events without a session', async () => {

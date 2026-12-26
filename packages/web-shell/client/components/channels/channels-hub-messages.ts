@@ -9,6 +9,8 @@ type MessageEntry =
   | ((vars?: Record<string, string | number>) => string);
 
 export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
+  'channels.session.recent': 'Recent session',
+  'channels.session.logs': 'Channel logs',
   'channels.tabs.sections': 'Channel sections',
   'channels.tabs.settings': 'Configuration',
   'channels.tabs.logs': 'Activity logs',
@@ -17,6 +19,8 @@ export const CHANNELS_HUB_MESSAGES_EN: Record<string, MessageEntry> = {
     `View activity logs for ${v?.['name'] ?? 'Channel'}`,
 };
 export const CHANNELS_HUB_MESSAGES_JA: Record<string, MessageEntry> = {
+  'channels.session.recent': '最近のセッション',
+  'channels.session.logs': 'チャンネルログ',
   'channels.tabs.sections': 'チャンネルセクション',
   'channels.tabs.settings': '設定',
   'channels.tabs.logs': 'アクティビティログ',
@@ -26,6 +30,8 @@ export const CHANNELS_HUB_MESSAGES_JA: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
+  'channels.session.recent': '最近关联会话',
+  'channels.session.logs': '频道日志',
   'channels.tabs.sections': '频道分区',
   'channels.tabs.settings': '配置',
   'channels.tabs.logs': '运行日志',
@@ -35,6 +41,8 @@ export const CHANNELS_HUB_MESSAGES_ZH: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
+  'channels.session.recent': '最近關聯工作階段',
+  'channels.session.logs': '頻道日誌',
   'channels.tabs.sections': '頻道分區',
   'channels.tabs.settings': '設定',
   'channels.tabs.logs': '執行日誌',
@@ -44,6 +52,8 @@ export const CHANNELS_HUB_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_RU: Record<string, MessageEntry> = {
+  'channels.session.recent': 'Недавний сеанс',
+  'channels.session.logs': 'Журнал канала',
   'channels.tabs.sections': 'Разделы каналов',
   'channels.tabs.settings': 'Настройка',
   'channels.tabs.logs': 'Журнал работы',
@@ -53,6 +63,8 @@ export const CHANNELS_HUB_MESSAGES_RU: Record<string, MessageEntry> = {
 };
 
 export const CHANNELS_HUB_MESSAGES_AR: Record<string, MessageEntry> = {
+  'channels.session.recent': 'جلسة حديثة',
+  'channels.session.logs': 'سجلات القناة',
   'channels.tabs.sections': 'أقسام القنوات',
   'channels.tabs.settings': 'الإعدادات',
   'channels.tabs.logs': 'سجل النشاط',

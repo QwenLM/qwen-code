@@ -412,6 +412,11 @@ import {
 import { ReportedArtifactRegistration } from './components/ReportedArtifactRegistration';
 import { TodoPanel } from './components/panels/TodoPanel';
 import {
+  ChannelSessionNavigation,
+  ChannelLogsButton,
+  type ChannelSessionLink,
+} from './components/channels/ChannelSessionNavigation';
+import {
   EnvironmentPanel,
   isTaskInProgress,
   type EnvironmentAgentTask,
@@ -4386,6 +4391,8 @@ export function App({
   const [pluginNavigationRequest, setPluginNavigationRequest] = useState<
     number | undefined
   >(undefined);
+  const [channelLink, setChannelLink] = useState<ChannelSessionLink>();
+  const [channelLogs, setChannelLogs] = useState<ChannelSessionLink>();
   const [channelsWorkspaceCwd, setChannelsWorkspaceCwd] = useState<
     string | undefined
   >(undefined);
@@ -12002,6 +12009,7 @@ export function App({
       setPluginWorkspaceCwd(undefined);
       setPluginNavigationRequest(undefined);
     }
+    if (activePanel !== 'channel-events') setChannelLogs(undefined);
     if (activePanel !== 'channels') {
       setChannelsWorkspaceCwd(undefined);
       setChannelsNavigationRequest(undefined);
@@ -20266,6 +20274,7 @@ export function App({
       setManagedHome(false);
       pendingManualTitleRef.current = undefined;
       splitClassificationGenerationRef.current += 1;
+      setChannelLink(undefined);
       const invocation = ++sessionOpenInvocationRef.current;
       const previousPendingContext = pendingSessionContextRef.current;
       const targetContext =
@@ -28890,22 +28899,38 @@ export function App({
       case 'channels':
       case 'channel-events':
         return (
-          <ChannelsHubPage
-            channelSetupTypes={channelSetupTypes}
-            activeTab={panel === 'channel-events' ? 'logs' : 'settings'}
-            onTabChange={(tab) =>
-              openPanel(tab === 'logs' ? 'channel-events' : 'channels')
-            }
-            onClose={
-              (channelSidebarEnabled || channelNavigationEnabled) &&
-              navigationRailVisible
-                ? undefined
-                : returnToChat
-            }
-            initialFocusRef={focusRefs.headingRef}
-            initialWorkspaceCwd={channelsWorkspaceCwd}
-            navigationRequest={channelsNavigationRequest}
-          />
+          <ChannelSessionNavigation.Provider
+            value={{
+              workspaces: daemonAvailable ? recoveryWorkspaceCwds : [],
+              open: (link) => {
+                handleOpenSessionFromOverview(link.sessionId, link.owner, {
+                  kind: 'workspace',
+                  cwd: link.owner,
+                });
+                setChannelLink(link);
+              },
+            }}
+          >
+            <ChannelsHubPage
+              channelSetupTypes={channelSetupTypes}
+              activeTab={panel === 'channel-events' ? 'logs' : 'settings'}
+              onTabChange={(tab) =>
+                openPanel(tab === 'logs' ? 'channel-events' : 'channels')
+              }
+              onClose={
+                (channelSidebarEnabled || channelNavigationEnabled) &&
+                navigationRailVisible
+                  ? undefined
+                  : returnToChat
+              }
+              initialFocusRef={focusRefs.headingRef}
+              initialWorkspaceCwd={
+                channelLogs?.channelCwd ?? channelsWorkspaceCwd
+              }
+              initialChannel={channelLogs?.channel}
+              navigationRequest={channelsNavigationRequest}
+            />
+          </ChannelSessionNavigation.Provider>
         );
       case 'live':
         return (
@@ -31261,6 +31286,25 @@ export function App({
                     : undefined
                 }
               >
+                {daemonAvailable && channelEventsRouteAllowed && channelLink &&
+                  workspace.capabilities?.features.includes('channel_management') &&
+                  connection.status === 'connected' && !connection.missingSession &&
+                  !connection.loadingTranscript && !sidebarSwitchingSessionId &&
+                  connection.sessionContext?.kind === 'workspace' &&
+                  connection.sessionContext.cwd === channelLink.owner &&
+                  connection.workspaceCwd === channelLink.owner &&
+                  connection.sessionId === channelLink.sessionId &&
+                  recoveryWorkspaceCwds.includes(channelLink.owner) &&
+                  recoveryWorkspaceCwds.includes(channelLink.channelCwd) && (
+                    <ChannelLogsButton
+                      link={channelLink}
+                      inset={showFloatingCompactSidebarToggle && compactShell}
+                      onOpen={() => {
+                        setChannelLogs(channelLink);
+                        openPanel('channel-events');
+                      }}
+                    />
+                  )}
                 {showMissingSessionState && (
                   <div className={styles.missingSessionState}>
                     <div className={styles.missingSessionMessage}>
