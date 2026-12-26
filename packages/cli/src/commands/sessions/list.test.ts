@@ -4,8 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { vi, describe, it, expect, beforeEach } from 'vitest';
-import { handleList, SESSION_COL, TIME_COL, TITLE_COL } from './list.js';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { vi, describe, it, expect, beforeEach, onTestFinished } from 'vitest';
+import yargs from 'yargs';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  handleList,
+  listCommand,
+  SESSION_COL,
+  TIME_COL,
+  TITLE_COL,
+} from './list.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -38,6 +50,45 @@ const sampleSession = {
   customTitle: 'React 组件开发',
   titleSource: 'auto',
 };
+
+function runList(...flags: string[]) {
+  return yargs([])
+    .exitProcess(false)
+    .strict()
+    .command(listCommand)
+    .parseAsync(['list', ...flags]);
+}
+
+async function seedSessions(archived: string[]) {
+  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-list-'));
+  onTestFinished(() => fs.rm(cwd, { recursive: true, force: true }));
+  const service = new SessionService(cwd, { runtimeBaseDir: cwd });
+  mockInitSessionService.mockReturnValue(service);
+
+  // Space mtimes a minute apart and make the active session the newest.
+  const prompts = [...archived, 'Active'];
+  for (const [index, prompt] of prompts.entries()) {
+    const state = index < archived.length ? 'archived' : 'active';
+    const dir = service.getChatsDirForArchiveState(state);
+    await fs.mkdir(dir, { recursive: true });
+    const sessionId = randomUUID();
+    const file = path.join(dir, `${sessionId}.jsonl`);
+    const record = {
+      sessionId,
+      cwd,
+      timestamp: sampleSession.startTime,
+      uuid: randomUUID(),
+      parentUuid: null,
+      type: 'user',
+      message: { role: 'user', parts: [{ text: prompt }] },
+    };
+    await fs.writeFile(file, `${JSON.stringify(record)}\n`);
+    const mtime = new Date(
+      Date.parse(sampleSession.startTime) + index * 60_000,
+    );
+    await fs.utimes(file, mtime, mtime);
+  }
+}
 
 describe('sessions list command', () => {
   beforeEach(() => {
@@ -183,15 +234,56 @@ describe('sessions list command', () => {
     expect(parsed.gitBranch).toBeNull();
   });
 
-  it('should pass limit option to listSessions', async () => {
-    mockListSessions.mockResolvedValue({ items: [], hasMore: false });
+  it.each([
+    { flags: [], archiveState: 'active' },
+    { flags: ['--archived'], archiveState: 'archived' },
+    { flags: ['--archived=false'], archiveState: 'active' },
+  ])(
+    'lists $archiveState sessions with $flags',
+    async ({ flags, archiveState }) => {
+      mockListSessions.mockResolvedValue({ items: [], hasMore: false });
 
-    await handleList({ limit: 10 });
+      await runList(...flags, '--limit', '10', '--json');
 
-    expect(mockListSessions).toHaveBeenCalledWith({
-      size: 10,
-      excludeSourceTypes: ['agent-host', 'agent'],
-    });
+      expect(mockListSessions).toHaveBeenCalledWith({
+        archiveState,
+        size: 10,
+        excludeSourceTypes: ['agent-host', 'agent'],
+      });
+      expect(mockWriteStdoutLine).not.toHaveBeenCalled();
+    },
+  );
+
+  it('prints only the newest archived JSON row and sends the pagination hint to stderr', async () => {
+    await seedSessions(['Older', 'Newer']);
+    await runList('--archived', '--json', '--limit', '1');
+
+    expect(mockWriteStdoutLine).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mockWriteStdoutLine.mock.calls[0][0]).prompt).toBe(
+      'Newer',
+    );
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      expect.stringContaining('Use --limit to show more'),
+    );
+  });
+
+  it('lists only archived sessions in the table, newest first', async () => {
+    await seedSessions(['Older', 'Newer']);
+    await runList('--archived');
+
+    expect(mockWriteStdoutLine.mock.calls).toEqual([
+      [expect.stringContaining('SESSION ID')],
+      [expect.stringContaining('Newer')],
+      [expect.stringContaining('Older')],
+    ]);
+  });
+
+  it('prints nothing for an empty JSON archive even when active sessions exist', async () => {
+    await seedSessions([]);
+    await runList('--archived', '--json');
+
+    expect(mockWriteStdoutLine).not.toHaveBeenCalled();
+    expect(mockWriteStderrLine).not.toHaveBeenCalled();
   });
 
   it('should default limit to 20', async () => {
@@ -200,6 +292,7 @@ describe('sessions list command', () => {
     await handleList({});
 
     expect(mockListSessions).toHaveBeenCalledWith({
+      archiveState: 'active',
       size: 20,
       excludeSourceTypes: ['agent-host', 'agent'],
     });

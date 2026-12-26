@@ -157,6 +157,7 @@ function formatError(err: unknown): string {
 }
 
 export interface ListArgs {
+  archived?: boolean;
   json?: boolean;
   limit?: number;
 }
@@ -176,6 +177,7 @@ export async function handleList(argv: ListArgs): Promise<void> {
   let result: ListSessionsResult;
   try {
     result = await svc.listSessions({
+      archiveState: argv.archived ? 'archived' : 'active',
       size: argv.limit ?? 20,
       excludeSourceTypes: [
         AGENT_HOST_SESSION_SOURCE_TYPE,
@@ -214,6 +216,11 @@ export const listCommand: CommandModule<unknown, ListArgs> = {
   describe: 'List sessions',
   builder: (yargs: Argv) =>
     yargs
+      .option('archived', {
+        type: 'boolean',
+        describe: 'List only archived sessions',
+        default: false,
+      })
       .option('json', {
         type: 'boolean',
         describe: 'Output as JSON Lines',
