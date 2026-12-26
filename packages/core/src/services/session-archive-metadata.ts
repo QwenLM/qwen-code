@@ -46,6 +46,7 @@ const mutationQueue = new Map<string, Promise<unknown>>();
 interface PendingClearRequest {
   normalizedId: string;
   assertCanCommit?: () => void;
+  extraSessionDirs?: readonly string[];
   resolve: () => void;
   reject: (error: unknown) => void;
   settled: boolean;
@@ -648,19 +649,32 @@ async function compactLedgerUnderLock(
   previousFiles: readonly LedgerFileEntry[],
   entries: ReadonlyMap<string, string>,
   assertCanCommit: () => void,
+  extraSessionDirs?: readonly string[],
 ): Promise<void> {
   const existingSessionIds = new Set<string>();
-  try {
-    const fileNames = await fs.readdir(archiveChatsDir);
-    for (const name of fileNames) {
-      if (!ARCHIVE_SESSION_FILE_PATTERN.test(name)) continue;
-      existingSessionIds.add(
-        normalizeArchiveSessionId(name.slice(0, -'.jsonl'.length)),
-      );
-    }
-  } catch (error) {
-    if (!isNodeError(error) || error.code !== 'ENOENT') {
-      throw error;
+  const primaryNames = await fs.readdir(archiveChatsDir);
+  for (const name of primaryNames) {
+    if (!ARCHIVE_SESSION_FILE_PATTERN.test(name)) continue;
+    existingSessionIds.add(
+      normalizeArchiveSessionId(name.slice(0, -'.jsonl'.length)),
+    );
+  }
+  for (const dir of extraSessionDirs ?? []) {
+    try {
+      const fileNames = await fs.readdir(dir);
+      for (const name of fileNames) {
+        if (!ARCHIVE_SESSION_FILE_PATTERN.test(name)) continue;
+        existingSessionIds.add(
+          normalizeArchiveSessionId(name.slice(0, -'.jsonl'.length)),
+        );
+      }
+    } catch (error) {
+      if (
+        !isNodeError(error) ||
+        (error.code !== 'ENOENT' && error.code !== 'ENOTDIR')
+      ) {
+        throw error;
+      }
     }
   }
 
@@ -711,6 +725,7 @@ export interface RecordSessionArchivedOptions {
   archivedAt?: string;
   preserveExisting?: boolean;
   assertCanCommit?: () => void;
+  extraSessionDirs?: readonly string[];
 }
 
 export async function recordSessionArchived(
@@ -777,6 +792,7 @@ export async function recordSessionArchived(
           previousFiles,
           parsed.entries,
           assertCanCommit,
+          options.extraSessionDirs,
         );
       }
     },
@@ -786,12 +802,14 @@ export async function recordSessionArchived(
 
 export interface ClearSessionArchivedOptions {
   assertCanCommit?: () => void;
+  extraSessionDirs?: readonly string[];
 }
 
 async function applyClearIdsUnderLock(
   archiveChatsDir: string,
   getNormalizedIds: () => readonly string[],
   assertCanCommit: () => void,
+  extraSessionDirs?: readonly string[],
 ): Promise<void> {
   assertCanCommit();
   const parsed = await readLedgerState(archiveChatsDir);
@@ -839,6 +857,7 @@ async function applyClearIdsUnderLock(
       parsed.files,
       parsed.entries,
       assertCanCommit,
+      extraSessionDirs,
     );
   }
 }
@@ -876,6 +895,7 @@ export async function clearSessionsArchived(
           archiveChatsDir,
           () => normalizedIds,
           assertCanCommit,
+          options.extraSessionDirs,
         ),
       options.assertCanCommit,
     );
@@ -897,6 +917,7 @@ export async function clearSessionArchived(
     const request: PendingClearRequest = {
       normalizedId,
       assertCanCommit: options.assertCanCommit,
+      extraSessionDirs: options.extraSessionDirs,
       resolve,
       reject,
       settled: false,
@@ -955,6 +976,13 @@ export async function clearSessionArchived(
         lockBasePath,
         async (assertLockAndWriters) => {
           sealPendingClearBatch(queueKey, batch);
+          const extraSessionDirs = [
+            ...new Set(
+              batch.requests.flatMap((r) =>
+                r.settled ? [] : (r.extraSessionDirs ?? []),
+              ),
+            ),
+          ];
           await applyClearIdsUnderLock(
             archiveChatsDir,
             () =>
@@ -962,6 +990,7 @@ export async function clearSessionArchived(
                 .filter((r) => !r.settled)
                 .map((r) => r.normalizedId),
             assertLockAndWriters,
+            extraSessionDirs.length > 0 ? extraSessionDirs : undefined,
           );
         },
         assertAnyWriter,
@@ -1030,17 +1059,20 @@ export async function syncBestEffort(
   sessionId: string,
   warn: (message: string) => void,
   assertCanCommit?: () => void,
+  extraSessionDirs?: readonly string[],
 ): Promise<void> {
   try {
     assertCanCommit?.();
     if (op === 'clear') {
       await clearSessionArchived(archiveChatsDir, sessionId, {
         assertCanCommit,
+        extraSessionDirs,
       });
     } else {
       await recordSessionArchived(archiveChatsDir, sessionId, {
         preserveExisting: op === 'archive-keep',
         assertCanCommit,
+        extraSessionDirs,
       });
     }
   } catch (error) {
@@ -1057,12 +1089,14 @@ async function syncClearManyBestEffort(
   sessionIds: readonly string[],
   warn: (message: string) => void,
   assertCanCommit?: () => void,
+  extraSessionDirs?: readonly string[],
 ): Promise<void> {
   if (sessionIds.length === 0) return;
   try {
     assertCanCommit?.();
     await clearSessionsArchived(archiveChatsDir, sessionIds, {
       assertCanCommit,
+      extraSessionDirs,
     });
   } catch (error) {
     if (error instanceof SessionWriterError) throw error;
@@ -1076,6 +1110,7 @@ async function syncClearManyBestEffort(
 export function createSessionArchiveMetaHelper(
   getArchiveDir: () => string,
   warn: (message: string) => void,
+  getExtraSessionDirs?: () => readonly string[],
 ) {
   return {
     one<T extends { sessionId: string; archivedAt?: string } | null>(
@@ -1099,6 +1134,7 @@ export function createSessionArchiveMetaHelper(
         sessionId,
         warn,
         assertCanCommit,
+        getExtraSessionDirs?.(),
       );
     },
     keep(sessionId: string, assertCanCommit?: () => void): Promise<void> {
@@ -1108,6 +1144,7 @@ export function createSessionArchiveMetaHelper(
         sessionId,
         warn,
         assertCanCommit,
+        getExtraSessionDirs?.(),
       );
     },
     del(sessionId: string, assertCanCommit?: () => void): Promise<void> {
@@ -1117,6 +1154,7 @@ export function createSessionArchiveMetaHelper(
         sessionId,
         warn,
         assertCanCommit,
+        getExtraSessionDirs?.(),
       );
     },
     delMany(
@@ -1128,6 +1166,7 @@ export function createSessionArchiveMetaHelper(
         sessionIds,
         warn,
         assertCanCommit,
+        getExtraSessionDirs?.(),
       );
     },
   };

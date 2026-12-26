@@ -38,14 +38,27 @@ import {
   SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
 import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
+import { LITE_READ_BUF_SIZE } from '../utils/sessionStorageUtils.js';
+import {
+  readHarnessTranscriptFullAsync,
+  readHarnessTranscriptMetaAsync,
+} from './harness-transcript-io.js';
+
+const MAX_HARNESS_SEARCH_BYTES = 256 * 1024 * 1024;
 
 export interface SessionContentSearchOptions {
   /** Check the actual source file before a hit counts towards maxResults. */
   includeSession?: (sessionId: string, fileName: string) => Promise<boolean>;
   /**
-   * Hard cap on session files considered. When omitted, the raw-scan budget
+   * Cap on raw session files considered. When omitted, the raw-scan budget
    * stays at 200 (the legacy default) while cached sessions are all considered,
-   * so coverage grows as the projection cache warms.
+   * so coverage grows as the projection cache warms. In pure-JS search, the
+   * cap applies to the unified Harness + legacy candidate list; on the hybrid
+   * Rust + pure-JS path (to avoid a JS `lstat` walk of `chats/`), Rust and
+   * Harness each enforce `maxFiles` independently (with Rust compensating for
+   * shadowed legacy files and Harness stopping early once remaining candidates
+   * are older than the `maxResults`-th hit), and `truncated` is reported
+   * whenever total non-shadowed candidates across both stores exceed `maxFiles`.
    */
   maxFiles?: number;
   /** Maximum matching sessions to return, default 20. */
@@ -426,6 +439,78 @@ export async function searchSessionFileForQuery(
     if (handle) {
       await handle.close().catch(() => {});
     }
+  }
+}
+
+export async function searchHarnessSessionFileForQuery(
+  filePath: string,
+  expectedSessionId: string,
+  lowerQuery: string,
+  belongsToProject: ProjectMembershipCheck,
+  signal?: AbortSignal,
+): Promise<SessionContentSearchHit | undefined> {
+  try {
+    signal?.throwIfAborted();
+    // Verify project membership from head/tail metadata before reading the full
+    // transcript so foreign-project files in a shared bucket are skipped early.
+    const headMeta = await readHarnessTranscriptMetaAsync(filePath, { signal });
+    signal?.throwIfAborted();
+    if (headMeta) {
+      if (
+        typeof headMeta.sessionId === 'string' &&
+        headMeta.sessionId.toLowerCase() !== expectedSessionId.toLowerCase()
+      ) {
+        return undefined;
+      }
+      if (typeof headMeta.cwd === 'string') {
+        if (
+          !(await belongsToProject(
+            headMeta.sessionId ?? expectedSessionId,
+            headMeta.cwd,
+            signal,
+          ))
+        ) {
+          return undefined;
+        }
+      } else if (headMeta.size <= LITE_READ_BUF_SIZE * 2) {
+        return undefined;
+      }
+    }
+    const harness = await readHarnessTranscriptFullAsync(filePath, {
+      fallbackSessionId: expectedSessionId,
+      maxBytes: MAX_HARNESS_SEARCH_BYTES,
+      signal,
+    });
+    signal?.throwIfAborted();
+    if (!harness || typeof harness.metadata.cwd !== 'string') {
+      return undefined;
+    }
+    const resolvedSessionId = harness.metadata.sessionId ?? expectedSessionId;
+    if (resolvedSessionId.toLowerCase() !== expectedSessionId.toLowerCase()) {
+      return undefined;
+    }
+    if (
+      !(await belongsToProject(resolvedSessionId, harness.metadata.cwd, signal))
+    ) {
+      return undefined;
+    }
+    for (const record of harness.records) {
+      const collapsed = extractRecordSearchText(record)
+        .replace(/\s+/g, ' ')
+        .trim();
+      const matchIndex = collapsed
+        ? indexOfCaseInsensitive(collapsed, lowerQuery)
+        : -1;
+      if (matchIndex === -1) continue;
+      return {
+        sessionId: resolvedSessionId,
+        snippet: buildSearchSnippet(collapsed, lowerQuery, matchIndex),
+      };
+    }
+    return undefined;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return undefined;
   }
 }
 
@@ -1330,6 +1415,7 @@ function maybeBuildSessionSearchTextCache(
 
 export async function searchSessionContentInDir(options: {
   chatsDir: string;
+  harnessDir?: string;
   query: string;
   searchOptions?: SessionContentSearchOptions;
   belongsToProject: ProjectMembershipCheck;
@@ -1338,6 +1424,7 @@ export async function searchSessionContentInDir(options: {
 }): Promise<SessionContentSearchResult> {
   const {
     chatsDir,
+    harnessDir,
     query,
     searchOptions = {},
     belongsToProject,
@@ -1374,14 +1461,28 @@ export async function searchSessionContentInDir(options: {
   if (!(maxResults > 0) || Number.isNaN(maxFiles))
     return { hits: [], timedOut: false };
 
-  let fileNames: string[];
+  let fileNames: string[] = [];
   try {
     fileNames = fs.readdirSync(chatsDir);
   } catch (error) {
     signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-      return { hits: [], timedOut: false };
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
+  }
+  signal?.throwIfAborted();
+
+  let harnessFileNames: string[] = [];
+  if (harnessDir !== undefined) {
+    try {
+      harnessFileNames = fs.readdirSync(harnessDir);
+    } catch (error) {
+      signal?.throwIfAborted();
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ENAMETOOLONG') {
+        throw error;
+      }
+    }
   }
   signal?.throwIfAborted();
 
@@ -1391,14 +1492,71 @@ export async function searchSessionContentInDir(options: {
   // inspect — `truncated` can over-report the cap in a chats dir holding more
   // than `maxFiles` matching symlinks, but it never misses a real cap.
   let sessionFileCount = 0;
+  const legacyLowerNames = new Set<string>();
   for (const name of fileNames) {
-    if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
+    if (SESSION_FILE_PATTERN.test(name)) {
+      sessionFileCount++;
+      legacyLowerNames.add(name.toLowerCase());
+    }
   }
-  if (sessionFileCount === 0) return { hits: [], timedOut: false };
+
+  const harnessCandidates: Array<{
+    name: string;
+    mtime: number;
+    filePath: string;
+  }> = [];
+  const shadowedLegacyLowerNames = new Set<string>();
+  if (harnessDir !== undefined && harnessFileNames.length > 0) {
+    for (const [index, name] of harnessFileNames.entries()) {
+      if (SESSION_FILE_PATTERN.test(name)) {
+        const filePath = path.join(harnessDir, name);
+        try {
+          const st = fs.lstatSync(filePath);
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          const lowerName = name.toLowerCase();
+          if (legacyLowerNames.has(lowerName)) {
+            if (st.size === 0) continue;
+            const meta = await readHarnessTranscriptMetaAsync(filePath, {
+              signal,
+            });
+            signal?.throwIfAborted();
+            const expectedId = name.slice(0, -'.jsonl'.length).toLowerCase();
+            if (
+              !meta ||
+              typeof meta.sessionId !== 'string' ||
+              typeof meta.cwd !== 'string' ||
+              meta.sessionId.toLowerCase() !== expectedId ||
+              !(await belongsToProject(meta.sessionId, meta.cwd, signal))
+            ) {
+              continue;
+            }
+            shadowedLegacyLowerNames.add(lowerName);
+          }
+          harnessCandidates.push({ name, mtime: st.mtimeMs, filePath });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          // Skip files we can't stat
+        }
+      }
+      if (signal && (index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+        signal.throwIfAborted();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        signal.throwIfAborted();
+      }
+    }
+  }
+  signal?.throwIfAborted();
+
+  const nonShadowedLegacyCount = Math.max(
+    0,
+    sessionFileCount - shadowedLegacyLowerNames.size,
+  );
+  const totalCandidateCount = nonShadowedLegacyCount + harnessCandidates.length;
+  if (totalCandidateCount === 0) return { hits: [], timedOut: false };
 
   const effectiveMaxFiles =
     maxFiles === Number.POSITIVE_INFINITY
-      ? Math.max(1, sessionFileCount)
+      ? Math.max(1, totalCandidateCount)
       : Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(maxFiles)));
   // With a projection cache an unchanged transcript costs a stat plus a tiny
   // sidecar read, so an uncapped search considers every session. The raw-scan
@@ -1407,9 +1565,10 @@ export async function searchSessionContentInDir(options: {
   // 1 GiB (up to cachedMaxFiles candidates).
   const cachedMaxFiles =
     searchOptions.maxFiles === undefined
-      ? Math.max(1, sessionFileCount)
+      ? Math.max(1, Math.max(sessionFileCount, totalCandidateCount))
       : effectiveMaxFiles;
   const canTryRust =
+    nonShadowedLegacyCount > 0 &&
     !isRustSessionSearchDisabled() &&
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
     resolveSessionScanner(binaryPath) !== undefined;
@@ -1419,7 +1578,7 @@ export async function searchSessionContentInDir(options: {
 
   if (canTryRust) {
     const minFiles = getRustSessionSearchMinFiles();
-    if (sessionFileCount >= minFiles) {
+    if (nonShadowedLegacyCount >= minFiles) {
       shouldTryRust = true;
     } else {
       const minBytes = getRustSessionSearchMinBytes();
@@ -1427,6 +1586,7 @@ export async function searchSessionContentInDir(options: {
       let totalBytes = 0;
       for (const [index, name] of fileNames.entries()) {
         if (SESSION_FILE_PATTERN.test(name)) {
+          if (shadowedLegacyLowerNames.has(name.toLowerCase())) continue;
           try {
             const st = fs.lstatSync(path.join(chatsDir, name));
             if (st.isSymbolicLink() || !st.isFile()) continue;
@@ -1454,11 +1614,36 @@ export async function searchSessionContentInDir(options: {
   }
 
   if (shouldTryRust) {
-    // Every native arm forwards the bounded worker count and the live
-    // progress/hit callbacks, so the projection-cache path keeps the same
-    // streaming contract as the raw path.
+    const hasHarnessCandidates = harnessCandidates.length > 0;
+    const rustHitFileNames = hasHarnessCandidates
+      ? new Map<string, string>()
+      : undefined;
+
+    const rustIncludeSession =
+      shadowedLegacyLowerNames.size > 0 ||
+      rustHitFileNames !== undefined ||
+      searchOptions.includeSession
+        ? async (sessionId: string, fileName: string) => {
+            if (shadowedLegacyLowerNames.has(fileName.toLowerCase())) {
+              return false;
+            }
+            if (
+              searchOptions.includeSession &&
+              !(await searchOptions.includeSession(sessionId, fileName))
+            ) {
+              return false;
+            }
+            rustHitFileNames?.set(sessionId.toLowerCase(), fileName);
+            return true;
+          }
+        : undefined;
+
+    // Every native arm forwards the bounded worker count and live callbacks.
+    // When Harness files are also present, defer `onHit` until both sources
+    // are merged in global `mtime`-descending order so older Harness hits
+    // never displace newer legacy hits or pollute `delivered` on JS fallback.
     const nativeOptions = {
-      includeSession: searchOptions.includeSession,
+      includeSession: rustIncludeSession,
       chatsDir,
       lowerQuery,
       maxResults,
@@ -1467,19 +1652,128 @@ export async function searchSessionContentInDir(options: {
       binaryPath,
       ...(threads !== undefined ? { threads } : {}),
       ...(onProgress ? { onProgress } : {}),
-      ...(onHit ? { onHit } : {}),
+      ...(!hasHarnessCandidates && onHit ? { onHit } : {}),
     };
-    // `truncated` stays keyed on the raw-scan budget rather than the candidate
-    // cap: cache hits consume no raw slot, so a fully warm cache can make this
-    // over-report, while a cold cache that exhausts its raw slots must never
-    // hide the cap. The helper reports no coverage count, so the conservative
-    // bound is the only one that cannot under-report.
-    const withTruncation = (
+    const withMergedHarnessAndTruncation = async (
       result: SessionContentSearchResult,
-    ): SessionContentSearchResult => ({
-      ...result,
-      ...(sessionFileCount > effectiveMaxFiles ? { truncated: true } : {}),
-    });
+    ): Promise<SessionContentSearchResult> => {
+      if (!hasHarnessCandidates) {
+        return {
+          ...result,
+          ...(totalCandidateCount > effectiveMaxFiles
+            ? { truncated: true }
+            : {}),
+        };
+      }
+      type RankedHit = {
+        hit: SessionContentSearchHit;
+        mtime: number;
+        name: string;
+        isHarness: boolean;
+      };
+      const combined: RankedHit[] = [];
+      for (const hit of result.hits) {
+        const name =
+          rustHitFileNames?.get(hit.sessionId.toLowerCase()) ??
+          `${hit.sessionId}.jsonl`;
+        let mtime = 0;
+        try {
+          mtime = fs.lstatSync(path.join(chatsDir, name)).mtimeMs;
+        } catch {
+          // Vanished after confirmation; keep with lowest mtime tiebreak.
+        }
+        combined.push({ hit, mtime, name, isHarness: false });
+      }
+      const sortRanked = (list: RankedHit[]) =>
+        list.sort(
+          (a, b) =>
+            b.mtime - a.mtime ||
+            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        );
+      sortRanked(combined);
+
+      const kthDistinctMtime = (
+        list: RankedHit[],
+        k: number,
+      ): number | undefined => {
+        const seen = new Set<string>();
+        for (const entry of list) {
+          const lower = entry.hit.sessionId.toLowerCase();
+          if (seen.has(lower)) continue;
+          seen.add(lower);
+          if (seen.size === k) return entry.mtime;
+        }
+        return undefined;
+      };
+
+      if (!result.timedOut) {
+        harnessCandidates.sort(
+          (a, b) =>
+            b.mtime - a.mtime ||
+            (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+        );
+        const boundedHarness = harnessCandidates.slice(0, effectiveMaxFiles);
+        for (const [index, file] of boundedHarness.entries()) {
+          signal?.throwIfAborted();
+          const cutoffMtime = kthDistinctMtime(combined, maxResults);
+          if (cutoffMtime !== undefined && cutoffMtime > file.mtime) {
+            break;
+          }
+          if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            signal?.throwIfAborted();
+          }
+          const expectedSessionId = file.name.slice(0, -'.jsonl'.length);
+          const hit = await searchHarnessSessionFileForQuery(
+            file.filePath,
+            expectedSessionId,
+            lowerQuery,
+            belongsToProject,
+            signal,
+          );
+          if (
+            hit &&
+            (!searchOptions.includeSession ||
+              (await searchOptions.includeSession(hit.sessionId, file.name)))
+          ) {
+            combined.push({
+              hit,
+              mtime: file.mtime,
+              name: file.name,
+              isHarness: true,
+            });
+            sortRanked(combined);
+          }
+        }
+      }
+
+      const finalHits: SessionContentSearchHit[] = [];
+      const seenLower = new Set<string>();
+      for (const entry of combined) {
+        const lowerId = entry.hit.sessionId.toLowerCase();
+        if (seenLower.has(lowerId)) continue;
+        seenLower.add(lowerId);
+        finalHits.push(entry.hit);
+        onHit?.(entry.hit);
+        if (finalHits.length >= maxResults) break;
+      }
+      return {
+        hits: finalHits,
+        timedOut: result.timedOut,
+        ...(totalCandidateCount > effectiveMaxFiles ? { truncated: true } : {}),
+      };
+    };
+    const rustRawMaxFiles = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      effectiveMaxFiles + shadowedLegacyLowerNames.size,
+    );
+    const rustCachedMaxFiles =
+      searchOptions.maxFiles === undefined
+        ? cachedMaxFiles
+        : Math.min(
+            Number.MAX_SAFE_INTEGER,
+            cachedMaxFiles + shadowedLegacyLowerNames.size,
+          );
     const textCacheDir =
       runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled()
         ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
@@ -1490,10 +1784,10 @@ export async function searchSessionContentInDir(options: {
     if (textCacheDir !== undefined) {
       const cachedHits = await searchSessionsWithRust({
         ...nativeOptions,
-        maxFiles: cachedMaxFiles,
+        maxFiles: rustCachedMaxFiles,
         textCache: {
           dir: textCacheDir,
-          maxRawFiles: effectiveMaxFiles,
+          maxRawFiles: rustRawMaxFiles,
         },
       });
       if (cachedHits !== undefined) {
@@ -1501,14 +1795,14 @@ export async function searchSessionContentInDir(options: {
           maybeBuildSessionSearchTextCache(
             chatsDir,
             textCacheDir,
-            cachedMaxFiles,
+            rustCachedMaxFiles,
             binaryPath,
           );
           void pruneSessionSearchTextCache(chatsDir, textCacheDir).catch(
             () => {},
           );
         }
-        return withTruncation(cachedHits);
+        return await withMergedHarnessAndTruncation(cachedHits);
       }
       signal?.throwIfAborted();
       // Only fall back to legacy search-sessions on the same request when
@@ -1520,36 +1814,37 @@ export async function searchSessionContentInDir(options: {
       if (resolvedBinary && failedSearchTextBinaryPaths.has(resolvedBinary)) {
         const rustHits = await searchSessionsWithRust({
           ...nativeOptions,
-          maxFiles: effectiveMaxFiles,
+          maxFiles: rustRawMaxFiles,
         });
         if (rustHits !== undefined) {
-          return withTruncation(rustHits);
+          return await withMergedHarnessAndTruncation(rustHits);
         }
         signal?.throwIfAborted();
       }
     } else {
       const rustHits = await searchSessionsWithRust({
         ...nativeOptions,
-        maxFiles: effectiveMaxFiles,
+        maxFiles: rustRawMaxFiles,
       });
       if (rustHits !== undefined) {
-        return withTruncation(rustHits);
+        return await withMergedHarnessAndTruncation(rustHits);
       }
       signal?.throwIfAborted();
     }
   }
 
-  let files: Array<{ name: string; mtime: number }>;
+  let legacyFiles: Array<{ name: string; mtime: number }>;
   if (preStattedFiles !== undefined) {
-    files = preStattedFiles;
+    legacyFiles = preStattedFiles;
   } else {
-    files = [];
+    legacyFiles = [];
     for (const [index, name] of fileNames.entries()) {
       if (SESSION_FILE_PATTERN.test(name)) {
+        if (shadowedLegacyLowerNames.has(name.toLowerCase())) continue;
         try {
           const st = fs.lstatSync(path.join(chatsDir, name));
           if (st.isSymbolicLink() || !st.isFile()) continue;
-          files.push({
+          legacyFiles.push({
             name,
             mtime: st.mtimeMs,
           });
@@ -1567,33 +1862,61 @@ export async function searchSessionContentInDir(options: {
     }
   }
 
+  const files: Array<{
+    name: string;
+    mtime: number;
+    filePath: string;
+    isHarness: boolean;
+  }> = [
+    ...harnessCandidates.map((file) => ({ ...file, isHarness: true })),
+    ...legacyFiles
+      .filter((file) => !shadowedLegacyLowerNames.has(file.name.toLowerCase()))
+      .map((file) => ({
+        name: file.name,
+        mtime: file.mtime,
+        filePath: path.join(chatsDir, file.name),
+        isHarness: false,
+      })),
+  ];
+
   files.sort(
     (a, b) =>
       b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   );
   const truncated = files.length > effectiveMaxFiles;
-  files = files.slice(0, effectiveMaxFiles);
+  const boundedFiles = files.slice(0, effectiveMaxFiles);
   signal?.throwIfAborted();
 
   const hits: SessionContentSearchHit[] = [];
-  for (const [index, file] of files.entries()) {
+  const seenSessionIds = new Set<string>();
+  for (const [index, file] of boundedFiles.entries()) {
     signal?.throwIfAborted();
     if (hits.length >= maxResults) break;
     if ((index + 1) % SESSION_SEARCH_CANCEL_YIELD_INTERVAL === 0) {
       await new Promise<void>((resolve) => setImmediate(resolve));
       signal?.throwIfAborted();
     }
-    const hit = await searchSessionFileForQuery(
-      path.join(chatsDir, file.name),
-      lowerQuery,
-      belongsToProject,
-      signal,
-    );
+    const hit = file.isHarness
+      ? await searchHarnessSessionFileForQuery(
+          file.filePath,
+          file.name.slice(0, -'.jsonl'.length),
+          lowerQuery,
+          belongsToProject,
+          signal,
+        )
+      : await searchSessionFileForQuery(
+          file.filePath,
+          lowerQuery,
+          belongsToProject,
+          signal,
+        );
     if (
       hit &&
+      !seenSessionIds.has(hit.sessionId.toLowerCase()) &&
       (!searchOptions.includeSession ||
         (await searchOptions.includeSession(hit.sessionId, file.name)))
     ) {
+      seenSessionIds.add(hit.sessionId.toLowerCase());
       hits.push(hit);
       onHit?.(hit);
     }
