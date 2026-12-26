@@ -240,13 +240,29 @@ describe('built-in Codex', () => {
     expect(mentionCodex.mock.calls[2]?.[1]).toMatchObject({
       text: 'please @codex fix the tests',
     });
-    for (const invalid of ['@codex', '@codex-C hi']) {
+    act(() => {
+      latestEntry.submit(
+        '请@codex修一下',
+        undefined,
+        undefined,
+        commit,
+        metadata,
+      );
+    });
+    await settle();
+    expect(mentionCodex).toHaveBeenCalledTimes(4);
+    for (const invalid of [
+      '@codex',
+      '@codex-C hi',
+      '@codex/foo',
+      '@codex修/foo',
+    ]) {
       expect(
         latestEntry.submit(invalid, undefined, undefined, undefined, metadata),
       ).toBe(false);
     }
     await settle();
-    expect(mentionCodex).toHaveBeenCalledTimes(3);
+    expect(mentionCodex).toHaveBeenCalledTimes(4);
     latestEntry.submit('next');
     expect(onSubmit).toHaveBeenCalledTimes(2);
   });

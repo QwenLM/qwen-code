@@ -76,14 +76,25 @@ export function resolveMentionedAgents(
   return resolved;
 }
 
+const CODEX_MENTION_PATTERN =
+  /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+const CODEX_NAME_LENGTH = 'codex'.length;
+
 /** Whether the text addresses Codex and carries a non-empty request. */
 export function hasCodexRequestBody(text: string): boolean {
   let found = false;
   const rest = text.replace(
-    /(?<![A-Za-z0-9_.])@codex(?![A-Za-z0-9_-])/gi,
-    () => {
+    CODEX_MENTION_PATTERN,
+    (token: string, name: string | undefined, offset: number) => {
+      if (!name) return token;
+      if (text[offset + token.length] === '/') return token;
+      const lowered = name.toLowerCase();
+      if (!lowered.startsWith('codex')) return token;
+      const tail = name.slice(CODEX_NAME_LENGTH);
+      if (/^[A-Za-z0-9_-]/.test(tail)) return token;
+      if (/^[\p{Script=Latin}\p{Nd}]/u.test(tail)) return token;
       found = true;
-      return ' ';
+      return ` ${token.slice(1 + CODEX_NAME_LENGTH)}`;
     },
   );
   return found && rest.trim().length > 0;

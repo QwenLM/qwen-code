@@ -16,6 +16,8 @@ describe('codexPrompt', () => {
     expect(codexPrompt('@codex\n\nexplain')).toBe('explain');
     expect(codexPrompt('请@codex修一下')).toBe('请修一下');
     expect(codexPrompt('@Codex fix it')).toBe('fix it');
+    expect(codexPrompt('@codex/foo')).toBeUndefined();
+    expect(codexPrompt('@codex修/foo')).toBeUndefined();
     expect(codexPrompt('@codex')).toBeUndefined();
     expect(codexPrompt('@codex   ')).toBeUndefined();
     expect(codexPrompt('@codex-C hi')).toBeUndefined();

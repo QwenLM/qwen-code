@@ -421,4 +421,15 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
+  it('does not probe local Codex runs when the workspace does not advertise localCodex', async () => {
+    testState.sessionAgentListRuns.mockClear();
+    const { unmount } = renderApp();
+    try {
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(testState.sessionAgentListRuns).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
 });
