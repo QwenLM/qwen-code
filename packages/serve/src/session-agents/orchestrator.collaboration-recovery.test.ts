@@ -799,7 +799,7 @@ it('flushes paused wakes after a quick off/on without a teardown tick', async ()
   await waitRun(first.aliceRunId);
   expect(first.turns).toHaveLength(2);
   first.control.collaboration = true;
-  expect(first.orchestrator.hasPendingCollaborationRecovery()).toBe(true);
+  expect(first.orchestrator.hasPausedWakes()).toBe(true);
   await first.orchestrator.ready();
   await vi.waitFor(() => expect(first.turns).toHaveLength(3));
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -965,7 +965,7 @@ it('keeps a paused wake when a Codex turn finishes before recovery flushes it', 
   ).toHaveLength(2);
 });
 
-it('drops a paused wake whose leader is unavailable at flush', async () => {
+it('parks a paused wake whose leader is unavailable until it returns', async () => {
   const run = await startPendingCrew('watch');
   run.control.collaboration = false;
   run.control.failWrites = false;
@@ -973,6 +973,8 @@ it('drops a paused wake whose leader is unavailable at flush', async () => {
   run.control.agents = [alice];
   run.control.collaboration = true;
   await run.orchestrator.ready();
+  expect(run.orchestrator.hasPendingCollaborationRecovery()).toBe(false);
+  expect(run.orchestrator.hasPausedWakes()).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(run.turns).toHaveLength(2);
   let file = await readSessionAgents(projectRoot, SESSION);
@@ -1301,12 +1303,14 @@ it('bounds repeated recovery passes when a session file stays unreadable', async
   const spy = vi
     .spyOn(store, 'readSessionAgents')
     .mockRejectedValue(new Error('EIO'));
+  const now = 1_000_000;
   const { orchestrator } = harness({
     readAgents: async () => {
       reads += 1;
       return [remote];
     },
     collaborationEnabled: () => true,
+    now: () => now,
   });
   try {
     await orchestrator.ready();
@@ -1401,4 +1405,73 @@ it('ends a running managed-host run when collaboration stops', async () => {
     recorded: false,
   });
   expect(run?.lease).toBeUndefined();
+});
+
+it('keeps a parked wake for an unrecorded reply through forced recovery', async () => {
+  const run = await startPendingCrew('deferred', 60_000);
+  run.control.collaboration = false;
+  await run.orchestrator.stopCollaborationRuns();
+  run.releaseWrite();
+  await vi.waitFor(async () =>
+    expect(
+      (await readSessionAgents(projectRoot, SESSION)).squads?.['sq_crew']
+        ?.pendingWakeRunIds,
+    ).toEqual([run.aliceRunId]),
+  );
+  run.control.agents = [alice];
+  run.control.collaboration = true;
+  await run.orchestrator.ready();
+  let file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.runs.find((item) => item.id === run.aliceRunId)?.recorded).toBe(
+    false,
+  );
+  expect(file.squads?.['sq_crew']?.active).toBe(true);
+  expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toEqual([run.aliceRunId]);
+  run.control.agents = [lead, alice];
+  await run.orchestrator.ready();
+  await vi.waitFor(() => expect(run.turns).toHaveLength(3));
+  await vi.waitFor(async () => {
+    file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+  });
+});
+
+it('drops parked wakes when stopping all runs', async () => {
+  const run = await startPendingCrew('watch');
+  run.control.collaboration = false;
+  run.control.failWrites = false;
+  await waitRun(run.aliceRunId);
+  expect(run.orchestrator.hasPausedWakes()).toBe(true);
+  await run.orchestrator.stopAll(SESSION, 'all');
+  expect(run.orchestrator.hasPausedWakes()).toBe(false);
+  run.control.collaboration = true;
+  await run.orchestrator.ready();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(run.turns).toHaveLength(2);
+  const file = await readSessionAgents(projectRoot, SESSION);
+  expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+});
+
+it('drops a recorded pending wake when its reply is missing from the transcript', async () => {
+  const first = await startPendingCrew('watch');
+  first.control.collaboration = false;
+  first.control.failWrites = false;
+  await waitRun(first.aliceRunId);
+  await first.orchestrator.dispose();
+  const second = harness(
+    {
+      ...crewOptions,
+      collaborationEnabled: () => true,
+      loadRecords: async () => [],
+    },
+    first.bridge,
+  );
+  await second.orchestrator.ready();
+  await vi.waitFor(async () => {
+    const file = await readSessionAgents(projectRoot, SESSION);
+    expect(file.squads?.['sq_crew']?.active).toBe(false);
+    expect(file.squads?.['sq_crew']?.pendingWakeRunIds).toBeUndefined();
+  });
+  expect(second.turns).toHaveLength(0);
+  expect(second.orchestrator.hasPendingCollaborationRecovery()).toBe(false);
 });

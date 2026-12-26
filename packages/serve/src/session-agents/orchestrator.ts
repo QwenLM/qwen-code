@@ -231,6 +231,8 @@ const COLLABORATION_RECOVERY_RAPID_ATTEMPTS = 1;
 /** First backoff after the rapid recovery attempts are exhausted. */
 const COLLABORATION_RECOVERY_RETRY_INITIAL_MS = 1_000;
 const COLLABORATION_RECOVERY_RETRY_MAX_MS = 30_000;
+/** Automatic retry timers scheduled before relying on ready()/teardown. */
+const COLLABORATION_RECOVERY_TIMER_ATTEMPTS = 5;
 /** Terminal runs the snapshot still reports (record pending, or retryable). */
 const MAX_SETTLED_RUNS = 200;
 /** How long a Host is told "cancelled" for a run stopped while it ran it. */
@@ -1335,14 +1337,22 @@ export class SessionAgentOrchestrator {
     this.assertSessionRecovered(sessionId);
     // A member reply still being recorded no longer wakes its leader.
     let droppedWakes = false;
-    for (const settled of this.settled.values()) {
-      if (
-        scope !== 'codex' &&
-        settled.sessionId === sessionId &&
-        settled.wakes
-      ) {
-        delete settled.wakes;
+    const droppedParkedRunIds = new Set<string>();
+    if (scope !== 'codex') {
+      for (const settled of this.settled.values()) {
+        if (settled.sessionId === sessionId && settled.wakes) {
+          delete settled.wakes;
+          droppedWakes = true;
+        }
+      }
+      for (let index = this.pausedWakes.length - 1; index >= 0; index -= 1) {
+        const pending = this.pausedWakes[index]!;
+        if (pending.sessionId !== sessionId) continue;
+        this.pausedWakes.splice(index, 1);
         droppedWakes = true;
+        for (const wake of pending.wakes) {
+          if (wake.runId) droppedParkedRunIds.add(wake.runId);
+        }
       }
     }
     const runs = [...this.live.values()].filter(
@@ -1351,16 +1361,35 @@ export class SessionAgentOrchestrator {
         (scope === 'all' ||
           (live.run.agentId === BUILTIN_CODEX.id) === (scope === 'codex')),
     );
+    const clearParkedWakeIds = (state: SessionState): boolean => {
+      let changed = false;
+      for (const engagement of Object.values(state.file.squads ?? {})) {
+        if (!engagement.pendingWakeRunIds) continue;
+        const remaining = engagement.pendingWakeRunIds.filter(
+          (runId) => !droppedParkedRunIds.has(runId),
+        );
+        if (remaining.length === engagement.pendingWakeRunIds.length) continue;
+        if (remaining.length > 0) engagement.pendingWakeRunIds = remaining;
+        else delete engagement.pendingWakeRunIds;
+        changed = true;
+      }
+      return changed;
+    };
     if (runs.length === 0) {
       if (droppedWakes) {
         const state = await this.session(sessionId);
-        if (this.settleEngagements(state)) {
+        const cleared = clearParkedWakeIds(state);
+        if (this.settleEngagements(state) || cleared) {
           await this.persist(state).catch(() => {});
         }
       }
       return [];
     }
     const state = await this.session(sessionId);
+    if (droppedParkedRunIds.size > 0 && clearParkedWakeIds(state)) {
+      this.settleEngagements(state);
+      await this.persist(state).catch(() => {});
+    }
     // Queued first, so finishing an executing run cannot start one of them.
     runs.sort(
       (a, b) => Number(isExecutingRun(a.run)) - Number(isExecutingRun(b.run)),
@@ -1548,7 +1577,6 @@ export class SessionAgentOrchestrator {
       this.unrecoveredSessions.size > 0 ||
       (this.collaborationEnabled() &&
         (!this.collaborationRecovered ||
-          this.pausedWakes.length > 0 ||
           this.recordedWakeRestorePending.size > 0))
     );
   }
@@ -2292,6 +2320,42 @@ export class SessionAgentOrchestrator {
     this.collaborationRecoveryRetryTimer.unref?.();
   }
 
+  private recordCollaborationRecoveryFailure(): void {
+    this.collaborationRecoveryFailures += 1;
+    if (
+      this.collaborationRecoveryFailures <=
+      COLLABORATION_RECOVERY_RAPID_ATTEMPTS
+    ) {
+      return;
+    }
+    const attempt =
+      this.collaborationRecoveryFailures -
+      COLLABORATION_RECOVERY_RAPID_ATTEMPTS;
+    const delayMs = Math.min(
+      COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** (attempt - 1),
+      COLLABORATION_RECOVERY_RETRY_MAX_MS,
+    );
+    this.collaborationRecoveryRetryAt = this.now() + delayMs;
+    if (attempt <= COLLABORATION_RECOVERY_TIMER_ATTEMPTS) {
+      this.scheduleCollaborationRecoveryRetry(delayMs);
+    }
+  }
+
+  private scheduleThrownRecoveryRetry(): void {
+    this.collaborationRecoveryFailures += 1;
+    const attempt = Math.max(
+      1,
+      this.collaborationRecoveryFailures -
+        COLLABORATION_RECOVERY_RAPID_ATTEMPTS,
+    );
+    if (attempt > COLLABORATION_RECOVERY_TIMER_ATTEMPTS) return;
+    const delayMs = Math.min(
+      COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** (attempt - 1),
+      COLLABORATION_RECOVERY_RETRY_MAX_MS,
+    );
+    this.scheduleCollaborationRecoveryRetry(delayMs);
+  }
+
   private async resumeCollaborationRecovery(): Promise<void> {
     await this.recovered;
     for (;;) {
@@ -2324,27 +2388,17 @@ export class SessionAgentOrchestrator {
           });
         this.collaborationRecovery = pass;
       }
-      await pass;
+      try {
+        await pass;
+      } catch (error) {
+        if (starter) this.scheduleThrownRecoveryRetry();
+        throw error;
+      }
       if (this.collaborationRecoveryRerun) continue;
       if (this.collaborationRecovery) continue;
       if (starter) {
         if (this.hasCollaborationRecoveryWork()) {
-          this.collaborationRecoveryFailures += 1;
-          if (
-            this.collaborationRecoveryFailures >
-            COLLABORATION_RECOVERY_RAPID_ATTEMPTS
-          ) {
-            const exponent =
-              this.collaborationRecoveryFailures -
-              COLLABORATION_RECOVERY_RAPID_ATTEMPTS -
-              1;
-            const delayMs = Math.min(
-              COLLABORATION_RECOVERY_RETRY_INITIAL_MS * 2 ** exponent,
-              COLLABORATION_RECOVERY_RETRY_MAX_MS,
-            );
-            this.collaborationRecoveryRetryAt = this.now() + delayMs;
-            this.scheduleCollaborationRecoveryRetry(delayMs);
-          }
+          this.recordCollaborationRecoveryFailure();
         } else {
           this.resetCollaborationRecoveryBackoff();
         }
@@ -2653,7 +2707,18 @@ export class SessionAgentOrchestrator {
           );
           continue;
         }
-        if (!recordId) continue;
+        if (!recordId) {
+          writeStderrLine(
+            `qwen serve: squad wake for run ${runId} in session ${state.sessionId} has no recorded reply; dropping the wake.`,
+          );
+          const remaining: string[] = (
+            engagement.pendingWakeRunIds ?? []
+          ).filter((candidate) => candidate !== runId);
+          if (remaining.length > 0) engagement.pendingWakeRunIds = remaining;
+          else delete engagement.pendingWakeRunIds;
+          changed = true;
+          continue;
+        }
         this.wakeLeaders(
           state.sessionId,
           [
@@ -3861,12 +3926,12 @@ export class SessionAgentOrchestrator {
         );
         pending.leaderMissingLogged = true;
       }
-      if (deliverable.length > 0) {
-        this.wakeLeaders(pending.sessionId, deliverable, pending.triggerId);
-      }
       if (undeliverable.length > 0) {
         pending.wakes = undeliverable;
         this.pausedWakes.push(pending);
+      }
+      if (deliverable.length > 0) {
+        this.wakeLeaders(pending.sessionId, deliverable, pending.triggerId);
       }
     }
   }
@@ -4430,6 +4495,7 @@ export class SessionAgentOrchestrator {
   }
 
   private settleEngagements(state: SessionState, force = false): boolean {
+    if (force && !this.collaborationEnabled()) return false;
     if (!force && !this.canSettleEngagements(state.sessionId)) {
       return false;
     }
@@ -4437,6 +4503,12 @@ export class SessionAgentOrchestrator {
     for (const [squadId, engagement] of Object.entries(
       state.file.squads ?? {},
     )) {
+      const parkedIds = this.parkedWakeRunIds(state.sessionId, squadId);
+      const hasParkedWake = this.pausedWakes.some(
+        (pending) =>
+          pending.sessionId === state.sessionId &&
+          pending.wakes.some((wake) => wake.squadId === squadId),
+      );
       const owed: string[] = [];
       for (const [runId, settled] of this.settled) {
         if (
@@ -4449,6 +4521,10 @@ export class SessionAgentOrchestrator {
       const saved = engagement.pendingWakeRunIds ?? [];
       for (const runId of saved) {
         if (owed.includes(runId)) continue;
+        if (parkedIds.has(runId)) {
+          owed.push(runId);
+          continue;
+        }
         const run = state.file.runs.find((candidate) => candidate.id === runId);
         if (
           run &&
@@ -4456,6 +4532,11 @@ export class SessionAgentOrchestrator {
           run.recorded === true
         ) {
           owed.push(runId);
+        }
+      }
+      if (engagement.active) {
+        for (const runId of parkedIds) {
+          if (!owed.includes(runId)) owed.push(runId);
         }
       }
       if (
@@ -4483,7 +4564,7 @@ export class SessionAgentOrchestrator {
       );
       if (leading) continue;
       // A member reply still being recorded will wake the leader.
-      if (owed.length > 0) continue;
+      if (owed.length > 0 || hasParkedWake) continue;
       engagement.active = false;
       changed = true;
     }
