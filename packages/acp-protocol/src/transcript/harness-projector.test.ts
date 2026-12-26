@@ -41,6 +41,17 @@ describe('harness-paths', () => {
     expect(sanitizeHarnessPath(longPath + '2')).not.toBe(sanitized);
   });
 
+  it('pins the exact 200-char vs 201-char truncation boundary', () => {
+    const exact200 = 'a'.repeat(200);
+    expect(sanitizeHarnessPath(exact200)).toBe(exact200);
+    expect(sanitizeHarnessPath(exact200).length).toBe(200);
+
+    const len201 = 'a'.repeat(201);
+    const truncated = sanitizeHarnessPath(len201);
+    expect(truncated.startsWith(`${exact200}-`)).toBe(true);
+    expect(truncated.length).toBeGreaterThan(201);
+  });
+
   it('matches UUID JSONL filenames and extracts session IDs', () => {
     expect(HARNESS_SESSION_FILE_PATTERN.test(`${SESSION_ID}.jsonl`)).toBe(true);
     expect(isHarnessSessionFilename(`${SESSION_ID}.jsonl`)).toBe(true);
@@ -142,6 +153,29 @@ describe('sniffTranscriptFormatFromText', () => {
       }),
     ].join('\n');
     expect(sniffTranscriptFormatFromText(mixed)).toBe('managed');
+  });
+
+  it('scans past unrecognized leading metadata lines within the multi-line sniff window', () => {
+    const futureMetaFirst = [
+      JSON.stringify({
+        type: 'future-harness-meta-v2',
+        sessionId: SESSION_ID,
+        payload: { ok: true },
+      }),
+      JSON.stringify({
+        uuid: 'h-1',
+        parentUuid: null,
+        isSidechain: false,
+        userType: 'external',
+        cwd: '/repo',
+        sessionId: SESSION_ID,
+        version: '1.0.0',
+        timestamp: '2026-04-01T00:00:00.000Z',
+        type: 'user',
+        message: { role: 'user', content: 'after unknown line' },
+      }),
+    ].join('\n');
+    expect(sniffTranscriptFormatFromText(futureMetaFirst)).toBe('harness');
   });
 });
 
@@ -749,5 +783,97 @@ describe('projectHarnessTranscript', () => {
       'u-1',
       'a-1',
     ]);
+  });
+
+  it('folds isCompactSummary into chat_compression.systemPayload.compressedHistory', () => {
+    const base = {
+      isSidechain: false,
+      userType: 'external',
+      cwd: '/repo',
+      sessionId: SESSION_ID,
+      version: '1.0.0',
+    };
+    const result = projectHarnessTranscript([
+      {
+        ...base,
+        type: 'user',
+        uuid: 'u-1',
+        parentUuid: null,
+        timestamp: '2026-04-01T10:00:00.000Z',
+        message: { role: 'user', content: 'Old pre-compact question' },
+      },
+      {
+        ...base,
+        type: 'assistant',
+        uuid: 'a-1',
+        parentUuid: 'u-1',
+        timestamp: '2026-04-01T10:00:01.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Old pre-compact answer' }],
+        },
+      },
+      {
+        ...base,
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'c-1',
+        parentUuid: null,
+        logicalParentUuid: 'a-1',
+        content: 'Conversation compacted',
+        level: 'info',
+        compactMetadata: { trigger: 'auto', preTokens: 4000, postTokens: 600 },
+        timestamp: '2026-04-01T10:01:00.000Z',
+      },
+      {
+        ...base,
+        type: 'user',
+        uuid: 'sum-1',
+        parentUuid: 'c-1',
+        isCompactSummary: true,
+        timestamp: '2026-04-01T10:01:01.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'Compacted summary of prior work' }],
+        },
+      },
+      {
+        ...base,
+        type: 'user',
+        uuid: 'u-2',
+        parentUuid: 'sum-1',
+        timestamp: '2026-04-01T10:02:00.000Z',
+        message: { role: 'user', content: 'Post-compact follow-up' },
+      },
+    ]);
+
+    // sum-1 is folded into c-1's compressedHistory and not emitted as a standalone user turn
+    expect(result.records.map((r) => r.uuid)).toEqual([
+      'u-1',
+      'a-1',
+      'c-1',
+      'u-2',
+    ]);
+    const compressionRecord = result.records[2];
+    expect(compressionRecord?.subtype).toBe('chat_compression');
+    expect(compressionRecord?.systemPayload).toMatchObject({
+      info: {
+        originalTokenCount: 4000,
+        newTokenCount: 600,
+        compressionStatus: 'compressed',
+        triggerReason: 'auto',
+      },
+      compressedHistory: [
+        {
+          role: 'user',
+          parts: [{ text: 'Compacted summary of prior work' }],
+        },
+        {
+          role: 'model',
+          parts: [{ text: 'Got it. Thanks for the additional context!' }],
+        },
+      ],
+    });
+    expect(result.records[3]?.parentUuid).toBe('c-1');
   });
 });

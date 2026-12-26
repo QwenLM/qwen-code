@@ -500,7 +500,11 @@ export function projectHarnessTranscript(
   let lastUserPromptAt: string | undefined;
   let lastAssistantModel: string | undefined;
 
-  for (const entry of activeChain) {
+  const consumedCompactSummaryIndices = new Set<number>();
+
+  for (let chainIdx = 0; chainIdx < activeChain.length; chainIdx++) {
+    if (consumedCompactSummaryIndices.has(chainIdx)) continue;
+    const entry = activeChain[chainIdx]!;
     const type = entry['type'];
     const uuid = entry['uuid'] as string;
     const base = extractBaseFields(
@@ -555,8 +559,13 @@ export function projectHarnessTranscript(
         lastProjectedUuid = recUuid;
       }
 
-      // Skip hidden internal meta user entries (e.g. injected skill caveats).
-      if (userParts.length > 0 && entry['isMeta'] !== true) {
+      // Skip hidden internal meta user entries and compact summary user
+      // entries (folded into the preceding compact_boundary chat_compression).
+      if (
+        userParts.length > 0 &&
+        entry['isMeta'] !== true &&
+        entry['isCompactSummary'] !== true
+      ) {
         const recUuid = toolResults.length > 0 ? `${uuid}:user` : uuid;
         records.push({
           uuid: recUuid,
@@ -571,17 +580,15 @@ export function projectHarnessTranscript(
         lastProjectedUuid = recUuid;
 
         const plain = extractPlainTextFromParts(userParts);
-        if (entry['isCompactSummary'] !== true) {
-          if (plain) {
-            if (firstPrompt === undefined) firstPrompt = plain;
-            lastUserPromptText = plain;
-          }
-          if (
-            typeof entry['timestamp'] === 'string' &&
-            Number.isFinite(Date.parse(entry['timestamp']))
-          ) {
-            lastUserPromptAt = entry['timestamp'];
-          }
+        if (plain) {
+          if (firstPrompt === undefined) firstPrompt = plain;
+          lastUserPromptText = plain;
+        }
+        if (
+          typeof entry['timestamp'] === 'string' &&
+          Number.isFinite(Date.parse(entry['timestamp']))
+        ) {
+          lastUserPromptAt = entry['timestamp'];
         }
       }
       continue;
@@ -627,6 +634,49 @@ export function projectHarnessTranscript(
         const compactMeta = isPlainObject(entry['compactMetadata'])
           ? entry['compactMetadata']
           : undefined;
+        let compressedHistory: Array<{
+          role: 'user' | 'model';
+          parts: ProjectedPart[];
+        }> = [];
+        for (
+          let nextIdx = chainIdx + 1;
+          nextIdx < activeChain.length;
+          nextIdx++
+        ) {
+          const candidate = activeChain[nextIdx]!;
+          const candidateType = candidate['type'];
+          if (candidateType === 'attachment') continue;
+          if (candidateType === 'user' && candidate['isMeta'] === true) {
+            continue;
+          }
+          if (
+            candidateType === 'user' &&
+            candidate['isCompactSummary'] === true
+          ) {
+            const candidateMsg = isPlainObject(candidate['message'])
+              ? candidate['message']
+              : undefined;
+            const { userParts } = candidateMsg
+              ? partitionUserContent(
+                  candidateMsg['content'],
+                  candidate['toolUseResult'],
+                )
+              : { userParts: [] };
+            if (userParts.length > 0) {
+              compressedHistory = [
+                { role: 'user', parts: userParts },
+                {
+                  role: 'model',
+                  parts: [
+                    { text: 'Got it. Thanks for the additional context!' },
+                  ],
+                },
+              ];
+            }
+            consumedCompactSummaryIndices.add(nextIdx);
+          }
+          break;
+        }
         records.push({
           uuid,
           parentUuid: lastProjectedUuid,
@@ -642,9 +692,11 @@ export function projectHarnessTranscript(
               ...(typeof compactMeta?.['postTokens'] === 'number'
                 ? { newTokenCount: compactMeta['postTokens'] }
                 : {}),
+              compressionStatus: 'compressed',
               triggerReason:
                 compactMeta?.['trigger'] === 'manual' ? 'manual' : 'auto',
             },
+            compressedHistory,
           },
         });
         lastProjectedUuid = uuid;

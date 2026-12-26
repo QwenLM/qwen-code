@@ -34,9 +34,6 @@ export async function readCatalogSnapshot(
     includeSession,
     onCatalogVersionsObserved,
   }: ListWorkspaceSessionsReadOptions,
-  options?: {
-    hasHarnessSessions?: boolean;
-  },
 ): Promise<CachedCatalogSnapshot> {
   addDaemonRequestAttribute(
     'qwen-code.daemon.session_list.cache_status',
@@ -136,7 +133,6 @@ export async function readCatalogSnapshot(
     );
   }
   const isWatcherHealthy = (): boolean => {
-    if (options?.hasHarnessSessions) return false;
     if (snapshotContentVersion === undefined) return false;
     const liveVersions = cache.getCurrentVersions(scope);
     return (

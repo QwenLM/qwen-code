@@ -440,4 +440,57 @@ describe('SessionService read-only Harness transcript support', () => {
     expect(listed.items.map((item) => item.sessionId)).toEqual([id]);
     expect(listed.items[0]?.filePath).toBe(legacyPath);
   });
+
+  it('falls back to a readable legacy twin when a same-id Harness file is 0 bytes or corrupt', async () => {
+    const emptyId = 'aaaaaaaa-1111-4111-8111-111111111111';
+    const corruptId = 'bbbbbbbb-2222-4222-8222-222222222222';
+    const service = new SessionService(workspaceCwd, { runtimeBaseDir });
+    const chatsDir = service.getChatsDirForArchiveState('active');
+    const harnessDir = service.getHarnessProjectDir();
+    fs.mkdirSync(chatsDir, { recursive: true });
+    fs.mkdirSync(harnessDir, { recursive: true });
+
+    const emptyLegacyPath = path.join(chatsDir, `${emptyId}.jsonl`);
+    const corruptLegacyPath = path.join(chatsDir, `${corruptId}.jsonl`);
+    fs.writeFileSync(
+      emptyLegacyPath,
+      makeLegacyLines(emptyId, workspaceCwd, 'Legacy behind 0-byte harness'),
+    );
+    fs.writeFileSync(
+      corruptLegacyPath,
+      makeLegacyLines(corruptId, workspaceCwd, 'Legacy behind corrupt harness'),
+    );
+
+    // 0-byte and corrupt regular files with the same IDs in harnessDir
+    fs.writeFileSync(path.join(harnessDir, `${emptyId}.jsonl`), '');
+    fs.writeFileSync(
+      path.join(harnessDir, `${corruptId}.jsonl`),
+      'not valid jsonl\n',
+    );
+
+    for (const [id, legacyPath, expectedPrompt] of [
+      [emptyId, emptyLegacyPath, 'Legacy behind 0-byte harness'],
+      [corruptId, corruptLegacyPath, 'Legacy behind corrupt harness'],
+    ] as const) {
+      expect(service.getSessionTranscriptPath(id)).toBe(legacyPath);
+      expect(await service.getSessionLocation(id)).toBe('active');
+      const item = await service.getSessionListItem(id);
+      expect(item).toMatchObject({
+        sessionId: id,
+        prompt: expectedPrompt,
+        filePath: legacyPath,
+      });
+      expect(await service.countSessionMessages(id)).toBe(2);
+      expect(await service.getLastUserPromptAt(id)).toBe(
+        '2026-04-01T09:00:00.000Z',
+      );
+      const loaded = await service.loadSession(id);
+      expect(loaded?.conversation.messages).toHaveLength(2);
+    }
+
+    const listed = await service.listSessions({ forCatalog: true });
+    expect(new Set(listed.items.map((i) => i.sessionId))).toEqual(
+      new Set([emptyId, corruptId]),
+    );
+  });
 });

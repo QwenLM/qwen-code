@@ -21,7 +21,12 @@ import {
   getRustSessionScanMinFiles,
   scanProjectIdsWithRust,
 } from './session-scanner.js';
-import { SessionTranscriptTooLargeError } from './session-transcript-reader.js';
+import {
+  getSessionTranscriptMaxLineBytes,
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+  SessionTranscriptPageTooLargeError,
+  SessionTranscriptTooLargeError,
+} from './session-transcript-reader.js';
 import {
   getHarnessProjectDir,
   isRegularTranscriptFileSync,
@@ -201,6 +206,12 @@ export async function countMessages(
   try {
     const harness = await readHarnessTranscriptFullAsync(filePath, {
       fallbackSessionId: sessionId,
+      maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+      maxLineBytes: getSessionTranscriptMaxLineBytes(),
+      onTooLarge: (size, limit) =>
+        new SessionTranscriptTooLargeError(sessionId, size, limit),
+      onLineTooLarge: (lineBytes, limit) =>
+        new SessionTranscriptPageTooLargeError(sessionId, lineBytes, limit),
     });
     if (!harness) return { handled: false, count: 0 };
     if (
@@ -280,6 +291,9 @@ export async function discoverSessionFiles(params: {
       isHarness: boolean;
     }> = [];
     const seenLowerNames = new Set<string>();
+    const legacyLowerNames = new Set(
+      matchingLegacyNames.map((n) => n.toLowerCase()),
+    );
 
     if (harnessDir !== undefined && matchingHarnessNames.length > 0) {
       let idx = 0;
@@ -294,7 +308,18 @@ export async function discoverSessionFiles(params: {
               const stats = await fs.promises.lstat(filePath);
               signal?.throwIfAborted();
               if (!stats.isFile() || stats.isSymbolicLink()) continue;
-              seenLowerNames.add(name.toLowerCase());
+              const lowerName = name.toLowerCase();
+              if (legacyLowerNames.has(lowerName)) {
+                if (
+                  stats.size === 0 ||
+                  (await readHarnessTranscriptMetaAsync(filePath, {
+                    signal,
+                  })) === undefined
+                ) {
+                  continue;
+                }
+              }
+              seenLowerNames.add(lowerName);
               files.push({
                 name,
                 mtime: stats.mtimeMs,

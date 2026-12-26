@@ -19,11 +19,15 @@ import type {
 } from './session-transcript-index-cache.js';
 import {
   EmptySessionTranscriptError,
+  getSessionTranscriptMaxLineBytes,
+  SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+  SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
   SessionTranscriptTooLargeError,
 } from './session-transcript-reader.js';
 import {
   getHarnessProjectDir,
+  inspectHarnessTranscriptSnapshotAsync,
   isLegacyChatsDirPath,
   readHarnessTranscriptFullAsync,
   resolveActiveTranscriptPathSync,
@@ -137,9 +141,12 @@ export async function tryBuildHarnessIndex<TBudgets>(
     fallbackSessionId: sessionId,
     snapshotSize,
     maxBytes: maxIndexBytes,
+    maxLineBytes: getSessionTranscriptMaxLineBytes(),
     signal,
     onTooLarge: (size, limit) =>
       new SessionTranscriptTooLargeError(sessionId, size, limit),
+    onLineTooLarge: (lineBytes, limit) =>
+      new SessionTranscriptPageTooLargeError(sessionId, lineBytes, limit),
   });
   if (!harness) return undefined;
   signal?.throwIfAborted();
@@ -284,9 +291,73 @@ export async function tryReadHarnessSnapshot(
   | undefined
 > {
   if (isLegacyChatsDirPath(filePath)) return undefined;
+  const maxLineBytes = getSessionTranscriptMaxLineBytes();
+  const snapshotMeta = {
+    filePath,
+    ...fileIdentity,
+    size: stats.size,
+    lastUpdated,
+  };
+
+  if (!collectRecords) {
+    const inspected = await inspectHarnessTranscriptSnapshotAsync(filePath, {
+      snapshotSize: stats.size,
+      maxLineBytes,
+      onLineTooLarge: (lineBytes, limit) =>
+        new SessionTranscriptPageTooLargeError(sessionId, lineBytes, limit),
+    });
+    if (!inspected) return undefined;
+    if (
+      !(await hasSnapshotSignature(
+        filePath,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+      ))
+    ) {
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    const sessionMismatch =
+      inspected.sessionId !== undefined &&
+      inspected.sessionId.toLowerCase() !== sessionId.toLowerCase();
+    const unavailableReason = sessionMismatch
+      ? 'invalid transcript record'
+      : !inspected.complete
+        ? 'incomplete transcript'
+        : !inspected.hasConversationEntry && inspected.sessionId === undefined
+          ? 'empty transcript'
+          : undefined;
+    return {
+      records: [],
+      firstRecord: undefined,
+      stats,
+      sourceReadComplete: inspected.complete,
+      executionEngine: unavailableReason
+        ? {
+            status: 'unavailable',
+            sessionId,
+            snapshot: snapshotMeta,
+            reason: unavailableReason,
+          }
+        : {
+            status: 'verified',
+            sessionId,
+            snapshot: snapshotMeta,
+            engine: 'legacy',
+            recorded: false,
+          },
+    };
+  }
+
   const harness = await readHarnessTranscriptFullAsync(filePath, {
     fallbackSessionId: sessionId,
     snapshotSize: stats.size,
+    maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+    maxLineBytes,
+    onTooLarge: (size, limit) =>
+      new SessionTranscriptTooLargeError(sessionId, size, limit),
+    onLineTooLarge: (lineBytes, limit) =>
+      new SessionTranscriptPageTooLargeError(sessionId, lineBytes, limit),
   });
   if (!harness) return undefined;
   if (
@@ -299,12 +370,6 @@ export async function tryReadHarnessSnapshot(
   ) {
     throw new SessionTranscriptSnapshotUnavailableError(sessionId);
   }
-  const snapshotMeta = {
-    filePath,
-    ...fileIdentity,
-    size: stats.size,
-    lastUpdated,
-  };
   const sessionMismatch =
     harness.metadata.sessionId !== undefined &&
     harness.metadata.sessionId.toLowerCase() !== sessionId.toLowerCase();
@@ -316,7 +381,7 @@ export async function tryReadHarnessSnapshot(
         ? 'empty transcript'
         : undefined;
   return {
-    records: collectRecords ? harness.records : [],
+    records: harness.records,
     firstRecord: harness.records[0],
     stats,
     sourceReadComplete: harness.complete,
@@ -476,9 +541,12 @@ export async function tryResolveHarnessPromptTimeCold(
     fallbackSessionId: sessionId,
     snapshotSize,
     maxBytes: maxPromptTimeBytes,
+    maxLineBytes: getSessionTranscriptMaxLineBytes(),
     signal,
     onTooLarge: (size, limit) =>
       new SessionTranscriptTooLargeError(sessionId, size, limit),
+    onLineTooLarge: (lineBytes, limit) =>
+      new SessionTranscriptPageTooLargeError(sessionId, lineBytes, limit),
   });
   if (!harness) return undefined;
   signal.throwIfAborted();

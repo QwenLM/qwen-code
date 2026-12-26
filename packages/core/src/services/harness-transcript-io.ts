@@ -8,7 +8,9 @@ import * as fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import {
+  isManagedRecordObject,
   parseHarnessTranscriptJsonl,
+  parseJsonLineObjects,
   sanitizeHarnessPath,
   sniffTranscriptFormatFromText,
   type ProjectedHarnessMetadata,
@@ -92,11 +94,16 @@ export function resolveActiveTranscriptPathSync(
   sessionId: string,
 ): { readonly filePath: string; readonly isHarnessLocation: boolean } {
   const harnessPath = path.join(harnessProjectDir, `${sessionId}.jsonl`);
-  if (isRegularTranscriptFileSync(harnessPath)) {
+  const legacyPath = path.join(chatsDir, `${sessionId}.jsonl`);
+  if (
+    isRegularTranscriptFileSync(harnessPath) &&
+    (!isRegularTranscriptFileSync(legacyPath) ||
+      readHarnessTranscriptMetaSync(harnessPath) !== undefined)
+  ) {
     return { filePath: harnessPath, isHarnessLocation: true };
   }
   return {
-    filePath: path.join(chatsDir, `${sessionId}.jsonl`),
+    filePath: legacyPath,
     isHarnessLocation: false,
   };
 }
@@ -400,6 +407,225 @@ async function readExactRange(
   return offset === length ? buf : buf.subarray(0, offset);
 }
 
+function assertLinesWithinByteLimit(
+  buf: Buffer,
+  length: number,
+  maxLineBytes: number | undefined,
+  onLineTooLarge?: (lineBytes: number, limit: number) => Error,
+): void {
+  if (maxLineBytes === undefined) return;
+  let lineStart = 0;
+  for (let i = 0; i < length; i++) {
+    if (buf[i] === 0x0a) {
+      const lineBytes = i - lineStart;
+      if (lineBytes > maxLineBytes) {
+        if (onLineTooLarge) throw onLineTooLarge(lineBytes, maxLineBytes);
+        throw new Error(
+          `Harness transcript line exceeds maxLineBytes (${lineBytes} > ${maxLineBytes})`,
+        );
+      }
+      lineStart = i + 1;
+    }
+  }
+  const trailingBytes = length - lineStart;
+  if (trailingBytes > maxLineBytes) {
+    if (onLineTooLarge) throw onLineTooLarge(trailingBytes, maxLineBytes);
+    throw new Error(
+      `Harness transcript line exceeds maxLineBytes (${trailingBytes} > ${maxLineBytes})`,
+    );
+  }
+}
+
+export interface HarnessTranscriptSnapshotInspection {
+  readonly sessionId?: string;
+  readonly hasConversationEntry: boolean;
+  readonly complete: boolean;
+  readonly stats: fs.Stats;
+}
+
+/**
+ * Streaming, O(max single line) Harness snapshot validator for callers that
+ * only need ownership/completeness verification (`collectRecords === false`)
+ * without buffering or projecting the entire transcript into memory.
+ */
+export async function inspectHarnessTranscriptSnapshotAsync(
+  filePath: string,
+  options: {
+    snapshotSize?: number;
+    maxLineBytes?: number;
+    signal?: AbortSignal;
+    onLineTooLarge?: (lineBytes: number, maxLineBytes: number) => Error;
+  } = {},
+): Promise<HarnessTranscriptSnapshotInspection | undefined> {
+  const { signal, maxLineBytes, onLineTooLarge } = options;
+  let handle: FileHandle | undefined;
+  try {
+    const opened = await openRegularTranscriptFileWithStat(filePath, {
+      signal,
+      allowUnverifiableIdentityFallback: true,
+    });
+    if (!opened) return undefined;
+    handle = opened.handle;
+    const { stats } = opened;
+    if (stats.size === 0) return undefined;
+
+    const readSize =
+      options.snapshotSize !== undefined
+        ? Math.min(options.snapshotSize, stats.size)
+        : stats.size;
+    if (readSize === 0) return undefined;
+
+    const headLen = Math.min(readSize, LITE_READ_BUF_SIZE);
+    const headBuf = await readExactRange(handle, headLen, signal);
+    const headText = headBuf.toString('utf8');
+    let format = sniffTranscriptFormatFromText(headText);
+    if (format === 'unknown' && readSize > headBuf.length) {
+      const tailOffset = readSize - LITE_READ_BUF_SIZE;
+      const tailBuf = Buffer.allocUnsafe(LITE_READ_BUF_SIZE);
+      const tailRes = await handle.read(
+        tailBuf,
+        0,
+        LITE_READ_BUF_SIZE,
+        tailOffset,
+      );
+      signal?.throwIfAborted();
+      if (tailRes.bytesRead > 0) {
+        format = sniffTranscriptFormatFromText(
+          dropLeadingPartialLine(
+            tailBuf.toString('utf8', 0, tailRes.bytesRead),
+          ),
+        );
+      }
+    }
+
+    const canDeferredSniffLongSingleLine =
+      format === 'unknown' &&
+      readSize > headBuf.length &&
+      !headBuf.includes(0x0a) &&
+      headText
+        .replace(/^\uFEFF/, '')
+        .trimStart()
+        .startsWith('{');
+
+    if (format !== 'harness' && !canDeferredSniffLongSingleLine) {
+      return undefined;
+    }
+
+    let complete = true;
+    let fileSessionId: string | undefined;
+    let hasConversationEntry = false;
+    let confirmedHarness = format === 'harness';
+
+    const processLine = (lineBuf: Buffer): boolean => {
+      const trimmed = lineBuf.toString('utf8').trim();
+      if (!trimmed) return true;
+      const parsed = parseJsonLineObjects(trimmed);
+      if (!parsed.complete) complete = false;
+      for (const obj of parsed.objects) {
+        if (isManagedRecordObject(obj)) return false;
+        if (
+          !fileSessionId &&
+          typeof obj['sessionId'] === 'string' &&
+          obj['sessionId'].length > 0
+        ) {
+          fileSessionId = obj['sessionId'];
+        }
+        const type = obj['type'];
+        if (
+          type === 'user' ||
+          type === 'assistant' ||
+          (type === 'system' && obj['subtype'] === 'compact_boundary')
+        ) {
+          hasConversationEntry = true;
+        }
+      }
+      if (!confirmedHarness) {
+        const lineFormat = sniffTranscriptFormatFromText(trimmed, 1);
+        if (lineFormat === 'harness') {
+          confirmedHarness = true;
+        } else if (lineFormat === 'managed' || lineFormat === 'legacy') {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const chunkBuf = Buffer.allocUnsafe(LITE_READ_BUF_SIZE);
+    let pendingChunks: Buffer[] = [];
+    let pendingBytes = 0;
+    let offset = 0;
+
+    while (offset < readSize) {
+      signal?.throwIfAborted();
+      let chunk: Buffer;
+      if (offset === 0) {
+        chunk = headBuf;
+        offset = headBuf.length;
+      } else {
+        const toRead = Math.min(LITE_READ_BUF_SIZE, readSize - offset);
+        const { bytesRead } = await handle.read(chunkBuf, 0, toRead, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+        chunk = chunkBuf.subarray(0, bytesRead);
+      }
+
+      let cursor = 0;
+      while (cursor < chunk.length) {
+        const nl = chunk.indexOf(0x0a, cursor);
+        if (nl === -1) {
+          const tailSlice = chunk.subarray(cursor);
+          pendingBytes += tailSlice.length;
+          if (maxLineBytes !== undefined && pendingBytes > maxLineBytes) {
+            if (onLineTooLarge)
+              throw onLineTooLarge(pendingBytes, maxLineBytes);
+            throw new Error(
+              `Harness transcript line exceeds maxLineBytes (${pendingBytes} > ${maxLineBytes})`,
+            );
+          }
+          pendingChunks.push(Buffer.from(tailSlice));
+          break;
+        }
+        const piece = chunk.subarray(cursor, nl);
+        const lineBytes = pendingBytes + piece.length;
+        if (maxLineBytes !== undefined && lineBytes > maxLineBytes) {
+          if (onLineTooLarge) throw onLineTooLarge(lineBytes, maxLineBytes);
+          throw new Error(
+            `Harness transcript line exceeds maxLineBytes (${lineBytes} > ${maxLineBytes})`,
+          );
+        }
+        const fullLine =
+          pendingChunks.length > 0
+            ? Buffer.concat([...pendingChunks, piece], lineBytes)
+            : piece;
+        pendingChunks = [];
+        pendingBytes = 0;
+        if (!processLine(fullLine)) return undefined;
+        cursor = nl + 1;
+      }
+    }
+
+    if (pendingBytes > 0) {
+      const fullLine = Buffer.concat(pendingChunks, pendingBytes);
+      if (!processLine(fullLine)) return undefined;
+    }
+
+    if (!confirmedHarness) return undefined;
+
+    return {
+      ...(fileSessionId !== undefined ? { sessionId: fileSessionId } : {}),
+      hasConversationEntry,
+      complete,
+      stats,
+    };
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 /**
  * Pure-JS reader for a Harness transcript file. Returns `undefined` when the
  * file is missing, empty, or NOT in Harness format (so legacy and managed
@@ -412,8 +638,10 @@ export async function readHarnessTranscriptFullAsync(
     fallbackCwd?: string;
     snapshotSize?: number;
     maxBytes?: number;
+    maxLineBytes?: number;
     signal?: AbortSignal;
     onTooLarge?: (size: number, maxBytes: number) => Error;
+    onLineTooLarge?: (lineBytes: number, maxLineBytes: number) => Error;
   } = {},
 ): Promise<HarnessTranscriptFullRead | undefined> {
   const { signal } = options;
@@ -485,6 +713,12 @@ export async function readHarnessTranscriptFullAsync(
 
     let fullText: string;
     if (readSize <= headBuf.length) {
+      assertLinesWithinByteLimit(
+        headBuf,
+        headBuf.length,
+        options.maxLineBytes,
+        options.onLineTooLarge,
+      );
       fullText = headText;
     } else {
       const fullBuf = Buffer.allocUnsafe(readSize);
@@ -501,6 +735,12 @@ export async function readHarnessTranscriptFullAsync(
         if (bytesRead === 0) break;
         offset += bytesRead;
       }
+      assertLinesWithinByteLimit(
+        fullBuf,
+        offset,
+        options.maxLineBytes,
+        options.onLineTooLarge,
+      );
       fullText = fullBuf.toString('utf8', 0, offset);
     }
 

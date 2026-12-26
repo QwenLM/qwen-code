@@ -2611,7 +2611,7 @@ async function listAllPersistedSummaries(
     workspaceCwd,
     archiveState,
   };
-  const { hasHarnessSessions, harnessStamp } = await prepareHarnessListLookup(
+  const { harnessStamp } = await prepareHarnessListLookup(
     persistedSessionListCache,
     scope,
     sessionService.getHarnessProjectDir(),
@@ -2629,7 +2629,7 @@ async function listAllPersistedSummaries(
     {
       signal: readOptions.signal,
       watchDir: sessionService.getChatsDirForArchiveState(archiveState),
-      trustHealthyWatcher: !hasHarnessSessions,
+      trustHealthyWatcher: true,
       refreshFiles: (filenames, current, refreshSignal) =>
         refreshPersistedCatalogFiles(
           sessionService,
@@ -2647,7 +2647,6 @@ async function listAllPersistedSummaries(
     lookup,
     queryKind,
     readOptions,
-    { hasHarnessSessions },
   );
   commitHarnessSnapshotStamp(scope, snapshot.snapshotRef, harnessStamp);
   return snapshot;

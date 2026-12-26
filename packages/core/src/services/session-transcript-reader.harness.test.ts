@@ -11,9 +11,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sanitizeHarnessPath } from '@qwen-code/acp-protocol/transcript/index.js';
 import {
   SessionTranscriptCursorCodec,
+  SessionTranscriptPageTooLargeError,
   SessionTranscriptReader,
+  SessionTranscriptSnapshotUnavailableError,
   readSessionTranscriptSnapshot,
   resetSessionTranscriptIndexCacheForTest,
+  setSessionTranscriptMaxLineBytesForTest,
 } from './session-transcript-reader.js';
 
 const SESSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -326,5 +329,184 @@ describe('SessionTranscriptReader Harness read-only path', () => {
 
     // No sidecars written beside the Harness transcript
     expect(fs.readdirSync(harnessDir)).toEqual([`${SESSION_ID}.jsonl`]);
+  });
+
+  it('truncates pre-compact history on restore projection when a Harness transcript has compact_boundary + isCompactSummary', async () => {
+    const compactedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const compactedPath = path.join(harnessDir, `${compactedId}.jsonl`);
+    const base = {
+      isSidechain: false,
+      userType: 'external',
+      cwd: workspaceCwd,
+      sessionId: compactedId,
+      version: '1.0.0',
+    };
+    fs.writeFileSync(
+      compactedPath,
+      [
+        {
+          ...base,
+          type: 'user',
+          uuid: 'pre-u1',
+          parentUuid: null,
+          timestamp: '2026-04-01T10:00:00.000Z',
+          message: { role: 'user', content: 'PRE_COMPACT_SECRET_PROMPT' },
+        },
+        {
+          ...base,
+          type: 'assistant',
+          uuid: 'pre-a1',
+          parentUuid: 'pre-u1',
+          timestamp: '2026-04-01T10:00:01.000Z',
+          message: {
+            id: 'm1',
+            type: 'message',
+            role: 'assistant',
+            model: 'qwen3-coder-plus',
+            content: [{ type: 'text', text: 'PRE_COMPACT_SECRET_REPLY' }],
+          },
+        },
+        {
+          ...base,
+          type: 'system',
+          subtype: 'compact_boundary',
+          uuid: 'cmp-1',
+          parentUuid: null,
+          logicalParentUuid: 'pre-a1',
+          content: 'Conversation compacted',
+          level: 'info',
+          compactMetadata: {
+            trigger: 'auto',
+            preTokens: 2000,
+            postTokens: 300,
+          },
+          timestamp: '2026-04-01T10:01:00.000Z',
+        },
+        {
+          ...base,
+          type: 'user',
+          uuid: 'sum-1',
+          parentUuid: 'cmp-1',
+          isCompactSummary: true,
+          timestamp: '2026-04-01T10:01:01.000Z',
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: 'COMPACTED_SUMMARY_BODY' }],
+          },
+        },
+        {
+          ...base,
+          type: 'user',
+          uuid: 'post-u2',
+          parentUuid: 'sum-1',
+          timestamp: '2026-04-01T10:02:00.000Z',
+          message: { role: 'user', content: 'POST_COMPACT_QUESTION' },
+        },
+        {
+          ...base,
+          type: 'assistant',
+          uuid: 'post-a2',
+          parentUuid: 'post-u2',
+          timestamp: '2026-04-01T10:02:02.000Z',
+          message: {
+            id: 'm2',
+            type: 'message',
+            role: 'assistant',
+            model: 'qwen3-coder-plus',
+            content: [{ type: 'text', text: 'POST_COMPACT_ANSWER' }],
+          },
+        },
+      ]
+        .map((e) => JSON.stringify(e))
+        .join('\n') + '\n',
+    );
+
+    const reader = new SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      runtimeBaseDir,
+      { allowPersistedIndexCache: false },
+    );
+    const projection = await reader.readRestoreProjection(compactedId, {
+      replay: { kind: 'all', hideInheritedHistory: false },
+    });
+    expect(projection).toBeDefined();
+
+    // Model apiHistory must NOT include pre-compact turns; it starts from the
+    // folded compact summary + ack, followed by post-compact turns only.
+    const serializedApiHistory = JSON.stringify(projection!.runtime.apiHistory);
+    expect(serializedApiHistory).not.toContain('PRE_COMPACT_SECRET_PROMPT');
+    expect(serializedApiHistory).not.toContain('PRE_COMPACT_SECRET_REPLY');
+    expect(serializedApiHistory).toContain('COMPACTED_SUMMARY_BODY');
+    expect(serializedApiHistory).toContain('POST_COMPACT_QUESTION');
+    expect(serializedApiHistory).toContain('POST_COMPACT_ANSWER');
+
+    // Replay retains pre-compact history + chat_compression divider without
+    // showing the internal compact summary as a standalone user message.
+    expect(projection!.replay?.records.map((r) => r.uuid)).toEqual([
+      'pre-u1',
+      'pre-a1',
+      'cmp-1',
+      'post-u2',
+      'post-a2',
+    ]);
+  });
+
+  it('rejects index-level sessionId mismatch in readPage and verifies collectRecords=false streaming snapshot', async () => {
+    const requestedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const foreignId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const mismatchPath = path.join(harnessDir, `${requestedId}.jsonl`);
+    fs.writeFileSync(
+      mismatchPath,
+      buildMultiTurnHarnessTranscript(foreignId, workspaceCwd),
+    );
+
+    const reader = new SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      runtimeBaseDir,
+      { allowPersistedIndexCache: false },
+    );
+    await expect(
+      reader.readPage(requestedId, { limit: 10 }),
+    ).rejects.toBeInstanceOf(SessionTranscriptSnapshotUnavailableError);
+
+    // Streaming collectRecords=false path verifies clean Harness transcripts
+    // and rejects mismatched or truncated ones without materializing records.
+    const cleanStream = await readSessionTranscriptSnapshot(
+      filePath,
+      SESSION_ID,
+      false,
+    );
+    expect(cleanStream?.records).toEqual([]);
+    expect(cleanStream?.executionEngine).toMatchObject({
+      status: 'verified',
+      engine: 'legacy',
+      recorded: false,
+    });
+
+    const mismatchStream = await readSessionTranscriptSnapshot(
+      mismatchPath,
+      requestedId,
+      false,
+    );
+    expect(mismatchStream?.executionEngine).toMatchObject({
+      status: 'unavailable',
+      reason: 'invalid transcript record',
+    });
+
+    // Enforce max line bytes on both streaming (collectRecords=false) and full
+    // (collectRecords=true) snapshot paths.
+    setSessionTranscriptMaxLineBytesForTest(256);
+    try {
+      await expect(
+        readSessionTranscriptSnapshot(filePath, SESSION_ID, false),
+      ).rejects.toBeInstanceOf(SessionTranscriptPageTooLargeError);
+      await expect(
+        readSessionTranscriptSnapshot(filePath, SESSION_ID, true),
+      ).rejects.toBeInstanceOf(SessionTranscriptPageTooLargeError);
+    } finally {
+      setSessionTranscriptMaxLineBytesForTest(undefined);
+    }
   });
 });
