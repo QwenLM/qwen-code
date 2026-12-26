@@ -1157,16 +1157,53 @@ export async function fetchManagedFleetSnapshot(
   );
   const actionsApi = provider.actions;
   if (actionsApi && actionSessions.length > 0) {
-    await runBounded(actionSessions, concurrency, signal, async (session) => {
+    const groups: ManagedAgentSessionSummary[][] = [];
+    let batch: ManagedAgentSessionSummary[] = [];
+    const seen = new Set<string>();
+    for (const session of actionSessions) {
+      if (seen.has(session.sessionId)) continue;
+      seen.add(session.sessionId);
+      if (
+        !actionsApi.listPendingBatch ||
+        session.capabilities.actionQueryBatch !== true
+      ) {
+        groups.push([session]);
+        continue;
+      }
+      if (batch.length === 10) batch = [];
+      if (!batch.length) groups.push(batch);
+      batch.push(session);
+    }
+    await runBounded(groups, concurrency, signal, async (group) => {
+      const targets = group.map(({ sessionId, capabilities }) => ({
+        sessionId,
+        ...(capabilities.childAgents === true ? { includeChildren: true } : {}),
+      }));
       try {
-        const pendingActions = await actionsApi.listPending(session.sessionId, {
-          clientId,
-          ...(session.capabilities.childAgents === true
-            ? { includeChildren: true }
-            : {}),
-          signal,
-        });
-        actionsBySessionId.set(session.sessionId, pendingActions);
+        if (
+          actionsApi.listPendingBatch &&
+          group[0]!.capabilities.actionQueryBatch === true
+        ) {
+          const results = await actionsApi.listPendingBatch(targets, {
+            clientId,
+            signal,
+          });
+          for (const { sessionId } of targets) {
+            const actions = results.get(sessionId);
+            if (actions) actionsBySessionId.set(sessionId, actions);
+            else actionsWarned = true;
+          }
+        } else {
+          const { sessionId, ...scope } = targets[0]!;
+          actionsBySessionId.set(
+            sessionId,
+            await actionsApi.listPending(sessionId, {
+              clientId,
+              ...scope,
+              signal,
+            }),
+          );
+        }
       } catch (error: unknown) {
         if (isAbortError(error)) throw error;
         actionsWarned = true;
@@ -1232,12 +1269,18 @@ export async function fetchManagedFleetSnapshot(
   >();
   const actionOwnerByActionId = new Map<string, string>();
   for (const session of activeSessions) {
-    const normalized = normalizeManagedPendingActions(
-      session,
-      workspaceLabelFor(session),
-      actionsBySessionId.get(session.sessionId) ?? [],
-      nowMs,
-    );
+    let normalized: ManagedFleetPendingItem[];
+    try {
+      normalized = normalizeManagedPendingActions(
+        session,
+        workspaceLabelFor(session),
+        actionsBySessionId.get(session.sessionId) ?? [],
+        nowMs,
+      );
+    } catch {
+      if (!partialWarnings.includes('actions')) partialWarnings.push('actions');
+      continue;
+    }
     normalizedActionsBySessionId.set(session.sessionId, normalized);
     for (const action of normalized) {
       const currentOwner = actionOwnerByActionId.get(action.actionId);

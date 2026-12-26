@@ -420,6 +420,7 @@ export interface ManagedAgentSessionSummary {
     sessionUnarchive?: boolean;
     sessionDelete?: boolean;
     actions?: boolean;
+    actionQueryBatch?: boolean;
     childAgents?: boolean;
     tasks?: boolean;
     diagnostics?: boolean;
@@ -830,6 +831,11 @@ export interface ManagedAgentProvider {
       sessionId: string,
       options: ManagedAgentRequestOptions & { includeChildren?: boolean },
     ): Promise<ManagedAgentPendingAction[]>;
+    /** Only complete targets are returned. Missing entries indicate failure. */
+    listPendingBatch?(
+      targets: Array<{ sessionId: string; includeChildren?: boolean }>,
+      options: ManagedAgentRequestOptions,
+    ): Promise<ReadonlyMap<string, ManagedAgentPendingAction[]>>;
     respond(
       action: ManagedAgentPendingAction,
       response: ManagedAgentActionResponse,
