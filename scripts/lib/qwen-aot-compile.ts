@@ -198,11 +198,17 @@ export const LEGACY_CORE_PATCHES: Array<[file: string, ...edits: Edit[]]> = [
     path.join(legacyCore, 'src', 'utils', 'bun-pty.ts'),
     [
       "import { aotBundleDir } from './bundlePaths.js';",
-      `import { aotBundleDir } from './bundlePaths.js';\n${importRepair}`,
+      `import { aotBundleDir } from './bundlePaths.js';
+${importRepair}
+function unpackedNatives(): string {
+  const dir = repairBunNativesRuntime();
+  if (!dir) throw new Error('the native modules could not be unpacked to the temporary directory');
+  return dir;
+}`,
     ],
     [
       'require.resolve(platformPackage);',
-      "path.join(repairBunNativesRuntime() ?? '/dev/null', 'node_modules', platformPackage, 'lib/index.js');",
+      "path.join(unpackedNatives(), 'node_modules', platformPackage, 'lib/index.js');",
     ],
     // The system may empty the temporary directory while a daemon runs; every
     // terminal on macOS starts through the helper there.
@@ -210,6 +216,8 @@ export const LEGACY_CORE_PATCHES: Array<[file: string, ...edits: Edit[]]> = [
       'if (cachedNative) return cachedNative;',
       "if (cachedNative && (process.platform !== 'darwin' || fs.existsSync(cachedNative.helperPath))) return cachedNative;",
     ],
+    // Only the helper is needed again; the addon stays loaded.
+    ['const addon = require(', 'const addon = cachedNative?.addon ?? require('],
   ],
   [
     path.join(legacyCore, 'src', 'utils', 'ripgrepUtils.ts'),
@@ -217,6 +225,10 @@ export const LEGACY_CORE_PATCHES: Array<[file: string, ...edits: Edit[]]> = [
     [
       "const binaryName = platform === 'win32' ? 'rg.exe' : 'rg';",
       "const dir = repairBunNativesRuntime();\n    return dir && path.join(dir, 'vendor', 'ripgrep', `${arch}-${platform}`, 'rg');\n    const binaryName = 'rg';",
+    ],
+    [
+      'if (cachedSelection) return cachedSelection;',
+      "if (cachedSelection && (cachedSelection.mode === 'system' || (await fileExists(cachedSelection.command)))) return cachedSelection;",
     ],
   ],
 ];

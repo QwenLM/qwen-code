@@ -110,7 +110,7 @@ The daemon serves Web Shell from a directory. The build script first builds that
 
 On its first start, `qwen serve` writes them to `~/.qwen/cache/web-shell-<version>-<digest of the contents>`, or below `QWEN_HOME`. The system's cache directory is not used, because the system may empty it while a daemon runs.
 
-- The directory belongs to the user and is closed to others. A link or a directory of another user in its place is refused.
+- The directory and the ones in it belong to the user and are closed to others. A link or a directory of another user in place of one is refused.
 - Each start compares every file by its size and writes only what is missing or incomplete, under a temporary name that is then renamed. One rule covers the first start, an interrupted one, several processes at once and repair.
 - `qwen daemon start` does this itself before it starts the daemon, because on a slow disk it can take longer than the 30 seconds the daemon is given to come up.
 - When the files cannot be written, `serve` says why and serves the API only.
@@ -145,7 +145,7 @@ Everything that is reached has a role in `worker-roles.ts` or a command already,
 
 ### Managed mode
 
-It is not supported in the executable. `--managed` already refuses Bun. The executable also refuses `--profile hosted-harness` and the `managed-runtime-*` workers, which start further scripts and would fail halfway. They work as before on Node.
+It is not supported in the executable. `--managed` already refuses Bun; `qwen daemon start --managed` now does so before it writes anything, and `qwen daemon restart` before it stops a Managed daemon that Node started. The executable also refuses `--profile hosted-harness` and the `managed-runtime-*` workers, which start further scripts and would fail halfway. They work as before on Node.
 
 ### Terminal and ripgrep
 
@@ -207,7 +207,7 @@ A `qwen-next-v*` tag matches no tag filter. Publishing the prerelease starts the
 - The first start of `qwen serve` in a version writes about 1,300 files, which takes a second or two, and longer on a slow or busy disk. A running daemon does not repair them; its next start does. A process that is killed while it writes can leave one temporary file in the directory; the page does not refer to it.
 - The Web Shell files of earlier versions, about 56 MB each, stay in `~/.qwen/cache`, because an older daemon may still use them. They can be deleted when none runs.
 - Managed mode, channels and restricted Inbox threads are not supported.
-- The skills list of Web Shell shows no built-in skills. On Node it shows those of the 0.x CLI, which the sessions of this CLI do not have.
+- Until a session has started, the skills list of Web Shell shows no built-in skills. On Node it shows those of the 0.x CLI, which the sessions of this CLI do not have. Shortly after a session has started, both show the built-in skills of this CLI.
 
 ## Left to upstream
 

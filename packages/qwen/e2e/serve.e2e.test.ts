@@ -571,12 +571,49 @@ describe('qwen serve', () => {
     );
     const { url, stop } = await startServe(sandbox, []);
     expect((await createSession(url)).status).toBe(200);
-    const preflight = await fetch(`${url}/workspace/preflight`);
-    expect(((await preflight.json()) as { cells: unknown[] }).cells).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: 'ripgrep', status: 'ok' }),
-      ]),
+    const expectFound = async () => {
+      const preflight = await fetch(`${url}/workspace/preflight`);
+      expect(((await preflight.json()) as { cells: unknown[] }).cells).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ kind: 'ripgrep', status: 'ok' }),
+        ]),
+      );
+    };
+    await expectFound();
+    // As the system does with files in the temporary directory over time.
+    const tmp = sandbox.env['TMPDIR']!;
+    const rg = (await fs.readdir(tmp, { recursive: true })).find((file) =>
+      file.endsWith('/rg'),
+    )!;
+    await fs.rm(path.join(tmp, rg));
+    await expectFound();
+    expect(existsSync(path.join(tmp, rg))).toBe(true);
+    await stop();
+  });
+
+  it.runIf(EXECUTABLE)('refuses `daemon start --managed` at once', async () => {
+    const sandbox = await newSandbox();
+    const r = await runQwen({
+      args: ['daemon', 'start', '--managed'],
+      sandbox,
+    });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('single-file executable');
+    const home = path.join(sandbox.home, '.qwen');
+    expect(existsSync(path.join(home, 'managed-local'))).toBe(false);
+    expect(existsSync(path.join(home, 'cache'))).toBe(false);
+  });
+
+  it.runIf(EXECUTABLE)('brings the translations of the daemon', async () => {
+    const sandbox = await newSandbox();
+    await sandbox.writeUserSettings(
+      fakeProviderSettings('http://127.0.0.1:9/v1'),
     );
+    const { url, output, stop } = await startServe(sandbox, []);
+    expect((await createSession(url)).status).toBe(200);
+    const res = await request(`${url}/language`, 'POST', { language: 'zh' });
+    expect(res.status).toBe(200);
+    expect(output()).not.toContain('Failed to load JS translations');
     await stop();
   });
 
@@ -766,6 +803,83 @@ describe('messages queued in Web Shell during a turn', () => {
     expect(serve.stream()).not.toContain('[Error]');
     await serve.stop();
   });
+});
+
+it('serves workspace status endpoints (mcp, skills, tools, providers, hooks, extensions)', async () => {
+  const sandbox = await newSandbox();
+  const fake = await startFakeModel([reply('ok')]);
+  onTestFinished(() => fake.close());
+  const skillDir = path.join(sandbox.project, '.qwen', 'skills', 'demo-skill');
+  await fs.mkdir(skillDir, { recursive: true });
+  await fs.writeFile(
+    path.join(skillDir, 'SKILL.md'),
+    '---\nname: demo-skill\ndescription: Demo skill for workspace status\n---\nHello\n',
+  );
+  await sandbox.writeUserSettings(fakeProviderSettings(fake.baseUrl));
+  const { url, stop } = await startServe(sandbox, []);
+
+  expect((await createSession(url)).status).toBe(200);
+
+  const [mcpRes, skillsRes, toolsRes, providersRes, hooksRes, extRes] =
+    await Promise.all([
+      fetch(`${url}/workspace/mcp`),
+      fetch(`${url}/workspace/skills`),
+      fetch(`${url}/workspace/tools`),
+      fetch(`${url}/workspace/providers`),
+      fetch(`${url}/workspace/hooks`),
+      fetch(`${url}/workspace/extensions`),
+    ]);
+
+  expect(mcpRes.status).toBe(200);
+  expect(await mcpRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    servers: expect.any(Array),
+  });
+
+  expect(skillsRes.status).toBe(200);
+  const skills = (await skillsRes.json()) as {
+    initialized: boolean;
+    skills: Array<{ name: string; level: string }>;
+  };
+  expect(skills.initialized).toBe(true);
+  expect(skills.skills).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: 'demo-skill', level: 'project' }),
+    ]),
+  );
+
+  expect(toolsRes.status).toBe(200);
+  const tools = (await toolsRes.json()) as {
+    initialized: boolean;
+    tools: Array<{ name: string; enabled: boolean }>;
+  };
+  expect(tools.initialized).toBe(true);
+  expect(tools.tools.length).toBeGreaterThan(0);
+
+  expect(providersRes.status).toBe(200);
+  expect(await providersRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    providers: expect.any(Array),
+  });
+
+  expect(hooksRes.status).toBe(200);
+  expect(await hooksRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    hooks: expect.any(Array),
+    events: expect.any(Object),
+  });
+
+  expect(extRes.status).toBe(200);
+  expect(await extRes.json()).toMatchObject({
+    v: 1,
+    initialized: true,
+    extensions: expect.any(Array),
+  });
+
+  await stop();
 });
 
 it('`qwen daemon` starts, lists, logs, restarts and stops this CLI', async () => {
