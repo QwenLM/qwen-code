@@ -2,7 +2,7 @@
 
 [English](2026-12-18-managed-per-request-telemetry-parity.md) | [简体中文](2026-12-18-managed-per-request-telemetry-parity.zh-CN.md)
 
-- **状态：** 已实现（拆分方案 PR 1 / 2；PR 2 的 OTel 逐请求收口已规划为后续 PR）
+- **状态：** 已实现（拆分方案 PR 1 / 2 已于 #21300 合入；PR 2 的 OTel 逐请求收口见 [2026-12-22-managed-otel-per-request-telemetry.zh-CN.md](2026-12-22-managed-otel-per-request-telemetry.zh-CN.md)）
 - **日期：** 2026-12-18（2026-12-21 按架构评审收口更新）
 - **影响范围：** `packages/core`（`managed-model-statistics`）、`packages/managed-agent-server`（`contracts`、`persistence`、`control-plane`）、`packages/web-shell`（`managed-usage-stats`）
 

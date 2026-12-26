@@ -19,6 +19,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { estimateContentTokens } from '@qwen-code/qwen-code-core/services/tokenEstimation.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { forceFlushTraces } from '@qwen-code/qwen-code-core/telemetry/sdk.js';
 import { CompressionStatus } from '@qwen-code/qwen-code-core/core/turn.js';
 import {
   ChatCompressionService,
@@ -702,6 +703,7 @@ export class HostedContextCompression {
         },
       });
     } finally {
+      await forceFlushTraces(500).catch(() => undefined);
       await config?.shutdown({
         shutdownTelemetry: false,
         strictResourceCleanup: true,

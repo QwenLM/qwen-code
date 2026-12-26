@@ -10,11 +10,13 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import yargs from 'yargs';
 import { WebSocketServer } from 'ws';
 import { parseArguments } from '../config/parse-arguments.js';
 import { PersonalWorkerAgent } from '../worker/personal-worker-agent.js';
-import { connectPersonalWorker } from './worker.js';
+import { connectPersonalWorker, workerCommand } from './worker.js';
 
 const tempDirs: string[] = [];
 const servers: http.Server[] = [];
@@ -46,6 +48,154 @@ async function makeTempDir(prefix: string): Promise<string> {
   tempDirs.push(dir);
   return dir;
 }
+
+describe('worker connect --token-stdin', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function setup(chunks: string[]) {
+    const root = await makeTempDir('qwen-worker-stdin-');
+    const config = path.join(root, 'worker.json');
+    const stdin = Readable.from(chunks.map((chunk) => Buffer.from(chunk)));
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(
+      stdin as typeof process.stdin,
+    );
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const request = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected request'));
+    const run = async (...extra: string[]) =>
+      yargs([
+        'worker',
+        'connect',
+        '--server=http://127.0.0.1:18080',
+        `--root=${root}`,
+        '--no-shell',
+        '--token-stdin',
+        `--config=${config}`,
+        ...extra,
+      ])
+        .command(workerCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync();
+    return {
+      root,
+      config,
+      run,
+      request,
+      output: () => [...stdout.mock.calls, ...stderr.mock.calls].join(''),
+    };
+  }
+
+  it('enrolls once with trimmed input and saves the requested files-only config', async () => {
+    const { root, config, run, request, output } = await setup([
+      'tok_',
+      'once\r\n',
+    ]);
+    request.mockResolvedValue(
+      Response.json({
+        nodeId: 'pw_test',
+        displayName: 'tok_once',
+        deviceToken: 'device_secret',
+      }),
+    );
+    await run();
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:18080/v1/worker/v1/enroll');
+    expect(JSON.parse(String(init?.body)).enrollmentToken).toBe('tok_once');
+    expect(JSON.parse(await fs.readFile(config, 'utf8'))).toMatchObject({
+      allowedRoots: [root],
+      allowShell: false,
+      deviceToken: 'device_secret',
+      displayName: os.hostname(),
+    });
+    await yargs(['worker', 'status', `--config=${config}`])
+      .command(workerCommand)
+      .parseAsync();
+    expect(output()).toContain('pw_test');
+    expect(output()).not.toMatch(/tok_once|device_secret/);
+  });
+
+  it.each([
+    ['Laptop tok_once (online)', 'Local'],
+    ['Laptop device_secret (online)', 'Local'],
+    ['Gateway name', 'Gateway name'],
+  ])('protects standalone enrollment metadata: %s', async (name, expected) => {
+    const { root, config, request, output } = await setup([]);
+    request.mockResolvedValue(
+      Response.json({
+        nodeId: 'pw_test',
+        displayName: name,
+        deviceToken: ' device_secret ',
+      }),
+    );
+    await yargs([
+      'worker',
+      'connect',
+      '--server=http://127.0.0.1:18080',
+      `--root=${root}`,
+      '--name=Local',
+      '--token=tok_once',
+      `--config=${config}`,
+    ])
+      .command(workerCommand)
+      .parseAsync();
+    expect(JSON.parse(await fs.readFile(config, 'utf8'))).toMatchObject({
+      displayName: expected,
+      allowShell: true,
+    });
+    expect(output()).toContain(expected);
+    expect(output()).not.toMatch(/tok_once|device_secret/);
+  });
+
+  it('rejects credentials in the required node ID before saving', async () => {
+    const { run, request, config, output } = await setup(['tok_once']);
+    request.mockResolvedValue(
+      Response.json({ nodeId: 'pw_tok_once', deviceToken: 'device_secret' }),
+    );
+    await expect(run()).rejects.toThrow(
+      /^Personal worker enrollment failed\.$/,
+    );
+    await expect(fs.stat(config)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(output()).not.toMatch(/tok_once|device_secret/);
+  });
+
+  it.each([
+    { chunks: [], error: /non-empty/ },
+    { chunks: ['  \n'], error: /non-empty/ },
+    { chunks: ['界'.repeat(1365), 'aa'], error: /4096/ },
+    {
+      chunks: ['tok_once'],
+      extra: '--token=another',
+      error: /mutually exclusive/,
+    },
+  ])(
+    'rejects invalid input without starting device pairing ($#)',
+    async ({ chunks, extra, error }) => {
+      const { run, request, config } = await setup(chunks);
+      await expect(extra ? run(extra) : run()).rejects.toThrow(error);
+      expect(request).not.toHaveBeenCalled();
+      await expect(fs.stat(config)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
+  it('does not print tokens echoed by gateway errors', async () => {
+    const { run, request, output } = await setup(['tok_once']);
+    request.mockResolvedValue(
+      Response.json({ message: 'Denied tok_once' }, { status: 403 }),
+    );
+    await expect(run()).rejects.toThrow(
+      /^Personal worker enrollment failed\.$/,
+    );
+    expect(output()).not.toContain('tok_once');
+  });
+});
 
 describe('worker CLI command lifecycle and cancellation', () => {
   it('exits with code 0 after `worker status` instead of falling through to main flow', async () => {
@@ -164,6 +314,27 @@ describe('worker CLI command lifecycle and cancellation', () => {
     expect(await fs.readFile(pollCfg, 'utf8')).toBe(sentinel);
   });
 
+  it('does not log a device code echoed in the approval URL', async () => {
+    const root = await makeTempDir('qwen-worker-device-');
+    const onLog = vi.fn();
+    await expect(
+      connectPersonalWorker({
+        serverUrl: 'http://127.0.0.1:18080',
+        roots: [root],
+        configPath: path.join(root, 'config.json'),
+        allowShell: false,
+        onLog,
+        fetchImpl: async () =>
+          Response.json({
+            deviceCode: 'private_code',
+            userCode: 'ABCD',
+            verificationPath: '/pair?code=private_code',
+          }),
+      }),
+    ).rejects.toThrow(/^Personal worker enrollment failed\.$/);
+    expect(onLog).not.toHaveBeenCalled();
+  });
+
   it('pairs via live loopback Device Flow, enforces same-origin verification URL, saves 0600 config, and never logs secrets', async () => {
     const token = `qpw_pair_${randomUUID().replaceAll('-', '')}`;
     const deviceCode = `dev_${randomUUID().replaceAll('-', '')}`;
@@ -200,7 +371,7 @@ describe('worker CLI command lifecycle and cancellation', () => {
                   status: 'approved',
                   nodeId: 'pw_node_paired',
                   deviceToken: token,
-                  displayName: 'Test',
+                  displayName: `Worker ${token}`,
                   expiresAt: Date.now() + 60_000,
                 },
           ),
@@ -289,5 +460,93 @@ describe('worker CLI command lifecycle and cancellation', () => {
     await new Promise((r) => setTimeout(r, 100));
     abort.abort();
     await expect(run).resolves.toBeUndefined();
+  });
+});
+
+describe('managed worker parent IPC disconnect', () => {
+  const connectedDescriptor = Object.getOwnPropertyDescriptor(
+    process,
+    'connected',
+  );
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    Object.defineProperty(process, 'connected', {
+      configurable: true,
+      value: connectedDescriptor?.value,
+    });
+  });
+
+  async function runStart(connected: boolean, onStart?: () => void) {
+    const root = await makeTempDir('qwen-pw-parent-');
+    const config = path.join(root, 'worker.json');
+    await fs.writeFile(
+      config,
+      JSON.stringify({
+        version: 1,
+        serverUrl: 'http://127.0.0.1:18080',
+        nodeId: 'pw_node_parent',
+        deviceToken: 'parent-test-token',
+        displayName: 'Parent test',
+        allowedRoots: [root],
+        allowShell: false,
+      }),
+    );
+    vi.stubEnv('QWEN_MANAGED_WORKER_IPC', '1');
+    Object.defineProperty(process, 'connected', {
+      configurable: true,
+      value: connected,
+    });
+    const start = vi
+      .spyOn(PersonalWorkerAgent.prototype, 'start')
+      .mockImplementation(async (signal) => {
+        onStart?.();
+        if (signal?.aborted) return;
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('Worker was not aborted')),
+            1000,
+          );
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      });
+    await Promise.race([
+      yargs(['worker', 'start', `--config=${config}`])
+        .command(workerCommand)
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync(),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error('Worker start did not settle')),
+          1500,
+        ),
+      ),
+    ]);
+    return start;
+  }
+
+  it('aborts the worker when its parent IPC channel disconnects', async () => {
+    const start = await runStart(true, () => {
+      process.emit('disconnect');
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
+  });
+
+  it('does not connect when IPC is already closed during initialization', async () => {
+    const start = await runStart(false);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(start.mock.calls[0]?.[0]?.aborted).toBe(true);
   });
 });

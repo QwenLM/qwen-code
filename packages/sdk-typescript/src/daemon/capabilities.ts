@@ -45,6 +45,8 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const SCHEDULED_TASK_WEBHOOKS_CAPABILITY =
+  'scheduled_task_webhooks' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_ACTIONS_CAPABILITY =
   'workspace_github_pr_discussion_actions' as const;
 export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
@@ -851,6 +853,10 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // `experimental.agentCollaboration`. Managed sessions refuse these writes
   // explicitly (`managed_session_unsupported`).
   session_external_records: { since: 'v1' },
+  // Scheduled-task external webhook triggers (per-task high-entropy Bearer or
+  // HMAC-SHA256 secret, lightweight event/payload filtering, per-task rate and
+  // concurrency limits, and bounded redacted delivery history).
+  scheduled_task_webhooks: { since: 'v1' },
 } as const satisfies Record<string, ServeCapabilityDescriptor>;
 
 export type ServeFeature = keyof typeof SERVE_CAPABILITY_REGISTRY;
