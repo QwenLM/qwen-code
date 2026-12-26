@@ -69,6 +69,7 @@ export interface ResolveAtCommandParams {
 }
 
 interface HandleAtCommandParams extends ResolveAtCommandParams {
+  midTurnDisplayText?: string;
   addItem?: (item: HistoryItemWithoutId, baseTimestamp: number) => number;
 }
 
@@ -1350,7 +1351,8 @@ export async function handleAtCommand(
       ...(result.recording.message
         ? { message: result.recording.message }
         : {}),
-      userText: params.query,
+      userText: params.midTurnDisplayText ?? params.query,
+      ...(params.midTurnDisplayText !== undefined && { midTurn: true }),
     });
   }
 

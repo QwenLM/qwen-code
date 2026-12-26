@@ -661,6 +661,50 @@ describe('resumeHistoryUtils', () => {
     });
   });
 
+  it.each([false, true])(
+    'restores the steering @ read without displacing another user row (follow-up: %s)',
+    (followUp) => {
+      const displayText = 'check @notes.md';
+      const conversation = {
+        messages: [
+          {
+            type: 'system',
+            subtype: 'at_command',
+            systemPayload: {
+              filesRead: ['notes.md'],
+              status: 'success',
+              midTurn: true,
+              userText: displayText,
+            },
+          },
+          {
+            type: 'user',
+            subtype: 'mid_turn_user_message',
+            message: {
+              parts: [{ text: 'model-only reminder and expanded notes' }],
+            },
+            systemPayload: { displayText },
+          },
+          ...(followUp
+            ? [{ type: 'user', message: { parts: [{ text: 'next prompt' }] } }]
+            : []),
+        ],
+      } as unknown as ConversationRecord;
+
+      const items = buildResumedHistoryItems(
+        { conversation } as ResumedSessionData,
+        makeConfig({}),
+        20,
+      );
+
+      expect(items).toMatchObject([
+        { type: 'tool_group', tools: [{ description: 'Read file notes.md' }] },
+        { type: 'user', text: displayText, sentToModel: false },
+        ...(followUp ? [{ type: 'user', text: 'next prompt' }] : []),
+      ]);
+    },
+  );
+
   it('restores media-reference mid-turn messages as an attachment placeholder', () => {
     // Image-only mid-turn messages are recorded with an empty displayText and
     // attachmentReferences; resuming must not fall back to the raw internal prefix.

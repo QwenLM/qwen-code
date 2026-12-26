@@ -73,4 +73,6 @@ export interface AtCommandRecordPayload {
   message?: string;
   /** Raw user-entered @-command query (optional for legacy records). */
   userText?: string;
+  /** This read belongs to steering and does not create a standalone user row. */
+  midTurn?: boolean;
 }
