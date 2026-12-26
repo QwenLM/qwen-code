@@ -275,6 +275,7 @@ import {
   SESSION_SOURCE_META_KEY,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from './session-source.js';
+import { publishReasoningSelectionPersisted } from './reasoning-selection-event.js';
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -4279,7 +4280,12 @@ export function createSessionControlPlane(
           payload: { scope: params?.['scope'] },
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceReload:
-        if (params?.['generatedUiOnly'] === true) return undefined;
+        if (
+          params?.['generatedUiOnly'] === true ||
+          params?.['modelPreferencesOnly'] === true
+        ) {
+          return undefined;
+        }
         return {
           kind: 'settings',
           tightening: true,
@@ -5280,6 +5286,19 @@ export function createSessionControlPlane(
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
       opts.previewDesktopProject,
+      (sessionId, scope, settingsKey, originatorClientId) => {
+        const entry = byId.get(sessionId);
+        const owner = entry ? channelInfoForEntry(entry) : undefined;
+        void refreshSiblingShardModelPreferences(owner).then(() => {
+          publishReasoningSelectionPersisted(
+            byId.get(sessionId),
+            scope,
+            settingsKey,
+            originatorClientId,
+            broadcastWorkspaceEvent,
+          );
+        });
+      },
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5828,8 +5847,13 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
-      worktreeInit ?? {};
+    const {
+      initialCwd,
+      onFailedSpawnTeardown,
+      planMode,
+      automaticMemory,
+      persistReasoningPreference,
+    } = worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -6296,6 +6320,22 @@ export function createSessionControlPlane(
             bridgeApi,
             entry.sessionId,
             startupConfig,
+            persistReasoningPreference === true
+              ? {
+                  persistReasoningPreference: true,
+                  onReasoningPersisted: (scope, key) => {
+                    void refreshSiblingShardModelPreferences(ci).then(() => {
+                      publishReasoningSelectionPersisted(
+                        byId.get(entry.sessionId),
+                        scope ?? 'user',
+                        key ?? 'model.preferences',
+                        clientId,
+                        broadcastWorkspaceEvent,
+                      );
+                    });
+                  },
+                }
+              : undefined,
           );
           modelApplied = true;
         } catch (error) {
@@ -6780,6 +6820,43 @@ export function createSessionControlPlane(
       retire: (info) =>
         harness.killChannelWithLog(info.harness, 'change not acknowledged'),
     });
+
+  function refreshSiblingShardModelPreferences(
+    origin: ChannelInfo | undefined,
+  ): Promise<void> {
+    if (!shardingEnabled) return Promise.resolve();
+    const targets = liveChannelInfos().filter(
+      (info) => info !== origin && !info.harness.isDying,
+    );
+    if (targets.length === 0) return Promise.resolve();
+    const ctx = shardBroadcastContext();
+    return Promise.allSettled(
+      targets.map((info) =>
+        ctx.withWorkspaceControl(
+          info.harness,
+          () =>
+            ctx.invokeChannel(
+              info,
+              SERVE_CONTROL_EXT_METHODS.workspaceReload,
+              { cwd: boundWorkspace, modelPreferencesOnly: true },
+              initTimeoutMs,
+            ),
+          true,
+          false,
+        ),
+      ),
+    )
+      .then((outcomes) => {
+        outcomes.forEach((outcome, index) => {
+          if (outcome.status === 'rejected') {
+            ctx.onWarning(
+              `qwen serve: reasoning model preference reload failed on ACP shard ${targets[index]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
+            );
+          }
+        });
+      })
+      .catch(() => undefined);
+  }
 
   const liveChannelInfo = (): ChannelInfo | undefined => {
     const current = currentChannelInfo();
@@ -14991,7 +15068,8 @@ export function createSessionControlPlane(
           );
           const response = await withTimeout(
             method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-              params?.['generatedUiOnly'] !== true
+              params?.['generatedUiOnly'] !== true &&
+              params?.['modelPreferencesOnly'] !== true
               ? trackApprovalModeReload(info, pending)
               : pending,
             timeout,
@@ -15053,6 +15131,10 @@ export function createSessionControlPlane(
         executionEngines && !runtimeStop
           ? sessionAffectingChange(method, params)
           : undefined;
+      const retireOnWorkspaceControlTimeout = !(
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+        params?.['modelPreferencesOnly'] === true
+      );
       if (!change || (!info && change.persistedByControl)) {
         if (!info) {
           throw new SessionNotFoundError(`workspace-command:${method}`);
@@ -15060,6 +15142,8 @@ export function createSessionControlPlane(
         const primaryResult = await harness.withWorkspaceControl(
           info.harness,
           () => invoke(info),
+          true,
+          retireOnWorkspaceControlTimeout,
         );
         if (shardingEnabled) {
           return (await fanOutToSiblings(info, primaryResult)) as T;
@@ -15072,8 +15156,11 @@ export function createSessionControlPlane(
       let controlError: unknown;
       if (info) {
         try {
-          result = await harness.withWorkspaceControl(info.harness, () =>
-            invoke(info),
+          result = await harness.withWorkspaceControl(
+            info.harness,
+            () => invoke(info),
+            true,
+            retireOnWorkspaceControlTimeout,
           );
         } catch (error) {
           controlError = error;

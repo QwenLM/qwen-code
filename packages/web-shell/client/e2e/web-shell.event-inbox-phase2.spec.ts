@@ -400,6 +400,82 @@ for (const vp of viewports) {
 
     // Open Learning tab
     await agent.getByTestId('inbox-scheduler-tab-learning').click();
+    const scope = {
+      workspaceId: 'project',
+      eventKind: 'pr_attention',
+      prSignal: 'failingCi',
+    };
+    const item = { ...scope, routine: 'maintenance', preference: 'flash' };
+    const input = { ...scope, source: 'user_preference', text: '维护用 Flash' };
+    const token = 'a'.repeat(64);
+    const version = 'bb0645b1-bd36-41aa-a366-c927093dbfb9';
+    const writes: unknown[] = [];
+    await page.route('**/daemon/inbox/agent/manage/knowledge/*', (route) => {
+      const req = route.request();
+      const body: unknown = req.postDataJSON();
+      if (req.url().endsWith('/list')) {
+        expect(body).toEqual({ workspaceId: 'project' });
+        return route.fulfill({
+          json: { revision: version, items: writes.length === 1 ? [item] : [] },
+        });
+      }
+      if (req.url().endsWith('/preview')) {
+        expect(body).toEqual(input);
+        return route.fulfill({
+          json: {
+            token,
+            drafts: [
+              {
+                ...item,
+                source: input.source,
+                status: 'draft',
+                grantsAuthority: false,
+                untrusted: true,
+                supportCount: 0,
+                evidenceFingerprints: [],
+                fingerprint: 'b'.repeat(64),
+                reviewReason: null,
+                confidence: 'explicit',
+              },
+            ],
+          },
+        });
+      }
+      writes.push(body);
+      return route.fulfill({
+        json: req.url().endsWith('/save') ? { saved: true } : { revoked: true },
+      });
+    });
+    const filter = agent.getByLabel('Filter by project');
+    await filter.selectOption('project');
+    await agent
+      .locator('select')
+      .filter({ hasText: 'Any PR signal' })
+      .selectOption('failingCi');
+    const preference = agent.getByRole('textbox', {
+      name: 'PR model preferences',
+    });
+    await preference.fill(input.text);
+    await agent.getByText('Preview preference', { exact: true }).click();
+    await expect(
+      agent.getByText('Maintenance · Flash', { exact: true }),
+    ).toBeVisible();
+    await expect(agent).not.toContainText(token);
+    expect(writes).toEqual([]);
+    await assertZeroOverflow();
+    await agent.getByText('Confirm save', { exact: true }).click();
+    await expect(preference).toHaveValue('');
+    const savedPreference = agent.getByText('Failing CI · Maintenance · Flash');
+    await expect(savedPreference).toBeVisible();
+    await agent.getByText('Revoke', { exact: true }).click();
+    expect(writes).toEqual([{ preview: input, token, confirmed: true }]);
+    await assertZeroOverflow();
+    await agent.getByText('Confirm revocation', { exact: true }).click();
+    await expect(savedPreference).toHaveCount(0);
+    await expect(preference).toBeEnabled();
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual({ item, revision: version, confirmed: true });
+    await filter.selectOption('');
     const proposalCard = agent.getByTestId('inbox-proposal-card-prop-1');
     await expect(proposalCard).toBeVisible();
     await expect(

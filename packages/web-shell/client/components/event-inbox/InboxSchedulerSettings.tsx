@@ -5,9 +5,11 @@
  */
 
 import { useState } from 'react';
+import { isInboxHttpModelId } from '@qwen-code/qwen-code-core/utils/inbox-http-model-id.js';
 import type {
   DaemonInboxAgentSettings as Settings,
   DaemonInboxAgentSettingsView,
+  DaemonInboxAgentState,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
@@ -18,6 +20,7 @@ import { Textarea } from '../ui/textarea';
 type Ref = { id: string; version: string; workspaceId?: string };
 type Props = {
   view: DaemonInboxAgentSettingsView;
+  models?: DaemonInboxAgentState['models'];
   busy: boolean;
   refs: Ref[];
   onSave: (settings: Settings) => void;
@@ -70,6 +73,7 @@ export function InboxSchedulerSettings(props: Props) {
 
 function Editor({
   view,
+  models,
   busy,
   refs,
   onEdit,
@@ -116,7 +120,7 @@ function Editor({
         {label(key)}
         <select
           aria-label={label(key)}
-          className="h-8 w-full min-w-0 rounded-md border bg-background px-1"
+          className="h-8 w-full min-w-0 overflow-clip rounded-md border bg-background px-1"
           value={value}
           onChange={(e) => set(e.target.value as T)}
         >
@@ -196,21 +200,34 @@ function Editor({
       </label>
     );
   }
+  const httpLabels = new Map(
+    models
+      ?.filter(({ id }) => isInboxHttpModelId(id))
+      .map(({ id, label }) => [id, label]),
+  );
+  const sessionModels = view.modelServiceIds.filter(
+    (id) => !isInboxHttpModelId(id),
+  );
   function model(key: 'modelServiceId' | 'executionModelServiceId') {
+    const ids = key === 'modelServiceId' ? view.modelServiceIds : sessionModels;
     return select(
       key,
       draft[key] ?? '',
-      ['', ...view.modelServiceIds],
+      ['', ...ids],
       (id) => edit({ [key]: id || undefined }),
-      (id) => id || label(key === 'modelServiceId' ? 'choose' : 'inherit'),
+      (id) =>
+        httpLabels.get(id) ||
+        id ||
+        label(key === 'modelServiceId' ? 'choose' : 'inherit'),
     );
   }
   const available = (id: string) => workspaceIds.includes(id);
   const valid =
     (draft.mode === 'off' || !!draft.modelServiceId) &&
-    [draft.modelServiceId, draft.executionModelServiceId].every(
-      (id) => !id || view.modelServiceIds.includes(id),
-    ) &&
+    (!draft.modelServiceId ||
+      view.modelServiceIds.includes(draft.modelServiceId)) &&
+    (!draft.executionModelServiceId ||
+      sessionModels.includes(draft.executionModelServiceId)) &&
     workspaceIds.every((id) => view.workspaceIds.includes(id)) &&
     Number.isSafeInteger(session.archiveDelayMinutes) &&
     session.archiveDelayMinutes >= 0 &&
@@ -281,6 +298,10 @@ function Editor({
         {model('modelServiceId')}
         {model('executionModelServiceId')}
       </div>
+      <details className="min-w-0">
+        <summary className="cursor-pointer">{label('missingModel')}</summary>
+        <p className="mt-1 text-muted-foreground">{label('modelTransport')}</p>
+      </details>
       {multi('workspaceIds', view.workspaceIds, workspaceIds, (workspaceIds) =>
         edit({ workspaceIds }),
       )}
