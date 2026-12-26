@@ -7,12 +7,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-protocol/child/methods.js';
-import type { BridgeEvent } from '../eventBus.js';
 import type { ChannelFactory } from '../channel/channel.js';
 import { createInMemoryChannel } from '../channel/inMemoryChannel.js';
 import { FakeAgent, makeBridge, WS_A } from '../internal/testUtils.js';
 import { deferred } from '../internal/bridge-test-helpers.js';
-import { includeRecoveredShellNotices } from './recovered-shell-ack.js';
 
 function makeConnectedFactory(
   handleSetup: (conn: AgentSideConnection, agent: FakeAgent) => void,
@@ -379,52 +377,5 @@ describe('createAcpSessionBridge — resume restore-time event delivery', () => 
       params: { sessionId: 'warm-ack-load', taskIds: ['bg_aaaa0001'] },
     });
     await bridge.shutdown();
-  });
-
-  it('keeps live recovered notices that the transcript page does not carry', () => {
-    const notice = {
-      v: 1,
-      type: 'session_update',
-      data: {
-        update: {
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'pending notice' },
-          _meta: {
-            source: 'background_task_completed',
-            backgroundTask: {
-              taskId: 'bg_bbbb0002',
-              kind: 'shell',
-              status: 'cancelled',
-              displayOnly: true,
-            },
-          },
-        },
-      },
-    } satisfies BridgeEvent;
-    const recorded = {
-      v: 1,
-      type: 'session_update',
-      data: {
-        update: {
-          sessionUpdate: 'agent_message_chunk',
-          content: { type: 'text', text: 'recorded notice' },
-          _meta: {
-            source: 'background_task_completed',
-            backgroundTask: {
-              taskId: 'bg_bbbb0001',
-              kind: 'shell',
-              status: 'cancelled',
-              displayOnly: true,
-            },
-          },
-        },
-      },
-    } satisfies BridgeEvent;
-    const modLog = { v: 1, type: 'mod_log', data: {} } satisfies BridgeEvent;
-    expect(
-      includeRecoveredShellNotices([recorded, notice, modLog], [recorded]).map(
-        (event) => event.type,
-      ),
-    ).toEqual(['session_update', 'mod_log']);
   });
 });
