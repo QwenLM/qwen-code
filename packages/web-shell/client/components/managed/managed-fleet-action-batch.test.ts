@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { fetchManagedFleetSnapshot } from './managed-fleet-adapter';
+import type { ManagedAgentProvider } from './managed-agent-provider';
 
 const request = { clientId: 'fleet' };
 const a = { sessionId: 'a' };
@@ -10,6 +11,10 @@ const action = {
   actionId: 'approve',
   kind: 'permission',
   state: 'requested',
+  toolName: 'write_file',
+  functionCallId: 'call-approve',
+  inputRevision: 1,
+  policyRevision: 'policy-1',
   createdAt: 1,
   expiresAt: Date.now() + 60000,
   options: [],
@@ -119,7 +124,7 @@ it('only groups dual-capable sessions, ignoring sidebar flags and preserving chi
   expect(snapshot.partialWarnings).not.toContain('actions');
 });
 
-it('keeps healthy peers when a malformed question fails normalization', async () => {
+it('rejects a malformed target while keeping healthy peers', async () => {
   const data = [a, b].map((session) => ({
     ...session,
     status: 'active',
@@ -130,14 +135,23 @@ it('keeps healthy peers when a malformed question fails normalization', async ()
     { data, hasMore: false },
     {
       results: [
-        { ...a, page: { ...page, data: [question] } },
+        {
+          ...a,
+          page: {
+            ...page,
+            data: [{ ...action, actionId: 'approve-a' }, question],
+          },
+        },
         { ...b, page: { ...page, data: [{ ...action, ...b }] } },
       ],
     },
   );
   const snapshot = await fetchManagedFleetSnapshot(provider, request);
   expect(snapshot.partialWarnings).toContain('actions');
-  expect(snapshot.pendingQueue).toMatchObject([{ actionSessionId: 'b' }]);
+  expect(snapshot.pendingQueue).toMatchObject([
+    { actionId: 'approve', actionSessionId: 'b' },
+  ]);
+  expect(snapshot.pendingQueue).toHaveLength(1);
 });
 
 it('keeps independent cursors, discards failed prefixes and falls back from the current page only', async () => {
@@ -203,6 +217,30 @@ it.each([
   { ...a, page: { ...first, nextCursor: '' } },
   { ...a, page: { ...page, data: [{ ...action, actionId: { id: 'x' } }] } },
   { ...a, page: { ...page, data: [{ ...action, kind: 'question' }] } },
+  { ...a, page: { ...page, data: [{ ...action, kind: 'bogus' }] } },
+  { ...a, page: { ...page, data: [{ ...action, state: 'bogus' }] } },
+  {
+    ...a,
+    page: { ...page, data: [{ ...action, expiresAt: undefined }] },
+  },
+  { ...a, page: { ...page, data: [{ ...action, options: undefined }] } },
+  {
+    ...a,
+    page: { ...page, data: [{ ...action, functionCallId: undefined }] },
+  },
+  {
+    ...a,
+    page: {
+      ...page,
+      data: [
+        {
+          ...action,
+          kind: 'question',
+          questions: [{ id: 'q1', prompt: 42, options: [] }],
+        },
+      ],
+    },
+  },
 ])(
   'isolates invalid targets without retrying or discarding peers %#',
   async (invalid) => {
@@ -221,8 +259,10 @@ it.each([
 
 it.each([
   new Response(null, { status: 403 }),
-  { results: [{ ...a, page: first }] },
-])('keeps completed peers on second-page failure %#', async (failure) => {
+  { results: [] },
+  { results: null },
+  {},
+])('keeps completed peers when the next page fails %#', async (failure) => {
   const { batch, calls } = setup(
     {
       results: [
@@ -236,10 +276,444 @@ it.each([
   expect(calls()).toHaveLength(2);
 });
 
+it('drops only a target whose next cursor repeats', async () => {
+  const { batch, calls } = setup(
+    {
+      results: [
+        { ...a, page: first },
+        { ...b, page: { data: [], hasMore: false } },
+      ],
+    },
+    { results: [{ ...a, page: first }] },
+  );
+  expect([...(await batch([a, b], request))]).toEqual([['b', []]]);
+  expect(calls()).toHaveLength(2);
+});
+
+it.each([
+  { ...a, page: { ...page, data: null } },
+  {
+    ...a,
+    page: {
+      ...page,
+      data: Array.from({ length: 21 }, (_, i) => ({
+        ...action,
+        actionId: `extra-${i}`,
+      })),
+    },
+  },
+  { ...a, page: { ...page, hasMore: 'false' } },
+  { ...a, page: { ...first, nextCursor: null } },
+  { ...a, page: { ...first, nextCursor: 7 } },
+  { ...a, page: { ...first, nextCursor: '   ' } },
+])(
+  'rejects malformed pages and cursors without discarding peers %#',
+  async (invalid) => {
+    const { batch, calls } = setup({
+      results: [
+        invalid,
+        { ...b, page: { ...page, data: [{ ...action, ...b }] } },
+      ],
+    });
+    const result = await batch([a, b], request);
+    expect([...result.keys()]).toEqual(['b']);
+    expect(calls()).toHaveLength(1);
+  },
+);
+
+it.each([
+  [{ data: null, hasMore: false }, 'Invalid Action page'],
+  [
+    { data: Array.from({ length: 21 }, () => action), hasMore: false },
+    'Invalid Action page',
+  ],
+  [
+    { data: [action], hasMore: 'false', nextCursor: 'two' },
+    'Invalid Action page',
+  ],
+  [{ ...first, nextCursor: null }, 'Invalid Action cursor'],
+  [{ ...first, nextCursor: 7 }, 'Invalid Action cursor'],
+  [{ ...first, nextCursor: '   ' }, 'Invalid Action cursor'],
+  [
+    { data: [{ ...action, sessionId: 'other' }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, actionId: { id: 'x' } }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, kind: 'question' }], hasMore: false },
+    'Invalid Action',
+  ],
+  [{ data: [{ ...action, kind: 'bogus' }], hasMore: false }, 'Invalid Action'],
+  [{ data: [{ ...action, state: 'bogus' }], hasMore: false }, 'Invalid Action'],
+  [
+    { data: [{ ...action, expiresAt: undefined }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, options: undefined }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, options: [{ id: 1, label: 'x' }] }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [{ data: [{ ...action, toolName: 42 }], hasMore: false }, 'Invalid Action'],
+  [
+    {
+      data: [{ ...action, inputPreview: { text: 42 } }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, functionCallId: undefined }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, inputRevision: undefined }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, policyRevision: ' ' }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    { data: [{ ...action, createdAt: undefined }], hasMore: false },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [{ ...action, kind: 'question', questions: [] }],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [
+        {
+          ...action,
+          kind: 'question',
+          questions: [{ id: 'q1', prompt: 'Choose', options: [] }],
+        },
+      ],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+  [
+    {
+      data: [
+        {
+          ...action,
+          kind: 'question',
+          questions: [{ id: 'q1', prompt: 42, options: [] }],
+        },
+      ],
+      hasMore: false,
+    },
+    'Invalid Action',
+  ],
+])(
+  'rejects the same malformed pages on single reads %#',
+  async (invalidPage, message) => {
+    const { provider } = setup(invalidPage);
+    await expect(
+      provider.actions!.listPending('a', { clientId: 'fleet' }),
+    ).rejects.toMatchObject({ message });
+  },
+);
+
+it('drops only a target whose single-fallback cursor repeats', async () => {
+  const { batch, calls } = setup(
+    { results: [{ ...a, error: 'page_too_large' }] },
+    { ...first, data: [{ ...action, actionId: 'first-single' }] },
+    { ...first, data: [{ ...action, actionId: 'second-single' }] },
+  );
+  expect((await batch([a], request)).size).toBe(0);
+  expect(calls()).toEqual([
+    ['actions/query-batch', { targets: [a], limit: 20 }],
+    ['actions/query', { ...a, limit: 20 }],
+    ['actions/query', { ...a, cursor: 'one', limit: 20 }],
+  ]);
+});
+
+it('drops a target when single fallback repeats a batch cursor', async () => {
+  const { batch, calls } = setup(
+    { results: [{ ...a, page: first }] },
+    { results: [{ ...a, error: 'page_too_large' }] },
+    { ...first, data: [{ ...action, actionId: 'fallback' }] },
+  );
+  expect((await batch([a], request)).size).toBe(0);
+  expect(calls()).toHaveLength(3);
+});
+
+it('drops a target when single fallback returns a malformed page', async () => {
+  const { batch, calls } = setup(
+    { results: [{ ...a, error: 'page_too_large' }] },
+    { data: null, hasMore: false },
+  );
+  expect((await batch([a], request)).size).toBe(0);
+  expect(calls()).toHaveLength(2);
+});
+
+it.each([401, 403, 500])(
+  'warns without retrying when batch HTTP fails with %i',
+  async (status) => {
+    const data = [a, b].map((session) => ({
+      ...session,
+      status: 'active',
+      capabilities: { actions: true, actionQueryBatch: true },
+    }));
+    const { provider, calls } = setup(
+      { data, hasMore: false },
+      new Response(null, { status }),
+    );
+    const snapshot = await fetchManagedFleetSnapshot(provider, {
+      ...request,
+      concurrency: 1,
+    });
+    expect(snapshot.partialWarnings).toContain('actions');
+    expect(snapshot.pendingQueue).toEqual([]);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1]![0]).toBe('actions/query-batch');
+  },
+);
+
 it('propagates cancellation without retrying', async () => {
   const { batch, calls } = setup(new DOMException('aborted', 'AbortError'));
   await expect(batch([a], request)).rejects.toMatchObject({
     name: 'AbortError',
   });
   expect(calls()).toHaveLength(1);
+});
+
+it('rejects before fetching when the signal is already aborted', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('stops a batch chain when aborted after the first page', async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    controller.abort(new DOMException('stopped', 'AbortError'));
+    return Response.json({ results: [{ ...a, page: first }] });
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('propagates abort during a page_too_large fallback chain', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    calls += 1;
+    if (calls === 1) {
+      return Response.json({
+        results: [{ ...a, error: 'page_too_large' }],
+      });
+    }
+    controller.abort(new DOMException('stopped', 'AbortError'));
+    return Response.json(first);
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls).toBe(2);
+});
+
+it('rejects a non-Error abort reason instead of returning a partial map', async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    controller.abort('stopped');
+    return Response.json({ results: [{ ...a, page: first }] });
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toBe('stopped');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('propagates abort when a batch response returns its final page', async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    controller.abort(new DOMException('stopped', 'AbortError'));
+    return Response.json({ results: [{ ...a, page }] });
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('propagates abort when a batch response carries a target error', async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    controller.abort(new DOMException('stopped', 'AbortError'));
+    return Response.json({
+      results: [{ ...a, error: 'session_not_found' }],
+    });
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('rethrows a non-Error abort reason from rejected batch fetch', async () => {
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    controller.abort('stopped');
+    throw 'stopped';
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toBe('stopped');
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('propagates abort when page_too_large fallback returns its final page', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+    calls += 1;
+    if (calls === 1) {
+      return Response.json({
+        results: [{ ...a, error: 'page_too_large' }],
+      });
+    }
+    controller.abort(new DOMException('stopped', 'AbortError'));
+    return Response.json({ ...page, data: [{ ...action, actionId: 'final' }] });
+  });
+  const provider = createJavaManagedAgentProvider({
+    baseUrl: 'https://fleet.example',
+    fetch,
+  });
+  await expect(
+    provider.actions!.listPendingBatch!([a], {
+      ...request,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls).toBe(2);
+});
+
+it.each([false, true])(
+  'propagates abort after a single read returns (hasMore=%s)',
+  async (hasMore) => {
+    const controller = new AbortController();
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => {
+      controller.abort(new DOMException('stopped', 'AbortError'));
+      return Response.json({
+        ...page,
+        hasMore,
+        ...(hasMore ? { nextCursor: 'one' } : {}),
+      });
+    });
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'https://fleet.example',
+      fetch,
+    });
+    await expect(
+      provider.actions!.listPending('a', {
+        ...request,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('isolates a malformed Action from a single-read provider in Fleet snapshot', async () => {
+  const malformed = {
+    ...action,
+    kind: 'question',
+    questions: [{ prompt: 42 }],
+  };
+  const sessions = [a, b].map((session) => ({
+    ...session,
+    title: session.sessionId,
+    lifecycleStatus: 'active',
+    phase: 'completed',
+    createdAt: 1,
+    updatedAt: 2,
+    capabilities: { actions: true, actionQueryBatch: true },
+  }));
+  const provider = {
+    listSessions: vi.fn(async () => ({ sessions, hasMore: false })),
+    actions: {
+      listPending: vi.fn(async (sessionId: string) =>
+        sessionId === 'a' ? [malformed] : [{ ...action, sessionId: 'b' }],
+      ),
+      respond: vi.fn(),
+    },
+  } as unknown as ManagedAgentProvider;
+  const snapshot = await fetchManagedFleetSnapshot(provider, request);
+  expect(snapshot.partialWarnings).toContain('actions');
+  expect(snapshot.pendingQueue).toMatchObject([
+    { actionId: 'approve', actionSessionId: 'b' },
+  ]);
+  expect(snapshot.pendingQueue).toHaveLength(1);
 });

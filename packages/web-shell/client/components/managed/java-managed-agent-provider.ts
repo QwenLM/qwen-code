@@ -5,6 +5,7 @@ import {
   JavaManagedAgentClient,
   JavaManagedAgentHttpError,
   type JavaAgentAction,
+  type JavaAgentActionPage,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
 } from './java-managed-agent-client';
@@ -1124,7 +1125,8 @@ export function createJavaManagedAgentProvider(
     },
     actions: {
       async listPending(sessionId, request) {
-        const actions: ManagedAgentPendingAction[] = [];
+        request.signal?.throwIfAborted();
+        const actions = new Map<string, ManagedAgentPendingAction>();
         const cursors = new Set<string>();
         let cursor: string | undefined;
         do {
@@ -1137,22 +1139,22 @@ export function createJavaManagedAgentProvider(
             },
             request.signal,
           );
-          actions.push(...page.data.flatMap(toPendingAction));
-          cursor = page.hasMore ? (page.nextCursor ?? undefined) : undefined;
-          if (cursor && cursors.has(cursor))
-            throw new Error('Action cursor repeated');
-          if (cursor) cursors.add(cursor);
+          request.signal?.throwIfAborted();
+          cursor = collectPendingPage(
+            page,
+            {
+              sessionId,
+              ...(request.includeChildren ? { includeChildren: true } : {}),
+            },
+            cursors,
+            actions,
+          );
         } while (cursor && !request.signal?.aborted);
-        return [
-          ...new Map(
-            actions.map((action) => [
-              `${action.sessionId}:${action.actionId}`,
-              action,
-            ]),
-          ).values(),
-        ];
+        request.signal?.throwIfAborted();
+        return [...actions.values()];
       },
       async listPendingBatch(targets, { signal }) {
+        signal?.throwIfAborted();
         const complete = new Map<string, ManagedAgentPendingAction[]>();
         let pending = targets.map((target) => ({
           target: { ...target, cursor: undefined as string | undefined },
@@ -1167,11 +1169,10 @@ export function createJavaManagedAgentProvider(
               { targets: pending.map(({ target }) => target), limit: 20 },
               signal,
             ));
+            signal?.throwIfAborted();
           } catch (error) {
-            if (
-              signal?.aborted ||
-              (error instanceof Error && error.name === 'AbortError')
-            )
+            if (signal?.aborted) throw signal.reason ?? error;
+            if (error instanceof Error && error.name === 'AbortError')
               throw error;
             break;
           }
@@ -1200,53 +1201,29 @@ export function createJavaManagedAgentProvider(
                 const page = single
                   ? await client.queryActions({ ...target, limit: 20 }, signal)
                   : result.page;
-                if (
-                  !Array.isArray(page.data) ||
-                  page.data.length > 20 ||
-                  typeof page.hasMore !== 'boolean'
-                )
-                  break;
-                for (const action of page.data) {
-                  if (
-                    typeof action.sessionId !== 'string' ||
-                    !action.sessionId.trim() ||
-                    typeof action.actionId !== 'string' ||
-                    !action.actionId.trim() ||
-                    (!target.includeChildren &&
-                      action.sessionId !== sessionId) ||
-                    (action.kind === 'question' &&
-                      !Array.isArray(action.questions))
-                  )
-                    throw new Error('Invalid batch Action');
-                  for (const item of toPendingAction(action)) {
-                    actions.set(`${item.sessionId}:${item.actionId}`, item);
-                  }
-                }
-                if (!page.hasMore) {
+                signal?.throwIfAborted();
+                const nextCursor = collectPendingPage(
+                  page,
+                  target,
+                  cursors,
+                  actions,
+                );
+                if (nextCursor === undefined) {
                   complete.set(sessionId, [...actions.values()]);
                   break;
                 }
-                const cursor = page.nextCursor;
-                if (
-                  typeof cursor !== 'string' ||
-                  !cursor.trim() ||
-                  cursors.has(cursor)
-                )
-                  break;
-                cursors.add(cursor);
-                target.cursor = cursor;
+                target.cursor = nextCursor;
                 if (!single) next.push(state);
               } while (single);
             } catch (error) {
-              if (
-                signal?.aborted ||
-                (error instanceof Error && error.name === 'AbortError')
-              )
+              if (signal?.aborted) throw signal.reason ?? error;
+              if (error instanceof Error && error.name === 'AbortError')
                 throw error;
             }
           }
           pending = next;
         }
+        signal?.throwIfAborted();
         return complete;
       },
       async respond(action, response, command) {
@@ -2094,6 +2071,86 @@ function requireContextCompressionOperation(
   )
     throw new Error('Context compression operation identity mismatch');
   return operation;
+}
+
+function collectPendingPage(
+  page: JavaAgentActionPage,
+  scope: { sessionId: string; includeChildren?: boolean },
+  cursors: Set<string>,
+  actions: Map<string, ManagedAgentPendingAction>,
+): string | undefined {
+  if (
+    !Array.isArray(page?.data) ||
+    page.data.length > 20 ||
+    typeof page.hasMore !== 'boolean'
+  ) {
+    throw new Error('Invalid Action page');
+  }
+  for (const action of page.data) {
+    if (
+      typeof action?.sessionId !== 'string' ||
+      !action.sessionId.trim() ||
+      typeof action?.actionId !== 'string' ||
+      !action.actionId.trim() ||
+      (!scope.includeChildren && action.sessionId !== scope.sessionId) ||
+      !['permission', 'question'].includes(action.kind) ||
+      !['requested', 'decided', 'cancelled', 'expired'].includes(
+        action.state,
+      ) ||
+      !Number.isFinite(action.createdAt) ||
+      !Number.isFinite(action.expiresAt) ||
+      !Number.isFinite(action.inputRevision) ||
+      typeof action.functionCallId !== 'string' ||
+      !action.functionCallId.trim() ||
+      typeof action.policyRevision !== 'string' ||
+      !action.policyRevision.trim() ||
+      typeof action.toolName !== 'string' ||
+      (action.kind === 'question'
+        ? !Array.isArray(action.questions) ||
+          (action.state === 'requested' && action.questions.length === 0) ||
+          action.questions.some(
+            (question) =>
+              !question ||
+              typeof question.id !== 'string' ||
+              typeof question.prompt !== 'string' ||
+              typeof question.required !== 'boolean' ||
+              typeof question.multiple !== 'boolean' ||
+              typeof question.allowText !== 'boolean' ||
+              !Array.isArray(question.options) ||
+              question.options.some(
+                (option) =>
+                  !option ||
+                  typeof option.id !== 'string' ||
+                  typeof option.label !== 'string',
+              ),
+          )
+        : !Array.isArray(action.options) ||
+          action.options.some(
+            (option) =>
+              !option ||
+              typeof option.id !== 'string' ||
+              typeof option.label !== 'string',
+          ) ||
+          ('inputPreview' in action &&
+            action.inputPreview !== undefined &&
+            (typeof action.inputPreview !== 'object' ||
+              action.inputPreview === null ||
+              (action.inputPreview.text !== undefined &&
+                typeof action.inputPreview.text !== 'string'))))
+    ) {
+      throw new Error('Invalid Action');
+    }
+    for (const item of toPendingAction(action)) {
+      actions.set(`${item.sessionId}:${item.actionId}`, item);
+    }
+  }
+  if (!page.hasMore) return undefined;
+  const cursor = page.nextCursor;
+  if (typeof cursor !== 'string' || !cursor.trim() || cursors.has(cursor)) {
+    throw new Error('Invalid Action cursor');
+  }
+  cursors.add(cursor);
+  return cursor;
 }
 
 function toPendingAction(action: JavaAgentAction): ManagedAgentPendingAction[] {
