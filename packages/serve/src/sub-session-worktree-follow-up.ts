@@ -4,21 +4,47 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { lstatSync, realpathSync } from 'node:fs';
 import type {
+  AcpSessionBridge,
   BridgeRestoredSession,
   BridgeSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { WorktreeSession } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
+import { resolveSessionIdForRestore } from './server/session-archive.js';
+import { classifyRecordedSubSessionCwd } from './sub-session-worktree-cwd.js';
+import { normalizeSessionIdForLookup } from './support/config/session-id.js';
 
 export type RestoreColdWorktreeSession = (input: {
   sessionId: string;
   workspaceCwd: string;
 }) => Promise<BridgeRestoredSession>;
 
+export interface ColdParentWorktreeOptions {
+  runtimeBaseDir?: string;
+  getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  isTrusted?: (bridge: AcpSessionBridge) => boolean;
+  restore?: RestoreColdWorktreeSession;
+}
+
+type ColdWorktreeRestoreContext = 'follow-up' | 'parent-completion';
+
 function formatWorktreeSupersededRefusal(
   sessionId: string,
   replacementSessionId?: string,
+  context: ColdWorktreeRestoreContext = 'follow-up',
 ): string {
+  if (context === 'parent-completion') {
+    return (
+      `Parent session ${sessionId} was superseded by a worktree reset` +
+      `${replacementSessionId ? ` (replacement ${replacementSessionId})` : ''}. ` +
+      'Completion was not delivered to the main workspace.'
+    );
+  }
   return (
     `Session ${sessionId} was superseded by a worktree reset; send the ` +
     `follow-up to the replacement session${
@@ -27,7 +53,17 @@ function formatWorktreeSupersededRefusal(
   );
 }
 
-function formatWorktreeRetainedRefusal(sessionId: string): string {
+function formatWorktreeRetainedRefusal(
+  sessionId: string,
+  context: ColdWorktreeRestoreContext = 'follow-up',
+): string {
+  if (context === 'parent-completion') {
+    return (
+      `Parent session ${sessionId} has a retained worktree snapshot. Restore it with ` +
+      `POST /session/${sessionId}/worktree-restore; it was not recreated automatically. ` +
+      'Completion was not delivered to the main workspace.'
+    );
+  }
   return (
     `Session ${sessionId} has a retained worktree snapshot. Restore it with ` +
     `POST /session/${sessionId}/worktree-restore before sending a follow-up; ` +
@@ -35,78 +71,145 @@ function formatWorktreeRetainedRefusal(sessionId: string): string {
   );
 }
 
-function describeFollowUpRestoreFailure(
+function describeColdWorktreeRestoreFailure(
   error: unknown,
   sessionId: string,
+  context: ColdWorktreeRestoreContext = 'follow-up',
 ): string {
   const name = error instanceof Error ? error.name : '';
   const message = error instanceof Error ? error.message : String(error);
   const replacement = (
     error as { replacementSessionId?: unknown } | null | undefined
   )?.replacementSessionId;
-  const notSent = 'The follow-up was not sent to the main workspace.';
+  const isParent = context === 'parent-completion';
+  const notSent = isParent
+    ? 'Completion was not delivered to the main workspace.'
+    : 'The follow-up was not sent to the main workspace.';
+  const target = isParent ? 'parent' : 'destination';
+  const action = isParent ? 'delivering completion' : 'sending a follow-up';
+  const retry = isParent ? 'completion delivery' : 'the follow-up';
   switch (name) {
     case 'SessionArchivedError':
-      return `Session ${sessionId} is archived. Unarchive it before sending a follow-up.`;
+      return `Session ${sessionId} is archived. Unarchive it before ${action}.`;
     case 'SessionConflictError':
-      return `Session ${sessionId} exists in both active and archived storage. Resolve the conflict before sending a follow-up.`;
+      return `Session ${sessionId} exists in both active and archived storage. Resolve the conflict before ${action}.`;
     case 'SessionArchivingError':
-      return `Session ${sessionId} is being archived or unarchived. Retry the follow-up once that completes.`;
+      return `Session ${sessionId} is being archived or unarchived. Retry ${retry} once that completes.`;
     case 'SessionNotFoundError':
-      return `The destination session ${sessionId} is no longer available. It may have been deleted or archived; it was not recreated.`;
+      return `The ${target} session ${sessionId} is no longer available. It may have been deleted or archived; it was not recreated.`;
     case 'WorktreeSessionSupersededError':
       return formatWorktreeSupersededRefusal(
         sessionId,
         typeof replacement === 'string' ? replacement : undefined,
+        context,
       );
     case 'WorktreeRestoreUnavailableError':
-      return formatWorktreeRetainedRefusal(sessionId);
+      return formatWorktreeRetainedRefusal(sessionId, context);
     case 'WorktreeMarkerMissingError':
-      return `The worktree ownership marker for session ${sessionId} is missing. Reset the task to recreate the marker before sending a follow-up. ${notSent}`;
+      return `The worktree ownership marker for session ${sessionId} is missing. Reset the task to recreate the marker before ${action}. ${notSent}`;
     case 'WorktreeResetInterruptedError':
       return `A previous worktree reset for session ${sessionId} was interrupted. Retry the reset against the superseded session to finish or roll it back. ${notSent}`;
     case 'RequestedSessionIdAdmissionError':
       return `${message} Retry once the other operation finishes.`;
     case 'InvalidWorktreeRootError':
-      return `The workspace worktree.root setting is invalid (${message}). Fix it before sending a follow-up. ${notSent}`;
+      return `The workspace worktree.root setting is invalid (${message}). Fix it before ${action}. ${notSent}`;
     // Upstream typed these integrity failures (#20692); match the stable
     // error name rather than the message text, which now embeds the session
     // id and a safe path.
     case 'WorktreeCheckoutMissingError':
-      return `The destination worktree checkout is missing or inaccessible. It was not recreated; restore the checkout or open the destination session, then retry. ${notSent}`;
+      return `The ${target} worktree checkout is missing or inaccessible. It was not recreated; restore the checkout or open the ${target} session, then retry. ${notSent}`;
     case 'WorktreeMarkerInvalidError':
-      return `The destination worktree ownership marker is invalid or belongs to another session. Inspect or reset the destination worktree before retrying. ${notSent}`;
+      return `The ${target} worktree ownership marker is invalid or belongs to another session. Inspect or reset the ${target} worktree before retrying. ${notSent}`;
     case 'WorktreeSidecarInvalidError':
-      return `The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. ${notSent}`;
+      return `The ${target} worktree state is missing or invalid. Open the ${target} session or inspect its worktree sidecar, then retry. ${notSent}`;
     case 'WorktreeSidecarForeignWorkspaceError':
-      return `The destination worktree belongs to another workspace. Open the destination session in that workspace, then retry. ${notSent}`;
+      return `The ${target} worktree belongs to another workspace. Open the ${target} session in that workspace, then retry. ${notSent}`;
     case 'WorktreeSidecarMissingError':
-      return `The destination worktree workspace directory is missing or inaccessible. Restore the workspace or open the destination session, then retry. ${notSent}`;
+      return `The ${target} worktree workspace directory is missing or inaccessible. Restore the workspace or open the ${target} session, then retry. ${notSent}`;
     case 'WorktreeSidecarPathInvalidError':
-      return `The destination worktree path is outside the allowed worktree roots. Fix the sidecar or worktree.root setting before retrying. ${notSent}`;
+      return `The ${target} worktree path is outside the allowed worktree roots. Fix the sidecar or worktree.root setting before retrying. ${notSent}`;
     default:
       break;
   }
   switch (message) {
     case 'Worktree checkout is missing or inaccessible':
-      return `The destination worktree checkout is missing or inaccessible. It was not recreated; restore the checkout or open the destination session, then retry. ${notSent}`;
+      return `The ${target} worktree checkout is missing or inaccessible. It was not recreated; restore the checkout or open the ${target} session, then retry. ${notSent}`;
     case 'Worktree marker ownership is invalid':
-      return `The destination worktree ownership marker is invalid or belongs to another session. Inspect or reset the destination worktree before retrying. ${notSent}`;
+      return `The ${target} worktree ownership marker is invalid or belongs to another session. Inspect or reset the ${target} worktree before retrying. ${notSent}`;
     case 'Worktree sidecar is missing or invalid':
-      return `The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. ${notSent}`;
+      return `The ${target} worktree state is missing or invalid. Open the ${target} session or inspect its worktree sidecar, then retry. ${notSent}`;
     case 'Worktree sidecar changed during restore':
-      return `The destination worktree state changed during restore. Retry the follow-up. ${notSent}`;
+      return `The ${target} worktree state changed during restore. Retry ${retry}. ${notSent}`;
     case 'Worktree sidecar belongs to another workspace':
-      return `The destination worktree belongs to another workspace. Open the destination session in that workspace, then retry. ${notSent}`;
+      return `The ${target} worktree belongs to another workspace. Open the ${target} session in that workspace, then retry. ${notSent}`;
     case 'Worktree sidecar workspace is missing or inaccessible':
-      return `The destination worktree workspace directory is missing or inaccessible. Restore the workspace or open the destination session, then retry. ${notSent}`;
+      return `The ${target} worktree workspace directory is missing or inaccessible. Restore the workspace or open the ${target} session, then retry. ${notSent}`;
     case 'Worktree sidecar path failed containment':
-      return `The destination worktree path is outside the allowed worktree roots. Fix the sidecar or worktree.root setting before retrying. ${notSent}`;
+      return `The ${target} worktree path is outside the allowed worktree roots. Fix the sidecar or worktree.root setting before retrying. ${notSent}`;
     case 'Worktree relocation was rejected':
     case 'Active session is outside its worktree':
-      return `The destination session could not be relocated into its worktree. Open the destination session and retry. ${notSent}`;
+      return `The ${target} session could not be relocated into its worktree. Open the ${target} session and retry. ${notSent}`;
     default:
-      return `Could not restore the destination worktree session: ${message}. ${notSent}`;
+      return `Could not restore the ${target} worktree session: ${message}. ${notSent}`;
+  }
+}
+
+async function restoreColdWorktreeSessionGuarded(input: {
+  sessionId: string;
+  boundWorkspace: string;
+  sidecars: readonly WorktreeSession[];
+  isTrusted: boolean;
+  restore: RestoreColdWorktreeSession | undefined;
+  context: ColdWorktreeRestoreContext;
+}): Promise<BridgeSession> {
+  const isParent = input.context === 'parent-completion';
+  const target = isParent ? 'parent' : 'destination';
+  if (
+    new Set(input.sidecars.map((sidecar) => sidecar.worktreePath)).size !== 1
+  ) {
+    throw new Error(
+      `The ${target} worktree state is ambiguous: its sidecar entries name different worktrees. Open the ${target} session to resolve it before retrying.`,
+    );
+  }
+  for (const sidecar of input.sidecars) {
+    if (sidecar.supersededBy !== undefined) {
+      throw new Error(
+        formatWorktreeSupersededRefusal(
+          input.sessionId,
+          sidecar.supersededBy,
+          input.context,
+        ),
+      );
+    }
+    if (sidecar.worktreeRemoved !== undefined) {
+      throw new Error(
+        formatWorktreeRetainedRefusal(input.sessionId, input.context),
+      );
+    }
+  }
+  if (!input.isTrusted) {
+    throw new Error(
+      isParent
+        ? 'The parent workspace is not trusted, so its worktree session cannot be restored for completion delivery. Completion was not delivered to the main workspace.'
+        : 'The destination workspace is not trusted, so its worktree session cannot be restored for a follow-up. Trust the workspace, then retry or open the destination session.',
+    );
+  }
+  if (!input.restore) {
+    throw new Error(
+      isParent
+        ? `Open the parent worktree session ${input.sessionId} before delivering completion. Completion was not delivered to the main workspace.`
+        : 'Open the destination worktree session before sending a follow-up.',
+    );
+  }
+  try {
+    return await input.restore({
+      sessionId: input.sessionId,
+      workspaceCwd: input.boundWorkspace,
+    });
+  } catch (error) {
+    throw new Error(
+      describeColdWorktreeRestoreFailure(error, input.sessionId, input.context),
+    );
   }
 }
 
@@ -122,39 +225,266 @@ export async function restoreColdWorktreeFollowUp(input: {
   isTrusted: boolean;
   restore: RestoreColdWorktreeSession | undefined;
 }): Promise<BridgeSession> {
-  if (
-    new Set(input.sidecars.map((sidecar) => sidecar.worktreePath)).size !== 1
-  ) {
+  return restoreColdWorktreeSessionGuarded({
+    ...input,
+    context: 'follow-up',
+  });
+}
+
+function readSidecarVersion(sidecarPath: string): string | undefined {
+  const stat = lstatSync(sidecarPath, {
+    bigint: true,
+    throwIfNoEntry: false,
+  });
+  return stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}`;
+}
+
+export async function inspectWorktreeSidecars(input: {
+  service: SessionService;
+  boundWorkspace: string;
+  sessionIds: readonly string[];
+  storedId: string | undefined;
+  worktreeRoot: string | undefined;
+  checkRecordedCwd: boolean;
+  context: ColdWorktreeRestoreContext;
+  sessionId: string;
+}): Promise<{
+  validWorktrees: WorktreeSession[];
+  sidecarsUnchanged: () => boolean;
+}> {
+  const isParent = input.context === 'parent-completion';
+  const sidecars = [...new Set(input.sessionIds)].map((id) => {
+    const sidecarPath = input.service.getWorktreeSessionPath(id);
+    return { path: sidecarPath, version: readSidecarVersion(sidecarPath) };
+  });
+  const worktrees = await Promise.all(
+    sidecars.map(({ path }) => readWorktreeSessionStrict(path)),
+  );
+  const sidecarsUnchanged = () =>
+    sidecars.every(({ path, version }) => readSidecarVersion(path) === version);
+  if (!sidecarsUnchanged()) {
     throw new Error(
-      'The destination worktree state is ambiguous: its sidecar entries name different worktrees. Open the destination session to resolve it before retrying.',
+      isParent
+        ? `Parent session ${input.sessionId} worktree state changed before completion delivery.`
+        : 'The destination worktree state changed while preparing the follow-up. Retry the follow-up.',
     );
   }
-  for (const sidecar of input.sidecars) {
-    if (sidecar.supersededBy !== undefined) {
+  if (worktrees.some(({ state }) => state === 'invalid')) {
+    throw new Error(
+      isParent
+        ? `Parent session ${input.sessionId} worktree state is invalid. Completion was not delivered to the main workspace.`
+        : 'The destination worktree state is invalid. Open the destination session or repair its worktree sidecar, then retry; the follow-up was not sent.',
+    );
+  }
+  const validWorktrees = worktrees.flatMap((result) =>
+    result.state === 'valid' ? [result.session] : [],
+  );
+  if (
+    input.checkRecordedCwd &&
+    validWorktrees.length === 0 &&
+    input.storedId !== undefined
+  ) {
+    const recordedCwd = await input.service.readSessionRecordedCwdIfReadable(
+      input.storedId,
+      'active',
+    );
+    if (recordedCwd !== undefined) {
+      const { recordedInWorktree, invalidWorktreeRoot } =
+        classifyRecordedSubSessionCwd(
+          recordedCwd,
+          input.boundWorkspace,
+          input.worktreeRoot,
+        );
+      if (recordedInWorktree) {
+        if (invalidWorktreeRoot) {
+          throw new InvalidWorktreeRootError(
+            isParent
+              ? `The workspace worktree.root setting is invalid or unreadable. Completion for parent ${input.sessionId} was not delivered to the main workspace.`
+              : 'The workspace worktree.root setting is invalid or unreadable. Fix it before sending a follow-up. The follow-up was not sent to the main workspace.',
+          );
+        }
+        throw new Error(
+          isParent
+            ? `Parent session ${input.sessionId} worktree state is missing or invalid. Completion was not delivered to the main workspace.`
+            : 'The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. The follow-up was not sent to the main workspace.',
+        );
+      }
+    }
+  }
+  return { validWorktrees, sidecarsUnchanged };
+}
+
+/**
+ * Restores a cold parent session for sub-session completion delivery.
+ * Worktree-bound parents go through the normal worktree restore pipeline and
+ * fail closed on missing/invalid/untrusted worktree state instead of resuming
+ * in the main workspace root (which strands active prompts outside their
+ * worktree). Ordinary non-worktree parents resume directly via the bridge.
+ */
+export async function restoreColdParentSessionForCompletion(input: {
+  bridge: AcpSessionBridge;
+  boundWorkspace: string;
+  parentSessionId: string;
+  runtimeBaseDir?: string;
+  getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  isTrusted?: (bridge: AcpSessionBridge) => boolean;
+  restore?: RestoreColdWorktreeSession;
+  stopSignal: AbortSignal;
+  assertCallerCurrent?: () => void;
+}): Promise<{
+  session: BridgeSession;
+  assertParentReady: () => void;
+}> {
+  if (input.stopSignal.aborted) throw input.stopSignal.reason;
+  input.assertCallerCurrent?.();
+
+  const worktreeRoot = await input.getWorktreeRoot?.();
+  if (input.stopSignal.aborted) throw input.stopSignal.reason;
+  input.assertCallerCurrent?.();
+
+  const service = new SessionService(input.boundWorkspace, {
+    ...(input.runtimeBaseDir !== undefined
+      ? { runtimeBaseDir: input.runtimeBaseDir }
+      : {}),
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+  });
+  const normalizedParentId = normalizeSessionIdForLookup(input.parentSessionId);
+  const hasPersistedChats =
+    lstatSync(service.getChatsDirForArchiveState('active'), {
+      throwIfNoEntry: false,
+    }) !== undefined ||
+    lstatSync(service.getChatsDirForArchiveState('archived'), {
+      throwIfNoEntry: false,
+    }) !== undefined;
+
+  let validWorktrees: WorktreeSession[] = [];
+  let sidecarsUnchanged: () => boolean;
+  if (hasPersistedChats) {
+    const storedId = await resolveSessionIdForRestore(
+      service,
+      input.parentSessionId,
+    );
+    if (input.stopSignal.aborted) throw input.stopSignal.reason;
+    input.assertCallerCurrent?.();
+
+    const inspected = await inspectWorktreeSidecars({
+      service,
+      boundWorkspace: input.boundWorkspace,
+      sessionIds: [
+        input.parentSessionId,
+        normalizedParentId,
+        ...(storedId !== undefined ? [storedId] : []),
+      ],
+      storedId,
+      worktreeRoot,
+      checkRecordedCwd: true,
+      context: 'parent-completion',
+      sessionId: input.parentSessionId,
+    });
+    validWorktrees = inspected.validWorktrees;
+    sidecarsUnchanged = inspected.sidecarsUnchanged;
+  } else {
+    const sidecars = [
+      ...new Set([input.parentSessionId, normalizedParentId]),
+    ].map((id) => {
+      const sidecarPath = service.getWorktreeSessionPath(id);
+      return { path: sidecarPath, version: readSidecarVersion(sidecarPath) };
+    });
+    sidecarsUnchanged = () =>
+      sidecars.every(
+        ({ path, version }) => readSidecarVersion(path) === version,
+      );
+  }
+  if (input.stopSignal.aborted) throw input.stopSignal.reason;
+  input.assertCallerCurrent?.();
+
+  if (validWorktrees.length > 0) {
+    const session = await restoreColdWorktreeSessionGuarded({
+      sessionId: input.parentSessionId,
+      boundWorkspace: input.boundWorkspace,
+      sidecars: validWorktrees,
+      isTrusted: input.isTrusted?.(input.bridge) === true,
+      restore: input.restore,
+      context: 'parent-completion',
+    });
+    if (normalizeSessionIdForLookup(session.sessionId) !== normalizedParentId) {
+      if (session.clientId !== undefined) {
+        await input.bridge
+          .detachClient(session.sessionId, session.clientId)
+          .catch(() => {});
+      }
       throw new Error(
-        formatWorktreeSupersededRefusal(input.sessionId, sidecar.supersededBy),
+        `Parent worktree session ${input.parentSessionId} was restored under an unexpected identity. Completion was not delivered to the main workspace.`,
       );
     }
-    if (sidecar.worktreeRemoved !== undefined) {
-      throw new Error(formatWorktreeRetainedRefusal(input.sessionId));
-    }
-  }
-  if (!input.isTrusted) {
-    throw new Error(
-      'The destination workspace is not trusted, so its worktree session cannot be restored for a follow-up. Trust the workspace, then retry or open the destination session.',
+    const persistedPaths = validWorktrees.map(
+      (sidecar) => sidecar.worktreePath,
     );
+    let checkedRoot: string | undefined;
+    const assertParentReady = () => {
+      if (!sidecarsUnchanged()) {
+        throw new Error(
+          `Parent session ${input.parentSessionId} worktree state changed during completion delivery.`,
+        );
+      }
+      const { effectiveCwd, worktree } =
+        input.bridge.getSessionExecutionSnapshot(session.sessionId);
+      const worktreePath = worktree?.path ?? persistedPaths[0] ?? checkedRoot;
+      let ready = false;
+      if (worktreePath) {
+        try {
+          const root = realpathSync.native(worktreePath);
+          ready =
+            (checkedRoot === undefined || checkedRoot === root) &&
+            persistedPaths.every(
+              (candidate) => root === realpathSync.native(candidate),
+            ) &&
+            isWithinRoot(realpathSync.native(effectiveCwd), root);
+          if (ready) checkedRoot = root;
+        } catch {
+          // A path that cannot be resolved is not ready.
+        }
+      }
+      if (!ready) {
+        throw new Error(
+          `Parent session ${input.parentSessionId} has not restored its worktree directory. Completion was not delivered to the main workspace.`,
+        );
+      }
+    };
+    return { session, assertParentReady };
   }
-  if (!input.restore) {
-    throw new Error(
-      'Open the destination worktree session before sending a follow-up.',
-    );
-  }
-  try {
-    return await input.restore({
-      sessionId: input.sessionId,
-      workspaceCwd: input.boundWorkspace,
-    });
-  } catch (error) {
-    throw new Error(describeFollowUpRestoreFailure(error, input.sessionId));
-  }
+
+  const session = await input.bridge.resumeSession({
+    sessionId: input.parentSessionId,
+    workspaceCwd: input.boundWorkspace,
+  });
+  return {
+    session,
+    assertParentReady: () => {
+      if (!sidecarsUnchanged()) {
+        throw new Error(
+          `Parent session ${input.parentSessionId} worktree state changed during completion delivery.`,
+        );
+      }
+      const snapshot = input.bridge.getSessionExecutionSnapshot?.(
+        session.sessionId,
+      );
+      if (snapshot?.worktree?.path) {
+        let ready = false;
+        try {
+          ready = isWithinRoot(
+            realpathSync.native(snapshot.effectiveCwd),
+            realpathSync.native(snapshot.worktree.path),
+          );
+        } catch {
+          // A path that cannot be resolved is not ready.
+        }
+        if (!ready) {
+          throw new Error(
+            `Parent session ${input.parentSessionId} has not restored its worktree directory. Completion was not delivered to the main workspace.`,
+          );
+        }
+      }
+    },
+  };
 }

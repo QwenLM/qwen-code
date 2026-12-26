@@ -36,7 +36,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { DaemonSubSessionSendResult } from '@qwen-code/sdk/daemon';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
@@ -55,12 +55,7 @@ import {
   APPROVAL_MODES,
   ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import {
-  createWorktreeSession,
-  readWorktreeSessionStrict,
-} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { InvalidWorktreeRootError } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { classifyRecordedSubSessionCwd } from './sub-session-worktree-cwd.js';
+import { createWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
@@ -148,7 +143,10 @@ import {
 } from './server/session-archive.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
 import {
+  inspectWorktreeSidecars,
+  restoreColdParentSessionForCompletion,
   restoreColdWorktreeFollowUp,
+  type ColdParentWorktreeOptions,
   type RestoreColdWorktreeSession,
 } from './sub-session-worktree-follow-up.js';
 import {
@@ -1132,10 +1130,19 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
-  assertCallerCurrent?: () => void,
-  isolatedWorkspace?: IsolatedWorkspace,
-  standaloneService?: StandaloneSubSessionService,
+  opts?: {
+    assertCallerCurrent?: () => void;
+    isolatedWorkspace?: IsolatedWorkspace;
+    standaloneService?: StandaloneSubSessionService;
+    parentWorktree?: ColdParentWorktreeOptions;
+  },
 ): Promise<void> {
+  const {
+    assertCallerCurrent,
+    isolatedWorkspace,
+    standaloneService,
+    parentWorktree,
+  } = opts ?? {};
   const deadline = Date.now() + RECOVERED_PARENT_NOTIFICATION_TIMEOUT_MS;
   const initialDelivery = await awaitSentCompletionAcceptance(
     bridge,
@@ -1206,6 +1213,7 @@ async function deliverSentCompletion(
   }
 
   let restoredParent: BridgeSession | undefined;
+  let assertRestoredParentReady: (() => void) | undefined;
   // Materialize before restore so the first synchronous operation after the
   // bridge registers the parent can reserve its prompt queue for relocation.
   // That keeps a concurrently arriving prompt behind the cwd change.
@@ -1214,11 +1222,11 @@ async function deliverSentCompletion(
     : undefined;
   let materializedDirectoryUnused = isolatedCwd !== undefined;
   try {
-    restoredParent = await bridge.resumeSession({
-      sessionId: parentSessionId,
-      workspaceCwd: boundWorkspace,
-    });
     if (isolatedCwd !== undefined) {
+      restoredParent = await bridge.resumeSession({
+        sessionId: parentSessionId,
+        workspaceCwd: boundWorkspace,
+      });
       if (
         restoredParent.hasActivePrompt === true &&
         restoredParent.currentCwd !== isolatedCwd
@@ -1247,19 +1255,37 @@ async function deliverSentCompletion(
         }
         restoredParent.currentCwd = changed.newCwd;
       }
+    } else {
+      const recovered = await restoreColdParentSessionForCompletion({
+        bridge,
+        boundWorkspace,
+        parentSessionId,
+        ...parentWorktree,
+        stopSignal,
+        assertCallerCurrent,
+      });
+      restoredParent = recovered.session;
+      assertRestoredParentReady = recovered.assertParentReady;
     }
-    const lastEventId = bridge.getSessionLastEventId(parentSessionId);
-    const eventEpoch = bridge.getSessionEventEpoch(parentSessionId);
+    if (stopSignal.aborted) throw stopSignal.reason;
+    const assertDeliveryCurrent = () => {
+      assertCallerCurrent?.();
+      assertRestoredParentReady?.();
+    };
+    assertDeliveryCurrent();
+    const targetParentId = restoredParent.sessionId;
+    const lastEventId = bridge.getSessionLastEventId(targetParentId);
+    const eventEpoch = bridge.getSessionEventEpoch(targetParentId);
     const recoveredDelivery = await awaitSentCompletionAcceptance(
       bridge,
-      parentSessionId,
+      targetParentId,
       notification,
       stopSignal,
       deadline,
-      assertCallerCurrent,
+      assertDeliveryCurrent,
     );
     if (recoveredDelivery === 'missing') {
-      throw new SessionNotFoundError(parentSessionId);
+      throw new SessionNotFoundError(targetParentId);
     }
 
     // Keep the recovery registration until the ordinary idle reaper removes it.
@@ -1270,7 +1296,7 @@ async function deliverSentCompletion(
     // stale client registrations and provides the bounded cleanup path here.
     void awaitRecoveredParentNotification(
       bridge,
-      parentSessionId,
+      targetParentId,
       notification,
       lastEventId,
       eventEpoch,
@@ -1929,6 +1955,12 @@ export function createSubSessionLauncher(
     getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
   } = opts;
+  const parentWorktree: ColdParentWorktreeOptions = {
+    runtimeBaseDir,
+    getWorktreeRoot,
+    isTrusted,
+    restore: restoreColdWorktreeSession,
+  };
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
   const sentModeDispatchTimeoutMs =
     opts.sentModeDispatchTimeoutMs ?? SENT_MODE_DISPATCH_TIMEOUT_MS;
@@ -2176,61 +2208,18 @@ export function createSubSessionLauncher(
     }
     // A preceding turn can create or replace the sidecar without updating
     // the bridge. Recheck its identity at the guarded write.
-    const sidecarVersion = (sidecarPath: string) => {
-      const stat = lstatSync(sidecarPath, {
-        bigint: true,
-        throwIfNoEntry: false,
-      });
-      return stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}`;
-    };
-    const sidecars = [...new Set([sessionId, storedId ?? sessionId])].map(
-      (id) => {
-        const path = service.getWorktreeSessionPath(id);
-        return { path, version: sidecarVersion(path) };
+    const { validWorktrees, sidecarsUnchanged } = await inspectWorktreeSidecars(
+      {
+        service,
+        boundWorkspace,
+        sessionIds: [sessionId, storedId ?? sessionId],
+        storedId,
+        worktreeRoot,
+        checkRecordedCwd: !isLive,
+        context: 'follow-up',
+        sessionId,
       },
     );
-    const worktrees = await Promise.all(
-      sidecars.map(({ path }) => readWorktreeSessionStrict(path)),
-    );
-    const sidecarsUnchanged = () =>
-      sidecars.every(({ path, version }) => sidecarVersion(path) === version);
-    if (!sidecarsUnchanged()) {
-      throw new Error(
-        'The destination worktree state changed while preparing the follow-up. Retry the follow-up.',
-      );
-    }
-    if (worktrees.some(({ state }) => state === 'invalid')) {
-      throw new Error(
-        'The destination worktree state is invalid. Open the destination session or repair its worktree sidecar, then retry; the follow-up was not sent.',
-      );
-    }
-    const validWorktrees = worktrees.flatMap((result) =>
-      result.state === 'valid' ? [result.session] : [],
-    );
-    if (!isLive && validWorktrees.length === 0 && storedId !== undefined) {
-      const recordedCwd = await service.readSessionRecordedCwdIfReadable(
-        storedId,
-        'active',
-      );
-      if (recordedCwd !== undefined) {
-        const { recordedInWorktree, invalidWorktreeRoot } =
-          classifyRecordedSubSessionCwd(
-            recordedCwd,
-            boundWorkspace,
-            worktreeRoot,
-          );
-        if (recordedInWorktree) {
-          if (invalidWorktreeRoot) {
-            throw new InvalidWorktreeRootError(
-              'The workspace worktree.root setting is invalid or unreadable. Fix it before sending a follow-up. The follow-up was not sent to the main workspace.',
-            );
-          }
-          throw new Error(
-            'The destination worktree state is missing or invalid. Open the destination session or inspect its worktree sidecar, then retry. The follow-up was not sent to the main workspace.',
-          );
-        }
-      }
-    }
     const persistedPaths = validWorktrees.map(
       (sidecar) => sidecar.worktreePath,
     );
@@ -3380,9 +3369,7 @@ export function createSubSessionLauncher(
                     info.callerSessionId,
                     notification,
                     stopAc.signal,
-                    undefined,
-                    isolatedWorkspace,
-                    standaloneService,
+                    { isolatedWorkspace, standaloneService, parentWorktree },
                   );
                 }
                 listed?.notificationDelivered?.(notification);
@@ -4561,6 +4548,7 @@ export function createSubSessionLauncher(
               info.callerSessionId,
               notification,
               signal,
+              { assertCallerCurrent, isolatedWorkspace, parentWorktree },
             );
           },
           ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
@@ -4745,7 +4733,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
-          assertCallerCurrent,
+          { assertCallerCurrent, isolatedWorkspace, parentWorktree },
         )
           .then(() => {
             record?.notificationDelivered?.(notification);
@@ -4938,9 +4926,11 @@ export function createSubSessionLauncher(
               parentSessionId,
               pending.notification,
               stopAc.signal,
-              undefined,
-              isolatedWorkspace,
-              getStandaloneSessionService?.(),
+              {
+                isolatedWorkspace,
+                standaloneService: getStandaloneSessionService?.(),
+                parentWorktree,
+              },
             );
             taskRegistry.acknowledgePendingNotification(
               parentSessionId,
