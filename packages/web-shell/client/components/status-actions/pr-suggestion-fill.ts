@@ -16,6 +16,7 @@ export interface PrSuggestionFillRecord extends RenderedPrActionPrompt {
   readonly workspaceCwd?: string;
   readonly prUrl?: string;
   readonly prHeadSha?: string;
+  readonly draftBefore?: string;
 }
 
 export interface PrSuggestionHandledTarget {
@@ -110,7 +111,13 @@ function isStoredPrSuggestionFillRecord(
   ) {
     return false;
   }
-  return ['sessionId', 'workspaceCwd', 'prUrl', 'prHeadSha'].every((field) => {
+  return [
+    'sessionId',
+    'workspaceCwd',
+    'prUrl',
+    'prHeadSha',
+    'draftBefore',
+  ].every((field) => {
     const entry = record[field];
     return entry === undefined || typeof entry === 'string';
   });
@@ -137,6 +144,8 @@ function readStoredLastFill(
   }
 }
 
+const fillDraftBefore = new WeakMap<PrSuggestionFillRecord, string>();
+
 function writeStoredLastFill(
   record: PrSuggestionFillRecord | null,
   scope?: PrSuggestionFillScope,
@@ -151,7 +160,13 @@ function writeStoredLastFill(
     const key = prSuggestionFillStorageKey(targetScope);
     if (record) {
       if (typeof storage.setItem === 'function') {
-        storage.setItem(key, JSON.stringify(record));
+        const prior = fillDraftBefore.get(record) ?? record.draftBefore;
+        storage.setItem(
+          key,
+          JSON.stringify(
+            prior !== undefined ? { ...record, draftBefore: prior } : record,
+          ),
+        );
       }
       return;
     }
@@ -420,10 +435,18 @@ export function isDerivedFromPrSuggestionFill(
       if (candidateMismatch) mentionsOther = true;
       if (candidateMatch && !mentionsOther) mentionsRecord = true;
       if (!mentionsRecord && !mentionsOther) {
-        const scanStart = Math.max(0, windowStart - 1);
-        const scanEnd = Math.min(subLines.length, windowEnd + 1);
+        const draftBefore = record.draftBefore ?? fillDraftBefore.get(record);
+        const priorLines =
+          draftBefore !== undefined
+            ? new Set(nonEmptyLines(draftBefore))
+            : undefined;
+        const scanStart = priorLines ? 0 : Math.max(0, windowStart - 1);
+        const scanEnd = priorLines
+          ? subLines.length
+          : Math.min(subLines.length, windowEnd + 1);
         for (let w = scanStart; w < scanEnd; w++) {
           const line = subLines[w]!;
+          if (priorLines?.has(line)) continue;
           if ((line.match(/#\s*\d+/g) ?? []).length !== 1) continue;
           const hm = /#\s*(\d+)/.exec(line)!;
           const endHash = hm.index + hm[0].length === line.length;
@@ -604,6 +627,7 @@ export function createPrSuggestionFillTracker(): PrSuggestionFillTracker {
         editor.insertText(plan.insertText, { position: 'end' });
       }
       lastFill = record;
+      fillDraftBefore.set(record, draft.slice(0, 20_000));
       writeStoredLastFill(lastFill);
       return true;
     },

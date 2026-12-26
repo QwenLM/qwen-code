@@ -160,6 +160,16 @@ async function start(
   };
 }
 
+const makePrNotice = (): InboxEvent => ({
+  id: 'pr',
+  version: 'v1',
+  workspaceId: 'a',
+  sessionId: 's',
+  summary: 'PR ready',
+  kind: 'pr_ready_to_merge',
+  occurredAt: 1,
+});
+
 it('gates status, refreshes operator settings without events and invalidates model replacements', async () => {
   const f = await start();
   await f.api
@@ -234,15 +244,7 @@ it('forwards collector fingerprints across restart so cancelled notices do not r
     resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
   };
   const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
-  const notice: InboxEvent = {
-    id: 'pr',
-    version: 'v1',
-    workspaceId: 'a',
-    sessionId: 's',
-    summary: 'PR ready',
-    kind: 'pr_ready_to_merge',
-    occurredAt: 1,
-  };
+  const notice = makePrNotice();
   const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
@@ -316,15 +318,7 @@ it('dedups a cold-start late notice and admits a real close and reopen', async (
     resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
   };
   const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
-  const notice: InboxEvent = {
-    id: 'pr',
-    version: 'v1',
-    workspaceId: 'a',
-    sessionId: 's',
-    summary: 'PR ready',
-    kind: 'pr_ready_to_merge',
-    occurredAt: 1,
-  };
+  const notice = makePrNotice();
   const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
@@ -363,15 +357,7 @@ it('accepts a new notification when the fingerprint changes after a cold restart
   let currentFingerprint = 'fp-1';
   const fingerprint = (id: string) =>
     id === 'pr' ? currentFingerprint : undefined;
-  const notice: InboxEvent = {
-    id: 'pr',
-    version: 'v1',
-    workspaceId: 'a',
-    sessionId: 's',
-    summary: 'PR ready',
-    kind: 'pr_ready_to_merge',
-    occurredAt: 1,
-  };
+  const notice = makePrNotice();
   const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
@@ -450,15 +436,7 @@ it('admits a reopen after a cold-start close observation', async () => {
     resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
   };
   const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
-  const notice: InboxEvent = {
-    id: 'pr',
-    version: 'v1',
-    workspaceId: 'a',
-    sessionId: 's',
-    summary: 'PR ready',
-    kind: 'pr_ready_to_merge',
-    occurredAt: 1,
-  };
+  const notice = makePrNotice();
   const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);
@@ -498,15 +476,7 @@ it('keeps an unseen notice recovering across another admission and restart', asy
   };
   const fingerprint = (id: string) =>
     id === 'pr' ? 'fp-a' : id === 'other' ? 'fp-b' : undefined;
-  const notice: InboxEvent = {
-    id: 'pr',
-    version: 'v1',
-    workspaceId: 'a',
-    sessionId: 's',
-    summary: 'PR ready',
-    kind: 'pr_ready_to_merge',
-    occurredAt: 1,
-  };
+  const notice = makePrNotice();
   const other: InboxEvent = {
     id: 'other',
     version: 'w1',
@@ -553,15 +523,7 @@ it('recovers a persisted cold-start version after a case write failure and resta
     resolvePr: () => ({ repository: 'github.com/o/r', pr: 7 }),
   };
   const fingerprint = (id: string) => (id === 'pr' ? 'fp-1' : undefined);
-  const notice: InboxEvent = {
-    id: 'pr',
-    version: 'v1',
-    workspaceId: 'a',
-    sessionId: 's',
-    summary: 'PR ready',
-    kind: 'pr_ready_to_merge',
-    occurredAt: 1,
-  };
+  const notice = makePrNotice();
   const first = await start(adapters, [], { fingerprint, restored: false });
   await first.enable();
   first.emit(notice);

@@ -18,6 +18,9 @@ import { InboxEvents } from '../inbox/events.js';
 import { inboxExpectedHeadCurrent } from '../inbox/expected-head.js';
 import { listenForInboxTest } from '../inbox/inbox-fixtures.test-helper.js';
 import { registerInboxAgentCaseRoutes } from './inbox-agent-cases.js';
+const asHttpError = (e: unknown) =>
+  e as { status?: number; body?: { code?: string } };
+
 const base = '/daemon/inbox/agent/cases';
 const headers = { Authorization: 'Bearer test', 'x-gate': 'yes' };
 let dir: string;
@@ -509,10 +512,7 @@ it('rejects head-A cancel when head B arrives between list and decision (409)', 
         choice: 'cancel',
         expectedHead: HEAD_A,
       })
-      .then(
-        () => undefined,
-        (e: unknown) => e as { status?: number; body?: { code?: string } },
-      );
+      .then(() => undefined, asHttpError);
     expect(error?.status).toBe(409);
     expect(error?.body?.code).toBe('expected_head_mismatch');
     expect(store.get(caseA.id).case.state).not.toBe('cancelled');
@@ -570,10 +570,7 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
         choice: 'cancel',
         expectedHead: HEAD_A,
       })
-      .then(
-        () => undefined,
-        (e: unknown) => e as { status?: number; body?: { code?: string } },
-      );
+      .then(() => undefined, asHttpError);
     expect(holdError?.status).toBe(409);
     expect(holdError?.body?.code).toBe('auto_cancel_not_allowed');
     expect(store.get(held.id).case.state).toBe('awaiting_user');
@@ -595,10 +592,7 @@ it('refuses auto-cancel (expectedHead) on manual holds and non-attention events 
         choice: 'cancel',
         expectedHead: HEAD_A,
       })
-      .then(
-        () => undefined,
-        (e: unknown) => e as { status?: number; body?: { code?: string } },
-      );
+      .then(() => undefined, asHttpError);
     expect(deferred?.status).toBe(409);
     expect(deferred?.body?.code).toBe('expected_head_unavailable');
     const refreshed = ingestPr(bumped);
@@ -720,10 +714,7 @@ it('does not cancel a stale head-A case by a head-B action before ingest catches
         choice: 'cancel',
         expectedHead: HEAD_B,
       })
-      .then(
-        () => undefined,
-        (e: unknown) => e as { status?: number; body?: { code?: string } },
-      );
+      .then(() => undefined, asHttpError);
     expect(error?.status).toBe(409);
     expect(error?.body?.code).toBe('expected_head_unavailable');
     expect(store.get(caseA.id).case.state).toBe('pending');

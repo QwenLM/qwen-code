@@ -35,6 +35,12 @@ import {
 import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
 import { useStatusTail, type StatusTailPrHost } from './StatusTail';
 
+function btn(root: ParentNode, selector: string): HTMLButtonElement {
+  const el = root.querySelector<HTMLButtonElement>(selector);
+  expect(el).not.toBeNull();
+  return el!;
+}
+
 afterEach(() => {
   vi.useRealTimers();
   resetPrAttentionAckForTests();
@@ -103,9 +109,7 @@ function mountStage() {
 }
 
 function openDropdown(host: HTMLElement) {
-  const trigger = host.querySelector<HTMLButtonElement>(
-    '[data-web-shell-pr-suggestion-more]',
-  )!;
+  const trigger = btn(host, '[data-web-shell-pr-suggestion-more]');
   expect(trigger).not.toBeNull();
   act(() => {
     trigger.dispatchEvent(
@@ -218,11 +222,10 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
     try {
       renderBar();
       act(() =>
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="conflict"]',
-          )!
-          .click(),
+        btn(
+          stage.host,
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        ).click(),
       );
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]')
@@ -230,22 +233,20 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       ).toBe(text.bar.fillBlocked);
       allowFill = true;
       act(() =>
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="analyze"]',
-          )!
-          .click(),
+        btn(
+          stage.host,
+          '[data-web-shell-pr-suggestion-action="analyze"]',
+        ).click(),
       );
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]'),
       ).toBeNull();
       allowFill = false;
       act(() =>
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="conflict"]',
-          )!
-          .click(),
+        btn(
+          stage.host,
+          '[data-web-shell-pr-suggestion-action="conflict"]',
+        ).click(),
       );
       expect(
         stage.host.querySelector('[data-web-shell-pr-suggestion-fill-blocked]'),
@@ -307,19 +308,14 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
         stage.host.querySelector('[data-web-shell-pr-suggestion-watch]'),
       ).toBeNull();
       act(() =>
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="analyze"]',
-          )!
-          .click(),
+        btn(
+          stage.host,
+          '[data-web-shell-pr-suggestion-action="analyze"]',
+        ).click(),
       );
       expect(draft).toContain(`Context: \n${text.labels.analyze}`);
       act(() =>
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="all"]',
-          )!
-          .click(),
+        btn(stage.host, '[data-web-shell-pr-suggestion-action="all"]').click(),
       );
       expect(editor.replaceTextRange).toHaveBeenCalledOnce();
       expect(draft).toContain(`Context: \n${text.labels.all}`);
@@ -395,9 +391,10 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           .getAttribute('aria-label'),
       ).toContain(text.bar.openPrPanel);
       renderBar(true);
-      const refreshBtn = stage.host.querySelector<HTMLButtonElement>(
+      const refreshBtn = btn(
+        stage.host,
         '[data-web-shell-pr-suggestion-refresh]',
-      )!;
+      );
       act(() => {
         refreshBtn.click();
         refreshBtn.click();
@@ -578,9 +575,10 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
           }}
         />,
       );
-      const primaryBtn = stage.host.querySelector<HTMLButtonElement>(
+      const primaryBtn = btn(
+        stage.host,
         '[data-web-shell-pr-suggestion-action="behind"][data-direct-action="update-branch"]',
-      )!;
+      );
       act(() => primaryBtn.click());
       expect(updateSessionPrBranch).not.toHaveBeenCalled();
       const confirmDialog = stage.portalRoot.querySelector(
@@ -588,11 +586,10 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       )!;
       expect(confirmDialog).not.toBeNull();
       await act(async () => {
-        confirmDialog
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-update-branch-confirm-submit]',
-          )!
-          .click();
+        btn(
+          confirmDialog,
+          '[data-web-shell-pr-suggestion-update-branch-confirm-submit]',
+        ).click();
         await Promise.resolve();
       });
       expect(updateSessionPrBranch).toHaveBeenCalledOnce();
@@ -653,11 +650,7 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
         />,
       );
       act(() => {
-        stage1.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="ci"]',
-          )
-          ?.click();
+        btn(stage1.host, '[data-web-shell-pr-suggestion-action="ci"]')?.click();
       });
       if (!captured) {
         openDropdown(stage1.host);
@@ -716,11 +709,7 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
     try {
       stage2.render(<TailHarness pr={ciPr} portalRoot={stage2.portalRoot} />);
       act(() => {
-        stage2.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-dismiss]',
-          )!
-          .click();
+        btn(stage2.host, '[data-web-shell-pr-suggestion-dismiss]').click();
       });
       expect(readInboxAckMap()[inboxId]?.fingerprint).toBe(expectedFp);
     } finally {
@@ -804,11 +793,7 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
         <TailHarness pr={ciPr} portalRoot={stage4.portalRoot} watch={watch} />,
       );
       await act(async () => {
-        stage4.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-watch]',
-          )!
-          .click();
+        btn(stage4.host, '[data-web-shell-pr-suggestion-watch]').click();
         await Promise.resolve();
       });
       expect(startInSession).toHaveBeenCalledOnce();
@@ -889,11 +874,7 @@ describe('PrSuggestionBar S1-S3 actions lifecycle', () => {
       try {
         renderTail(ciPrA, true);
         act(() => {
-          stage.host
-            .querySelector<HTMLButtonElement>(
-              '[data-web-shell-pr-suggestion-action="ci"]',
-            )!
-            .click();
+          btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]').click();
         });
         const draft = tracker.getLastFill()!;
         expect(draft.kind).toBe('ci');

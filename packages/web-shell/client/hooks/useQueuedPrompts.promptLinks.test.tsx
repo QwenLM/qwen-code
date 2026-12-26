@@ -202,6 +202,15 @@ const promptLink = {
   promptLinkEdited: true,
 };
 
+const removedEvent = (promptId: string) => ({
+  type: 'pending_prompt_completed',
+  data: { sessionId: 'session-a', promptId, state: 'removed' },
+});
+const abortWithAdmission = (admittedPromptId: string) =>
+  Object.assign(new DOMException('Aborted', 'AbortError'), {
+    admittedPromptId,
+  });
+
 describe('useQueuedPrompts prompt-link attribution', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -523,4 +532,103 @@ describe('useQueuedPrompts prompt-link attribution', () => {
       await harness.dispose();
     }
   });
+
+  it('skips onAdmitted when removed before start before post-admission abort reject', async () => {
+    let reject: ((e: unknown) => void) | undefined;
+    sdkMock.actions.submitPrompt.mockImplementationOnce(
+      () =>
+        new Promise((_r, rej) => {
+          reject = rej;
+        }),
+    );
+    const harness = createHarness();
+    const onAdmitted = vi.fn();
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      await actPump(() => send(harness.result(), onAdmitted), 2);
+      await actPump(() =>
+        sdkMock.publishPendingEvents([removedEvent('prompt-1')]),
+      );
+      sdkMock.ownerVersion += 1;
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+      });
+      await actPump(() => reject?.(abortWithAdmission('prompt-1')), 8);
+      expect(onAdmitted).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('skips onAdmitted on late direct mid-turn accepted after removal before start', async () => {
+    let release:
+      | ((v: { accepted: boolean; messageId: string }) => void)
+      | undefined;
+    sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          release = r;
+        }),
+    );
+    const harness = createHarness();
+    const onAdmitted = vi.fn();
+    try {
+      await harness.render({
+        streamingState: 'responding',
+        sessionHasActivePrompt: true,
+      });
+      await actPump(() => send(harness.result(), onAdmitted));
+      const messageId = sdkMock.actions.enqueueMidTurnMessage.mock.calls[0]![1]!
+        .messageId as string;
+      await actPump(() =>
+        sdkMock.publishPendingEvents([removedEvent(messageId)]),
+      );
+      await actPump(() => release?.({ accepted: true, messageId }));
+      expect(onAdmitted).not.toHaveBeenCalled();
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it.each([
+    ['queued', 1],
+    ['promoted', 1],
+    ['none', 0],
+  ] as const)(
+    'reconciles dropped mid-turn reply for %s into onAdmitted',
+    async (mode, expected) => {
+      let midId = '';
+      sdkMock.actions.enqueueMidTurnMessage.mockImplementationOnce(
+        (_t: string, opts: { messageId: string }) => {
+          midId = opts.messageId;
+          return Promise.reject(new Error('connection reset'));
+        },
+      );
+      sdkMock.actions.getMidTurnMessages.mockImplementation(async () => ({
+        messages:
+          mode === 'queued' && midId
+            ? [{ messageId: midId, text: 'fix PR CI' }]
+            : [],
+        settledMessageIds: [],
+        promotedMessageIds: mode === 'promoted' && midId ? [midId] : [],
+      }));
+      const harness = createHarness();
+      const onAdmitted = vi.fn();
+      try {
+        await harness.render({
+          streamingState: 'responding',
+          sessionHasActivePrompt: true,
+        });
+        await actPump(() => send(harness.result(), onAdmitted), 15);
+        expect(sdkMock.actions.enqueueMidTurnMessage).toHaveBeenCalledTimes(1);
+        expect(onAdmitted).toHaveBeenCalledTimes(expected);
+      } finally {
+        await harness.dispose();
+      }
+    },
+  );
 });

@@ -170,17 +170,7 @@ describe('daemon sampling', () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'notify-'));
     const list = vi.fn<() => BridgeSessionSummary[]>(() => []);
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: list },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(list);
     const inbox = startInbox(
       registry,
       root,
@@ -295,17 +285,7 @@ describe('daemon sampling', () => {
 
   it('persists resolved pr_attention tombstones across daemon restart and clears them on recurrence', async () => {
     const root = await mkdtemp(join(tmpdir(), 'resolved-pr-'));
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: () => [] },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(() => []);
     const start = () =>
       startInbox(registry, root, 12345, async () => [], vi.fn());
     const r = runtime as unknown as WorkspaceRuntime;
@@ -357,17 +337,7 @@ describe('daemon sampling', () => {
 
   it('restores a full 1,000-entry tombstone sidecar above 64 KiB and cleans stale sidecars filtered by live rows', async () => {
     const root = await mkdtemp(join(tmpdir(), 'resolved-pr-cap-'));
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: () => [] },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(() => []);
     const port = 12345;
     const scope = createHash('sha256')
       .update(JSON.stringify([runtime.workspaceCwd, port]))
@@ -507,17 +477,7 @@ describe('daemon sampling', () => {
   it('notifies on write failure, trust changes and durable recovery at the same revision', async () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'notify-failure-'));
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: () => [] },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(() => []);
     const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
     const changed = vi.fn();
     const unsubscribe = inbox.subscribe(changed);
@@ -553,17 +513,7 @@ describe('daemon sampling', () => {
   it('defers observePrs snapshot writes until the next sample without subscribers', async () => {
     vi.useFakeTimers();
     const root = await mkdtemp(join(tmpdir(), 'notify-batch-'));
-    const runtime = {
-      workspaceId: 'a',
-      workspaceCwd: idle.workspaceCwd,
-      trusted: true,
-      bridge: { listWorkspaceSessions: () => [] },
-    };
-    const registry = {
-      primary: runtime,
-      list: () => [runtime],
-      getByWorkspaceId: () => runtime,
-    } as unknown as WorkspaceRegistry;
+    const { runtime, registry } = makeRegistry(() => []);
     const inbox = startInbox(registry, root, 12345, async () => [], vi.fn());
     const dir = join(root, 'serve', 'inbox');
     try {
@@ -647,6 +597,21 @@ describe('daemon sampling', () => {
     expect(inbox.resolvedPrAttention().get(second.id)).toBe(second.version);
   });
 });
+
+const makeRegistry = (list: () => unknown[]) => {
+  const runtime = {
+    workspaceId: 'a',
+    workspaceCwd: idle.workspaceCwd,
+    trusted: true,
+    bridge: { listWorkspaceSessions: list },
+  };
+  const registry = {
+    primary: runtime,
+    list: () => [runtime],
+    getByWorkspaceId: () => runtime,
+  } as unknown as WorkspaceRegistry;
+  return { runtime, registry };
+};
 
 it('livePrAttention reports all live pr_attention rows including roles filtered from evidence, with correlation keys and heads', () => {
   const inbox = new InboxEvents();

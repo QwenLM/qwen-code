@@ -427,6 +427,50 @@ describe('isDerivedFromPrSuggestionFill', () => {
     }
   });
 
+  it('excludes displaced target refs across full block while keeping pre-fill draft refs harmless', () => {
+    const url = 'https://github.com/org/repo/pull/200';
+    const prompt = ['Resolve conflicts', 'Run tests', 'Push changes', url].join(
+      '\n',
+    );
+    const base = {
+      ...fixCiRecord,
+      kind: 'conflict' as const,
+      prUrl: url,
+      prompt,
+    };
+    const tr = createPrSuggestionFillTracker();
+    tr.fill(
+      {
+        getText: () => 'Target #45\nKeep context',
+        insertText: () => {},
+        focus: () => {},
+        isShellMode: () => false,
+      } as never,
+      base,
+    );
+    const rec = tr.getLastFill()!;
+    expect(rec).toBe(base);
+    const swapped = prompt.replace(url, 'the PR below.');
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Target #45\n${swapped}\nRun only the affected tests.`,
+        rec,
+      ),
+    ).toBe(true);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `${swapped}\nRun only the affected tests.\nTarget #999`,
+        rec,
+      ),
+    ).toBe(false);
+    expect(
+      isDerivedFromPrSuggestionFill(
+        `Run only the affected tests.\nTarget #999\n${swapped}`,
+        rec,
+      ),
+    ).toBe(false);
+  });
+
   it('locates target relative to suggestion with a non-empty pre-existing draft', () => {
     const url = fixCiRecord.prUrl!;
     const replaceTarget = (text: string) =>

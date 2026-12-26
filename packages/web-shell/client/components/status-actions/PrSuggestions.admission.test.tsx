@@ -32,6 +32,7 @@ import {
 import { usePrSuggestions } from './PrSuggestions';
 
 const HEAD_A = 'a'.repeat(40);
+const SCOPE = { sessionId: 's1', workspaceCwd: '/repo' };
 const cancel123 = { choice: 'cancel', revision: 1, expectedHead: HEAD_A };
 const HEAD_B = 'b'.repeat(40);
 const NOW_ISO = '2026-12-25T00:00:00Z';
@@ -176,6 +177,18 @@ function readyWatch(): AutofixPrContextValue {
 
 type HarnessProps = Parameters<typeof HookHarness>[0];
 
+function clickCi(stage: ReturnType<typeof mountStage>) {
+  const button = btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]');
+  expect(button).not.toBeNull();
+  act(() => button!.click());
+}
+
+function btn(root: ParentNode, selector: string): HTMLButtonElement {
+  const el = root.querySelector<HTMLButtonElement>(selector);
+  expect(el).not.toBeNull();
+  return el!;
+}
+
 function renderHarness(
   stage: ReturnType<typeof mountStage>,
   session: DaemonSessionSummary,
@@ -277,7 +290,8 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
           }
         />,
       );
-      const button = stage.host.querySelector<HTMLButtonElement>(
+      const button = btn(
+        stage.host,
         '[data-web-shell-pr-suggestion-action="ci"]',
       );
       act(() => button!.click());
@@ -318,11 +332,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     try {
       const session = makeSession('s1', pr);
       renderHarness(stage, session, tracker, editor, client);
-      const ciButton = stage.host.querySelector<HTMLButtonElement>(
-        '[data-web-shell-pr-suggestion-action="ci"]',
-      );
-      expect(ciButton).not.toBeNull();
-      act(() => ciButton!.click());
+      clickCi(stage);
       const fill = tracker.getLastFill()!;
       expect(fill.prHeadSha).toBe(HEAD_A);
 
@@ -346,10 +356,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         stage.host.querySelector('[data-web-shell-pr-suggestion-bar]'),
       ).toBeNull();
 
-      const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), SCOPE);
       expect(commit).toBeDefined();
       await act(async () => commit!());
       expect(readInboxAckMap()[inboxId]).toBeDefined();
@@ -375,18 +382,11 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     const inboxB = makeEventInboxId('/repo\0s2', 'pr_attention');
     try {
       renderHarness(stage, makeSession('s1', prA), tracker, editor, client);
-      const ciButton = stage.host.querySelector<HTMLButtonElement>(
-        '[data-web-shell-pr-suggestion-action="ci"]',
-      );
-      expect(ciButton).not.toBeNull();
-      act(() => ciButton!.click());
+      clickCi(stage);
       const fill = tracker.getLastFill()!;
 
       renderHarness(stage, makeSession('s2', prB), tracker, editor, client);
-      const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft().trim(), SCOPE);
       await act(async () => commit!());
       expect(readInboxAckMap()[inboxA]).toBeDefined();
       expect(readInboxAckMap()[inboxB]).toBeUndefined();
@@ -423,10 +423,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       expect(tracker.fill(editor, legacy)).toBe(true);
       draftEd.setDraft(legacyPrompt);
       renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
-      const commit = tracker.prepareSubmit(draftEd.getDraft(), {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft(), SCOPE);
       await act(async () => commit?.());
       expect(decideInboxCase).not.toHaveBeenCalled();
       expect(readInboxAckMap()[inboxId]).toBeUndefined();
@@ -454,11 +451,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         client,
       );
       act(() => {
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="ci"]',
-          )!
-          .click();
+        btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]').click();
       });
       // Switch to another workspace with the SAME sessionId and PR head.
       renderHarness(
@@ -468,10 +461,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         editor,
         client,
       );
-      const commit = tracker.prepareSubmit(draftEd.getDraft(), {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
+      const commit = tracker.prepareSubmit(draftEd.getDraft(), SCOPE);
       await act(async () => commit!());
       expect(readInboxAckMap()[inboxA]).toBeDefined();
       expect(readInboxAckMap()[inboxB]).toBeUndefined();
@@ -495,10 +485,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     // start, then run the editor draft commit synchronously on return.
     let capturedAdmission: (() => void) | undefined;
     const submit = vi.fn((prompt: string, commit: () => void) => {
-      capturedAdmission = tracker.prepareSubmit(prompt, {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
+      capturedAdmission = tracker.prepareSubmit(prompt, SCOPE);
       commit();
       return true;
     });
@@ -520,9 +507,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       });
       // 1) Edit URL to another PR (#999) and send from details.
       act(() => {
-        stage.host
-          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
-          .click();
+        btn(stage.host, '[data-web-shell-followup-edit]').click();
       });
       let area = document.querySelector('textarea')!;
       const retargeted = area.value.replaceAll(PR_A_URL, PR_B_URL);
@@ -542,9 +527,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
       // 2) Send the intact details prompt: editor commit ran and cleared the
       // tracked record, but no sync happens until admission commit runs.
       act(() => {
-        stage.host
-          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
-          .click();
+        btn(stage.host, '[data-web-shell-followup-edit]').click();
       });
       area = document.querySelector('textarea')!;
       act(() => {
@@ -577,11 +560,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     try {
       renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
       act(() => {
-        stage.host
-          .querySelector<HTMLButtonElement>(
-            '[data-web-shell-pr-suggestion-action="ci"]',
-          )!
-          .click();
+        btn(stage.host, '[data-web-shell-pr-suggestion-action="ci"]').click();
       });
       const previous = tracker.getLastFill()!;
       expect(previous).not.toBeNull();
@@ -591,9 +570,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
         submit,
       });
       act(() => {
-        stage.host
-          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
-          .click();
+        btn(stage.host, '[data-web-shell-followup-edit]').click();
       });
       const area = document.querySelector('textarea')!;
       act(() => {
@@ -682,10 +659,7 @@ describe('usePrSuggestions admission inbox sync on stable identity', () => {
     try {
       expect(tracker.fill(editor, commentRecord)).toBe(true);
       renderHarness(stage, makeSession('s1', pr), tracker, editor, client);
-      const commit = tracker.prepareSubmit(commentRecord.prompt, {
-        sessionId: 's1',
-        workspaceCwd: '/repo',
-      });
+      const commit = tracker.prepareSubmit(commentRecord.prompt, SCOPE);
       expect(commit).toBeDefined();
       await act(async () => commit!());
       expect(readInboxAckMap()[inboxId]).toBeUndefined();
