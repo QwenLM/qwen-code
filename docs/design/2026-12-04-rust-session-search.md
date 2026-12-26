@@ -4,7 +4,7 @@
 
 - **Status:** Implemented (merged via PR #19167 in `4e48cc22f75e`; `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin` binaries verified by `.github/workflows/verify-session-scan-helper.yml`)
 - **Date:** 2026-12-04
-- **Related PRs / Issues:** PR #19167 (merged `4e48cc22f75e`), follow-up issue #19200, follow-up issue #19596 (implemented by PR #19613, merged `fceaf5126e9`); follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
+- **Related PRs / Issues:** PR #19167 (merged `4e48cc22f75e`), follow-up issue #19200 (PR #19271), follow-up issue #19596 (implemented by PR #19613, merged `fceaf5126e9`); follow-up to PR #19011 (`qwen-session-scan` directory scanner); orthogonal to PR #19163 (transcript indexing)
 
 ## Problem Statement
 
@@ -33,7 +33,7 @@
 - Adding a persistent inverted / full-text index on disk.
 - Searching archived sessions (current scope remains `active`, matching existing `searchSessionContent`).
 - Changing the REST API contract or snippet formatting.
-- Modifying `session-scanner.ts` or `session-scanner.test.ts` (avoiding direct merge conflicts with PR #19163).
+- Modifying `session-scanner.ts` or `session-scanner.test.ts`. PR #19167 kept to this so that it would not collide with PR #19163; a follow-up may touch `session-scanner.ts` only for an additive, read-only surface. PR #19271 no longer touches it: it first added a read-only accessor for that purpose and now reuses `isSessionScannerBinaryRetired`, which `main` added in #19832 with the same body. `session-scanner.test.ts` stays untouched.
 
 ## Proposed Solution
 
@@ -74,7 +74,7 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 
 ### 2. TypeScript Orchestration Module (`session-search-scanner.ts`)
 
-To comply with `scripts/ts-file-size-ratchet.json` (lowering the `sessionService.ts` ceiling from `7,693` to `7,473` lines after extraction) and avoid touching `session-scanner.ts` (PR #19163), all search helpers and dual-track orchestration live in a dedicated sibling module `packages/core/src/services/session-search-scanner.ts`:
+To comply with `scripts/ts-file-size-ratchet.json` (lowering the `sessionService.ts` ceiling from `7,693` to `7,473` lines after extraction), and at the time also to keep clear of `session-scanner.ts` while PR #19163 was open (the current rule is the non-goal above), all search helpers and dual-track orchestration live in a dedicated sibling module `packages/core/src/services/session-search-scanner.ts`:
 
 - **Authoritative business predicates remain in TypeScript**:
   - `sessionBelongsToCurrentProject(sessionId, cwd, signal)` is evaluated in TS on every Rust `"match"` entry before opening the file; foreign-project hits are discarded without counting toward `maxResults`.
@@ -90,13 +90,13 @@ To comply with `scripts/ts-file-size-ratchet.json` (lowering the `sessionService
 
 ## Design Decisions and Rationale
 
-| Decision            | Choice                                                                                      | Rationale                                                                                                                                                      |
-| ------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Helper binary       | New `search-sessions` subcommand in `qwen-session-scan`                                     | Zero new binary distribution/packaging pipelines; reuses `resolveSessionScanner` and `verify-session-scan-helper.yml`.                                         |
-| TS module placement | New `session-search-scanner.ts` + thin delegation in `sessionService.ts`                    | Lowers the `sessionService.ts` TS ratchet ceiling from 7,693 to 7,473 lines and avoids touching `session-scanner.ts` while PR #19163 is open.                  |
-| Query transport     | `--query-stdin`                                                                             | Prevents leaking query text in `ps` argv, avoids flag parsing ambiguity and `ARG_MAX` limits.                                                                  |
-| Output transport    | Ordered streaming NDJSON with `(lineOffset, lineLength)`                                    | Enables immediate early-stop when TS reaches `maxResults`, avoids stdout buffer blowup on huge lines, and keeps snippet construction 100% authoritative in TS. |
-| Unicode parity      | Exact 25-char ECMA-262 whitespace + `char::to_lowercase()` + `ς→σ`, TS confirms every match | Proven 0-diff across all 1,114,112 code points; TS re-confirmation guarantees byte-identical snippets even if future Unicode versions diverge.                 |
+| Decision            | Choice                                                                                      | Rationale                                                                                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Helper binary       | New `search-sessions` subcommand in `qwen-session-scan`                                     | Zero new binary distribution/packaging pipelines; reuses `resolveSessionScanner` and `verify-session-scan-helper.yml`.                                                                                  |
+| TS module placement | New `session-search-scanner.ts` + thin delegation in `sessionService.ts`                    | Lowers the `sessionService.ts` TS ratchet ceiling from 7,693 to 7,473 lines; it also kept PR #19167 clear of `session-scanner.ts` while PR #19163 was open (historical reason, see the non-goal above). |
+| Query transport     | `--query-stdin`                                                                             | Prevents leaking query text in `ps` argv, avoids flag parsing ambiguity and `ARG_MAX` limits.                                                                                                           |
+| Output transport    | Ordered streaming NDJSON with `(lineOffset, lineLength)`                                    | Enables immediate early-stop when TS reaches `maxResults`, avoids stdout buffer blowup on huge lines, and keeps snippet construction 100% authoritative in TS.                                          |
+| Unicode parity      | Exact 25-char ECMA-262 whitespace + `char::to_lowercase()` + `ς→σ`, TS confirms every match | Proven 0-diff across all 1,114,112 code points; TS re-confirmation guarantees byte-identical snippets even if future Unicode versions diverge.                                                          |
 
 ## Constraints and Risks
 
