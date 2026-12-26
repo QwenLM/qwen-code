@@ -22,7 +22,7 @@ import {
   ToolCallStatus,
 } from '../types.js';
 import { HistoryItemDisplay } from './HistoryItemDisplay.js';
-import { ShowMoreLines } from './ShowMoreLines.js';
+import { ShowMoreLines, useShowMoreLines } from './ShowMoreLines.js';
 import { Notifications } from './Notifications.js';
 import { OverflowProvider } from '../contexts/OverflowContext.js';
 import { useUIState } from '../contexts/UIStateContext.js';
@@ -160,6 +160,28 @@ const virtualIsStaticItem = (item: VpItem) =>
 interface MainContentProps {
   footerRef?: RefObject<DOMElement | null>;
   scrollActionsRef?: React.MutableRefObject<ScrollActions | null>;
+}
+
+function HistoryViewport({
+  height,
+  constrainHeight,
+  children,
+}: {
+  height: number;
+  constrainHeight: boolean;
+  children: (rows: number) => React.ReactNode;
+}) {
+  const showHint = useShowMoreLines(constrainHeight);
+  const rows = showHint && height > 1 ? height - 1 : height;
+  // Changing the set of overflowing items need not re-render the list
+  // when the height reserved for its hint stays the same.
+  const list = useMemo(() => children(rows), [children, rows]);
+  return (
+    <>
+      {list}
+      {height > 1 && <ShowMoreLines constrainHeight={constrainHeight} />}
+    </>
+  );
 }
 
 export const MainContent = ({
@@ -762,21 +784,29 @@ export const MainContent = ({
 
     return (
       <OverflowProvider>
-        <ScrollableList
-          ref={scrollRef}
-          hasFocus={viewportInteractive}
-          data={allVirtualItems}
-          renderItem={renderVirtualItem}
-          estimatedItemHeight={virtualEstimatedItemHeight}
-          keyExtractor={getVirtualKey}
-          initialScrollIndex={
-            allVirtualItems.length <= 1 ? 0 : SCROLL_TO_ITEM_END
-          }
-          isStaticItem={virtualIsStaticItem}
-          containerHeight={scrollContainerHeight}
-          measureAtFullHeight={hasPendingPlainTextConfirmation}
-          showScrollbar={showScrollbar}
-        />
+        <HistoryViewport
+          height={scrollContainerHeight}
+          constrainHeight={uiState.constrainHeight}
+        >
+          {(rows) => (
+            <ScrollableList
+              ref={scrollRef}
+              hasFocus={viewportInteractive}
+              data={allVirtualItems}
+              renderItem={renderVirtualItem}
+              estimatedItemHeight={virtualEstimatedItemHeight}
+              keyExtractor={getVirtualKey}
+              initialScrollIndex={
+                allVirtualItems.length <= 1 ? 0 : SCROLL_TO_ITEM_END
+              }
+              isStaticItem={virtualIsStaticItem}
+              containerHeight={rows}
+              renderWindowHeight={scrollContainerHeight}
+              measureAtFullHeight={hasPendingPlainTextConfirmation}
+              showScrollbar={showScrollbar}
+            />
+          )}
+        </HistoryViewport>
         <TextSelectionController
           isActive={!uiState.dialogsVisible}
           eventsPaused={contextMenuOpen !== null}
@@ -806,7 +836,6 @@ export const MainContent = ({
           }
           selectionQueryRef={selectionQueryRef}
         />
-        <ShowMoreLines constrainHeight={uiState.constrainHeight} />
       </OverflowProvider>
     );
   }

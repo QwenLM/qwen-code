@@ -14,19 +14,20 @@ interface ShowMoreLinesProps {
   constrainHeight: boolean;
 }
 
-export const ShowMoreLines = ({ constrainHeight }: ShowMoreLinesProps) => {
+export function useShowMoreLines(constrainHeight: boolean) {
   const overflowState = useOverflowState();
   const streamingState = useStreamingContext();
 
-  if (
-    overflowState === undefined ||
-    overflowState.overflowingIds.size === 0 ||
-    !constrainHeight ||
-    !(
-      streamingState === StreamingState.Idle ||
-      streamingState === StreamingState.WaitingForConfirmation
-    )
-  ) {
+  return Boolean(
+    overflowState?.overflowingIds.size &&
+      constrainHeight &&
+      (streamingState === StreamingState.Idle ||
+        streamingState === StreamingState.WaitingForConfirmation),
+  );
+}
+
+export const ShowMoreLines = ({ constrainHeight }: ShowMoreLinesProps) => {
+  if (!useShowMoreLines(constrainHeight)) {
     return null;
   }
 
