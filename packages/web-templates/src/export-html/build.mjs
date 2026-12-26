@@ -975,13 +975,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (component CSS 2,062,472). The sheet UI and locale copy stay
 // transcript-stubbed, the forbidden-input guard passes, and the third-party
 // input mix is unchanged. Re-track with the same 713 / 1,713 margins.
-// Merging main 5958e40fc200 with the in-session Codex slices (workspace-agent
-// Codex copy across the inlined locales and transcript-reachable agent run
-// status) measures 2,161,836 injected JS bytes on both CI Node 22 and local
-// Node 26.12.1 (component CSS separate), with FORBIDDEN_DOCUMENT_INPUTS
-// passing and the third-party input mix unchanged.
+// Main 3313ec75965f (PR #20282 merged onto db25682a5d91, which included
+// #22183, #22551, #22599, and #20735 after 707feeac835a9) and 5958e40fc200
+// (#21946) measure 2,161,824 injected JS bytes on both Linux CI (Node 22.23.4)
+// and macOS (Node 24.12.0), with component CSS unchanged at 2,062,472,
+// third-party inputs unchanged, and the forbidden-input guard passing.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_836;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_161_824;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
