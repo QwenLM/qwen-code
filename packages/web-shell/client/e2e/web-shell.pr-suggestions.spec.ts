@@ -234,6 +234,13 @@ for (const { width, lifecycle, keyboard, details } of [
     expect(body).toContain('Inspect tests first.');
     expect(body).toContain(url);
     expect(body.includes('unsent draft')).toBe(!keyboard);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          localStorage.getItem('qwen-web-shell-event-inbox-acks-v1'),
+        ),
+      )
+      .toContain(`pr:github.com/example/repo#200:conflict:0:${'b'.repeat(40)}`);
   });
 }
 
