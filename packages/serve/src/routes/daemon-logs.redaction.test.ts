@@ -1361,6 +1361,13 @@ describe('daemon log redaction escape boundaries', () => {
         String.raw`{\"message\":\"authorization: OAuth realm=\\\"Photos\\\" oauth_signature=DoubleEscapedOAuthSecret\"}`,
       ),
     ).toBe(String.raw`{\"message\":\"authorization: [REDACTED]\"}`);
+    expect(
+      redactDaemonLogText(
+        String.raw`{\u0022message\u0022:\u0022authorization: OAuth realm=\\\u0022Photos\\\u0022 oauth_signature=UnicodeEscapedOAuthSecret\u0022}`,
+      ),
+    ).toBe(
+      String.raw`{\u0022message\u0022:\u0022authorization: [REDACTED]\u0022}`,
+    );
   });
 
   it('keeps closed PEM blocks redacted across header-looking lines', () => {

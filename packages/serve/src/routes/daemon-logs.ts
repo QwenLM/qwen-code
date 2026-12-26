@@ -147,7 +147,7 @@ function redactAuthorizationHeaderQuotedValue(line: string): string {
 // literal scan), and `_`/`-` before it is accepted as a prefixed-name
 // boundary; any prefix text stays outside the replaced span.
 const AUTH_HEADER_PREFIX_SRC =
-  '(?:(?<![A-Za-z0-9])|(?<=[_-]))((?:proxy-)?authorization\\s*[:=]\\s*)';
+  '(?:(?<![A-Za-z0-9])|(?<=[_-])|(?<=\\\\u002[27]))((?:proxy-)?authorization\\s*[:=]\\s*)';
 const DIGEST_AUTH_RE = new RegExp(
   `${AUTH_HEADER_PREFIX_SRC}Digest\\s+[^\\r\\n]*`,
   'gi',
@@ -2131,7 +2131,7 @@ function redactUnknownSchemeAuthHeaders(line: string): string {
       const escapedEnd = Number.isFinite(enclosingEscaped.end)
         ? enclosingEscaped.end
         : line.length;
-      if (escapedEnd > end) end = escapedEnd;
+      if (enclosingSpan === null || escapedEnd > end) end = escapedEnd;
     }
     if (end <= prefixEnd) end = prefixEnd;
     out += line.slice(cursor, match.index) + match[1]! + '[REDACTED]';
