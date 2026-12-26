@@ -329,6 +329,7 @@ describe('no-AK integration CI wiring', () => {
       './sdk-typescript/workflow-intent.test.ts',
       './sdk-typescript/workflow-mode.test.ts',
       './sdk-typescript/session-id.test.ts',
+      './cli/stream-retry-budget.test.ts',
     ];
     expect(packageJson.scripts[NO_AK_SCRIPT]).toBe(
       [

@@ -51,9 +51,11 @@ import {
   getOuterRateLimitInnerMaxAttempts,
   planStreamRateLimitRetry,
   resolveInnerRetryPolicy,
+  resolveStreamRetryConfig,
   RetryRouteSwitchedError,
   shouldEnterStreamRateLimitRetry,
   shouldRetryStreamEstablishmentError,
+  streamRetryDelayMs,
   type RefreshedRetryRoute,
 } from './llm-chat-retry.js';
 import { beginRetryWait } from '../utils/retry-wait.js';
@@ -904,32 +906,6 @@ const INVALID_STREAM_RETRY_CONFIG = {
   transientMaxRetries: 4,
   protocolTagLeakMaxRetries: 2,
   initialDelayMs: 2000,
-};
-
-const STREAM_RETRY_CONFIG = {
-  maxRetries: 2,
-  initialDelayMs: 1000,
-  /**
-   * Budget for *continuation* recovery after a mid-stream cut that already
-   * delivered output (issue #7832) — a socket-level failure, or a status-less
-   * upstream failure the provider traced with its own request id. This is a
-   * different mechanism from the `maxRetries` replay above and therefore has
-   * its own budget: a replay re-sends the request from scratch and is only
-   * legal before any chunk reached callers, while a continuation keeps the
-   * delivered output and asks the model to resume from it. A single long
-   * generation can be cut more than once by the same gateway idle timeout, so
-   * this is sized like {@link MAX_OUTPUT_RECOVERY_ATTEMPTS} rather than like
-   * the replay budget.
-   */
-  maxContinuationRetries: 3,
-  /**
-   * Shared budget for replays and continuations after an inactivity timeout
-   * that hit while a tool call's arguments were still open. Providers that
-   * withhold arguments until they are complete go silent for exactly that
-   * stretch, so the same request tends to stall the same way again; one retry
-   * covers a transient cut without spending every budget on a repeat.
-   */
-  maxToolArgumentStallRetries: 1,
 };
 
 function getToolArgumentStallRetryError(error: unknown) {
@@ -5174,10 +5150,11 @@ export class LlmChat {
             // ask the model to resume from.
             const isReplayableStreamError =
               isContinuableStreamCut || isServerStreamError;
+            const streamRetry = resolveStreamRetryConfig(retryRoute.cgConfig);
             const toolArgumentStallBudgetLeft =
               !toolArgumentStall ||
               toolArgumentStallRetryCount <
-                STREAM_RETRY_CONFIG.maxToolArgumentStallRetries;
+                streamRetry.maxToolArgumentStallRetries;
 
             // Replay transient server errors and curated socket-level failures
             // before any content (non-thought output) has reached callers.
@@ -5215,14 +5192,16 @@ export class LlmChat {
             if (
               isReplayableStreamError &&
               canReplayAttempt &&
-              streamReplayRetryCount < STREAM_RETRY_CONFIG.maxRetries &&
+              streamReplayRetryCount < streamRetry.maxRetries &&
               toolArgumentStallBudgetLeft
             ) {
               self.popPendingPartialAssistantTurn();
               streamReplayRetryCount++;
               if (toolArgumentStall) toolArgumentStallRetryCount++;
-              const delayMs =
-                STREAM_RETRY_CONFIG.initialDelayMs * streamReplayRetryCount;
+              const delayMs = streamRetryDelayMs(
+                streamRetry,
+                streamReplayRetryCount,
+              );
               debugLogger.warn(
                 isServerStreamError
                   ? 'Server stream retry scheduled'
@@ -5231,7 +5210,7 @@ export class LlmChat {
                   retryPath: 'stream',
                   retryDecision: 'retry',
                   attempt: streamReplayRetryCount,
-                  maxRetries: STREAM_RETRY_CONFIG.maxRetries,
+                  maxRetries: streamRetry.maxRetries,
                   retryDelayMs: delayMs,
                   yieldedNonContentChunks: streamYieldedChunk,
                   errorKind: classification.kind,
@@ -5314,8 +5293,7 @@ export class LlmChat {
               !attemptClosedWithOwnOutput &&
               !streamYieldedFunctionCall &&
               transportContinuationText.trim().length > 0 &&
-              transportContinuationCount <
-                STREAM_RETRY_CONFIG.maxContinuationRetries &&
+              transportContinuationCount < streamRetry.maxContinuationRetries &&
               toolArgumentStallBudgetLeft;
             if (canContinueAfterTransportCut) {
               self.popPendingPartialAssistantTurn();
@@ -5328,13 +5306,15 @@ export class LlmChat {
               // stripped, so this carries no fragment twice.
               transportContinuationPrefix = transportContinuationParts;
               pendingTransportPrefix = transportContinuationPrefix;
-              const delayMs =
-                STREAM_RETRY_CONFIG.initialDelayMs * transportContinuationCount;
+              const delayMs = streamRetryDelayMs(
+                streamRetry,
+                transportContinuationCount,
+              );
               debugLogger.warn('Transport stream continuation scheduled', {
                 retryPath: 'stream',
                 retryDecision: 'continue',
                 attempt: transportContinuationCount,
-                maxRetries: STREAM_RETRY_CONFIG.maxContinuationRetries,
+                maxRetries: streamRetry.maxContinuationRetries,
                 retryDelayMs: delayMs,
                 errorKind: classification.kind,
                 transportCode: classification.transportCode,
@@ -5378,10 +5358,9 @@ export class LlmChat {
                         ? 'skipped_terminal_finish_reason'
                         : 'skipped_after_content',
                   attempts: streamReplayRetryCount,
-                  maxRetries: STREAM_RETRY_CONFIG.maxRetries,
+                  maxRetries: streamRetry.maxRetries,
                   continuationAttempts: transportContinuationCount,
-                  maxContinuationRetries:
-                    STREAM_RETRY_CONFIG.maxContinuationRetries,
+                  maxContinuationRetries: streamRetry.maxContinuationRetries,
                   errorKind: classification.kind,
                   transportCode: classification.transportCode,
                   classificationReason: classification.reason,

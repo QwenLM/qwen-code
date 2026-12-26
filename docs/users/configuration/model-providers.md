@@ -320,6 +320,10 @@ This auth type supports not only OpenAI's official API but also any OpenAI-compa
           "maxRetries": 3,
           "retryInitialDelayMs": 3000,
           "retryMaxDelayMs": 30000,
+          "streamReplayMaxRetries": 2,
+          "streamContinuationMaxRetries": 3,
+          "streamRetryInitialDelayMs": 1000,
+          "streamRetryMaxDelayMs": 30000,
           "enableCacheControl": true,
           "contextWindowSize": 128000,
           "modalities": {
@@ -389,6 +393,7 @@ When pointing an entry at a hosted OpenAI-compatible gateway, set `baseUrl` to t
 
 Things to know when configuring custom OpenAI-compatible endpoints:
 
+- **Gateways that cut long streams have a retry budget you can set.** A stream that is cut while being read — a gateway closing a long-lived connection — is replayed if nothing has reached the screen yet (`streamReplayMaxRetries`, default `2`), or continued from the text already delivered (`streamContinuationMaxRetries`, default `3`). The wait before each attempt doubles from `streamRetryInitialDelayMs` (default `1000`) up to `streamRetryMaxDelayMs` (default `30000`), with jitter. `0` turns a path off. A model's entry wins over `model.generationConfig` for any of the four.
 - **Model defaults are looked up by normalized model ID.** For an ID such as `vendor/model-name`, Qwen Code strips the slash prefix before looking up the context window, output limit, and input modalities. When the lookup has no match, Qwen Code uses generic defaults.
 - **Match the configuration to your endpoint.** Pin `generationConfig.contextWindowSize` if the endpoint serves a smaller window. For most models, set `generationConfig.modalities` to override the inferred input support. For example, `{ "image": true }` enables image input, while `{}` selects text-only input. Models with enforced input modalities, such as IDs beginning with `MiniMax-M3`, keep their built-in values.
 
