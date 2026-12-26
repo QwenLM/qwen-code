@@ -18,6 +18,9 @@ import { extractionStatements } from './extraction-statements.js';
 import type { AutoMemoryExtractionExecutionResult } from './extractionAgentPlanner.js';
 import {
   hasGroundedValue,
+  isExceptionSentence,
+  matchesTopic,
+  MAX_PROPOSAL_KEYWORDS,
   selectIncrementalChanges,
   type Change,
 } from './incremental-selection.js';
@@ -87,7 +90,7 @@ const schema = {
           keywords: {
             type: 'array',
             minItems: 2,
-            maxItems: 6,
+            maxItems: MAX_PROPOSAL_KEYWORDS,
             items: { type: 'string', minLength: 1, maxLength: 64 },
           },
           fact: { type: 'string', minLength: 1, maxLength: MAX_FACT_LENGTH },
@@ -147,18 +150,45 @@ function sourceSentence(
   return undefined;
 }
 
-// 连续子串也可能截断主语或丢失逗号后的例外。允许略去句末标点，不拼接剩余文本。
+const ruleSentences = new Intl.Segmenter('und', { granularity: 'sentence' });
+
 function hasCompleteBoundaries(statements: string[], fact: string): boolean {
+  // 句末的 Markdown 或闭引号可能被分到下一句，只定位到正文末尾。
+  const body = fact.replace(/[\p{Pe}\p{Pf}"'*`_]+$/u, '');
   return statements.some((text) => {
-    const start = text.indexOf(fact);
-    if (start < 0) return false;
-    const before = text.slice(0, start);
-    if (/[\p{L}\p{N}]$/u.test(before)) return false;
-    const prefix = before.split(/[.!?。！？\r\n]/u).at(-1) ?? '';
-    if (/仅限|仅在|限于|除非|只有|\b(?:only|unless|except|if)\b/iu.test(prefix))
-      return false;
-    const rest = text.slice(start + fact.length).trimStart();
-    return !rest || /[.!?。！？]$/u.test(fact) || /^[.!?。！？]/u.test(rest);
+    // 分号和句点后的空白也能分隔独立指令。等长替换保留原文偏移，不拆小数和版本号。
+    const sentences = ruleSentences.segment(
+      text.replace(/[;；]|\.(?=\s)/gu, '\n'),
+    );
+    let match = text.indexOf(fact);
+    while (match >= 0) {
+      const start = match;
+      const first = sentences.containing(start);
+      const last = sentences.containing(start + body.length - 1);
+      if (!first || !last) return false;
+      // 同一短语可在后一句独立出现，不能只检查第一次匹配。
+      match = text.indexOf(fact, first.index + first.segment.length);
+      const prefix = text
+        .slice(first.index, start)
+        .replace(/[\s\p{Ps}\p{Pi}"'*`_]+$/u, '')
+        .trimStart();
+      // 只允许略去包装符、更正标签或独立的当次任务，不能从条件中间截取。
+      if (
+        prefix &&
+        !/^(?:(?:correction|更正|纠正)\s*[:：]|(?:这次|本次|这回|今天)先[^，,]+[，,])$/iu.test(
+          prefix,
+        )
+      )
+        continue;
+      const end = last.index + last.segment.length;
+      const rest = text.slice(start + body.length, end);
+      if (!/^[\s\p{Pe}\p{Pf}"'*`_.!?。！？;；]*$/u.test(rest)) continue;
+      const next = text.slice(end).search(/\S/u);
+      if (next < 0) return true;
+      const following = sentences.containing(end + next)?.segment;
+      if (!following || !isExceptionSentence(following)) return true;
+    }
+    return false;
   });
 }
 
@@ -393,12 +423,26 @@ export async function extractIncrementally(
   const selected = await selectIncrementalChanges(
     config,
     statements,
-    candidates.map(({ doc }) => doc),
+    docs,
     abortSignal,
   );
   assertCurrent();
   const changes = selected ?? (await propose(false)) ?? (await propose(true));
   if (!changes) throw new Error('Invalid memory change or missing source.');
+  // 未提供给提案模型的旧主题也可能是修改目标，新增前交由完整记忆代理判断。
+  if (
+    !selected &&
+    docs.length > candidates.length &&
+    changes.some(
+      (change) =>
+        !change.target &&
+        docs.some(
+          (doc) =>
+            !candidates.some((c) => c.doc === doc) && matchesTopic(change, doc),
+        ),
+    )
+  )
+    return undefined;
   // 旧主题可能包含手写字段、多个事实或保留区文件，不能用单条事实覆盖。
   if (
     changes.some(

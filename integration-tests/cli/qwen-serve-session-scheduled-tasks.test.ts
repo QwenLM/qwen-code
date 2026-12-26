@@ -17,7 +17,7 @@ import { DaemonClient } from '@qwen-code/sdk';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   fakeToolCall,
-  isIncrementalMemoryRequest,
+  incrementalMemoryResponseKey,
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
@@ -179,7 +179,8 @@ const english: TranslateFn = ((key: string) => {
 
 beforeAll(async () => {
   fake = await startFakeOpenAIServer(({ body }) => {
-    if (isIncrementalMemoryRequest(body)) return { content: '{"changes":[]}' };
+    const memoryKey = incrementalMemoryResponseKey(body);
+    if (memoryKey) return { content: JSON.stringify({ [memoryKey]: [] }) };
     const last = latestUserText(JSON.stringify(body));
     if (last.includes('CREATE_SESSION_CRON_')) {
       return {
@@ -299,7 +300,7 @@ describe('real daemon session scheduled tasks', () => {
         .slice(requestsAtStart)
         .filter(
           ({ body }) =>
-            !isIncrementalMemoryRequest(body) &&
+            !incrementalMemoryResponseKey(body) &&
             latestUserText(JSON.stringify(body)).includes(CREATE_MANUAL_PROMPT),
         );
 

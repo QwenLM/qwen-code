@@ -151,8 +151,11 @@ describe('incremental memory extraction', () => {
       const { name, args } = mocks.run.mock.calls[0][1];
       expect(name).toBe('write_file');
       expect(
-        parseAutoMemoryTopicDocument(args.file_path, args.content)?.body,
-      ).toBe(fact);
+        parseAutoMemoryTopicDocument(args.file_path, args.content),
+      ).toMatchObject({
+        body: fact,
+        category: 'practice_standard',
+      });
     });
 
     it('deduplicates SQL keywords without changing the case in the saved fact', async () => {
@@ -191,28 +194,42 @@ describe('incremental memory extraction', () => {
       },
     );
 
-    it('stores only the selected user preference from a batch of statements', async () => {
-      const fact = 'Across all projects I prefer a brief summary before logs.';
-      mocks.predict.mockResolvedValueOnce({
-        keep: [{ id: 2, signal: 'I prefer', scope: 'user', type: 'feedback' }],
-      });
-      const result = await extractIncrementally(config, root, 'session', [
-        { role: 'user', parts: [{ text: 'Run the tests.' }] },
-        { role: 'user', parts: [{ text: fact }] },
-      ]);
-      expect(result).toMatchObject({
-        touchedUserScope: true,
-        touchedProjectScope: false,
-      });
-      expect(mocks.predict).toHaveBeenCalledOnce();
-      expect(mocks.run).toHaveBeenCalledOnce();
-      const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
-      expect(path.dirname(file)).toBe(
-        path.join(getUserAutoMemoryRoot(), 'feedback'),
-      );
-      expect(content.trim().endsWith(fact)).toBe(true);
-      expect(content).not.toContain('Run the tests.');
-    });
+    it.each([
+      [
+        'feedback',
+        'I prefer',
+        'a brief summary before logs',
+        'communication_preference',
+      ],
+      ['user', 'I am', 'a software engineer', 'basic_information'],
+    ])(
+      'stores only the selected %s statement with its category',
+      async (type, signal, value, category) => {
+        const fact = `Across all projects ${signal} ${value}.`;
+        mocks.predict.mockResolvedValueOnce({
+          keep: [{ id: 2, signal, scope: 'user', type }],
+        });
+        const result = await extractIncrementally(config, root, 'session', [
+          { role: 'user', parts: [{ text: 'Run the tests.' }] },
+          { role: 'user', parts: [{ text: fact }] },
+        ]);
+        expect(result).toMatchObject({
+          touchedUserScope: true,
+          touchedProjectScope: false,
+        });
+        expect(mocks.predict).toHaveBeenCalledOnce();
+        expect(mocks.run).toHaveBeenCalledOnce();
+        const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+        expect(path.dirname(file)).toBe(
+          path.join(getUserAutoMemoryRoot(), type),
+        );
+        expect(parseAutoMemoryTopicDocument(file, content)?.category).toBe(
+          category,
+        );
+        expect(content.trim().endsWith(fact)).toBe(true);
+        expect(content).not.toContain('Run the tests.');
+      },
+    );
 
     it('writes independent project and user rules together after one selection', async () => {
       const preference = 'Across all projects I prefer summaries in Spanish.';
@@ -311,8 +328,8 @@ describe('incremental memory extraction', () => {
       },
     );
 
-    async function seedReleaseTopic() {
-      mocks.predict.mockResolvedValueOnce({ keep: [selected] });
+    async function seedReleaseTopic(type = selected.type) {
+      mocks.predict.mockResolvedValueOnce({ keep: [{ ...selected, type }] });
       await ask();
       const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
       const doc = parseAutoMemoryTopicDocument(file, content);
@@ -321,6 +338,188 @@ describe('incremental memory extraction', () => {
       mocks.run.mockClear();
       return { file, content, doc };
     }
+
+    it('writes separate subjects in one scope with the same schema as a single input', async () => {
+      const facts = [
+        '红山门店的营业日固定从早上五点开始。',
+        '蓝溪门店的营业日固定从清晨六点开始。',
+      ];
+      const keep = facts.map((_, i) => ({
+        ...selected,
+        signal: '固定从',
+        id: i + 1,
+      }));
+      mocks.predict
+        .mockResolvedValueOnce({ keep })
+        .mockResolvedValueOnce({ changes: [] });
+      await extractIncrementally(
+        config,
+        root,
+        'session',
+        facts.map((text) => ({ role: 'user', parts: [{ text }] })),
+      );
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).toHaveBeenCalledTimes(2);
+      const bodies = mocks.run.mock.calls.map(([, { name, args }]) => {
+        expect(name).toBe('write_file');
+        return parseAutoMemoryTopicDocument(args.file_path, args.content)?.body;
+      });
+      expect(bodies).toEqual(expect.arrayContaining(facts));
+      const { schema, contents } = mocks.predict.mock.calls[0][1];
+      expect(JSON.parse(contents[0].parts[0].text)).toEqual([
+        { id: 1, text: facts[0] },
+        { id: 2, text: facts[1] },
+      ]);
+      mocks.run.mockClear();
+      mocks.predict.mockReset();
+      mocks.predict.mockResolvedValueOnce({ keep: [keep[1]] });
+      await expect(ask(facts[0])).rejects.toThrow(
+        'Invalid memory change or missing source.',
+      );
+      expect(mocks.predict.mock.calls[0][1].schema).toEqual(schema);
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    const rule = '本项目的周报一律隐藏金额。只有财务复核时例外。';
+    const mixed = '先导出昨天的清单。' + rule + '再给我一份样表。';
+    const span = { ...selected, signal: '一律隐藏', first: 2, last: 3 };
+
+    it('selects complete sentences including an exception between two tasks', async () => {
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [span] })
+        .mockResolvedValueOnce({ changes: [] });
+      await ask(mixed);
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(
+        JSON.parse(mocks.predict.mock.calls[0][1].contents[0].parts[0].text),
+      ).toEqual([
+        {
+          id: 1,
+          sentences: [
+            { number: 1, text: '先导出昨天的清单。' },
+            { number: 2, text: '本项目的周报一律隐藏金额。' },
+            { number: 3, text: '只有财务复核时例外。' },
+            { number: 4, text: '再给我一份样表。' },
+          ],
+        },
+      ]);
+      expect(mocks.run).toHaveBeenCalledOnce();
+      const { file_path: file, content } = mocks.run.mock.calls[0][1].args;
+      expect(parseAutoMemoryTopicDocument(file, content)?.body).toBe(rule);
+      expect(content).not.toContain('导出');
+      expect(content).not.toContain('样表');
+    });
+
+    it.each([
+      [0, 3],
+      [2, 5],
+      [3, 2],
+      [3, 3],
+    ])('rejects an invalid or ungrounded range %i–%i', async (first, last) => {
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [{ ...span, first, last }] })
+        .mockResolvedValueOnce({ changes: [] });
+      await expect(ask(mixed)).rejects.toThrow(
+        'Invalid memory change or missing source.',
+      );
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it('defers a range that leaves out a following exception', async () => {
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [{ ...span, last: 2 }] })
+        .mockResolvedValueOnce({ changes: [] });
+      await ask(mixed);
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it('guards edits to a matching topic even for a selected range', async () => {
+      const { file, content } = await seedReleaseTopic();
+      const fact = 'For every release use the green checklist.';
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [{ ...selected, first: 2, last: 2 }] })
+        .mockResolvedValueOnce({ changes: [{ ...change, fact, target: 1 }] });
+      await ask('Check the build. ' + fact);
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.run.mock.calls.map(([, c]) => c.name)).toEqual([
+        'read_file',
+        'edit',
+      ]);
+      expect(mocks.run.mock.calls[1][1].args).toMatchObject({
+        file_path: file,
+        old_string: content,
+        new_string: expect.stringContaining(fact),
+      });
+    });
+
+    it('ignores shared function words when matching an existing topic', async () => {
+      const { doc } = await seedReleaseTopic();
+      const terms = doc?.keywords.map((word) => word.toLowerCase());
+      expect(terms).toContain('checklist');
+      for (const word of ['the', 'for', 'use'])
+        expect(terms).not.toContain(word);
+      mocks.predict.mockResolvedValueOnce({
+        keep: [{ ...selected, signal: 'For all' }],
+      });
+      await ask('For all new modules use kebab-case.');
+      expect(mocks.predict).toHaveBeenCalledOnce();
+      expect(JSON.stringify(mocks.predict.mock.calls[0][1])).not.toContain(
+        change.fact,
+      );
+      expect(mocks.run).toHaveBeenCalledOnce();
+      expect(mocks.run.mock.calls[0][1].name).toBe('write_file');
+    });
+
+    it('does not duplicate an older matching topic beyond the batch limit', async () => {
+      const { doc } = await seedReleaseTopic();
+      const fact = 'For every release use the green checklist.';
+      const text =
+        'Configure nightly failover metrics, container replica monitoring and billing reports.';
+      const noise = Array.from({ length: 8 }, (_, i) => ({
+        ...doc,
+        filename: `other-${i}.md`,
+        filePath: path.join(root, `other-${i}.md`),
+        relativePath: `project/other-${i}.md`,
+        title: text,
+        body: text,
+        description: text,
+        keywords: ['nightly', 'metrics'],
+        usageScenarios: [],
+      }));
+      mocks.load.mockResolvedValue([...noise, doc]);
+      mocks.predict
+        .mockResolvedValueOnce({ keep: [{ ...selected, id: 2 }] })
+        .mockImplementationOnce(async (_, query) => ({
+          changes: JSON.stringify(query.contents).includes(change.fact)
+            ? []
+            : [{ ...change, fact }],
+        }));
+      const result = await extractIncrementally(config, root, 'session', [
+        { role: 'user', parts: [{ text }] },
+        { role: 'user', parts: [{ text: fact }] },
+      ]);
+      expect(mocks.run).not.toHaveBeenCalled();
+      const rechecked = JSON.stringify(mocks.predict.mock.calls.slice(1));
+      expect(result === undefined || rechecked.includes(change.fact)).toBe(
+        true,
+      );
+    });
+
+    it('rejects an edit redirected to another scope', async () => {
+      await seedReleaseTopic('feedback');
+      const fact = 'For every release use the green checklist.';
+      mocks.predict.mockResolvedValueOnce({
+        changes: [
+          { ...change, fact, target: 1, type: 'feedback', scope: 'user' },
+        ],
+      });
+      await expect(ask('Correction: ' + fact)).rejects.toThrow(
+        'Invalid memory change or missing source.',
+      );
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
 
     it('rechecks a matching topic before editing and preserves a concurrent change', async () => {
       const { doc } = await seedReleaseTopic();
@@ -411,7 +610,77 @@ describe('incremental memory extraction', () => {
     });
 
     it.each([
+      [
+        '翻译时保留英文术语。',
+        '保留',
+        /跨项目[^。]*身份[^。职责]*偏好[^。]*user/,
+      ],
+      [
+        'Translate all new UI strings to formal tone.',
+        'Translate all',
+        /user[^.]*cross-project[^.]*identity[^.]*preferences/i,
+      ],
+    ] as const)(
+      'keeps a standing translation rule: %s',
+      async (fact, signal, scopeRule) => {
+        mocks.predict.mockResolvedValueOnce({
+          keep: [{ ...selected, signal }],
+        });
+        await ask(fact);
+        expect(mocks.predict.mock.calls[0][1].systemInstruction).toMatch(
+          scopeRule,
+        );
+        expect(mocks.run).toHaveBeenCalledOnce();
+        expect(
+          mocks.run.mock.calls[0][1].args.content.trim().endsWith(fact),
+        ).toBe(true);
+      },
+    );
+
+    it.each([
+      ['Always use ' + 'blue '.repeat(55) + 'for QA reviews.', 'Always use'],
+      ['For now, always use UTC timestamps.', 'always use'],
+      [
+        'Also update the docs and always run the tests before committing.',
+        'always run',
+      ],
+      ['Use UTC.', 'Use'],
+    ])('rechecks an ambiguous selection %#', async (text, signal) => {
+      mocks.predict
+        .mockResolvedValueOnce({
+          keep: [{ ...selected, signal }],
+        })
+        .mockResolvedValueOnce({ changes: [] });
+      await ask(text);
+      expect(mocks.predict).toHaveBeenCalledTimes(2);
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it.each([{ scope: 'user' }, { type: 'user' }])(
+      'rechecks a scope mismatch %o',
+      async (override) => {
+        mocks.predict
+          .mockResolvedValueOnce({ keep: [{ ...selected, ...override }] })
+          .mockResolvedValueOnce({ changes: [change] });
+        expect((await ask())?.touchedProjectScope).toBe(true);
+        expect(mocks.predict).toHaveBeenCalledTimes(2);
+        expect(mocks.run).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('rejects a numeric signal without writing', async () => {
+      mocks.predict.mockResolvedValueOnce({
+        keep: [{ ...selected, signal: '1' }],
+      });
+      await expect(ask('Build 1.')).rejects.toThrow(
+        'Invalid memory change or missing source.',
+      );
+      expect(mocks.run).not.toHaveBeenCalled();
+    });
+
+    it.each([
       ['请翻译“本团队长期约定每周一核对库存”。', '长期约定'],
+      ['把这句话翻译成英文：本团队长期约定每周一核对库存。', '长期约定'],
       ['请把“本团队长期约定每周一核对库存”翻译成英文。', '长期约定'],
       ['“本团队长期约定每周一核对库存。”', '长期约定'],
       [
@@ -737,6 +1006,65 @@ describe('incremental memory extraction', () => {
       expect(mocks.run.mock.calls[0][1].args.content).not.toContain('Orion');
     },
   );
+
+  it.each([
+    [
+      'Every release must use blue. Cancelled releases are exempt.',
+      'Every release must use blue.',
+      'must use',
+    ],
+    [
+      'For release builds, always run the suite.',
+      'always run the suite.',
+      'always run',
+    ],
+    [
+      'Default to version 1.2.3 for builds.',
+      'Default to version 1.',
+      'Default to',
+    ],
+    ['If the retry count is 2.5, use green.', 'use green.', 'use'],
+    [
+      'Mu\u0308nchen always uses green.',
+      'nchen always uses green.',
+      'always uses',
+    ],
+    ['Only run tests at night', 'run tests at night', 'run tests'],
+  ])('rejects a clipped quote from %s', async (text, fact, evidence) => {
+    mocks.predict.mockResolvedValue({
+      changes: [{ ...change, fact, evidence }],
+    });
+    expect((await ask(text))?.touchedTopics).toEqual([]);
+    expect(mocks.run).not.toHaveBeenCalled();
+    expect(mocks.predict).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['**发版前必须双人复核**。明早给样表。', '发版前必须双人复核', '必须'],
+    ['“发版前必须双人复核”。明早给样表。', '发版前必须双人复核', '必须'],
+    ['（发版前必须双人复核）。明早给样表。', '发版前必须双人复核', '必须'],
+    [
+      'If the build fails ask me; always run the checklist twice.',
+      'always run the checklist twice.',
+      'always run',
+    ],
+    ['Always use UTC; check the build.', 'Always use UTC', 'Always use'],
+    ['Always use UTC. Never use local time.', 'Always use UTC', 'Always use'],
+    [
+      'Only on weekends, always run tests. I insist. always run tests.',
+      'always run tests.',
+      'always run',
+    ],
+  ])('accepts a complete quote from %s', async (text, fact, evidence) => {
+    mocks.predict.mockResolvedValue({
+      changes: [{ ...change, fact, evidence }],
+    });
+    await ask(text);
+    expect(mocks.run).toHaveBeenCalledOnce();
+    expect(mocks.run.mock.calls[0][1].args.content.trim().endsWith(fact)).toBe(
+      true,
+    );
+  });
 
   it('requests at most one fresh quote before any file operation', async () => {
     const original = 'For every release use the blue checklist, notify QA.';
