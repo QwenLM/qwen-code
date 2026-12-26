@@ -202,9 +202,18 @@ describe('OssBackupStorage', () => {
       (key) =>
         `<IsTruncated>false</IsTruncated><Contents><Key>${key}</Key></Contents>`,
     ),
+    `<IsTruncated>false</IsTruncated><Contents><Key>${'z'.repeat(root.length)}${manifest}</Key></Contents>`,
+    `<IsTruncated>false</IsTruncated><Contents><Key>${root}snapshots/${'c'.repeat(31)}.enc</Key></Contents>`,
+    `<IsTruncated>false</IsTruncated><Contents><Key>${root}${manifest}.bak</Key></Contents>`,
   ])('rejects invalid pages: %s', async (xml) => {
     const store = new OssBackupStorage(options, async () => page(xml));
     await expect(store.list('snapshots/', 'same')).rejects.toThrow();
+  });
+
+  it('rejects excessively nested XML', async () => {
+    const xml = `<ListBucketResult>${'<a>'.repeat(50_000)}${'</a>'.repeat(50_000)}</ListBucketResult>`;
+    const store = new OssBackupStorage(options, async () => page(xml));
+    await expect(store.list('snapshots/')).rejects.toThrow('Invalid OSS XML');
   });
 
   it('rejects invalid namespaces and missing STS before any request', async () => {

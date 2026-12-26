@@ -41,6 +41,7 @@ function parseXml(xml: string, root: string) {
     ) {
       throw new Error('Invalid OSS list field');
     }
+    if (path.length >= 32) throw new Error('Invalid OSS XML');
     path.push(name);
     text = '';
   });
