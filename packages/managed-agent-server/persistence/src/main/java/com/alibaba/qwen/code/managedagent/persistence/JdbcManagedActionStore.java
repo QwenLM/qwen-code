@@ -66,6 +66,11 @@ public class JdbcManagedActionStore implements ManagedActionStore {
         this.packageChildGrants = new PackageChildGrantAdmission(jdbc, sessions, records);
     }
 
+    @Override
+    public Map<String, Attention> attention(String tenantId, String actorId, List<String> visibleIds, long now) {
+        return SessionAttention.query(jdbc, tenantId, actorId, visibleIds, now);
+    }
+
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
