@@ -59,7 +59,7 @@ npx tsx scripts/build-qwen-aot.ts --version 1.0.0-beta.1 --outfile <path>
 
 - 打开 `aotAllowCodeFromDisk`。sharp、Photon 和剪贴板模块从解压目录加载，不开的话 AOT 可执行文件会拒绝。
 - 不加载当前目录的 `.env` 和 `bunfig.toml`。
-- 没有内嵌的可选包（`keytar`、`node-pty` 和 0.x CLI 的原生插件）替换成直接抛错的模块。如果保留为外部依赖，可执行文件会到启动目录的 `node_modules` 里找它们，不受信任的项目就能借此执行代码。
+- 没有内嵌的可选包（`keytar`、`node-pty`、`@teddyzhu/clipboard` 和 `@qwen-code/audio-capture`）替换成直接抛错的模块。如果保留为外部依赖，可执行文件会到启动目录的 `node_modules` 里找它们，不受信任的项目就能借此执行代码。
 
 ### 编译时对内核的改动
 
@@ -81,14 +81,14 @@ harness 各包的 `tsconfig` paths 指向源码，其他导入则指向 `dist`�
 
 ### 内嵌资源
 
-- 原生模块：node-pty、sharp 及 libvips、Photon 和 ripgrep；macOS 上还有剪贴板模块和修饰键模块。每个版本第一次启动时，由内核的 bootstrap 解压到临时目录。缺少任何一个包，构建都会失败。
+- 原生模块：`@lydell/node-pty` 的原生插件、sharp 及 libvips、Photon 和 ripgrep；macOS 上还有剪贴板模块和修饰键模块。每个版本第一次启动时，由内核的 bootstrap 解压到临时目录。缺少任何一个包，构建都会失败。
 - 资源：内置 skills 和 PDFium 的 WebAssembly 模块，直接从可执行文件里读取。键名是内核查找时用的路径 `packages/core/src/...`，也就是上游仓库里的路径。有测试把它们和内核源码对比。
 
 ripgrep 来自 `packages/core/vendor/ripgrep`，harness 里没有。
 
 ### 没有 Node 时的 PTY
 
-node-pty 在 Bun 下收不到输出，所以内核在 Bun 下用系统的 `node` 运行它。没有 Node 时，启动终端会失败。受影响的功能只有一个：Bash PTY 工具，除非设置 `QWEN_ENABLE_BASH_PTY_TOOLS=1`，否则是关闭的。可执行文件改为在同一进程里使用 `Bun.Terminal`。内嵌 node-pty 的原生插件只是为了 Web Shell 的终端，见第 2 部分。
+`@lydell/node-pty` 在 Bun 下收不到输出，所以内核在 Bun 下用系统的 `node` 运行它。没有 Node 时，启动终端会失败。受影响的功能只有一个：Bash PTY 工具，除非设置 `QWEN_ENABLE_BASH_PTY_TOOLS=1`，否则是关闭的。可执行文件改为在同一进程里使用 `Bun.Terminal`。内嵌 `@lydell/node-pty` 的原生插件只是为了 Web Shell 的终端，见第 2 部分。
 
 ### 版本
 
@@ -148,7 +148,7 @@ daemon 的翻译已编译进可执行文件，不需要解压。
 
 ### 终端和 ripgrep
 
-Web Shell 的终端自己加载 node-pty 的原生插件，用的是 `packages/core` 的版本，文件布局和内核依赖的旧版本不同。可执行文件内嵌的是前者。构建时用和修改内核相同的方式，替换 `packages/core` 的两个模块，让 daemon 使用解压出的插件和 ripgrep。否则终端打不开，Web Shell 还会提示用户安装 ripgrep。
+Web Shell 的终端自己加载 `@lydell/node-pty` 的原生插件，用的是 `packages/core` 的版本，文件布局和内核依赖的旧版本不同。可执行文件内嵌的是前者。构建时用和修改内核相同的方式，替换 `packages/core` 的两个模块，让 daemon 使用解压出的插件和 ripgrep。否则终端打不开，Web Shell 还会提示用户安装 ripgrep。
 
 ## 已知限制
 

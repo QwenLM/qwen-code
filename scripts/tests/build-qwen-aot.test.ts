@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -17,7 +19,9 @@ import { describe, expect, it } from 'vitest';
 import { parseBuildArgs, resolveTarget } from '../build-qwen-aot.ts';
 import {
   collectAssets,
+  collectNatives,
   digestFiles,
+  findPackage,
   isHarnessSource,
   LEGACY_CORE_PATCHES,
   patchOnce,
@@ -35,6 +39,26 @@ describe('build-qwen-aot', () => {
       parseBuildArgs(['--version', 'v1.0.0', '--outfile', 'qwen']),
     ).toThrow('Not a semantic version');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'runs when it is started through a symlink',
+    () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-aot-test-'));
+      try {
+        const link = path.join(dir, 'repo');
+        symlinkSync(path.resolve(__dirname, '../..'), link);
+        const result = spawnSync(
+          process.execPath,
+          ['--import', 'tsx', path.join(link, 'scripts/build-qwen-aot.ts')],
+          { cwd: path.resolve(__dirname, '../..'), encoding: 'utf8' },
+        );
+        expect(result.stderr).toContain('Usage: build-qwen-aot.ts');
+        expect(result.status).toBe(1);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([
     ['darwin', 'arm64', false],
@@ -67,6 +91,41 @@ describe('qwen-aot-compile', () => {
     )!;
     expect([...assets.keys()]).toEqual(
       expect.arrayContaining([`${skills}/skill-creator/SKILL.md`, pdfium]),
+    );
+  });
+
+  it.runIf(
+    ['darwin-arm64', 'linux-arm64', 'linux-x64'].includes(
+      `${process.platform}-${process.arch}`,
+    ),
+  )('collects the native files under the paths they are loaded from', () => {
+    const target = `${process.platform}-${process.arch}`;
+    const natives = collectNatives(target);
+    for (const { source } of natives.values()) {
+      expect(existsSync(source)).toBe(true);
+    }
+    // The kernel looks for ripgrep by architecture first.
+    const rg = `vendor/ripgrep/${process.arch}-${process.platform}/rg`;
+    expect(natives.get(rg)?.mode).toBe(0o755);
+    // The daemon loads this file; the version of the kernel has it elsewhere.
+    const pty = `node_modules/@lydell/node-pty-${target}`;
+    expect(natives.has(`${pty}/prebuilds/${target}/pty.node`)).toBe(true);
+    for (const name of [
+      `@lydell/node-pty-${target}`,
+      `@img/sharp-${target}`,
+      `@img/sharp-libvips-${target}`,
+      '@silvia-odwyer/photon-node',
+      ...(process.platform === 'darwin'
+        ? ['@crosscopy/clipboard', `@crosscopy/clipboard-${target}`]
+        : []),
+    ]) {
+      expect(natives.has(`node_modules/${name}/package.json`), name).toBe(true);
+    }
+  });
+
+  it('fails when a package is not installed', () => {
+    expect(() => findPackage('@qwen-code/no-such-package', harness)).toThrow(
+      'is not installed',
     );
   });
 

@@ -17,6 +17,7 @@ import {
   type Step,
 } from './helpers/fake-model.js';
 import {
+  bareSandbox,
   EXECUTABLE,
   FAKE_MODEL,
   fakeProviderSettings,
@@ -527,8 +528,7 @@ describe('qwen serve', () => {
   });
 
   it.runIf(EXECUTABLE)('finds the embedded ripgrep', async () => {
-    const sandbox = await newSandbox();
-    sandbox.env['PATH'] = '/usr/bin:/bin';
+    const sandbox = await bareSandbox();
     await sandbox.writeUserSettings(
       fakeProviderSettings('http://127.0.0.1:9/v1'),
     );

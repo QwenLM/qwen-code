@@ -296,7 +296,8 @@ export default tseslint.config(
             // The single-file executable of packages/qwen needs two kernel
             // modules that no entry point exports. An inline exemption would
             // be reported as unused where harness is not built, as in CI.
-            '@qwen-code/core/dist/src/**',
+            '@qwen-code/core/dist/src/bootstrap/bunNativesBootstrap.js',
+            '@qwen-code/core/dist/src/services/terminal/terminalPtyProcess.js',
             './styles/tailwind.css',
             './styles/App.css',
             './styles/style.css'

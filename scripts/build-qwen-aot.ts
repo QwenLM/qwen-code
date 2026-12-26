@@ -52,7 +52,9 @@ export function parseBuildArgs(argv: string[]): {
     );
   }
   if (semver.valid(version) !== version) {
-    throw new Error(`Not a semantic version: ${version}`);
+    throw new Error(
+      `Not a semantic version without build metadata: ${version}`,
+    );
   }
   return { version, outfile: path.resolve(outfile) };
 }
@@ -205,7 +207,10 @@ function main(): void {
   console.log(`Built ${outfile} (${megabytes} MB).`);
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// import.meta.url has symlinks resolved; the path typed on the command line has
+// not.
+const script = process.argv[1];
+if (script && realpathSync(script) === fileURLToPath(import.meta.url)) {
   try {
     main();
   } catch (error) {
