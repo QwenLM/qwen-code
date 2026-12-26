@@ -3338,7 +3338,6 @@ export class SessionService {
           signal,
           catalog ?? undefined,
           tailSource,
-          forCatalog === true,
         );
       } catch (error) {
         if (signal?.aborted) throw error;
@@ -3387,7 +3386,7 @@ export class SessionService {
     signal: AbortSignal | undefined,
     catalog?: CatalogTranscriptMetadata,
     tailSource?: CatalogTranscriptMetadata['source'],
-    strictTitleSidecar = false,
+    titleRead: 'scan' | 'refresh' = 'scan',
   ): Promise<SessionListItem | null> {
     if (records.length === 0) return null;
     const firstRecord = records[0];
@@ -3433,7 +3432,9 @@ export class SessionService {
         : forCatalog
           ? await readSessionTitleSidecarAsync(sidecarPath, {
               ...(signal ? { signal } : {}),
-              ...(strictTitleSidecar ? { rethrowTransientError: true } : {}),
+              ...(titleRead === 'refresh'
+                ? { rethrowNonMissingError: true }
+                : { rethrowTransientError: true }),
             })
           : readSessionTitleSidecar(sidecarPath);
     const fallbackPrompt =
@@ -3559,7 +3560,7 @@ export class SessionService {
         signal,
         catalog ?? undefined,
         fallback?.tailSource,
-        true,
+        'refresh',
       );
       return await this.archiveMeta.one(
         item,
@@ -3713,7 +3714,6 @@ export class SessionService {
           signal,
           undefined,
           fallback.tailSource,
-          true,
         );
       } catch (error) {
         if (signal?.aborted) throw error;

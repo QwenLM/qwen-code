@@ -471,12 +471,6 @@ describe('SessionService - title sidecar fallback', () => {
     const emfile = Object.assign(new Error('too many open files'), {
       code: 'EMFILE',
     });
-    const eacces = Object.assign(new Error('permission denied'), {
-      code: 'EACCES',
-    });
-    const eperm = Object.assign(new Error('operation not permitted'), {
-      code: 'EPERM',
-    });
     let injectedError: NodeJS.ErrnoException = emfile;
     const openSpy = vi
       .spyOn(fsPromises, 'open')
@@ -503,14 +497,42 @@ describe('SessionService - title sidecar fallback', () => {
       expect(page2.items.map((i) => i.sessionId)).toEqual([sidC]);
       expect(page2.retryFilenames).toBeUndefined();
 
-      // Permanent permission errors (EACCES / EPERM) are non-transient: must
-      // fall back to the first-prompt label instead of hiding and re-queuing.
-      for (const permErr of [eacces, eperm]) {
-        injectedError = permErr;
+      for (const code of [
+        'ENFILE',
+        'EAGAIN',
+        'EWOULDBLOCK',
+        'EBUSY',
+        'EINTR',
+      ]) {
+        injectedError = Object.assign(new Error(code), { code });
+        const pending = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(pending.retryFilenames).toEqual([`${SESSION_ID}.jsonl`]);
+        expect(pending.items.map((item) => item.sessionId)).not.toContain(
+          SESSION_ID,
+        );
+      }
+
+      for (const code of [
+        'EACCES',
+        'EPERM',
+        'EIO',
+        'ERR_FS_FILE_TOO_LARGE',
+        undefined,
+      ]) {
+        injectedError = code
+          ? Object.assign(new Error(code), { code })
+          : new Error('unknown');
         expect(
           await readSessionTitleSidecarAsync(sidecarPath, {
             rethrowTransientError: true,
           }),
+        ).toBeUndefined();
+        // Incremental reads have a previously cached row to preserve.
+        expect(
+          await service.readCatalogSessionItem(SESSION_ID, 'active'),
         ).toBeUndefined();
         const degraded = await service.listSessions({
           forCatalog: true,
@@ -522,6 +544,15 @@ describe('SessionService - title sidecar fallback', () => {
         expect(degradedRow?.prompt).toBe('First Prompt Fallback');
         expect(degradedRow?.customTitle).toBeUndefined();
         expect(degraded.retryFilenames).toBeUndefined();
+      }
+      for (const code of ['ENOENT', 'ENOTDIR']) {
+        injectedError = Object.assign(new Error(code), { code });
+        const fallback = await service.readCatalogSessionItem(
+          SESSION_ID,
+          'active',
+        );
+        expect(fallback?.prompt).toBe('First Prompt Fallback');
+        expect(fallback?.customTitle).toBeUndefined();
       }
     } finally {
       openSpy.mockRestore();

@@ -184,18 +184,24 @@ export function readSessionTitleSidecar(
   return parseSessionTitleSidecar(raw);
 }
 
-const NON_TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
-  'ENOENT',
-  'ENOTDIR',
-  'ELOOP',
-  'EISDIR',
-  'EACCES',
-  'EPERM',
+// A retry during a bulk scan hides the session until the title can be read.
+const TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
+  'EMFILE',
+  'ENFILE',
+  'EAGAIN',
+  'EWOULDBLOCK',
+  'EBUSY',
+  'EINTR',
 ]);
 
 export async function readSessionTitleSidecarAsync(
   filePath: string,
-  options: { signal?: AbortSignal; rethrowTransientError?: boolean } = {},
+  options: {
+    signal?: AbortSignal;
+    rethrowTransientError?: boolean;
+    /** Incremental refresh keeps the cached row until the title can be read. */
+    rethrowNonMissingError?: boolean;
+  } = {},
 ): Promise<SessionTitleSidecar | undefined> {
   options.signal?.throwIfAborted();
   let handle: FileHandle | undefined;
@@ -212,8 +218,12 @@ export async function readSessionTitleSidecarAsync(
     options.signal?.throwIfAborted();
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (
-      options.rethrowTransientError &&
-      (code === undefined || !NON_TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
+      (options.rethrowNonMissingError &&
+        code !== 'ENOENT' &&
+        code !== 'ENOTDIR') ||
+      (options.rethrowTransientError &&
+        code !== undefined &&
+        TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
     ) {
       throw error;
     }
