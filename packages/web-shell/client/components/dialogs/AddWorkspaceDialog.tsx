@@ -176,6 +176,7 @@ export function AddWorkspaceDialog({
   const touchButtonClass = coarsePointer ? 'h-11' : undefined;
   const touchIconButtonClass = coarsePointer ? 'size-11' : undefined;
   const [path, setPath] = useState(initialPath);
+  const canListFolders = isAbsoluteLike(path) && !path.startsWith('ssh://');
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -343,7 +344,7 @@ export function AddWorkspaceDialog({
   // response (older sequence number) never overwrites a newer one.
   useEffect(() => {
     if (!onSuggest) return undefined;
-    if (!isAbsoluteLike(path) || path.trim().startsWith('ssh://')) {
+    if (!canListFolders) {
       ++suggestSeqRef.current;
       setSuggestions([]);
       setSuggestionsLoaded(false);
@@ -389,7 +390,7 @@ export function AddWorkspaceDialog({
       );
     }, SUGGEST_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [browseDirectories, path, onSuggest, closeList]);
+  }, [browseDirectories, canListFolders, path, onSuggest, closeList]);
 
   // Debounced directory suggestions for the clone target. A suggestion is an
   // existing directory, so accepting one uses it as the parent and appends the
@@ -496,9 +497,9 @@ export function AddWorkspaceDialog({
         setSuggestions([]);
       } else {
         // Cancelled, failed, or same-value pick: the first edit must open.
-        // A same-value pick keeps the typed path, so invalidate any lookup
-        // already in flight from before Browse was clicked.
-        if (pickedPath) ++suggestSeqRef.current;
+        // A same-path pick must not reopen autocomplete. The inline browser
+        // still needs the pending result because the path won't refetch.
+        if (pickedPath && !browseDirectories) ++suggestSeqRef.current;
         suppressNextFetchOpenRef.current = false;
       }
     } catch (error) {
@@ -523,6 +524,7 @@ export function AddWorkspaceDialog({
     }
   }, [
     onPick,
+    browseDirectories,
     source,
     gitUrl,
     path,
@@ -782,21 +784,27 @@ export function AddWorkspaceDialog({
   const handleInputKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
       const open = listOpen && suggestions.length > 0;
+      const highlightOption = (index: number) => {
+        setHighlight(index);
+        if (browseDirectories) {
+          suggestionListRef.current?.children[index]?.scrollIntoView?.({
+            block: 'nearest',
+          });
+        }
+      };
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         if (!open) {
           if (suggestions.length > 0) setListOpen(true);
           return;
         }
-        setHighlight((current) => (current + 1) % suggestions.length);
+        highlightOption((highlight + 1) % suggestions.length);
         return;
       }
       if (event.key === 'ArrowUp') {
         if (!open) return;
         event.preventDefault();
-        setHighlight(
-          (current) => (current <= 0 ? suggestions.length : current) - 1,
-        );
+        highlightOption((highlight <= 0 ? suggestions.length : highlight) - 1);
         return;
       }
       if (event.key === 'Tab' && open && !event.shiftKey) {
@@ -836,7 +844,7 @@ export function AddWorkspaceDialog({
           setPath(trimmed + hostSep);
           return;
         }
-        if (suggestions.length > 0) setHighlight(0);
+        if (suggestions.length > 0) highlightOption(0);
       }
     },
     [
@@ -1286,7 +1294,7 @@ export function AddWorkspaceDialog({
                         id={LISTBOX_ID}
                         role="listbox"
                         aria-label={t('sidebar.addWorkspaceSuggestions')}
-                        className={`${browseDirectories ? 'relative' : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
+                        className={`${browseDirectories ? 'relative max-sm:min-h-28' : 'absolute inset-x-0 top-full z-50'} mt-1 max-h-56 overflow-y-auto rounded-md border bg-popover py-1 text-popover-foreground shadow-md`}
                       >
                         {suggestions.map((suggestion, index) => (
                           <li
@@ -1294,18 +1302,21 @@ export function AddWorkspaceDialog({
                             id={`${LISTBOX_ID}-${index}`}
                             role="option"
                             aria-selected={index === highlight}
-                            className={`cursor-pointer truncate px-3 py-1.5 ${
+                            className={cn(
+                              'cursor-pointer truncate px-3 py-1.5',
+                              browseDirectories &&
+                                'max-sm:py-3 max-sm:leading-5',
                               index === highlight
                                 ? 'bg-accent text-accent-foreground'
-                                : 'hover:bg-accent/50'
-                            }`}
+                                : 'hover:bg-accent/50',
+                            )}
                             onMouseDown={(event) => {
                               // Keep focus in the input; blur would close the list
                               // before click lands.
                               event.preventDefault();
                               acceptSuggestion(suggestion);
                             }}
-                            onMouseEnter={() => setHighlight(index)}
+                            onMouseMove={() => setHighlight(index)}
                           >
                             {browseDirectories && (
                               <FolderOpenIcon
@@ -1335,16 +1346,19 @@ export function AddWorkspaceDialog({
                       )}
                     {browseDirectories &&
                       !browsing &&
-                      suggestionsLoaded &&
+                      onSuggest &&
+                      canListFolders &&
                       !showList && (
                         <div
                           role={suggestionsError ? 'alert' : 'status'}
-                          className="mt-1 rounded-md border px-3 py-3 text-sm text-muted-foreground"
+                          className="mt-1 rounded-md border px-3 py-3 text-sm text-muted-foreground max-sm:min-h-28"
                         >
                           {t(
-                            suggestionsError
-                              ? 'workspaceHost.folderListError'
-                              : 'workspaceHost.noFolders',
+                            !suggestionsLoaded
+                              ? 'common.loading'
+                              : suggestionsError
+                                ? 'workspaceHost.folderListError'
+                                : 'workspaceHost.noFolders',
                           )}
                         </div>
                       )}

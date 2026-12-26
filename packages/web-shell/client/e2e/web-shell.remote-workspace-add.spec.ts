@@ -477,7 +477,10 @@ test.describe('phone folder browser', () => {
     page,
   }, testInfo) => {
     const folders = Array.from({ length: 8 }, (_, i) => `project-${i}`);
-    const scenario = hostScenario(LOCAL_CWD, { '/srv': folders });
+    const scenario = hostScenario(LOCAL_CWD, {
+      '/srv/': folders,
+      '/srv/project-0/': ['child'],
+    });
     scenario.capabilities.features = [
       ...workspaceFeatures,
       'native_directory_picker',
@@ -503,13 +506,31 @@ test.describe('phone folder browser', () => {
       dialog.getByRole('button', { name: /Browse/ }),
     ).toBeInViewport();
     expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-    await expect(options.nth(2)).toBeInViewport({ ratio: 1 });
     await expect(path).toBeInViewport({ ratio: 1 });
     const list = dialog.getByRole('listbox');
-    expect((await path.boundingBox())!.width).toBeCloseTo(
-      (await list.boundingBox())!.width,
-      0,
-    );
+    await expect(list).toBeInViewport({ ratio: 1 });
+    const box = (await list.boundingBox())!;
+    expect((await path.boundingBox())!.width).toBeCloseTo(box.width, 0);
+    // Chromium can round a scrollable list's intersection by half a pixel.
+    const expectRowInList = async (option: Locator) => {
+      const row = (await option.boundingBox())!;
+      expect(row.x).toBeGreaterThanOrEqual(box.x);
+      expect(row.x + row.width).toBeLessThanOrEqual(box.x + box.width);
+      expect(row.y).toBeGreaterThanOrEqual(box.y);
+      expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height);
+    };
+    await expectRowInList(options.nth(2));
+    // Scrolling under a stationary mouse must not change keyboard selection.
+    await options.nth(1).hover();
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await path.press('ArrowUp');
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await path.press('ArrowUp');
+    await expect(options.last()).toHaveAttribute('aria-selected', 'true');
+    await expectRowInList(options.last());
+    await path.press('ArrowDown');
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await expectRowInList(options.first());
 
     await page.route(
       '**/workspaces',
@@ -527,14 +548,24 @@ test.describe('phone folder browser', () => {
     await options.first().tap();
     await expect(path).toHaveValue('/srv/project-0/');
     await expect(dialog.getByRole('alert')).toHaveCount(0);
-    await expect(dialog.getByRole('status')).toBeVisible();
+    await expect(options).toHaveCount(1);
+    await expect(options).toHaveText('child/');
+    await expect(options).toBeInViewport({ ratio: 1 });
+    expect((await list.boundingBox())!.height).toBeGreaterThanOrEqual(112);
+    expect((await options.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+    await options.tap();
+    await expect(path).toHaveValue('/srv/project-0/child/');
+    const status = dialog.getByRole('status');
+    await expect(status).toHaveText('No subfolders in this directory.');
+    expect((await status.boundingBox())!.height).toBeGreaterThanOrEqual(112);
     await expect(add).toBeInViewport({ ratio: 1 });
     await add.tap();
     const added = await waitForRequest(
       local,
       (request) => request.method === 'POST' && request.path === '/workspaces',
     );
-    expect(requestBody(added)['cwd']).toBe('/srv/project-0/');
+    expect(requestBody(added)['cwd']).toBe('/srv/project-0/child/');
   });
 });
 
