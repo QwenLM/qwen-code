@@ -478,6 +478,10 @@ describe('WorkerService external shell sync and idempotent bind regressions', ()
     await expect(service.registerWorkspace(params)).rejects.toThrow(
       /syncing worker Shell capability/,
     );
+    // Retry through the `existing` local row path must ALSO verify sync, not silently succeed.
+    await expect(service.registerWorkspace(params)).rejects.toThrow(
+      /syncing worker Shell capability/,
+    );
     failUpdates = false;
     const bound = await service.registerWorkspace(params);
     expect(bound.workspaceId).toBeTruthy();

@@ -1189,10 +1189,21 @@ export class WorkerService {
       canonicalRoot,
     );
     if (existing) {
-      void this.#scheduleNodeShellCapabilitySync(
-        params.tenantId,
-        node.nodeId,
-      ).catch(() => {});
+      if (this.#javaClient?.updateExternalStorageCapabilities) {
+        const key = `${params.tenantId}\0${node.nodeId}`;
+        await this.#scheduleNodeShellCapabilitySync(
+          params.tenantId,
+          node.nodeId,
+          { force: true },
+        );
+        if (this.#lastNodeCapabilitySyncOk.get(key) !== true) {
+          throw new GatewayError(
+            502,
+            'capability_sync_failed',
+            'Workspace is bound, but syncing worker Shell capability to the server failed. Retry binding this directory to complete setup.',
+          );
+        }
+      }
       return existing;
     }
 
