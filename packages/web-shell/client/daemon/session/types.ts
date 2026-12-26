@@ -840,6 +840,7 @@ export interface DaemonSessionActions {
   attachSession(): Promise<void>;
   clearSession(options?: {
     dropSessionContext?: boolean;
+    requireDetachSessionId?: string;
     /** Opening a new draft lets an already submitted first prompt finish. */
     preserveFirstPrompt?: boolean;
   }): Promise<void>;

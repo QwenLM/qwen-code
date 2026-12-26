@@ -111,6 +111,7 @@ function renderSidebar(
           onOpenWorkflows={() => {}}
           theme="light"
           onThemeChange={() => {}}
+          onLeaveCurrentStandaloneForDelete={async () => false}
           onNewSession={() => false}
           onLoadSession={mocks.loadSession}
           onError={() => {}}

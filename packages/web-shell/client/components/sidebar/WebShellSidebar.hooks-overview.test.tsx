@@ -421,6 +421,7 @@ function renderSidebar(
           onAddSessionToSplitView={overrides.onAddSessionToSplitView}
           canOpenSplitView={overrides.canOpenSplitView}
           splitSessionIds={overrides.splitSessionIds}
+          onLeaveCurrentStandaloneForDelete={async () => false}
           onNewSession={overrides.onNewSession ?? (() => false)}
           onNewStandaloneSession={overrides.onNewStandaloneSession}
           standaloneSessionsReloadToken={

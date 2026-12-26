@@ -5,6 +5,7 @@
  */
 
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import { MISSING_SESSION_HTTP_STATUSES } from './status.js';
 
 export function extractHttpStatus(error: unknown): number | undefined {
   if (error instanceof DaemonHttpError) return error.status;
@@ -100,6 +101,58 @@ export function isRecoverableAcpCapacityError(error: unknown): boolean {
   );
 }
 
+// Cap the daemon-advertised restore retry delay: an unbounded value overflows
+// setTimeout's 2^31-1 ms limit (firing instantly, retry storm) or leaves the
+// UI stuck connecting for hours.
+const RESTORE_IN_PROGRESS_RETRY_MAX_MS = 60_000;
+
+/**
+ * Subset of TERMINAL_SESSION_HTTP_STATUSES that represent **credential
+ * failures** (vs session-not-found 404/410). Auth failures should NOT enter
+ * the reconnect loop even when `autoReconnect: true` — retrying with the
+ * same bad token loops forever, hammering the server with bad credentials
+ * and risking transcript wipes if reconnect later attaches a different
+ * session and hits the sessionId-change `store.reset()` branch.
+ *
+ * 404/410 (session-not-found) leave the requested session disconnected instead
+ * of silently creating a replacement empty session.
+ *
+ * Most 413 responses will not resolve on their own; blindly retrying loops
+ * forever, clears the visible error, and repeatedly cold-spawn ACP
+ * workers. An explicitly retryable memory-pressure error is the exception:
+ * reopening after the daemon has headroom is safe, while the deterministic
+ * oversized-input cases remain terminal.
+ */
+export const AUTH_FAILURE_HTTP_STATUSES = new Set([401, 403]);
+const TERMINAL_SESSION_HTTP_STATUSES = new Set([
+  ...AUTH_FAILURE_HTTP_STATUSES,
+  ...MISSING_SESSION_HTTP_STATUSES,
+  413,
+]);
+
+export function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
+  const status = extractHttpStatus(error);
+  return (
+    status === 413 &&
+    error instanceof DaemonHttpError &&
+    isRecord(error.body) &&
+    error.body['retryable'] === true
+  );
+}
+
+export function isTerminalSessionHttpError(error: unknown): boolean {
+  if (
+    isSessionArchivedHttpError(error) ||
+    isWorkspaceChangedHttpError(error) ||
+    getWorktreeRestoreIntegrityError(error)
+  ) {
+    return true;
+  }
+  if (isRetryablePayloadTooLargeHttpError(error)) return false;
+  const status = extractHttpStatus(error);
+  return status !== undefined && TERMINAL_SESSION_HTTP_STATUSES.has(status);
+}
+
 function conflictCode(error: unknown): unknown {
   if (!(error instanceof DaemonHttpError) || error.status !== 409) return;
   return isRecord(error.body) ? error.body['code'] : undefined;
@@ -122,16 +175,9 @@ export function isWorkspaceChangedHttpError(error: unknown): boolean {
   return conflictCode(error) === 'workspace_changed';
 }
 
-const RESTORE_IN_PROGRESS_RETRY_MAX_MS = 60_000;
-
-export function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
+export function isAuthFailureHttpError(error: unknown): boolean {
   const status = extractHttpStatus(error);
-  return (
-    status === 413 &&
-    error instanceof DaemonHttpError &&
-    isRecord(error.body) &&
-    error.body['retryable'] === true
-  );
+  return status !== undefined && AUTH_FAILURE_HTTP_STATUSES.has(status);
 }
 
 export function isClosingSessionLoadError(

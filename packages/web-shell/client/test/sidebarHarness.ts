@@ -123,6 +123,7 @@ export interface SidebarConnectionCapabilities {
 export interface SidebarConnection {
   status: 'connected';
   sessionId: string | null;
+  clientId?: string;
   workspaceCwd: string;
   /** Partial: suites flip single feature bits on the connection at runtime. */
   capabilities?: Partial<SidebarConnectionCapabilities>;

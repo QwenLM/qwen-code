@@ -127,6 +127,7 @@ function renderSidebar(
             onOpenWorkflows={() => {}}
             theme="light"
             onThemeChange={() => {}}
+            onLeaveCurrentStandaloneForDelete={async () => false}
             onNewSession={() => false}
             onLoadSession={loadSession}
             onError={() => {}}

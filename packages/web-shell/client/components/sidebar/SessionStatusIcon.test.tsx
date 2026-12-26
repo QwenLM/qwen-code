@@ -298,6 +298,7 @@ describe('WebShellSidebar Option A status cues', () => {
             onOpenGoals={() => {}}
             onOpenSessions={() => {}}
             onOpenSplitView={() => {}}
+            onLeaveCurrentStandaloneForDelete={async () => false}
             onNewSession={() => false}
             onLoadSession={loadSession}
             onError={() => {}}

@@ -118,6 +118,7 @@ function mountSidebar(
     onOpenSessions: vi.fn(),
     onOpenSplitView: vi.fn(),
     onNewSession: vi.fn(() => false),
+    onLeaveCurrentStandaloneForDelete: async () => false,
     onLoadSession: vi.fn(),
     onError: vi.fn(),
     theme: 'dark',

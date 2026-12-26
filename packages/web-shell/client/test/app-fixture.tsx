@@ -1181,6 +1181,9 @@ const {
       latestTaskChipsOnExplainTask: null as
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
+      latestLeaveCurrentStandaloneForDelete: null as
+        | ((sessionId: string) => Promise<boolean>)
+        | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
       latestTaskChipsMainPromptIdle: null as boolean | null,
       latestTaskChipsOnCancelTask: null as
@@ -2750,6 +2753,10 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       splitSessionIds?: readonly string[];
       onMobileClose?: () => void;
       onNewSession?: (workspaceCwd?: string) => Promise<boolean> | boolean;
+      onLeaveCurrentStandaloneForDelete?: (
+        sessionId: string,
+      ) => Promise<boolean>;
+      currentSessionRunning?: boolean;
       onNewWorktreeSession?: (
         workspaceCwd?: string,
       ) => Promise<boolean> | boolean | void;
@@ -2800,6 +2807,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       selectedWorkspaceCwd?: string;
       commandPalette?: import('../components/sidebar/command-palette-items').CommandPaletteContextProps;
     }) => {
+      testState.latestLeaveCurrentStandaloneForDelete =
+        props.onLeaveCurrentStandaloneForDelete ?? null;
       testState.latestCommandPalette = props.commandPalette ?? null;
       testState.latestSidebarSelectedWorkspaceCwd = props.selectedWorkspaceCwd;
       testState.latestSidebarOnSelectWorkspace = props.onSelectWorkspace;
@@ -2816,6 +2825,9 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         {
           'data-testid': 'sidebar',
           'data-collapsed': String(Boolean(props.collapsed)),
+          'data-current-session-running': String(
+            Boolean(props.currentSessionRunning),
+          ),
           'data-active-page': props.activePage,
           'data-show-session-source-switch': String(
             props.showSessionSourceSwitch,
@@ -4986,6 +4998,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnSelectTask = null;
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
+  testState.latestLeaveCurrentStandaloneForDelete = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestTaskChipsMainPromptIdle = null;
   testState.latestTaskChipsOnCancelTask = null;

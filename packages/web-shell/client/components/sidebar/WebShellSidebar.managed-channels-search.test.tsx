@@ -202,6 +202,7 @@ describe('WebShellSidebar Channels search Managed isolation', () => {
           onOpenGoals={() => {}}
           onOpenSessions={() => {}}
           onOpenSplitView={() => {}}
+          onLeaveCurrentStandaloneForDelete={async () => false}
           onNewSession={() => false}
           onLoadSession={mocks.loadSession}
           onError={() => {}}

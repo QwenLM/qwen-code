@@ -56,6 +56,13 @@ function canonicalExpr(expr: ts.Expression): string {
   }
   if (
     ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+    unwrapParens(node.right).kind === ts.SyntaxKind.TrueKeyword
+  ) {
+    return `${canonicalExpr(node.left)}===true`;
+  }
+  if (
+    ts.isBinaryExpression(node) &&
     node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken
   ) {
     return `${canonicalExpr(node.left)}!==${canonicalExpr(node.right)}`;
@@ -420,7 +427,8 @@ describe('reconnect superseded wiring', () => {
         if (
           terms.has('disposed') &&
           terms.has('abort.signal.aborted') &&
-          terms.has('manualSessionClearRef.current') &&
+          // A pending strict detach is truthy but must still allow recovery on failure.
+          terms.has('manualSessionClearRef.current===true') &&
           terms.has('isReconnectSuperseded(session,sessionRef.current)')
         ) {
           postWaitGuardFound = true;

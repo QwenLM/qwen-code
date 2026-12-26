@@ -122,6 +122,7 @@ function renderSidebar(collapsed: boolean): void {
             onOpenGoals={() => {}}
             onOpenSessions={() => {}}
             onOpenSplitView={() => {}}
+            onLeaveCurrentStandaloneForDelete={async () => false}
             onNewSession={() => false}
             onLoadSession={vi.fn()}
             onError={() => {}}

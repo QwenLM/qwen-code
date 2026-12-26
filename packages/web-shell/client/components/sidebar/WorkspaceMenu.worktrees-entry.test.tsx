@@ -247,6 +247,7 @@ describe('WebShellSidebar workspace Worktrees entry', () => {
               workspaces={workspaces}
               activeSessionId="sess-alpha"
               onSelectSession={vi.fn()}
+              onLeaveCurrentStandaloneForDelete={async () => false}
               onNewSession={vi.fn()}
               {...props}
             />

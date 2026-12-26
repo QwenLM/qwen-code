@@ -186,6 +186,7 @@ describe('displayName hydration and hint lifecycle', () => {
       sessionRecoveryGeneration: new WeakMap(),
       heartbeatSupportedRef: { current: true },
       manualSessionClearRef: { current: false },
+      pendingStrictDetachRef: { current: undefined },
       skipNextCleanupDetachSessionRef: { current: undefined },
       passiveAssistantDoneTimerRef: { current: undefined },
       daemonActivePromptRef: { current: undefined },

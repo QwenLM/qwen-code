@@ -97,14 +97,16 @@ import {
   advanceSessionRecoveryGeneration,
   createDaemonSessionActions,
   detachPendingRestoredSession,
-  getConnectionAfterSessionClear,
   getPromptSettledKey,
-  getWorkspaceModelsAfterSessionClear,
   hasLocallySubmittedPrompt,
   resolveSessionRestoreTimeouts,
   takePendingRestoredSession,
   withPersistedReasoningPreview,
 } from './actions.js';
+import {
+  getConnectionAfterSessionClear,
+  getWorkspaceModelsAfterSessionClear,
+} from './session-clear-state.js';
 import {
   beginSessionConfigRead,
   getSessionConfigSync,
@@ -122,16 +124,18 @@ import {
 } from './live-journal-repair.js';
 import { getStableClientId, persistStableClientId } from './clientLifecycle.js';
 import {
+  AUTH_FAILURE_HTTP_STATUSES,
   extractHttpStatus,
   getRestoreInProgressRetryDelayMs,
   getWorktreeRestoreIntegrityError,
-  isAcpChildCapacityError,
+  isAuthFailureHttpError,
   isClosingSessionLoadError,
-  isRecord,
   isRestoreInProgressLoadError,
   isRetryablePayloadTooLargeHttpError,
   isSessionArchivedHttpError,
-  isWorkspaceChangedHttpError,
+  isTerminalSessionHttpError,
+  isRecord,
+  isAcpChildCapacityError,
 } from './httpErrors.js';
 import {
   parseTranscriptTooLargeError,
@@ -222,7 +226,6 @@ import {
   publishPendingPromptEvent,
 } from '../pendingPromptVersion.js';
 import {
-  MISSING_SESSION_HTTP_STATUSES,
   isMissingSessionHttpStatus,
   resolveConnectionErrorStatus,
 } from './status.js';
@@ -956,29 +959,6 @@ const GeneratedUiScopeContext = createContext<
   { scope: GeneratedUiScope; lifecycle: GeneratedUiLifecycle } | undefined
 >(undefined);
 
-/**
- * Subset of TERMINAL_SESSION_HTTP_STATUSES that represent **credential
- * failures** (vs session-not-found 404/410). Auth failures should NOT enter
- * the reconnect loop even when `autoReconnect: true` — retrying with the
- * same bad token loops forever, hammering the server with bad credentials
- * and risking transcript wipes if reconnect later attaches a different
- * session and hits the sessionId-change `store.reset()` branch.
- *
- * 404/410 (session-not-found) leave the requested session disconnected instead
- * of silently creating a replacement empty session.
- *
- * Most 413 responses will not resolve on their own; blindly retrying loops
- * forever, clears the visible error, and repeatedly cold-spawn ACP
- * workers. An explicitly retryable memory-pressure error is the exception:
- * reopening after the daemon has headroom is safe, while the deterministic
- * oversized-input cases remain terminal.
- */
-const AUTH_FAILURE_HTTP_STATUSES = new Set([401, 403]);
-const TERMINAL_SESSION_HTTP_STATUSES = new Set([
-  ...AUTH_FAILURE_HTTP_STATUSES,
-  ...MISSING_SESSION_HTTP_STATUSES,
-  413,
-]);
 // Cap automatic retries for retryable HTTP 413 responses so a persistent
 // memory-pressure failure cannot loop forever rebuilding a large index.
 const MAX_RETRYABLE_PAYLOAD_TOO_LARGE_ATTEMPTS = 3;
@@ -1577,7 +1557,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const heartbeatFailureStateRef = useRef<HeartbeatFailureState>({
     consecutiveFailures: 0,
   });
-  const manualSessionClearRef = useRef(false);
+  const manualSessionClearRef = useRef<boolean | Promise<void>>(false);
+  const pendingStrictDetachRef = useRef<Promise<void> | undefined>(undefined);
   const skipNextCleanupDetachSessionRef = useRef<
     DaemonSessionClient | undefined
   >(undefined);
@@ -2338,6 +2319,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       let stopPersistenceUnconfirmed = false;
 
       while (!disposed && !abort.signal.aborted) {
+        if (pendingStrictDetachRef.current) {
+          await pendingStrictDetachRef.current.catch(() => undefined);
+          if (manualSessionClearRef.current) return;
+        }
         try {
           if (availabilityRef.current) {
             await availabilityRef.current.waitUntilAvailable(abort.signal);
@@ -2345,7 +2330,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         } catch {
           return;
         }
-        if (disposed || abort.signal.aborted) return;
+        if (
+          disposed ||
+          abort.signal.aborted ||
+          (session && sessionRef.current !== session)
+        ) {
+          return;
+        }
         const availabilityGeneration = availabilityRef.current?.getGeneration();
         const skipMetadataRefreshThisIteration = skipMetadataRefresh;
         skipMetadataRefresh = false;
@@ -4296,6 +4287,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               abort.signal,
             );
           }
+          if (pendingStrictDetachRef.current) {
+            await pendingStrictDetachRef.current.catch(() => undefined);
+          }
           if (
             disposed ||
             abort.signal.aborted ||
@@ -4392,7 +4386,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               : {}),
           })) {
             touchActivity();
-            if (sessionRef.current !== activeSession) {
+            if (
+              event.type === 'state_resync_required' &&
+              pendingStrictDetachRef.current
+            ) {
+              // Decide leave vs recovery before resync discards the attachment.
+              await pendingStrictDetachRef.current.catch(() => undefined);
+            }
+            if (
+              disposed ||
+              abort.signal.aborted ||
+              sessionRef.current !== activeSession
+            ) {
               break;
             }
             if (!freshState.isFreshEmptyPassiveEvent(event.type)) {
@@ -5226,6 +5231,18 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             }));
             return;
           }
+          if (pendingStrictDetachRef.current) {
+            // clearSession owns detach errors and attachment teardown. If it
+            // fails, keep this runner alive to resume the existing stream.
+            await pendingStrictDetachRef.current.catch(() => undefined);
+            if (
+              disposed ||
+              abort.signal.aborted ||
+              sessionRef.current !== activeSession
+            ) {
+              return;
+            }
+          }
           if (manualSessionClearRef.current) {
             session = undefined;
             sessionRef.current = undefined;
@@ -5280,6 +5297,19 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             eventStream?.restartMinStreamActivityAt;
           const streamSuspended = eventStream?.suspended === true;
           clearEventStream();
+          if (pendingStrictDetachRef.current) {
+            await pendingStrictDetachRef.current.catch(() => undefined);
+            // A completed clear settles pending loads before releasing the
+            // attachment. Their stale errors must not replace the fresh draft.
+            if (
+              manualSessionClearRef.current === true &&
+              sessionRef.current === undefined &&
+              pendingSessionLoadRef.current === undefined
+            ) {
+              clearPendingTranscriptEvents();
+              return;
+            }
+          }
           if (session && sessionRef.current !== session) {
             clearPendingTranscriptEvents();
             return;
@@ -5727,7 +5757,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         if (
           disposed ||
           abort.signal.aborted ||
-          manualSessionClearRef.current ||
+          // A pending detach can fail. The loop waits for its outcome before reconnecting.
+          manualSessionClearRef.current === true ||
           isReconnectSuperseded(session, sessionRef.current)
         )
           return;
@@ -5983,7 +6014,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             clearPassiveAssistantDoneTimer(passiveAssistantDoneTimerRef);
             setPromptStatus('idle');
             if (sessionRef.current === session) {
-              if (missingSession) {
+              if (missingSession && !pendingStrictDetachRef.current) {
                 manualSessionClearRef.current = true;
               }
               sessionRef.current = undefined;
@@ -6079,6 +6110,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         sessionRecoveryGeneration: sessionRecoveryGenerationRef.current,
         heartbeatSupportedRef,
         manualSessionClearRef,
+        pendingStrictDetachRef,
         skipNextCleanupDetachSessionRef,
         passiveAssistantDoneTimerRef,
         daemonActivePromptRef,
@@ -7906,20 +7938,4 @@ function bumpSessionEventSignals(
   });
 }
 
-function isTerminalSessionHttpError(error: unknown): boolean {
-  if (
-    isSessionArchivedHttpError(error) ||
-    isWorkspaceChangedHttpError(error) ||
-    getWorktreeRestoreIntegrityError(error)
-  ) {
-    return true;
-  }
-  if (isRetryablePayloadTooLargeHttpError(error)) return false;
-  const status = extractHttpStatus(error);
-  return status !== undefined && TERMINAL_SESSION_HTTP_STATUSES.has(status);
-}
-
-function isAuthFailureHttpError(error: unknown): boolean {
-  const status = extractHttpStatus(error);
-  return status !== undefined && AUTH_FAILURE_HTTP_STATUSES.has(status);
-}
+export { isSessionArchivedHttpError } from './httpErrors.js';

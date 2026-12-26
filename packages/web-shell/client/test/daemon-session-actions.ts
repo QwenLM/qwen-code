@@ -48,7 +48,7 @@ export function createActionsHarness(
     getCapabilities?: () => DaemonCapabilities | undefined;
     acceptedPermissions?: AcceptedPermissionTracker;
     hasSessionActivePrompt?: () => boolean;
-    manualSessionClearRef?: { current: boolean };
+    manualSessionClearRef?: { current: boolean | Promise<void> };
     onPromptAdmitted?: ReturnType<typeof vi.fn>;
     onPromptSettled?: ReturnType<typeof vi.fn>;
     onContinuationAdmitted?: ReturnType<typeof vi.fn>;
@@ -127,6 +127,7 @@ export function createActionsHarness(
     sessionRecoveryGeneration: new WeakMap(),
     heartbeatSupportedRef: { current: false },
     manualSessionClearRef: opts.manualSessionClearRef ?? { current: false },
+    pendingStrictDetachRef: { current: undefined },
     skipNextCleanupDetachSessionRef: { current: undefined },
     passiveAssistantDoneTimerRef,
     daemonActivePromptRef: opts.daemonActivePromptRef ?? { current: undefined },
