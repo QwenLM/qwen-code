@@ -8,6 +8,8 @@
 
 ## Design and constraints
 
+Reject paths whose filesystem resolution differs from the canonical CLI target. Workspace IDs are reused by idempotency key, not by matching another caller's display name or relative directory.
+
 - In `packages/serve/src/managed-local-frontdoor-options.ts`, preserve explicit inputs only. In `managed-local-serve.ts`, validate all paths before stack startup, deduplicate canonical paths and reject nesting. Dual-track validation stays unchanged.
 - Keep default workspace bootstrap and channel configuration independent. Share signed `workspaces/create` admission with `managed-local-channels.ts` so Java retains directory policy and path reuse. Admit sequentially before gateway startup. A rejection aborts startup without fallback; earlier admissions persist and can be retried safely.
 

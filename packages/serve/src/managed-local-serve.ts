@@ -12,6 +12,7 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
 } from 'node:fs';
 import path from 'node:path';
@@ -487,13 +488,20 @@ export async function runManagedLocalServe(
     : [validated.workspace];
   const canonicalWorkspaces = workspaceEntries.map((entry) => {
     const canonical = validateAndCanonicalizeWorkspaceInput(entry);
-    // Java rejects a final symlink, which realpath would otherwise hide.
+    if (!options.managedOnly) return canonical;
+    const requested = translateWindowsWorkspaceForPosixSandbox(entry);
+    const resolved = path.resolve(requested);
+    // The legacy canonicalizer collapses '..' before following symlinks.
     if (
-      options.managedOnly &&
-      lstatSync(
-        path.resolve(translateWindowsWorkspaceForPosixSandbox(entry)),
-      ).isSymbolicLink()
+      requested !== resolved &&
+      realpathSync.native(requested) !== canonical
     ) {
+      throw new Error(
+        `Invalid --workspace "${entry}": ambiguous directory. Use the real path.`,
+      );
+    }
+    // Java rejects a final symlink, which realpath would otherwise hide.
+    if (lstatSync(resolved).isSymbolicLink()) {
       throw new Error(`Invalid --workspace "${entry}": symbolic link.`);
     }
     return canonical;
