@@ -117,6 +117,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
     navigationRevision?: number;
     historyRevision?: number;
     replaceHistory: boolean;
+    moveSession?: UseOverviewSessionMoveOptions['moveSession'];
   } | null>(null);
 
   const isMoveCardRunning = useCallback((card: SessionCard) => {
@@ -375,6 +376,7 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
               navigationRevision,
               historyRevision,
               replaceHistory: Boolean(releaseSource),
+              moveSession: latestRef.current.moveSession,
             };
           }
           const remainingCards = target.cards.filter(
@@ -399,10 +401,10 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         const restoreTarget = restoreRef?.current;
         if (
           restoreRef &&
-          (restoreTarget?.matches(
+          restoreTarget &&
+          (restoreTarget.matches(
             '[data-web-shell-overview-mobile-batch-more]',
           ) ||
-            !restoreTarget ||
             !restoreTarget.isConnected ||
             restoreTarget.hasAttribute('disabled'))
         ) {
@@ -417,13 +419,18 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
             root.querySelector<HTMLElement>(
               '[data-web-shell-overview-row-actions]',
             ) ??
-            root.querySelector<HTMLElement>('button:not([disabled])');
+            panelRef.current;
           if (fallback) restoreRef.current = fallback;
         }
         setMoveTarget(null);
         setMoveError(undefined);
-        const savedFollow = pendingFollowRef.current;
+        const savedFollowRaw = pendingFollowRef.current;
         pendingFollowRef.current = null;
+        const savedFollow =
+          savedFollowRaw &&
+          savedFollowRaw.moveSession === latestRef.current.moveSession
+            ? savedFollowRaw
+            : null;
         const followId = savedFollow?.sessionId ?? startingId;
         const followIdentity = savedFollow?.identity ?? startingIdentity;
         const followCwd = savedFollow?.cwd ?? movedCurrentCwd;
@@ -460,7 +467,10 @@ export function useOverviewSessionMove(options: UseOverviewSessionMoveOptions) {
         }
       } finally {
         releaseSource?.(false);
-        if (!stillActive()) setMoveTarget(null);
+        if (!stillActive()) {
+          pendingFollowRef.current = null;
+          setMoveTarget(null);
+        }
         inFlightRef.current = false;
         setMoveSubmitting(false);
       }

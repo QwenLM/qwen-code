@@ -2737,7 +2737,9 @@ function SessionOverviewPanelInner({
                     moveSubmitting ||
                     isMoveCardRunning(card)
                   }
-                  onClick={() => requestMoveCardsWithRestore([card], null)}
+                  onClick={(event) =>
+                    requestMoveCardsWithRestore([card], event.currentTarget)
+                  }
                   aria-label={t('sidebar.moveToWorkspace')}
                   title={
                     isMoveCardRunning(card)
@@ -3657,8 +3659,11 @@ function SessionOverviewPanelInner({
                                 batchBusy ||
                                 moveSubmitting
                               }
-                              onClick={() =>
-                                requestMoveCardsWithRestore(selectedCards, null)
+                              onClick={(event) =>
+                                requestMoveCardsWithRestore(
+                                  selectedCards,
+                                  event.currentTarget,
+                                )
                               }
                               title={
                                 movableSelectedCards.length > 0

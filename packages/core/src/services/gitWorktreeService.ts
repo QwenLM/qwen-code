@@ -881,7 +881,7 @@ export async function worktreeHasWork(
       const record = records[i]!;
       if (!record) continue;
       const status = record.slice(0, 2);
-        const entry = record.slice(3);
+      const entry = record.slice(3);
       if (status[0] === 'R' || status[0] === 'C') i++;
       // Callers that carry tracked/untracked changes forward only need to
       // know about work they cannot carry: ignored entries, hidden index
