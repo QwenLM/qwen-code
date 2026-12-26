@@ -1,13 +1,12 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import type { type ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DaemonClient,
-  DaemonSessionPrInfo,
-  DaemonSessionSummary,
-  DaemonWorkspaceCapability,
+  type DaemonClient,
+  type DaemonSessionPrInfo,
+  type DaemonSessionSummary,
+  type DaemonWorkspaceCapability,
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
@@ -18,17 +17,17 @@ import {
   readInboxAckMap,
   writeInboxAckMap,
 } from '../event-inbox/event-inbox-model';
-import { AutofixPrContextValue } from '../autofixPr/AutofixPrContext';
+import type { AutofixPrContextValue } from '../autofixPr/AutofixPrContext';
 import { SESSION_PR_ACTIONS_FEATURE } from '../sidebar/session-pr-actions';
 import { SESSION_PR_REFRESH_FEATURE } from '../sidebar/session-pr-refresh';
 import { prMessages } from './pr-messages';
 import { resetPrSuggestionDismissForTests } from './pr-suggestion-dismiss';
-import { createPrSuggestionFillTracker } from './pr-suggestion-fill';
-import type { type PrSuggestionFillTracker } from './pr-suggestion-fill';
-import { PrSuggestionBar } from './PrSuggestionBar';
-import type { type PrSuggestionBarAction } from './PrSuggestionBar';
-import { useStatusTail } from './StatusTail';
-import type { type StatusTailPrHost } from './StatusTail';
+import {
+  createPrSuggestionFillTracker,
+  type PrSuggestionFillTracker,
+} from './pr-suggestion-fill';
+import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
+import { useStatusTail, type StatusTailPrHost } from './StatusTail';
 import { syncSessionPrHandledInEventInbox } from '../event-inbox/event-inbox-pr-sync';
 import { usePrSuggestions } from './PrSuggestions';
 
