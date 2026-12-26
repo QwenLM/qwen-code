@@ -6,20 +6,22 @@
 
 import type { GenerateContentResponse } from '@google/genai';
 import { getToolCallPreparations } from '../tool-call-preparation.js';
+import { parseResponsesReasoningSignature } from '../../utils/thoughtUtils.js';
 
 /**
  * Detects whether a streaming chunk contains user-visible model output.
  *
  * Used by the LoggingContentGenerator stream wrapper to identify the first
- * chunk that should trigger TTFT (time-to-first-token) measurement.
+ * output chunk for TTFT (`ttft_ms`) and `gen_ai.response.time_to_first_chunk`.
  *
- * A chunk is "user-visible" if it carries a tool-call preparation, or if any
- * normalized Part in candidates[0].content.parts is one of:
+ * A chunk carries model output if it carries a tool-call preparation, or if any
+ * normalized Part in any candidate's content.parts is one of:
  *   - text with a non-empty string
  *   - functionCall (tool use — even tool-call-only responses count)
- *   - inlineData (image, binary blob)
- *   - executableCode (sandbox / code-execution responses)
- *   - thought / reasoning content (provider-dependent; o1, qwen thinking, Anthropic <thinking>)
+ *   - inlineData / fileData (image, audio, binary blob, or media file reference)
+ *   - executableCode / codeExecutionResult (sandbox / code-execution responses)
+ *   - thought / reasoning content (including opaque encrypted reasoning payloads,
+ *     but excluding signature-only thought parts with no text or encrypted payload)
  *
  * The OpenAI and Anthropic generators emit the functionCall part only once the
  * call's arguments are complete, but announce the call earlier as a
@@ -27,7 +29,9 @@ import { getToolCallPreparations } from '../tool-call-preparation.js';
  * preparation keeps TTFT from spanning the whole tool-call-only response.
  *
  * Chunks containing only role metadata, only usageMetadata (final summary
- * chunk), or empty parts are NOT user-visible — TTFT should not fire on these.
+ * chunk), finish reasons, signature-only parts, or empty parts are NOT output
+ * chunks — neither TTFT nor `gen_ai.response.time_to_first_chunk` should fire
+ * on these.
  *
  * Centralised here (single predicate over the normalized GenerateContentResponse
  * shape) so the four provider generators (Anthropic / OpenAI / Gemini / Qwen)
@@ -37,9 +41,11 @@ import { getToolCallPreparations } from '../tool-call-preparation.js';
  */
 export function hasUserVisibleContent(chunk: GenerateContentResponse): boolean {
   if (getToolCallPreparations(chunk).length > 0) return true;
-  const parts = chunk.candidates?.[0]?.content?.parts;
-  if (!parts || parts.length === 0) return false;
-  return parts.some(isUserVisiblePart);
+  return (
+    chunk.candidates?.some((candidate) =>
+      candidate?.content?.parts?.some(isUserVisiblePart),
+    ) ?? false
+  );
 }
 
 function isUserVisiblePart(part: unknown): boolean {
@@ -48,17 +54,33 @@ function isUserVisiblePart(part: unknown): boolean {
     text?: unknown;
     functionCall?: unknown;
     inlineData?: unknown;
+    fileData?: unknown;
     executableCode?: unknown;
+    codeExecutionResult?: unknown;
     thought?: unknown;
+    thoughtSignature?: unknown;
   };
   if (typeof p.text === 'string' && p.text.length > 0) return true;
-  if (p.functionCall !== undefined) return true;
-  if (p.inlineData !== undefined) return true;
-  if (p.executableCode !== undefined) return true;
+  if (p.functionCall != null) return true;
+  if (p.inlineData != null) return true;
+  if (p.fileData != null) return true;
+  if (p.executableCode != null) return true;
+  if (p.codeExecutionResult != null) return true;
   // `thought` is a boolean flag in this codebase — `true` means the part
   // carries reasoning content, false / absent means none (see loggingContentGenerator.ts
   // where `part.thought ? {...} : {}` is the canonical pattern). Match strict `=== true`
   // rather than checking presence — `thought: false` parts are explicitly NOT user-visible.
-  if (p.thought === true) return true;
+  // A thought part without text that carries only a signature (e.g., Anthropic
+  // `signature_delta` or OpenAI Responses plaintext replay signature) is not new
+  // output, unless the signature wraps an opaque encrypted reasoning payload.
+  if (p.thought === true) {
+    if (p.thoughtSignature === undefined) return true;
+    const payload = parseResponsesReasoningSignature(p.thoughtSignature);
+    return (
+      payload !== undefined &&
+      'encrypted_content' in payload &&
+      payload.encrypted_content.length > 0
+    );
+  }
   return false;
 }

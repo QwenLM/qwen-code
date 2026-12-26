@@ -1117,10 +1117,10 @@ export class LoggingContentGenerator implements ContentGenerator {
     const subagentName = subagentNameContext.getStore();
 
     // Internal first-visible-output timing: wall-clock from the provider's
-    // first request dispatch (startTime when the provider reports none) to
-    // the first chunk containing user-visible content, so request building
-    // is not counted. This is distinct from the standard first-chunk timer
-    // above.
+    // latest request dispatch (startTime when the provider reports none) to
+    // the first chunk containing model output, so request building is not
+    // counted. `gen_ai.response.time_to_first_chunk` triggers on the same
+    // first output chunk, using a monotonic clock in seconds.
     // Method-local closure variable — NEVER an instance field — because
     // LoggingContentGenerator is shared across concurrent generateContentStream
     // calls (one per ContentGenerator, see contentGenerator.ts:createContentGenerator).
@@ -1241,7 +1241,8 @@ export class LoggingContentGenerator implements ContentGenerator {
 
     try {
       for await (const response of stream) {
-        if (!firstChunkObserved && !spanEndedByTimeout) {
+        const hasOutput = hasUserVisibleContent(response);
+        if (hasOutput && !firstChunkObserved && !spanEndedByTimeout) {
           firstChunkObserved = true;
           try {
             const timeToFirstChunk =
@@ -1290,7 +1291,7 @@ export class LoggingContentGenerator implements ContentGenerator {
         // content. hasUserVisibleContent skips role-only / usageMetadata-only
         // chunks, so TTFT reflects "model produced something the operator can
         // attribute to user-perceived latency."
-        if (hasUserVisibleContent(response)) {
+        if (hasOutput) {
           const now = Date.now();
           firstVisibleAt ??= now;
           ttftMs ??= firstVisibleAt - dispatchedAt;

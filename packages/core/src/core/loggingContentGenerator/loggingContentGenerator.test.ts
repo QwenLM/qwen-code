@@ -1811,7 +1811,7 @@ describe('LoggingContentGenerator', () => {
     });
   });
 
-  it('separates standard first-chunk timing from user-visible TTFT', async () => {
+  it('skips usage-only chunks when timing first chunk and user-visible TTFT', async () => {
     let wallClockMs = 0;
     let monotonicClockMs = 0;
     const dateNowSpy = vi
@@ -1824,14 +1824,15 @@ describe('LoggingContentGenerator', () => {
       wallClockMs = 40;
       monotonicClockMs = 40;
       return (async function* () {
-        // The wall clock is deliberately driven apart from the monotonic
-        // clock: time_to_first_chunk must come from performance.now()
-        // (100ms -> 0.1s), so a mutant reading Date.now() (900ms -> 0.9s)
-        // fails the toBeCloseTo(0.1) assertion below instead of passing.
-        wallClockMs = 900;
+        // Usage-only chunk at 100ms must not set time_to_first_chunk or ttftMs.
+        wallClockMs = 100;
         monotonicClockMs = 100;
         yield createResponse('r1', 'test-model', [], usage(10, 0));
-        wallClockMs = 300;
+        // The wall clock is deliberately driven apart from the monotonic
+        // clock on the first output chunk: time_to_first_chunk must come from
+        // performance.now() (300ms -> 0.3s), while ttftMs comes from Date.now()
+        // (900ms), so mutants reading the wrong clock or counting r1 fail.
+        wallClockMs = 900;
         monotonicClockMs = 300;
         yield createResponse(
           'r2',
@@ -1846,9 +1847,9 @@ describe('LoggingContentGenerator', () => {
       await runStream(streamFn, 'prompt-ttft');
 
       const spanRecord = llmSpan();
-      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.1);
-      expect(spanRecord.endMetadata?.ttftMs).toBe(300);
-      expect(loggedResponse().ttft_ms).toBe(300);
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.3);
+      expect(spanRecord.endMetadata?.ttftMs).toBe(900);
+      expect(loggedResponse().ttft_ms).toBe(900);
     } finally {
       dateNowSpy.mockRestore();
       performanceNowSpy.mockRestore();
@@ -2164,9 +2165,9 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata!.cacheCreationInputTokens).toBeUndefined();
   });
 
-  it('leaves ttftMs undefined when stream yields no user-visible chunks (Phase 4a)', async () => {
-    // Only usage-metadata chunks (no text/functionCall/etc): TTFT is only
-    // meaningful when content arrives.
+  it('omits ttftMs and time_to_first_chunk when stream yields no output chunks (Phase 4a)', async () => {
+    // Only usage-metadata chunks (no text/functionCall/etc): both TTFT and
+    // gen_ai.response.time_to_first_chunk are omitted when no output arrives.
     await runStream(
       streams(createResponse('r1', 'test-model', [], usage(5, 0))),
       'prompt-no-content',
@@ -2174,8 +2175,21 @@ describe('LoggingContentGenerator', () => {
 
     const spanRecord = llmSpan();
     expect(spanRecord.endMetadata!.ttftMs).toBeUndefined();
-    expect(spanRecord.attributes[TTFC]).toBeGreaterThanOrEqual(0);
+    expect(spanRecord.attributes[TTFC]).toBeUndefined();
     expect(loggedResponse().ttft_ms).toBeUndefined();
+  });
+
+  it('omits first-chunk timing when a stream fails after only usage chunks', async () => {
+    const stream = await openStream(
+      failingStream(
+        new Error('stream-fail-before-output'),
+        createResponse('r1', 'test-model', [], usage(5, 0)),
+      ),
+      'prompt-usage-then-error',
+    );
+
+    await expect(drain(stream)).rejects.toThrow('stream-fail-before-output');
+    expect(llmSpan().attributes[TTFC]).toBeUndefined();
   });
 
   it('omits first-chunk timing when a stream yields no chunks', async () => {
@@ -2188,7 +2202,8 @@ describe('LoggingContentGenerator', () => {
     loggingSpanAttributeFailures.add(TTFC);
     const responses = [
       createResponse('r1', 'test-model', [], usage(5, 0)),
-      resp('r2'),
+      resp('r2', 'first'),
+      resp('r3', 'second'),
     ];
 
     const seen = await runStream(
