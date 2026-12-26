@@ -33,6 +33,7 @@ import { movePromptContextAheadOfUserText } from '../core/prompt-context-order.j
 import { buildModelIdContext, resolveModelId } from '../utils/modelId.js';
 import { supportsOpenAIPrefixCaching } from '../core/openaiContentGenerator/prefix-caching.js';
 import {
+  getGenAiUsageProvenance,
   outputIncludesThoughts,
   outputTokenCount,
 } from '../telemetry/gen-ai-usage.js';
@@ -1485,12 +1486,17 @@ export class ChatCompressionService {
         if (!sharedResult.hadToolCall && hasStateSnapshot(sharedResult.text)) {
           summaryResult = sharedResult;
           usedCacheSharing = true;
+          const usage = sharedResult.usage;
+          const cachedTokens =
+            getGenAiUsageProvenance(usage)?.cachedInputTokensReported === false
+              ? undefined
+              : usage?.cachedContentTokenCount;
           config
             .getDebugLogger()
             .debug(
               `[chat-compression] cache-sharing request succeeded; ` +
                 `cachedContentTokenCount=` +
-                `${sharedResult.usage?.cachedContentTokenCount ?? 0}`,
+                `${cachedTokens ?? 'unknown'}`,
             );
         } else {
           config

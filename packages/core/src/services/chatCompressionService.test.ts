@@ -25,6 +25,7 @@ import {
 import type { CompressOptions } from './chatCompressionService.js';
 import type { Content, Part } from '@google/genai';
 import { CompressionStatus, isCompressionFailureStatus } from '../core/turn.js';
+import { setGenAiUsageProvenance } from '../telemetry/gen-ai-usage.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { LlmChat } from '../core/llm-chat.js';
@@ -1507,6 +1508,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
   };
 
   function makeFixture(options?: FixtureOptions) {
+    const logger = { warn: vi.fn(), debug: vi.fn() };
     const history = options?.history ?? makeHistory();
     const getHistory = vi.fn().mockReturnValue(history);
     const generateText = vi.fn().mockResolvedValue({
@@ -1564,7 +1566,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
         .fn()
         .mockReturnValue(options?.configuredModels ?? []),
       getApprovalMode: () => 'default',
-      getDebugLogger: () => ({ warn: vi.fn(), debug: vi.fn() }),
+      getDebugLogger: () => logger,
       getTargetDir: () => '/tmp/test-workspace',
     } as unknown as Config;
     const run = (o: Partial<CompressOptions> = {}) =>
@@ -2001,6 +2003,34 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expect(result.info.newTokenCountIsEstimated).toBe(true);
     expect(result.info.newTokenCount).toBeGreaterThan(100_000);
   });
+
+  const unreported = { cachedContentTokenCount: 0 };
+  setGenAiUsageProvenance(unreported, { cachedInputTokensReported: false });
+
+  it.each([
+    { usage: undefined, expected: 'unknown' },
+    { usage: unreported, expected: 'unknown' },
+    { usage: {}, expected: 'unknown' },
+    { usage: { cachedContentTokenCount: 0 }, expected: '0' },
+    { usage: { cachedContentTokenCount: 160_000 }, expected: '160000' },
+  ])(
+    'logs the shared cache count as $expected for usage $usage',
+    async ({ usage, expected }) => {
+      const { config, generateText, run } = makeFixture({
+        history: turns('x'.repeat(40_000), 'ack'),
+      });
+      generateText.mockResolvedValue({
+        ...shared('<state_snapshot>shared summary</state_snapshot>'),
+        usage,
+      });
+
+      expectCompressed(await run());
+      expectCacheLog(config, true, true);
+      expect(config.getDebugLogger().debug).toHaveBeenCalledWith(
+        `[chat-compression] cache-sharing request succeeded; cachedContentTokenCount=${expected}`,
+      );
+    },
+  );
 
   it('accepts a complete shared summary when thinking reaches the output cap', async () => {
     const { generateText, run } = makeFixture({
